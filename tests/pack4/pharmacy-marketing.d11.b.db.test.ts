@@ -1,10 +1,12 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   caller,
   cases,
   cutoff,
+  draft,
+  template,
   fixtures,
   from,
   grantAllBranches,
@@ -456,7 +458,6 @@ suite('D11 pharmacy marketing replay through the restricted runtime caller', () 
       let before: Awaited<ReturnType<typeof snapshot>>;
       let once: typeof before;
       let replay: typeof before;
-      // A rejected request or failed setup must never count as the expected replay defect.
       beforeAll(async () => {
         await fixtures(async (db, home, outsider) => {
           const request = await caller(db, home);
@@ -468,19 +469,71 @@ suite('D11 pharmacy marketing replay through the restricted runtime caller', () 
             });
           before = await snapshot(db, home, outsider);
           await scope(db, home, 'admin');
-          expect(await cases[name](request, home.assigned)).toBeDefined();
+          const provider =
+            name === 'generateGrowth'
+              ? vi
+                  .mocked(
+                    (await import('@/lib/ai/growth-recommendations')).generateGrowthRecommendations
+                  )
+                  .mockClear()
+              : null;
+          const first = await cases[name](request, home.assigned);
+          expect(first).toBeDefined();
           once = await snapshot(db, home, outsider);
           await scope(db, home, 'admin');
-          expect(await cases[name](request, home.assigned)).toBeDefined();
+          expect(await cases[name](request, home.assigned)).toEqual(first);
           replay = await snapshot(db, home, outsider);
           expect(replay[1]).toEqual(before[1]);
+          if (name !== 'updateSendPolicy') {
+            const { branchId, requestId, templateId } = home.assigned;
+            await scope(db, home, 'admin');
+            const conflict = {
+              approveTemplate: () =>
+                request.approveTemplate({ branchId, requestId, ...template, name: 'Changed' }),
+              createDraft: () =>
+                request.createDraft({ branchId, requestId, ...draft(templateId), name: 'Changed' }),
+              generateGrowth: () =>
+                request.generateGrowth({
+                  branchId,
+                  requestId,
+                  from: new Date('2024-12-31'),
+                  cutoff,
+                }),
+              generateBaskets: () =>
+                request.generateBaskets({
+                  branchId,
+                  requestId,
+                  from,
+                  cutoff,
+                  config: {
+                    minimumPairCount: 3,
+                    minimumSupport: 0.1,
+                    minimumConfidence: 0.5,
+                    minimumLift: 1,
+                    maximumProposals: 2,
+                  },
+                }),
+            };
+            await expect(conflict[name]()).rejects.toMatchObject({ code: 'CONFLICT' });
+            expect(await snapshot(db, home, outsider)).toEqual(once);
+            await scope(db, home, 'admin');
+            if (provider) expect(provider).toHaveBeenCalledTimes(1);
+            const next = await cases[name](request, { ...home.assigned, requestId: randomUUID() });
+            if (provider) expect(provider).toHaveBeenCalledTimes(2);
+            expect(first).toMatchObject({ id: expect.any(String) });
+            expect(next).toMatchObject({ id: expect.any(String) });
+            if ('id' in first) expect(next.id).not.toBe(first.id);
+            const after = await snapshot(db, home, outsider);
+            expect(after[0]).not.toEqual(once[0]);
+            expect(after[1]).toEqual(before[1]);
+          }
         });
       });
       it('persists the first authorized call', () => {
         expect(once[0]).not.toEqual(before[0]);
         expect(once[1]).toEqual(before[1]);
       });
-      it.fails('changes business state only on the first identical call', () => {
+      it('changes business state only on the first identical call', () => {
         expect(replay[0]).toEqual(once[0]);
       });
     });

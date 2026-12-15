@@ -1,5 +1,8 @@
 import 'server-only';
 
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { TRPCError } from '@trpc/server';
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { workspaceTimezone } from '@/lib/timezone';
@@ -45,6 +48,7 @@ const frequencyCap = z
   .strict();
 export const marketingDraftInput = marketingScopeInput
   .extend({
+    requestId: z.uuid().optional(),
     name: z.string().trim().min(1).max(100),
     templateId: id,
     definition,
@@ -56,6 +60,7 @@ export const marketingDraftInput = marketingScopeInput
   .strict();
 export const marketingTemplateInput = marketingScopeInput
   .extend({
+    requestId: z.uuid().optional(),
     name: z.string().trim().min(1).max(100),
     body: z.string().trim().min(1).max(1000),
     reviewed: z.literal(true),
@@ -68,7 +73,49 @@ export type MarketingScope = {
   branchId: string;
   actorId: string;
   timezone: string;
+  supportSessionId?: string;
 };
+
+/**
+ * Only a transport retry shares an ID. A new submission always records fresh evidence.
+ * Scope the ID on the server. UUIDv8 keeps keyed insights compatible with the review APIs.
+ * Call inside the authorized tenant transaction before looking up an immutable submission.
+ */
+export async function lockMarketingSubmission(
+  db: ScopedDb,
+  scope: MarketingScope,
+  operation: 'template' | 'draft' | 'baskets' | 'growth',
+  requestId?: string
+) {
+  if (!requestId) return;
+  const bytes = createHash('sha256')
+    .update(
+      JSON.stringify([
+        operation,
+        scope.organizationId,
+        scope.branchId,
+        scope.actorId,
+        scope.supportSessionId,
+        requestId,
+      ])
+    )
+    .digest();
+  bytes[6] = (bytes[6]! & 0x0f) | 0x80;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = bytes.toString('hex', 0, 16);
+  const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${id}, 0))`;
+  return id;
+}
+
+export function checkMarketingSubmission(saved: unknown, submitted: unknown) {
+  if (!isDeepStrictEqual(saved, submitted)) {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'This submission already has different details. Submit the changes separately.',
+    });
+  }
+}
 
 export class MarketingWorkflowError extends Error {}
 /** A WhatsApp compliance block; the caller logs it from a transaction that commits. */
@@ -153,8 +200,22 @@ export async function approveMarketingTemplate(
   const featuredMedicineIds = [...new Set(parsed.featuredMedicineIds)];
   await assertPromotableTemplateItems(db, scope, featuredMedicineIds);
   const compliance = await lintMarketingBody(db, parsed.body, 'MARKETING_TEMPLATE', null);
+  const id = await lockMarketingSubmission(db, scope, 'template', parsed.requestId);
+  if (id) {
+    const prior = await db.pharmacyMarketingTemplate.findFirst({
+      where: { ...whereScope(scope), id, approvedByUserId: scope.actorId, channel: 'WHATSAPP' },
+    });
+    if (prior) {
+      checkMarketingSubmission(
+        [prior.name, prior.body, prior.featuredMedicineIds],
+        [parsed.name, parsed.body, featuredMedicineIds]
+      );
+      return { ...prior, compliance };
+    }
+  }
   const template = await db.pharmacyMarketingTemplate.create({
     data: {
+      ...(id && { id }),
       ...whereScope(scope),
       name: parsed.name,
       body: parsed.body,
@@ -186,6 +247,35 @@ export async function createMarketingDraft(
 ) {
   marketingDraftInput.parse(input);
   await templateFor(db, scope, input.templateId);
+  const id = await lockMarketingSubmission(db, scope, 'draft', input.requestId);
+  if (id) {
+    const prior = await db.pharmacyCampaign.findFirst({ where: { ...whereScope(scope), id } });
+    if (prior) {
+      const segment = await db.pharmacyMarketingSegment.findFirst({
+        where: { ...whereScope(scope), id: prior.segmentId, createdByUserId: scope.actorId },
+        select: { definition: true },
+      });
+      checkMarketingSubmission(
+        [
+          prior.name,
+          prior.templateId,
+          prior.scheduledAt.getTime(),
+          prior.quietHours,
+          prior.frequencyCap,
+          segment?.definition,
+        ],
+        [
+          input.name,
+          input.templateId,
+          input.scheduledAt.getTime(),
+          input.quietHours,
+          input.frequencyCap,
+          input.definition,
+        ]
+      );
+      return prior;
+    }
+  }
   const segment = await db.pharmacyMarketingSegment.create({
     data: {
       ...whereScope(scope),
@@ -196,6 +286,7 @@ export async function createMarketingDraft(
   });
   return db.pharmacyCampaign.create({
     data: {
+      ...(id && { id }),
       ...whereScope(scope),
       name: input.name,
       segmentId: segment.id,

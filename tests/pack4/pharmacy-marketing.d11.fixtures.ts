@@ -29,7 +29,7 @@ vi.mock('@/lib/tenancy/scoped-db', async (load) => {
 // Provider recommendation generation is deterministic. This suite never calls an AI provider.
 vi.mock('@/lib/ai/growth-recommendations', async (load) => ({
   ...(await load<typeof import('@/lib/ai/growth-recommendations')>()),
-  generateGrowthRecommendations: async (input: unknown) => ({
+  generateGrowthRecommendations: vi.fn(async (input: unknown) => ({
     schemaVersion: 1,
     status: 'INSUFFICIENT_DATA',
     failureCode: 'SPARSE',
@@ -38,7 +38,7 @@ vi.mock('@/lib/ai/growth-recommendations', async (load) => ({
     inputHash: 'a'.repeat(64),
     input,
     output: null,
-  }),
+  })),
 }));
 // Licensing is fixed independently of the permission under test. No platform catalog writes.
 vi.mock('@/lib/entitlements', async (load) => ({
@@ -94,6 +94,7 @@ export const draft = (templateId: string) => ({
 export function target(branchId: string = randomUUID()) {
   return {
     branchId,
+    requestId: randomUUID(),
     campaignId: randomUUID(),
     templateId: randomUUID(),
     insightId: randomUUID(),
@@ -104,8 +105,9 @@ type Target = ReturnType<typeof target>;
 
 export const cases = {
   basketHistory: (c, { branchId }) => c.basketHistory({ branchId }),
-  generateBaskets: (c, { branchId }) =>
+  generateBaskets: (c, { branchId, requestId }) =>
     c.generateBaskets({
+      requestId,
       branchId,
       from,
       cutoff,
@@ -120,7 +122,8 @@ export const cases = {
   reviewBasket: (c, { branchId, insightId }) =>
     c.reviewBasket({ branchId, insightId, recommendation: 0, decision: 'REJECT' }),
   growthHistory: (c, { branchId }) => c.growthHistory({ branchId }),
-  generateGrowth: (c, { branchId }) => c.generateGrowth({ branchId, from, cutoff }),
+  generateGrowth: (c, { branchId, requestId }) =>
+    c.generateGrowth({ requestId, branchId, from, cutoff }),
   reviewGrowth: (c, { branchId, insightId }) =>
     c.reviewGrowth({ branchId, insightId, recommendation: 0, decision: 'REJECT' }),
   branches: (c) => c.branches(),
@@ -128,7 +131,8 @@ export const cases = {
   sendPolicy: (c, { branchId }) => c.sendPolicy({ branchId }),
   updateSendPolicy: (c, { branchId }) => c.updateSendPolicy({ branchId, ...settings }),
   resumeSending: (c, { branchId }) => c.resumeSending({ branchId }),
-  approveTemplate: (c, { branchId }) => c.approveTemplate({ branchId, ...template }),
+  approveTemplate: (c, { branchId, requestId }) =>
+    c.approveTemplate({ requestId, branchId, ...template }),
   vouchers: (c, { branchId }) => c.vouchers({ branchId }),
   voucherApprovers: (c, { branchId }) => c.voucherApprovers({ branchId }),
   issueVoucher: (c, { branchId }) =>
@@ -144,7 +148,8 @@ export const cases = {
     }),
   revokeVoucher: (c, { branchId, voucherId }) =>
     c.revokeVoucher({ branchId, voucherId, reason: 'Synthetic revocation' }),
-  createDraft: (c, { branchId, templateId }) => c.createDraft({ branchId, ...draft(templateId) }),
+  createDraft: (c, { branchId, templateId, requestId }) =>
+    c.createDraft({ requestId, branchId, ...draft(templateId) }),
   review: (c, { branchId, campaignId }) => c.review({ branchId, campaignId }),
   approve: (c, { branchId, campaignId }) => c.approve({ branchId, campaignId }),
   preview: (c, { branchId, campaignId }) => c.preview({ branchId, campaignId }),
