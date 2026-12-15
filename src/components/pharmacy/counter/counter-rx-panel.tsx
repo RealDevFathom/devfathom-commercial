@@ -8,8 +8,8 @@ import {
   fileError,
   imageBase64,
   isImageType,
-} from '@/components/pharmacy/dispensing/prescriptions-console';
-import { PRESCRIPTION_DIRECTORY_ID } from '@/components/pharmacy/dispensing/prescription-directory';
+  PRESCRIPTION_DIRECTORY_ID,
+} from '@/components/pharmacy/dispensing/prescription-client';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
