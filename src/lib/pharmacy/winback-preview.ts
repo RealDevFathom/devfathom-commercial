@@ -5,6 +5,10 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { pharmacyCalendarDay } from './business-day';
 import { CHURN_SCORING_POLICY, churnScoreFraction } from './churn-score';
 import { PharmacyInventoryError } from './inventory';
+import { marketingBirthDateCutoff } from './marketing-service';
+import { readTenantMedicineNames } from './medicine-names';
+import { assertPromotableProducts, type PromotableProduct } from './product-class';
+import { whatsappCatalogueMatcher } from './whatsapp/compliance-linter';
 import {
   computeRfmSegments,
   namesDrugContent,
@@ -103,7 +107,14 @@ type ConsentRow = {
  * (approved, STOP wording, no drug, salt, dose or medicine-category content).
  */
 export function pickReviewedOffer(
-  templates: readonly { body: string; approvedByUserId: string; approvedAt: Date | null }[]
+  templates: readonly {
+    body: string;
+    approvedByUserId: string;
+    approvedAt: Date | null;
+    featuredMedicineIds?: readonly string[];
+  }[],
+  namesMedicine: (text: string) => boolean = () => false,
+  featured: readonly PromotableProduct[] = []
 ): ReviewedNonDrugOffer | null {
   for (const template of templates) {
     const offer: ReviewedNonDrugOffer = {
@@ -113,6 +124,8 @@ export function pickReviewedOffer(
     };
     try {
       validateNonDrugOffer(offer);
+      if (namesMedicine(offer.body)) continue;
+      assertPromotableProducts(template.featuredMedicineIds ?? [], featured);
       return offer;
     } catch {
       // An unreviewed or drug-naming template is never offered.
@@ -143,6 +156,7 @@ export type WinBackCustomerInput = {
   active: boolean;
   /** `false` = the customer opted out of messages (STOP); `null` = never asked. */
   whatsappOptIn: boolean | null;
+  dateOfBirth?: Date | null;
   churn: ChurnRow;
   hasDrugPurchase: boolean;
   refillDue: boolean;
@@ -157,8 +171,10 @@ export function buildWinBackList(
   customers: readonly WinBackCustomerInput[],
   consentRows: readonly ConsentRow[],
   offer: ReviewedNonDrugOffer | null,
-  now: Date
+  now: Date,
+  timeZone?: string | null
 ) {
+  const cutoff = marketingBirthDateCutoff(now, timeZone);
   const consent = currentConsent(consentRows, now);
   const facts: RfmCustomerFacts[] = customers.map((customer) => {
     // Opted out, inactive or never opted in: neither consent holds, so neither list has them.
@@ -175,7 +191,10 @@ export function buildWinBackList(
       reminderWhatsAppConsent: reachable && consent(customer.patientId, 'REMINDERS'),
       // Without a reviewed template there is nothing to offer, whatever the consent says.
       marketingWhatsAppConsent:
-        Boolean(offer) && reachable && consent(customer.patientId, 'MARKETING'),
+        Boolean(offer) &&
+        reachable &&
+        (!customer.dateOfBirth || customer.dateOfBirth <= cutoff) &&
+        consent(customer.patientId, 'MARKETING'),
     };
   });
   const actions = planRfmWinBack(facts, rfmConfig(), offer ?? NO_TEMPLATE_PLACEHOLDER);
@@ -262,6 +281,7 @@ function eligibleSql(
   branchId: string,
   minimumScore: number,
   offerAvailable: boolean,
+  birthDateCutoff: string,
   now: Date
 ) {
   return Prisma.sql`
@@ -272,12 +292,15 @@ function eligibleSql(
           WHEN d."hasDrug" THEN
             CASE WHEN r."refillDue" AND ${consentSql('REMINDERS', now)}
               THEN 'REFILL_DUE_UTILITY' END
-          WHEN ${offerAvailable} AND ${consentSql('MARKETING', now)}
+          WHEN ${offerAvailable} AND (p."dateOfBirth" IS NULL OR p."dateOfBirth" <= ${birthDateCutoff}::date)
+            AND ${consentSql('MARKETING', now)}
             THEN 'NON_DRUG_MARKETING'
         END AS kind
       FROM pharmacy_customer_churn_scores c
       JOIN pharmacy_customers cu
         ON cu."organizationId" = c."organizationId" AND cu.id = c."customerId"
+      JOIN pharmacy_patients p
+        ON p."organizationId" = cu."organizationId" AND p.id = cu."patientId"
       CROSS JOIN LATERAL (
         SELECT EXISTS (
           SELECT 1
@@ -288,7 +311,7 @@ function eligibleSql(
             ON m."organizationId" = l."organizationId" AND m.id = l."medicineId"
           WHERE s."organizationId" = c."organizationId"
             AND s."customerId" = c."customerId"
-            AND m."productFamily" <> 'FRONT_SHOP'
+            AND (m."productFamily" <> 'FRONT_SHOP' OR m.rx OR m.restricted OR m.controlled)
         ) AS "hasDrug"
       ) d
       CROSS JOIN LATERAL (
@@ -357,16 +380,37 @@ async function readBoundWinBackPreview(
   }
 
   const templates = await db.pharmacyMarketingTemplate.findMany({
-    where: { organizationId, branchId: input.branchId, channel: 'WHATSAPP' },
-    select: { body: true, approvedByUserId: true, approvedAt: true },
+    where: {
+      organizationId,
+      branchId: input.branchId,
+      channel: 'WHATSAPP',
+      approvedAt: { lte: now },
+    },
+    select: { body: true, approvedByUserId: true, approvedAt: true, featuredMedicineIds: true },
     orderBy: [{ approvedAt: 'desc' }, { id: 'asc' }],
   });
-  const offer = pickReviewedOffer(templates);
+  // The catalogue and featured products can change after owner approval.
+  // Revalidate before counting recipients so paging and actual copy agree.
+  const ids = [...new Set(templates.flatMap((template) => template.featuredMedicineIds ?? []))];
+  const featured = ids.length
+    ? await db.medicine.findMany({
+        where: { organizationId, id: { in: ids } },
+        select: { id: true, productFamily: true, rx: true, restricted: true, controlled: true },
+      })
+    : [];
+  const offer = templates.length
+    ? pickReviewedOffer(
+        templates,
+        whatsappCatalogueMatcher(await readTenantMedicineNames(db, organizationId)),
+        featured
+      )
+    : null;
   const eligible = eligibleSql(
     organizationId,
     input.branchId,
     minimumWinBackScore(config.winBackChurnScore),
     Boolean(offer),
+    marketingBirthDateCutoff(now, input.timeZone).toISOString().slice(0, 10),
     now
   );
 
@@ -393,7 +437,14 @@ async function readBoundWinBackPreview(
   const customerRows = pageIds.length
     ? await db.pharmacyCustomer.findMany({
         where: { organizationId, id: { in: pageIds } },
-        select: { id: true, displayName: true, patientId: true, active: true, whatsappOptIn: true },
+        select: {
+          id: true,
+          displayName: true,
+          patientId: true,
+          active: true,
+          whatsappOptIn: true,
+          patient: { select: { dateOfBirth: true } },
+        },
       })
     : [];
   const consentRows: ConsentRow[] = customerRows.length
@@ -426,7 +477,7 @@ async function readBoundWinBackPreview(
         ON m."organizationId" = l."organizationId" AND m.id = l."medicineId"
       WHERE s."organizationId" = ${organizationId}
         AND s."customerId" = ANY(${pageIds}::text[])
-        AND m."productFamily" <> 'FRONT_SHOP'
+        AND (m."productFamily" <> 'FRONT_SHOP' OR m.rx OR m.restricted OR m.controlled)
     `);
     for (const row of drug) drugCustomers.add(row.customerId);
     const subscriptions = await db.pharmacyRefillSubscription.findMany({
@@ -458,6 +509,7 @@ async function readBoundWinBackPreview(
             patientId: customer.patientId,
             active: customer.active,
             whatsappOptIn: customer.whatsappOptIn,
+            dateOfBirth: customer.patient?.dateOfBirth,
             churn,
             hasDrugPurchase: drugCustomers.has(customer.id),
             refillDue: refillDue.has(customer.id),
@@ -465,7 +517,7 @@ async function readBoundWinBackPreview(
         ]
       : [];
   });
-  const pageActions = buildWinBackList(inputs, consentRows, offer, now);
+  const pageActions = buildWinBackList(inputs, consentRows, offer, now, input.timeZone);
 
   const lastPurchase = new Map<string, Date>();
   if (pageActions.length) {
