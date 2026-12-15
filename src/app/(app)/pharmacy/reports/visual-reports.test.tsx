@@ -49,6 +49,90 @@ it('compares recorded sales against an empty prior period and opens the selected
   }
 });
 
+it('hides cached sales and payment comparisons after a failed refetch and allows retry', () => {
+  const retrySales = vi.fn();
+  read.mockImplementation(({ chart, previous }) => {
+    const key = previous ? '2026-11-23' : '2026-11-24';
+    const amount = previous ? 500 : 1000;
+    return {
+      isError: previous,
+      refetch: previous && chart === 'salesDay' ? retrySales : vi.fn(),
+      data: {
+        period: { from: key, to: key },
+        rows: [{ key, label: key, amount, value: amount, base: 0, excluded: 0 }],
+      },
+    };
+  });
+  render(
+    <VisualReports
+      initialPeriod={{ from: '2026-11-24', to: '2026-11-24' }}
+      initialReport="Sales"
+      branches={[]}
+      currency="PKR"
+      today="2026-11-24"
+    />
+  );
+  expect(screen.getAllByText('Comparison unavailable')).toHaveLength(2);
+  const figure = screen.getByRole('figure', { name: 'Sales by day' });
+  fireEvent.click(within(figure).getByText('Chart values and details'));
+  expect(within(figure).queryByText('Previous period')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry comparison' }));
+  expect(retrySales).toHaveBeenCalledOnce();
+});
+
+const comparisonReports = {
+  Collected: ['Customers and credit', 'creditDay'],
+  'Completed sales': ['Purchasing', 'purchaseDay'],
+  'Net purchases': ['Purchasing', 'purchaseDay'],
+  Refunds: ['Imported history', 'importedDay'],
+} as const;
+
+it.each<[keyof typeof comparisonReports, string, string, string]>([
+  ['Collected', 'empty current', 'PKR 0.00', 'Down PKR 8.00'],
+  ['Collected', 'empty previous', 'PKR 8.00', 'Up PKR 8.00'],
+  ['Completed sales', 'empty current', 'PKR 0.00', 'Down PKR 8.00'],
+  ['Completed sales', 'empty previous', 'PKR 8.00', 'Up PKR 8.00'],
+  ['Collected', 'cached previous error', 'PKR 8.00', 'Comparison unavailable'],
+  ['Collected', 'missing previous', 'PKR 8.00', 'Comparison unavailable'],
+  ['Completed sales', 'PKR current and USD previous', 'PKR 8.00', 'Comparison unavailable'],
+  ['Net purchases', 'empty current and USD previous', 'PKR 0.00', 'Comparison unavailable'],
+  ['Refunds', 'empty current', '—', 'Comparison unavailable'],
+  ['Refunds', 'empty previous', 'PKR 8.00', 'Comparison unavailable'],
+])('compares %s with %s data', (label, scenario, value, delta) => {
+  const [report, mainChart] = comparisonReports[label];
+  read.mockImplementation(({ chart, previous }) => {
+    if (previous && scenario === 'missing previous') return { data: undefined, isError: true };
+    const key = previous ? '2026-11-23' : '2026-11-24';
+    const empty = scenario.startsWith(previous ? 'empty previous' : 'empty current');
+    const currency = previous && scenario.endsWith('USD previous') ? 'USD' : 'PKR';
+    const rows =
+      chart !== mainChart || empty
+        ? []
+        : [{ key, label: key, amount: 1000, value: 1000, base: 800, excluded: 0 }];
+    return {
+      isError: previous && scenario === 'cached previous error',
+      data: {
+        period: { from: key, to: key },
+        postedCurrencies: chart === 'purchaseDay' && rows.length ? [currency] : [],
+        rows,
+      },
+    };
+  });
+  render(
+    <VisualReports
+      initialReport={report}
+      initialPeriod={{ from: '2026-11-24', to: '2026-11-24' }}
+      branches={[]}
+      currency="PKR"
+      today="2026-11-24"
+    />
+  );
+  const heading = screen.getByText(label, { selector: '[data-slot="stat"] > div' });
+  const stat = within(heading.parentElement!);
+  expect(stat.getByText(value, { selector: 'div' })).toBeVisible();
+  expect(stat.getByText(delta)).toBeVisible();
+});
+
 it('reserves the chart area for each independently loading panel', () => {
   read.mockReturnValue({ data: undefined, isError: false });
   render(<VisualReports initialReport="Sales" branches={[]} currency="PKR" today="2026-11-24" />);
