@@ -3,13 +3,35 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { currentPharmacyBusinessDate } from './business-day-clock';
 import type { LedgerScope } from './stock-ledger';
-import { applyPharmacyTender, refundPharmacyTender, saleTotalMinor } from './settlement';
+import { refundPharmacyTenderRouted } from './refund-entry';
+import { applyPharmacyTender, saleTotalMinor } from './settlement';
+import { pricePrepaidSale } from './prepaid-discount';
+import { PREPAID_PROVIDER } from './prepaid-tiers';
 import { changeSaleStatus, returnSaleLine } from './sales';
 import { quarantinePart } from './inventory-operations';
 import { releaseOrderReservations } from './customer-ordering';
+import { lockStockBalances } from './stock-lock-order';
 
 export class PharmacyDeliveryError extends Error {}
+
+/**
+ * DEV-943: the drawer day a remittance or returned-cash refund books on. Without a client
+ * date it is today on the caller's own organisation clock (the day the counter stamps and
+ * the close opens on), never the UTC day: 00:00–04:59 PKT is already the next shop day.
+ * DEV-958A: on the branch's clock, so a branch whose day ends at 05:00 books 00:30 on the
+ * day before, on the drawer opened that day.
+ */
+async function drawerBusinessDate(
+  db: ScopedDb,
+  scope: { organizationId: string; branchId: string },
+  input: { deviceId?: string; businessDate?: Date }
+): Promise<Date | undefined> {
+  if (input.businessDate || !input.deviceId) return input.businessDate;
+  // DEV-958A: on the branch's clock, whose day ends at its "day ends at" hour.
+  return currentPharmacyBusinessDate(db, scope);
+}
 
 export const deliveryCommandInput = z
   .object({
@@ -30,6 +52,12 @@ export const deliveryCommandInput = z
     deviceId: z.string().min(1).max(128).optional(),
     businessDate: z.date().optional(),
     quarantineLocationId: z.string().min(1).max(128).optional(),
+    // DEV-647 / DEV-786: a physical return that refunds cash or returns a completed sale needs
+    // the manager's or owner's own PIN.
+    managerPin: z
+      .string()
+      .regex(/^\d{4,8}$/)
+      .optional(),
   })
   .strict();
 type Evidence = { action: string; amountMinor: number | null };
@@ -56,6 +84,12 @@ export function deliveryTotals(rows: Evidence[]) {
     physicallyReturned: rows.some((row) => row.action === 'PHYSICAL_RETURN'),
   };
 }
+function assertDeliveryFulfillment(fulfillment: string, action: Command['action']) {
+  if (fulfillment !== 'DELIVER' && ['REFUSED', 'FAILED', 'PHYSICAL_RETURN'].includes(action)) {
+    throw new PharmacyDeliveryError('INVALID_FULFILLMENT');
+  }
+}
+
 export function validateDeliveryCommand(
   order: {
     status: string;
@@ -69,6 +103,7 @@ export function validateDeliveryCommand(
   input: Command,
   actorId: string
 ) {
+  assertDeliveryFulfillment(order.fulfillment, input.action);
   const totals = deliveryTotals(rows);
   if (
     !['READY_FOR_COLLECTION', 'OUT_FOR_DELIVERY', 'COMPLETED'].includes(order.status) ||
@@ -126,8 +161,22 @@ export function validateDeliveryCommand(
 export async function recordDeliveryCommand(
   db: ScopedDb,
   scope: LedgerScope,
-  input: z.infer<typeof deliveryCommandInput>
+  input: z.infer<typeof deliveryCommandInput>,
+  /**
+   * DEV-647 / DEV-786: refunds and returns of a completed sale need a manager or owner.
+   * Without an authorizer, neither runs.
+   */
+  options: {
+    authorizeRefund?: () => Promise<void>;
+    /** DEV-821: whether the actor is a manager or owner, who may use any open till. */
+    actorIsManager?: boolean;
+  } = {}
 ) {
+  // DEV-821: a COD remit goes only into a till the actor runs, unless a manager or owner.
+  const drawerOperator = {
+    kind: 'COUNTER',
+    actorIsManager: options.actorIsManager === true,
+  } as const;
   deliveryCommandInput.parse(input);
   if (input.branchId !== scope.branchId) throw new PharmacyDeliveryError('ORDER_NOT_FOUND');
   const [restriction] = await db.$queryRaw<{ branchId: string | null }[]>(
@@ -147,38 +196,61 @@ export async function recordDeliveryCommand(
       deliveryEvidence: { orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }] },
       counterSale: {
         include: {
-          lines: { include: { allocations: true, returnLines: true } },
+          lines: {
+            include: {
+              medicine: { select: { rx: true, restricted: true, controlled: true } },
+              allocations: { include: { lot: { select: { unitCostMinor: true } } } },
+              returnLines: true,
+            },
+          },
           tenders: { include: { refunds: true } },
         },
       },
     },
   });
   if (!order) throw new PharmacyDeliveryError('ORDER_NOT_FOUND');
+  assertDeliveryFulfillment(order.fulfillment, input.action);
   const fingerprint = createHash('sha256')
-    .update(JSON.stringify({ ...input, actorId: scope.actorId }))
+    // The PIN is a credential, not part of the command: replays need not repeat it.
+    .update(JSON.stringify({ ...input, managerPin: undefined, actorId: scope.actorId }))
     .digest('hex');
   const prior = order.deliveryEvidence.find((row) => row.requestKey === input.requestKey);
   if (prior) {
     if (prior.fingerprint !== fingerprint) throw new PharmacyDeliveryError('IDEMPOTENCY_CONFLICT');
     return { evidence: prior, totals: deliveryTotals(order.deliveryEvidence), replayed: true };
   }
+  // DEV-863: the rider collects and remits the bill after the customer's prepaid tier discount.
+  // The first collection freezes it under the customer lock; from then on nothing reprices the
+  // bill, so later prepaid activity cannot make the collected cash wrong.
+  const collected = order.deliveryEvidence.some((row) => row.action === 'COLLECT');
+  const counterSale =
+    order.counterSale && !collected
+      ? await pricePrepaidSale(db, order.counterSale, input.action === 'COLLECT')
+      : order.counterSale;
   const totals = validateDeliveryCommand(
-    { ...order, expectedMinor: order.counterSale ? saleTotalMinor(order.counterSale.lines) : 0 },
+    { ...order, expectedMinor: counterSale ? saleTotalMinor(counterSale.lines) : 0 },
     order.deliveryEvidence,
     input,
     scope.actorId
   );
   if (input.action === 'REMIT') {
-    if (!input.deviceId || !input.businessDate) throw new PharmacyDeliveryError('DRAWER_REQUIRED');
-    await applyPharmacyTender(db, scope, {
-      saleId: order.counterSaleId!,
-      deviceId: input.deviceId,
-      businessDate: input.businessDate,
-      type: 'CASH',
-      amountMinor: input.amountMinor!,
-      cashReceivedMinor: input.amountMinor!,
-      idempotencyKey: `cod:${order.id}:${input.requestKey}`,
-    });
+    const businessDate = await drawerBusinessDate(db, scope, input);
+    if (!input.deviceId || !businessDate) throw new PharmacyDeliveryError('DRAWER_REQUIRED');
+    await applyPharmacyTender(
+      db,
+      scope,
+      {
+        saleId: order.counterSaleId!,
+        deviceId: input.deviceId,
+        businessDate,
+        type: 'CASH',
+        amountMinor: input.amountMinor!,
+        cashReceivedMinor: input.amountMinor!,
+        idempotencyKey: `cod:${order.id}:${input.requestKey}`,
+      },
+      undefined,
+      { drawerOperator, prepaidPricingFrozen: collected }
+    );
   }
   if (input.action === 'PHYSICAL_RETURN') {
     if (order.counterSaleId) {
@@ -199,29 +271,62 @@ export async function recordDeliveryCommand(
       if (!sale) throw new PharmacyDeliveryError('ORDER_NOT_FOUND');
       // Returning custody is not permission to erase tender history. Refund actual cash first.
       if (sale.status === 'OPEN' && sale.tenders.length) {
-        if (sale.tenders.some((tender) => tender.type !== 'CASH'))
+        // DEV-863: a prepaid wallet tender is restored to the customer's balance below.
+        if (
+          sale.tenders.some(
+            (tender) => tender.type !== 'CASH' && tender.provider !== PREPAID_PROVIDER
+          )
+        )
           throw new PharmacyDeliveryError('PAYMENT_RECONCILIATION_REQUIRED');
-        if (!input.deviceId || !input.businessDate)
-          throw new PharmacyDeliveryError('DRAWER_REQUIRED');
+        const businessDate = await drawerBusinessDate(db, scope, input);
+        if (!input.deviceId || !businessDate) throw new PharmacyDeliveryError('DRAWER_REQUIRED');
+        const refundDue = sale.tenders.some(
+          (tender) =>
+            tender.amountMinor > tender.refunds.reduce((n, refund) => n + refund.amountMinor, 0)
+        );
+        if (refundDue) {
+          if (!options.authorizeRefund)
+            throw new PharmacyDeliveryError('REFUND_AUTHORIZATION_REQUIRED');
+          await options.authorizeRefund();
+        }
         for (const tender of sale.tenders) {
           const remaining =
             tender.amountMinor - tender.refunds.reduce((n, refund) => n + refund.amountMinor, 0);
           if (remaining > 0)
-            await refundPharmacyTender(db, scope, {
-              originalTenderId: tender.id,
-              deviceId: input.deviceId,
-              businessDate: input.businessDate,
-              amountMinor: remaining,
-              reason: `Physical failed-delivery return: ${input.reference}`,
-              idempotencyKey: `delivery-cancel:${order.id}:${tender.id}`,
-            });
+            await refundPharmacyTenderRouted(
+              db,
+              scope,
+              {
+                originalTenderId: tender.id,
+                deviceId: input.deviceId,
+                businessDate,
+                amountMinor: remaining,
+                reason: `Physical failed-delivery return: ${input.reference}`,
+                idempotencyKey: `delivery-cancel:${order.id}:${tender.id}`,
+              },
+              // Reached only after the manager/owner refund authorization above.
+              { drawerOperator: { kind: 'COUNTER', actorIsManager: true } },
+              // Only cash and prepaid tenders get here (any other tender is refused above), so
+              // no provider is ever asked.
+              null
+            );
         }
       }
       if (sale.status === 'COMPLETED') {
         if (!input.quarantineLocationId) throw new PharmacyDeliveryError('QUARANTINE_REQUIRED');
-        for (const line of sale.lines) {
-          const units =
-            line.canonicalUnits - line.returnLines.reduce((n, row) => n + row.canonicalUnits, 0);
+        const unreturned = sale.lines.map((line) => ({
+          line,
+          units:
+            line.canonicalUnits - line.returnLines.reduce((n, row) => n + row.canonicalUnits, 0),
+        }));
+        // DEV-786: returning a completed sale reverses it like a refund, so it needs the same
+        // manager-or-owner PIN before any stock or refund liability moves.
+        if (unreturned.some(({ units }) => units)) {
+          if (!options.authorizeRefund)
+            throw new PharmacyDeliveryError('REFUND_AUTHORIZATION_REQUIRED');
+          await options.authorizeRefund();
+        }
+        for (const { line, units } of unreturned) {
           if (units)
             await returnSaleLine(db, scope, {
               saleLineId: line.id,
@@ -234,7 +339,7 @@ export async function recordDeliveryCommand(
             });
         }
       } else if (sale.status === 'OPEN') {
-        await changeSaleStatus(db, scope, sale.id, 'void', 'Failed delivery physically returned');
+        const movements = new Map<string, { stockLocationId: string }>();
         for (const line of sale.lines)
           for (const allocation of line.allocations) {
             const movement = await db.pharmacyStockMovement.findFirst({
@@ -245,12 +350,41 @@ export async function recordDeliveryCommand(
               },
             });
             if (!movement) throw new PharmacyDeliveryError('RESERVATION_UNAVAILABLE');
+            movements.set(allocation.id, movement);
+          }
+        // DEV-825: the void puts the units back AVAILABLE and the quarantine moves
+        // them on, so lock every balance both touch first, in the global key order.
+        await lockStockBalances(
+          db,
+          scope,
+          sale.lines.flatMap((line) =>
+            line.allocations.flatMap((allocation) =>
+              (['AVAILABLE', 'QUARANTINE'] as const).map((disposition) => ({
+                inventoryLotId: allocation.inventoryLotId,
+                stockLocationId: movements.get(allocation.id)!.stockLocationId,
+                disposition,
+              }))
+            )
+          )
+        );
+        await changeSaleStatus(
+          db,
+          scope,
+          sale.id,
+          'void',
+          { kind: 'FAILED_DELIVERY_RETURN' },
+          'Failed delivery physically returned'
+        );
+        for (const line of sale.lines)
+          for (const allocation of line.allocations) {
+            const movement = movements.get(allocation.id)!;
             await quarantinePart(db, scope, {
               inventoryLotId: allocation.inventoryLotId,
               stockLocationId: movement.stockLocationId,
               units: allocation.canonicalUnits,
               reason: 'Physical delivery return pending inspection',
               idempotencyKeyPrefix: `delivery-quarantine:${order.id}:${allocation.id}`,
+              hold: 'DELIVERY_RETURN',
             });
           }
       } else throw new PharmacyDeliveryError('INVALID_STATE');
@@ -265,11 +399,18 @@ export async function recordDeliveryCommand(
         orderBy: [{ inventoryLotId: 'asc' }, { stockLocationId: 'asc' }, { id: 'asc' }],
       });
       if (!reservations.length) throw new PharmacyDeliveryError('RESERVATION_UNAVAILABLE');
-      for (const reservation of reservations) {
-        await db.$queryRaw(
-          Prisma.sql`SELECT id FROM pharmacy_stock_balances WHERE "organizationId"=${scope.organizationId} AND "branchId"=${scope.branchId} AND "inventoryLotId"=${reservation.inventoryLotId} AND "stockLocationId"=${reservation.stockLocationId} FOR UPDATE`
-        );
-      }
+      // DEV-825: every balance the quarantine moves touch, locked once in key order.
+      await lockStockBalances(
+        db,
+        scope,
+        reservations.flatMap((reservation) =>
+          (['AVAILABLE', 'QUARANTINE'] as const).map((disposition) => ({
+            inventoryLotId: reservation.inventoryLotId,
+            stockLocationId: reservation.stockLocationId,
+            disposition,
+          }))
+        )
+      );
       await releaseOrderReservations(db, scope, order.id);
       for (const reservation of reservations)
         await quarantinePart(db, scope, {
@@ -278,6 +419,7 @@ export async function recordDeliveryCommand(
           units: reservation.reservedUnits,
           reason: 'Physical delivery return pending inspection',
           idempotencyKeyPrefix: `delivery-quarantine:${order.id}:${reservation.id}`,
+          hold: 'DELIVERY_RETURN',
         });
     }
   }

@@ -4,13 +4,16 @@ import { createHash } from 'node:crypto';
 import { Prisma, type PharmacyCampaignDeliveryEvent } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { lockCustomerConsent } from './consent-writer';
+import { whatsappMarketingPause } from './whatsapp/account-quality';
 import {
+  lintMarketingBody,
   marketingConsent,
   requireCaptureWindow,
   reviewMarketingCampaign,
   MarketingWorkflowError,
   type MarketingScope,
 } from './marketing-service';
+import { marketingPolicyCapReason, readMarketingSendPolicy } from './marketing-send-policy';
 import { z } from 'zod';
 
 export const sandboxDispatchInput = z
@@ -163,8 +166,9 @@ export async function reserveSandboxAttempt(
   if (campaign.status !== 'CAPTURED')
     throw new MarketingWorkflowError('Capture the approved campaign first.');
   let reason: string | null = await marketingConsent(db, scope, capture.customerId, now);
+  const policy = await readMarketingSendPolicy(db, scope.organizationId);
   try {
-    requireCaptureWindow(campaign, scope, now);
+    requireCaptureWindow(campaign, scope, now, policy);
   } catch (error) {
     if (!(error instanceof MarketingWorkflowError)) throw error;
     reason = 'WINDOW_CLOSED';
@@ -180,6 +184,17 @@ export async function reserveSandboxAttempt(
     },
   });
   if (others >= frequencyCap.max) reason = 'FREQUENCY_CAP';
+  if (!reason)
+    reason = await marketingPolicyCapReason(
+      db,
+      scope.organizationId,
+      capture.customerId,
+      policy,
+      now,
+      capture.id
+    );
+  // A quality or block-rate auto-pause suppresses every attempt until an owner resumes.
+  if (policy.pausedAt) reason = 'MARKETING_PAUSED';
   const attempt = await db.pharmacyCampaignDispatchAttempt.create({
     data: {
       organizationId: scope.organizationId,
@@ -227,6 +242,12 @@ export async function dispatchSandboxCampaign(
 ) {
   const input = sandboxDispatchInput.parse(raw);
   const captures = await transaction(async (db, scope) => {
+    // DEV-22: a WhatsApp account block or quality flag pauses every marketing send.
+    const pause = await whatsappMarketingPause(db, scope.organizationId, now);
+    if (pause.paused)
+      throw new MarketingWorkflowError(
+        `Marketing sends are paused: WhatsApp reported ${pause.reason}. Review or appeal the account first.`
+      );
     const rows = await db.pharmacyCampaignCapture.findMany({
       where: {
         organizationId: scope.organizationId,
@@ -238,6 +259,12 @@ export async function dispatchSandboxCampaign(
       take: 501,
     });
     if (rows.length > 500) throw new MarketingWorkflowError('Sandbox audience exceeds the limit.');
+    // Capture may predate a catalogue update. Check the immutable copy once
+    // per dispatch (including retries), before reserving any recipient attempt.
+    if (rows.length) {
+      const { template } = await reviewMarketingCampaign(db, scope, input.campaignId);
+      await lintMarketingBody(db, template.body, 'MARKETING_CAMPAIGN', input.campaignId);
+    }
     return rows;
   });
   for (const capture of captures) {

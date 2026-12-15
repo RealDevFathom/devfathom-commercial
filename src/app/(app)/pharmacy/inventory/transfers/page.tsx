@@ -1,6 +1,10 @@
+import { approvalSecretKindFor } from '@/lib/approval-authenticator';
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { redirect } from 'next/navigation';
 
+import { BranchAssignmentRequired } from '@/components/pharmacy/inventory/branch-assignment-required';
 import {
   ALLOCATE_ROWS,
   TransferAllocateForm,
@@ -21,16 +25,24 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { Stat } from '@/components/ui/stat';
+import { StatusPill } from '@/components/ui/status-pill';
+import { can, subjectFromSession } from '@/lib/abac';
 import { hasModule } from '@/lib/entitlements';
+import { soloOwnerApprovalAllowed } from '@/lib/pharmacy/purchase-approval';
+import { writeOffWitnessOptions } from '@/lib/pharmacy/write-off-witness';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
-import { pharmacyInventoryRouter } from '@/server/routers/pharmacy-inventory';
+import {
+  admittedInventoryBranchIds,
+  pharmacyInventoryRouter,
+} from '@/server/routers/pharmacy-inventory';
 import { createTRPCContext } from '@/server/trpc';
+import { batchPhrase } from '@/lib/pharmacy/unrecorded-batch';
 
 export const metadata: Metadata = { title: 'Stock transfers' };
 
 const route = '/pharmacy/inventory/transfers';
 const header = {
-  eyebrow: 'Pharmacy operations · INV-07',
+  eyebrow: 'Pharmacy operations',
   heading: 'Stock transfers',
   description:
     'Allocate, approve, dispatch and receive stock between branches, with a printed slip.',
@@ -60,6 +72,8 @@ function Empty({ children }: { children: React.ReactNode }) {
 
 const SUCCESS: Record<TransferAction, string> = {
   allocate: 'Transfer allocated. A colleague must approve it before dispatch.',
+  'allocate-request':
+    'Transfer request allocated. A colleague must approve it before dispatch; nothing has moved yet.',
   approve: 'Transfer approved. Print the packing slip and dispatch it.',
   dispatch: 'Transfer dispatched. The stock is now in transit.',
   receive: 'Transfer received and closed.',
@@ -73,9 +87,19 @@ export default async function PharmacyTransfersPage({
   const query = await searchParams;
   const ctx = await tenantContext();
   const moduleEnabled = ctx ? hasModule(ctx.entitlements, 'pharmacy-inventory') : false;
-  if (!ctx?.session?.user || !moduleEnabled) {
+  // PR J (#979): the page checks the permission the board and its actions need,
+  // not just the module, so a counter-only role is told why instead of erroring.
+  const permitted =
+    moduleEnabled && ctx?.session?.user
+      ? await can(subjectFromSession(ctx.session.user), 'pharmacy:inventory', undefined, {
+          db: ctx.db,
+          source: 'TRPC',
+          ip: ctx.requestMeta.ip,
+        }).catch(() => false)
+      : false;
+  if (!ctx?.session?.user || !moduleEnabled || !permitted) {
     return (
-      <main className="min-w-0 space-y-6">
+      <div className="min-w-0 space-y-6">
         <PageHeader {...header} />
         <SectionCard title={moduleEnabled ? 'Permission required' : 'Inventory module unavailable'}>
           <p className="text-sm text-text-muted">
@@ -84,7 +108,7 @@ export default async function PharmacyTransfersPage({
               : 'Enable Pharmacy Inventory in workspace modules to move stock between branches.'}
           </p>
         </SectionCard>
-      </main>
+      </div>
     );
   }
 
@@ -95,10 +119,24 @@ export default async function PharmacyTransfersPage({
     orderBy: { name: 'asc' },
     select: { id: true, name: true, city: true },
   });
-  const branch = branches.find((item) => item.id === query.branch) ?? branches[0] ?? null;
+  // DEV-660: the gated stock reads admit only a branch the actor is assigned to (or
+  // any branch, for a verified tenant ADMIN), so only those branches are offered.
+  // `branches` still names the other side of a transfer.
+  const admitted = await admittedInventoryBranchIds(ctx);
+  const workingBranches = branches.filter((item) => admitted.has(item.id));
+  const branch =
+    workingBranches.find((item) => item.id === query.branch) ?? workingBranches[0] ?? null;
+  if (!branch && branches.length > 0) {
+    return (
+      <div className="min-w-0 space-y-6">
+        <PageHeader {...header} />
+        <BranchAssignmentRequired canAssign={ctx.session.user.role === 'ADMIN'} />
+      </div>
+    );
+  }
   if (!branch) {
     return (
-      <main className="min-w-0 space-y-6">
+      <div className="min-w-0 space-y-6">
         <PageHeader {...header} />
         <SectionCard title="Create an active branch first">
           <p className="text-sm text-text-muted">
@@ -111,52 +149,67 @@ export default async function PharmacyTransfersPage({
             Review workspace setup
           </Link>
         </SectionCard>
-      </main>
+      </div>
     );
   }
 
   const caller = pharmacyInventoryRouter.createCaller(ctx);
-  const [transfers, balances, destinationLocations, witnesses] = await Promise.all([
-    caller.transferBoard({ branchId: branch.id }),
-    ctx.db.pharmacyStockBalance.findMany({
-      where: {
-        organizationId,
-        branchId: branch.id,
-        disposition: 'AVAILABLE',
-        onHandUnits: { gt: 0 },
-      },
-      orderBy: [{ lot: { batch: { expiresAt: 'asc' } } }],
-      include: {
-        location: { select: { name: true } },
-        lot: {
-          select: {
-            id: true,
-            batch: {
-              select: {
-                batchNumber: true,
-                expiresAt: true,
-                medicine: { select: { productName: true, brandName: true } },
+  // DEV-660: the gated read admits the branch (and, for a tenant ADMIN without an
+  // assignment, writes the exception's audit row) before any direct stock read.
+  const transfers = await caller.transferBoard({ branchId: branch.id });
+  // DEV-908: the owner's switch. Display only; every allocation re-checks it.
+  const transferSwitch = await caller.branchTransferSettings();
+  const [balances, destinationLocations, witnessOptions, soloApprover, approvalKind] =
+    await Promise.all([
+      ctx.db.pharmacyStockBalance.findMany({
+        where: {
+          organizationId,
+          branchId: branch.id,
+          disposition: 'AVAILABLE',
+          onHandUnits: { gt: 0 },
+        },
+        orderBy: [{ lot: { batch: { expiresAt: 'asc' } } }],
+        include: {
+          location: { select: { name: true } },
+          lot: {
+            select: {
+              id: true,
+              batch: {
+                select: {
+                  batchNumber: true,
+                  expiresAt: true,
+                  medicine: { select: { productName: true, brandName: true } },
+                },
               },
             },
           },
         },
-      },
-    }),
-    ctx.db.pharmacyStockLocation.findMany({
-      where: { organizationId, active: true, branchId: { not: branch.id } },
-      orderBy: { name: 'asc' },
-      select: { id: true, name: true, branchId: true },
-    }),
-    ctx.db.user.findMany({
-      where: { organizationId, status: 'ACTIVE', id: { not: currentUserId } },
-      orderBy: { name: 'asc' },
-      select: { id: true, name: true, title: true },
-    }),
-  ]);
+      }),
+      ctx.db.pharmacyStockLocation.findMany({
+        where: { organizationId, active: true, branchId: { not: branch.id } },
+        orderBy: { name: 'asc' },
+        select: { id: true, name: true, branchId: true },
+      }),
+      // DEV-628: a shortfall is witnessed like a write-off, so offer only people the
+      // receipt will accept: colleagues assigned to this branch with a PIN, or the
+      // solo owner/pharmacist themself.
+      writeOffWitnessOptions(ctx.db, {
+        organizationId,
+        branchId: branch.id,
+        actorId: currentUserId,
+      }),
+      // Solo-pharmacy rule: a sole owner approves their own allocation with a fresh PIN.
+      // Display only; the approval procedure re-checks it on the server.
+      soloOwnerApprovalAllowed(ctx.db, organizationId, currentUserId, branch.id).catch(() => false),
+      approvalSecretKindFor(ctx.db, organizationId),
+    ]);
+  const witnesses = witnessOptions.soloSelfWitness
+    ? [{ id: currentUserId, name: 'You (solo witness)', title: null }]
+    : witnessOptions.witnesses;
   const branchNames = new Map(branches.map((item) => [item.id, item.name]));
   const stock = balances.map((balance) => ({
     value: `${balance.inventoryLotId}:${balance.stockLocationId}`,
-    label: `${balance.lot.batch.medicine.brandName ?? balance.lot.batch.medicine.productName} · batch ${balance.lot.batch.batchNumber} · ${balance.location.name} · ${balance.onHandUnits} units`,
+    label: `${balance.lot.batch.medicine.brandName ?? balance.lot.batch.medicine.productName} · ${batchPhrase(balance.lot.batch.batchNumber, 'batch')} · ${balance.location.name} · ${balance.onHandUnits} units`,
   }));
   const destinations = destinationLocations
     .filter((location) => branchNames.has(location.branchId))
@@ -180,8 +233,16 @@ export default async function PharmacyTransfersPage({
       const transferId = String(data.get('transferId') ?? '').trim();
       if (action === 'allocate')
         await actionCaller.allocateTransfer(allocateInput(data, ALLOCATE_ROWS));
-      else if (action === 'approve') await actionCaller.approveTransfer({ branchId, transferId });
-      else if (action === 'dispatch')
+      else if (action === 'allocate-request')
+        await actionCaller.allocateRequestedTransfer({ branchId, transferId });
+      else if (action === 'approve') {
+        const soloPin = String(data.get('soloPin') ?? '').trim();
+        await actionCaller.approveTransfer({
+          branchId,
+          transferId,
+          ...(soloPin ? { soloPin } : {}),
+        });
+      } else if (action === 'dispatch')
         await actionCaller.dispatchTransfer({
           branchId,
           transferId,
@@ -196,8 +257,33 @@ export default async function PharmacyTransfersPage({
     }
   }
 
+  /** DEV-908: the owner switches recorded branch transfers on or off. */
+  async function setSwitch(data: FormData) {
+    'use server';
+    const branchId = String(data.get('branchId') ?? '').trim();
+    const enabled = String(data.get('enabled') ?? '') === 'true';
+    let destination: string;
+    try {
+      const actionCtx = await tenantContext();
+      if (!actionCtx?.session?.user)
+        throw new Error('Your session expired. Sign in and try again.');
+      await pharmacyInventoryRouter.createCaller(actionCtx).setBranchTransfersEnabled({ enabled });
+      destination = url(
+        branchId,
+        enabled ? 'Branch transfers switched on.' : 'Branch transfers switched off.'
+      );
+    } catch (error) {
+      destination = url(
+        branchId,
+        error instanceof Error ? error.message : 'The setting could not be changed.',
+        'error'
+      );
+    }
+    redirect(destination);
+  }
+
   return (
-    <main className="min-w-0 space-y-6">
+    <div className="min-w-0 space-y-6">
       <PageHeader
         {...header}
         actions={
@@ -221,13 +307,13 @@ export default async function PharmacyTransfersPage({
         <form className="flex flex-wrap items-end gap-3" method="get">
           <label className="min-w-64 flex-1 text-sm text-text-body">
             Branch
-            <select className={selectClass} defaultValue={branch.id} name="branch">
-              {branches.map((item) => (
+            <StudioSelect className={selectClass} defaultValue={branch.id} name="branch">
+              {workingBranches.map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.name} · {item.city}
                 </option>
               ))}
-            </select>
+            </StudioSelect>
           </label>
           <Button type="submit" variant="secondary">
             Open branch
@@ -235,7 +321,41 @@ export default async function PharmacyTransfersPage({
         </form>
       </SectionCard>
 
-      <section aria-label="Transfer summary" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <SectionCard eyebrow="Owner setting" title="Branch transfers">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-1 text-sm text-text-muted">
+            <StatusPill
+              label={transferSwitch.enabled ? 'On' : 'Off'}
+              status={transferSwitch.enabled ? 'active' : 'pending'}
+            />
+            <p>
+              Moves stock between this pharmacy&apos;s own licensed branches, recorded at both ends.
+              Controlled drugs are never transferred.
+            </p>
+            {transferSwitch.canChange ? null : <p>Only the owner can change this setting.</p>}
+          </div>
+          {transferSwitch.canChange ? (
+            <form action={setSwitch}>
+              <input name="branchId" type="hidden" value={branch.id} />
+              <input
+                name="enabled"
+                type="hidden"
+                value={transferSwitch.enabled ? 'false' : 'true'}
+              />
+              <Button type="submit" variant={transferSwitch.enabled ? 'outline' : 'default'}>
+                {transferSwitch.enabled ? 'Switch off' : 'Switch on'}
+              </Button>
+            </form>
+          ) : null}
+        </div>
+      </SectionCard>
+
+      <section aria-label="Transfer summary" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+        <Stat
+          label="Requested"
+          sub="Outbound, to allocate"
+          value={outbound.filter((t) => t.status === 'DRAFT').length}
+        />
         <Stat
           label="Awaiting approval"
           sub="Outbound, second person"
@@ -259,7 +379,11 @@ export default async function PharmacyTransfersPage({
       </section>
 
       <SectionCard eyebrow="Allocate → approve → dispatch" title="Send stock">
-        {stock.length && destinations.length ? (
+        {!transferSwitch.enabled ? (
+          <Empty>
+            Branch transfers are switched off. Stock already in transit can still be received.
+          </Empty>
+        ) : stock.length && destinations.length ? (
           <TransferAllocateForm
             action={perform}
             branchId={branch.id}
@@ -280,6 +404,7 @@ export default async function PharmacyTransfersPage({
           <div className="space-y-3">
             {inbound.map((transfer) => (
               <TransferCard
+                approvalKind={approvalKind}
                 action={perform}
                 branchId={branch.id}
                 currentUserId={currentUserId}
@@ -299,10 +424,12 @@ export default async function PharmacyTransfersPage({
           <div className="space-y-3">
             {outbound.map((transfer) => (
               <TransferCard
+                approvalKind={approvalKind}
                 action={perform}
                 branchId={branch.id}
                 currentUserId={currentUserId}
                 key={transfer.id}
+                soloApprover={soloApprover}
                 transfer={transfer}
                 witnesses={witnesses}
               />
@@ -312,6 +439,6 @@ export default async function PharmacyTransfersPage({
           <Empty>{branch.name} has not sent any stock yet. Allocate a transfer above.</Empty>
         )}
       </SectionCard>
-    </main>
+    </div>
   );
 }

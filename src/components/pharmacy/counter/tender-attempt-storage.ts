@@ -1,7 +1,15 @@
+import { browserUuid } from '@/lib/browser-uuid';
 import { z } from '@/lib/zod-csp';
 import type { inferRouterInputs } from '@trpc/server';
 import type { AppRouter } from '@/server/routers/_app';
-import { isManualTender, manualTenderCaptureSchema } from '@/lib/pharmacy/manual-payments';
+import {
+  isManualTender,
+  MANUAL_CARD_APPROVAL_CODE,
+  BANK_TRANSFER_REFERENCE_MAX_LENGTH,
+  hasValidTenderProviderReference,
+  manualCardCaptureSchema,
+  manualTenderCaptureSchema,
+} from '@/lib/pharmacy/manual-payments';
 
 export type TenderAttemptInput = inferRouterInputs<AppRouter>['pharmacySales']['tenderOutcome'];
 export type TenderAttemptScope = { organizationId: string; accountId: string; branchId: string };
@@ -30,17 +38,34 @@ const storedSchema = z
         saleId: id,
         deviceId: id,
         businessDate: z.string().datetime({ offset: false }),
-        type: z.enum(['CASH', 'CARD', 'BANK_TRANSFER', 'WALLET', 'CREDIT', 'KHATA', 'RAAST', 'JAZZCASH', 'EASYPAISA']),
+        type: z.enum([
+          'CASH',
+          'CARD',
+          'BANK_TRANSFER',
+          'WALLET',
+          'CREDIT',
+          'KHATA',
+          'RAAST',
+          'JAZZCASH',
+          'EASYPAISA',
+        ]),
         amountMinor: minor.positive(),
         cashReceivedMinor: minor.optional(),
         idempotencyKey: z.string().trim().min(1).max(160),
         familyAccountId: id.optional(),
         ownerOverride: z.boolean().optional(),
-        providerRef: z.string().regex(/^\d{4,6}$/).optional(),
+        overrideReason: z.string().trim().min(1).max(500).optional(),
+        providerRef: z.string().max(BANK_TRANSFER_REFERENCE_MAX_LENGTH).optional(),
         payerName: z.string().trim().min(1).max(100).optional(),
         referenceSkipped: z.boolean().optional(),
+        approvalCode: z.string().regex(MANUAL_CARD_APPROVAL_CODE).optional(),
+        buyerName: z.string().trim().min(1).max(200).optional(),
       })
-      .strict(),
+      .strict()
+      .refine(hasValidTenderProviderReference, {
+        path: ['providerRef'],
+        message: 'Invalid payment reference.',
+      }),
     draft: z.object({ amount: amountText, cashReceived: amountText }).strict(),
   })
   .strict();
@@ -80,14 +105,41 @@ function decode(raw: string, scope: TenderAttemptScope): TenderAttempt {
   const input = stored.input;
   const date = new Date(input.businessDate);
   if (isManualTender(input.type)) {
-    manualTenderCaptureSchema.parse({ type: input.type, providerRef: input.providerRef,
-      payerName: input.payerName, referenceSkipped: input.referenceSkipped });
-  } else if (input.providerRef !== undefined || input.payerName !== undefined || input.referenceSkipped !== undefined) {
+    if (input.approvalCode !== undefined) throw new Error(TENDER_STORAGE_MESSAGE);
+    manualTenderCaptureSchema.parse({
+      type: input.type,
+      providerRef: input.providerRef,
+      payerName: input.payerName,
+      referenceSkipped: input.referenceSkipped,
+    });
+  } else if (input.type === 'CARD' && input.approvalCode !== undefined) {
+    if (input.payerName !== undefined || input.referenceSkipped !== undefined)
+      throw new Error(TENDER_STORAGE_MESSAGE);
+    manualCardCaptureSchema.parse({
+      providerRef: input.providerRef,
+      approvalCode: input.approvalCode,
+    });
+  } else if (input.type === 'BANK_TRANSFER') {
+    // Old uncertain transfers without references still need outcome recovery.
+    if (
+      input.approvalCode !== undefined ||
+      input.payerName !== undefined ||
+      input.referenceSkipped !== undefined
+    )
+      throw new Error(TENDER_STORAGE_MESSAGE);
+  } else if (
+    input.approvalCode !== undefined ||
+    input.providerRef !== undefined ||
+    input.payerName !== undefined ||
+    input.referenceSkipped !== undefined
+  ) {
     throw new Error(TENDER_STORAGE_MESSAGE);
   }
   if (
     (input.type === 'KHATA' && !input.familyAccountId) ||
-    ((input.familyAccountId !== undefined || input.ownerOverride !== undefined) &&
+    ((input.familyAccountId !== undefined ||
+      input.ownerOverride !== undefined ||
+      input.overrideReason !== undefined) &&
       !['KHATA', 'CREDIT'].includes(input.type)) ||
     !sameScope(stored.scope, scope) ||
     input.branchId !== scope.branchId ||
@@ -125,6 +177,16 @@ export function persistTenderAttempt(attempt: TenderAttempt): void {
   if (window.localStorage.getItem(key) !== null) throw new Error(TENDER_STORAGE_MESSAGE);
   window.localStorage.setItem(key, raw);
   if (window.localStorage.getItem(key) !== raw) throw new Error(TENDER_STORAGE_MESSAGE);
+}
+
+/**
+ * DEV-712: a supervisor's discard claims its attempt's key for good. The counter's amount-based
+ * key would come out the same for the next payment of that amount on that bill, so a
+ * discarded key gets a fresh attempt suffix; any other key is kept, so a double tap replays.
+ */
+export function freshTenderKey(key: string, discarded: ReadonlySet<string>): string {
+  if (!discarded.has(key)) return key;
+  return `${key}:retry:${browserUuid()}`;
 }
 
 /** Only call after server acceptance or a proven transactional rejection. */

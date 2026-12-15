@@ -1,6 +1,7 @@
 'use client';
 
-import { memo, useMemo, useState, type ChangeEvent } from 'react';
+import { memo, useId, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { Dialog as DialogPrimitive } from '@base-ui/react/dialog';
 import { useSession } from 'next-auth/react';
 import {
   X,
@@ -27,6 +28,14 @@ import {
 } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Skeleton } from '@/components/ui/skeleton';
+import {
+  Dialog,
+  DialogClose,
+  DialogOverlay,
+  DialogPortal,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { browserUuid } from '@/lib/browser-uuid';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { format, formatDistanceToNow } from 'date-fns';
@@ -98,7 +107,7 @@ const CommentItem = memo(function CommentItem({
       <div className="flex-1">
         <div className="flex items-baseline gap-2">
           <span className="text-sm font-semibold text-foreground">{comment.user.name}</span>
-          <span className="text-[11px] text-muted-foreground/50">{relativeTime}</span>
+          <span className="text-[11px] text-muted-foreground">{relativeTime}</span>
           {canModify && !editing && (
             <div className="ml-auto flex gap-0.5 opacity-0 group-hover/comment:opacity-100 transition-opacity">
               <button
@@ -126,13 +135,13 @@ const CommentItem = memo(function CommentItem({
             <input
               autoFocus
               value={draft}
+              data-task-draft={draft.trim() !== comment.content.trim() || undefined}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && draft.trim()) {
                   onEdit(comment.id, draft.trim());
                   setEditing(false);
                 }
-                if (e.key === 'Escape') setEditing(false);
               }}
               className="flex-1 rounded-lg border border-border bg-background px-2 py-1 text-sm text-foreground focus:border-primary focus:outline-none"
             />
@@ -210,7 +219,7 @@ function TaskActivityTimeline({ taskId }: { taskId: string }) {
               <span className="font-medium text-foreground/80">{a.user?.name ?? 'Someone'}</span>{' '}
               {a.message}
             </span>
-            <span className="ml-auto shrink-0 text-muted-foreground/50">
+            <span className="ml-auto shrink-0 text-muted-foreground">
               {formatDistanceToNow(new Date(a.createdAt), { addSuffix: true })}
             </span>
           </li>
@@ -237,6 +246,7 @@ function ChecklistBlock({
   onDeleteItem: (id: string) => void;
 }) {
   const [newItem, setNewItem] = useState('');
+  const itemLabelPrefix = useId();
   const total = cl.items.length;
   const done = cl.items.filter((i) => i.completed).length;
   const pct = total > 0 ? (done / total) * 100 : 0;
@@ -274,11 +284,13 @@ function ChecklistBlock({
           >
             <input
               type="checkbox"
+              aria-labelledby={`${itemLabelPrefix}-${item.id}`}
               checked={item.completed}
               onChange={() => onToggle(item.id, !item.completed)}
               className="h-4 w-4 rounded border-border accent-primary"
             />
             <span
+              id={`${itemLabelPrefix}-${item.id}`}
               className={cn(
                 'flex-1 text-sm',
                 item.completed ? 'text-muted-foreground line-through' : 'text-foreground'
@@ -297,6 +309,7 @@ function ChecklistBlock({
         ))}
         <input
           value={newItem}
+          data-task-draft={!!newItem.trim() || undefined}
           onChange={(e) => setNewItem(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && newItem.trim()) {
@@ -351,6 +364,7 @@ function ChecklistSection({
         <div className="flex items-center gap-2">
           <input
             value={newName}
+            data-task-draft={!!newName.trim() || undefined}
             onChange={(e) => setNewName(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') addChecklist();
@@ -361,6 +375,7 @@ function ChecklistSection({
           <button
             onClick={addChecklist}
             disabled={!newName.trim()}
+            aria-label="Add checklist"
             className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground hover:text-primary disabled:opacity-30"
           >
             <Plus className="h-4 w-4" />
@@ -391,6 +406,7 @@ function CommentComposer({
       <div className="flex-1 relative">
         <input
           value={commentText}
+          data-task-draft={!!commentText.trim() || undefined}
           onChange={(e) => setCommentText(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') submit();
@@ -401,6 +417,7 @@ function CommentComposer({
         <button
           onClick={submit}
           disabled={!commentText.trim() || isPending}
+          aria-label="Post comment"
           className="absolute right-2 top-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground hover:text-primary transition-colors disabled:opacity-30"
         >
           <Send className="h-4 w-4" />
@@ -426,9 +443,9 @@ function TitleEditor({ title, onSave }: { title: string; onSave: (title: string)
         value={value}
         onChange={(e) => setValue(e.target.value)}
         onBlur={save}
+        data-task-draft={value.trim() !== title || undefined}
         onKeyDown={(e) => {
           if (e.key === 'Enter') save();
-          if (e.key === 'Escape') setIsEditing(false);
         }}
         className="w-full font-display text-xl font-bold tracking-tight text-foreground bg-transparent border-b-2 border-primary pb-1 focus:outline-none"
       />
@@ -470,9 +487,7 @@ function DescriptionEditor({
         value={value}
         onChange={(e) => setValue(e.target.value)}
         onBlur={save}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') setIsEditing(false);
-        }}
+        data-task-draft={(value.trim() || null) !== (description ?? null) || undefined}
         rows={4}
         className="w-full rounded-xl border border-primary/30 bg-card px-4 py-3 text-sm text-foreground leading-relaxed focus:outline-none focus:ring-2 focus:ring-primary/20 resize-none"
         placeholder="Add a description..."
@@ -487,9 +502,7 @@ function DescriptionEditor({
       }}
       className={cn(
         'rounded-xl border border-transparent px-4 py-3 text-sm leading-relaxed cursor-text transition-colors hover:border-border hover:bg-secondary/30',
-        description
-          ? 'text-muted-foreground whitespace-pre-wrap'
-          : 'text-muted-foreground/50 italic'
+        description ? 'text-muted-foreground whitespace-pre-wrap' : 'text-muted-foreground italic'
       )}
     >
       {description || 'Click to add a description...'}
@@ -532,10 +545,10 @@ function LabelRow({
         <input
           autoFocus
           value={name}
+          data-task-draft={name.trim() !== label.name || color !== label.color || undefined}
           onChange={(e) => setName(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') save();
-            if (e.key === 'Escape') setMode('view');
           }}
           placeholder="Label name..."
           className="w-full rounded-lg border border-border bg-card px-2.5 py-1.5 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -559,7 +572,7 @@ function LabelRow({
           <button
             onClick={save}
             disabled={!name.trim() || isBusy}
-            className="rounded-lg bg-primary px-3 py-1 text-xs font-semibold text-white hover:bg-[#0C2E2C] disabled:opacity-40 transition-colors"
+            className="rounded-lg bg-primary px-3 py-1 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-40 transition-colors"
           >
             Save
           </button>
@@ -818,6 +831,7 @@ function SubtasksSection({
           <div className="flex items-center gap-2">
             <input
               value={newTitle}
+              data-task-draft={!!newTitle.trim() || undefined}
               onChange={(e) => setNewTitle(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') handleCreateLink();
@@ -826,6 +840,7 @@ function SubtasksSection({
               className="flex-1 rounded-lg border border-border bg-secondary/50 px-3 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
             />
             <button
+              aria-label="Create and link subtask"
               onClick={handleCreateLink}
               disabled={!newTitle.trim() || createTask.isPending || setParent.isPending}
               className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground hover:text-primary disabled:opacity-30"
@@ -917,11 +932,11 @@ function DependenciesSection({
       <div className="space-y-3">
         {/* Blocked by */}
         <div>
-          <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+          <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
             Blocked by
           </p>
           {task.blockedBy.length === 0 ? (
-            <p className="text-xs text-muted-foreground/60">Nothing is blocking this task.</p>
+            <p className="text-xs text-muted-foreground">Nothing is blocking this task.</p>
           ) : (
             <div className="space-y-1">
               {task.blockedBy.map((edge) => {
@@ -964,7 +979,7 @@ function DependenciesSection({
         {/* Blocking */}
         {task.blocking.length > 0 && (
           <div>
-            <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+            <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
               Blocking
             </p>
             <div className="space-y-1">
@@ -1054,10 +1069,15 @@ function TimeEntryRow({
         </div>
         <input
           value={description}
+          data-task-draft={
+            hours !== String(Number(entry.hours)) ||
+            description.trim() !== (entry.description ?? '') ||
+            date !== format(new Date(entry.date), 'yyyy-MM-dd') ||
+            undefined
+          }
           onChange={(e) => setDescription(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') save();
-            if (e.key === 'Escape') setEditing(false);
           }}
           placeholder="Description (optional)"
           className="w-full rounded-lg border border-border bg-card px-2.5 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
@@ -1066,7 +1086,7 @@ function TimeEntryRow({
           <button
             onClick={save}
             disabled={!hours || isBusy}
-            className="rounded-lg bg-primary px-3 py-1 text-xs font-semibold text-white hover:bg-[#0C2E2C] disabled:opacity-40 transition-colors"
+            className="rounded-lg bg-primary px-3 py-1 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-40 transition-colors"
           >
             Save
           </button>
@@ -1143,15 +1163,19 @@ function TimeSection({
 
   const [hours, setHours] = useState('');
   const [description, setDescription] = useState('');
-  const [date, setDate] = useState(() => format(new Date(), 'yyyy-MM-dd'));
+  const [initialDate] = useState(() => format(new Date(), 'yyyy-MM-dd'));
+  const [date, setDate] = useState(initialDate);
   const [error, setError] = useState<string | null>(null);
 
   const invalidate = () => {
     utils.projects.listTaskTime.invalidate({ taskId });
     onMutated();
   };
+  const submission = useRef<{ draft: string; key: string } | null>(null);
   const logTime = trpc.projects.logTime.useMutation({
-    onSuccess: () => {
+    onSuccess: (_entry, input) => {
+      if (submission.current?.key !== input.idempotencyKey) return;
+      submission.current = null;
       setHours('');
       setDescription('');
       setError(null);
@@ -1177,7 +1201,10 @@ function TimeSection({
       setError('Enter a positive number of hours.');
       return;
     }
+    const draft = JSON.stringify([taskId, projectId, h, description.trim(), date]);
+    if (submission.current?.draft !== draft) submission.current = { draft, key: browserUuid() };
     logTime.mutate({
+      idempotencyKey: submission.current.key,
       taskId,
       projectId,
       hours: h,
@@ -1217,7 +1244,7 @@ function TimeSection({
       {error && <p className="mb-2 text-[11px] font-medium text-red-500">{error}</p>}
 
       {/* Compact log-time form */}
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
         <input
           type="number"
           step="0.25"
@@ -1232,6 +1259,7 @@ function TimeSection({
         />
         <input
           type="date"
+          aria-label="Time entry date"
           value={date}
           onChange={(e) => setDate(e.target.value)}
           className="rounded-lg border border-border bg-secondary/50 px-2.5 py-1.5 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -1243,7 +1271,8 @@ function TimeSection({
             if (e.key === 'Enter') submit();
           }}
           placeholder="What did you work on? (optional)"
-          className="flex-1 rounded-lg border border-border bg-secondary/50 px-3 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+          data-task-draft={!!(hours || description.trim() || date !== initialDate) || undefined}
+          className="min-w-0 flex-[1_1_65%] rounded-lg sm:flex-1 border border-border bg-secondary/50 px-3 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
         />
         <button
           onClick={submit}
@@ -1261,12 +1290,17 @@ function TimeSection({
 export function TaskDetailSheet({
   taskId,
   boardId,
+  opener,
   onClose,
 }: {
   taskId: string;
   boardId: string;
+  opener?: HTMLElement;
   onClose: () => void;
 }) {
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const dueDateId = useId();
   const utils = trpc.useUtils();
 
   const invalidateAll = () => {
@@ -1474,16 +1508,29 @@ export function TaskDetailSheet({
 
   const currentPriority = priorities.find((p) => p.value === task?.priority) ?? priorities[2];
 
-  return (
-    <>
-      {/* Backdrop */}
-      <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm" onClick={onClose} />
+  function requestClose() {
+    if (
+      sheetRef.current?.querySelector('[data-task-draft]') &&
+      !window.confirm('Discard unsaved edits to this task?')
+    ) {
+      return false;
+    }
+    onClose();
+    return true;
+  }
 
-      {/* Sheet */}
-      <div
-        className="fixed right-0 top-0 z-50 h-full w-full max-w-xl border-l border-border bg-background overflow-y-auto shadow-2xl"
-        style={{ animation: 'slide-in-from-right 200ms cubic-bezier(0.16, 1, 0.3, 1)' }}
+  return (
+    <TaskSheetDialog opener={opener} requestClose={requestClose}>
+      <DialogPrimitive.Popup
+        ref={sheetRef}
+        aria-modal="true"
+        initialFocus={closeRef}
+        finalFocus={() => opener ?? true}
+        className="fixed inset-y-0 right-0 z-[70] w-full max-w-xl overflow-y-auto border-l border-border bg-background shadow-2xl motion-safe:animate-in motion-safe:slide-in-from-right motion-safe:duration-200"
       >
+        <DialogTitle render={<span />} className="sr-only">
+          {task?.title ?? 'Task details'}
+        </DialogTitle>
         {/* Header */}
         <div className="sticky top-0 z-10 flex items-center justify-between border-b border-border/60 bg-background/90 backdrop-blur-xl px-6 py-4">
           <div className="flex items-center gap-2 min-w-0">
@@ -1520,12 +1567,15 @@ export function TaskDetailSheet({
                 </button>
               </div>
             )}
-            <button
-              onClick={onClose}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
+            <DialogClose
+              ref={closeRef}
+              aria-label="Close task details"
+              // Do not blur an inline editor (which saves on blur) before asking to discard it.
+              onMouseDown={(event) => event.preventDefault()}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors focus-visible:outline-2 focus-visible:outline-ring"
             >
               <X className="h-4 w-4" />
-            </button>
+            </DialogClose>
           </div>
         </div>
 
@@ -1536,7 +1586,7 @@ export function TaskDetailSheet({
             <Skeleton className="h-32 w-full" />
           </div>
         ) : task ? (
-          <div className="p-6 space-y-6">
+          <div className="relative z-0 p-6 space-y-6">
             {/* Title — click to edit */}
             <TitleEditor
               title={task.title}
@@ -1587,12 +1637,16 @@ export function TaskDetailSheet({
 
               {/* Due date picker */}
               <div>
-                <label className="block text-[11px] font-medium text-muted-foreground uppercase tracking-wider mb-1.5">
+                <label
+                  htmlFor={dueDateId}
+                  className="block text-[11px] font-medium text-muted-foreground uppercase tracking-wider mb-1.5"
+                >
                   Due Date
                 </label>
                 <div className="relative">
                   <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
                   <input
+                    id={dueDateId}
                     type="date"
                     value={task.dueDate ? format(new Date(task.dueDate), 'yyyy-MM-dd') : ''}
                     onChange={(e) => handleDueDateChange(e.target.value)}
@@ -1628,21 +1682,19 @@ export function TaskDetailSheet({
                   {task.labels.map((tl) => (
                     <div
                       key={tl.label.id}
-                      className="group/label flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 transition-colors"
-                      style={{ backgroundColor: `${tl.label.color}15` }}
+                      className="group/label flex items-center gap-1.5 rounded-lg bg-surface-sunken px-2.5 py-1.5 text-text-strong transition-colors"
                     >
                       <div
                         className="h-2 w-2 rounded-full"
                         style={{ backgroundColor: tl.label.color }}
                       />
-                      <span className="text-xs font-medium" style={{ color: tl.label.color }}>
-                        {tl.label.name}
-                      </span>
+                      <span className="text-xs font-medium">{tl.label.name}</span>
                       <button
                         onClick={() => removeLabelFromTask.mutate({ taskId, labelId: tl.label.id })}
-                        className="ml-0.5 opacity-0 group-hover/label:opacity-100 transition-opacity"
+                        aria-label={`Remove ${tl.label.name} label`}
+                        className="ml-0.5 opacity-0 group-hover/label:opacity-100 focus-visible:opacity-100 transition-opacity"
                       >
-                        <X className="h-3 w-3" style={{ color: tl.label.color }} />
+                        <X className="h-3 w-3" />
                       </button>
                     </div>
                   ))}
@@ -1691,6 +1743,9 @@ export function TaskDetailSheet({
                       <input
                         autoFocus
                         value={newLabelName}
+                        data-task-draft={
+                          !!newLabelName.trim() || newLabelColor !== '#123A38' || undefined
+                        }
                         onChange={(e) => setNewLabelName(e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' && newLabelName.trim() && boardId) {
@@ -1699,10 +1754,6 @@ export function TaskDetailSheet({
                               name: newLabelName.trim(),
                               color: newLabelColor,
                             });
-                          }
-                          if (e.key === 'Escape') {
-                            setShowNewLabelForm(false);
-                            setNewLabelName('');
                           }
                         }}
                         placeholder="Label name..."
@@ -1735,7 +1786,7 @@ export function TaskDetailSheet({
                             }
                           }}
                           disabled={!newLabelName.trim() || createLabel.isPending}
-                          className="rounded-lg bg-primary px-3 py-1 text-xs font-semibold text-white hover:bg-[#0C2E2C] disabled:opacity-40 transition-colors"
+                          className="rounded-lg bg-primary px-3 py-1 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-40 transition-colors"
                         >
                           Create
                         </button>
@@ -1811,7 +1862,8 @@ export function TaskDetailSheet({
                             .map((t) => t.user.id);
                           updateAssignees.mutate({ taskId, assigneeIds: newIds });
                         }}
-                        className="ml-0.5 opacity-0 group-hover/assignee:opacity-100 transition-opacity text-muted-foreground hover:text-red-500"
+                        aria-label={`Remove ${a.user.name} from assignees`}
+                        className="ml-0.5 opacity-0 group-hover/assignee:opacity-100 focus-visible:opacity-100 transition-opacity text-muted-foreground hover:text-red-500"
                       >
                         <X className="h-3 w-3" />
                       </button>
@@ -1982,14 +2034,44 @@ export function TaskDetailSheet({
 
             {/* Created by */}
             <div className="pt-4 border-t border-border/60">
-              <p className="text-[11px] text-muted-foreground/50">
+              <p className="text-[11px] text-muted-foreground">
                 Created by {task.createdBy.name} &middot;{' '}
                 {format(new Date(task.createdAt), 'MMM d, yyyy')}
               </p>
             </div>
           </div>
         ) : null}
-      </div>
-    </>
+      </DialogPrimitive.Popup>
+    </TaskSheetDialog>
+  );
+}
+
+function TaskSheetDialog({
+  opener,
+  requestClose,
+  children,
+}: {
+  opener?: HTMLElement;
+  requestClose: () => boolean;
+  children: ReactNode;
+}) {
+  return (
+    <Dialog
+      open
+      disablePointerDismissal
+      onOpenChange={(open, details) => {
+        if (!open && !requestClose()) details.cancel();
+      }}
+    >
+      {/* Leave the board's isolated canvas without losing the workspace's brand tokens. */}
+      <DialogPortal container={opener?.closest<HTMLElement>('.studio-viewport') ?? undefined}>
+        <DialogOverlay
+          className="z-[70] bg-black/40 backdrop-blur-sm motion-reduce:animate-none"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={requestClose}
+        />
+        {children}
+      </DialogPortal>
+    </Dialog>
   );
 }

@@ -4,7 +4,10 @@ import { useState, useRef, useEffect, type ReactNode } from 'react';
 import { useSession } from 'next-auth/react';
 import { useReducedMotion } from 'motion/react';
 import { useEntitlements } from '@/components/entitlements-provider';
-import { Button } from '@/components/ui/button';
+import Link from 'next/link';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { Eyebrow } from '@/components/ui/eyebrow';
+import { usePharmacyNavigationAccess } from '@/components/pharmacy/use-navigation-access';
 import { assistantEntry } from './assistant-suggestions';
 import { useChat } from '@ai-sdk/react';
 import {
@@ -12,9 +15,14 @@ import {
   lastAssistantMessageIsCompleteWithToolCalls,
   lastAssistantMessageIsCompleteWithApprovalResponses,
 } from 'ai';
-import { Sparkles, ArrowUp, Check, X, Loader2, Wrench, Square } from 'lucide-react';
+import { Sparkles, ArrowUp, ArrowUpRight, Check, X, Loader2, Wrench, Square } from 'lucide-react';
 import { Sheet, SheetContent, SheetTitle, SheetDescription } from '@/components/ui/sheet';
-import { useAssistant } from '@/lib/assistant-store';
+import { DEMO_WORKSPACE_MESSAGE, useAssistant } from '@/lib/assistant-store';
+import {
+  ASK_FATHOM_DEMO_ERROR,
+  ASK_FATHOM_DISABLED_ERROR,
+  ASK_FATHOM_NOT_CONFIGURED_ERROR,
+} from '@/lib/ai/ask-fathom-refusals';
 import { cn } from '@/lib/utils';
 import { AssistantMarkdown } from './markdown';
 
@@ -86,7 +94,16 @@ function humanizeTool(name: string): string {
 export function AssistantPanel() {
   const entitlements = useEntitlements();
   const { data: session, status } = useSession();
-  const entry = assistantEntry(entitlements, session?.user, status);
+  const { capabilities, reportsGranted } = usePharmacyNavigationAccess(
+    status === 'authenticated' && entitlements.vertical === 'PHARMACY'
+  );
+  const entry = assistantEntry(
+    entitlements,
+    session?.user,
+    status,
+    // Report prompts need the grant itself; the rail's branch-scoped fallback is not enough.
+    reportsGranted ? capabilities : capabilities.filter((c) => c !== 'reports:operational')
+  );
   // Match the shell's live-session identity boundary. Remount before rendering
   // another tenant/user/access context; never reuse or persist their messages.
   const contextKey = JSON.stringify([
@@ -107,6 +124,71 @@ export function AssistantPanel() {
 // The transport owns a lifecycle gate read only by request/event callbacks.
 // Keeping it outside React refs avoids treating constructor-time callback setup
 // as a render-time ref read. Effect replay can reactivate the same conversation.
+type RequestError =
+  'permission' | 'companyOff' | 'demo' | 'configuration' | 'rateLimited' | 'provider';
+
+type Refusal =
+  | 'ASSISTANT_PERMISSION_DENIED'
+  | 'ASSISTANT_COMPANY_OFF'
+  | 'ASSISTANT_DEMO'
+  | 'ASSISTANT_NOT_CONFIGURED'
+  | 'ASSISTANT_RATE_LIMITED';
+
+async function refusalFor(response: Response): Promise<Refusal | null> {
+  if (response.ok) return null;
+  const { status } = response;
+  if (status === 429) return 'ASSISTANT_RATE_LIMITED';
+  if (status !== 401 && status !== 403 && status !== 503) return null;
+  const body = await response
+    .clone()
+    .json()
+    .catch(() => null);
+  const error: unknown = body?.error;
+  if (status === 503) {
+    return error === ASK_FATHOM_NOT_CONFIGURED_ERROR ? 'ASSISTANT_NOT_CONFIGURED' : null;
+  }
+  if (status === 403 && error === ASK_FATHOM_DISABLED_ERROR) return 'ASSISTANT_COMPANY_OFF';
+  if (status === 403 && error === ASK_FATHOM_DEMO_ERROR) return 'ASSISTANT_DEMO';
+  return 'ASSISTANT_PERMISSION_DENIED';
+}
+
+const REFUSAL_KIND: Record<Refusal, RequestError> = {
+  ASSISTANT_PERMISSION_DENIED: 'permission',
+  ASSISTANT_COMPANY_OFF: 'companyOff',
+  ASSISTANT_DEMO: 'demo',
+  ASSISTANT_NOT_CONFIGURED: 'configuration',
+  ASSISTANT_RATE_LIMITED: 'rateLimited',
+};
+
+function requestErrorFor(error: Error): RequestError {
+  return REFUSAL_KIND[error.message as Refusal] ?? 'provider';
+}
+
+function requestErrorMessage(kind: RequestError): string {
+  switch (kind) {
+    case 'permission':
+      return 'Permission denied. Your session or workspace access may have changed. Reload to check your access.';
+    case 'companyOff':
+      return 'Ask Fathom chat is off for this organization. An administrator can turn it on in organization settings.';
+    case 'demo':
+      return DEMO_WORKSPACE_MESSAGE;
+    case 'configuration':
+      return ASK_FATHOM_NOT_CONFIGURED_ERROR;
+    case 'rateLimited':
+      return 'Too many questions in a short time. Wait a minute, then try again. Your question is saved.';
+    case 'provider':
+      return "Ask Fathom can't answer right now. Your question is saved. Try again in a few minutes; if it keeps happening, contact support.";
+  }
+}
+
+// Refusals that retrying cannot fix: the composer stays closed for these.
+const BLOCKING: ReadonlySet<RequestError> = new Set<RequestError>([
+  'permission',
+  'configuration',
+  'companyOff',
+  'demo',
+]);
+
 function createConversationTransport(canChat: boolean) {
   let active = true;
   return {
@@ -122,9 +204,9 @@ function createConversationTransport(canChat: boolean) {
       fetch: async (url, options) => {
         if (!active || !canChat) throw new DOMException('Stopped', 'AbortError');
         const response = await fetch(url, options);
-        if (response.status === 401 || response.status === 403) {
-          throw new Error('ASSISTANT_PERMISSION_DENIED');
-        }
+        // Only the server's fixed `error` string is read, never shown or logged.
+        const refusal = await refusalFor(response);
+        if (refusal) throw new Error(refusal);
         return response;
       },
     }),
@@ -134,8 +216,9 @@ function createConversationTransport(canChat: boolean) {
 function AssistantConversation({ entry }: { entry: ReturnType<typeof assistantEntry> }) {
   const { open, setOpen } = useAssistant();
   const [input, setInput] = useState('');
-  const [requestError, setRequestError] = useState<'permission' | 'provider' | null>(null);
+  const [requestError, setRequestError] = useState<RequestError | null>(null);
   const [notice, setNotice] = useState('');
+  const [emptyHint, setEmptyHint] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const sending = useRef(false);
   const submittedInput = useRef('');
@@ -147,8 +230,10 @@ function AssistantConversation({ entry }: { entry: ReturnType<typeof assistantEn
     transport: conversation.transport,
     onError: (error) => {
       if (!conversation.isActive()) return;
+      // Log only a fixed event: SDK errors can carry provider or patient payloads.
+      console.error('ASSISTANT_REQUEST_FAILED');
       sending.current = false;
-      setRequestError(error.message === 'ASSISTANT_PERMISSION_DENIED' ? 'permission' : 'provider');
+      setRequestError(requestErrorFor(error));
       // The SDK reports provider errors through onError; sendMessage can resolve
       // on failure. Keep the draft, including failures in later tool steps.
       setInput((draft) => draft || submittedInput.current);
@@ -201,13 +286,18 @@ function AssistantConversation({ entry }: { entry: ReturnType<typeof assistantEn
   const failed = requestError !== null || status === 'error';
   const send = async (text: string) => {
     const t = text.trim();
+    if (!t && entry.canChat && !busy) {
+      setEmptyHint(true);
+      return;
+    }
+    setEmptyHint(false);
     if (
       !conversation.isActive() ||
       !t ||
       busy ||
       sending.current ||
       !entry.canChat ||
-      requestError === 'permission'
+      (requestError !== null && BLOCKING.has(requestError))
     )
       return;
     sending.current = true;
@@ -236,6 +326,10 @@ function AssistantConversation({ entry }: { entry: ReturnType<typeof assistantEn
       <SheetContent
         side="right"
         showCloseButton={false}
+        initialFocus={() => {
+          const input = inputRef.current;
+          return input && !input.disabled ? input : true;
+        }}
         className="gap-0 p-0 motion-reduce:transition-none motion-reduce:transform-none"
         style={{ width: '100%', maxWidth: 460 }}
       >
@@ -267,7 +361,12 @@ function AssistantConversation({ entry }: { entry: ReturnType<typeof assistantEn
         {/* Messages */}
         <div ref={scrollRef} className="flex-1 space-y-4 overflow-y-auto px-4 py-5">
           {messages.length === 0 ? (
-            <EmptyState entry={entry} onPick={send} disabled={busy || failed} />
+            <EmptyState
+              entry={entry}
+              onPick={send}
+              onNavigate={() => setOpen(false)}
+              disabled={busy || failed}
+            />
           ) : (
             messages.map((m) => (
               <MessageBubble key={m.id} message={m} onApprove={approve} disabled={busy || failed} />
@@ -284,12 +383,8 @@ function AssistantConversation({ entry }: { entry: ReturnType<typeof assistantEn
               role="alert"
               className="space-y-2 rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
             >
-              <p>
-                {requestError === 'permission'
-                  ? 'Permission denied. Your session or workspace access may have changed. Reload to check your access.'
-                  : 'Ask Fathom is currently unavailable. No cached answer was used. Your draft is retained. Review any action results before retrying.'}
-              </p>
-              {requestError !== 'permission' && (
+              <p>{requestErrorMessage(requestError ?? 'provider')}</p>
+              {(requestError === 'provider' || requestError === 'rateLimited') && (
                 <Button
                   type="button"
                   variant="outline"
@@ -299,7 +394,7 @@ function AssistantConversation({ entry }: { entry: ReturnType<typeof assistantEn
                     inputRef.current?.focus();
                   }}
                 >
-                  Review and retry
+                  Try again
                 </Button>
               )}
             </div>
@@ -326,7 +421,10 @@ function AssistantConversation({ entry }: { entry: ReturnType<typeof assistantEn
               id="assistant-question"
               disabled={!entry.canChat || requestError === 'permission'}
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => {
+                setInput(e.target.value);
+                setEmptyHint(false);
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
@@ -354,7 +452,11 @@ function AssistantConversation({ entry }: { entry: ReturnType<typeof assistantEn
             ) : (
               <Button
                 type="submit"
-                disabled={!input.trim() || !entry.canChat || requestError === 'permission'}
+                disabled={
+                  !input.trim() ||
+                  !entry.canChat ||
+                  (requestError !== null && BLOCKING.has(requestError))
+                }
                 className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground transition-all hover:bg-primary-hover active:scale-95 disabled:opacity-40"
                 aria-label="Send"
               >
@@ -362,6 +464,11 @@ function AssistantConversation({ entry }: { entry: ReturnType<typeof assistantEn
               </Button>
             )}
           </div>
+          {emptyHint && (
+            <p role="status" className="mt-2 px-1 text-xs text-destructive">
+              Type a question before sending.
+            </p>
+          )}
           <p className="mt-2 px-1 text-center text-[10px] text-muted-foreground">
             Access is checked for each request. Supported changes require your confirmation.
           </p>
@@ -424,7 +531,11 @@ function MessageBubble({
         {parts.map((part, i) => {
           if (part.type === 'text' && part.text) {
             return isUser ? (
-              <p key={i} className="whitespace-pre-wrap break-words text-current">
+              <p
+                key={i}
+                dir="auto"
+                className="whitespace-pre-wrap break-words text-start text-current"
+              >
                 {part.text}
               </p>
             ) : (
@@ -486,7 +597,13 @@ function ToolPart({
     return (
       <StatusChip
         icon={<Wrench className="h-3 w-3" />}
-        text={part.approval?.approved ? 'Approved — awaiting result' : 'Cancellation pending'}
+        text={
+          !part.approval?.approved
+            ? 'Cancellation pending'
+            : toolName === 'reviewResignation'
+              ? 'Preparing proposal…'
+              : 'Approved — awaiting result'
+        }
       />
     );
   }
@@ -508,6 +625,14 @@ function ToolPart({
           icon={msg.kind === 'error' ? <X className="h-3 w-3" /> : <Loader2 className="h-3 w-3" />}
           text={msg.text}
           tone={msg.kind === 'error' ? 'error' : 'muted'}
+        />
+      );
+    }
+    if (toolName === 'reviewResignation') {
+      return (
+        <StatusChip
+          icon={<Check className="h-3 w-3" />}
+          text="Proposal ready. HR must finalize the decision in the resignation queue."
         />
       );
     }
@@ -572,12 +697,19 @@ function ApprovalCard({
   disabled: boolean;
 }) {
   const { title, fields } = describeAction(toolName, input);
+  const proposal = toolName === 'reviewResignation';
   return (
     <div className="rounded-xl border border-primary/30 bg-primary/[0.05] p-3">
       <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
         <Wrench className="h-3.5 w-3.5 text-primary" />
-        {title} — needs your approval
+        {title}
+        {!proposal && ' — needs your approval'}
       </div>
+      {proposal && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          The resignation will stay pending until HR records a decision.
+        </p>
+      )}
       <dl className="mt-2 space-y-1 rounded-lg bg-background/70 p-2.5 text-[12px]">
         {fields.map(([k, v]) => (
           <div key={k} className="flex gap-2">
@@ -592,7 +724,7 @@ function ApprovalCard({
           onClick={() => onApprove(approvalId, true)}
           className="flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary-hover"
         >
-          <Check className="h-3.5 w-3.5" /> Confirm &amp; run
+          <Check className="h-3.5 w-3.5" /> {proposal ? 'Prepare proposal' : 'Confirm & run'}
         </Button>
         <Button
           disabled={disabled}
@@ -613,7 +745,7 @@ const ACTION_TITLES: Record<string, string> = {
   layOffMember: 'Lay off member',
   setMemberStatus: 'Change member status',
   setLeaveStatus: 'Review leave request',
-  reviewResignation: 'Review resignation',
+  reviewResignation: 'Resignation proposal',
   updateInvoiceStatus: 'Update invoice status',
   setTaskAssignees: 'Set task assignees',
   setNoteShares: 'Share note',
@@ -696,6 +828,14 @@ function describeAction(
     if (v === undefined || v === null || v === '') continue;
     // Don't surface raw record ids in the approval card — they're for chaining.
     if (/(^id$|Id$|Ids$)/.test(k)) continue;
+    if (
+      toolName === 'reviewResignation' &&
+      k === 'decision' &&
+      (v === 'APPROVED' || v === 'DECLINED')
+    ) {
+      fields.push(['Proposal', v === 'APPROVED' ? 'Approve' : 'Decline']);
+      continue;
+    }
     fields.push([FIELD_LABELS[k] ?? capitalize(spaceCamel(k)), formatValue(v)]);
   }
   return { title, fields };
@@ -713,10 +853,12 @@ function Thinking() {
 function EmptyState({
   entry,
   onPick,
+  onNavigate,
   disabled,
 }: {
   entry: ReturnType<typeof assistantEntry>;
   onPick: (q: string) => void;
+  onNavigate: () => void;
   disabled: boolean;
 }) {
   return (
@@ -728,9 +870,11 @@ function EmptyState({
       <p role="status" className="mt-1.5 max-w-[18rem] text-xs text-muted-foreground">
         {entry.description}
       </p>
-      {entry.canChat && entry.suggestions.length === 0 && (
+      {entry.canChat && entry.suggestions.length === 0 && entry.shortcuts.length === 0 && (
         <p className="mt-3 text-xs text-muted-foreground">
-          No suggested actions are available for your current access.
+          {entry.accessLimited
+            ? 'No suggested actions are available for your current access.'
+            : 'Type a question below to get started.'}
         </p>
       )}
       <div className="mt-5 grid w-full gap-2">
@@ -747,6 +891,26 @@ function EmptyState({
           </Button>
         ))}
       </div>
+      {entry.shortcuts.length > 0 && (
+        <nav aria-label="Counter shortcuts" className="mt-5 grid w-full gap-2 text-left">
+          <Eyebrow>At the Counter</Eyebrow>
+          {entry.shortcuts.map((shortcut) => (
+            <Link
+              key={shortcut.label}
+              href={shortcut.href}
+              onClick={onNavigate}
+              className={buttonVariants({
+                variant: 'outline',
+                className:
+                  'h-auto min-h-11 justify-between whitespace-normal rounded-xl border border-border bg-card px-3 py-2 text-left text-[13px] text-foreground',
+              })}
+            >
+              {shortcut.label}
+              <ArrowUpRight aria-hidden="true" className="text-muted-foreground" />
+            </Link>
+          ))}
+        </nav>
+      )}
     </div>
   );
 }

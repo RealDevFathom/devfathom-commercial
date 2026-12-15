@@ -5,11 +5,13 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { evaluateOrderSettlement } from './bills';
 import {
+  refundBody,
   buildReceiptForBranch,
   getOrderSettlementForBranch,
   moneyErrorResponse,
 } from './checkout-routes';
 import { OrderCommandError } from './orders';
+import { RefundError } from './refunds';
 import { DailyCloseError } from './daily-close-errors';
 import { quoteOpenBillSettlement } from './tenders';
 
@@ -371,5 +373,81 @@ describe('daily close error responses', () => {
     expect(await response.json()).toEqual({
       error: 'The business day has active orders; resolve them before closing.',
     });
+  });
+});
+
+describe('refund error responses', () => {
+  it('reports a refund against an unsettled bill as a conflict', async () => {
+    const response = moneyErrorResponse(
+      new RefundError('Only a settled bill can be refunded.', 'BILL_NOT_SETTLED')
+    )!;
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'Only a settled bill can be refunded.' });
+  });
+});
+
+describe('tenderBody manual card confirmation', () => {
+  it('accepts an approval code and reference, and refuses a possible full card number', async () => {
+    const { tenderBody } = await import('./checkout-routes');
+    const base = { billId: 'bill-1', tender: { type: 'CARD', amount: '10.00' } };
+    const ok = tenderBody.safeParse({
+      ...base,
+      tender: { ...base.tender, manualConfirmation: { approvalCode: 'AB12CD', reference: '4242' } },
+    });
+    expect(ok.success).toBe(true);
+    const pan = tenderBody.safeParse({
+      ...base,
+      tender: {
+        ...base.tender,
+        manualConfirmation: { approvalCode: 'AB12CD', reference: '4111111111111111' },
+      },
+    });
+    expect(pan.success).toBe(false);
+    const noCode = tenderBody.safeParse({
+      ...base,
+      tender: { ...base.tender, manualConfirmation: { reference: '4242' } },
+    });
+    expect(noCode.success).toBe(false);
+  });
+});
+
+describe('manual card refund reference validation', () => {
+  const body = {
+    originalTenderId: 'tender-1',
+    amount: '1.00',
+    reason: 'Return',
+    approving: { staffProfileId: 'manager', type: 'PIN', secret: '1234' },
+  };
+  it('accepts absent, empty and length-limited references and trims them', () => {
+    expect(refundBody.parse(body).cardMachineRefundReference).toBeUndefined();
+    expect(
+      refundBody.parse({ ...body, cardMachineRefundReference: '' }).cardMachineRefundReference
+    ).toBe('');
+    expect(
+      refundBody.parse({ ...body, cardMachineRefundReference: ' REF-42 ' })
+        .cardMachineRefundReference
+    ).toBe('REF-42');
+    expect(
+      refundBody.parse({ ...body, cardMachineRefundReference: 'x'.repeat(40) })
+        .cardMachineRefundReference
+    ).toHaveLength(40);
+    expect(
+      refundBody.safeParse({ ...body, cardMachineRefundReference: 'x'.repeat(41) }).success
+    ).toBe(false);
+  });
+  it('rejects card-number-shaped and malformed references at the request boundary', () => {
+    for (const bad of [
+      '4111111111111111',
+      '4111-1111-1111-1111',
+      '4111/1111/1111/1111',
+      '4111.1111.1111.1111',
+      '\u0664\u0661\u0661\u0661\u0661\u0661\u0661\u0661\u0661\u0661\u0661\u0661\u0661\u0661\u0661\u0661',
+      'REF 42',
+    ]) {
+      expect(refundBody.safeParse({ ...body, cardMachineRefundReference: bad }).success).toBe(
+        false
+      );
+    }
   });
 });

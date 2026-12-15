@@ -12,6 +12,8 @@ const scope = { organizationId: 'org_chain', actorId: 'user_branch' };
 
 function fakeDb(overrides: Record<string, unknown> = {}) {
   return {
+    user: { findUnique: async () => null },
+    pharmacyBranch: { findMany: async () => [{ id: 'branch_a' }, { id: 'branch_b' }] },
     pharmacyCentralPurchasingAccess: {
       findMany: async () => [{ branchId: 'branch_a' }],
     },
@@ -31,10 +33,17 @@ describe('INV-10 central purchasing access', () => {
     } satisfies Partial<CentralPurchasingError>);
   });
 
-  it('allows an organization purchaser to aggregate every branch', async () => {
+  it('restricts organization-wide demand to active tenant branches', async () => {
     let query: { where?: { branchId?: unknown } } = {};
+    let branchQuery: unknown;
     const db = fakeDb({
       pharmacyCentralPurchasingAccess: { findMany: async () => [{ branchId: null }] },
+      pharmacyBranch: {
+        findMany: async (input: unknown) => {
+          branchQuery = input;
+          return [{ id: 'branch_a' }, { id: 'branch_b' }];
+        },
+      },
       pharmacyStockSignal: {
         findMany: async (input: typeof query) => {
           query = input;
@@ -47,7 +56,10 @@ describe('INV-10 central purchasing access', () => {
     });
     const result = await centralDemand(db, { ...scope, actorId: 'user_central' });
     expect(result).toMatchObject({ organizationWide: true, branches: ['branch_a', 'branch_b'] });
-    expect(query.where?.branchId).toBeUndefined();
+    expect(branchQuery).toMatchObject({
+      where: { organizationId: scope.organizationId, active: true },
+    });
+    expect(query.where?.branchId).toEqual({ in: ['branch_a', 'branch_b'] });
   });
 
   it('denies a branch purchaser creating the organization PO', async () => {
@@ -87,7 +99,7 @@ describe('INV-10 central purchasing access', () => {
 });
 
 describe('growth #746 suggested transfer draft', () => {
-  it('creates an ALLOCATED draft and never approves it', async () => {
+  it('creates only a DRAFT request requiring allocation and approval', async () => {
     let created: Record<string, unknown> | undefined;
     const db = fakeDb({
       pharmacyCentralPurchasingAccess: { findMany: async () => [{ branchId: null }] },
@@ -100,7 +112,7 @@ describe('growth #746 suggested transfer draft', () => {
         },
         findFirstOrThrow: async () => ({
           id: 'draft',
-          status: 'ALLOCATED',
+          status: 'DRAFT',
           approvedById: null,
           lines: [{ id: 'line' }],
         }),
@@ -129,8 +141,8 @@ describe('growth #746 suggested transfer draft', () => {
       ],
     });
 
-    expect(created).not.toHaveProperty('status', 'APPROVED');
-    expect(draft).toMatchObject({ status: 'ALLOCATED', approvedById: null });
+    expect(created).toHaveProperty('status', 'DRAFT');
+    expect(draft).toMatchObject({ status: 'DRAFT', approvedById: null });
   });
 
   it('rejects a suggestion whose source lot is not bound to its medicine and source branch', async () => {
@@ -291,5 +303,31 @@ describe('INV-10 receipt allocation', () => {
     expect(evidence).toEqual([
       expect.objectContaining({ quantityUnits: 10, transferId: 'transfer' }),
     ]);
+  });
+});
+
+it('gives an installed owner central branch access without duplicate grant rows', async () => {
+  const db = fakeDb({
+    user: {
+      findUnique: async () => ({
+        role: 'ADMIN',
+        status: 'ACTIVE',
+        organizationRole: {
+          key: 'owner',
+          isSystem: true,
+          permissions: [{ capability: 'pharmacy:*', effect: 'ALLOW' }],
+        },
+        permissionOverrides: [],
+      }),
+    },
+    pharmacyCentralPurchasingAccess: {
+      findMany: async () => {
+        throw new Error('Owner must not need duplicate grants');
+      },
+    },
+  });
+  expect(await centralDemand(db, scope, 'branch_a')).toMatchObject({
+    organizationWide: true,
+    branches: ['branch_a'],
   });
 });

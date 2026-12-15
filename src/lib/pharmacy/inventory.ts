@@ -17,6 +17,8 @@
  * unsafe value is a programming error and raises rather than rounding.
  */
 
+import { compareKnownExpiryFirst, hasKnownExpiryPassed } from './unrecorded-batch';
+
 export class PharmacyInventoryError extends Error {
   constructor(
     readonly reason:
@@ -24,6 +26,7 @@ export class PharmacyInventoryError extends Error {
       | 'INVALID_ARRANGEMENT'
       | 'INSUFFICIENT_STOCK'
       | 'BLOCKED_STOCK'
+      | 'LABEL_LOT_MISMATCH'
       | 'OVERRIDE_EVIDENCE_MISSING'
       | 'NOT_FOUND'
       | 'CROSS_TENANT_REFERENCE'
@@ -32,6 +35,17 @@ export class PharmacyInventoryError extends Error {
       | 'INVALID_STATE'
       | 'COAUTH_REQUIRED'
       | 'COLD_CHAIN_STORAGE_REQUIRED'
+      | 'VARIANCE_REASON_REQUIRED'
+      | 'UNSALEABLE_DESTINATION'
+      | 'IDEMPOTENCY_CONFLICT'
+      /** DEV-957: the units are set aside for an offline counter; `userMessage` names it. */
+      | 'HELD_FOR_COUNTER'
+      /** DEV-1052: the caller may not release these quarantined units; `userMessage` says why. */
+      | 'QUARANTINE_RELEASE_REFUSED'
+      /** T3e: only a lot received at the wrong pack size could serve the line; `userMessage` says so. */
+      | 'MIS_SIZED_LOT',
+    /** A plain sentence for the person, when the reason alone does not say enough. */
+    readonly userMessage?: string
   ) {
     super(reason);
   }
@@ -84,8 +98,12 @@ export type AllocationCandidate = {
    * The instant at which the batch becomes expired. Receiving normalises a
    * MONTH-precision printed expiry to the first instant after that month, so
    * comparing `at >= expiresAt` never sells a lot into its expiry period.
+   *
+   * DEV-853: `null` when the expiry was never recorded (legacy opening stock).
+   * An unknown expiry is never treated as expired, never blocks a sale, and
+   * sorts after every known expiry in FEFO order.
    */
-  expiresAt: Date;
+  expiresAt: Date | null;
   /** `null` until the goods are actually received; unreceived stock is blocked. */
   receivedAt: Date | null;
   availableUnits: number;
@@ -218,6 +236,45 @@ export function planBreakPack(input: {
   };
 }
 
+/**
+ * Plans the physical units removed from a shelf, breaking only the packs needed
+ * to make the requested quantity possible. Loose units are preferred whenever
+ * doing so still leaves a whole-pack multiple for the sealed part.
+ */
+export function planRemovalArrangement(input: {
+  sealedPacks: number;
+  looseUnits: number;
+  unitsPerPack: number;
+  quantityUnits: number;
+}): {
+  breakPack: ReturnType<typeof planBreakPack>;
+  sealedPacks: number;
+  looseUnits: number;
+} {
+  const { sealedPacks, looseUnits, unitsPerPack, quantityUnits } = input;
+  assertUnitCount(quantityUnits);
+  if (quantityUnits > unitsForArrangement(sealedPacks, looseUnits, unitsPerPack)) {
+    throw new PharmacyInventoryError('INSUFFICIENT_STOCK');
+  }
+
+  const remainder = quantityUnits % unitsPerPack;
+  const breakPack = planBreakPack({
+    sealedPacks,
+    looseUnits,
+    unitsPerPack,
+    requiredLooseUnits: remainder,
+  });
+  const looseAfterBreak = looseUnits + breakPack.looseUnitDelta;
+  const maxLoose = Math.min(looseAfterBreak, quantityUnits);
+  const removedLoose = remainder + Math.floor((maxLoose - remainder) / unitsPerPack) * unitsPerPack;
+
+  return {
+    breakPack,
+    sealedPacks: (quantityUnits - removedLoose) / unitsPerPack,
+    looseUnits: removedLoose,
+  };
+}
+
 // ── INV-03: hard blocks ──────────────────────────────────────────────────────
 
 /**
@@ -244,7 +301,7 @@ export function blockReasonFor(
   if (candidate.receivedAt === null || candidate.receivedAt.getTime() > scope.at.getTime()) {
     return 'UNRECEIVED';
   }
-  if (candidate.expiresAt.getTime() <= scope.at.getTime()) return 'EXPIRED';
+  if (hasKnownExpiryPassed(candidate.expiresAt, scope.at)) return 'EXPIRED';
   if (!Number.isSafeInteger(candidate.availableUnits) || candidate.availableUnits <= 0) {
     return 'EMPTY';
   }
@@ -254,14 +311,15 @@ export function blockReasonFor(
 // ── INV-02: FEFO ─────────────────────────────────────────────────────────────
 
 /**
- * FEFO order: earliest safe expiry first, then the oldest receipt, then the lot
+ * FEFO order: earliest safe expiry first (DEV-853: a lot whose expiry was
+ * never recorded comes after every lot with a known expiry), then the oldest receipt, then the lot
  * and location identifiers. The last two keys exist so two lots sharing an
  * expiry always allocate in the same order — an unordered tiebreak makes the
  * "recommended batch" recorded on an override non-reproducible.
  */
 function byFefo(a: AllocationCandidate, b: AllocationCandidate): number {
   return (
-    a.expiresAt.getTime() - b.expiresAt.getTime() ||
+    compareKnownExpiryFirst(a.expiresAt, b.expiresAt) ||
     (a.receivedAt?.getTime() ?? 0) - (b.receivedAt?.getTime() ?? 0) ||
     a.inventoryLotId.localeCompare(b.inventoryLotId) ||
     a.stockLocationId.localeCompare(b.stockLocationId)

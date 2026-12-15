@@ -12,14 +12,38 @@
  */
 import { tool } from 'ai';
 import { z } from 'zod';
-import { hash } from 'bcryptjs';
 import { Prisma } from '@/generated/prisma/client';
-import { matchScore, type AssistantHelpers, type ToolSet } from '@/lib/ai/context';
+import {
+  assistantVertical,
+  matchScore,
+  type AssistantHelpers,
+  type ToolSet,
+} from '@/lib/ai/context';
 import { appUrl, templates, sendEmail } from '@/lib/email';
+import { INVITE_HOST_UNAVAILABLE, tenantInviteOrigin } from '@/lib/tenancy/invite-url';
 import { normalizeEmail } from '@/lib/email-address';
 import { assertSeatAvailable, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { generateInviteToken } from '@/lib/invite-token';
-import { passwordMeetsPolicy } from '@/lib/password-policy';
+import {
+  allowedCapabilities,
+  expandGrantedActions,
+  isWorkspaceOwner,
+} from '@/lib/team/role-grant-authority';
+import { inviteRoleRefusal } from '@/lib/vertical-catalog';
+import { ACTIVE_STATUSES } from '@/lib/auth/session-state';
+import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import {
+  AccessChangeError,
+  guardPharmacyAccessChange,
+  isPharmacyOrganization,
+} from '@/lib/team/pharmacy-access-guard';
+import {
+  adminPasswordResetData,
+  passwordResetDenial,
+  PASSWORD_RESET_TTL_MS,
+  unusablePasswordHash,
+} from '@/lib/auth/admin-password-reset';
+import { emailChangeDenial } from '@/lib/auth/member-email-change';
 
 // "LEADERSHIP" → "Leadership", "ADMIN" → "Admin"; the acronym role stays as-is.
 const titleCase = (s: string) => (s === 'HR' ? 'HR' : s.charAt(0) + s.slice(1).toLowerCase());
@@ -41,6 +65,64 @@ const departmentKey = z
 export function buildPeopleTools(h: AssistantHelpers): ToolSet {
   const { ctx } = h;
   const tools: ToolSet = {};
+
+  /**
+   * DEV-959B: in a pharmacy, a write that changes a member's role or status runs inside the
+   * access guard, exactly as the team screen does. The assistant cannot take a PIN, so it can
+   * never change a sub-role that carries extra weight; that needs the owner on the team
+   * screen. Returns the guard's refusal as the tool's error.
+   */
+  async function guardedMemberWrite<T>(
+    /** The person, or a function that finds them once the organisation lock is held. */
+    targetId: string | null | ((db: ScopedDb) => Promise<string | null>),
+    action: string,
+    describe: (name: string) => string,
+    write: (
+      db: ScopedDb,
+      atomically: <R>(run: (tx: ScopedDb) => Promise<R>) => Promise<R>
+    ) => Promise<{ targetId: string; value: T }>,
+    options: { reissue?: boolean } = {}
+  ): Promise<{ value: T } | { error: string }> {
+    const vertical = assistantVertical(ctx.vertical);
+    const pharmacy = vertical
+      ? vertical === 'PHARMACY'
+      : await isPharmacyOrganization(h.db, ctx.organizationId);
+    if (!pharmacy)
+      return {
+        value: (
+          await write(h.db, (run) =>
+            h.db.$transaction((transaction) => run(transaction as unknown as ScopedDb))
+          )
+        ).value,
+      };
+    try {
+      const value = await h.db.$transaction(async (transaction) => {
+        const tx = transaction as unknown as ScopedDb;
+        const { value } = await guardPharmacyAccessChange(
+          tx,
+          {
+            organizationId: ctx.organizationId,
+            actor: { kind: 'member', id: ctx.userId, supportSession: ctx.supportSession === true },
+            targetId: typeof targetId === 'function' ? () => targetId(tx) : targetId,
+            reissue: options.reissue,
+            pinVerified: false,
+            mode: 'role',
+            action: `assistant.${action}`,
+            describe,
+          },
+          // Already inside the guard's transaction: the write joins it.
+          () => write(tx, (run) => run(tx))
+        );
+        return value;
+      });
+      return { value };
+    } catch (error) {
+      if (error instanceof AccessChangeError) return { error: error.message };
+      if (error instanceof Error && 'code' in error && error.code === 'FORBIDDEN')
+        return { error: error.message };
+      throw error;
+    }
+  }
 
   // ─────────────────────────────── READS ────────────────────────────────────
 
@@ -629,11 +711,21 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
         }
 
         const cleanReason = reason.trim();
-        const updated = await h.db.user.update({
-          where: { id: before.id },
-          data: { status: 'INACTIVE' },
-          select: { id: true, name: true },
-        });
+        const written = await guardedMemberWrite(
+          before.id,
+          'layOffMember',
+          (person) => `Laid off ${person}`,
+          async (db) => ({
+            targetId: before.id,
+            value: await db.user.update({
+              where: { id: before.id },
+              data: { status: 'INACTIVE' },
+              select: { id: true, name: true },
+            }),
+          })
+        );
+        if ('error' in written) return { error: written.error };
+        const updated = written.value;
 
         h.audit({
           category: 'TEAM',
@@ -707,11 +799,21 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
           return { name: before.name, status, message: `${before.name} is already ${status}.` };
         }
 
-        const updated = await h.db.user.update({
-          where: { id: before.id },
-          data: { status },
-          select: { id: true, name: true, status: true },
-        });
+        const written = await guardedMemberWrite(
+          before.id,
+          'setMemberStatus',
+          (person) => `Set ${person}'s status to ${status}`,
+          async (db) => ({
+            targetId: before.id,
+            value: await db.user.update({
+              where: { id: before.id },
+              data: { status },
+              select: { id: true, name: true, status: true },
+            }),
+          })
+        );
+        if ('error' in written) return { error: written.error };
+        const updated = written.value;
 
         h.audit({
           category: 'TEAM',
@@ -738,6 +840,20 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
       },
     });
 
+    tools.listStaffRoles = tool({
+      description:
+        'List this workspace’s staff role templates and IDs for inviteMember. ADMIN only.',
+      inputSchema: z.object({}),
+      execute: async () => {
+        if (!h.isAdmin) return { error: 'Only admins can list staff role templates.' };
+        return h.db.organizationRole.findMany({
+          where: { organizationId: ctx.organizationId },
+          orderBy: { name: 'asc' },
+          select: { id: true, key: true, name: true },
+        });
+      },
+    });
+
     // Invite a new member (mirrors team.inviteMember): create/refresh an INVITED
     // user with no password, mint a single-use token, email an accept link.
     tools.inviteMember = tool({
@@ -749,6 +865,15 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
         // `format` keywords (400s the whole request). Validated in execute.
         email: z.string().describe('Their work email — the invite is sent here'),
         role: z.enum(['ADMIN', 'HR', 'EMPLOYEE']).nullish().describe('Default EMPLOYEE'),
+        organizationRoleId: z
+          .string()
+          .trim()
+          .min(1)
+          .max(128)
+          .nullish()
+          .describe(
+            'Staff role template ID from listStaffRoles. Omit or null to preserve a pending invite’s role.'
+          ),
         department: departmentKey,
         title: z.string().min(1).describe('Their job title, e.g. "Senior Engineer"'),
         phone: z.string().nullish(),
@@ -756,8 +881,22 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
         skills: z.array(z.string()).nullish(),
       }),
       needsApproval: true,
-      execute: async ({ name, email, role, department, title, phone, bio, skills }) => {
+      execute: async ({
+        name,
+        email,
+        role,
+        organizationRoleId,
+        department,
+        title,
+        phone,
+        bio,
+        skills,
+      }) => {
         if (!h.isAdmin) return { error: 'Only admins can invite members.' };
+        // An invite assigns a role: same `team:setRole` gate as team.inviteMember.
+        if (!(await h.can('team:setRole', { type: 'User', targetRole: role ?? 'EMPLOYEE' }))) {
+          return { error: 'You do not have permission to change member roles.' };
+        }
         // D10: normalize BEFORE validating, so a padded or upper-cased address
         // the model echoed back from a chat message is accepted and stored in the
         // one canonical form used by the guard, the create, and the invitation.
@@ -777,12 +916,66 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
           return { error: `"${department}" is not an active department in this workspace.` };
         }
 
+        const organizationRole = organizationRoleId
+          ? await h.db.organizationRole.findFirst({
+              where: { id: organizationRoleId, organizationId: ctx.organizationId },
+              select: { id: true, name: true, key: true },
+            })
+          : null;
+        if (organizationRoleId && !organizationRole) {
+          return { error: 'Invalid role template.' };
+        }
+        // A custom role hands out everything it allows: the inviter must hold every
+        // capability it grants (the owner holds all). A pharmacy runs the access guard instead.
+        const pharmacyWorkspace = assistantVertical(ctx.vertical)
+          ? assistantVertical(ctx.vertical) === 'PHARMACY'
+          : await isPharmacyOrganization(h.db, ctx.organizationId);
+        if (organizationRole && !pharmacyWorkspace) {
+          const permissions = await h.db.organizationRolePermission.findMany({
+            where: { organizationId: ctx.organizationId, organizationRoleId: organizationRole.id },
+            select: { capability: true, effect: true },
+          });
+          const needed = expandGrantedActions(allowedCapabilities(permissions));
+          if (
+            needed.length > 0 &&
+            !(await isWorkspaceOwner(
+              { id: ctx.userId, organizationId: ctx.organizationId },
+              h.db as never
+            ))
+          ) {
+            for (const capability of needed) {
+              if (!(await h.can(capability as Parameters<typeof h.can>[0]))) {
+                return { error: 'You cannot grant a permission you do not hold yourself.' };
+              }
+            }
+          }
+        }
+        // SEC-I (DEV-827): grant exactly what the chosen role's label says, as the
+        // team invite form and router do. A baseline invite grants nothing to check.
+        if (finalRole !== 'EMPLOYEE' || organizationRole) {
+          const vertical =
+            assistantVertical(ctx.vertical) ??
+            (await resolveOrganizationEntitlements(ctx.organizationId, h.db))?.vertical;
+          const roleRefusal = inviteRoleRefusal(vertical, finalRole, organizationRole?.key ?? null);
+          if (roleRefusal) return { error: roleRefusal };
+        }
+
         const existing = await h.db.user.findFirst({
           where: { email: lowerEmail },
           select: { id: true, status: true },
         });
         if (existing && existing.status !== 'INVITED') {
           return { error: 'A user with this email already exists.' };
+        }
+        // DEV-974: a refresh rewrites a pending account and re-issues its sign-in link.
+        // A pending account can be a member confirming a changed email, so it follows
+        // the same hierarchy as an email change (as team.inviteMember does).
+        if (existing) {
+          const denial = await emailChangeDenial(h.db, {
+            actorId: ctx.userId,
+            targetId: existing.id,
+          });
+          if (denial) return { error: 'Only the owner can re-send this invitation.' };
         }
         // A pending invite already occupies a seat, so refreshing it is safe.
         // A new invite must use the same effective entitlement snapshot as the
@@ -798,11 +991,14 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
           }
         }
 
+        const inviteOrigin = await tenantInviteOrigin(h.db, ctx.organizationId);
+        if (!inviteOrigin) return { error: INVITE_HOST_UNAVAILABLE };
         const { token, tokenHash } = generateInviteToken();
         const expiresAt = new Date(Date.now() + INVITE_TTL_MS);
         const profile = {
           name,
           role: finalRole,
+          ...(organizationRole ? { organizationRoleId: organizationRole.id } : {}),
           department,
           title,
           phone: phone ?? null,
@@ -810,35 +1006,50 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
           skills: skills ?? [],
         };
 
-        const user = await h.db.$transaction(async (tx) => {
-          const u = existing
-            ? await tx.user.update({
-                where: { id: existing.id },
-                data: { ...profile, password: null, status: 'INVITED' },
-              })
-            : await tx.user.create({
-                data: { ...profile, email: lowerEmail, password: null, status: 'INVITED' },
+        const invited = await guardedMemberWrite(
+          // A pending member with this address, found again under the organisation lock.
+          async (db) =>
+            (await db.user.findFirst({ where: { email: lowerEmail }, select: { id: true } }))?.id ??
+            null,
+          'inviteMember',
+          (person) => `Invited ${person} with their role`,
+          async (_db, atomically) => {
+            const value = await atomically(async (tx) => {
+              const u = existing
+                ? await tx.user.update({
+                    where: { id: existing.id },
+                    data: { ...profile, password: null, status: 'INVITED' },
+                  })
+                : await tx.user.create({
+                    data: { ...profile, email: lowerEmail, password: null, status: 'INVITED' },
+                  });
+              await tx.invitation.upsert({
+                where: { userId: u.id },
+                create: {
+                  userId: u.id,
+                  email: lowerEmail,
+                  tokenHash,
+                  invitedById: ctx.userId,
+                  expiresAt,
+                },
+                update: { tokenHash, expiresAt, acceptedAt: null, invitedById: ctx.userId },
               });
-          await tx.invitation.upsert({
-            where: { userId: u.id },
-            create: {
-              userId: u.id,
-              email: lowerEmail,
-              tokenHash,
-              invitedById: ctx.userId,
-              expiresAt,
-            },
-            update: { tokenHash, expiresAt, acceptedAt: null, invitedById: ctx.userId },
-          });
-          return u;
-        });
+              return u;
+            });
+            return { targetId: value.id, value };
+          },
+          // Re-sending gives everything again: no earlier approval is carried forward.
+          { reissue: true }
+        );
+        if ('error' in invited) return { error: invited.error };
+        const user = invited.value;
 
-        const inviteUrl = `${appUrl()}/invite/${token}`;
+        const inviteUrl = `${inviteOrigin}/invite/${token}`;
         let emailed = true;
         const mail = templates.inviteMember({
           name: user.name,
           inviterName: ctx.name ?? undefined,
-          role: `${titleCase(finalRole)} · ${titleCase(department)}`,
+          role: organizationRole?.name ?? `${titleCase(finalRole)} · ${titleCase(department)}`,
           workspace: 'DevFathom',
           acceptUrl: inviteUrl,
           expiresLabel: 'in 7 days',
@@ -850,8 +1061,8 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
             html: mail.html,
             text: mail.text,
           });
-        } catch (err) {
-          console.error('[assistant] invite email failed for', lowerEmail, err);
+        } catch {
+          console.error('[assistant] invite email failed.');
           emailed = false;
         }
 
@@ -863,7 +1074,13 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
           targetType: 'User',
           targetId: user.id,
           targetLabel: user.name,
-          metadata: { email: lowerEmail, role: finalRole, department, reInvite: !!existing },
+          metadata: {
+            email: lowerEmail,
+            role: finalRole,
+            department,
+            organizationRoleId: organizationRole?.id,
+            reInvite: !!existing,
+          },
         });
 
         return {
@@ -872,7 +1089,16 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
           role: titleCase(finalRole),
           department: titleCase(department),
           emailed,
-          inviteUrl,
+          // DEV-838 (F20): the accept link is a bearer credential. It goes only to
+          // the invitee's inbox; it is never returned into model context. If the
+          // email failed, the admin resends from the Team page, which shows the
+          // link to the authorized user outside the assistant.
+          ...(emailed
+            ? {}
+            : {
+                nextStep:
+                  'The invitation email could not be sent. Resend the invite from the Team page.',
+              }),
         };
       },
     });
@@ -919,6 +1145,10 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
         const data: Prisma.UserUncheckedUpdateInput = {};
         const changes: Record<string, { before: unknown; after: unknown }> = {};
         if (role != null && role !== before.role) {
+          // Same `team:setRole` gate as team.adminUpdateMember, before any write.
+          if (!(await h.can('team:setRole', { type: 'User', id: before.id, targetRole: role }))) {
+            return { error: 'You do not have permission to change member roles.' };
+          }
           // Changing a role is privilege escalation/de-escalation: never demote
           // the last active admin out of the ADMIN role.
           if (before.role === 'ADMIN' && role !== 'ADMIN') {
@@ -964,11 +1194,21 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
           return { name: before.name, message: 'No changes provided — nothing was updated.' };
         }
 
-        const updated = await h.db.user.update({
-          where: { id: before.id },
-          data,
-          select: { name: true, role: true, department: true, title: true },
-        });
+        const written = await guardedMemberWrite(
+          before.id,
+          'updateMember',
+          (person) => `Updated team member ${person}`,
+          async (db) => ({
+            targetId: before.id,
+            value: await db.user.update({
+              where: { id: before.id },
+              data,
+              select: { name: true, role: true, department: true, title: true },
+            }),
+          })
+        );
+        if ('error' in written) return { error: written.error };
+        const updated = written.value;
         h.audit({
           category: 'TEAM',
           operation: 'UPDATE',
@@ -991,41 +1231,85 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
       },
     });
 
-    // Reset another member's password (mirrors team.adminResetPassword).
+    // Reset another member's password (DEV-838: F19, F21). The model never
+    // handles a password: the tool takes only WHO to reset. Approval applies the
+    // shared administrative reset policy (every existing session revoked, a
+    // rotation forced on the next sign-in) and emails the member a private,
+    // single-use reset link so only they choose the replacement. Neither the
+    // link nor its token is ever returned into model context.
     tools.resetMemberPassword = tool({
       description:
-        'Set a new password for another team member (admin password reset). Use for "reset <name>\'s password", "set a new password for <name>". The password is stored hashed and never echoed back. ADMIN only.',
+        'Reset another team member\'s password (admin password reset). Signs them out of every existing session, retires their current password, and emails them a private, single-use link to choose a new password themselves — you never choose, see or send a password. Use for "reset <name>\'s password", "<name> is locked out", "<name>\'s account may be compromised". ADMIN only.',
       inputSchema: z.object({
         name: z.string().describe('The member whose password to reset, e.g. "Aisha Khan"'),
-        // AI-01: a bare min(8) string only — the policy regexes serialize to
-        // `allOf`/`pattern`, which Groq's strict validator 400s (taking the whole
-        // request, and every approval-continuation, down). Enforce the full policy
-        // inside execute via passwordMeetsPolicy() instead. Mirrors inviteMember.
-        newPassword: z
-          .string()
-          .min(8)
-          .describe('At least 8 chars with an uppercase letter, a lowercase letter, and a number'),
       }),
       needsApproval: true,
-      execute: async ({ name, newPassword }) => {
+      execute: async ({ name }) => {
         if (!h.isAdmin) return { error: 'Only admins can reset passwords.' };
-        if (!passwordMeetsPolicy(newPassword)) {
-          return {
-            error:
-              'Password must be at least 8 characters and include an uppercase letter, a lowercase letter, and a number.',
-          };
-        }
         const r = await h.resolvePerson(name, { includeInactive: true });
         if (r.kind === 'notfound') return { error: `No team member matches "${name}".` };
         if (r.kind === 'ambiguous')
           return { needsClarification: `Which one — ${r.candidates.join(', ')}?` };
 
-        const hashed = await hash(newPassword, 12);
-        const user = await h.db.user.update({
+        const target = await h.db.user.findUnique({
           where: { id: r.value.id },
-          data: { password: hashed },
-          select: { id: true, name: true },
+          select: { id: true, name: true, email: true, status: true },
         });
+        if (!target) return { error: 'That team member was not found.' };
+        if (target.status === 'INVITED') {
+          return {
+            error: `${target.name} has not accepted their invitation yet — resend the invite instead.`,
+          };
+        }
+        if (!ACTIVE_STATUSES.has(target.status)) {
+          return { error: `${target.name} is not an active member, so they cannot sign in.` };
+        }
+        const denial = await passwordResetDenial(h.db, {
+          actorId: ctx.userId,
+          targetId: target.id,
+        });
+        if (denial) return { error: denial };
+
+        const { token, tokenHash } = generateInviteToken();
+        // Retire the old (possibly compromised) password: an unknown random hash
+        // means nobody can sign in with it, or use it to self-rotate, until the
+        // member completes the private reset. Hashed before the transaction so
+        // bcrypt does not pin a pooled connection.
+        const retiredPasswordHash = await unusablePasswordHash();
+        const user = await h.db.$transaction(async (tx) => {
+          const updated = await tx.user.update({
+            where: { id: target.id },
+            data: adminPasswordResetData(retiredPasswordHash),
+            select: { id: true, name: true, email: true },
+          });
+          await tx.passwordResetToken.create({
+            data: {
+              userId: target.id,
+              tokenHash,
+              expiresAt: new Date(Date.now() + PASSWORD_RESET_TTL_MS),
+            },
+          });
+          return updated;
+        });
+
+        let emailed = true;
+        const mail = templates.passwordReset({
+          name: user.name,
+          resetUrl: `${appUrl()}/reset-password/${token}`,
+          expiresLabel: 'in 1 hour',
+        });
+        try {
+          await sendEmail({
+            to: { email: user.email, name: user.name },
+            subject: mail.subject,
+            html: mail.html,
+            text: mail.text,
+          });
+        } catch (err) {
+          console.error('[assistant] password reset email failed for user', user.id, err);
+          emailed = false;
+        }
+
         h.audit({
           category: 'TEAM',
           operation: 'UPDATE',
@@ -1034,11 +1318,16 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
           targetType: 'User',
           targetId: user.id,
           targetLabel: user.name,
-          metadata: { passwordReset: true },
+          metadata: { passwordReset: true, sessionsRevoked: true, resetLinkEmailed: emailed },
         });
         return {
           name: user.name,
           success: true,
+          sessionsRevoked: true,
+          emailed,
+          message: emailed
+            ? `${user.name} was signed out everywhere, their old password no longer works, and they were emailed a private link to choose a new one.`
+            : `${user.name} was signed out everywhere and their old password no longer works, but the reset email could not be sent. Ask them to use "Forgot password" on the sign-in page.`,
           scopeNote: r.interpreted ? `Interpreted "${name}" as ${user.name}.` : undefined,
         };
       },

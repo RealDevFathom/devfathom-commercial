@@ -8,6 +8,10 @@ export const DEMO_UNAVAILABLE_MESSAGE = 'Not available in demo.';
 const BLOCKED_PREFIXES = [
   'apiTokens.',
   'email.',
+  // DEV-679: invoice reads spend AI-provider credits.
+  'pharmacyInvoiceCapture.',
+  // DEV-752: pack-photo reads spend AI-provider credits.
+  'pharmacyPackLabel.',
   'restaurantCameras.',
   'restaurantMenuImport.',
   'trelloImport.',
@@ -22,6 +26,7 @@ const BLOCKED_MUTATIONS = new Set([
   'organizationAdmin.resetMemberPassword',
   'organizationAdmin.retryDomain',
   'organizationAdmin.revokeScimToken',
+  'organizationAdmin.scheduleScimRetirement',
   'organizationAdmin.updateEmail',
   'organizationAdmin.updateMember',
   'organizationAdmin.upsertRole',
@@ -31,6 +36,7 @@ const BLOCKED_MUTATIONS = new Set([
   'restaurantNotifications.configureWebhook',
   'restaurantNotifications.retryWebhook',
   'restaurantNotifications.testWebhook',
+  'restaurantPayments.rotateTerminalWebhookSecret',
   'restaurantPayments.saveTerminalConfig',
   'restaurantStaff.clearStaffCapabilityOverride',
   'restaurantStaff.create',
@@ -38,6 +44,7 @@ const BLOCKED_MUTATIONS = new Set([
   'restaurantStaff.issueCredential',
   'restaurantStaff.provisionMyProfile',
   'restaurantStaff.revokeCredential',
+  'restaurantStaff.revokeMyTerminalCredential',
   'restaurantStaff.rotateCredential',
   'restaurantStaff.seedDefaultJobRoles',
   'restaurantStaff.setJobRoleCapabilities',

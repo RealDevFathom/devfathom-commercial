@@ -2,20 +2,21 @@ import { Prisma, PrismaClient } from '../src/generated/prisma/client.js';
 import { PrismaPg } from '@prisma/adapter-pg';
 import pg from 'pg';
 import { hash } from 'bcryptjs';
-import { config } from 'dotenv';
+import { loadLocalEnv, requireDatabaseUrl } from './load-env.js';
 
-config({ path: '.env' });
-config({ path: '.env.local', override: true });
+loadLocalEnv();
 
 import { defaultDepartmentRowsForVertical } from '../src/lib/vertical-catalog.js';
 import { AGENCY_SUITE_MODULES, syncPlatformCatalog } from './catalog-sync.js';
-import { upsertPlatformAdmin } from './platform-admin.js';
+import { provisionPlatformAdmin } from './platform-admin.js';
+import { describeSeedFailure, isUniqueConstraintViolation } from './seed-failure.js';
 import { upsertStagingAdmin } from './staging-admin.js';
+import { localWorkspaceAddresses } from './seed-workspace-addresses.js';
 
 // Seed writes through row-level security as a platform admin. Use the migration
 // role when it is set so the application role can stay NOSUPERUSER NOBYPASSRLS.
 const pool = new pg.Pool({
-  connectionString: process.env.MIGRATION_DATABASE_URL?.trim() || process.env.DATABASE_URL,
+  connectionString: requireDatabaseUrl(['MIGRATION_DATABASE_URL', 'DATABASE_URL']),
 });
 const adapter = new PrismaPg(pool);
 const prisma = new PrismaClient({ adapter });
@@ -35,7 +36,17 @@ async function seedTenantData(tx: Prisma.TransactionClient) {
   }
   const password = await hash(seedPassword, 12);
 
-  if (await tx.invoice.findUnique({ where: { invoiceNumber: 'INV-2026-001' } })) {
+  // Invoice numbers are unique per organization, so the sentinel names its tenant.
+  if (
+    await tx.invoice.findUnique({
+      where: {
+        organizationId_invoiceNumber: {
+          organizationId: 'org_devfathom',
+          invoiceNumber: 'INV-2026-001',
+        },
+      },
+    })
+  ) {
     await tx.user.updateMany({
       where: {
         organizationId: 'org_devfathom',
@@ -666,6 +677,7 @@ async function seedTenantData(tx: Prisma.TransactionClient) {
 
   const defaultColumns = ['Backlog', 'To Do', 'In Progress', 'Review', 'Done'];
 
+  let taskIndex = 0;
   for (const project of allProjects) {
     const board = await tx.board.create({
       data: {
@@ -704,6 +716,12 @@ async function seedTenantData(tx: Prisma.TransactionClient) {
       const bugLabel = labels.find((l) => l.name === 'Bug');
       const enhLabel = labels.find((l) => l.name === 'Enhancement');
 
+      // This platform transaction sees other workspaces. Assign only the tasks
+      // created below, using members of this newly seeded project.
+      const members = await tx.projectMember.findMany({
+        where: { organizationId: project.organizationId, projectId: project.id },
+        select: { userId: true },
+      });
       const taskData = getTasksForProject(project.name);
 
       for (const task of taskData) {
@@ -715,6 +733,11 @@ async function seedTenantData(tx: Prisma.TransactionClient) {
               ? bugLabel
               : enhLabel;
 
+        const assigneeIds =
+          task.assigneeIds.length > 0 || members.length === 0
+            ? task.assigneeIds
+            : [members[taskIndex % members.length].userId];
+        taskIndex++;
         const createdTask = await tx.task.create({
           data: {
             title: task.title,
@@ -725,7 +748,7 @@ async function seedTenantData(tx: Prisma.TransactionClient) {
             dueDate: task.dueDate ? new Date(task.dueDate) : null,
             createdById: alex.id,
             assignees: {
-              create: task.assigneeIds.map((id: string) => ({ userId: id })),
+              create: assigneeIds.map((userId) => ({ userId })),
             },
             labels: label ? { create: [{ labelId: label.id }] } : undefined,
           },
@@ -749,29 +772,6 @@ async function seedTenantData(tx: Prisma.TransactionClient) {
             },
           });
         }
-      }
-    }
-  }
-
-  // Assign tasks to project members so "My Tasks" works
-  const allTasks = await tx.task.findMany({
-    include: { column: { include: { board: true } } },
-  });
-
-  for (let i = 0; i < allTasks.length; i++) {
-    const task = allTasks[i];
-    const projectId = task.column.board.projectId;
-    const members = await tx.projectMember.findMany({
-      where: { projectId },
-      select: { userId: true },
-    });
-    if (members.length > 0) {
-      const memberIdx = i % members.length;
-      const existing = await tx.taskAssignee.findFirst({ where: { taskId: task.id } });
-      if (!existing) {
-        await tx.taskAssignee.create({
-          data: { taskId: task.id, userId: members[memberIdx].userId },
-        });
       }
     }
   }
@@ -1078,6 +1078,7 @@ async function seedTenantData(tx: Prisma.TransactionClient) {
         category: 'HOSTING',
         interval: 'monthly',
         nextDueDate: new Date('2026-05-05'),
+        billingDay: 5,
         vendorName: 'Amazon Web Services',
       },
       {
@@ -1087,6 +1088,7 @@ async function seedTenantData(tx: Prisma.TransactionClient) {
         category: 'HOSTING',
         interval: 'monthly',
         nextDueDate: new Date('2026-05-01'),
+        billingDay: 1,
         vendorName: 'Vercel',
       },
       {
@@ -1096,6 +1098,7 @@ async function seedTenantData(tx: Prisma.TransactionClient) {
         category: 'SOFTWARE',
         interval: 'monthly',
         nextDueDate: new Date('2026-05-15'),
+        billingDay: 15,
         vendorName: 'Figma',
       },
       {
@@ -1105,6 +1108,7 @@ async function seedTenantData(tx: Prisma.TransactionClient) {
         category: 'SOFTWARE',
         interval: 'monthly',
         nextDueDate: new Date('2026-05-10'),
+        billingDay: 10,
         vendorName: 'GitHub',
       },
       {
@@ -1114,6 +1118,7 @@ async function seedTenantData(tx: Prisma.TransactionClient) {
         category: 'SOFTWARE',
         interval: 'monthly',
         nextDueDate: new Date('2026-05-01'),
+        billingDay: 1,
         vendorName: 'Google',
       },
       {
@@ -1123,6 +1128,7 @@ async function seedTenantData(tx: Prisma.TransactionClient) {
         category: 'SOFTWARE',
         interval: 'monthly',
         nextDueDate: new Date('2026-05-01'),
+        billingDay: 1,
         vendorName: 'Slack',
       },
     ],
@@ -1495,7 +1501,13 @@ async function seedTenantData(tx: Prisma.TransactionClient) {
 }
 
 async function main() {
-  await prisma.$transaction(
+  // DEV-347: the platform operator commits in its own transaction BEFORE the
+  // tenant demo data, so a demo-data failure can no longer roll it back. It
+  // runs on every seed (fresh or "already present") so a rotated
+  // PLATFORM_ADMIN_PASSWORD lands on every deployment.
+  await provisionPlatformAdmin(prisma);
+
+  const addresses = await prisma.$transaction(
     async (tx) => {
       await tx.$executeRawUnsafe(
         `SELECT set_config('app.is_platform_admin', 'true', true),
@@ -1624,11 +1636,6 @@ async function main() {
         },
       });
 
-      // Runs ahead of seedTenantData because that function returns early once
-      // seed data is present, refreshing the eight @company.com tenant users and
-      // nothing else. A rotated PLATFORM_ADMIN_PASSWORD has to land on every
-      // deployment, not only the one that creates the administrator.
-      await upsertPlatformAdmin(tx);
       // The staging workspace administrator (ADMIN_EMAIL / ADMIN_PASSWORD) is
       // not one of the demo @company.com users. Create it on every deploy,
       // including the early return inside seedTenantData.
@@ -1646,9 +1653,11 @@ async function main() {
         where: { organizationId: 'org_devfathom', role: { not: 'ADMIN' } },
         data: { organizationRoleId: memberRole.id },
       });
+      return localWorkspaceAddresses(tx);
     },
     { maxWait: 30_000, timeout: 300_000 }
   );
+  for (const line of addresses) console.log(line);
 }
 
 // ============================================
@@ -1959,7 +1968,10 @@ function getTasksForProject(projectName: string) {
 
 main()
   .catch((e) => {
-    console.error('❌ Seeding failed:', e);
+    // A unique-constraint failure gets an actionable message instead of a raw
+    // Prisma stack trace; anything else keeps its stack for diagnosis.
+    console.error(describeSeedFailure(e));
+    if (!isUniqueConstraintViolation(e)) console.error(e);
     process.exit(1);
   })
   .finally(async () => {

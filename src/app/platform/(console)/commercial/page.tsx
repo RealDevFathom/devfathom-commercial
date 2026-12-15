@@ -1,25 +1,36 @@
 import { Plus } from 'lucide-react';
+import Link from 'next/link';
 import {
   PlatformCommandButton,
   PlatformCommandForm,
 } from '@/components/platform/platform-command-form';
 import { PlatformPageHeading, PlatformStatus } from '@/components/platform/platform-ui';
+import { buttonVariants } from '@/components/ui/button';
 import { withPlatformDb } from '@/lib/tenancy/scoped-db';
 import { requirePlatformRead } from '@/lib/platform/page-access';
 
-function money(value: number, currency: string) {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency,
-    maximumFractionDigits: 0,
-  }).format(value);
-}
+import {
+  readActiveContractValues,
+  readInvoiceBalances,
+  readReceivables,
+} from '@/lib/platform/commercial-reporting';
+import { formatPlatformMoney, PlatformMoneyTotals } from '@/components/platform/platform-money';
 
 export default async function CommercialPage() {
   await requirePlatformRead('/platform/commercial');
-  const data = await withPlatformDb(async (db) => {
-    const [organizations, opportunities, modules, contracts, invoices, payments, renewals] =
-      await Promise.all([
+  const data = await withPlatformDb(
+    async (db) => {
+      const [
+        organizations,
+        opportunities,
+        modules,
+        contracts,
+        invoices,
+        payments,
+        renewals,
+        activeContracts,
+        receivables,
+      ] = await Promise.all([
         db.organization.findMany({
           where: { status: { notIn: ['PURGED'] } },
           orderBy: { displayName: 'asc' },
@@ -64,29 +75,32 @@ export default async function CommercialPage() {
           orderBy: { dueAt: 'asc' },
           include: {
             organization: { select: { displayName: true } },
-            contract: { select: { number: true } },
+            contract: { select: { number: true, currency: true } },
           },
           take: 100,
         }),
+        readActiveContractValues(db),
+        readReceivables(db),
       ]);
-    return {
-      organizations,
-      opportunities,
-      modules,
-      contracts: contracts.map((item) => ({ ...item, value: Number(item.value) })),
-      invoices: invoices.map((item) => ({
-        ...item,
-        subtotal: Number(item.subtotal),
-        tax: Number(item.tax),
-        total: Number(item.total),
-      })),
-      payments: payments.map((item) => ({ ...item, amount: Number(item.amount) })),
-      renewals: renewals.map((item) => ({
-        ...item,
-        proposedValue: item.proposedValue === null ? null : Number(item.proposedValue),
-      })),
-    };
-  });
+      const invoiceBalances = await readInvoiceBalances(
+        db,
+        invoices.map(({ id }) => id)
+      );
+      return {
+        organizations,
+        opportunities,
+        modules,
+        contracts,
+        invoices,
+        payments,
+        renewals,
+        activeContracts,
+        receivables,
+        invoiceBalances,
+      };
+    },
+    { isolationLevel: 'RepeatableRead' }
+  );
   const organizationOptions = data.organizations.map((item) => ({
     label: item.displayName,
     value: item.id,
@@ -98,15 +112,11 @@ export default async function CommercialPage() {
   const invoiceOptions = data.invoices
     .filter((item) => item.status !== 'PAID')
     .map((item) => ({
-      label: `${item.organization.displayName} · ${item.number} · ${money(item.total, item.currency)}`,
+      label: `${item.organization.displayName} · ${item.number} · ${formatPlatformMoney(item.total, item.currency)}`,
       value: item.id,
     }));
-  const activeContractValue = data.contracts
-    .filter((item) => item.status === 'ACTIVE')
-    .reduce((sum, item) => sum + item.value, 0);
-  const receivables = data.invoices
-    .filter((item) => !['PAID', 'VOID'].includes(item.status))
-    .reduce((sum, item) => sum + item.total, 0);
+  const activeContractCount = data.activeContracts.reduce((count, group) => count + group.count, 0);
+  const openInvoiceCount = data.receivables.reduce((count, group) => count + group.count, 0);
 
   return (
     <div className="mx-auto max-w-[1600px]">
@@ -114,26 +124,44 @@ export default async function CommercialPage() {
         eyebrow="Commercial / contract ledger"
         title="Commercial control"
         description="Contract value, seats, modules, expiry, grace, renewals, invoices, and cash application in one auditable ledger."
+        action={
+          <Link
+            href="/platform/commercial/paid-review"
+            className={buttonVariants({ variant: 'outline', size: 'touch' })}
+          >
+            Review historical Paid invoices
+          </Link>
+        }
       />
 
       <section className="mt-7 grid gap-px overflow-hidden rounded-lg border border-border-subtle bg-border-subtle shadow-none md:grid-cols-3">
-        {[
+        {(
           [
-            'Active contracted value',
-            money(activeContractValue, 'USD'),
-            `${data.contracts.filter((item) => item.status === 'ACTIVE').length} contracts`,
-          ],
-          [
-            'Open receivables',
-            money(receivables, 'USD'),
-            `${data.invoices.filter((item) => !['PAID', 'VOID'].includes(item.status)).length} invoices`,
-          ],
-          [
-            'Renewal book',
-            String(data.renewals.filter((item) => item.status === 'UPCOMING').length),
-            'upcoming renewal records',
-          ],
-        ].map(([label, value, detail]) => (
+            [
+              'Active contracted value',
+              <PlatformMoneyTotals
+                key="contracts"
+                totals={data.activeContracts}
+                emptyLabel="No active contracts"
+              />,
+              `${activeContractCount} contracts`,
+            ],
+            [
+              'Open receivables',
+              <PlatformMoneyTotals
+                key="receivables"
+                totals={data.receivables}
+                emptyLabel="No collectible balance"
+              />,
+              `${openInvoiceCount} invoices`,
+            ],
+            [
+              'Renewal book',
+              String(data.renewals.filter((item) => item.status === 'UPCOMING').length),
+              'upcoming renewal records',
+            ],
+          ] as const
+        ).map(([label, value, detail]) => (
           <article key={label} className="bg-card p-5">
             <p className="font-mono text-[9px] uppercase tracking-[0.14em] text-text-muted">
               {label}
@@ -173,7 +201,7 @@ export default async function CommercialPage() {
                     </td>
                     <td className="px-4 py-4 text-xs">{contract.organization.displayName}</td>
                     <td className="px-4 py-4 font-mono text-[10px]">
-                      {money(contract.value, contract.currency)}
+                      {formatPlatformMoney(contract.value, contract.currency)}
                     </td>
                     <td className="px-4 py-4 text-xs">
                       {contract.seatLimit} seats · {contract.modules.length} modules
@@ -218,6 +246,8 @@ export default async function CommercialPage() {
                             },
                             {
                               name: 'reason',
+                              minLength: 5,
+                              maxLength: 500,
                               label: 'Reason',
                               type: 'textarea',
                               required: true,
@@ -241,7 +271,8 @@ export default async function CommercialPage() {
                 <tr>
                   <th className="px-4 py-3">Invoice</th>
                   <th className="px-4 py-3">Organization</th>
-                  <th className="px-4 py-3">Amount</th>
+                  <th className="px-4 py-3 text-right">Amount</th>
+                  <th className="px-4 py-3 text-right">Collectible</th>
                   <th className="px-4 py-3">Due</th>
                   <th className="px-4 py-3">Payments</th>
                   <th className="px-4 py-3">Status</th>
@@ -253,8 +284,16 @@ export default async function CommercialPage() {
                   <tr key={invoice.id}>
                     <td className="px-4 py-4 text-xs font-semibold">{invoice.number}</td>
                     <td className="px-4 py-4 text-xs">{invoice.organization.displayName}</td>
-                    <td className="px-4 py-4 font-mono text-[10px]">
-                      {money(invoice.total, invoice.currency)}
+                    <td className="px-4 py-4 text-right font-mono text-[10px] tabular-nums">
+                      {formatPlatformMoney(invoice.total, invoice.currency)}
+                    </td>
+                    <td className="px-4 py-4 text-right font-mono text-[10px] tabular-nums">
+                      {invoice.status === 'DRAFT' || invoice.status === 'VOID'
+                        ? '—'
+                        : formatPlatformMoney(
+                            data.invoiceBalances.get(invoice.id) ?? 0,
+                            invoice.currency
+                          )}
                     </td>
                     <td className="px-4 py-4 font-mono text-[9px]">
                       {invoice.dueAt.toLocaleDateString()}
@@ -296,6 +335,8 @@ export default async function CommercialPage() {
                             },
                             {
                               name: 'reason',
+                              minLength: 5,
+                              maxLength: 500,
                               label: 'Reason',
                               type: 'textarea',
                               required: true,
@@ -329,7 +370,7 @@ export default async function CommercialPage() {
                     </div>
                     <div className="text-right">
                       <p className="font-mono text-[10px] font-semibold">
-                        {money(payment.amount, payment.currency)}
+                        {formatPlatformMoney(payment.amount, payment.currency)}
                       </p>
                       <div className="mt-1">
                         <PlatformStatus value={payment.status} />
@@ -357,6 +398,14 @@ export default async function CommercialPage() {
                       </p>
                     </div>
                     <div className="flex flex-col items-end gap-2">
+                      {renewal.proposedValue !== null ? (
+                        <div className="text-right">
+                          <p className="font-mono text-[10px] text-text-muted">Proposed value</p>
+                          <p className="font-mono text-[10px] font-semibold tabular-nums">
+                            {formatPlatformMoney(renewal.proposedValue, renewal.contract.currency)}
+                          </p>
+                        </div>
+                      ) : null}
                       <PlatformStatus value={renewal.status} />
                       {renewal.status === 'UPCOMING' ? (
                         <PlatformCommandButton
@@ -414,8 +463,20 @@ export default async function CommercialPage() {
                         value: item.id,
                       })),
                     },
-                    { name: 'number', label: 'Contract number', required: true },
-                    { name: 'title', label: 'Title', required: true },
+                    {
+                      name: 'number',
+                      minLength: 3,
+                      maxLength: 100,
+                      label: 'Contract number',
+                      required: true,
+                    },
+                    {
+                      name: 'title',
+                      minLength: 1,
+                      maxLength: 500,
+                      label: 'Title',
+                      required: true,
+                    },
                     {
                       name: 'status',
                       label: 'Status',
@@ -431,7 +492,14 @@ export default async function CommercialPage() {
                         'RENEWAL_DUE',
                       ].map((value) => ({ label: value, value })),
                     },
-                    { name: 'currency', label: 'Currency', defaultValue: 'USD', required: true },
+                    {
+                      name: 'currency',
+                      minLength: 3,
+                      maxLength: 3,
+                      label: 'Currency',
+                      defaultValue: 'USD',
+                      required: true,
+                    },
                     {
                       name: 'value',
                       label: 'Contract value',
@@ -469,7 +537,7 @@ export default async function CommercialPage() {
                       defaultValue: data.modules.map((item) => item.id),
                       help: 'Remove IDs that are not included in this contract.',
                     },
-                    { name: 'notes', label: 'Notes', type: 'textarea' },
+                    { name: 'notes', maxLength: 5000, label: 'Notes', type: 'textarea' },
                   ]}
                 />
               ),
@@ -495,8 +563,21 @@ export default async function CommercialPage() {
                       type: 'select',
                       options: contractOptions,
                     },
-                    { name: 'number', label: 'Invoice number', required: true },
-                    { name: 'currency', label: 'Currency', defaultValue: 'USD', required: true },
+                    {
+                      name: 'number',
+                      minLength: 3,
+                      maxLength: 100,
+                      label: 'Invoice number',
+                      required: true,
+                    },
+                    {
+                      name: 'currency',
+                      minLength: 3,
+                      maxLength: 3,
+                      label: 'Currency',
+                      defaultValue: 'USD',
+                      required: true,
+                    },
                     {
                       name: 'subtotal',
                       label: 'Subtotal',
@@ -524,7 +605,7 @@ export default async function CommercialPage() {
                         { description: 'Platform subscription', quantity: 1, unitPrice: 0 },
                       ],
                     },
-                    { name: 'notes', label: 'Notes', type: 'textarea' },
+                    { name: 'notes', maxLength: 5000, label: 'Notes', type: 'textarea' },
                   ]}
                 />
               ),
@@ -552,11 +633,26 @@ export default async function CommercialPage() {
                       step: 0.01,
                       required: true,
                     },
-                    { name: 'currency', label: 'Currency', defaultValue: 'USD', required: true },
-                    { name: 'method', label: 'Payment method', required: true },
-                    { name: 'externalRef', label: 'External reference' },
+                    {
+                      name: 'currency',
+                      minLength: 3,
+                      maxLength: 3,
+                      label: 'Currency',
+                      defaultValue: 'USD',
+                      required: true,
+                    },
+                    {
+                      name: 'method',
+                      minLength: 1,
+                      maxLength: 500,
+                      label: 'Payment method',
+                      required: true,
+                    },
+                    { name: 'externalRef', maxLength: 5000, label: 'External reference' },
                     {
                       name: 'idempotencyKey',
+                      minLength: 8,
+                      maxLength: 200,
                       label: 'Idempotency key',
                       required: true,
                       placeholder: 'bank-ref-or-unique-key',
@@ -572,7 +668,7 @@ export default async function CommercialPage() {
                         value,
                       })),
                     },
-                    { name: 'failureReason', label: 'Failure reason' },
+                    { name: 'failureReason', maxLength: 5000, label: 'Failure reason' },
                   ]}
                 />
               ),
@@ -608,7 +704,7 @@ export default async function CommercialPage() {
                       step: 0.01,
                     },
                     { name: 'proposedSeats', label: 'Proposed seats', type: 'number', min: 1 },
-                    { name: 'notes', label: 'Notes', type: 'textarea' },
+                    { name: 'notes', maxLength: 5000, label: 'Notes', type: 'textarea' },
                   ]}
                 />
               ),

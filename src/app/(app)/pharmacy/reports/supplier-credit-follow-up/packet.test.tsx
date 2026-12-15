@@ -86,6 +86,12 @@ describe('supplier draft packet evidence', () => {
     // Header, two claim rows and one candidate; same rectangular export contract.
     const lines = csv.split('\r\n');
     expect(lines).toHaveLength(4);
+    expect(lines[0]).toContain('"pack_status","branch","from"');
+    expect(lines[0]).not.toContain('"branch_id"');
+    for (const line of lines.slice(1)) {
+      expect(line).toContain('"DRAFT","Main","2026-09-01"');
+      expect(line).not.toContain('"branch-1"');
+    }
     expect(new Set(lines.map((line) => line.split('","').length)).size).toBe(1);
   });
 
@@ -190,5 +196,19 @@ describe('supplier draft packet evidence', () => {
     expect(click).toHaveBeenCalledTimes(1);
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:draft');
     expect(screen.getByText('Draft CSV exported. Review before sharing.')).toBeVisible();
+  });
+
+  it("names the organisation's zone for the return dates instead of UTC (DEV-722)", () => {
+    const data = { ...packet(), timeZone: 'Asia/Karachi' };
+    render(<FollowUpPacket packet={data} />);
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('2026-09-01 to 2026-09-03, both dates included, in PKT');
+    expect(text).toContain('Prepared at: 4 Sep 2026, 5:00 PM PKT');
+    expect(text).not.toMatch(/inclusive UTC|2026-09-04T12:00/);
+    const csv = packetCsv(data, 'supplier-1');
+    expect(csv).toContain(
+      '"Return created date, both dates included, in PKT; allocations current at preparation"'
+    );
+    expect(csv).not.toContain('inclusive UTC');
   });
 });

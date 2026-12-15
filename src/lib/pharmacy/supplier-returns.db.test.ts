@@ -157,7 +157,9 @@ async function stockLot(db: ScopedDb, fixture: Scenario, units: number, label: s
     packLevelId: fixture.packLevelId,
     stockLocationId: fixture.locationId,
     unitsPerPack: 10,
-    supplierName: 'Distributor Ltd',
+    supplierName: (
+      await db.pharmacySupplier.findUniqueOrThrow({ where: { id: fixture.supplierId } })
+    ).name,
     supplierInvoiceRef: `INV-${tag(label)}`,
     unitCostMinor: 1200,
     printedMrpMinor: 2000,
@@ -209,6 +211,20 @@ beforeAll(async () => {
   ]);
   deps = { withTenantDb: scopedDb.withTenantDb, ledger, returns };
   await roleGuard.assertRlsEnforcingRole(scopedDb.withPlatformDb);
+  // Finance journal entries reference the organization itself
+  // (finance_journal_entries_visibility_fkey), so both tenants exist before any posting.
+  await scopedDb.withPlatformDb((db) =>
+    db.organization.createMany({
+      data: [ORG_A, ORG_B].map((id) => ({
+        id,
+        slug: id,
+        legalName: `Supplier returns ${id}`,
+        displayName: `Supplier returns ${id}`,
+        status: 'ACTIVE' as const,
+      })),
+      skipDuplicates: true,
+    })
+  );
 }, 120_000);
 
 // ── PUR-06 acceptance: a claimed quantity cannot be sold ────────────────────
@@ -368,7 +384,7 @@ describeIfDatabase('PUR-06 — a claimed quantity leaves saleable stock', () => 
       inOrg(ORG_A, (db) =>
         deps.returns.submitPurchaseReturn(db, scopeOf(fixture), {
           purchaseReturnId: created.id,
-          at: new Date(WINDOW_OPEN.getTime() + 1),
+          at: new Date('2026-10-16T00:00:00Z'),
         })
       )
     ).rejects.toMatchObject({ reason: 'RETURN_WINDOW_CLOSED' });
@@ -407,7 +423,13 @@ describeIfDatabase('PUR-06 — dispatch posts an append-only RETURN_TO_SUPPLIER 
       return { dispatched, balances, claim, lotId: lot.id };
     });
 
+    expect(
+      await inOrg(ORG_A, (db) =>
+        db.pharmacyControlledRegisterEntry.count({ where: { inventoryLotId: outcome.lotId } })
+      )
+    ).toBe(0);
     expect(outcome.dispatched.status).toBe('DISPATCHED');
+    expect(outcome.dispatched.dispatchedWithRegisterPolicy).toBe(true);
     expect(outcome.balances).toEqual([
       expect.objectContaining({ disposition: 'AVAILABLE', onHandUnits: 10 }),
       expect.objectContaining({

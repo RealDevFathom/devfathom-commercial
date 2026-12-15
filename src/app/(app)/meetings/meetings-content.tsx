@@ -25,7 +25,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { PageHeader } from '@/components/ui/page-header';
 import { Skeleton } from '@/components/ui/skeleton';
-import { TimePicker } from '@/components/ui/time-picker';
+import { MeetingTimeFields, useMeetingTimes } from '@/components/meetings/meeting-time-fields';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { computePunctuality } from '@/lib/meeting-occurrence';
@@ -197,9 +197,7 @@ const CreateMeetingForm = memo(function CreateMeetingForm({
 }) {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [date, setDate] = useState('');
-  const [startTime, setStartTime] = useState('');
-  const [endTime, setEndTime] = useState('');
+  const times = useMeetingTimes();
   const [location, setLocation] = useState('');
   const [recurrence, setRecurrence] = useState<'daily' | 'weekly' | 'biweekly' | 'monthly' | ''>(
     ''
@@ -207,12 +205,11 @@ const CreateMeetingForm = memo(function CreateMeetingForm({
   const [attendeeIds, setAttendeeIds] = useState<string[]>([]);
 
   const handleCreate = () => {
-    if (!title.trim() || !date || !startTime || !endTime) return;
+    if (!title.trim() || !times.range) return;
     onSubmit({
       title: title.trim(),
       description: description.trim() || undefined,
-      startTime: new Date(`${date}T${startTime}`),
-      endTime: new Date(`${date}T${endTime}`),
+      ...times.range,
       location: location || undefined,
       recurrence: recurrence || null,
       attendeeIds,
@@ -263,35 +260,7 @@ const CreateMeetingForm = memo(function CreateMeetingForm({
           />
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Date *</label>
-            <input
-              type="date"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Start *</label>
-            <TimePicker
-              value={startTime}
-              onChange={setStartTime}
-              aria-label="Start time"
-              className="rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-foreground mb-1">End *</label>
-            <TimePicker
-              value={endTime}
-              onChange={setEndTime}
-              aria-label="End time"
-              className="rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-            />
-          </div>
-        </div>
+        <MeetingTimeFields {...times.fields} />
 
         {/* Recurrence */}
         <div>
@@ -362,8 +331,8 @@ const CreateMeetingForm = memo(function CreateMeetingForm({
           </button>
           <button
             onClick={handleCreate}
-            disabled={!title.trim() || !date || !startTime || !endTime || isPending}
-            className="flex items-center gap-1.5 rounded-xl bg-primary px-5 py-2 text-xs font-semibold text-white hover:bg-[#0C2E2C] disabled:opacity-40 transition-colors"
+            disabled={!title.trim() || !times.range || isPending}
+            className="flex items-center gap-1.5 rounded-xl bg-primary px-5 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-40 transition-colors"
           >
             {isPending ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -410,9 +379,7 @@ const MeetingCard = memo(function MeetingCard({
 
   const [eTitle, setETitle] = useState('');
   const [eDesc, setEDesc] = useState('');
-  const [eDate, setEDate] = useState('');
-  const [eStart, setEStart] = useState('');
-  const [eEnd, setEEnd] = useState('');
+  const times = useMeetingTimes();
   const [eLoc, setELoc] = useState('');
   const [eRecurrence, setERecurrence] = useState<'daily' | 'weekly' | 'biweekly' | 'monthly' | ''>(
     ''
@@ -454,13 +421,9 @@ const MeetingCard = memo(function MeetingCard({
   );
 
   const startEdit = () => {
-    const s = new Date(meeting.startTime);
-    const e = new Date(meeting.endTime);
     setETitle(meeting.title);
     setEDesc(meeting.description || '');
-    setEDate(format(s, 'yyyy-MM-dd'));
-    setEStart(format(s, 'HH:mm'));
-    setEEnd(format(e, 'HH:mm'));
+    times.reset({ startTime: start, endTime: end });
     setELoc(meeting.location || '');
     setERecurrence((meeting.recurrence as typeof eRecurrence) || '');
     setEAttendees(meeting.attendees.map((a) => a.user.id));
@@ -468,13 +431,12 @@ const MeetingCard = memo(function MeetingCard({
   };
 
   const handleSave = () => {
-    if (!eTitle.trim() || !eDate || !eStart || !eEnd) return;
+    if (!eTitle.trim() || !times.range) return;
     updateMeeting.mutate({
       id: meeting.id,
       title: eTitle.trim(),
       description: eDesc.trim() || null,
-      startTime: new Date(`${eDate}T${eStart}`),
-      endTime: new Date(`${eDate}T${eEnd}`),
+      ...times.range,
       location: eLoc || null,
       recurrence: eRecurrence || null,
       attendeeIds: eAttendees,
@@ -513,35 +475,7 @@ const MeetingCard = memo(function MeetingCard({
               />
             </div>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-[10px] font-medium text-foreground mb-1">Date</label>
-              <input
-                type="date"
-                value={eDate}
-                onChange={(e) => setEDate(e.target.value)}
-                className="w-full rounded-lg border border-border bg-background px-2 py-1.5 text-sm text-foreground focus:border-primary focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="block text-[10px] font-medium text-foreground mb-1">Start</label>
-              <TimePicker
-                value={eStart}
-                onChange={setEStart}
-                aria-label="Start time"
-                className="rounded-lg border border-border bg-background px-2 py-1.5 text-sm text-foreground focus:border-primary focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="block text-[10px] font-medium text-foreground mb-1">End</label>
-              <TimePicker
-                value={eEnd}
-                onChange={setEEnd}
-                aria-label="End time"
-                className="rounded-lg border border-border bg-background px-2 py-1.5 text-sm text-foreground focus:border-primary focus:outline-none"
-              />
-            </div>
-          </div>
+          <MeetingTimeFields {...times.fields} />
           <div>
             <label className="block text-[10px] font-medium text-foreground mb-1">Repeat</label>
             <div className="flex gap-1">
@@ -603,8 +537,8 @@ const MeetingCard = memo(function MeetingCard({
             </button>
             <button
               onClick={handleSave}
-              disabled={!eTitle.trim() || !eDate || !eStart || !eEnd || updateMeeting.isPending}
-              className="flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#0C2E2C] disabled:opacity-40 transition-colors"
+              disabled={!eTitle.trim() || !times.range || updateMeeting.isPending}
+              className="flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-[11px] font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-40 transition-colors"
             >
               {updateMeeting.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : null} Save
             </button>

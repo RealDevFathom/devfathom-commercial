@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import { PurchasingActionForm } from './action-form';
+import { TextField } from './form-controls';
 
 const router = vi.hoisted(() => ({ refresh: vi.fn() }));
 vi.mock('next/navigation', () => ({ useRouter: () => router }));
@@ -38,6 +39,22 @@ describe('purchasing outcome delivery', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Outcome');
     expect(action.mock.calls[0][0].get('reference')).toBe('PO-1');
     expect(action.mock.calls[0][0].get('decision')).toBe('approve');
+  });
+
+  it('accepts a rejected reorder outcome and unlocks the form for correction (DEV-678)', async () => {
+    const action = vi
+      .fn()
+      .mockResolvedValue(
+        '/pharmacy/purchasing/reorder?kind=error&outcome=rejected&notice=Keep+at+least+one+line&field=reference&branch=b1'
+      );
+    setup(action);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button'));
+    });
+    expect(screen.getByLabelText('Reference')).toHaveAccessibleDescription(
+      'Keep at least one line'
+    );
+    expect(screen.getByRole('button')).not.toBeDisabled();
   });
 
   it('retains edited values and focuses the invalid field on server validation failure', async () => {
@@ -259,4 +276,154 @@ it('keeps confirmed writes locked when requesting the refresh throws', async () 
   expect(action).toHaveBeenCalledOnce();
   expect(router.refresh).toHaveBeenCalledOnce();
   expect(replace).not.toHaveBeenCalled();
+});
+
+describe('required-field validation (DEV-520)', () => {
+  it('explains an empty required field inline, blocks the write and clears on correction', async () => {
+    const action = vi
+      .fn()
+      .mockResolvedValue('/pharmacy/purchasing/suppliers?kind=success&outcome=committed');
+    vi.stubGlobal('window', {
+      document,
+      location: { origin: 'https://workspace.test', replace: vi.fn() },
+    });
+    render(
+      <PurchasingActionForm action={action}>
+        <TextField label="Trading name" name="name" notice={null} required hint="Team name." />
+        <button type="submit">Add supplier</button>
+      </PurchasingActionForm>
+    );
+    const field = screen.getByLabelText('Trading name');
+    expect(field).toHaveAttribute('aria-invalid', 'false');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Add supplier' }));
+    });
+    expect(action).not.toHaveBeenCalled();
+    expect(field).toHaveAttribute('aria-invalid', 'true');
+    expect(field).toHaveAccessibleDescription(/Trading name is required\./);
+    expect(screen.getByRole('alert')).toHaveTextContent('Trading name is required.');
+    expect(field).toHaveFocus();
+    fireEvent.change(field, { target: { value: 'Acme Distributors' } });
+    expect(field).toHaveAttribute('aria-invalid', 'false');
+    expect(screen.queryByRole('alert')).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Add supplier' }));
+    });
+    expect(action).toHaveBeenCalledOnce();
+    expect(action.mock.calls[0][0].get('name')).toBe('Acme Distributors');
+  });
+
+  it('shows a new required-field error ahead of a retained server rejection', async () => {
+    const action = vi
+      .fn()
+      .mockResolvedValue(
+        '/pharmacy/purchasing/orders?kind=error&outcome=rejected&notice=Duplicate+reference&field=other'
+      );
+    vi.stubGlobal('window', {
+      document,
+      location: { origin: 'https://workspace.test', replace: vi.fn() },
+    });
+    render(
+      <PurchasingActionForm action={action}>
+        <TextField label="Reference" name="reference" notice={null} required />
+        <TextField label="Other" name="other" notice={null} />
+        <button type="submit">Save</button>
+      </PurchasingActionForm>
+    );
+    fireEvent.change(screen.getByLabelText('Reference'), { target: { value: 'PO-1' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('Duplicate reference');
+    fireEvent.change(screen.getByLabelText('Reference'), { target: { value: '' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('Reference is required.');
+    expect(screen.getByLabelText('Reference')).toHaveAttribute('aria-invalid', 'true');
+  });
+
+  it('keeps the required-field error while an unrelated field is edited', async () => {
+    const action = vi.fn();
+    vi.stubGlobal('window', {
+      document,
+      location: { origin: 'https://workspace.test', replace: vi.fn() },
+    });
+    render(
+      <PurchasingActionForm action={action}>
+        <TextField label="Trading name" name="name" notice={null} required />
+        <TextField label="Contact name" name="contactName" notice={null} />
+        <button type="submit">Add supplier</button>
+      </PurchasingActionForm>
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Add supplier' }));
+    });
+    fireEvent.change(screen.getByLabelText('Contact name'), { target: { value: 'Ali' } });
+    expect(screen.getByLabelText('Trading name')).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('alert')).toHaveTextContent('Trading name is required.');
+  });
+});
+
+describe('a saved create form and a refused approver code', () => {
+  function CreateForm({ action }: { action: (form: FormData) => Promise<string> }) {
+    return (
+      <PurchasingActionForm action={action} operation={{ resource: 'direct', action: 'create' }}>
+        <div>
+          <label htmlFor="bill">Supplier bill</label>
+          <input id="bill" name="bill" defaultValue="" />
+        </div>
+        <div>
+          <label htmlFor="code">Approver code</label>
+          <input id="code" name="code" type="password" defaultValue="" />
+        </div>
+        <button type="submit">File</button>
+      </PurchasingActionForm>
+    );
+  }
+
+  it('resets a create form, approver code included, once it is saved', async () => {
+    vi.stubGlobal('window', {
+      document,
+      location: { origin: 'https://workspace.test', replace: vi.fn() },
+    });
+    const action = vi
+      .fn()
+      .mockResolvedValue(
+        '/pharmacy/purchasing/receiving?kind=success&outcome=committed&notice=Saved'
+      );
+    render(<CreateForm action={action} />);
+    fireEvent.change(screen.getByLabelText('Supplier bill'), { target: { value: 'INV-9' } });
+    fireEvent.change(screen.getByLabelText('Approver code'), { target: { value: '123456' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'File' }));
+    });
+    expect(action.mock.calls[0][0].get('code')).toBe('123456');
+    expect(screen.getByLabelText('Supplier bill')).toHaveValue('');
+    expect(screen.getByLabelText('Approver code')).toHaveValue('');
+  });
+
+  it('clears a refused code and shows the message beside its field', async () => {
+    vi.stubGlobal('window', {
+      document,
+      location: { origin: 'https://workspace.test', replace: vi.fn() },
+    });
+    const action = vi
+      .fn()
+      .mockResolvedValue(
+        '/pharmacy/purchasing/receiving?kind=error&outcome=rejected&field=code&notice=That+code+has+expired.+Ask+the+approver+for+the+current+one.'
+      );
+    render(<CreateForm action={action} />);
+    fireEvent.change(screen.getByLabelText('Supplier bill'), { target: { value: 'INV-9' } });
+    fireEvent.change(screen.getByLabelText('Approver code'), { target: { value: '123456' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'File' }));
+    });
+    const code = screen.getByLabelText('Approver code');
+    expect(code).toHaveValue('');
+    expect(screen.getByLabelText('Supplier bill')).toHaveValue('INV-9');
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('That code has expired. Ask the approver for the current one.');
+    expect(alert.parentElement).toBe(code.parentElement);
+  });
 });

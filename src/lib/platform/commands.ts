@@ -1,4 +1,7 @@
+import { changesPharmacyFinanceRules } from '@/lib/abac/pharmacy-sub-roles';
 import 'server-only';
+
+import { validateOidcSettings } from '@/lib/oidc-discovery';
 
 import { hash } from 'bcryptjs';
 import { createHash, randomBytes } from 'node:crypto';
@@ -8,21 +11,29 @@ import {
   type LifecycleAction,
   type OrganizationIdentityConnection,
   type OrganizationStatus,
+  type PlatformInvoice,
   type PlatformJob,
   type PrismaClient,
 } from '@/generated/prisma/client';
 import type { PlatformIdentity } from '@/lib/platform/auth';
 import { assertPlatformCapability } from '@/lib/platform/auth';
+import { publishJurisdictionRulesSchema, RULE_FIELDS } from '@/lib/platform/jurisdiction-rules';
 import { ActivationPreflightError, PlatformSecurityError } from '@/lib/platform/security';
 import { sharedDeploymentUrl, unmetActivationGates } from '@/lib/platform/activation-gates';
 import { decryptSecret, encryptSecret } from '@/lib/secret-crypto';
 import { verifyTotp } from '@/lib/totp';
 import { type ScopedDb, withPlatformDb } from '@/lib/tenancy/scoped-db';
+import { revokeOperatorSessions } from '@/lib/platform/capabilities';
 import type { DemoSeatIdentity } from '@/lib/platform/command-types';
 import { demoApproverEmail } from '@/lib/demo/approval';
 import { demoSharedDeploymentOrigin } from '@/lib/platform/activation-gates';
 import { emailSchema } from '@/lib/email-address';
-import { organizationRolePermissionsSchema } from '@/lib/organization-role';
+import { organizationRolePermissionsSchema, replaceRolePermissions } from '@/lib/organization-role';
+import {
+  AccessChangeError,
+  guardPharmacyAccessChanges,
+  isPharmacyOrganization,
+} from '@/lib/team/pharmacy-access-guard';
 import { ianaTimezone } from '@/lib/timezone';
 import { isReservedHostLabel, RESERVED_HOST_LABELS } from '@/lib/tenancy/host-routing';
 import { OrganizationVertical } from '@/generated/prisma/enums';
@@ -32,6 +43,7 @@ import {
   isPackageCompatibleWithVertical,
   mandatoryModulesForVertical,
   modulesForVertical,
+  PHARMACY_BOOTSTRAP_ADMIN_EXACT_GRANTS,
   RESTAURANT_CAPABILITIES,
   RESTAURANT_MODULES,
   roleTemplatesForVertical,
@@ -40,11 +52,23 @@ import {
 import { moduleDefinitionForKey, verticalForModuleKey } from '@/lib/module-catalog';
 import {
   assertStoredBranchMayOperate,
+  isLegacyPlaceholderProfile,
   BranchOperationDeniedError,
 } from '@/lib/pharmacy/regulatory';
+import { regulatoryProfileInForceWhere } from '@/lib/pharmacy/regulatory-start';
 import { PAKISTAN_PROVINCES } from '@/lib/pharmacy/regulatory-profile-form';
+import { DEFAULT_EMERGENCY_SUPPLY_POLICY } from '@/lib/pharmacy/controlled-register';
 import { isDedicatedProvisioningConfigured } from '@/lib/platform/provisioning-config';
 import { evaluatePharmacyReadiness } from '@/lib/pharmacy/onboarding';
+import { hasPlatformApproval } from '@/lib/pharmacy/platform-approval';
+import { pharmacyApprovalUnmetChecks } from '@/lib/platform/pharmacy-approval-queue';
+import { NOTIFICATION_LINK_ENTITY } from '@/lib/notification-link';
+import {
+  confirmsUnmetChecks,
+  PHARMACY_APPROVAL_NOTE_MAX_LENGTH,
+  PHARMACY_APPROVAL_WITHDRAW_ACTION,
+  PHARMACY_APPROVE_ACTION,
+} from '@/lib/platform/pharmacy-approval';
 import { evaluateHotelReadiness } from '@/lib/hotel/onboarding-checklist';
 import { defaultJourneyTemplateSeeds } from '@/lib/hotel/journey-templates';
 import { DEFAULT_HOTEL_MEAL_PLANS } from '@/lib/hotel/meal-plans';
@@ -125,6 +149,21 @@ const COMMAND_CAPABILITY: Record<string, string> = {
   setting: 'settings:write',
 };
 
+/** DEV-905: the lifecycle states a pharmacy can be approved in. */
+const PHARMACY_APPROVABLE_STATUSES: ReadonlySet<OrganizationStatus> = new Set<OrganizationStatus>([
+  'ONBOARDING',
+  'ACTIVE',
+  'GRACE',
+]);
+
+/** DEV-905: the organization columns a withdrawn approval clears. */
+const PLATFORM_APPROVAL_CLEARED = {
+  platformApprovedAt: null,
+  platformApprovedById: null,
+  platformApprovalNote: null,
+  platformApprovalUnmetChecks: Prisma.DbNull,
+} as const;
+
 const TRANSITIONS: Record<OrganizationStatus, readonly OrganizationStatus[]> = {
   PROSPECT: ['ONBOARDING', 'TERMINATED'],
   ONBOARDING: ['ACTIVE', 'SUSPENDED', 'TERMINATED'],
@@ -180,6 +219,44 @@ type CommandResult = {
 };
 
 /** Structural JSON cast. Redacts nothing: persistence must keep what it stores. */
+/**
+ * DEV-959B: in a pharmacy, a platform command that changes what people may do (their role,
+ * status, custom role or an exception) passes the same access guard as the tenant screens.
+ * The platform operator is not the owner and gives no fresh tenant approval, so it may never
+ * give a weighty sub-role, make an administrator or an owner, or leave the pharmacy without
+ * an owner; the change and its audit share the command's transaction.
+ */
+async function platformAccessChange<T>(
+  db: ScopedDb,
+  organizationId: string,
+  targets: string[] | (() => Promise<string[]>),
+  action: string,
+  write: () => Promise<T>
+): Promise<T> {
+  if (!(await isPharmacyOrganization(db, organizationId))) return write();
+  // A list function runs under the organisation lock, so nobody joins it before the write.
+  let targetIds: string[] = Array.isArray(targets) ? targets : [];
+  try {
+    const { value } = await guardPharmacyAccessChanges(
+      db,
+      {
+        organizationId,
+        actor: { kind: 'system', source: 'PLATFORM' },
+        targetIds: Array.isArray(targets) ? targets : async () => (targetIds = await targets()),
+        pinVerified: false,
+        mode: 'role',
+        action,
+        describe: (name) => `Platform operator changed ${name}`,
+      },
+      async () => ({ targetIds, value: await write() })
+    );
+    return value;
+  } catch (error) {
+    if (error instanceof AccessChangeError) throw new PlatformSecurityError(error.message, 400);
+    throw error;
+  }
+}
+
 function toJson(value: unknown): Prisma.InputJsonValue {
   return JSON.parse(JSON.stringify(value ?? null)) as Prisma.InputJsonValue;
 }
@@ -246,11 +323,18 @@ function sensitiveCommand(action: string): boolean {
   return (
     [
       'organization.user.password',
+      // DEV-961: removing a member's approval authenticator (the owner's lost phone).
+      'organization.user.approvalauthenticator.reset',
       'organization.scim.token',
       'organization.scim.revoke',
       'organization.transition',
+      'jurisdiction.rules.publish',
       'organization.pharmacy.placeholder.apply',
       'organization.pharmacy.placeholder.lock',
+      // DEV-905: approving a pharmacy past its checks, or withdrawing that approval, is
+      // a lifecycle decision: the same permission as organization.transition.
+      PHARMACY_APPROVE_ACTION,
+      PHARMACY_APPROVAL_WITHDRAW_ACTION,
     ].includes(action) ||
     action === 'organization.identity' ||
     action.startsWith('organization.identity.') ||
@@ -454,6 +538,10 @@ async function assertActivationReady(db: PrismaClient, organizationId: string) {
     },
   });
   if (!organization) throw new PlatformSecurityError('Organization not found.', 400);
+  // DEV-905 (owner decision, 18 Nov): a pharmacy a super admin approved by hand needs
+  // nothing more to go live. Every other organization, and a pharmacy that is not
+  // approved, meets every check below exactly as before.
+  if (organization.vertical === 'PHARMACY' && hasPlatformApproval(organization)) return;
   // WHA-1180 — the same unmet conditions the console renders as a checklist.
   // The thrown message is rebuilt from these gates and is byte-identical to the
   // sentence this preflight has always produced.
@@ -472,8 +560,9 @@ async function assertActivationReady(db: PrismaClient, organizationId: string) {
     const profile = await db.branchRegulatoryProfile.findFirst({
       where: {
         organizationId,
-        effectiveFrom: { lte: now },
-        OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }],
+        branch: { active: true },
+        // DEV-298: a profile dated today is in force from the workspace's local midnight.
+        ...regulatoryProfileInForceWhere(now, organization.timezone),
       },
       select: { branchId: true },
       orderBy: { effectiveFrom: 'desc' },
@@ -483,7 +572,12 @@ async function assertActivationReady(db: PrismaClient, organizationId: string) {
         db,
         organizationId,
         profile?.branchId ?? 'activation-preflight',
-        { name: 'ACTIVATE', at: now, requiresQualifiedPerson: true }
+        {
+          name: 'ACTIVATE',
+          at: now,
+          requiresQualifiedPerson: true,
+          timeZone: organization.timezone,
+        }
       );
     } catch (error) {
       if (error instanceof BranchOperationDeniedError) {
@@ -978,7 +1072,12 @@ async function bootstrapOrganization(
       : packageRecord.defaultSeats;
   const password = demo ? null : await hash(input.adminPassword, 12);
   const organization = await createOrganizationRecord(db, {
-    ...(demo ? { id: demo.identity.organizationId, isDemo: true } : {}),
+    // DEV-961: demo personas sign in without a password, so they cannot set up an approval
+    // authenticator; a demo seat keeps approvals on PINs. Every real organization takes the
+    // default (on).
+    ...(demo
+      ? { id: demo.identity.organizationId, isDemo: true, requireApprovalAuthenticator: false }
+      : {}),
     slug: input.slug,
     legalName: input.legalName,
     displayName: input.displayName,
@@ -996,6 +1095,13 @@ async function bootstrapOrganization(
     primaryContactEmail: input.primaryContactEmail,
     notes: input.notes,
   });
+  // `*` never reaches the exact-grant-only pharmacy actions; a pharmacy's bootstrap
+  // admin also holds pharmacy:safety so a solo pharmacy can file and review PV (#479).
+  const adminCapabilities: readonly string[] = demo
+    ? RESTAURANT_CAPABILITIES
+    : input.vertical === 'PHARMACY'
+      ? ['*', ...PHARMACY_BOOTSTRAP_ADMIN_EXACT_GRANTS]
+      : ['*'];
   const adminRole = await db.organizationRole.create({
     data: {
       organizationId: organization.id,
@@ -1004,7 +1110,7 @@ async function bootstrapOrganization(
       description: 'Full organization administration',
       isSystem: true,
       permissions: {
-        create: (demo ? RESTAURANT_CAPABILITIES : ['*']).map((capability) => ({
+        create: adminCapabilities.map((capability) => ({
           organizationId: organization.id,
           capability,
           effect: 'ALLOW' as const,
@@ -1125,7 +1231,7 @@ async function bootstrapOrganization(
   // gate working, and pre-seeding a profile here would be exactly the "seed data
   // fakes readiness" move PLAT-03 exists to refuse.
   if (input.vertical === 'PHARMACY') {
-    await db.pharmacyBranch.create({
+    const mainBranch = await db.pharmacyBranch.create({
       data: {
         organizationId: organization.id,
         // The same stable code the restaurant path uses; the operator-facing
@@ -1135,6 +1241,17 @@ async function bootstrapOrganization(
         addressLine: input.firstBranchAddress!,
         city: input.firstBranchCity!,
         provinceCode: input.firstBranchProvinceCode!,
+      },
+    });
+    // #479 — branch-scoped pharmacy work (pharmacovigilance filing and review
+    // included) requires an active assignment. Assign the bootstrap
+    // administrator to MAIN, as the restaurant path does, so a solo pharmacy
+    // is not refused on its own first branch.
+    await db.pharmacyBranchAssignment.create({
+      data: {
+        organizationId: organization.id,
+        branchId: mainBranch.id,
+        userId: admin.id,
       },
     });
   }
@@ -1160,6 +1277,7 @@ async function bootstrapOrganization(
           organizationId: organization.id,
           key: template.key,
           name: template.name,
+          ...(template.description ? { description: template.description } : {}),
           isSystem: template.isSystem,
           permissions: {
             create: template.capabilities.map((capability) => ({
@@ -1629,6 +1747,67 @@ async function runCommand(
   payload: unknown
 ): Promise<CommandResult> {
   switch (action) {
+    case 'jurisdiction.rules.publish': {
+      if (actor.role !== 'SUPER_ADMIN')
+        throw new PlatformSecurityError('Only a SuperAdmin may publish jurisdiction rules.', 403);
+      const input = publishJurisdictionRulesSchema.parse(payload);
+      await assertFreshPlaceholderMfa(db, actor, input.authenticationCode);
+      // Lock the predecessor before reading the latest version. A concurrent
+      // publisher must re-read after waiting and cannot publish a stale draft.
+      await db.$queryRawUnsafe(
+        'SELECT id FROM pharmacy_jurisdiction_rule_sets WHERE id = $1 FOR UPDATE',
+        input.previousId
+      );
+      const before = await db.jurisdictionRuleSet.findUnique({ where: { id: input.previousId } });
+      if (!before || before.isPlaceholder)
+        throw new PlatformSecurityError('Choose a published, non-placeholder rule set.', 400);
+      const latest = await db.jurisdictionRuleSet.findFirst({
+        where: { code: before.code },
+        orderBy: { version: 'desc' },
+      });
+      if (latest?.id !== before.id || before.effectiveTo !== null)
+        throw new PlatformSecurityError(
+          'This draft is stale. Open the latest version and draft again.',
+          409
+        );
+      if (input.effectiveFrom <= before.effectiveFrom || input.effectiveFrom < new Date())
+        throw new PlatformSecurityError(
+          'Choose a future effective date after the previous version starts.',
+          400
+        );
+      const rules = Object.fromEntries(RULE_FIELDS.map((key) => [key, input[key]])) as Pick<
+        z.infer<typeof publishJurisdictionRulesSchema>,
+        (typeof RULE_FIELDS)[number]
+      >;
+      // Existing database triggers permit only this closing-date update; rule
+      // values and tenant profile references remain immutable.
+      await db.jurisdictionRuleSet.update({
+        where: { id: before.id },
+        data: { effectiveTo: input.effectiveFrom },
+      });
+      const saved = await db.jurisdictionRuleSet.create({
+        data: {
+          code: before.code,
+          version: before.version + 1,
+          effectiveFrom: input.effectiveFrom,
+          ...rules,
+        },
+      });
+      return {
+        targetType: 'JurisdictionRuleSet',
+        targetId: saved.id,
+        data: { id: saved.id, version: saved.version },
+        auditBefore: before,
+        audit: {
+          ruleSet: saved,
+          previous: { id: before.id, effectiveTo: input.effectiveFrom },
+          reason: input.reason,
+          reviewerName: input.reviewerName,
+          reviewerRole: input.reviewerRole,
+          evidenceRef: input.evidenceRef ?? null,
+        },
+      };
+    }
     case 'organization.pharmacy.placeholder.apply': {
       if (actor.role !== 'SUPER_ADMIN')
         throw new PlatformSecurityError('Only a SuperAdmin may apply a placeholder rule set.', 403);
@@ -1662,7 +1841,14 @@ async function runCommand(
           permittedSchedules: { values: ['*'], provisional: false, label },
           prescriptionOnlyClasses: { values: ['*'], provisional: false, label },
           prescriptionRetentionDays: { values: {}, provisional: false, label },
-          controlledRegisterFlags: { values: { recordEverySale: true }, provisional: false, label },
+          controlledRegisterFlags: {
+            values: {
+              recordEverySale: true,
+              emergencySupply: DEFAULT_EMERGENCY_SUPPLY_POLICY,
+            },
+            provisional: false,
+            label,
+          },
           pharmacistCoverageRule: {
             values: { dispenseGrantRequired: true },
             provisional: false,
@@ -1675,6 +1861,7 @@ async function runCommand(
         where: { organizationId: input.organizationId, active: true },
       });
       let created = 0;
+      const upgradedProfileIds: string[] = [];
       for (const branch of branches) {
         const existing = await db.branchRegulatoryProfile.findFirst({
           where: {
@@ -1684,8 +1871,14 @@ async function runCommand(
             effectiveTo: null,
           },
         });
-        if (existing) continue;
-        created += 1;
+        // #660 — a placeholder issued before premises binding is refused
+        // by the guard; re-applying upgrades it to an effective-dated successor
+        // bound to the branch address, recorded in the lifecycle event and the
+        // platform audit row. A current-shape placeholder is left as it is.
+        const upgrading = Boolean(existing && isLegacyPlaceholderProfile(existing));
+        if (existing && !upgrading) continue;
+        if (upgrading && existing) upgradedProfileIds.push(existing.id);
+        else created += 1;
         const latest = await db.branchRegulatoryProfile.findFirst({
           where: { organizationId: input.organizationId, branchId: branch.id },
           orderBy: { version: 'desc' },
@@ -1708,7 +1901,7 @@ async function runCommand(
             effectiveFrom: branchEffectiveFrom,
             provinceCode: branch.provinceCode,
             jurisdictionRuleSetId: ruleSet.id,
-            premises: { label },
+            premises: { addressLine: branch.addressLine, city: branch.city, label },
             licenceCategory: '*',
             licenceNumber: label,
             licenceIssuingAuthority: label,
@@ -1740,12 +1933,37 @@ async function runCommand(
           },
         });
       }
+      if (upgradedProfileIds.length > 0) {
+        await db.organizationLifecycleEvent.create({
+          data: {
+            organizationId: input.organizationId,
+            action: 'CREATED',
+            fromStatus: organization.status,
+            toStatus: organization.status,
+            reason: input.reason,
+            actorId: actor.id,
+            metadata: {
+              placeholder: true,
+              operation: 'PREMISES_BINDING_UPGRADE',
+              ruleSetId: ruleSet.id,
+              supersededProfileIds: upgradedProfileIds,
+            },
+          },
+        });
+      }
       return {
         targetType: 'Organization',
         targetId: input.organizationId,
         organizationId: input.organizationId,
         data: { applied: true },
-        audit: { placeholder: true, ruleSetId: ruleSet.id, reason: input.reason },
+        audit: {
+          placeholder: true,
+          ruleSetId: ruleSet.id,
+          reason: input.reason,
+          ...(upgradedProfileIds.length > 0
+            ? { premisesBindingUpgrade: { supersededProfileIds: upgradedProfileIds } }
+            : {}),
+        },
       };
     }
     case 'organization.pharmacy.placeholder.lock': {
@@ -1774,7 +1992,10 @@ async function runCommand(
         },
         select: { id: true, effectiveFrom: true },
       });
-      if (openPlaceholders.length === 0 && organization.status !== 'ACTIVE') {
+      // DEV-905: the lock stops the pharmacy, so it also withdraws a platform approval
+      // that would otherwise let it keep running without a regulatory profile.
+      const approvalWithdrawn = Boolean(organization.platformApprovedAt);
+      if (openPlaceholders.length === 0 && organization.status !== 'ACTIVE' && !approvalWithdrawn) {
         // Idempotent re-lock: nothing open and nothing to transition.
         return {
           targetType: 'Organization',
@@ -1795,10 +2016,15 @@ async function runCommand(
           },
         });
       }
-      if (organization.status === 'ACTIVE') {
+      if (organization.status === 'ACTIVE' || approvalWithdrawn) {
         await db.organization.update({
           where: { id: input.organizationId },
-          data: { status: 'ONBOARDING', activatedAt: null },
+          data: {
+            ...(organization.status === 'ACTIVE'
+              ? { status: 'ONBOARDING', activatedAt: null }
+              : {}),
+            ...(approvalWithdrawn ? PLATFORM_APPROVAL_CLEARED : {}),
+          },
         });
       }
       await db.organizationLifecycleEvent.create({
@@ -1821,7 +2047,183 @@ async function runCommand(
           placeholder: true,
           locked: true,
           closed: openPlaceholders.length,
+          ...(approvalWithdrawn ? { platformApprovalWithdrawn: true } : {}),
           reason: input.reason,
+        },
+      };
+    }
+    case PHARMACY_APPROVE_ACTION: {
+      // DEV-905 (owner decision, 18 Nov): a super admin approves a pharmacy by hand,
+      // whatever its state. The checks it does not meet are recomputed here and must be
+      // confirmed by name; they are recorded with the approval, never enforced by it.
+      const input = z
+        .object({
+          id,
+          reason: sensitiveReason,
+          note: z.string().trim().max(PHARMACY_APPROVAL_NOTE_MAX_LENGTH).nullish(),
+          confirmedUnmetChecks: z.array(z.string().min(1).max(64)).max(64).default([]),
+        })
+        .parse(payload);
+      await db.$queryRawUnsafe('SELECT id FROM organizations WHERE id = $1 FOR UPDATE', input.id);
+      const before = await db.organization.findUnique({ where: { id: input.id } });
+      if (!before) throw new PlatformSecurityError('Organization not found.', 400);
+      if (before.vertical !== 'PHARMACY')
+        throw new PlatformSecurityError('Only a pharmacy organization can be approved.', 400);
+      if (before.platformApprovedAt)
+        throw new PlatformSecurityError('This pharmacy is already approved.', 400);
+      if (!PHARMACY_APPROVABLE_STATUSES.has(before.status))
+        throw new PlatformSecurityError(
+          `A ${before.status} pharmacy cannot be approved. Resume it first, or approve it while it is onboarding or active.`,
+          400
+        );
+      const now = new Date();
+      const unmet = (await pharmacyApprovalUnmetChecks(db, input.id, now)).map(
+        ({ key, label }) => ({ key, label })
+      );
+      if (
+        !confirmsUnmetChecks(
+          unmet.map((check) => check.key),
+          input.confirmedUnmetChecks
+        )
+      ) {
+        throw new PlatformSecurityError(
+          unmet.length
+            ? `Confirm the checks this pharmacy does not meet before approving it: ${unmet
+                .map((check) => check.label)
+                .join('; ')}.`
+            : 'Every check now passes. Reload the page and approve again.',
+          400
+        );
+      }
+      const note = input.note?.trim() || null;
+      const promote = before.status === 'ONBOARDING';
+      const organization = await db.organization.update({
+        where: { id: input.id },
+        data: {
+          platformApprovedAt: now,
+          platformApprovedById: actor.id,
+          platformApprovalNote: note,
+          platformApprovalUnmetChecks: toJson(unmet),
+          // The activation time is the approval time, which is how a withdrawal later
+          // knows this approval is what made the pharmacy active.
+          ...(promote ? { status: 'ACTIVE', activatedAt: now, suspendedAt: null } : {}),
+        },
+      });
+      if (promote) {
+        await db.organizationLifecycleEvent.create({
+          data: {
+            organizationId: input.id,
+            action: lifecycleAction(before.status, 'ACTIVE'),
+            fromStatus: before.status,
+            toStatus: 'ACTIVE',
+            reason: input.reason,
+            actorId: actor.id,
+            metadata: toJson({
+              platformApproval: true,
+              unmetChecks: unmet.map((check) => check.key),
+            }),
+          },
+        });
+      }
+      // The approval row lock and already-approved check also guard the bell
+      // delivery. Persist it in this transaction so a retry cannot duplicate it
+      // and a rolled-back approval cannot announce that the pharmacy can sell.
+      const recipients = await db.user.findMany({
+        where: {
+          organizationId: input.id,
+          status: { in: ['ACTIVE', 'ON_LEAVE'] },
+          OR: [
+            { role: 'ADMIN' },
+            { organizationRole: { organizationId: input.id, key: 'owner', isSystem: true } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (recipients.length > 0) {
+        await db.notification.createMany({
+          data: recipients.map(({ id: userId }) => ({
+            organizationId: input.id,
+            userId,
+            type: 'pharmacy_approved',
+            title: 'Pharmacy approved',
+            message: 'Your pharmacy is approved. You can start selling.',
+            entityType: NOTIFICATION_LINK_ENTITY,
+            entityId: '/pharmacy/counter',
+          })),
+        });
+      }
+      const approval = {
+        approvedAt: now,
+        approvedById: actor.id,
+        note,
+        unmetChecks: unmet,
+      };
+      return {
+        targetType: 'Organization',
+        targetId: input.id,
+        organizationId: input.id,
+        auditBefore: { status: before.status, platformApproved: false },
+        data: organization,
+        audit: { status: organization.status, platformApproved: true, approval },
+      };
+    }
+    case PHARMACY_APPROVAL_WITHDRAW_ACTION: {
+      // DEV-905: withdrawing the approval restores every normal check. When the approval
+      // is what made the pharmacy active (it skipped the activation checks), the pharmacy
+      // goes back to ONBOARDING, as the placeholder lock does, so the organization-level
+      // gate refuses it again until it passes activation. A pharmacy that was activated
+      // through the normal checks keeps its lifecycle state, and its branch gate applies
+      // again.
+      const input = z.object({ id, reason: sensitiveReason }).parse(payload);
+      await db.$queryRawUnsafe('SELECT id FROM organizations WHERE id = $1 FOR UPDATE', input.id);
+      const before = await db.organization.findUnique({ where: { id: input.id } });
+      if (!before) throw new PlatformSecurityError('Organization not found.', 400);
+      if (before.vertical !== 'PHARMACY' || !before.platformApprovedAt)
+        throw new PlatformSecurityError('This pharmacy has no approval to withdraw.', 400);
+      const activatedByApproval =
+        before.activatedAt !== null &&
+        before.activatedAt.getTime() === before.platformApprovedAt.getTime();
+      const demote =
+        activatedByApproval && (before.status === 'ACTIVE' || before.status === 'GRACE');
+      const organization = await db.organization.update({
+        where: { id: input.id },
+        data: {
+          ...PLATFORM_APPROVAL_CLEARED,
+          ...(demote ? { status: 'ONBOARDING', activatedAt: null } : {}),
+        },
+      });
+      if (demote) {
+        await db.organizationLifecycleEvent.create({
+          data: {
+            organizationId: input.id,
+            action: lifecycleAction(before.status, 'ONBOARDING'),
+            fromStatus: before.status,
+            toStatus: 'ONBOARDING',
+            reason: input.reason,
+            actorId: actor.id,
+            metadata: toJson({ platformApproval: true, operation: 'WITHDRAWN' }),
+          },
+        });
+      }
+      return {
+        targetType: 'Organization',
+        targetId: input.id,
+        organizationId: input.id,
+        auditBefore: {
+          status: before.status,
+          platformApproved: true,
+          approval: {
+            approvedAt: before.platformApprovedAt,
+            approvedById: before.platformApprovedById,
+            note: before.platformApprovalNote,
+            unmetChecks: before.platformApprovalUnmetChecks,
+          },
+        },
+        data: organization,
+        audit: {
+          status: organization.status,
+          platformApproved: false,
+          returnedToOnboarding: demote,
         },
       };
     }
@@ -2576,6 +2978,22 @@ async function runCommand(
       const before = connectionId
         ? await db.organizationIdentityConnection.findUnique({ where: { id: connectionId } })
         : null;
+      if (connection.protocol === 'OIDC') {
+        try {
+          await validateOidcSettings({
+            issuer: connection.issuer === undefined ? before?.issuer : connection.issuer,
+            discoveryUrl:
+              connection.discoveryUrl === undefined
+                ? before?.discoveryUrl
+                : connection.discoveryUrl,
+          });
+        } catch {
+          throw new PlatformSecurityError(
+            'OIDC settings require a public HTTPS address on port 443.',
+            400
+          );
+        }
+      }
       const saved = connectionId
         ? await db.organizationIdentityConnection.update({
             where: { id: connectionId },
@@ -2704,6 +3122,7 @@ async function runCommand(
       const existing = roleId
         ? await db.organizationRole.findFirst({
             where: { id: roleId, organizationId: input.organizationId },
+            include: { permissions: true },
           })
         : null;
       if (roleId && !existing) {
@@ -2712,21 +3131,43 @@ async function runCommand(
       if (existing?.isSystem) {
         throw new PlatformSecurityError('System roles cannot be modified.', 400);
       }
-      const saved = roleId
-        ? await db.organizationRole.update({ where: { id: roleId }, data: role })
-        : await db.organizationRole.create({ data: role });
-      await db.organizationRolePermission.deleteMany({
-        where: { organizationRoleId: saved.id },
-      });
-      if (permissions.length) {
-        await db.organizationRolePermission.createMany({
-          data: permissions.map((permission) => ({
-            organizationId: input.organizationId,
-            organizationRoleId: saved.id,
-            ...permission,
-          })),
-        });
+      if (
+        changesPharmacyFinanceRules(existing?.permissions ?? [], permissions, 'increase') &&
+        (await isPharmacyOrganization(db, input.organizationId))
+      ) {
+        throw new PlatformSecurityError(
+          'Only the workspace owner can grant pharmacy finance role permissions.',
+          403
+        );
       }
+      const holders = async () =>
+        roleId
+          ? (
+              await db.user.findMany({
+                where: { organizationId: input.organizationId, organizationRoleId: roleId },
+                select: { id: true },
+              })
+            ).map((user) => user.id)
+          : [];
+      const saved = await platformAccessChange(
+        db,
+        input.organizationId,
+        holders,
+        'platform.organization.role',
+        async () => {
+          const row = roleId
+            ? await db.organizationRole.update({ where: { id: roleId }, data: role })
+            : await db.organizationRole.create({ data: role });
+          await replaceRolePermissions(
+            db,
+            input.organizationId,
+            row.id,
+            existing?.permissions ?? [],
+            permissions
+          );
+          return row;
+        }
+      );
       return {
         targetType: 'OrganizationRole',
         targetId: saved.id,
@@ -2772,16 +3213,23 @@ async function runCommand(
           expiresAt: optionalDate.optional(),
         })
         .parse(payload);
-      const saved = await db.userPermissionOverride.upsert({
-        where: {
-          userId_capability: {
-            userId: input.userId,
-            capability: input.capability,
-          },
-        },
-        update: { ...input, createdById: actor.id },
-        create: { ...input, createdById: actor.id },
-      });
+      const saved = await platformAccessChange(
+        db,
+        input.organizationId,
+        [input.userId],
+        'platform.organization.permission',
+        () =>
+          db.userPermissionOverride.upsert({
+            where: {
+              userId_capability: {
+                userId: input.userId,
+                capability: input.capability,
+              },
+            },
+            update: { ...input, createdById: actor.id },
+            create: { ...input, createdById: actor.id },
+          })
+      );
       return {
         targetType: 'UserPermissionOverride',
         targetId: saved.id,
@@ -2794,7 +3242,13 @@ async function runCommand(
       const input = z.object({ id }).parse(payload);
       const before = await db.userPermissionOverride.findUnique({ where: { id: input.id } });
       if (!before) throw new PlatformSecurityError('Permission override not found.', 400);
-      await db.userPermissionOverride.delete({ where: { id: before.id } });
+      await platformAccessChange(
+        db,
+        before.organizationId,
+        [before.userId],
+        'platform.organization.permission.remove',
+        () => db.userPermissionOverride.delete({ where: { id: before.id } })
+      );
       return {
         targetType: 'UserPermissionOverride',
         targetId: before.id,
@@ -2832,16 +3286,23 @@ async function runCommand(
         }
       }
       const auditableBefore = omit(before, 'password', 'twoFactorSecret');
-      const saved = await db.user.update({
-        where: { id: userId },
-        data: {
-          ...data,
-          tokenVersion:
-            data.status && !['ACTIVE', 'ON_LEAVE'].includes(data.status)
-              ? { increment: 1 }
-              : undefined,
-        },
-      });
+      const saved = await platformAccessChange(
+        db,
+        before.organizationId,
+        [userId],
+        'platform.organization.user',
+        () =>
+          db.user.update({
+            where: { id: userId },
+            data: {
+              ...data,
+              tokenVersion:
+                data.status && !['ACTIVE', 'ON_LEAVE'].includes(data.status)
+                  ? { increment: 1 }
+                  : undefined,
+            },
+          })
+      );
       return {
         targetType: 'User',
         targetId: saved.id,
@@ -2852,22 +3313,117 @@ async function runCommand(
       };
     }
     case 'organization.user.password': {
-      const input = z.object({ id, password: z.string().min(12).max(256) }).parse(payload);
+      const input = z
+        .object({ id, password: z.string().min(12).max(256), reason: sensitiveReason })
+        .parse(payload);
       const password = await hash(input.password, 12);
+      // The operator chose this password, so it is a one-time credential only:
+      // the user must replace it at the next sign-in (same contract as a tenant
+      // admin reset), and every existing session is revoked.
       const saved = await db.user.update({
         where: { id: input.id },
         data: {
           password,
-          passwordChangedAt: new Date(),
+          passwordChangedAt: null,
+          mustChangePassword: true,
           tokenVersion: { increment: 1 },
         },
+        select: { id: true, organizationId: true, email: true, role: true },
       });
+      // The tenant learns about the reset in the same transaction, like support
+      // access: the target user and every tenant administrator get a notice
+      // naming the operator and the reason, or the reset does not happen.
+      const administrators = await db.user.findMany({
+        where: {
+          organizationId: saved.organizationId,
+          role: 'ADMIN',
+          status: { in: ['ACTIVE', 'ON_LEAVE'] },
+        },
+        select: { id: true },
+      });
+      const recipients = [...new Set([saved.id, ...administrators.map((admin) => admin.id)])];
+      await db.notification.createMany({
+        data: recipients.map((userId) => ({
+          organizationId: saved.organizationId,
+          userId,
+          type: 'platform_password_reset',
+          title: 'Password reset by DevFathom',
+          message: `${actor.name} (DevFathom platform) reset the password for ${saved.email}. A new password must be chosen at the next sign-in. Reason: ${input.reason}`,
+          entityType: 'User',
+          entityId: saved.id,
+        })),
+      });
+      const audit = {
+        id: saved.id,
+        email: saved.email,
+        role: saved.role,
+        passwordReset: true,
+        mustChangePassword: true,
+        sessionsRevoked: true,
+        notifiedUserIds: recipients,
+      };
       return {
         targetType: 'User',
         targetId: saved.id,
         organizationId: saved.organizationId,
-        data: { id: saved.id, passwordReset: true },
-        audit: { id: saved.id, passwordReset: true },
+        data: { id: saved.id, passwordReset: true, mustChangePassword: true },
+        audit,
+      };
+    }
+    // DEV-961 — recovery of last resort for an approval authenticator. A sole owner who
+    // lost both their phone and their recovery codes has nobody inside the organization who can
+    // reset it, and while the organization requires an authenticator their account does not
+    // work. The operator removes the enrolment (never sees or sets the secret) with a
+    // mandatory reason; the member sets up a new authenticator at the next request, and the
+    // member and the organization's administrators are told who did it and why.
+    case 'organization.user.approvalauthenticator.reset': {
+      const input = z.object({ id, reason: sensitiveReason }).strict().parse(payload);
+      const target = await db.user.findUnique({
+        where: { id: input.id },
+        select: { id: true, organizationId: true, email: true, role: true },
+      });
+      if (!target) throw new PlatformSecurityError('Organization user not found.', 400);
+      const removed = await db.approvalAuthenticator.deleteMany({
+        where: { organizationId: target.organizationId, userId: target.id },
+      });
+      const recoveryCodes = await db.approvalAuthenticatorRecoveryCode.deleteMany({
+        where: { organizationId: target.organizationId, userId: target.id },
+      });
+      const administrators = await db.user.findMany({
+        where: {
+          organizationId: target.organizationId,
+          role: 'ADMIN',
+          status: { in: ['ACTIVE', 'ON_LEAVE'] },
+        },
+        select: { id: true },
+      });
+      const recipients = [...new Set([target.id, ...administrators.map((admin) => admin.id)])];
+      await db.notification.createMany({
+        data: recipients.map((userId) => ({
+          organizationId: target.organizationId,
+          userId,
+          type: 'platform_approval_authenticator_reset',
+          title: 'Approval authenticator reset by DevFathom',
+          message: `${actor.name} (DevFathom platform) reset the approval authenticator for ${target.email}. A new authenticator must be set up before approving. Reason: ${input.reason}`,
+          entityType: 'User',
+          entityId: target.id,
+        })),
+      });
+      const audit = {
+        id: target.id,
+        email: target.email,
+        role: target.role,
+        approvalAuthenticatorReset: removed.count > 0,
+        recoveryCodesRemoved: recoveryCodes.count,
+        notifiedUserIds: recipients,
+        reason: input.reason,
+      };
+      return {
+        targetType: 'User',
+        targetId: target.id,
+        organizationId: target.organizationId,
+        data: { id: target.id, approvalAuthenticatorReset: removed.count > 0 },
+        audit,
       };
     }
     // PROP-04 G2 — break-glass property recovery. The tenant write policy on
@@ -3442,11 +3998,19 @@ async function runCommand(
           failureReason: optionalText.optional(),
         })
         .parse(payload);
-      const invoice = await db.platformInvoice.findUnique({
-        where: { id: input.invoiceId },
-        select: { id: true, organizationId: true, total: true },
-      });
+      // Serialize settlement for this invoice before inserting or summing payments.
+      const [invoice] = await db.$queryRaw<
+        Pick<PlatformInvoice, 'id' | 'organizationId' | 'currency' | 'total'>[]
+      >`
+        SELECT id, "organizationId", currency, total
+        FROM platform_invoices
+        WHERE id = ${input.invoiceId}
+        FOR NO KEY UPDATE
+      `;
       if (!invoice) throw new PlatformSecurityError('Invoice not found.', 400);
+      if (input.currency !== invoice.currency) {
+        throw new PlatformSecurityError('Payment currency must match the invoice currency.', 400);
+      }
       const saved = await db.platformPayment.create({
         data: {
           ...input,
@@ -3454,18 +4018,23 @@ async function runCommand(
           paidAt: input.status === 'SUCCEEDED' ? new Date() : null,
         },
       });
-      const paid = await db.platformPayment.aggregate({
-        where: { invoiceId: invoice.id, status: 'SUCCEEDED' },
-        _sum: { amount: true },
-      });
-      const paidAmount = Number(paid._sum.amount ?? 0);
-      await db.platformInvoice.update({
-        where: { id: invoice.id },
-        data: {
-          status: paidAmount >= Number(invoice.total) ? 'PAID' : 'PARTIALLY_PAID',
-          paidAt: paidAmount >= Number(invoice.total) ? new Date() : null,
-        },
-      });
+      if (saved.status === 'SUCCEEDED' && saved.amount.gt(0)) {
+        // Historical payments in another currency cannot contribute to settlement either.
+        const { _sum } = await db.platformPayment.aggregate({
+          where: { invoiceId: invoice.id, currency: invoice.currency, status: 'SUCCEEDED' },
+          _sum: { amount: true },
+        });
+        if (_sum.amount?.gt(0)) {
+          const settledInFull = _sum.amount.gte(invoice.total);
+          await db.platformInvoice.update({
+            where: { id: invoice.id },
+            data: {
+              status: settledInFull ? 'PAID' : 'PARTIALLY_PAID',
+              paidAt: settledInFull ? saved.paidAt : null,
+            },
+          });
+        }
+      }
       return {
         targetType: 'PlatformPayment',
         targetId: saved.id,
@@ -3986,8 +4555,24 @@ async function runCommand(
       if (!before || !['FAILED', 'CANCELLED'].includes(before.status)) {
         throw new PlatformSecurityError('Only failed or cancelled jobs can be retried.', 400);
       }
-      const saved = await db.platformJob.update({
-        where: { id: input.id },
+      const needsPurgeRequester = before.type === 'PURGE_DATA' && !before.requestedById;
+      if (needsPurgeRequester) {
+        assertPlatformCapability(actor, capabilityFor('organization.transition'));
+      }
+      const reason = needsPurgeRequester
+        ? z.object({ reason: sensitiveReason }).parse(payload).reason
+        : undefined;
+      const previousPayload = before.payload;
+      const payloadFields =
+        previousPayload && typeof previousPayload === 'object' && !Array.isArray(previousPayload)
+          ? previousPayload
+          : {};
+      const [saved] = await db.platformJob.updateManyAndReturn({
+        where: {
+          id: input.id,
+          status: before.status,
+          ...(needsPurgeRequester ? { requestedById: before.requestedById } : {}),
+        },
         data: {
           status: 'QUEUED',
           attempts: 0,
@@ -3996,14 +4581,19 @@ async function runCommand(
           scheduledAt: new Date(),
           startedAt: null,
           finishedAt: null,
+          ...(reason ? { requestedById: actor.id, payload: { ...payloadFields, reason } } : {}),
         },
       });
+      if (!saved) {
+        throw new PlatformSecurityError('Only failed or cancelled jobs can be retried.', 400);
+      }
       return {
         targetType: 'PlatformJob',
         targetId: saved.id,
         organizationId: saved.organizationId,
         data: saved,
-        audit: jobAudit(saved),
+        ...(reason ? { auditBefore: { status: before.status, requestedById: null } } : {}),
+        audit: reason ? { ...jobAudit(saved), reason } : jobAudit(saved),
       };
     }
     case 'job.cancel': {
@@ -4090,14 +4680,18 @@ async function runCommand(
               passwordHash: passwordHash!,
             },
           });
-      if (
-        !input.active ||
-        (existingOperator && (input.role !== existingOperator.role || input.password))
-      ) {
-        await db.platformSession.updateMany({
-          where: { platformUserId: saved.id, revokedAt: null },
-          data: { revokedAt: new Date() },
-        });
+      const revocationReasons = [
+        !input.active && 'Operator disabled',
+        existingOperator && input.role !== existingOperator.role && 'Operator role changed',
+        existingOperator && input.password && 'Operator password changed',
+        existingOperator &&
+          input.mfaRequired &&
+          !existingOperator.mfaRequired &&
+          !existingOperator.mfaEnabledAt &&
+          'Operator MFA required',
+      ].filter(Boolean);
+      if (revocationReasons.length > 0) {
+        await revokeOperatorSessions(db, saved.id, revocationReasons.join('; '), actor.id);
       }
       const safe = omit(saved, 'passwordHash', 'encryptedTotpSecret');
       return { targetType: 'PlatformUser', targetId: saved.id, data: safe, audit: safe };
@@ -4119,10 +4713,7 @@ async function runCommand(
           encryptedTotpSecret: null,
         },
       });
-      await db.platformSession.updateMany({
-        where: { platformUserId: input.id, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
+      await revokeOperatorSessions(db, saved.id, `Operator MFA reset: ${input.reason}`, actor.id);
       return {
         targetType: 'PlatformUser',
         targetId: saved.id,
@@ -4152,6 +4743,22 @@ async function runCommand(
         typeof input.value === 'object' &&
         !Array.isArray(input.value) &&
         Object.keys(input.value as Record<string, unknown>).length === 0;
+      if (existing?.sensitive && asRecord(existing.value)?.encrypted === '[REDACTED]') {
+        if (!input.sensitive) {
+          throw new PlatformSecurityError('Re-enter this value as a sensitive setting.', 400);
+        }
+        if (
+          emptyObject ||
+          input.value == null ||
+          (typeof input.value === 'string' && ['', '[REDACTED]'].includes(input.value.trim())) ||
+          asRecord(input.value)?.encrypted === '[REDACTED]'
+        ) {
+          throw new PlatformSecurityError(
+            'Re-enter the original value to repair this setting.',
+            400
+          );
+        }
+      }
       const storedValue =
         input.sensitive && existing?.sensitive && emptyObject
           ? existing.value === null

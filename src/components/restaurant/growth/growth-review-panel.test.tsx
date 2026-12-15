@@ -1,3 +1,4 @@
+import { selectFieldControl } from '@/lib/testing/select-field';
 import '@testing-library/jest-dom/vitest';
 import { fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -44,7 +45,14 @@ it('preserves edited priority and requires explicit confirmation', async () => {
     async () => ({ status: 'UNAVAILABLE' as const })
   );
   render(<GrowthReviewPanel view={view} onReview={submit} />);
-  fireEvent.change(screen.getByLabelText('Review priority'), { target: { value: 'HIGH' } });
+  fireEvent.change(
+    selectFieldControl(
+      screen.getByLabelText('Review priority', {
+        selector: ':not([data-select-field-native][aria-hidden="true"])',
+      })
+    ),
+    { target: { value: 'HIGH' } }
+  );
   fireEvent.click(screen.getByRole('button', { name: 'Approve to draft' }));
   expect(submit).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Confirm approve' }));
@@ -75,4 +83,12 @@ it('loading announces state and hides controls', () => {
 it('marks a deterministic model diagnostic without claiming configured provider proof', () => {
   render(<GrowthReviewPanel view={{ ...view, diagnostic: true }} />);
   expect(screen.getByRole('note')).toHaveTextContent('Configured provider not verified');
+});
+
+it('shows local business dates and Urdu evidence without raw schema tokens', () => {
+  const { container } = render(<GrowthReviewPanel view={view} locale="ur" />);
+  const panel = container.querySelector('[lang="ur"][dir="rtl"]');
+  expect(panel).toHaveTextContent('وفاداری پروگرام');
+  expect(panel).toHaveTextContent('نامکمل ریکارڈ');
+  expect(panel).not.toHaveTextContent(/T00:00|CURRENT|COUNT|PARTIAL/);
 });

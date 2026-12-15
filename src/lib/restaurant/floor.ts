@@ -1,6 +1,6 @@
 import 'server-only';
 
-import type { Prisma } from '@/generated/prisma/client';
+import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 /**
@@ -24,6 +24,7 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
  */
 
 export type FloorErrorReason =
+  | 'VERSION_CONFLICT'
   | 'INVALID'
   | 'BRANCH_NOT_FOUND'
   | 'FLOOR_NOT_FOUND'
@@ -38,6 +39,23 @@ export class FloorError extends Error {
   ) {
     super(message);
     this.name = 'FloorError';
+  }
+}
+
+// PostgreSQL stores these timestamps at millisecond precision. Even edits in
+// the same millisecond must advance the version returned to the editor.
+export function nextFloorPlanVersion(expected: Date) {
+  return new Date(Math.max(Date.now(), expected.getTime() + 1));
+}
+
+export async function versionedFloorPlanWrite<T>(write: Promise<T>): Promise<T> {
+  try {
+    return await write;
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+      throw new FloorError('The floor plan changed. Reload before saving.', 'VERSION_CONFLICT');
+    }
+    throw error;
   }
 }
 
@@ -89,6 +107,7 @@ export async function createFloor(db: ScopedDb, input: CreateFloorInput) {
 }
 
 export type UpdateFloorInput = {
+  expectedUpdatedAt: Date;
   name?: string;
   sortOrder?: number;
   active?: boolean;
@@ -97,11 +116,15 @@ export type UpdateFloorInput = {
 /** Partial update. A field absent from `patch` is left untouched. */
 export async function updateFloor(db: ScopedDb, id: string, patch: UpdateFloorInput) {
   await requireFloor(db, id);
-  const data: Prisma.RestaurantFloorUncheckedUpdateInput = {};
+  const data: Prisma.RestaurantFloorUncheckedUpdateInput = {
+    updatedAt: nextFloorPlanVersion(patch.expectedUpdatedAt),
+  };
   if (patch.name !== undefined) data.name = requireName(patch.name, 'floor name');
   if (patch.sortOrder !== undefined) data.sortOrder = patch.sortOrder;
   if (patch.active !== undefined) data.active = patch.active;
-  return db.restaurantFloor.update({ where: { id }, data });
+  return versionedFloorPlanWrite(
+    db.restaurantFloor.update({ where: { id, updatedAt: patch.expectedUpdatedAt }, data })
+  );
 }
 
 /**
@@ -110,16 +133,26 @@ export async function updateFloor(db: ScopedDb, id: string, patch: UpdateFloorIn
  * history; deactivate the floor instead (deactivate-not-delete once referenced).
  * An unreferenced floor cascades its (also unreferenced) tables away.
  */
-export async function deleteFloor(db: ScopedDb, id: string) {
-  await requireFloor(db, id);
-  const linked = await db.restaurantOrderTable.count({ where: { table: { floorId: id } } });
-  if (linked > 0) {
-    throw new FloorError(
-      'This floor has tables with order history; deactivate it instead of deleting.',
-      'REFERENCED'
+export async function deleteFloor(db: ScopedDb, id: string, expectedUpdatedAt: Date) {
+  return db.$transaction(async (tx) => {
+    // Block new foreign-key references until the history check and delete finish.
+    const locked = await tx.$queryRaw<
+      Array<{ id: string }>
+    >`SELECT id FROM restaurant_floors WHERE id = ${id} FOR UPDATE`;
+    if (!locked.length) throw new FloorError('Floor not found.', 'FLOOR_NOT_FOUND');
+    await tx.$queryRaw`SELECT id FROM restaurant_tables WHERE "floorId" = ${id} ORDER BY id FOR UPDATE`;
+
+    const linked = await tx.restaurantOrderTable.count({ where: { table: { floorId: id } } });
+    if (linked > 0) {
+      throw new FloorError(
+        'This floor has tables with order history; deactivate it instead of deleting.',
+        'REFERENCED'
+      );
+    }
+    return versionedFloorPlanWrite(
+      tx.restaurantFloor.delete({ where: { id, updatedAt: expectedUpdatedAt } })
     );
-  }
-  return db.restaurantFloor.delete({ where: { id } });
+  });
 }
 
 // ── Tables ───────────────────────────────────────────────────────────────────
@@ -163,6 +196,7 @@ export async function createTable(db: ScopedDb, input: CreateTableInput) {
 }
 
 export type UpdateTableInput = {
+  expectedUpdatedAt: Date;
   code?: string;
   capacity?: number;
   active?: boolean;
@@ -176,7 +210,9 @@ export async function updateTable(db: ScopedDb, id: string, patch: UpdateTableIn
   if (!existing) {
     throw new FloorError('Table not found.', 'TABLE_NOT_FOUND');
   }
-  const data: Prisma.RestaurantTableUncheckedUpdateInput = {};
+  const data: Prisma.RestaurantTableUncheckedUpdateInput = {
+    updatedAt: nextFloorPlanVersion(patch.expectedUpdatedAt),
+  };
   if (patch.code !== undefined) {
     const code = requireName(patch.code, 'table code');
     await assertCodeAvailable(db, existing.floorId, code, id);
@@ -189,26 +225,33 @@ export async function updateTable(db: ScopedDb, id: string, patch: UpdateTableIn
     data.capacity = patch.capacity;
   }
   if (patch.active !== undefined) data.active = patch.active;
-  return db.restaurantTable.update({ where: { id }, data });
+  return versionedFloorPlanWrite(
+    db.restaurantTable.update({ where: { id, updatedAt: patch.expectedUpdatedAt }, data })
+  );
 }
 
 /**
  * Hard-delete a table. Refused once the table has any order-table link history
  * (deactivate instead) so seating history is never cascade-erased.
  */
-export async function deleteTable(db: ScopedDb, id: string) {
-  const existing = await db.restaurantTable.findUnique({ where: { id }, select: { id: true } });
-  if (!existing) {
-    throw new FloorError('Table not found.', 'TABLE_NOT_FOUND');
-  }
-  const linked = await db.restaurantOrderTable.count({ where: { tableId: id } });
-  if (linked > 0) {
-    throw new FloorError(
-      'This table has order history; deactivate it instead of deleting.',
-      'REFERENCED'
+export async function deleteTable(db: ScopedDb, id: string, expectedUpdatedAt: Date) {
+  return db.$transaction(async (tx) => {
+    // Block new foreign-key references until the history check and delete finish.
+    const locked = await tx.$queryRaw<
+      Array<{ id: string }>
+    >`SELECT id FROM restaurant_tables WHERE id = ${id} FOR UPDATE`;
+    if (!locked.length) throw new FloorError('Table not found.', 'TABLE_NOT_FOUND');
+    const linked = await tx.restaurantOrderTable.count({ where: { tableId: id } });
+    if (linked > 0) {
+      throw new FloorError(
+        'This table has order history; deactivate it instead of deleting.',
+        'REFERENCED'
+      );
+    }
+    return versionedFloorPlanWrite(
+      tx.restaurantTable.delete({ where: { id, updatedAt: expectedUpdatedAt } })
     );
-  }
-  return db.restaurantTable.delete({ where: { id } });
+  });
 }
 
 // ── Occupancy read model (C10 read contract, consumed by L5a) ─────────────────
@@ -218,6 +261,7 @@ export type TableOccupancyView = {
   code: string;
   capacity: number;
   active: boolean;
+  updatedAt: Date;
   /** Derived (C3 spirit): true iff one or more active order-table links exist. */
   occupied: boolean;
   /** The orders currently seated at this table (active links). */
@@ -230,6 +274,7 @@ export type FloorView = {
   name: string;
   sortOrder: number;
   active: boolean;
+  updatedAt: Date;
   tables: TableOccupancyView[];
 };
 
@@ -254,6 +299,7 @@ export async function listFloors(db: ScopedDb, input: ListFloorsInput): Promise<
       name: true,
       sortOrder: true,
       active: true,
+      updatedAt: true,
       tables: {
         where: input.includeInactive ? {} : { active: true },
         orderBy: { code: 'asc' },
@@ -261,6 +307,7 @@ export async function listFloors(db: ScopedDb, input: ListFloorsInput): Promise<
           id: true,
           code: true,
           capacity: true,
+          updatedAt: true,
           active: true,
           orderLinks: {
             where: {
@@ -280,11 +327,13 @@ export async function listFloors(db: ScopedDb, input: ListFloorsInput): Promise<
     name: floor.name,
     sortOrder: floor.sortOrder,
     active: floor.active,
+    updatedAt: floor.updatedAt,
     tables: floor.tables.map((table) => ({
       id: table.id,
       code: table.code,
       capacity: table.capacity,
       active: table.active,
+      updatedAt: table.updatedAt,
       occupied: table.orderLinks.length > 0,
       activeOrderIds: table.orderLinks.map((link) => link.orderId),
     })),

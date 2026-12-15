@@ -1,14 +1,13 @@
 import 'server-only';
 
-import { createHmac, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { runMoneyTransaction } from './drawer-sessions';
-import { equals, money, sub, sum, ZERO } from './money';
-import { applyTenderInTransaction } from './tenders';
+import { equals, money, ZERO } from './money';
+import { applyTenderInTransaction, quoteOpenBillSettlement } from './tenders';
 
 const MONEY = z.string().regex(/^\d{1,10}(?:\.\d{1,2})?$/);
 
@@ -25,35 +24,6 @@ export const terminalEventSchema = z
   .strict();
 
 export type TerminalEvent = z.infer<typeof terminalEventSchema>;
-
-/** Reject terminal webhooks whose signed timestamp is outside this window. */
-export const TERMINAL_SIGNATURE_WINDOW_MS = 5 * 60 * 1000;
-
-/**
- * HMAC-SHA256 over `timestamp.source.rawBody`. `timestamp` is Unix seconds from
- * `x-webhook-timestamp`. A missing secret, a non-canonical timestamp, or a skew
- * outside ±5 minutes fails closed. Unequal digest lengths return FAILED without
- * calling `timingSafeEqual`, which throws on a length mismatch.
- */
-export function verifyTerminalSignature(
-  source: string,
-  rawBody: string,
-  signature: string | null,
-  timestamp: string | null,
-  now: number = Date.now()
-): 'VERIFIED' | 'FAILED' {
-  const secret = process.env.RESTAURANT_TERMINAL_WEBHOOK_SECRET;
-  if (!secret || !signature || timestamp == null || !/^\d{10}$/.test(timestamp)) return 'FAILED';
-  const issuedMs = Number(timestamp) * 1000;
-  if (Math.abs(now - issuedMs) > TERMINAL_SIGNATURE_WINDOW_MS) return 'FAILED';
-  const encoded = signature.startsWith('sha256=') ? signature.slice(7) : signature;
-  const expected = createHmac('sha256', secret)
-    .update(`${timestamp}.${source}.${rawBody}`)
-    .digest();
-  const actual = Buffer.from(encoded, 'hex');
-  if (expected.length !== actual.length) return 'FAILED';
-  return timingSafeEqual(expected, actual) ? 'VERIFIED' : 'FAILED';
-}
 
 export class TerminalPaymentError extends Error {
   constructor(
@@ -125,14 +95,11 @@ async function processTerminalEventInTransaction(db: ScopedDb, input: ProcessInp
   const tipAmount = money(input.event.tipAmount ?? ZERO);
   const eventStatus = input.event.status.toUpperCase() as
     'INITIATED' | 'APPROVED' | 'DECLINED' | 'VOIDED';
+  const at = new Date();
 
   const bill = await db.restaurantBill.findFirst({
     where: { id: input.event.reference, branchId: config.branchId, status: 'OPEN' },
-    select: {
-      id: true,
-      grandTotal: true,
-      tenders: { select: { amount: true } },
-    },
+    select: { id: true },
   });
   const operator = await db.restaurantStaffProfile.findFirst({
     where: {
@@ -142,16 +109,17 @@ async function processTerminalEventInTransaction(db: ScopedDb, input: ProcessInp
     },
     select: { id: true },
   });
-  const outstanding = bill
-    ? sub(bill.grandTotal, sum(bill.tenders.map((row) => row.amount)))
-    : null;
+  const settlement =
+    bill && operator ? await quoteOpenBillSettlement(db, bill.id, at, 'CARD') : null;
   const failureReason = !bill
     ? 'BILL_NOT_OPEN_OR_BRANCH_MISMATCH'
     : !operator
       ? 'OPERATOR_NOT_ACTIVE_IN_BRANCH'
-      : !equals(outstanding!, amount)
-        ? 'AMOUNT_MISMATCH'
-        : null;
+      : !settlement
+        ? 'SETTLEMENT_QUOTE_UNAVAILABLE'
+        : !equals(settlement.remainingDue, amount)
+          ? 'AMOUNT_MISMATCH'
+          : null;
 
   if (failureReason) {
     const reconciliation = await recordReconciliation(db, {
@@ -187,6 +155,7 @@ async function processTerminalEventInTransaction(db: ScopedDb, input: ProcessInp
   }
 
   const applied = await applyTenderInTransaction(db, {
+    branchId: config.branchId,
     billId: bill!.id,
     tender: {
       type: 'CARD',
@@ -206,6 +175,7 @@ async function processTerminalEventInTransaction(db: ScopedDb, input: ProcessInp
       deviceId: config.deviceId,
       idempotencyKey: `terminal:${input.externalEventId}`,
     },
+    now: at,
   });
   const reconciliation = await db.restaurantTerminalReconciliation.findFirstOrThrow({
     where: { source: input.source, externalEventId: input.externalEventId },

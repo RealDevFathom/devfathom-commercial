@@ -32,6 +32,8 @@ vi.mock('@/lib/restaurant/sop-occurrence-generation', () => ({
 vi.mock('@/lib/restaurant/sop-late-missed', () => ({
   SOP_LATE_MISSED_JOB: 'late',
   sopLateMissedHandler: vi.fn(),
+  enqueueDueSopEscalations: vi.fn().mockResolvedValue(0),
+  escalationLookbackStart: (now: Date) => new Date(now.getTime() - 7 * 24 * 60 * 60_000),
 }));
 vi.mock('@/lib/restaurant/sop-escalation', () => ({
   SOP_ESCALATION_JOB: 'escalation',
@@ -86,7 +88,13 @@ it('preserves legacy reset registration and explicitly composed handler behavior
   const context = { job: { type: 'demo-reset' }, db: {} } as RestaurantJobContext;
   expect(resolveRestaurantJobHandler('demo-reset')).toBe(mock.reset);
   expect(Object.keys(restaurantJobHandlers).sort()).toEqual(
-    [...Object.keys(coreRestaurantJobHandlers), 'demo-reset'].sort()
+    [
+      ...Object.keys(coreRestaurantJobHandlers),
+      'demo-reset',
+      'pharmacy.sop.autoGenerate',
+      'pharmacy.sop.autoGenerateBranch',
+      'pharmacy.sop.escalateOverdue',
+    ].sort()
   );
   await runRestaurantJob(context);
   expect(mock.reset).toHaveBeenCalledExactlyOnceWith(context);

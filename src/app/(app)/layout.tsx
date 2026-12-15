@@ -1,6 +1,10 @@
 import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
-import { signInRedirectPath, workspaceRedirectForPasswordChange } from '@/lib/auth/session-state';
+import {
+  signInRedirectPath,
+  workspaceRedirectForApprovalAuthenticator,
+  workspaceRedirectForPasswordChange,
+} from '@/lib/auth/session-state';
 import { AppShell } from '@/components/layout/app-shell';
 import { TenantSessionBoundary } from '@/components/tenant-session-boundary';
 import {
@@ -42,7 +46,12 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   }
   const passwordChange = workspaceRedirectForPasswordChange(actor.session.user.mustChangePassword);
   if (passwordChange) redirect(passwordChange);
-  const { entitlements, brand, pharmacyPlaceholder } = await withTenantDb(
+  // DEV-961: a member who can approve must set up their approval authenticator first.
+  const authenticatorSetup = workspaceRedirectForApprovalAuthenticator(
+    actor.session.user.approvalAuthenticatorSetupRequired
+  );
+  if (authenticatorSetup) redirect(authenticatorSetup);
+  const { entitlements, brand, pharmacyPlaceholder, pharmacyOnboarding } = await withTenantDb(
     actor.organization.id,
     async (db) => {
       const [entitlementSnapshot, organization, placeholderProfile] = await Promise.all([
@@ -52,6 +61,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           select: {
             id: true,
             displayName: true,
+            status: true,
             brand: {
               select: {
                 logoUrl: true,
@@ -69,7 +79,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         }),
       ]);
       return {
-        entitlements: entitlementSnapshot,
+        entitlements: { ...entitlementSnapshot, timeZone: actor.organization.timezone },
         brand: {
           // WHA-276: the chrome is only allowed to display an identity it can
           // attribute to a tenant, so the brand carries the organization it was
@@ -85,6 +95,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           accentColor: organization?.brand?.accentColor ?? null,
         },
         pharmacyPlaceholder: Boolean(placeholderProfile),
+        pharmacyOnboarding: organization?.status === 'ONBOARDING',
       };
     }
   );
@@ -95,7 +106,11 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       entitlements={entitlements}
       realtimeEnabled={Boolean(process.env.ABLY_API_KEY)}
     >
-      <AppShell brand={brand} pharmacyPlaceholder={pharmacyPlaceholder}>
+      <AppShell
+        brand={brand}
+        pharmacyPlaceholder={pharmacyPlaceholder}
+        pharmacyOnboarding={pharmacyOnboarding}
+      >
         {actor.organization.isDemo ? (
           <DemoToolbar seatName={actor.organization.displayName} />
         ) : null}

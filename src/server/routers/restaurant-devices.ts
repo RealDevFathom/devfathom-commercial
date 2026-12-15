@@ -1,5 +1,5 @@
 import { TRPCError } from '@trpc/server';
-import { can, subjectFromSession } from '@/lib/abac';
+import { can, subjectFromSession, type Action } from '@/lib/abac';
 import { demoDirectoryPolicy } from '@/lib/demo/directory-access';
 import { resolveDemoDirectoryScope } from '@/lib/restaurant/staff-branch-authorization';
 import { z } from 'zod';
@@ -27,13 +27,16 @@ import {
   renamePrinterInventory,
   retirePrinterInventory,
 } from '@/lib/restaurant/printer-inventory';
+import { withCommittedApproverCheck } from '@/lib/restaurant/approver-authentication';
 import { authenticateOperator } from '@/lib/restaurant/terminal-auth';
+import { authenticateApproverWithinBudget } from '@/lib/restaurant/approver-attempt-budget';
 import {
   CommercialLimitError,
   enrollDeviceWithinCommercialLimits,
   enrollPrintBridgeWithinCommercialLimits,
 } from '@/lib/restaurant/commercial-limits';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import type { RestaurantApproverRight } from '@/lib/approval-approver-rights';
 import {
   assertActorEligibleForBranch,
   assertAuthorizedBranch,
@@ -42,9 +45,10 @@ import {
 } from '@/lib/restaurant/staff-branch-authorization';
 import { annotateAudit } from '../audit';
 import { auditedProtectedProcedure, capabilityProcedure, router } from '../trpc';
+import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 
 const manageDevicesProcedure = capabilityProcedure('devices:manage');
-const coAuthorizationApprovalCapability = 'coauth:approve';
+const coAuthorizationApprovalCapability = 'coauth:approve' satisfies RestaurantApproverRight;
 
 async function assertApproverCanCoAuthorize(
   db: ScopedDb,
@@ -52,17 +56,61 @@ async function assertApproverCanCoAuthorize(
   branchId: string
 ) {
   if (
-    !(await staffHasCapability(
-      db,
-      staffProfileId,
-      branchId,
-      coAuthorizationApprovalCapability
-    ))
+    !(await staffHasCapability(db, staffProfileId, branchId, coAuthorizationApprovalCapability))
   ) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'The approving staff member lacks co-authorization approval permission.',
     });
+  }
+}
+
+/**
+ * Revocation is its own capability, never implied by `devices:manage`. Like
+ * `menu:publish`, it is an organization-role capability outside the ABAC action
+ * union, so `can()` resolves it through the role grant and default-denies.
+ */
+const DEVICES_REVOKE = 'devices:revoke' as Action;
+
+type RevokeAuthorizationContext = {
+  db: ScopedDb;
+  session: { user: Parameters<typeof resolveCapabilityBranchAuthorization>[1] } | null;
+  entitlements: { organizationId?: string | null };
+  requestMeta: { ip: string | null };
+};
+
+/**
+ * Resolve the branches where the actor may revoke devices. A branch actor needs
+ * `devices:revoke` on that branch's job role; an organization-wide actor
+ * (`restaurant:configure`) must also hold `devices:revoke` on their organization
+ * role, because configuring the restaurant does not grant revocation.
+ */
+async function resolveRevokeAuthorization(ctx: RevokeAuthorizationContext) {
+  const user = ctx.session!.user;
+  const authorization = await resolveCapabilityBranchAuthorization(ctx.db, user, 'devices:revoke', {
+    organizationId: ctx.entitlements.organizationId,
+    requireExactlyOneActiveActor: true,
+  });
+  if (
+    authorization.organizationWide &&
+    !(await can(subjectFromSession(user), DEVICES_REVOKE, undefined, {
+      db: ctx.db,
+      source: 'TRPC',
+      ip: ctx.requestMeta.ip,
+    }))
+  ) {
+    denyStaffBranchAccess();
+  }
+  return authorization;
+}
+
+/** Branches whose devices the actor may revoke; only drives the console's Revoke affordance. */
+async function revocableBranchIds(ctx: RevokeAuthorizationContext): Promise<Set<string>> {
+  try {
+    return new Set((await resolveRevokeAuthorization(ctx)).branchIds);
+  } catch (error) {
+    if (error instanceof TRPCError && error.code === 'FORBIDDEN') return new Set();
+    throw error;
   }
 }
 
@@ -82,6 +130,7 @@ async function assertApproverCanCoAuthorize(
 export const restaurantDevicesRouter = router({
   /** Issue a one-use enrollment code only while creating a new bridge. */
   initiatePrintBridgeEnrollment: manageDevicesProcedure
+    .meta(refuseSupportSession)
     .input(
       z
         .object({
@@ -258,6 +307,8 @@ export const restaurantDevicesRouter = router({
   /** List registered devices with derived operational health (no secret material). */
   list: auditedProtectedProcedure.query(async ({ ctx }) => {
     let authorization = await resolveDemoDirectoryScope(ctx, 'devices', demoDirectoryPolicy);
+    // Branches where `revoke` would accept this actor; the server re-checks on revoke.
+    let revokeBranchIds = new Set<string>();
     if (!authorization) {
       if (
         !(await can(subjectFromSession(ctx.session!.user), 'devices:manage', undefined, {
@@ -273,6 +324,7 @@ export const restaurantDevicesRouter = router({
         'devices:manage',
         { organizationId: ctx.entitlements.organizationId }
       );
+      revokeBranchIds = await revocableBranchIds(ctx);
     }
     const now = new Date();
     const devices = await ctx.db.restaurantRegisteredDevice.findMany({
@@ -291,6 +343,7 @@ export const restaurantDevicesRouter = router({
       revokedAt: device.revokedAt,
       createdAt: device.createdAt,
       health: deviceHealth(device, now),
+      canRevoke: device.status !== 'REVOKED' && revokeBranchIds.has(device.branchId),
     }));
   }),
 
@@ -355,6 +408,7 @@ export const restaurantDevicesRouter = router({
 
   /** Enroll a device to a branch; returns the one-time enrollment secret. */
   initiateEnrollment: manageDevicesProcedure
+    .meta(refuseSupportSession)
     .input(
       z.object({
         branchId: z.string().min(1),
@@ -437,6 +491,7 @@ export const restaurantDevicesRouter = router({
    * REVOKED. `skipInput` keeps the approving secret out of the audit log (C4).
    */
   revoke: manageDevicesProcedure
+    .meta(refuseSupportSession)
     .input(
       z.object({
         deviceId: z.string().min(1),
@@ -451,12 +506,10 @@ export const restaurantDevicesRouter = router({
     .mutation(async ({ ctx, input }) => {
       annotateAudit(ctx, { skipInput: true });
 
-      const authorization = await resolveCapabilityBranchAuthorization(
-        ctx.db,
-        ctx.session!.user,
-        'devices:manage',
-        { organizationId: ctx.entitlements.organizationId, requireExactlyOneActiveActor: true }
-      );
+      // Revocation is its own capability: `devices:manage` (the procedure gate)
+      // is not enough. The acting identity must hold `devices:revoke` for the
+      // device's branch before any approval evidence is built or persisted.
+      const authorization = await resolveRevokeAuthorization(ctx);
       const actingStaffProfileId = authorization.actorStaffProfileId;
       if (!actingStaffProfileId) denyStaffBranchAccess();
 
@@ -502,18 +555,35 @@ export const restaurantDevicesRouter = router({
         throw err;
       }
 
-      await assertApproverCanCoAuthorize(
-        ctx.db,
-        input.approvingStaffProfileId,
-        device.branchId
-      );
+      await assertApproverCanCoAuthorize(ctx.db, input.approvingStaffProfileId, device.branchId);
       const now = new Date();
-      const auth = await authenticateOperator(ctx.db, {
-        staffProfileId: input.approvingStaffProfileId,
-        type: input.approvingType,
-        secret: input.approvingSecret,
-        now,
-      });
+      // DEV-1055: a wrong credential fails this request and rolls its transaction
+      // back. The credential check therefore commits in its own tenant
+      // transaction, so its strike lands on the same durable counter the terminal
+      // routes use; the per-approver budget stays as a second, outer limit.
+      const approverOrganizationId =
+        ctx.entitlements.organizationId ?? ctx.session!.user.organizationId;
+      const auth = await authenticateApproverWithinBudget(
+        approverOrganizationId,
+        input.approvingStaffProfileId,
+        () =>
+          withCommittedApproverCheck(
+            approverOrganizationId,
+            { staffProfileId: input.approvingStaffProfileId, type: input.approvingType },
+            (tx) =>
+              authenticateOperator(tx, {
+                staffProfileId: input.approvingStaffProfileId,
+                type: input.approvingType,
+                secret: input.approvingSecret,
+                now,
+                approval: {
+                  action: 'restaurantDevices.revoke',
+                  approverRight: coAuthorizationApprovalCapability,
+                  requestedByStaffProfileId: actingStaffProfileId,
+                },
+              })
+          )
+      );
       if (!auth.ok) {
         if (auth.reason === 'LOCKED') {
           throw new TRPCError({
@@ -551,6 +621,7 @@ export const restaurantDevicesRouter = router({
 
   /** Rotate an active device secret with the same two-person approval as revoke. */
   rotate: manageDevicesProcedure
+    .meta(refuseSupportSession)
     .input(
       z
         .object({
@@ -612,17 +683,34 @@ export const restaurantDevicesRouter = router({
         throw err;
       }
 
-      await assertApproverCanCoAuthorize(
-        ctx.db,
+      await assertApproverCanCoAuthorize(ctx.db, input.approvingStaffProfileId, device.branchId);
+      // DEV-1055: a wrong credential fails this request and rolls its transaction
+      // back. The credential check therefore commits in its own tenant
+      // transaction, so its strike lands on the same durable counter the terminal
+      // routes use; the per-approver budget stays as a second, outer limit.
+      const approverOrganizationId =
+        ctx.entitlements.organizationId ?? ctx.session!.user.organizationId;
+      const auth = await authenticateApproverWithinBudget(
+        approverOrganizationId,
         input.approvingStaffProfileId,
-        device.branchId
+        () =>
+          withCommittedApproverCheck(
+            approverOrganizationId,
+            { staffProfileId: input.approvingStaffProfileId, type: input.approvingType },
+            (tx) =>
+              authenticateOperator(tx, {
+                staffProfileId: input.approvingStaffProfileId,
+                type: input.approvingType,
+                secret: input.approvingSecret,
+                now: new Date(),
+                approval: {
+                  action: 'restaurantDevices.rotate',
+                  approverRight: coAuthorizationApprovalCapability,
+                  requestedByStaffProfileId: actingStaffProfileId,
+                },
+              })
+          )
       );
-      const auth = await authenticateOperator(ctx.db, {
-        staffProfileId: input.approvingStaffProfileId,
-        type: input.approvingType,
-        secret: input.approvingSecret,
-        now: new Date(),
-      });
       if (!auth.ok) {
         if (auth.reason === 'LOCKED') {
           throw new TRPCError({

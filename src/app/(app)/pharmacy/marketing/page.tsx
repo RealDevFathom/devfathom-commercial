@@ -1,6 +1,11 @@
+import { readAskFathomAvailability } from '@/lib/ai/ask-fathom-settings';
+import { approvalSecretKindFor } from '@/lib/approval-authenticator';
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { browserUuid } from '@/lib/browser-uuid';
 import { GrowthPanel } from './growth-panel';
 import { BasketPanel } from './basket-panel';
+import { ProfilePanel } from './profile-panel';
+import { VoucherPanel } from './voucher-panel';
 import Link from 'next/link';
 import { TRPCError } from '@trpc/server';
 import { Button } from '@/components/ui/button';
@@ -11,19 +16,26 @@ import { StatusPill } from '@/components/ui/status-pill';
 import { pharmacyMarketingRouter } from '@/server/routers/pharmacy-marketing';
 import { createTRPCContext } from '@/server/trpc';
 import { MarketingActionForm } from './action-form';
+import {
+  localDateTimeLabel,
+  recentCompletedDays,
+  timeZoneLabel,
+} from '@/lib/pharmacy/marketing-dates';
 
-export const metadata = { title: 'Marketing · Pharmacy' };
+export const metadata = { title: 'Marketing & growth · Pharmacy' };
 const control =
-  'mt-1 min-h-11 w-full rounded-md border border-input bg-surface-raised px-3 text-sm focus-visible:outline-2 focus-visible:outline-ring';
+  'mt-1 min-h-11 w-full rounded-md border border-input bg-surface-raised px-3 text-sm focus-visible:outline-2 focus-visible:outline-ring disabled:bg-muted disabled:text-text-muted';
 const scalar = (value: string | string[] | undefined) =>
   typeof value === 'string' ? value : undefined;
 
 async function loadWorkspace(params: Record<string, string | string[] | undefined>) {
-  const caller = pharmacyMarketingRouter.createCaller(await createTRPCContext());
+  const ctx = await createTRPCContext();
+  const caller = pharmacyMarketingRouter.createCaller(ctx);
   const branches = await caller.branches();
   const branchId = scalar(params.branch) ?? branches[0]?.id;
   if (!branchId) return null;
   const history = await caller.history({ branchId });
+  const approvalKind = await approvalSecretKindFor(ctx.db, ctx.entitlements.organizationId);
   const campaignId = scalar(params.campaign);
   const review = campaignId ? await caller.review({ branchId, campaignId }) : null;
   const delivery = campaignId ? await caller.deliveryHistory({ branchId, campaignId }) : null;
@@ -34,6 +46,16 @@ async function loadWorkspace(params: Record<string, string | string[] | undefine
   } catch {
     growthUnavailable = true;
   }
+  // Readiness is advisory. A policy read failure must never hide saved evidence or manual drafts.
+  const readiness = growth
+    ? await readAskFathomAvailability(ctx.db, ctx.entitlements.organizationId)
+        .then(
+          (check) =>
+            check?.availability.unavailableReason ??
+            (check?.availability.available ? null : ('UNKNOWN' as const))
+        )
+        .catch(() => 'UNKNOWN' as const)
+    : undefined;
   let baskets = null;
   let basketsUnavailable = false;
   try {
@@ -41,14 +63,31 @@ async function loadWorkspace(params: Record<string, string | string[] | undefine
   } catch {
     basketsUnavailable = true;
   }
+  // DEV-780: vouchers and the approvers offered for one above the value cap.
+  let vouchers = null;
+  let voucherApprovers: Awaited<ReturnType<typeof caller.voucherApprovers>> = [];
+  let vouchersUnavailable = false;
+  try {
+    [vouchers, voucherApprovers] = await Promise.all([
+      caller.vouchers({ branchId }),
+      caller.voucherApprovers({ branchId }),
+    ]);
+  } catch {
+    vouchersUnavailable = true;
+  }
   return {
+    approvalKind,
     branches,
     branchId,
     history,
+    vouchers,
+    voucherApprovers,
+    vouchersUnavailable,
     review,
     delivery,
     growth,
     growthUnavailable,
+    readiness,
     baskets,
     basketsUnavailable,
   };
@@ -65,52 +104,79 @@ export default async function PharmacyMarketingPage({
       eyebrowMuted
       className="[&_p]:text-text-body [&_[data-slot=eyebrow]]:text-text-body"
       eyebrow="Pharmacy"
-      heading="Marketing"
+      heading="Marketing & growth"
       description="Review retail outreach, prepare consented audiences, and track saved campaigns."
     />
   );
   let workspace: Awaited<ReturnType<typeof loadWorkspace>> = null;
   let failed = false;
   let denied = false;
+  let deniedReason = '';
   try {
     workspace = await loadWorkspace(params);
   } catch (error) {
     failed = true;
     denied = error instanceof TRPCError && ['FORBIDDEN', 'UNAUTHORIZED'].includes(error.code);
+    // Router denials name the single missing requirement and the next step.
+    if (
+      denied &&
+      error instanceof TRPCError &&
+      error.code === 'FORBIDDEN' &&
+      error.message !== error.code
+    ) {
+      deniedReason = error.message;
+    }
+  }
+  if (failed && denied) {
+    // One plain card: what this is, who to ask, and a way back. No retry link,
+    // because trying again cannot change a refusal.
+    return (
+      <div className="min-w-0 space-y-6">
+        {heading}
+        <SectionCard title="Marketing is not open to your role" titleLevel={2}>
+          <p role="alert" className="text-sm text-text-body">
+            {deniedReason ||
+              'Marketing needs an owner account, the Pharmacy CRM licence and an active pharmacy branch. Ask your owner to open it for you.'}
+          </p>
+          <Link
+            href="/pharmacy"
+            className="mt-4 inline-flex min-h-11 items-center underline focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            Back to the dashboard
+          </Link>
+        </SectionCard>
+      </div>
+    );
   }
   if (failed) {
     return (
-      <main className="min-w-0 space-y-6">
+      <div className="min-w-0 space-y-6">
         {heading}
-        <SectionCard
-          title={denied ? 'Marketing access required' : 'Marketing unavailable'}
-          titleLevel={2}
-        >
+        <SectionCard title="Marketing could not be loaded" titleLevel={2}>
           <p role="alert" className="text-sm text-text-body">
-            {denied
-              ? 'An owner account, Pharmacy CRM license and an active pharmacy branch are required. Contact your workspace administrator.'
-              : 'The workspace could not be loaded. Reload to try again.'}
+            This page could not be loaded. Try again in a moment.
           </p>
           <Link
             href="/pharmacy/marketing"
             className="mt-4 inline-flex min-h-11 items-center underline focus-visible:outline-2 focus-visible:outline-ring"
           >
-            Reload marketing
+            Try again
           </Link>
         </SectionCard>
-      </main>
+      </div>
     );
   }
   if (!workspace)
     return (
-      <main className="min-w-0 space-y-6">
+      <div className="min-w-0 space-y-6">
         {heading}
         <SectionCard title="No active branches" titleLevel={2}>
           Activate a pharmacy branch before preparing campaigns.
         </SectionCard>
-      </main>
+      </div>
     );
   const {
+    approvalKind,
     branches,
     branchId,
     history,
@@ -118,45 +184,52 @@ export default async function PharmacyMarketingPage({
     delivery,
     growth,
     growthUnavailable,
+    readiness,
     baskets,
     basketsUnavailable,
+    vouchers,
+    voucherApprovers,
+    vouchersUnavailable,
   } = workspace;
+  const zone = history.timezone;
+  const zoneLabel = timeZoneLabel(zone);
+  const recent = recentCompletedDays(zone, 7);
   return (
-    <main key={branchId} className="min-w-0 space-y-6">
+    <div key={branchId} className="min-w-0 space-y-6">
       {heading}
       <SectionCard title="Workspace" titleLevel={2}>
         <form action="/pharmacy/marketing" className="flex flex-wrap items-end gap-4">
           <label className="min-w-0 flex-1 text-sm">
             Branch
-            <select className={control} name="branch" defaultValue={branchId}>
+            <StudioSelect className={control} name="branch" defaultValue={branchId}>
               {branches.map((branch) => (
                 <option key={branch.id} value={branch.id}>
                   {branch.name}
                 </option>
               ))}
-            </select>
+            </StudioSelect>
           </label>
           <Button type="submit" className="min-h-11">
             Open branch
           </Button>
         </form>
         <p className="mt-4 text-sm text-text-muted">
-          Local sandbox only. No customer messages are sent. Sandbox delivery is simulated. Quiet
-          hours use {history.timezone}; schedules below use explicit UTC timestamps.
+          No customer messages are sent yet. Everything here is a practice run. Quiet hours, dates
+          and send times below use {zoneLabel}.
         </p>
       </SectionCard>
-      <SectionCard title="Run due sandbox campaigns" titleLevel={2}>
+      <SectionCard title="Run due campaigns (practice)" titleLevel={2}>
         <p className="mb-3 text-sm text-text-muted">
-          Explicitly process up to five due, approved and captured campaigns. Existing consent,
-          quiet hours, caps and unknown-outcome guards apply. No scheduler or live delivery.
+          Run up to five approved campaigns that are due. Customer consent, quiet hours and sending
+          limits still apply. Nothing runs by itself.
         </p>
         <MarketingActionForm
           branchId={branchId}
           operation="sandbox-due"
-          label="Run bounded sandbox batch"
+          label="Run due campaigns (practice)"
         >
           <fieldset className="space-y-2">
-            <legend className="text-sm">Select up to five captured campaigns</legend>
+            <legend className="text-sm">Pick up to five prepared campaigns</legend>
             {history.campaigns
               .filter((campaign) => campaign.status === 'CAPTURED')
               .map((campaign) => (
@@ -166,19 +239,35 @@ export default async function PharmacyMarketingPage({
                 </label>
               ))}
           </fieldset>
-          <label className="block text-sm">
-            Batch request key (reuse for replay)
-            <Input className="mt-1 min-h-11" name="requestKey" required maxLength={128} />
-          </label>
+          {/* Generated per page load: resubmitting this form replays the same batch safely. */}
+          <input type="hidden" name="requestKey" value={browserUuid()} />
         </MarketingActionForm>
       </SectionCard>
       <GrowthPanel
         branchId={branchId}
         history={growth}
+        readiness={readiness}
+        locale={growth?.locale}
         unavailable={growthUnavailable}
         templates={history.templates}
+        timeZone={zone}
       />
-      <BasketPanel branchId={branchId} history={baskets} unavailable={basketsUnavailable} />
+      <BasketPanel
+        approvalKind={approvalKind}
+        branchId={branchId}
+        history={baskets}
+        unavailable={basketsUnavailable}
+        timeZone={zone}
+      />
+      <VoucherPanel
+        approvalKind={approvalKind}
+        branchId={branchId}
+        vouchers={vouchers}
+        approvers={voucherApprovers}
+        unavailable={vouchersUnavailable}
+        timeZone={zone}
+      />
+      <ProfilePanel branchId={branchId} />
       {review && (
         <SectionCard
           key={review.campaign.id}
@@ -193,11 +282,12 @@ export default async function PharmacyMarketingPage({
             />
             <p className="whitespace-pre-wrap break-words text-sm">{review.template.body}</p>
             <p className="text-sm text-text-muted">
-              Scheduled: {review.campaign.scheduledAt.toISOString()}. Rules:{' '}
+              Scheduled: {localDateTimeLabel(review.campaign.scheduledAt, zone)} ({zoneLabel}).
+              Rules:{' '}
               {review.rules.all
                 .map(
                   (rule) =>
-                    `${rule.field === 'receiptCount' ? 'Completed receipts' : 'Days since last receipt'} ${rule.operator === 'gte' ? 'at least' : rule.operator === 'lte' ? 'at most' : 'equal to'} ${rule.value}`
+                    `${rule.field === 'receiptCount' ? 'Completed receipts' : rule.field === 'churnScore' ? 'Stop-coming score (0–100, higher means more likely to stop)' : 'Days since last receipt'} ${rule.operator === 'gte' ? 'at least' : rule.operator === 'lte' ? 'at most' : 'equal to'} ${rule.value}`
                 )
                 .join('; ')}
               .
@@ -242,17 +332,17 @@ export default async function PharmacyMarketingPage({
                 branchId={branchId}
                 campaignId={review.campaign.id}
                 operation="sandbox"
-                label="Run sandbox dispatch"
+                label="Run practice send"
               >
                 <input type="hidden" name="requestKey" value={browserUuid()} />
                 <label className="block text-sm">
-                  Sandbox outcome
-                  <select name="outcome" className={control} defaultValue="DELIVERED">
-                    <option value="DELIVERED">Accepted and delivered (simulated)</option>
+                  Practice result
+                  <StudioSelect name="outcome" className={control} defaultValue="DELIVERED">
+                    <option value="DELIVERED">Accepted and delivered (practice)</option>
                     <option value="REJECTED">Confirmed rejection</option>
-                    <option value="TIMEOUT">Timeout — outcome unknown</option>
-                    <option value="FAULT">Adapter fault — outcome unknown</option>
-                  </select>
+                    <option value="TIMEOUT">Timed out — result unknown</option>
+                    <option value="FAULT">Provider error — result unknown</option>
+                  </StudioSelect>
                 </label>
                 <label className="flex items-start gap-2 text-sm">
                   <input
@@ -270,17 +360,17 @@ export default async function PharmacyMarketingPage({
         </SectionCard>
       )}
       {delivery && (
-        <SectionCard title="Sandbox delivery history" titleLevel={2}>
+        <SectionCard title="Practice send history" titleLevel={2}>
           <p className="text-sm text-text-body">
             Attempted: {delivery.attempted}. Simulated acceptance: {delivery.accepted}. Simulated
             delivery: {delivery.delivered}. Failed: {delivery.failed}. Unknown: {delivery.unknown}.
             Suppressed: {delivery.suppressed}.
           </p>
           <p className="mt-3 text-sm text-text-muted">
-            Counts describe sandbox attempts, including retries, not unique customers. Acceptance
-            does not prove delivery. Unknown includes pending or conflicting evidence; resend is
-            blocked. Only definite rejections qualify for retry, with consent, opt-out, caps and
-            quiet hours checked again by the server. No unattended schedule is enabled here.
+            Counts are practice attempts, including retries, not unique customers. Acceptance does
+            not prove delivery. Unknown includes pending or conflicting evidence; resend is blocked.
+            Only definite rejections qualify for retry, with consent, opt-out, caps and quiet hours
+            checked again by the server. No unattended schedule is enabled here.
           </p>
           {!delivery.attempts.length ? (
             <p className="mt-3 text-sm">No dispatch attempts yet.</p>
@@ -289,7 +379,7 @@ export default async function PharmacyMarketingPage({
               {delivery.attempts.map((attempt) => (
                 <li key={attempt.id}>
                   {attempt.provider} attempt {attempt.attemptNumber} ·{' '}
-                  {attempt.reservedAt.toISOString()} ·{' '}
+                  {localDateTimeLabel(attempt.reservedAt, zone)} ·{' '}
                   {attempt.contradictory
                     ? 'Conflicting evidence — resend blocked'
                     : attempt.delivered
@@ -311,32 +401,41 @@ export default async function PharmacyMarketingPage({
       )}
       <SectionCard title="Estimated receipt attribution" titleLevel={2}>
         <p className="mb-4 text-sm text-text-body">
-          Save estimated links from actual receipts and verified Meta delivery. Sandbox outcomes
-          never qualify. Returns reduce the reported amount; this does not measure causal uplift.
+          Save estimated links from actual receipts and verified Meta delivery. Practice sends never
+          count. Returns reduce the reported amount. These are estimates and do not prove a message
+          caused a sale.
         </p>
         <MarketingActionForm
           branchId={branchId}
           operation="attribution"
           label="Generate receipt links"
+          timeZone={zone}
         >
-          <label className="block text-sm">
-            From (UTC)
-            <Input
-              name="from"
-              required
-              placeholder="2026-10-01T00:00:00Z"
-              className="mt-1 min-h-11"
-            />
-          </label>
-          <label className="block text-sm">
-            Cutoff (UTC, exclusive)
-            <Input
-              name="cutoff"
-              required
-              placeholder="2026-10-06T12:00:00Z"
-              className="mt-1 min-h-11"
-            />
-          </label>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="block text-sm">
+              First day
+              <Input
+                name="from"
+                type="date"
+                required
+                defaultValue={recent.firstDay}
+                max={recent.lastDay}
+                className="mt-1 min-h-11"
+              />
+            </label>
+            <label className="block text-sm">
+              Last day
+              <Input
+                name="lastDay"
+                type="date"
+                required
+                defaultValue={recent.lastDay}
+                max={recent.lastDay}
+                className="mt-1 min-h-11"
+              />
+            </label>
+          </div>
+          <p className="text-sm text-text-muted">Full days in {zoneLabel}.</p>
         </MarketingActionForm>
       </SectionCard>
       <SectionCard title="Campaign history" titleLevel={2}>
@@ -356,7 +455,7 @@ export default async function PharmacyMarketingPage({
                 <tr>
                   <th className="p-3">Campaign</th>
                   <th className="p-3">Status</th>
-                  <th className="p-3">Scheduled (UTC)</th>
+                  <th className="p-3">Scheduled ({zoneLabel})</th>
                   <th className="p-3">Review</th>
                 </tr>
               </thead>
@@ -375,7 +474,7 @@ export default async function PharmacyMarketingPage({
                       />
                     </td>
                     <td className="whitespace-nowrap p-3 font-mono text-xs">
-                      {campaign.scheduledAt.toISOString()}
+                      {localDateTimeLabel(campaign.scheduledAt, zone)}
                     </td>
                     <td className="p-3">
                       <Link
@@ -437,11 +536,11 @@ export default async function PharmacyMarketingPage({
               >
                 <label className="block text-sm">
                   Occasion
-                  <select className={control} name="occasion">
+                  <StudioSelect className={control} name="occasion">
                     <option value="WELCOME">Welcome</option>
                     <option value="STORE_UPDATE">Store update</option>
                     <option value="RETAIL_OFFER">Retail offer</option>
-                  </select>
+                  </StudioSelect>
                 </label>
                 <p className="text-sm text-text-muted">
                   Only this generic choice goes to the AI provider. Copy and review a suggestion
@@ -457,6 +556,7 @@ export default async function PharmacyMarketingPage({
             operation="draft"
             label="Save draft"
             disabled={!history.templates.length}
+            timeZone={zone}
           >
             {!history.templates.length && (
               <p className="text-sm text-text-muted">
@@ -469,21 +569,24 @@ export default async function PharmacyMarketingPage({
             </label>
             <label className="block text-sm">
               Approved template
-              <select name="templateId" required className={control}>
+              <StudioSelect name="templateId" required className={control}>
                 {history.templates.map((template) => (
                   <option key={template.id} value={template.id}>
                     {template.name}
                   </option>
                 ))}
-              </select>
+              </StudioSelect>
             </label>
             <div className="grid gap-4 sm:grid-cols-2">
               <label className="block text-sm">
                 Retail rule
-                <select className={control} name="field">
+                <StudioSelect className={control} name="field">
                   <option value="receiptCount">Completed receipt count</option>
                   <option value="daysSinceLastReceipt">Days since last receipt</option>
-                </select>
+                  <option value="churnScore">
+                    Stop-coming score, 0–100, higher means more likely to stop (updated nightly)
+                  </option>
+                </StudioSelect>
               </label>
               <label className="block text-sm">
                 At least
@@ -499,14 +602,8 @@ export default async function PharmacyMarketingPage({
               </label>
             </div>
             <label className="block text-sm">
-              Scheduled time (ISO UTC)
-              <Input
-                name="scheduledAt"
-                className="mt-1 min-h-11"
-                required
-                placeholder="2026-10-07T07:00:00Z"
-                pattern=".*Z"
-              />
+              Send date and time ({zoneLabel})
+              <Input name="scheduledAt" type="datetime-local" className="mt-1 min-h-11" required />
             </label>
             <div className="grid gap-4 sm:grid-cols-2">
               <label className="block text-sm">
@@ -561,6 +658,6 @@ export default async function PharmacyMarketingPage({
           </MarketingActionForm>
         </SectionCard>
       </div>
-    </main>
+    </div>
   );
 }

@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
+import { capabilityMatches } from '@/lib/abac/capabilities';
+
 import {
+  PHARMACY_SOP_TEMPLATE_GRANTS,
   ALL_VERTICALS,
   AGENCY_MODULES,
   AGENCY_ROLE_TEMPLATES,
@@ -10,6 +13,7 @@ import {
   PHARMACY_LIMIT_KEYS,
   PHARMACY_MODULES,
   PHARMACY_PACKAGES,
+  PHARMACY_OPT_IN_ROLE_KEYS,
   PHARMACY_ROLE_TEMPLATES,
   RESTAURANT_DEPARTMENTS,
   RESTAURANT_CAPABILITIES,
@@ -28,6 +32,7 @@ import {
   memberDepartmentKeyForVertical,
   isPackageCompatibleWithVertical,
   isRestaurantModuleKey,
+  isRestaurantVertical,
   jobRoleTemplatesForVertical,
   limitKeysForVertical,
   mandatoryModulesForVertical,
@@ -38,6 +43,7 @@ import {
   packagesForVertical,
   restaurantModuleByKey,
   roleTemplatesForVertical,
+  walletModuleForVertical,
 } from './vertical-catalog';
 
 describe('vertical definitions (§2)', () => {
@@ -48,6 +54,37 @@ describe('vertical definitions (§2)', () => {
     expect(VERTICALS.PHARMACY.label).toBe('Pharmacy');
     expect(VERTICALS.HOSPITALITY.label).toBe('Hospitality');
   });
+});
+
+describe('restaurant tenant identity', () => {
+  it('only accepts the exact vertical, never a module or a missing tenant value', () => {
+    expect(isRestaurantVertical('RESTAURANT')).toBe(true);
+    for (const other of [
+      'AGENCY',
+      'PHARMACY',
+      'HOSPITALITY',
+      'restaurant',
+      'restaurant-integrations',
+      'restaurant-core',
+      'UNKNOWN',
+      null,
+      undefined,
+    ]) {
+      expect(isRestaurantVertical(other)).toBe(false);
+    }
+  });
+});
+
+describe('wallet loyalty module selection', () => {
+  it('requires the module belonging to that business', () => {
+    expect(walletModuleForVertical('PHARMACY')).toBe('pharmacy-crm');
+    expect(walletModuleForVertical('RESTAURANT')).toBe('restaurant-loyalty');
+  });
+
+  it.each(['AGENCY', 'HOSPITALITY', 'UNKNOWN', 'restaurant', '', null, undefined])(
+    'fails closed for %j',
+    (vertical) => expect(walletModuleForVertical(vertical)).toBeNull()
+  );
 });
 
 describe('vertical department defaults', () => {
@@ -123,6 +160,7 @@ describe('pharmacy registry (PLAT-01)', () => {
       'pharmacist',
       'manager',
       'cashier',
+      'pharmacist-cashier',
       'procurement',
       'inventory',
       'finance',
@@ -472,8 +510,15 @@ describe('M4-L1 capability reconciliation (additive-only)', () => {
   });
 });
 
+function expectExactPharmacyFinanceGrants(capabilities: readonly string[]) {
+  expect(capabilities.filter((grant) => grant.startsWith('finance:')).sort()).toEqual([
+    'finance:manage',
+    'finance:read',
+  ]);
+}
+
 describe('optional pharmacy Owner / Operator', () => {
-  it('offers exactly six explicit grants accepted by the pharmacy capability catalog', () => {
+  it('offers exactly nineteen explicit grants accepted by the pharmacy capability catalog', () => {
     const templates = roleTemplatesForVertical('PHARMACY').filter(
       (role) => role.key === 'owner-operator'
     );
@@ -483,18 +528,33 @@ describe('optional pharmacy Owner / Operator', () => {
         name: 'Owner / Operator',
         isSystem: true,
         capabilities: [
+          'finance:read',
+          'finance:manage',
           'reports:operational',
           'reports:financial',
           'pharmacy:orders',
           'pharmacy:dispense',
           'pharmacy:catalogue-review',
           'pharmacy:safety',
+          'pharmacy:procurement',
+          'pharmacy:inventory',
+          'pharmacy:counter',
+          'pharmacy:close',
+          'pharmacy:shift-close',
+          'pharmacy:manage',
+          'pharmacy:procurement-approve',
+          'pharmacy:catalogue-edit',
+          'sop:manage',
+          'sop:complete',
+          'sop:verify',
         ],
       },
     ]);
+    expectExactPharmacyFinanceGrants(templates[0]!.capabilities);
     for (const capability of templates[0]!.capabilities) {
       expect(PHARMACY_CAPABILITIES).toContain(capability);
-      expect(capability).toMatch(/^(reports|pharmacy):[a-z-]+$/);
+      if (!capability.startsWith('finance:'))
+        expect(capability).toMatch(/^(reports|pharmacy|sop):[a-z-]+$/);
     }
     for (const vertical of ['AGENCY', 'RESTAURANT'] as const) {
       expect(roleTemplatesForVertical(vertical).map((role) => role.key)).not.toContain(
@@ -504,27 +564,131 @@ describe('optional pharmacy Owner / Operator', () => {
   });
 
   it('preserves all eight standard roles and their intended grants', () => {
+    expectExactPharmacyFinanceGrants(
+      PHARMACY_ROLE_TEMPLATES.find((role) => role.key === 'finance')!.capabilities
+    );
     expect(
-      PHARMACY_ROLE_TEMPLATES.filter((role) => role.key !== 'owner-operator').map((role) => ({
-        key: role.key,
-        capabilities: role.capabilities,
-      }))
+      PHARMACY_ROLE_TEMPLATES.filter((role) => !PHARMACY_OPT_IN_ROLE_KEYS.has(role.key)).map(
+        (role) => ({
+          key: role.key,
+          // DEV-751 SOP grants are appended separately and pinned below.
+          capabilities: role.capabilities.filter((grant) => !grant.startsWith('sop:')),
+        })
+      )
     ).toEqual([
-      { key: 'owner', capabilities: ['pharmacy:*', 'reports:operational', 'reports:financial'] },
+      {
+        key: 'owner',
+        capabilities: ['pharmacy:*', 'reports:operational', 'reports:financial', 'pharmacy:safety'],
+      },
       {
         key: 'pharmacist',
         capabilities: ['pharmacy:dispense', 'pharmacy:catalogue-review', 'pharmacy:close'],
       },
       {
         key: 'manager',
-        capabilities: ['pharmacy:manage', 'pharmacy:orders', 'pharmacy:procurement'],
+        capabilities: [
+          'pharmacy:manage',
+          'pharmacy:shift-close',
+          'pharmacy:orders',
+          'pharmacy:procurement',
+          'pharmacy:procurement-approve',
+          'pharmacy:inventory',
+        ],
       },
-      { key: 'cashier', capabilities: ['pharmacy:counter', 'pharmacy:orders'] },
+      {
+        key: 'cashier',
+        capabilities: ['pharmacy:counter', 'pharmacy:shift-close', 'pharmacy:orders'],
+      },
       { key: 'procurement', capabilities: ['pharmacy:procurement'] },
       { key: 'inventory', capabilities: ['pharmacy:inventory'] },
-      { key: 'finance', capabilities: ['reports:financial'] },
+      {
+        key: 'finance',
+        capabilities: [
+          'reports:operational',
+          'reports:financial',
+          'finance:read',
+          'finance:manage',
+        ],
+      },
       { key: 'auditor', capabilities: ['reports:operational'] },
     ]);
+  });
+
+  // DEV-622 (#1241, owner decision 15 Nov): one person can dispense and take payment.
+  describe('opt-in Pharmacist and cashier role', () => {
+    const byKey = (key: string) => PHARMACY_ROLE_TEMPLATES.find((role) => role.key === key)!;
+    const base = (key: string) =>
+      byKey(key).capabilities.filter((grant) => !grant.startsWith('sop:'));
+
+    it('holds exactly the default Pharmacist and Cashier grants together', () => {
+      const combined = byKey('pharmacist-cashier');
+      expect(combined).toMatchObject({ name: 'Pharmacist and cashier', isSystem: true });
+      expect(combined.description).toMatch(/one-person shop/);
+      expect(base('pharmacist-cashier')).toEqual([
+        'pharmacy:dispense',
+        'pharmacy:catalogue-review',
+        'pharmacy:close',
+        'pharmacy:counter',
+        'pharmacy:shift-close',
+        'pharmacy:orders',
+      ]);
+      expect(new Set(base('pharmacist-cashier'))).toEqual(
+        new Set([...base('pharmacist'), ...base('cashier')])
+      );
+      // The one-pharmacist shop does its own daily procedures: the two Pharmacist SOP grants.
+      expect(PHARMACY_SOP_TEMPLATE_GRANTS['pharmacist-cashier']).toEqual([
+        'sop:complete',
+        'sop:verify',
+      ]);
+      expect(combined.capabilities).toEqual([
+        ...base('pharmacist-cashier'),
+        'sop:complete',
+        'sop:verify',
+      ]);
+    });
+
+    it('grants no management, refund, safety or purchasing power', () => {
+      for (const action of [
+        'pharmacy:manage',
+        'pharmacy:safety',
+        'pharmacy:procurement',
+        'pharmacy:procurement-approve',
+        'pharmacy:inventory',
+        'reports:financial',
+      ])
+        expect(
+          byKey('pharmacist-cashier').capabilities.some((grant) =>
+            capabilityMatches(grant, action)
+          ),
+          action
+        ).toBe(false);
+    });
+
+    it('is opt-in and never a pharmacy activation prerequisite', () => {
+      expect([...PHARMACY_OPT_IN_ROLE_KEYS]).toEqual(['owner-operator', 'pharmacist-cashier']);
+      for (const vertical of ['AGENCY', 'RESTAURANT', 'HOSPITALITY'] as const)
+        expect(roleTemplatesForVertical(vertical).map((role) => role.key)).not.toContain(
+          'pharmacist-cashier'
+        );
+    });
+  });
+
+  // DEV-519: the pharmacy financial reports (Reports command centre sections,
+  // supplier-credit follow-up) are reached through the Reports rail entry and
+  // page, which check `reports:operational`. A template granting financial
+  // reports must also grant the access those pages check.
+  it('grants every financial-reports template the operational reports access its pages check', () => {
+    const financial = PHARMACY_ROLE_TEMPLATES.filter((role) =>
+      role.capabilities.some((grant) => capabilityMatches(grant, 'reports:financial'))
+    );
+    expect(financial.map((role) => role.key)).toEqual(
+      expect.arrayContaining(['owner', 'owner-operator', 'finance'])
+    );
+    for (const role of financial) {
+      expect(
+        role.capabilities.some((grant) => capabilityMatches(grant, 'reports:operational'))
+      ).toBe(true);
+    }
   });
 });
 
@@ -610,3 +774,110 @@ describe('package compatibility (§2.3 / D10)', () => {
     );
   });
 });
+
+describe('pharmacy Manager template (DEV-505)', () => {
+  const manager = () => PHARMACY_ROLE_TEMPLATES.find((role) => role.key === 'manager')!;
+  const grants = (action: string) =>
+    manager().capabilities.some((grant) => capabilityMatches(grant, action, 'ALLOW'));
+
+  it('is the one Manager template: no duplicate branch-manager template is added', () => {
+    expect(PHARMACY_ROLE_TEMPLATES.filter((role) => /manager/i.test(role.key))).toHaveLength(1);
+    expect(PHARMACY_ROLE_TEMPLATES.filter((role) => /manager/i.test(role.name))).toHaveLength(1);
+    expect(manager()).toMatchObject({ name: 'Manager', isSystem: true });
+  });
+
+  it('grants the branch-scoped duties: day close (manage), purchasing, inventory', () => {
+    for (const action of [
+      'pharmacy:manage',
+      'pharmacy:procurement',
+      'pharmacy:procurement-approve',
+      'pharmacy:inventory',
+    ]) {
+      expect(grants(action)).toBe(true);
+    }
+  });
+
+  it('withholds the tenant-wide and clinical grants', () => {
+    // pharmacy:close and reports:operational reach every branch of the tenant; a
+    // Manager's day close and reports come from pharmacy:manage on assigned branches.
+    for (const action of [
+      'pharmacy:close',
+      'reports:operational',
+      'reports:financial',
+      'pharmacy:dispense',
+      'pharmacy:prescriptions',
+      'pharmacy:catalogue-review',
+      'pharmacy:safety',
+    ]) {
+      expect(grants(action)).toBe(false);
+    }
+    expect(manager().capabilities).not.toContain('*');
+    expect(manager().capabilities).not.toContain('pharmacy:*');
+  });
+});
+
+describe('pharmacy SOP grants (DEV-751)', () => {
+  const SOP_ACTIONS = ['sop:manage', 'sop:complete', 'sop:verify'] as const;
+  const grants = (key: string) => PHARMACY_ROLE_TEMPLATES.find((role) => role.key === key)!;
+
+  it('lists the generic SOP actions so pharmacy role editors can grant them', () => {
+    for (const action of SOP_ACTIONS) expect(PHARMACY_CAPABILITIES).toContain(action);
+  });
+
+  it('never relies on `pharmacy:*` to reach the generic SOP actions', () => {
+    for (const action of SOP_ACTIONS) {
+      expect(capabilityMatches('pharmacy:*', action)).toBe(false);
+      expect(capabilityMatches('*', action)).toBe(true);
+    }
+  });
+
+  it.each([
+    ['owner', ['sop:manage', 'sop:complete', 'sop:verify']],
+    ['owner-operator', ['sop:manage', 'sop:complete', 'sop:verify']],
+    ['manager', ['sop:manage', 'sop:complete', 'sop:verify']],
+    ['pharmacist', ['sop:complete', 'sop:verify']],
+    ['pharmacist-cashier', ['sop:complete', 'sop:verify']],
+    ['cashier', ['sop:complete']],
+    ['inventory', ['sop:complete']],
+    ['procurement', ['sop:complete']],
+    ['finance', []],
+    ['auditor', []],
+  ])('grants %s exactly %j of the SOP actions', (key, expected) => {
+    const role = grants(key);
+    expect(
+      SOP_ACTIONS.filter((action) =>
+        role.capabilities.some((grant) => capabilityMatches(grant, action))
+      )
+    ).toEqual(expected);
+  });
+
+  it('SOP grants are only sop:* and never add, remove or reorder a pharmacy operation grant', () => {
+    for (const grantsForRole of Object.values(PHARMACY_SOP_TEMPLATE_GRANTS)) {
+      for (const grant of grantsForRole) expect(grant).toMatch(/^sop:(manage|complete|verify)$/);
+    }
+    for (const role of PHARMACY_ROLE_TEMPLATES) {
+      const appended = PHARMACY_SOP_TEMPLATE_GRANTS[role.key] ?? [];
+      const base = role.capabilities.slice(0, role.capabilities.length - appended.length);
+      expect(role.capabilities.slice(base.length)).toEqual(appended);
+      // No operation grant (pharmacy:close, pharmacy:counter, …) comes from SOP.
+      expect(base.some((grant) => grant.startsWith('sop:'))).toBe(false);
+    }
+  });
+
+  it('grants no restaurant module or restaurant capability to a pharmacy role', () => {
+    for (const role of PHARMACY_ROLE_TEMPLATES) {
+      expect(role.capabilities.some((grant) => grant.startsWith('restaurant'))).toBe(false);
+    }
+  });
+});
+
+it.each(['finance:read', 'finance:manage'])(
+  'gives %s explicitly only to the Finance and proprietor system templates',
+  (action) => {
+    expect(
+      PHARMACY_ROLE_TEMPLATES.filter((role) => role.capabilities.includes(action))
+        .map((role) => role.key)
+        .sort()
+    ).toEqual(['finance', 'owner-operator']);
+  }
+);

@@ -7,6 +7,7 @@ const m = vi.hoisted(() => ({
   branch: vi.fn(),
   attachment: vi.fn(),
   member: vi.fn(),
+  site: vi.fn(),
   get: vi.fn(),
   tenant: vi.fn(),
 }));
@@ -31,8 +32,15 @@ beforeEach(() => {
       branchRegulatoryProfile: { findFirst: m.licence },
       restaurantSopEvidence: { findFirst: m.sop },
       restaurantBranchAssignment: { findUnique: m.branch },
+      pharmacyBranchAssignment: { findFirst: async () => null },
+      pharmacySopSite: { findFirst: m.site },
       messageAttachment: { findFirst: m.attachment },
       channelMember: { findUnique: m.member },
+      // DEV-837: a registered upload that no record has bound.
+      uploadedFile: {
+        findFirst: async () => ({ ownerType: null, ownerId: null, uploadedById: 'user-a' }),
+      },
+      uploadedFileLegacyBinding: { findMany: async () => [] },
     })
   );
   m.get.mockRejectedValue(new StorageUnavailableError('disabled'));
@@ -51,7 +59,8 @@ test('anonymous and traversal requests never reach storage', async () => {
   expect(m.get).not.toHaveBeenCalled();
 });
 test('SOP branch denial hides resource even when storage is disabled', async () => {
-  m.sop.mockResolvedValue({ occurrence: { branchId: 'branch-a' } });
+  // A capture route's own row (DEV-837: only server captures bind a file).
+  m.sop.mockResolvedValue({ serverCaptured: true, occurrence: { branchId: 'branch-a' } });
   expect((await read()).status).toBe(404);
   expect(m.get).not.toHaveBeenCalled();
 });
@@ -77,7 +86,7 @@ test('configured read keeps private response and missing files remain hidden', a
   const response = await read();
   expect(response.status).toBe(200);
   expect(await response.text()).toBe('proof');
-  expect(response.headers.get('cache-control')).toBe('private, max-age=3600');
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
   m.get.mockRejectedValueOnce(new Error('fake missing blob'));
   expect((await read()).status).toBe(404);
 });

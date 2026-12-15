@@ -1,0 +1,30 @@
+import Link from 'next/link';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { PageHeader } from '@/components/ui/page-header';
+import { SHOP_SCREEN_COPY as screenCopy } from '@/lib/pharmacy/plain-language';
+
+export function VisualReportHeader({ href, reason }: { href?: string; reason?: string }) {
+  return (
+    <PageHeader
+      eyebrow={screenCopy.reports.pharmacyOperations}
+      heading={screenCopy.reports.reports}
+      description="Explore activity and compare periods across your branches."
+      actions={
+        href ? (
+          <Link className={buttonVariants({ variant: 'outline' })} href={href}>
+            Operational reports
+          </Link>
+        ) : (
+          <div className="max-w-sm space-y-2">
+            <Button disabled variant="outline" aria-describedby="operational-report-limit">
+              Operational reports
+            </Button>
+            <p id="operational-report-limit" role="status" className="text-sm text-text-muted">
+              {reason}
+            </p>
+          </div>
+        )
+      }
+    />
+  );
+}

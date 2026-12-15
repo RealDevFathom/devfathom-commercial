@@ -1,10 +1,14 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { withReach } from '../../../../tests/helpers/branch-reach-fakes';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { createAnthropic } from '@ai-sdk/anthropic';
+import { generateText } from 'ai';
 
 vi.mock('server-only', () => ({}));
 
 import { createAssistantHelpers } from '@/lib/ai/context';
 import { PHARMACY_METRIC_CONTRACT } from '@/lib/pharmacy/reports';
-import { buildPharmacyReportTools } from './pharmacy-reports';
+import { buildPharmacyReportTools, financeInsightInput } from './pharmacy-reports';
 
 const branchFindMany = vi.fn();
 const queryRaw = vi.fn();
@@ -16,15 +20,16 @@ vi.mock('@/lib/abac', async () => ({
   can: (...args: unknown[]) => abacCan(...args),
 }));
 
-function toolExecute() {
+function toolExecute(timeZone = 'Asia/Karachi') {
   const db = {
+    organization: { findUnique: vi.fn().mockResolvedValue({ timezone: timeZone }) },
     pharmacyBranch: { findMany: branchFindMany },
     $queryRaw: queryRaw,
     pharmacyRecallNotice: { count },
     pharmacySupplierClaim: { count },
     pharmacyReceivingException: { count },
     branchRegulatoryProfile: { count },
-  } as never;
+  };
   const helpers = createAssistantHelpers(
     {
       organizationId: 'org_1',
@@ -32,7 +37,11 @@ function toolExecute() {
       role: 'ADMIN',
       enabledModules: ['pharmacy-reports'],
     },
-    db
+    // OW4: a role ADMIN assigned to the branches these tests ask about.
+    withReach(db as never, 'admin', {
+      branches: ['branch_1', 'branch_2'],
+      assigned: ['branch_1', 'branch_2'],
+    })
   );
   return buildPharmacyReportTools(helpers).askPharmacyReports.execute! as (input: {
     metricKeys: string[];
@@ -44,17 +53,21 @@ function toolExecute() {
 
 function ownerQuestionExecute(role = 'ADMIN') {
   const db = {
+    organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'Asia/Karachi' }) },
     pharmacyBranch: { findMany: branchFindMany },
     $queryRaw: queryRaw,
     pharmacyRecallNotice: { count },
     pharmacySupplierClaim: { count },
     pharmacyReceivingException: { count },
     branchRegulatoryProfile: { count },
-  } as never;
+  };
   return buildPharmacyReportTools(
     createAssistantHelpers(
       { organizationId: 'org_1', userId: 'user_1', role, enabledModules: ['pharmacy-reports'] },
-      db
+      withReach(db as never, 'admin', {
+        branches: ['branch_1', 'branch_2'],
+        assigned: ['branch_1', 'branch_2'],
+      })
     )
   ).askPharmacyOwnerQuestion.execute! as (input: {
     topic: 'sales' | 'stock' | 'khata' | 'lost_demand';
@@ -71,8 +84,218 @@ beforeEach(() => {
   queryRaw.mockResolvedValue([]);
   count.mockResolvedValue(0);
 });
+afterEach(() => vi.useRealTimers());
 
 describe('Ask Fathom pharmacy reports', () => {
+  it('links a daily work pack to the operational page with its branch and dates', async () => {
+    const helpers = createAssistantHelpers(
+      {
+        organizationId: 'org_1',
+        userId: 'user_1',
+        role: 'EMPLOYEE',
+        enabledModules: ['pharmacy-reports'],
+      },
+      withReach(
+        {
+          pharmacyBranch: { findMany: branchFindMany },
+          organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'Asia/Karachi' }) },
+        } as never,
+        'admin',
+        { branches: ['branch_1'], assigned: ['branch_1'] }
+      )
+    );
+    const result = await buildPharmacyReportTools(helpers).askPharmacyWorkPacks.execute!(
+      {
+        report: 'daily_work_pack',
+        branch: 'Main Pharmacy',
+        from: '2026-09-01',
+        to: '2026-09-10',
+        asOf: '2026-09-11T12:00:00Z',
+      },
+      { toolCallId: 'example', messages: [], context: {} }
+    );
+    expect(result).toMatchObject({
+      drillThrough: '/pharmacy/reports/operations?branch=branch_1&from=2026-09-01&to=2026-09-10',
+    });
+  });
+  it('publishes the finance tool as an Anthropic-compatible object schema', () => {
+    const schema = z.toJSONSchema(financeInsightInput) as Record<string, unknown>;
+
+    expect(schema.type).toBe('object');
+    expect(schema).not.toHaveProperty('anyOf');
+    expect(schema).not.toHaveProperty('oneOf');
+    expect(schema.required).toEqual(['report', 'branch']);
+    expect(
+      financeInsightInput.safeParse({
+        report: 'inventory_capital',
+        branch: 'Main Pharmacy',
+        at: '2026-09-05T12:00:00Z',
+      }).success
+    ).toBe(true);
+    expect(
+      financeInsightInput.safeParse({
+        report: 'leakage',
+        branch: 'Main Pharmacy',
+        from: '2026-09-01',
+        to: '2026-09-06',
+      }).success
+    ).toBe(true);
+    expect(
+      financeInsightInput.safeParse({
+        report: 'leakage',
+        branch: 'Main Pharmacy',
+      }).success
+    ).toBe(false);
+  });
+
+  it.each([
+    { report: 'inventory_capital', branch: 'Main Pharmacy' },
+    {
+      report: 'inventory_capital',
+      branch: 'Main Pharmacy',
+      at: '2026-09-05T12:00:00Z',
+      from: '2026-09-01',
+    },
+    { report: 'leakage', branch: 'Main Pharmacy', from: '2026-09-01' },
+    { report: 'leakage', branch: 'Main Pharmacy', to: '2026-09-06' },
+    {
+      report: 'leakage',
+      branch: 'Main Pharmacy',
+      from: '2026-09-01',
+      to: '2026-09-06',
+      at: '2026-09-05T12:00:00Z',
+    },
+    { report: 'leakage', branch: 'Main Pharmacy', from: 'bad', to: '2026-09-06' },
+    { report: 'leakage', branch: ' ', from: '2026-09-01', to: '2026-09-06' },
+    { report: 'other', branch: 'Main Pharmacy', from: '2026-09-01', to: '2026-09-06' },
+    {
+      report: 'leakage',
+      branch: 'Main Pharmacy',
+      from: '2026-09-01',
+      to: '2026-09-06',
+      injected: true,
+    },
+  ])('retains strict report-specific validation: %j', (input) => {
+    expect(financeInsightInput.safeParse(input).success).toBe(false);
+  });
+
+  it('sends an object input_schema through the real provider adapter for an admin chat', async () => {
+    let requests = 0;
+    const model = createAnthropic({
+      apiKey: 'inert-unit-test-key',
+      fetch: async (_url, init) => {
+        const body = JSON.parse(String(init?.body));
+        const finance = body.tools.find(
+          (entry: { name: string }) => entry.name === 'askPharmacyFinanceInsights'
+        );
+        expect(finance.input_schema).toMatchObject({
+          type: 'object',
+          additionalProperties: false,
+          required: ['report', 'branch'],
+        });
+        for (const rootUnion of ['anyOf', 'oneOf', 'allOf'])
+          expect(finance.input_schema).not.toHaveProperty(rootUnion);
+        requests++;
+        return Response.json({
+          id: 'msg_contract',
+          type: 'message',
+          role: 'assistant',
+          model: body.model,
+          content: [{ type: 'text', text: 'Which branch and period should I use?' }],
+          stop_reason: 'end_turn',
+          stop_sequence: null,
+          usage: { input_tokens: 10, output_tokens: 10 },
+        });
+      },
+    })('claude-sonnet-5-5');
+    const tools = buildPharmacyReportTools(
+      createAssistantHelpers(
+        {
+          organizationId: 'org_1',
+          userId: 'user_1',
+          role: 'ADMIN',
+          enabledModules: ['pharmacy-reports'],
+        },
+        {} as never
+      )
+    );
+    const result = await generateText({
+      model,
+      tools,
+      prompt: 'Explain inventory capital.',
+      maxRetries: 0,
+    });
+    expect(requests).toBe(1);
+    expect(result.text).toContain('Which branch');
+    expect(queryRaw).not.toHaveBeenCalled();
+  });
+
+  it.each(['2026-11-02T19:00:00Z', '2026-11-02T23:59:59Z', '2026-11-03T00:00:00Z'])(
+    'defaults report dates to today in PKT: %s',
+    async (instant) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(instant));
+      const result = await toolExecute()({ metricKeys: ['openStockSignals'] });
+      expect(result).toMatchObject({
+        kind: 'answer',
+        period: { from: '2026-11-03', to: '2026-11-03' },
+      });
+    }
+  );
+
+  it('counts lost demand between PKT midnights, the same day its dates are on', async () => {
+    const result = await toolExecute()({
+      metricKeys: ['lostDemandEvents'],
+      from: '2026-11-03',
+      to: '2026-11-03',
+    });
+    expect(result).toMatchObject({ kind: 'answer' });
+    const lostDemand = queryRaw.mock.calls
+      .map(([query]) => query as { sql: string; values: unknown[] })
+      .find((query) => query.sql.includes('"pharmacy_unfulfilled_demand_events"'));
+    expect(lostDemand?.values).toEqual([
+      'branch_1',
+      new Date('2026-11-02T19:00:00.000Z'),
+      new Date('2026-11-03T19:00:00.000Z'),
+    ]);
+  });
+
+  it('preserves finance authorization, validation and tenant scope', async () => {
+    const input = { report: 'inventory_capital', branch: 'branch_1', at: '2026-09-01T00:00:00Z' };
+    const execute = (role = 'ADMIN') =>
+      insightTools(role).askPharmacyFinanceInsights.execute! as (
+        input: unknown
+      ) => Promise<Record<string, unknown>>;
+    await expect(execute('EMPLOYEE')(input)).resolves.toMatchObject({ kind: 'refusal' });
+    expect(queryRaw).not.toHaveBeenCalled();
+    await expect(execute()({ ...input, at: 'invalid' })).resolves.toMatchObject({
+      kind: 'invalid_input',
+    });
+    await expect(execute()({ ...input, branch: 'other-org' })).resolves.toMatchObject({
+      kind: 'refusal',
+    });
+    expect(queryRaw).not.toHaveBeenCalled();
+    await expect(execute()(input)).resolves.toMatchObject({ kind: 'unknown' });
+    expect(branchFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: 'org_1', active: true, id: { in: ['branch_1', 'branch_2'] } },
+      })
+    );
+    expect(queryRaw).toHaveBeenCalled();
+  });
+  it('exposes an object-root JSON schema for every pharmacy report tool', () => {
+    const schemas = Object.entries(insightTools()).map(
+      ([name, reportTool]) => [name, z.toJSONSchema(reportTool.inputSchema as z.ZodType)] as const
+    );
+
+    expect(schemas.length).toBeGreaterThan(0);
+    for (const [name, schema] of schemas) {
+      expect(schema, `${name} must have an object-root input schema`).toMatchObject({
+        type: 'object',
+      });
+    }
+  });
+
   it('keeps owner Q&A read-only and rejects non-owners and out-of-scope branches', async () => {
     const input = {
       topic: 'lost_demand' as const,
@@ -116,14 +339,22 @@ describe('Ask Fathom pharmacy reports', () => {
       to: '2026-09-05',
     });
 
+    // An unknown branch is not an authorisation failure: say so and list the visible branches.
     expect(result).toEqual({
       kind: 'refusal',
-      message: 'I cannot answer that from the pharmacy reports you are authorized to see.',
+      reason: 'branch_not_found',
+      message:
+        'I could not find a branch called "branch_outside_scope". Branches you can ask about: Main Pharmacy.',
+      availableBranches: ['Main Pharmacy'],
     });
     expect(queryRaw).not.toHaveBeenCalled();
   });
 
   it('maps every numeric claim to a complete metric contract citation', async () => {
+    // DEV-729: the branch has signal history, so its stock count is a real number.
+    queryRaw.mockImplementation(async (query: { sql: string }) =>
+      query.sql.includes('AS "evaluatedBranches"') ? [{ evaluatedBranches: 1 }] : []
+    );
     const result = await toolExecute()({
       metricKeys: ['salesMinor', 'openStockSignals'],
       branch: 'Main Pharmacy',
@@ -151,6 +382,19 @@ describe('Ask Fathom pharmacy reports', () => {
       });
       expect(typeof claim.value).toBe('number');
     }
+  });
+
+  it('cites never-calculated stock signals as unknown, not zero (DEV-729)', async () => {
+    const result = await toolExecute()({
+      metricKeys: ['openStockSignals', 'recommendedOrders'],
+      branch: 'Main Pharmacy',
+      from: '2026-09-05',
+      to: '2026-09-05',
+    });
+    expect(result.kind).toBe('answer');
+    const claims = result.claims as Array<Record<string, unknown>>;
+    expect(claims.map((claim) => claim.value)).toEqual([null, null]);
+    for (const claim of claims) expect(claim.definition).toMatch(/not calculated yet/);
   });
 
   it('returns cannot-answer for unknown or unavailable metrics without querying reports', async () => {
@@ -233,10 +477,14 @@ const repeatResult = {
 
 function insightTools(role = 'ADMIN', enabledModules = ['pharmacy-reports']) {
   return buildPharmacyReportTools(
-    createAssistantHelpers({ organizationId: 'org_1', userId: 'user_1', role, enabledModules }, {
-      pharmacyBranch: { findMany: branchFindMany },
-      $queryRaw: queryRaw,
-    } as never)
+    createAssistantHelpers(
+      { organizationId: 'org_1', userId: 'user_1', role, enabledModules },
+      withReach(
+        { pharmacyBranch: { findMany: branchFindMany }, $queryRaw: queryRaw } as never,
+        'admin',
+        { branches: ['branch_1', 'branch_2'], assigned: ['branch_1', 'branch_2'] }
+      )
+    )
   );
 }
 function insightExecute(role = 'ADMIN') {
@@ -283,7 +531,9 @@ describe('pharmacy business insight execution', () => {
       '/pharmacy/finance?branch=branch_1&marginFrom=2026-06-01&marginTo=2026-07-01'
     );
     expect(branchFindMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { organizationId: 'org_1', active: true } })
+      expect.objectContaining({
+        where: { organizationId: 'org_1', active: true, id: { in: ['branch_1', 'branch_2'] } },
+      })
     );
     expect(queryRaw).toHaveBeenCalledTimes(1);
     expect(readRepeatPurchasing).not.toHaveBeenCalled();
@@ -467,5 +717,84 @@ describe('pharmacy business insight execution', () => {
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+});
+
+it('uses the requested workspace clock on either side of Karachi midnight', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-11-02T00:30:00+05:00'));
+  for (const [zone, date] of [
+    ['Asia/Karachi', '2026-11-02'],
+    ['America/Chicago', '2026-11-01'],
+  ]) {
+    expect(await toolExecute(zone)({ metricKeys: ['openStockSignals'] })).toMatchObject({
+      kind: 'answer',
+      period: { from: date, to: date },
+    });
+  }
+});
+
+describe('OW4 the assistant answers only for branches the person reaches', () => {
+  function ownerQuestionAs(kind: 'admin' | 'owner', assigned: string[]) {
+    // Like the database: only the branches the query asks for come back.
+    branchFindMany.mockImplementation(async ({ where }: { where: { id?: { in: string[] } } }) =>
+      [
+        { id: 'branch_1', name: 'Main' },
+        { id: 'branch_2', name: 'Second' },
+      ].filter((row) => !where.id || where.id.in.includes(row.id))
+    );
+    const db = withReach(
+      {
+        organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'Asia/Karachi' }) },
+        pharmacyBranch: { findMany: branchFindMany },
+        $queryRaw: queryRaw,
+      } as never,
+      kind,
+      { branches: ['branch_1', 'branch_2'], assigned }
+    );
+    return buildPharmacyReportTools(
+      createAssistantHelpers(
+        {
+          organizationId: 'org_1',
+          userId: 'user_1',
+          role: 'ADMIN',
+          enabledModules: ['pharmacy-reports'],
+        },
+        db
+      )
+    ).askPharmacyOwnerQuestion.execute! as (input: {
+      topic: 'sales';
+      branch: string;
+      from: string;
+      to: string;
+    }) => Promise<Record<string, unknown>>;
+  }
+  const ask = (branch: string) => ({
+    topic: 'sales' as const,
+    branch,
+    from: '2026-11-01',
+    to: '2026-11-07',
+  });
+
+  beforeEach(() => abacCan.mockResolvedValue(true));
+
+  it('does not find a branch the administrator is not assigned to', async () => {
+    const result = await ownerQuestionAs('admin', ['branch_1'])(ask('Second'));
+    expect(result.kind).not.toBe('answer');
+    expect(queryRaw).not.toHaveBeenCalled();
+    expect(branchFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: 'org_1', active: true, id: { in: ['branch_1'] } },
+      })
+    );
+  });
+
+  it('finds every branch for the owner', async () => {
+    await ownerQuestionAs('owner', [])(ask('Second'));
+    expect(branchFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: 'org_1', active: true, id: { in: ['branch_1', 'branch_2'] } },
+      })
+    );
   });
 });

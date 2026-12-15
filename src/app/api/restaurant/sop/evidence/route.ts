@@ -1,3 +1,8 @@
+import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
+import { responseForPasswordChange } from '@/lib/auth/session-state';
+import { uploadPost, UPLOAD_SIZE_MESSAGE } from '@/lib/uploads/multipart-request';
+import { requireSopActor } from '@/lib/restaurant/sop-actor';
+
 import crypto from 'node:crypto';
 
 import { NextResponse } from 'next/server';
@@ -5,6 +10,7 @@ import { NextResponse } from 'next/server';
 import { MAX_ATTACHMENT_BYTES } from '@/lib/chat/contract';
 import { can, subjectFromSession } from '@/lib/abac';
 import { publicRequestOrigin } from '@/lib/http-origin';
+import { evaluateSopDepth } from '@/lib/module-catalog';
 import { attachEvidence } from '@/lib/restaurant/sop-execution';
 import { deleteUpload, putUpload, StorageUnavailableError } from '@/lib/storage';
 import { createTRPCContext } from '@/server/trpc';
@@ -75,7 +81,7 @@ function destination(request: Request, form: FormData, notice: string, kind: 'su
   return url;
 }
 
-export async function POST(request: Request) {
+export const POST = uploadPost(async (request, readUploadForm) => {
   const origin = request.headers.get('origin');
   const fetchSite = request.headers.get('sec-fetch-site');
   let sameOrigin = false;
@@ -91,9 +97,31 @@ export async function POST(request: Request) {
     return new Response('Forbidden', { status: 403 });
   }
 
+  let actor: Awaited<ReturnType<typeof resolveTenantActor>>;
+  try {
+    actor = await resolveTenantActor({ request });
+  } catch (error) {
+    warnEvidenceCaptureFailure('context', error);
+    return (
+      responseForPasswordChange(error) ??
+      NextResponse.redirect(
+        destination(
+          request,
+          new FormData(),
+          'Proof capture failed. Check the file and try again.',
+          'error'
+        ),
+        303
+      )
+    );
+  }
+  if (!actor?.session.user?.id) return new Response('Sign in to capture proof.', { status: 401 });
   let form: FormData;
   try {
-    form = await request.formData();
+    const result = await readUploadForm(actor.session.user.id, actor.organization.id, 'text');
+    if (result instanceof Response) return result;
+    if (!result) return new Response(UPLOAD_SIZE_MESSAGE, { status: 413 });
+    form = result;
   } catch {
     return new Response('Invalid multipart form.', { status: 400 });
   }
@@ -103,20 +131,30 @@ export async function POST(request: Request) {
   let stage: EvidenceCaptureStage = 'file_validation';
   try {
     const file = form.get('file');
+    if (file && typeof file === 'object' && file.size > MAX_ATTACHMENT_BYTES) {
+      return NextResponse.redirect(
+        destination(request, form, `Proof capture failed. ${UPLOAD_SIZE_MESSAGE}`, 'error'),
+        303
+      );
+    }
     const purpose = String(form.get('evidencePurpose') ?? '').trim();
     const occurrenceId = String(form.get('occurrenceId') ?? '').trim();
     const occurrenceStepId = String(form.get('occurrenceStepId') ?? '').trim();
-    const uploaderStaffProfileId = String(form.get('uploaderStaffProfileId') ?? '').trim();
     const { baseType, bytes, extension } = await readEvidenceFile(file);
     if (purpose !== 'photo' && purpose !== 'signature') {
       throw new Error('Choose whether this file is photo or signature proof.');
     }
-    if (!occurrenceId || !occurrenceStepId || !uploaderStaffProfileId) {
+    if (!occurrenceId || !occurrenceStepId) {
       throw new Error('Occurrence, checklist step, and uploader are required.');
     }
 
     stage = 'context';
-    const ctx = await createTRPCContext({ req: request });
+    const ctx = await createTRPCContext({
+      req: request,
+      session: actor.session,
+      organization: actor.organization,
+      support: actor.support,
+    });
     organizationId = ctx.organization?.id ?? ctx.session?.user?.organizationId ?? null;
     if (!organizationId || !ctx.session?.user) throw new Error('Workspace not found.');
     stage = 'authorization';
@@ -125,6 +163,21 @@ export async function POST(request: Request) {
       source: 'TRPC',
     });
     if (!allowed) throw new Error('You do not have permission to capture SOP proof.');
+    // DEV-837 (F18): the same plan gate as the `attachEvidence` procedure. A plan
+    // with bare SOP execution but no proof capture must not store a blob or an
+    // evidence row through this door either.
+    if (!ctx.entitlements || !evaluateSopDepth(ctx.entitlements, 'sop.evidence').allowed) {
+      throw new Error('SOP proof capture is not included in this plan.');
+    }
+
+    // Resolve the uploader against the occurrence's branch so a multi-branch
+    // employee uploads as that branch's profile. An unknown occurrence is left to
+    // `attachEvidence`, which reports NOT_FOUND (and owner checks still apply).
+    const target = await ctx.db.restaurantSopOccurrence.findUnique({
+      where: { id: occurrenceId },
+      select: { branchId: true },
+    });
+    const uploaderStaffProfileId = await requireSopActor(ctx, target?.branchId);
 
     const hash = crypto.createHash('sha256').update(bytes).digest('hex');
     storedFilename = `sop-${crypto.randomUUID()}.${extension}`;
@@ -140,6 +193,8 @@ export async function POST(request: Request) {
       sizeBytes: bytes.length,
       storageRef: `/api/files/${storedFilename}`,
       uploaderStaffProfileId,
+      // This route stored and hashed the bytes itself.
+      serverCaptured: true,
     });
     if (!evidence.created) {
       stage = 'cleanup';
@@ -184,4 +239,13 @@ export async function POST(request: Request) {
       303
     );
   }
-}
+});
+
+export {
+  uploadMethodResponse as GET,
+  uploadMethodResponse as HEAD,
+  uploadMethodResponse as PUT,
+  uploadMethodResponse as PATCH,
+  uploadMethodResponse as DELETE,
+  uploadMethodResponse as OPTIONS,
+} from '@/lib/uploads/multipart-request';

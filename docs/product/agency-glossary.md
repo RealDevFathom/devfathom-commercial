@@ -31,7 +31,7 @@ Plain-language meanings of words used in the [agency guide](agency-guide.md), in
 | **Review** | A staff performance review, run in review cycles by HR or an Admin. Not a client review. |
 | **SCIM** | A way to add and remove users automatically from your company's account system. TODO(confirm) which plans include it. |
 | **SSO (single sign-on)** | Signing in with your company account instead of a separate password. TODO(confirm) which plans include it. |
-| **Support session** | Temporary access that lets authorized DevFathom support staff act as an active Admin in your organization. It requires a reason, notifies active Admins, and is recorded in the platform audit log. |
+| **Support session** | Audited administrator access for authorized DevFathom staff, lasting up to 60 minutes. Administrators receive a notification when it starts. See [support access](agency-guide.md#5-roles-who-can-do-what) for details. |
 | **Task** | One piece of work on a board, usually given to one person. |
 | **Team statistics** | Figures about each person's work, such as open, overdue and finished tasks, meetings and notes. The team-wide view is for Admins. |
 | **Time entry** | A record of hours spent on work, typed in by hand. |

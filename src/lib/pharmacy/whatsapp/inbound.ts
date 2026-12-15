@@ -131,6 +131,9 @@ async function placeWhatsAppOrder(
           staff: false,
           fulfillment: 'COLLECT',
           intendedPaymentMethod: 'CASH',
+          // X11a: deterministic per inbound message, so a redelivered webhook
+          // returns the first order instead of placing a second.
+          clientRequestKey: `whatsapp:${claim.providerMessageId ?? claim.dedupeKey}`,
           lines: [
             {
               medicineId: item.medicineId,
@@ -160,7 +163,8 @@ export async function handleInboundWhatsAppMessage(
   organizationId: string,
   provider: WhatsAppProvider,
   message: WhatsAppInboundMessage,
-  now = new Date()
+  now = new Date(),
+  options: { reply?: boolean } = {}
 ): Promise<InboundOutcome> {
   const keyword = consentKeyword(message.text);
   const kind: MessageLogKind =
@@ -293,7 +297,7 @@ export async function handleInboundWhatsAppMessage(
     const optIn = keyword === 'START';
     // The acknowledgement answers the customer's own consent request; it is the
     // only message sent regardless of the stored flag.
-    if (inReplyWindow)
+    if (inReplyWindow && options.reply !== false)
       await reply('CONSENT_ACK', optIn ? WHATSAPP_REPLIES.optedIn : WHATSAPP_REPLIES.optedOut);
     return optIn ? 'OPTED_IN' : 'OPTED_OUT';
   }

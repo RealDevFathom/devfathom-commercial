@@ -62,6 +62,33 @@ function hotp(secret: Buffer, counter: number): string {
 }
 
 /**
+ * The time step a 6-digit TOTP matches, allowing ±`window` steps of clock skew
+ * (default ±1 step = ±30s), or null when it matches none. Every candidate step is
+ * compared in constant time. Callers that must make a code single use record the
+ * returned step and refuse any step at or below it.
+ */
+export function matchTotpStep(
+  secretB32: string,
+  token: string,
+  window = 1,
+  nowMs = Date.now()
+): number | null {
+  const t = (token ?? '').replace(/\s+/g, '');
+  if (!/^\d{6}$/.test(t)) return null;
+  const secret = base32Decode(secretB32);
+  if (secret.length === 0) return null;
+  const counter = Math.floor(nowMs / 1000 / PERIOD_SECONDS);
+  const candidate = Buffer.from(t);
+  let matched: number | null = null;
+  for (let w = -window; w <= window; w++) {
+    const expected = Buffer.from(hotp(secret, counter + w));
+    if (expected.length === candidate.length && timingSafeEqual(expected, candidate))
+      matched ??= counter + w;
+  }
+  return matched;
+}
+
+/**
  * Verify a 6-digit TOTP against a base32 secret, allowing ±`window` steps of
  * clock skew (default ±1 step = ±30s). Constant-time digit comparison.
  */
@@ -71,17 +98,7 @@ export function verifyTotp(
   window = 1,
   nowMs = Date.now()
 ): boolean {
-  const t = (token ?? '').replace(/\s+/g, '');
-  if (!/^\d{6}$/.test(t)) return false;
-  const secret = base32Decode(secretB32);
-  if (secret.length === 0) return false;
-  const counter = Math.floor(nowMs / 1000 / PERIOD_SECONDS);
-  const candidate = Buffer.from(t);
-  for (let w = -window; w <= window; w++) {
-    const expected = Buffer.from(hotp(secret, counter + w));
-    if (expected.length === candidate.length && timingSafeEqual(expected, candidate)) return true;
-  }
-  return false;
+  return matchTotpStep(secretB32, token, window, nowMs) !== null;
 }
 
 /** otpauth:// URI for QR/manual entry into an authenticator app. */
@@ -104,7 +121,19 @@ export function generateRecoveryCodes(count = 10): { codes: string[]; hashes: st
   return { codes, hashes };
 }
 
+/**
+ * The stored form of a typed recovery code. Ten hex characters typed with a space, a different
+ * dash or no separator at all are put back into "xxxxx-xxxxx", the form the stored hash was
+ * made from. Anything else keeps the old normalisation, so it can never match by accident.
+ */
+export function normalizeRecoveryCode(code: string): string {
+  const lowered = code.trim().toLowerCase();
+  const compact = lowered.replace(/[\s\-_\u2010-\u2015\u2212]+/g, '');
+  if (/^[0-9a-f]{10}$/.test(compact)) return `${compact.slice(0, 5)}-${compact.slice(5)}`;
+  return lowered.replace(/\s+/g, '');
+}
+
 /** SHA-256 of a normalized recovery code — codes are high-entropy, so a fast hash is fine. */
 export function hashRecoveryCode(code: string): string {
-  return createHash('sha256').update(code.trim().toLowerCase().replace(/\s+/g, '')).digest('hex');
+  return createHash('sha256').update(normalizeRecoveryCode(code)).digest('hex');
 }

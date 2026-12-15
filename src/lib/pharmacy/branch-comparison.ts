@@ -1,10 +1,21 @@
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { readPharmacyOwnerCommandCentre } from '@/lib/pharmacy/reports';
+import {
+  pharmacyBranchDayEndsField,
+  pharmacyBusinessDay,
+  pharmacyBusinessDayRange,
+} from '@/lib/pharmacy/business-day';
 
 export type PharmacyBranchComparisonInput = {
-  branches: readonly { id: string; name: string }[];
+  /** DEV-958A: each branch's own day-end hours bound its days (midnight when absent). */
+  branches: readonly { id: string; name: string; businessDayEndsAtHistory?: unknown }[];
+  dashboardAt?: Date;
+  /** Use selected dates for demand only; current-position reports keep their branch day. */
+  dashboardDemandPeriod?: true;
   from: string;
   to: string;
+  /** Workspace zone: demand-event timestamps are bounded by its midnights (UTC when absent). */
+  timeZone?: string | null;
 };
 
 /**
@@ -18,18 +29,27 @@ export async function readPharmacyBranchComparison(
 ) {
   const rows = [];
   for (const branch of input.branches) {
+    // DEV-958A: each branch is read on its own business days.
+    const clock = { timeZone: input.timeZone, dayEnd: branch.businessDayEndsAtHistory };
+    const current = input.dashboardAt ? pharmacyBusinessDay(clock, input.dashboardAt) : null;
+    const from = current ?? input.from,
+      to = current ?? input.to;
+    const eventWindow = pharmacyBusinessDayRange(
+      input.dashboardAt && input.dashboardDemandPeriod ? input.from : from,
+      input.dashboardAt && input.dashboardDemandPeriod ? input.to : to,
+      clock
+    );
     const report = await readPharmacyOwnerCommandCentre(db, {
       branchIds: [branch.id],
-      from: input.from,
-      to: input.to,
+      from,
+      to,
+      timeZone: input.timeZone,
+      ...pharmacyBranchDayEndsField([{ id: branch.id, dayEnd: branch.businessDayEndsAtHistory }]),
     });
     const demand = await db.unfulfilledDemandEvent.aggregate({
       where: {
         branchId: branch.id,
-        createdAt: {
-          gte: new Date(`${input.from}T00:00:00.000Z`),
-          lt: new Date(new Date(`${input.to}T00:00:00.000Z`).getTime() + 86_400_000),
-        },
+        createdAt: { gte: eventWindow.from, lt: eventWindow.to },
       },
       _sum: { estimatedValueMinor: true },
       _count: { _all: true },

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 
 import { Prisma } from '@/generated/prisma/client';
+import { StockLedgerError } from '@/lib/restaurant/inventory-ledger';
 import { can, subjectFromSession } from '@/lib/abac';
 import { router, capabilityProcedure, type TRPCContext } from '../trpc';
 import { annotateAudit } from '../audit';
@@ -51,8 +52,30 @@ const writeProcedure = capabilityProcedure('purchasing:create');
 const approveProcedure = capabilityProcedure('purchasing:approve');
 
 const ID = z.string().min(1);
-/** A quantity or cost accepted as a decimal string (preferred) or a number. */
-const DECIMAL = z.union([z.string().min(1), z.number()]);
+/**
+ * A DECIMAL(18,6) quantity or cost, accepted as a plain decimal string
+ * (preferred) or a finite number: at most 12 integer digits and 6 decimal
+ * places, no sign, exponent, NaN or ±Infinity (PostgreSQL numeric stores NaN
+ * past a `>= 0` CHECK, which would poison derived stock balances).
+ */
+const DECIMAL_18_6_TEXT = /^\d{1,12}(?:\.\d{1,6})?$/;
+const decimal18_6 = (domain: 'positive' | 'nonnegative') =>
+  z
+    .union([z.string(), z.number().finite()])
+    .transform((value) => (typeof value === 'number' ? String(value) : value))
+    .pipe(
+      z
+        .string()
+        .regex(
+          DECIMAL_18_6_TEXT,
+          'Expected a non-negative decimal with at most 12 integer digits and 6 decimal places.'
+        )
+        .refine((value) => domain === 'nonnegative' || /[1-9]/.test(value), {
+          message: 'Expected a positive decimal.',
+        })
+    );
+const DECIMAL = decimal18_6('nonnegative');
+const POSITIVE_DECIMAL = decimal18_6('positive');
 const DATE_ONLY = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected a "YYYY-MM-DD" date.');
 const PO_STATUS = z.enum([
   'DRAFT',
@@ -99,7 +122,7 @@ const RECEIVE_LINE_INPUT = z
 const RETURN_LINE_INPUT = z
   .object({
     stockItemId: ID,
-    quantity: DECIMAL,
+    quantity: POSITIVE_DECIMAL,
     unitId: ID.optional(),
     unitCost: DECIMAL.optional(),
     batchId: ID.optional(),
@@ -282,19 +305,19 @@ export const restaurantPurchasingRouter = router({
     .input(z.object({ purchaseOrderId: ID }).strict())
     .query(({ ctx, input }) =>
       run(async () => {
-        await requirePurchaseOrderAccess(ctx, input.purchaseOrderId, { allowInactiveBranches: true });
+        await requirePurchaseOrderAccess(ctx, input.purchaseOrderId, {
+          allowInactiveBranches: true,
+        });
         return serializePurchaseOrder(await getPurchaseOrder(ctx.db, input.purchaseOrderId));
       })
     ),
 
-  getReceipt: readProcedure
-    .input(z.object({ receiptId: ID }).strict())
-    .query(({ ctx, input }) =>
-      run(async () => {
-        await requireReceiptAccess(ctx, input.receiptId);
-        return serializeReceipt(await getPurchaseReceipt(ctx.db, input.receiptId));
-      })
-    ),
+  getReceipt: readProcedure.input(z.object({ receiptId: ID }).strict()).query(({ ctx, input }) =>
+    run(async () => {
+      await requireReceiptAccess(ctx, input.receiptId);
+      return serializeReceipt(await getPurchaseReceipt(ctx.db, input.receiptId));
+    })
+  ),
 
   // ── Purchase orders — creation & line editing (DRAFT) ────────────────────────────
   createPurchaseOrder: writeProcedure
@@ -418,7 +441,9 @@ export const restaurantPurchasingRouter = router({
     .input(z.object({ purchaseOrderId: ID }).strict())
     .mutation(({ ctx, input }) =>
       run(async () => {
-        await requirePurchaseOrderAccess(ctx, input.purchaseOrderId, { allowInactiveBranches: true });
+        await requirePurchaseOrderAccess(ctx, input.purchaseOrderId, {
+          allowInactiveBranches: true,
+        });
         annotateAudit(ctx, {
           targetType: 'RestaurantPurchaseOrder',
           targetId: input.purchaseOrderId,
@@ -431,7 +456,9 @@ export const restaurantPurchasingRouter = router({
     .input(z.object({ purchaseOrderId: ID }).strict())
     .mutation(({ ctx, input }) =>
       run(async () => {
-        await requirePurchaseOrderAccess(ctx, input.purchaseOrderId, { allowInactiveBranches: true });
+        await requirePurchaseOrderAccess(ctx, input.purchaseOrderId, {
+          allowInactiveBranches: true,
+        });
         annotateAudit(ctx, {
           targetType: 'RestaurantPurchaseOrder',
           targetId: input.purchaseOrderId,
@@ -449,7 +476,7 @@ export const restaurantPurchasingRouter = router({
           locationId: ID.optional(),
           reference: z.string().max(200).optional(),
           receivedAt: z.date().optional(),
-          idempotencyKey: ID.optional(),
+          idempotencyKey: ID,
           lines: z.array(RECEIVE_LINE_INPUT).min(1),
         })
         .strict()
@@ -496,7 +523,7 @@ export const restaurantPurchasingRouter = router({
           locationId: ID,
           reference: z.string().max(200).optional(),
           occurredAt: z.date().optional(),
-          idempotencyKey: ID.optional(),
+          idempotencyKey: ID,
           lines: z.array(RETURN_LINE_INPUT).min(1),
         })
         .strict()
@@ -541,7 +568,13 @@ async function run<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (err) {
+    if (err instanceof StockLedgerError) {
+      throw new TRPCError({ code: 'BAD_REQUEST', message: err.message });
+    }
     if (err instanceof PurchasingError) {
+      if (err.reason === 'IDEMPOTENCY_CONFLICT') {
+        throw new TRPCError({ code: 'CONFLICT', message: err.message });
+      }
       throw new TRPCError({
         code: err.reason === 'NOT_FOUND' ? 'NOT_FOUND' : 'BAD_REQUEST',
         message: err.message,

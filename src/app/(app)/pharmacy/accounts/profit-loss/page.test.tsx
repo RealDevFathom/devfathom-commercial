@@ -1,8 +1,16 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+// OW4: these pages offer the branches the person reaches. The reach rule has its own tests; here
+// the person reaches every branch the page lists.
+const reachMock = vi.hoisted(() => ({ reaches: (_id: string): boolean => true }));
+vi.mock('@/lib/pharmacy/finance-branch-reach', async (original) => ({
+  ...(await original<typeof import('@/lib/pharmacy/finance-branch-reach')>()),
+  reachedBranchFilter: async () => (id: string) => reachMock.reaches(id),
+}));
 import { renderToStaticMarkup } from 'react-dom/server';
 const mocks = vi.hoisted(() => ({
   can: vi.fn(),
   branch: vi.fn(),
+  assignments: vi.fn(),
   raw: vi.fn(),
   journal: vi.fn(),
   count: vi.fn(),
@@ -33,6 +41,7 @@ vi.mock('@/server/trpc', async () => ({
 vi.mock('@/server/routers/pharmacy-reports', () => ({
   pharmacyReportsRouter: { createCaller: () => ({ branches: mocks.branches }) },
 }));
+import { withReach } from '../../../../../../tests/helpers/branch-reach-fakes';
 import { pharmacyFinanceRouter } from '@/server/routers/pharmacy-finance';
 import type { TRPCContext } from '@/server/trpc';
 import { hasModule } from '@/lib/entitlements';
@@ -55,12 +64,24 @@ const totals = [
   total('OPERATING_EXPENSE', BigInt(1000), BigInt(0)),
 ];
 function context(change: Record<string, unknown> = {}) {
-  return {
-    db: {
+  const member = Boolean(
+    (change.session as TRPCContext['session'])?.user?.role &&
+    (change.session as TRPCContext['session'])?.user.role !== 'ADMIN'
+  );
+  const db = withReach(
+    {
       $queryRaw: mocks.raw,
       pharmacyBranch: { findFirst: mocks.branch },
       financeJournalEntry: { findMany: mocks.journal, count: mocks.count },
-    },
+    } as never,
+    member ? 'staff' : 'admin',
+    { branches: ['branch_1'], assigned: ['branch_1'] }
+  );
+  if (member)
+    (db as { pharmacyBranchAssignment: { findMany: unknown } }).pharmacyBranchAssignment.findMany =
+      mocks.assignments;
+  return {
+    db,
     entitlements: { organizationId: 'org_1', enabledModules: ['pharmacy-reports'], modules: [] },
     session: {
       user: { id: 'owner', role: 'ADMIN', status: 'ACTIVE', organizationId: 'org_1' },
@@ -78,9 +99,11 @@ function caller(change: Record<string, unknown> = {}) {
 }
 beforeEach(() => {
   vi.resetAllMocks();
+  reachMock.reaches = () => true;
   mocks.can.mockResolvedValue(true);
   vi.mocked(hasModule).mockReturnValue(true);
   mocks.branch.mockResolvedValue({ id: 'branch_1' });
+  mocks.assignments.mockResolvedValue([]);
   mocks.raw.mockResolvedValueOnce(totals).mockResolvedValue([]);
   mocks.journal.mockResolvedValue([]);
   mocks.count.mockResolvedValue(77);
@@ -94,6 +117,7 @@ it('returns the required net fixture through the authorized endpoint, independen
     'admin:access',
     'reports:operational',
     'reports:financial',
+    'finance:read',
   ]);
   expect(mocks.branch).toHaveBeenCalledWith({
     where: { organizationId: 'org_1', id: 'branch_1', active: true },
@@ -126,6 +150,25 @@ it.each(['EMPLOYEE', 'HR', 'MANAGER'])('denies %s despite mocked capabilities', 
     }).financialStatements(input)
   ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   expect(mocks.raw).not.toHaveBeenCalled();
+});
+it('reads profit and loss with financial permissions at the employee’s admitted branch', async () => {
+  mocks.assignments.mockResolvedValue([{ branchId: input.branchId }]);
+  const report = await caller({
+    session: {
+      user: { id: 'finance-member', role: 'EMPLOYEE', status: 'ACTIVE', organizationId: 'org_1' },
+    },
+  }).financialStatements(input);
+  expect(mocks.assignments).toHaveBeenCalledWith({
+    where: {
+      organizationId: 'org_1',
+      userId: 'finance-member',
+      active: true,
+      branch: { organizationId: 'org_1', active: true },
+    },
+    select: { branchId: true },
+    orderBy: { branchId: 'asc' },
+  });
+  expect(report.profitAndLoss[0].netProfitMinor).toBe('2000');
 });
 it('denies unauthenticated access', async () => {
   await expect(caller({ session: null }).financialStatements(input)).rejects.toMatchObject({
@@ -197,6 +240,8 @@ it('preserves the existing finance workspace report and its error states', async
   );
   expect(loaded).toContain('NET PROFIT');
   expect(loaded).toContain('20.00');
+  expect(loaded).toContain('Cost of goods sold / PKR');
+  expect(loaded).toContain('title="COST_OF_GOODS_SOLD"');
   const empty = renderToStaticMarkup(
     await FinancialStatements({
       caller: { financialStatements: async () => ({ ...result, profitAndLoss: [] }) } as never,
@@ -244,7 +289,7 @@ const search = { branch: 'branch_1', from: '2026-09-01', to: '2026-09-03' };
 const renderPage = (query: Record<string, string | string[] | undefined> = search) =>
   ProfitAndLossPage({ searchParams: Promise.resolve(query) }).then(renderToStaticMarkup);
 
-it('serves the isolated route with reports-only licensing, UTC filters, subtotals and metadata', async () => {
+it('serves the isolated route with reports-only licensing, organization-day filters, subtotals and metadata', async () => {
   vi.mocked(hasModule).mockImplementation((_, module) => module === 'pharmacy-reports');
   const html = await renderPage();
   expect(html).toContain('action="/pharmacy/accounts/profit-loss"');
@@ -256,14 +301,16 @@ it('serves the isolated route with reports-only licensing, UTC filters, subtotal
     '30.00',
     'NET PROFIT',
     '20.00',
-    'finance_journal_lines',
+    'Source: posted accounts',
     'completeness and cost coverage',
     'unknown',
-    '2026-09-01T00:00:00.000Z',
-    '2026-09-03T00:00:00.000Z',
+    '1 Sep 2026, 12:00 AM UTC',
+    '3 Sep 2026, 12:00 AM UTC',
   ]) {
     expect(html).toContain(text);
   }
+  expect(html).not.toContain('finance_journal_lines');
+  expect(html).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/);
   expect(mocks.raw).toHaveBeenCalledTimes(2);
   expect(mocks.journal).toHaveBeenCalledWith(expect.objectContaining({ take: 25, skip: 0 }));
   expect(mocks.audit).toHaveBeenCalledWith(
@@ -320,7 +367,7 @@ it.each([
   { from: ['2026-09-01', '2026-09-02'] },
 ])('allows correcting invalid filters without displaying totals: %j', async (change) => {
   const html = await renderPage({ ...search, ...change });
-  expect(html).toContain('valid UTC date window');
+  expect(html).toContain('valid date window');
   expect(html).toContain('Read profit and loss');
   expect(html).not.toContain('NET PROFIT');
   expect(mocks.raw).not.toHaveBeenCalled();
@@ -384,4 +431,39 @@ it('renders a labeled loading state', () => {
   const html = renderToStaticMarkup(<Loading />);
   expect(html).toContain('role="status"');
   expect(html).toContain('Loading profit and loss');
+});
+
+it('reads the picked days on the organization clock at the day boundary', async () => {
+  mocks.context.mockResolvedValue(
+    context({ organization: { id: 'org_1', timezone: 'Asia/Karachi' } })
+  );
+  const html = await renderPage();
+  expect(html).toContain('From (PKT)');
+  expect(html).toContain('To, exclusive (PKT)');
+  // 1 Sep 00:00 PKT is 31 Aug 19:00 UTC: the window starts on the organization's day, not UTC's.
+  expect(html).toContain('1 Sep 2026, 12:00 AM PKT');
+  expect(html).toContain('3 Sep 2026, 12:00 AM PKT');
+  expect(html).not.toContain('12:00 AM UTC');
+});
+
+it('offers and defaults to only the branches the person reaches', async () => {
+  mocks.branches.mockResolvedValue({
+    branches: [
+      { id: 'branch_0', name: 'Unreached pharmacy' },
+      { id: 'branch_1', name: 'Main' },
+    ],
+  });
+  reachMock.reaches = (id) => id === 'branch_1';
+  const html = await renderPage({ from: search.from, to: search.to });
+  expect(html).toContain('Main');
+  expect(html).not.toContain('Unreached pharmacy');
+  expect(mocks.raw).toHaveBeenCalled();
+  expect(mocks.branch).toHaveBeenCalledWith(
+    expect.objectContaining({ where: expect.objectContaining({ id: 'branch_1' }) })
+  );
+});
+
+it('states the 92-day limit beside the date fields', async () => {
+  const html = await renderPage();
+  expect(html).toContain('Up to 92 days.');
 });

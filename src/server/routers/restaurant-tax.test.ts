@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: vi.fn(async () => null) }));
 vi.mock('@/lib/abac', async () => {
@@ -18,7 +18,13 @@ const branchLookup = vi.fn();
 const db = {
   $executeRaw: vi.fn(),
   $transaction: vi.fn(),
-  restaurantBranch: { findUnique: branchLookup, findFirst: branchLookup },
+  restaurantBranch: {
+    findUnique: branchLookup,
+    findFirst: branchLookup,
+    findMany: vi.fn(async () => [{ id: 'branch_1' }]),
+  },
+  restaurantStaffProfile: { findFirst: vi.fn(async () => null) },
+  restaurantBranchAssignment: { findFirst: vi.fn(async () => null) },
   restaurantTaxProfileVersion: {
     findUnique: vi.fn(),
     findFirst: vi.fn(),
@@ -66,7 +72,10 @@ const base = {
 };
 
 describe('restaurant tax activation router', () => {
+  afterEach(() => vi.useRealTimers());
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-06-01T00:00:00Z'));
     vi.clearAllMocks();
     db.restaurantBranch.findUnique.mockResolvedValue({
       id: 'branch_1',
@@ -214,15 +223,20 @@ describe('restaurant tax activation router', () => {
       replaceOpenProfile: true,
     });
 
+    // The successor's calendar date starts at midnight in the Karachi branch.
     expect(db.restaurantTaxRuleVersion.updateMany).toHaveBeenCalledWith({
       where: { profileVersionId: 'profile_open', effectiveTo: null },
-      data: { effectiveTo: new Date(base.effectiveFrom) },
+      data: { effectiveTo: new Date('2026-06-30T19:00:00.000Z') },
     });
     expect(db.restaurantTaxProfileVersion.update).toHaveBeenCalledWith({
       where: { id: 'profile_open' },
-      data: { effectiveTo: new Date(base.effectiveFrom) },
+      data: { effectiveTo: new Date('2026-06-30T19:00:00.000Z') },
     });
-    expect(db.restaurantTaxProfileVersion.create).toHaveBeenCalled();
+    expect(db.restaurantTaxProfileVersion.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ effectiveFrom: new Date('2026-06-30T19:00:00.000Z') }),
+      })
+    );
   });
 
   it.each([undefined, false])(
@@ -378,5 +392,37 @@ describe('restaurant tax activation router', () => {
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(db.restaurantTaxProfileVersion.create).not.toHaveBeenCalled();
+  });
+
+  it('returns the saved tax end on an identical retry crossing local midnight', async () => {
+    const r = caller();
+    const command = {
+      branchId: 'branch_1',
+      profileVersionId: 'profile_1',
+      effectiveTo: '2026-06-02',
+    };
+    const open = {
+      id: 'profile_1',
+      effectiveFrom: new Date('2026-05-01T00:00:00Z'),
+      effectiveTo: null,
+      rules: [],
+    };
+    const ended = { ...open, effectiveTo: new Date('2026-06-01T19:00:00Z') };
+    db.restaurantTaxProfileVersion.findFirst.mockResolvedValueOnce(open).mockResolvedValue(ended);
+    db.restaurantTaxProfileVersion.update.mockResolvedValue(ended);
+    vi.setSystemTime(new Date('2026-06-01T18:59:57Z'));
+    await expect(r.scheduleEnd(command)).resolves.toEqual(ended);
+    vi.setSystemTime(new Date('2026-06-01T18:59:58Z'));
+    await expect(r.scheduleEnd(command)).resolves.toEqual(ended);
+    vi.setSystemTime(new Date('2026-06-01T19:00:01Z'));
+    await expect(r.scheduleEnd(command)).resolves.toEqual(ended);
+    expect(db.restaurantTaxProfileVersion.update).toHaveBeenCalledTimes(1);
+    expect(db.restaurantTaxRuleVersion.updateMany).toHaveBeenCalledTimes(1);
+
+    // The same instant is already too late for a new schedule.
+    db.restaurantTaxProfileVersion.findFirst.mockResolvedValue(open);
+    await expect(r.scheduleEnd(command)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(db.restaurantTaxProfileVersion.update).toHaveBeenCalledTimes(1);
+    expect(db.restaurantTaxRuleVersion.updateMany).toHaveBeenCalledTimes(1);
   });
 });

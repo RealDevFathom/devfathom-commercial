@@ -5,11 +5,12 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { blockReasonFor, type BatchState, type BlockReason } from './inventory';
 import type { LedgerScope } from './stock-ledger';
+import { lockStockRowsFrom } from './stock-lock-order';
 
 export type SaleBatchErrorReason =
   'SALE_BATCH_RECALLED' | 'SALE_BATCH_QUARANTINED' | 'SALE_BATCH_EXPIRED' | 'SALE_BATCH_BLOCKED';
 
-/** #633: a batch on the sale stopped being sellable after its line was added. */
+/** #659: a batch on the sale stopped being sellable after its line was added. */
 export class PharmacySaleBatchError extends Error {
   constructor(
     readonly reason: SaleBatchErrorReason,
@@ -21,7 +22,8 @@ export class PharmacySaleBatchError extends Error {
   }
 }
 
-export type CheckedSaleBatch = { batchNumber: string; expiresAt: Date };
+/** DEV-853: either may be null when it was never recorded (legacy opening stock). */
+export type CheckedSaleBatch = { batchNumber: string | null; expiresAt: Date | null };
 
 type AllocationRow = {
   saleLineId: string;
@@ -35,9 +37,9 @@ type LotRow = {
   organizationId: string;
   branchId: string;
   receivedAt: Date | null;
-  batchNumber: string;
+  batchNumber: string | null;
   batchState: BatchState;
-  expiresAt: Date;
+  expiresAt: Date | null;
 };
 
 // Most severe first, so the counter names the reason an operator must act on.
@@ -56,7 +58,7 @@ function rank(reason: BlockReason): number {
 }
 
 /**
- * #633: batch safety is decided when a line is added to the cart, but the batch can be
+ * #659: batch safety is decided when a line is added to the cart, but the batch can be
  * recalled or quarantined, or reach its expiry instant, before the bill is paid. Every
  * tender and every completion therefore re-loads the batch behind each allocated lot in
  * the caller's transaction and refuses the sale, before any money or receipt is written,
@@ -93,16 +95,25 @@ export async function assertSaleBatchesSellable(
   if (allocations.length === 0) return checked;
 
   const lotIds = [...new Set(allocations.map((allocation) => allocation.inventoryLotId))];
-  const lots = await db.$queryRaw<LotRow[]>(Prisma.sql`
-    SELECT lot.id AS "inventoryLotId", lot."organizationId", lot."branchId", lot."receivedAt",
-           batch."batchNumber", batch."state"::text AS "batchState", batch."expiresAt"
+  const lotBatches = Prisma.sql`
     FROM pharmacy_inventory_lots lot
     JOIN pharmacy_manufacturing_batches batch
       ON batch.id = lot."manufacturingBatchId" AND batch."organizationId" = lot."organizationId"
     WHERE lot."organizationId" = ${scope.organizationId}
-      AND lot.id IN (${Prisma.join(lotIds)})
-    ORDER BY batch.id, lot.id
-    FOR SHARE OF batch`);
+      AND lot.id IN (${Prisma.join(lotIds)})`;
+  // DEV-825: batch class, FOR SHARE, ascending id, through the shared helper. A
+  // transaction that also allocates stock (offline replay) takes these first.
+  await lockStockRowsFrom(
+    db,
+    scope.organizationId,
+    Prisma.sql`SELECT batch.id AS "batchId" ${lotBatches}`,
+    { batch: 'share' }
+  );
+  const lots = await db.$queryRaw<LotRow[]>(Prisma.sql`
+    SELECT lot.id AS "inventoryLotId", lot."organizationId", lot."branchId", lot."receivedAt",
+           batch."batchNumber", batch."state"::text AS "batchState", batch."expiresAt"
+    ${lotBatches}
+    ORDER BY batch.id, lot.id`);
   // PostgreSQL's transaction timestamp is fixed at BEGIN, and a JavaScript time
   // captured before the query can become stale while FOR SHARE waits. Read the
   // wall clock only after every batch lock has been acquired.

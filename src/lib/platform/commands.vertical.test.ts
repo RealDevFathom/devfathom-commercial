@@ -20,7 +20,7 @@ import {
   RESTAURANT_ROLE_TEMPLATES,
   roleTemplatesForVertical,
 } from '@/lib/vertical-catalog';
-import { PHARMACY_ONBOARDING_STEPS } from '@/lib/pharmacy/onboarding';
+import { evaluatePharmacyReadiness, PHARMACY_ONBOARDING_STEPS } from '@/lib/pharmacy/onboarding';
 
 const mocks = vi.hoisted(() => ({
   pkgFindUnique: vi.fn(),
@@ -41,6 +41,7 @@ const mocks = vi.hoisted(() => ({
   // WHA-1206 — the pharmacy branch aggregate, a different table from the
   // restaurant branch above, so a test can tell which one provisioning wrote.
   pharmacyBranchCreate: vi.fn(),
+  pharmacyAssignmentCreate: vi.fn(),
   acknowledgementFindMany: vi.fn(),
   // WHA-1181 — restaurant onboarding and activation now also link each
   // organization administrator to a staff profile. Default implementations
@@ -88,6 +89,7 @@ const mocks = vi.hoisted(() => ({
   gateStateFindMany: vi.fn(),
   roleCount: vi.fn(),
   publicationEntryCount: vi.fn(),
+  barcodedPackCount: vi.fn(),
   inventoryLotCount: vi.fn(),
   supplierCount: vi.fn(),
 }));
@@ -125,6 +127,7 @@ const platformDb = {
   organizationRole: { create: mocks.roleCreate, count: mocks.roleCount },
   pharmacyOnboardingGateState: { findMany: mocks.gateStateFindMany },
   medicinePublicationEntry: { count: mocks.publicationEntryCount },
+  packLevel: { count: mocks.barcodedPackCount },
   pharmacyInventoryLot: { count: mocks.inventoryLotCount },
   pharmacySupplier: { count: mocks.supplierCount },
   organizationDepartment: {
@@ -145,6 +148,7 @@ const platformDb = {
   organizationLifecycleEvent: { create: record() },
   platformAuditLog: { create: mocks.auditCreate },
   auditLog: { create: mocks.tenantAuditCreate },
+  notification: { createMany: vi.fn() },
   branchRegulatoryProfile: { findFirst: mocks.regulatoryProfileFindFirst },
   restaurantBranch: {
     create: mocks.branchCreate,
@@ -154,6 +158,7 @@ const platformDb = {
     count: mocks.branchCount,
   },
   pharmacyBranch: { create: mocks.pharmacyBranchCreate },
+  pharmacyBranchAssignment: { create: mocks.pharmacyAssignmentCreate },
   restaurantBranchAssignment: { create: mocks.assignmentCreate },
   restaurantStaffProfile: {
     findFirst: mocks.staffFindFirst,
@@ -194,6 +199,13 @@ const platformDb = {
 
 import { executePlatformCommand } from './commands';
 import { PlatformSecurityError } from './security';
+import { storedPharmacyOperationDenial } from '@/lib/pharmacy/regulatory';
+import { assertPlatformCapability } from '@/lib/platform/auth';
+import {
+  pharmacyApprovalCommand,
+  pharmacyApprovalWithdrawCommand,
+  PHARMACY_APPROVAL_REASON,
+} from './pharmacy-approval';
 
 const actor = { id: 'op_1', role: 'SUPER_ADMIN' } as never;
 const request = new Request('https://admin.devfathom.com/api/platform/control', { method: 'POST' });
@@ -277,6 +289,8 @@ describe('organization.create vertical + package compatibility', () => {
     mocks.roleCreate.mockResolvedValue({ id: 'role_x' });
     mocks.branchCreate.mockResolvedValue({ id: 'branch_1' });
     mocks.assignmentCreate.mockResolvedValue({ id: 'assign_1' });
+    mocks.pharmacyBranchCreate.mockResolvedValue({ id: 'pharmacy_branch_main' });
+    mocks.pharmacyAssignmentCreate.mockResolvedValue({ id: 'pharmacy_assign_1' });
     mocks.departmentCreateMany.mockResolvedValue({ count: 0 });
   });
 
@@ -445,6 +459,12 @@ describe('organization.create vertical + package compatibility', () => {
         provinceCode: 'PK-SD',
       },
     });
+    // #479 — the bootstrap administrator is assigned to MAIN so branch-scoped
+    // pharmacy work (PV filing/review) is not refused for a solo pharmacy.
+    expect(mocks.pharmacyAssignmentCreate).toHaveBeenCalledTimes(1);
+    expect(mocks.pharmacyAssignmentCreate).toHaveBeenCalledWith({
+      data: { organizationId: 'org_new', branchId: 'pharmacy_branch_main', userId: 'user_admin' },
+    });
     expect(mocks.branchCreate).not.toHaveBeenCalled();
     expect(mocks.assignmentCreate).not.toHaveBeenCalled();
     // Bootstrap admin role + every pharmacy template, including the optional one.
@@ -468,12 +488,56 @@ describe('organization.create vertical + package compatibility', () => {
         key: 'owner-operator',
         permissions: {
           create: [
+            'finance:read',
+            'finance:manage',
             'reports:operational',
             'reports:financial',
             'pharmacy:orders',
             'pharmacy:dispense',
             'pharmacy:catalogue-review',
             'pharmacy:safety',
+            'pharmacy:procurement',
+            'pharmacy:inventory',
+            'pharmacy:counter',
+            'pharmacy:close',
+            'pharmacy:shift-close',
+            'pharmacy:manage',
+            'pharmacy:procurement-approve',
+            'pharmacy:catalogue-edit',
+            'sop:manage',
+            'sop:complete',
+            'sop:verify',
+          ].map((capability) => ({ organizationId: 'org_new', capability, effect: 'ALLOW' })),
+        },
+      }),
+    });
+    // #479: the bootstrap admin keeps `*` and gains only the exact pharmacy:safety
+    // grant the wildcard cannot reach, so a solo pharmacy can file and review PV.
+    expect(mocks.roleCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        key: 'admin',
+        permissions: {
+          create: ['*', 'pharmacy:safety'].map((capability) => ({
+            organizationId: 'org_new',
+            capability,
+            effect: 'ALLOW',
+          })),
+        },
+      }),
+    });
+    expect(mocks.roleCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        key: 'owner',
+        permissions: {
+          // DEV-751 appends the generic SOP actions after the base Owner grants.
+          create: [
+            'pharmacy:*',
+            'reports:operational',
+            'reports:financial',
+            'pharmacy:safety',
+            'sop:manage',
+            'sop:complete',
+            'sop:verify',
           ].map((capability) => ({ organizationId: 'org_new', capability, effect: 'ALLOW' })),
         },
       }),
@@ -1120,6 +1184,14 @@ function pharmacyOrg() {
  */
 const VALID_PROFILE = {
   branchId: 'branch-p',
+  provinceCode: 'PK-SD',
+  premises: { addressLine: '1 Test Road', city: 'Karachi' },
+  branch: {
+    active: true,
+    provinceCode: 'PK-SD',
+    addressLine: '1 Test Road',
+    city: 'Karachi',
+  },
   licenceCategory: 'PHARMACY',
   licenceValidFrom: new Date('2026-01-01'),
   licenceValidTo: new Date('2027-01-01'),
@@ -1154,6 +1226,7 @@ function noReadinessEvidence() {
   mocks.gateStateFindMany.mockResolvedValue([]);
   mocks.roleCount.mockResolvedValue(0);
   mocks.publicationEntryCount.mockResolvedValue(0);
+  mocks.barcodedPackCount.mockResolvedValue(0);
   mocks.inventoryLotCount.mockResolvedValue(0);
   mocks.supplierCount.mockResolvedValue(0);
 }
@@ -1163,6 +1236,7 @@ function allReadinessEvidence() {
   // Standard organizations need only the original eight pharmacy roles.
   mocks.roleCount.mockResolvedValue(8);
   mocks.publicationEntryCount.mockResolvedValue(1);
+  mocks.barcodedPackCount.mockResolvedValue(1);
   mocks.inventoryLotCount.mockResolvedValue(1);
   mocks.supplierCount.mockResolvedValue(1);
 }
@@ -1249,6 +1323,55 @@ describe('pharmacy activation preflight', () => {
     expect(mocks.orgUpdate).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['original premises', { addressLine: '12 Mall Road', city: 'Lahore' }],
+    ['relocated premises', { addressLine: '99 Other Road', city: 'Rawalpindi' }],
+  ])('requires a bound successor to a legacy placeholder at the %s', async (_case, site) => {
+    const legacy = {
+      ...VALID_PROFILE,
+      isPlaceholder: true,
+      jurisdictionRuleSetId: 'pk_pb_placeholder_v1',
+      provinceCode: 'PB',
+      premises: { label: 'PLACEHOLDER – not a real licence' },
+      branch: { ...site, active: true, provinceCode: 'PB' },
+    };
+    mocks.orgFindUnique.mockResolvedValue(pharmacyOrg());
+    mocks.orgUpdate.mockResolvedValue({ id: 'org_p', status: 'ACTIVE' });
+    mocks.regulatoryProfileFindFirst.mockResolvedValue(legacy);
+    allGatesClaimedPassed();
+    allReadinessEvidence();
+
+    const readiness = await evaluatePharmacyReadiness(platformDb as never, 'org_p');
+    expect(readiness.ready).toBe(false);
+    expect(readiness.blocking).toEqual(['PREMISES_AND_LICENCES']);
+    expect(readiness.gates.find(({ gate }) => gate === 'PREMISES_AND_LICENCES')).toMatchObject({
+      claimedStatus: 'PASSED',
+      status: 'FAILED',
+      downgradeReason: 'EVIDENCE_ABSENT',
+    });
+    const transition = {
+      id: 'org_p',
+      status: 'ACTIVE',
+      reason: 'Activate only with premises-bound regulatory evidence',
+    };
+    await expect(run('organization.transition', transition)).rejects.toThrow(
+      /PROFILE_PREMISES_MISMATCH/
+    );
+    expect(mocks.orgUpdate).not.toHaveBeenCalled();
+
+    // The append-only upgrade supplies the current branch address and city.
+    mocks.regulatoryProfileFindFirst.mockResolvedValue({
+      ...legacy,
+      premises: { ...site, label: legacy.premises.label },
+    });
+    await expect(evaluatePharmacyReadiness(platformDb as never, 'org_p')).resolves.toMatchObject({
+      ready: true,
+      blocking: [],
+    });
+    await expect(run('organization.transition', transition)).resolves.toBeDefined();
+    expect(mocks.orgUpdate).toHaveBeenCalledOnce();
+  });
+
   it('activates once the profile is valid and every P0 gate genuinely passes', async () => {
     mocks.orgFindUnique.mockResolvedValue(pharmacyOrg());
     mocks.orgUpdate.mockResolvedValue({ id: 'org_p', status: 'ACTIVE' });
@@ -1267,9 +1390,481 @@ describe('pharmacy activation preflight', () => {
   });
 });
 
+// DEV-905 (owner decision, 18 Nov): a super admin approves a pharmacy by hand, whatever
+// its state. Unmet checks are information the operator must confirm by name; they are
+// recorded with the approval. These tests run the exact commands the console sends.
+describe('pharmacy approval by a super admin (DEV-905)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function readyPharmacy() {
+    mocks.orgFindUnique.mockResolvedValue(pharmacyOrg());
+    mocks.orgUpdate.mockImplementation(async ({ data }: { data: object }) => ({
+      ...pharmacyOrg(),
+      ...data,
+    }));
+    mocks.regulatoryProfileFindFirst.mockResolvedValue(VALID_PROFILE);
+    allGatesClaimedPassed();
+    allReadinessEvidence();
+  }
+
+  /** No regulatory profile, no qualified person, no onboarding work at all. */
+  function bareOnboardingPharmacy(overrides: Record<string, unknown> = {}) {
+    mocks.orgFindUnique.mockResolvedValue({ ...pharmacyOrg(), ...overrides });
+    mocks.orgUpdate.mockImplementation(async ({ data }: { data: object }) => ({
+      ...pharmacyOrg(),
+      ...overrides,
+      ...data,
+    }));
+    mocks.regulatoryProfileFindFirst.mockResolvedValue(null);
+    noReadinessEvidence();
+  }
+
+  const BARE_UNMET = [
+    'ORG_TYPE',
+    'LEGAL_BUSINESS',
+    'LAUNCH_JURISDICTION',
+    'PREMISES_AND_LICENCES',
+    'BRANCHES_AND_LOCATIONS',
+    'OWNER_AND_ROLE_TEMPLATES',
+    'MEDICINE_CATALOG_READINESS',
+    'OPENING_STOCK_READINESS',
+    'PARTIES_AND_BALANCES',
+    'DEVICES_AND_DOCUMENTS',
+    'READINESS_AND_PARALLEL_RUN',
+  ];
+
+  it('approves a ready pharmacy, makes it active and records who, when and the note', async () => {
+    readyPharmacy();
+    const command = pharmacyApprovalCommand('org_p', '  Licence and stock reviewed on call.  ');
+
+    await expect(run(command.action, command.payload)).resolves.toBeDefined();
+
+    expect(mocks.orgUpdate).toHaveBeenCalledOnce();
+    expect(mocks.orgUpdate).toHaveBeenCalledWith({
+      where: { id: 'org_p' },
+      data: expect.objectContaining({
+        status: 'ACTIVE',
+        activatedAt: expect.any(Date),
+        platformApprovedAt: expect.any(Date),
+        platformApprovedById: 'op_1',
+        platformApprovalNote: 'Licence and stock reviewed on call.',
+        platformApprovalUnmetChecks: [],
+      }),
+    });
+    const reason = `${PHARMACY_APPROVAL_REASON} Note: Licence and stock reviewed on call.`;
+    expect(platformDb.organizationLifecycleEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        organizationId: 'org_p',
+        action: 'ACTIVATED',
+        fromStatus: 'ONBOARDING',
+        toStatus: 'ACTIVE',
+        reason,
+        actorId: 'op_1',
+      }),
+    });
+    expect(mocks.auditCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          actorPlatformUserId: 'op_1',
+          action: 'organization.pharmacy.approve',
+          reason,
+          before: { status: 'ONBOARDING', platformApproved: false },
+          after: expect.objectContaining({
+            status: 'ACTIVE',
+            platformApproved: true,
+            approval: expect.objectContaining({
+              approvedById: 'op_1',
+              note: 'Licence and stock reviewed on call.',
+              unmetChecks: [],
+            }),
+          }),
+        }),
+      })
+    );
+  });
+
+  it('refuses to approve past unmet checks the operator has not confirmed', async () => {
+    bareOnboardingPharmacy();
+    const command = pharmacyApprovalCommand('org_p', 'Approving early');
+
+    const error = await run(command.action, command.payload).catch((thrown: Error) => thrown);
+
+    expect(error).toBeInstanceOf(PlatformSecurityError);
+    expect((error as Error).message).toMatch(/Confirm the checks this pharmacy does not meet/);
+    expect((error as Error).message).toMatch(/Premises and licences \(PREMISES_AND_LICENCES\)/);
+    expect(mocks.orgUpdate).not.toHaveBeenCalled();
+    expect(platformDb.organizationLifecycleEvent.create).not.toHaveBeenCalled();
+    expect(platformDb.notification.createMany).not.toHaveBeenCalled();
+  });
+
+  it('notifies each owner and administrator of the approved pharmacy once, and no other business', async () => {
+    readyPharmacy();
+    const ownerRole = { organizationId: 'org_p', key: 'owner', isSystem: true };
+    const users = [
+      {
+        id: 'owner',
+        organizationId: 'org_p',
+        role: 'EMPLOYEE',
+        status: 'ACTIVE',
+        organizationRole: ownerRole,
+      },
+      {
+        id: 'admin_owner',
+        organizationId: 'org_p',
+        role: 'ADMIN',
+        status: 'ACTIVE',
+        organizationRole: ownerRole,
+      },
+      { id: 'admin', organizationId: 'org_p', role: 'ADMIN', status: 'ON_LEAVE' },
+      { id: 'staff', organizationId: 'org_p', role: 'EMPLOYEE', status: 'ACTIVE' },
+      { id: 'inactive_admin', organizationId: 'org_p', role: 'ADMIN', status: 'INACTIVE' },
+      { id: 'other_admin', organizationId: 'org_other', role: 'ADMIN', status: 'ACTIVE' },
+      {
+        id: 'other_owner',
+        organizationId: 'org_other',
+        role: 'EMPLOYEE',
+        status: 'ACTIVE',
+        organizationRole: { ...ownerRole, organizationId: 'org_other' },
+      },
+    ];
+    const matches = (record: Record<string, unknown>, where: Record<string, unknown>): boolean =>
+      Object.entries(where).every(([key, value]) => {
+        if (key === 'OR' && Array.isArray(value))
+          return value.some((predicate) => matches(record, predicate));
+        if (value && typeof value === 'object' && 'in' in value && Array.isArray(value.in))
+          return value.in.includes(record[key]);
+        if (value && typeof value === 'object')
+          return (
+            Boolean(record[key]) &&
+            matches(record[key] as Record<string, unknown>, value as Record<string, unknown>)
+          );
+        return record[key] === value;
+      });
+    mocks.userFindMany.mockImplementationOnce(async (args?: { where: Record<string, unknown> }) =>
+      users
+        .filter((user) => matches(user, args?.where ?? {}))
+        .map(({ id }) => ({ id, name: id, email: `${id}@example.test` }))
+    );
+
+    const command = pharmacyApprovalCommand('org_p');
+    const approved = await run(command.action, command.payload);
+    mocks.orgFindUnique.mockResolvedValue(approved);
+    await expect(run(command.action, command.payload)).rejects.toThrow(/already approved/);
+
+    expect(platformDb.notification.createMany).toHaveBeenCalledExactlyOnceWith({
+      data: ['owner', 'admin_owner', 'admin'].map((userId) => ({
+        organizationId: 'org_p',
+        userId,
+        type: 'pharmacy_approved',
+        title: 'Pharmacy approved',
+        message: 'Your pharmacy is approved. You can start selling.',
+        entityType: 'Link',
+        entityId: '/pharmacy/counter',
+      })),
+    });
+  });
+
+  it('does not send a late notification for a pharmacy already approved before the change', async () => {
+    bareOnboardingPharmacy({ status: 'ACTIVE', platformApprovedAt: new Date('2026-11-18') });
+    const command = pharmacyApprovalCommand('org_p', null, BARE_UNMET);
+    await expect(run(command.action, command.payload)).rejects.toThrow(/already approved/);
+    expect(platformDb.notification.createMany).not.toHaveBeenCalled();
+  });
+
+  it('refuses a confirmation that names a different list of checks', async () => {
+    bareOnboardingPharmacy();
+    const command = pharmacyApprovalCommand('org_p', null, BARE_UNMET.slice(1));
+
+    await expect(run(command.action, command.payload)).rejects.toThrow(
+      /Confirm the checks this pharmacy does not meet/
+    );
+    expect(mocks.orgUpdate).not.toHaveBeenCalled();
+  });
+
+  it('approves a pharmacy with no profile, no pharmacist and no onboarding once the checks are confirmed', async () => {
+    bareOnboardingPharmacy();
+    const command = pharmacyApprovalCommand('org_p', 'Owner instruction', BARE_UNMET);
+
+    await expect(run(command.action, command.payload)).resolves.toBeDefined();
+
+    const update = mocks.orgUpdate.mock.calls[0]![0] as {
+      data: { platformApprovalUnmetChecks: Array<{ key: string; label: string }> };
+    };
+    expect(update.data).toMatchObject({ status: 'ACTIVE', platformApprovedById: 'op_1' });
+    expect(update.data.platformApprovalUnmetChecks.map((check) => check.key)).toEqual(BARE_UNMET);
+    expect(update.data.platformApprovalUnmetChecks[3]).toEqual({
+      key: 'PREMISES_AND_LICENCES',
+      label: 'Premises and licences (PREMISES_AND_LICENCES)',
+    });
+    expect(platformDb.organizationLifecycleEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        action: 'ACTIVATED',
+        toStatus: 'ACTIVE',
+        metadata: { platformApproval: true, unmetChecks: BARE_UNMET },
+      }),
+    });
+    // The audit ledger lists the checks that were not met at that moment.
+    expect(mocks.auditCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'organization.pharmacy.approve',
+          after: expect.objectContaining({
+            approval: expect.objectContaining({
+              unmetChecks: expect.arrayContaining([
+                {
+                  key: 'PREMISES_AND_LICENCES',
+                  label: 'Premises and licences (PREMISES_AND_LICENCES)',
+                },
+              ]),
+            }),
+          }),
+        }),
+      })
+    );
+  });
+
+  it('names a missing base activation gate among the unmet checks', async () => {
+    bareOnboardingPharmacy({ deployments: [] });
+    const command = pharmacyApprovalCommand('org_p', null, [
+      'production_deployment',
+      ...BARE_UNMET,
+    ]);
+
+    await expect(run(command.action, command.payload)).resolves.toBeDefined();
+    expect(mocks.orgUpdate).toHaveBeenCalledOnce();
+  });
+
+  it('approves an active pharmacy without changing its lifecycle state', async () => {
+    bareOnboardingPharmacy({ status: 'ACTIVE', activatedAt: new Date('2026-10-01') });
+    const command = pharmacyApprovalCommand('org_p', null, BARE_UNMET);
+
+    await expect(run(command.action, command.payload)).resolves.toBeDefined();
+    const update = mocks.orgUpdate.mock.calls[0]![0] as { data: Record<string, unknown> };
+    expect(update.data).not.toHaveProperty('status');
+    expect(update.data.platformApprovedAt).toBeInstanceOf(Date);
+    expect(platformDb.organizationLifecycleEvent.create).not.toHaveBeenCalled();
+  });
+
+  it.each(['SUSPENDED', 'TERMINATED', 'PROSPECT'])(
+    'refuses to approve a %s pharmacy',
+    async (status) => {
+      bareOnboardingPharmacy({ status });
+      const command = pharmacyApprovalCommand('org_p', null, BARE_UNMET);
+
+      await expect(run(command.action, command.payload)).rejects.toThrow(/cannot be approved/);
+      expect(mocks.orgUpdate).not.toHaveBeenCalled();
+    }
+  );
+
+  it('refuses a second approval and an organization that is not a pharmacy', async () => {
+    bareOnboardingPharmacy({ platformApprovedAt: new Date('2026-11-18') });
+    let command = pharmacyApprovalCommand('org_p', null, BARE_UNMET);
+    await expect(run(command.action, command.payload)).rejects.toThrow(/already approved/);
+
+    bareOnboardingPharmacy({ vertical: 'RESTAURANT' });
+    command = pharmacyApprovalCommand('org_p', null, BARE_UNMET);
+    await expect(run(command.action, command.payload)).rejects.toThrow(
+      /Only a pharmacy organization can be approved/
+    );
+    expect(mocks.orgUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['approve', () => pharmacyApprovalCommand('org_p')],
+    ['withdraw', () => pharmacyApprovalWithdrawCommand('org_p', 'Licence was never issued')],
+  ])(
+    'refuses to %s for an operator without the lifecycle permission, before any work',
+    async (_kind, build) => {
+      vi.mocked(assertPlatformCapability).mockImplementationOnce(() => {
+        throw new PlatformSecurityError('You do not have permission for this action.', 403);
+      });
+      mocks.orgFindUnique.mockResolvedValue(pharmacyOrg());
+      const command = build();
+
+      await expect(
+        executePlatformCommand(
+          { id: 'op_2', role: 'OPERATIONS' } as never,
+          command.action,
+          command.payload,
+          request
+        )
+      ).rejects.toMatchObject({ status: 403 });
+      expect(assertPlatformCapability).toHaveBeenCalledWith(
+        expect.objectContaining({ role: 'OPERATIONS' }),
+        'organizations:security:write'
+      );
+      expect(mocks.orgFindUnique).not.toHaveBeenCalled();
+      expect(mocks.orgUpdate).not.toHaveBeenCalled();
+    }
+  );
+
+  it('approves, then withdraws: the pharmacy returns to onboarding and the gates refuse it again', async () => {
+    // A stateful organization row, so the withdrawal reads what the approval wrote.
+    let row: Record<string, unknown> = { ...pharmacyOrg(), timezone: 'Asia/Karachi' };
+    mocks.orgFindUnique.mockImplementation(async () => row);
+    mocks.orgUpdate.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => {
+      row = { ...row, ...data };
+      return row;
+    });
+    mocks.regulatoryProfileFindFirst.mockResolvedValue(null);
+    noReadinessEvidence();
+    const gate = {
+      organization: { findUnique: async () => row },
+      branchRegulatoryProfile: { findFirst: async () => null },
+    };
+    const sale = { name: 'pharmacy.sale.create' };
+
+    // Not approved: refused exactly as before.
+    expect(await storedPharmacyOperationDenial(gate as never, 'org_p', 'branch-p', sale)).toBe(
+      'ORGANIZATION_NOT_ACTIVE'
+    );
+
+    const approve = pharmacyApprovalCommand('org_p', 'Owner instruction', BARE_UNMET);
+    await run(approve.action, approve.payload);
+    expect(row).toMatchObject({ status: 'ACTIVE' });
+    expect(row.activatedAt).toEqual(row.platformApprovedAt);
+    // Approved: the pharmacy with no profile and no pharmacist may operate.
+    expect(
+      await storedPharmacyOperationDenial(gate as never, 'org_p', 'branch-p', sale)
+    ).toBeNull();
+
+    vi.mocked(platformDb.organizationLifecycleEvent.create).mockClear();
+    const withdraw = pharmacyApprovalWithdrawCommand('org_p', 'Licence was never issued');
+    await run(withdraw.action, withdraw.payload);
+
+    expect(row).toMatchObject({
+      status: 'ONBOARDING',
+      activatedAt: null,
+      platformApprovedAt: null,
+      platformApprovedById: null,
+    });
+    expect(platformDb.organizationLifecycleEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        fromStatus: 'ACTIVE',
+        toStatus: 'ONBOARDING',
+        reason: 'Licence was never issued',
+        actorId: 'op_1',
+        metadata: { platformApproval: true, operation: 'WITHDRAWN' },
+      }),
+    });
+    expect(mocks.auditCreate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'organization.pharmacy.approval.withdraw',
+          after: expect.objectContaining({ status: 'ONBOARDING', returnedToOnboarding: true }),
+        }),
+      })
+    );
+    // Withdrawn: the organization-level gate refuses it again, and activation by the
+    // lifecycle form is held to every check once more.
+    expect(await storedPharmacyOperationDenial(gate as never, 'org_p', 'branch-p', sale)).toBe(
+      'ORGANIZATION_NOT_ACTIVE'
+    );
+    await expect(
+      run('organization.transition', {
+        id: 'org_p',
+        status: 'ACTIVE',
+        reason: 'Try to activate without the checks',
+      })
+    ).rejects.toThrow(/PROFILE_MISSING/);
+  });
+
+  it('withdraws an approval from a pharmacy activated through the normal checks without demoting it', async () => {
+    const approvedAt = new Date('2026-11-18T09:00:00.000Z');
+    bareOnboardingPharmacy({
+      status: 'ACTIVE',
+      // Activated through the normal checks long before the approval.
+      activatedAt: new Date('2026-10-01T09:00:00.000Z'),
+      platformApprovedAt: approvedAt,
+      platformApprovedById: 'op_1',
+      platformApprovalNote: 'Owner instruction',
+      platformApprovalUnmetChecks: [{ key: 'PREMISES_AND_LICENCES', label: 'Premises' }],
+    });
+    const command = pharmacyApprovalWithdrawCommand('org_p', '  Licence was never issued  ');
+
+    await expect(run(command.action, command.payload)).resolves.toBeDefined();
+
+    expect(mocks.orgUpdate).toHaveBeenCalledWith({
+      where: { id: 'org_p' },
+      data: {
+        platformApprovedAt: null,
+        platformApprovedById: null,
+        platformApprovalNote: null,
+        platformApprovalUnmetChecks: expect.anything(),
+      },
+    });
+    expect(mocks.auditCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          actorPlatformUserId: 'op_1',
+          action: 'organization.pharmacy.approval.withdraw',
+          reason: 'Licence was never issued',
+          before: expect.objectContaining({
+            platformApproved: true,
+            approval: expect.objectContaining({
+              approvedAt: approvedAt.toISOString(),
+              note: 'Owner instruction',
+            }),
+          }),
+          after: expect.objectContaining({
+            status: 'ACTIVE',
+            platformApproved: false,
+            returnedToOnboarding: false,
+          }),
+        }),
+      })
+    );
+    expect(platformDb.organizationLifecycleEvent.create).not.toHaveBeenCalled();
+  });
+
+  it('refuses to withdraw an approval that does not exist', async () => {
+    bareOnboardingPharmacy();
+    const command = pharmacyApprovalWithdrawCommand('org_p', 'Nothing to withdraw here');
+
+    await expect(run(command.action, command.payload)).rejects.toThrow(/no approval to withdraw/);
+    expect(mocks.orgUpdate).not.toHaveBeenCalled();
+  });
+
+  it('lets an approved pharmacy resume to ACTIVE without the activation checks', async () => {
+    bareOnboardingPharmacy({
+      status: 'SUSPENDED',
+      platformApprovedAt: new Date('2026-11-18T09:00:00.000Z'),
+    });
+
+    await expect(
+      run('organization.transition', {
+        id: 'org_p',
+        status: 'ACTIVE',
+        reason: 'Payment received, resume trading',
+      })
+    ).resolves.toBeDefined();
+    expect(mocks.orgUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'ACTIVE' }) })
+    );
+  });
+
+  it('still refuses the same resume for a pharmacy that is not approved', async () => {
+    bareOnboardingPharmacy({ status: 'SUSPENDED', platformApprovedAt: null });
+
+    await expect(
+      run('organization.transition', {
+        id: 'org_p',
+        status: 'ACTIVE',
+        reason: 'Payment received, resume trading',
+      })
+    ).rejects.toThrow(/PROFILE_MISSING/);
+    expect(mocks.orgUpdate).not.toHaveBeenCalled();
+  });
+});
+
 describe('organization.user tenant-configured departments', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // DEV-959B: the pharmacy access guard on this command runs on a real database in
+    // tests/pharmacy-member-sub-roles.db.test.ts; these department checks use a non-pharmacy tenant.
+    mocks.orgFindUnique.mockResolvedValue({ id: 'org_1', vertical: 'AGENCY' });
     mocks.userFindUnique.mockResolvedValue({
       id: 'user_1',
       organizationId: 'org_1',

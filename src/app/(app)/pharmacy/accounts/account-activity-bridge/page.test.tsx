@@ -1,5 +1,11 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+// OW4: these pages offer the branches the person reaches. The reach rule has its own tests; here
+// the person reaches every branch the page lists.
+vi.mock('@/lib/pharmacy/finance-branch-reach', async (original) => ({
+  ...(await original<typeof import('@/lib/pharmacy/finance-branch-reach')>()),
+  reachedBranchFilter: async () => () => true,
+}));
 import { TRPCError } from '@trpc/server';
 import AccountActivityBridgePage from './page';
 
@@ -70,6 +76,13 @@ describe('account activity bridge filters', () => {
     return container;
   }
 
+  it('makes the date boxes 44 px tall and the read button a touch-size button', async () => {
+    const container = await read();
+    expect(container.querySelector('[name="from"]')?.className).toContain('min-h-11');
+    expect(container.querySelector('[name="to"]')?.className).toContain('min-h-11');
+    expect(container.querySelector('form button')?.className).toContain('h-11');
+  });
+
   it('submits the filter form', async () => {
     const container = await read();
     expect(container.querySelector('form button')?.getAttribute('type')).toBe('submit');
@@ -82,8 +95,8 @@ describe('account activity bridge filters', () => {
     selection.selectedIndex = 1;
     const query = Object.fromEntries(new FormData(form)) as Record<string, string>;
     const result = await read(query);
-    expect(result.querySelector('tbody')?.textContent).toContain('CASH / USD');
-    expect(result.querySelector('button[type="button"]')?.textContent).toContain('Export evidence');
+    expect(result.querySelector('tbody')?.textContent).toContain('Cash / USD');
+    expect(result.querySelector('button[type="button"]')?.textContent).toContain('Download CSV');
   });
 
   it('refuses a requested branch outside the active organization scope', async () => {
@@ -95,7 +108,7 @@ describe('account activity bridge filters', () => {
   it('does not substitute another aggregate for an unrecognized selection', async () => {
     const result = await read({ ...window, selection: JSON.stringify(['CASH', 'EUR']) });
     expect(result.querySelector('tbody')).toBeNull();
-    expect(result.textContent).not.toContain('Export evidence CSV');
+    expect(result.textContent).not.toContain('Download CSV');
     expect(result.querySelector<HTMLSelectElement>('[name="selection"]')?.value).toBe('');
     expect(result.textContent).toContain('No unique, complete aggregate');
   });
@@ -106,7 +119,7 @@ describe('account activity bridge filters', () => {
       mocks.financialStatements.mockResolvedValue({ scope, accounts: [] });
       const result = await read();
       expect(result.textContent).toContain('Account activity unavailable');
-      expect(result.textContent).not.toContain('Export evidence CSV');
+      expect(result.textContent).not.toContain('Download CSV');
     }
   );
 
@@ -120,8 +133,8 @@ describe('account activity bridge filters', () => {
   );
 
   it.each([
-    [{ from: '2026-13-45', to: '2026-14-01' }, 'valid UTC date window'],
-    [{ from: '2026-02-30', to: '2026-03-05' }, 'valid UTC date window'],
+    [{ from: '2026-13-45', to: '2026-14-01' }, 'valid date window'],
+    [{ from: '2026-02-30', to: '2026-03-05' }, 'valid date window'],
     [{ from: '2026-01-01', to: '2026-06-01' }, 'at most 92 days'],
   ])('explains an invalid date window %j without reading evidence', async (dates, message) => {
     const result = await read({ ...window, ...dates });

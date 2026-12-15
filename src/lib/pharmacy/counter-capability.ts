@@ -1,0 +1,165 @@
+import { can, subjectFromSession } from '@/lib/abac';
+import { capabilityMatches } from '@/lib/abac/capabilities';
+import { ACTIVE_STATUSES } from '@/lib/auth/session-state';
+import { reachesBranch, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
+import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+
+// DEV-295: accept canonical colon-delimited grants beside legacy dotted grants so migrated
+// Cashier roles and un-migrated roles pass the same counter/receipt gate.
+export const CART_WRITE_CAPABILITIES = [
+  'pharmacy:dispense',
+  'pharmacy.dispense',
+  'pharmacy:counter',
+  'pharmacy.counter',
+] as const;
+
+export const RECEIPT_READ_CAPABILITIES = [
+  ...CART_WRITE_CAPABILITIES,
+  'pharmacy:receipt',
+  'pharmacy.receipt',
+] as const;
+
+function capabilityCovers(rule: string, action: string): boolean {
+  // Dispensing is regulated: only its canonical, exact ALLOW can grant it. The
+  // central matcher still lets wildcard DENYs revoke that exact grant.
+  if (action === 'pharmacy:dispense') return capabilityMatches(rule, action, 'ALLOW');
+  if (rule === '*' || rule === action) return true;
+  if (rule.endsWith(':*') || rule.endsWith('.*')) return action.startsWith(rule.slice(0, -1));
+  return false;
+}
+
+/** One deny-wins decision across a capability family (user overrides and role rules). */
+export function counterCapabilityDecision(
+  rules: { capability: string; effect: string }[],
+  capabilities: readonly string[] = RECEIPT_READ_CAPABILITIES
+): 'ALLOW' | 'DENY' | null {
+  const matched = rules.filter((rule) =>
+    capabilities.some((action) =>
+      action === 'pharmacy:dispense' && rule.effect === 'DENY'
+        ? capabilityMatches(rule.capability, action, 'DENY')
+        : capabilityCovers(rule.capability, action)
+    )
+  );
+  if (matched.some((rule) => rule.effect === 'DENY')) return 'DENY';
+  if (matched.some((rule) => rule.effect === 'ALLOW')) return 'ALLOW';
+  return null;
+}
+
+type CounterOperator = Parameters<typeof subjectFromSession>[0];
+
+/**
+ * DEV-831: the offline counter's operator gate is the online counter's. The
+ * actor needs the canonical `pharmacy:counter` grant, an active membership of
+ * this organization with a deny-wins ALLOW in the counter family, and an
+ * active assignment to the counter's branch (or the session ADMIN exception).
+ * It is evaluated live on every request, so a revoked grant or assignment
+ * stops an enrolled terminal at once. Returns null when allowed, else a reason.
+ */
+export async function counterOperatorDenial(
+  db: ScopedDb,
+  user: CounterOperator,
+  organizationId: string,
+  branchId: string,
+  options: { source: 'REST' | 'TRPC'; ip?: string }
+): Promise<'forbidden' | 'branch_forbidden' | null> {
+  if (!(await can(subjectFromSession(user), 'pharmacy:counter', undefined, { db, ...options })))
+    return 'forbidden';
+  const member = await db.user.findUnique({
+    where: { id: user.id },
+    select: {
+      status: true,
+      organizationId: true,
+      organizationRole: {
+        select: { permissions: { select: { capability: true, effect: true } } },
+      },
+      permissionOverrides: {
+        where: { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+        select: { capability: true, effect: true },
+      },
+    },
+  });
+  if (
+    !member ||
+    member.organizationId !== organizationId ||
+    !member.status ||
+    !ACTIVE_STATUSES.has(member.status)
+  )
+    return 'forbidden';
+  const rules = [...member.permissionOverrides, ...(member.organizationRole?.permissions ?? [])];
+  if (counterCapabilityDecision(rules) !== 'ALLOW') return 'forbidden';
+  return counterBranchAssignmentDenial(db, user, organizationId, branchId);
+}
+
+/**
+ * Branch gate alone, decided only by `branchReach` (OW3): the owner and a holder of the
+ * personal all-branches grant may act in any active branch of their organization,
+ * everyone else needs an active assignment to an active branch. Role ADMIN, and
+ * `admin:access`, do not cross branches. Managers who lease receipt blocks, grant lot quota or reject offline
+ * commands pass `admin:access` instead of the counter grant, so they use this
+ * check directly.
+ */
+export async function counterBranchAssignmentDenial(
+  db: ScopedDb,
+  user: CounterOperator,
+  organizationId: string,
+  branchId: string
+): Promise<'branch_forbidden' | null> {
+  return (await reachesBranch(
+    db,
+    { organizationId, actorId: user.id },
+    branchId,
+    SWITCHED_PATH_REACH
+  ))
+    ? null
+    : 'branch_forbidden';
+}
+
+const DRAWER_MANAGER_CAPABILITIES = ['pharmacy:manage', 'pharmacy.manage'] as const;
+
+/**
+ * DEV-821: whether the actor may put cash into, or take it out of, any open drawer
+ * of the branch rather than only a till they run. It is the counter's drawer-manager
+ * gate as a decision: the canonical `pharmacy:manage` grant, an active membership of
+ * this organization whose rules give a manager ALLOW with no DENY in the counter
+ * family (an explicit DENY wins), and branch reach of the branch (`branchReach`: assigned,
+ * owner or all-branches holder). Evaluated live, so a revoked grant counts at once.
+ */
+export async function actorManagesBranchDrawers(
+  db: ScopedDb,
+  user: CounterOperator,
+  organizationId: string,
+  branchId: string,
+  options: { source: 'REST' | 'TRPC'; ip?: string }
+): Promise<boolean> {
+  if (!(await can(subjectFromSession(user), 'pharmacy:manage', undefined, { db, ...options })))
+    return false;
+  const member = await db.user.findUnique({
+    where: { id: user.id },
+    select: {
+      status: true,
+      organizationId: true,
+      organizationRole: {
+        select: { permissions: { select: { capability: true, effect: true } } },
+      },
+      permissionOverrides: {
+        where: { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+        select: { capability: true, effect: true },
+      },
+    },
+  });
+  if (
+    !member ||
+    member.organizationId !== organizationId ||
+    !member.status ||
+    !ACTIVE_STATUSES.has(member.status)
+  )
+    return false;
+  const rules = [...member.permissionOverrides, ...(member.organizationRole?.permissions ?? [])];
+  if (
+    counterCapabilityDecision(rules, DRAWER_MANAGER_CAPABILITIES) !== 'ALLOW' ||
+    counterCapabilityDecision(rules) === 'DENY'
+  )
+    return false;
+  // The member is already confirmed to belong to this organization above.
+  return reachesBranch(db, { organizationId, actorId: user.id }, branchId, SWITCHED_PATH_REACH);
+}

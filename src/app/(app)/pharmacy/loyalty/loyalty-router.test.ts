@@ -33,6 +33,7 @@ vi.mock('@/lib/pharmacy/customer-loyalty', async () => ({
   listLoyaltyCustomers: mocks.customers,
   readLoyaltyHistory: mocks.history,
 }));
+import { reachFakes } from '../../../../../tests/helpers/branch-reach-fakes';
 import type { TRPCContext } from '@/server/trpc';
 import { pharmacyLoyaltyRouter } from './loyalty-router';
 function caller({
@@ -43,7 +44,14 @@ function caller({
 } = {}) {
   return pharmacyLoyaltyRouter.createCaller({
     db: {
-      pharmacyBranch: { findMany: mocks.branches, findFirst: mocks.branch },
+      user: reachFakes('owner').user,
+      pharmacyBranchAssignment: reachFakes('owner').pharmacyBranchAssignment,
+      pharmacyBranch: {
+        // `branchReach` lists ids only; the branches screen asks for names.
+        findMany: (args: { select?: { name?: boolean } }) =>
+          args.select?.name ? mocks.branches(args) : Promise.resolve([{ id: 'branch-a' }, { id: 'branch-b' }]),
+        findFirst: mocks.branch,
+      },
       pharmacyCustomer: { updateMany: mocks.updateCustomers, findFirst: mocks.findCustomer },
     },
     session: session
@@ -74,7 +82,9 @@ describe('ordinary loyalty router visibility', () => {
       expect.anything(),
       { organizationId: 'org-a', actorId: 'owner-a', branchId: 'branch-a' },
       'customer-a',
-      2
+      2,
+      // DEV-909: the owner's history is not limited to any branch.
+      undefined
     );
   });
   it('lists only current tenant active branches', async () => {

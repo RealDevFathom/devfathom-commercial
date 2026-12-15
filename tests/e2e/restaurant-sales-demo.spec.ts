@@ -1,3 +1,4 @@
+import { chooseSelectField, selectFieldNative } from './fixtures/select-field';
 import { expect, test, type Locator, type Page, type TestInfo } from '@playwright/test';
 
 import { TOUR_STEPS, tourTargetSelector } from '../../src/lib/demo/tour';
@@ -96,7 +97,10 @@ async function enterDemo(page: Page, accessCode: string) {
 
   const selectedSeat = page.locator(`input[name="seat"][value="${DEMO_E2E_SEAT}"]`);
   await expect(selectedSeat, `Demo seat ${DEMO_E2E_SEAT} must be enabled.`).toBeEnabled();
-  await selectedSeat.check();
+  // check() skips an already-selected radio, leaving focus outside the form.
+  await selectedSeat.click();
+  await expect(selectedSeat).toBeChecked();
+  await expect(selectedSeat).toBeFocused();
 
   const code = page.getByLabel('Access code');
   await page.keyboard.press('Shift+Tab');
@@ -196,7 +200,9 @@ async function runTenStepTour(page: Page) {
 
 async function openOrder(page: Page) {
   await page.goto('/pos');
-  await expect(page.getByLabel('Channel')).toHaveValue('DINE_IN');
+  await expect(
+    await selectFieldNative(page.getByRole('combobox', { name: 'Channel', exact: true }))
+  ).toHaveValue('DINE_IN');
   const table = page.locator('input[type="checkbox"]:enabled').first();
   await expect(table, 'Fresh demo seed must expose a selectable floor table.').toBeVisible();
   await table.check();
@@ -263,7 +269,7 @@ async function addModifiedItem(page: Page) {
   if (!itemName || !modifierName) {
     throw new Error('Fresh demo menu has no enabled item with real modifier controls.');
   }
-  await page.getByLabel('Quantity').fill('2');
+  await page.getByRole('spinbutton', { name: 'Quantity', exact: true }).fill('2');
   await page.getByLabel('Seat', { exact: true }).fill('1');
   await page.getByRole('button', { name: 'Add to order' }).click();
   const line = page.getByRole('listitem').filter({ hasText: itemName });
@@ -312,20 +318,24 @@ async function settleSplitCardBills(page: Page, orderNumber: number) {
   const checkout = page.getByRole('dialog', { name: 'Collect payment' });
   await expect(checkout).toBeVisible();
   await checkout.getByRole('button', { name: 'Split bill' }).click();
-  await page.getByLabel('Split method').selectOption('FRACTIONAL');
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Split method', exact: true }),
+    'FRACTIONAL'
+  );
   await page.getByLabel('Fractional weights').fill('1,1');
   await page.getByRole('button', { name: 'Create split bills' }).click();
-  await expect(checkout.getByText('FRACTIONAL')).toHaveCount(2);
+  const fractionalBills = checkout.getByRole('heading', { name: 'Fractional', exact: true });
+  await expect(fractionalBills).toHaveCount(2);
 
   const receipts = checkout.getByRole('region', { name: /^Receipt \d+$/ });
-  let cardAmount = '';
+  const cards = new Map<string, { paymentId: string; amount: string }>();
   for (let settled = 1; settled <= 2; settled += 1) {
-    const bill = checkout
-      .getByText('FRACTIONAL', { exact: true })
-      .first()
-      .locator('xpath=ancestor::*[@data-slot="section-card"][1]');
+    const bill = fractionalBills.first().locator('xpath=ancestor::*[@data-slot="section-card"][1]');
     await expect(bill.getByText('OPEN', { exact: true })).toBeVisible();
-    await bill.getByLabel('Tender type').selectOption('CARD');
+    await chooseSelectField(
+      bill.getByRole('combobox', { name: 'Tender type', exact: true }),
+      'CARD'
+    );
     const amount = bill.getByLabel('Amount');
     const value = await bill
       .locator('dt', { hasText: /^Bill total$/ })
@@ -335,22 +345,44 @@ async function settleSplitCardBills(page: Page, orderNumber: number) {
       0
     );
     await amount.fill(value);
-    if (!cardAmount) cardAmount = value;
+    const approvalCode = settled === 1 ? 'E2E739' : 'E2E816';
+    await bill.getByLabel('Approval code', { exact: true }).fill(approvalCode);
+    await bill.getByLabel('Last 4 digits or reference', { exact: true }).fill('4242');
     const tenderResponse = page.waitForResponse(
       (response) =>
         response.url().endsWith('/api/restaurant/checkout/tender') &&
         response.request().method() === 'POST'
     );
     await bill.getByRole('button', { name: 'Apply tender' }).click();
-    expect((await tenderResponse).status()).toBe(200);
+    const response = await tenderResponse;
+    expect(response.status()).toBe(200);
+    // A cashier's synthetic approval must stay on the manual recording path.
+    const { tender } = response.request().postDataJSON();
+    expect(tender.manualConfirmation).toEqual({ approvalCode, reference: '4242' });
+    expect(tender).not.toHaveProperty('terminalConfirmation');
+    const result = await response.json();
+    expect(result).toMatchObject({
+      type: 'CARD',
+      amount: Number(value).toFixed(2),
+      settled: true,
+      remainingDue: '0.00',
+      tenderId: expect.stringMatching(/\S/),
+      paymentId: expect.stringMatching(/\S/),
+    });
+    cards.set(result.tenderId, { paymentId: result.paymentId, amount: result.amount });
     await expect(receipts).toHaveCount(settled);
   }
   await checkout.getByRole('button', { name: 'Close checkout' }).click();
   await expect(checkout).toHaveCount(0);
-  return cardAmount;
+  expect(cards.size).toBe(2);
+  return cards;
 }
 
-async function refundCardTender(page: Page, orderNumber: number, cardAmount: string) {
+async function refundCardTender(
+  page: Page,
+  orderNumber: number,
+  cards: Awaited<ReturnType<typeof settleSplitCardBills>>
+) {
   const refundableResponse = page.waitForResponse(
     (response) =>
       response.url().endsWith('/api/restaurant/checkout/refund') &&
@@ -369,17 +401,24 @@ async function refundCardTender(page: Page, orderNumber: number, cardAmount: str
     throw new Error(`Refund list did not contain a CARD tender for order ${orderNumber}.`);
   }
 
+  const card = cards.get(tender.tenderId);
+  if (!card) throw new Error('Refund selection did not match either split tender.');
+  expect(tender).toMatchObject({ paymentProvider: 'MANUAL', paidAmount: card.amount });
   const dialog = page.getByRole('dialog', { name: 'Refund settled payment' });
   await expect(dialog).toBeVisible();
-  await dialog.getByLabel('Settled receipt').selectOption(tender.tenderId);
-  await dialog.getByLabel('Refund amount').fill(Math.min(1, Number(cardAmount)).toFixed(2));
+  await chooseSelectField(
+    dialog.getByRole('combobox', { name: 'Settled receipt', exact: true }),
+    tender.tenderId
+  );
+  const refundAmount = Math.min(1, Number(card.amount)).toFixed(2);
+  await dialog.getByLabel('Refund amount').fill(refundAmount);
   await dialog.getByLabel('Reason').fill(REFUND_REASON);
   const demoApprover = dialog.getByRole('combobox', {
     name: 'Demo approving manager',
     exact: true,
   });
   await expect(demoApprover).toBeVisible();
-  const approvingStaffProfileId = await demoApprover.inputValue();
+  const approvingStaffProfileId = await (await selectFieldNative(demoApprover)).inputValue();
   expect(
     approvingStaffProfileId,
     'Demo refund must auto-select a distinct approving manager.'
@@ -396,6 +435,12 @@ async function refundCardTender(page: Page, orderNumber: number, cardAmount: str
   await dialog.getByRole('button', { name: 'Confirm refund' }).click();
   const refundResponse = await posted;
   expect(refundResponse.status()).toBe(200);
+  expect(await refundResponse.json()).toMatchObject({
+    originalTenderId: tender.tenderId,
+    paymentId: card.paymentId,
+    amount: refundAmount,
+    paymentStatus: 'PARTIALLY_REFUNDED',
+  });
   const refundRequest = refundResponse.request().postDataJSON() as {
     approving?: { staffProfileId?: unknown; type?: unknown; secret?: unknown };
   };
@@ -406,26 +451,41 @@ async function refundCardTender(page: Page, orderNumber: number, cardAmount: str
   expect(refundRequest.approving).not.toHaveProperty('secret');
   await expect(dialog.getByText('refund recorded', { exact: true })).toBeVisible();
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
-  return tender.tenderId;
+  return { tenderId: tender.tenderId, paymentId: card.paymentId };
 }
 
-async function assertMockPaymentAndRefund(page: Page, tenderId: string) {
+async function assertManualPaymentAndRefund(
+  page: Page,
+  { tenderId, paymentId }: Awaited<ReturnType<typeof refundCardTender>>
+) {
   await page.goto('/restaurant/money');
-  const branch = page.locator('select[aria-label="Branch"]:enabled');
-  const branchId = await branch
+  const branch = page
+    .getByRole('combobox', { name: 'Branch', exact: true })
+    .and(page.locator(':enabled'));
+  const branchId = await (
+    await selectFieldNative(branch)
+  )
     .locator('option:enabled:not([value=""])')
     .first()
     .getAttribute('value');
   expect(branchId, 'Money must expose an enabled branch.').toBeTruthy();
-  await branch.selectOption(branchId!);
+  await chooseSelectField(branch, branchId!);
   await page.getByRole('tab', { name: 'Payments' }).click();
   const tenderRow = page
     .getByRole('region', { name: 'Payment tenders table' })
     .getByRole('row')
     .filter({ hasText: tenderId });
   await expect(tenderRow).toBeVisible();
-  await tenderRow.getByRole('button', { name: /View payment/ }).click();
-  await expect(page.getByText('MOCK', { exact: true })).toBeVisible();
+  await tenderRow.getByRole('button', { name: `View payment ${paymentId}`, exact: true }).click();
+  const details = page.locator('dl').filter({ has: page.getByText(paymentId, { exact: true }) });
+  await expect(details.getByText('MANUAL', { exact: true })).toBeVisible();
+  await expect(details.getByText('4242', { exact: true })).toBeVisible();
+  await expect(details.getByText('PARTIALLY REFUNDED', { exact: true })).toBeVisible();
+  const trail = page.getByRole('region', { name: 'Payment event trail table' });
+  await expect(trail.getByRole('cell', { name: 'MANUAL CONFIRMED', exact: true })).toBeVisible();
+  await expect(
+    trail.getByRole('cell', { name: 'REFUND MANUALLY RECORDED', exact: true })
+  ).toBeVisible();
   await expect(
     page
       .getByRole('region', { name: 'Payment refunds table' })
@@ -496,7 +556,12 @@ async function receivePurchaseOrder(page: Page) {
   await page.getByLabel('Received quantity').first().fill('1');
   await page.getByLabel('Receipt reference').fill(reference);
   await page.getByRole('button', { name: 'Receive purchase order' }).click();
-  await expect(page.getByRole('status')).toContainText('Receipt posted.');
+  await expect(page).toHaveURL(
+    (url) => url.searchParams.get('kind') === 'success' && url.hash.startsWith('#receipt-')
+  );
+  await expect(
+    page.getByRole('status').and(page.getByText('Receipt posted.', { exact: true }))
+  ).toBeVisible();
   const history = page.getByRole('heading', { name: 'Receipt history' }).locator('..');
   await expect(history).toContainText(reference);
 }
@@ -531,9 +596,9 @@ test('public restaurant demo completes its ten-stop sales workflow with real ope
   const opened = await openOrder(page);
   const item = await addModifiedItem(page);
   await prepareInKds(page, opened.orderNumber, item.itemName, item.modifierName);
-  const cardAmount = await settleSplitCardBills(page, opened.orderNumber);
-  const refundedTender = await refundCardTender(page, opened.orderNumber, cardAmount);
-  await assertMockPaymentAndRefund(page, refundedTender);
+  const cards = await settleSplitCardBills(page, opened.orderNumber);
+  const refundedTender = await refundCardTender(page, opened.orderNumber, cards);
+  await assertManualPaymentAndRefund(page, refundedTender);
   await assertCatalogAndRecipe(page);
   await receivePurchaseOrder(page);
   await assertReports(page);

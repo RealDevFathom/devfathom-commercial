@@ -1,6 +1,9 @@
 import 'server-only';
 
+import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { saleLineLotFitsFor } from './stock-ledger';
+import { lockStockBalances } from './stock-lock-order';
 
 /**
  * PH-OFF / OFF-03 — multi-counter stock ownership by per-device lot quotas.
@@ -53,10 +56,16 @@ export type QuotaBucket = {
 
 /** The database guard's own error text, so a domain refusal is not confused with
  * an unrelated failure. Raised with SQLSTATE 55000 by the migration. */
-const GUARD_CAPACITY = 'QUOTA_EXCEEDS_ON_HAND';
-
 function isCapacityRefusal(error: unknown): boolean {
-  return error instanceof Error && error.message.includes(GUARD_CAPACITY);
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError)) return false;
+  const adapter = error.meta?.driverAdapterError as
+    { cause?: { originalCode?: string; originalMessage?: string } } | undefined;
+  const cause = adapter?.cause;
+  return (
+    cause?.originalCode === '55000' &&
+    (cause.originalMessage === 'QUOTA_BUCKET_EMPTY' ||
+      cause.originalMessage === 'QUOTA_EXCEEDS_ON_HAND')
+  );
 }
 
 /** Units of one bucket that are still owned by some counter and unsold. */
@@ -92,16 +101,81 @@ export async function grantDeviceLotQuota(
     throw new PharmacyQuotaError('INVALID_UNITS');
   }
 
-  const device = await db.pharmacyRegisteredDevice.findFirst({
+  // DEV-957: FOR SHARE holds the counter row until this grant commits, so a revoke
+  // (which updates that row) waits for the grant and then releases it, and a grant
+  // that starts while a revoke is in flight waits, re-reads the row as REVOKED and is
+  // refused. Without the lock a grant racing its own counter's revoke left units held
+  // by a revoked counter for good.
+  const usable = await db.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+    SELECT id FROM pharmacy_registered_devices
+    WHERE id = ${input.deviceId} AND "organizationId" = ${scope.organizationId}
+      AND "branchId" = ${scope.branchId} AND status = 'ACTIVE' AND "revokedAt" IS NULL
+    FOR SHARE`);
+  if (!usable[0]) throw new PharmacyQuotaError('DEVICE_NOT_USABLE');
+
+  // Orders, refills and supplier claims lock this same balance before reserving.
+  // Read reservations in a fresh statement after any concurrent writer commits.
+  await lockStockBalances(db, scope, [
+    {
+      inventoryLotId: input.inventoryLotId,
+      stockLocationId: input.stockLocationId,
+      disposition: 'AVAILABLE',
+    },
+  ]);
+  const bucket = Prisma.sql`"organizationId" = ${scope.organizationId} AND "branchId" = ${scope.branchId}
+    AND "inventoryLotId" = ${input.inventoryLotId} AND "stockLocationId" = ${input.stockLocationId}`;
+  const [balance] = await db.$queryRaw<
+    Array<{ onHandUnits: number; sealedPacks: number; reservedUnits: bigint }>
+  >(Prisma.sql`
+    SELECT "onHandUnits", "sealedPacks",
+      COALESCE((SELECT SUM("reservedUnits") FROM pharmacy_supplier_claims
+        WHERE "organizationId" = ${scope.organizationId} AND "branchId" = ${scope.branchId}
+          AND "inventoryLotId" = ${input.inventoryLotId} AND status = 'RESERVED'), 0)
+      + COALESCE((SELECT SUM("reservedUnits") FROM pharmacy_restock_reservations
+        WHERE ${bucket} AND status = 'RESERVED'), 0)
+      + COALESCE((SELECT SUM("quotaUnits" - "consumedUnits") FROM pharmacy_device_lot_quotas
+        WHERE ${bucket} AND "releasedAt" IS NULL), 0) AS "reservedUnits"
+    FROM pharmacy_stock_balances WHERE ${bucket} AND disposition = 'AVAILABLE'`);
+  if (balance && Number(balance.reservedUnits) + input.units > balance.onHandUnits)
+    throw new PharmacyQuotaError('QUOTA_EXCEEDS_ON_HAND');
+
+  // T3g: a lot received at a different pack size (`isMisSizedLot`) is sold only as whole sealed
+  // packs (`saleLineLotFits`), and the counter cannot see which of its units are sealed. So a
+  // counter is given such a lot only as whole sealed packs the branch really holds sealed,
+  // never loose units: what it then counts offline is exactly what replay will accept.
+  const lot = await db.pharmacyInventoryLot.findFirst({
     where: {
-      id: input.deviceId,
+      id: input.inventoryLotId,
       organizationId: scope.organizationId,
       branchId: scope.branchId,
     },
-    select: { status: true, revokedAt: true },
+    select: { packLevelId: true, unitsPerPack: true },
   });
-  if (!device || device.status !== 'ACTIVE' || device.revokedAt !== null) {
-    throw new PharmacyQuotaError('DEVICE_NOT_USABLE');
+  if (lot) {
+    const fit = (
+      await saleLineLotFitsFor(
+        db,
+        scope,
+        {},
+        [
+          {
+            inventoryLotId: input.inventoryLotId,
+            packLevelId: lot.packLevelId,
+            unitsPerPack: lot.unitsPerPack,
+          },
+        ],
+        new Date()
+      )
+    ).get(input.inventoryLotId);
+    if (fit?.misSized) {
+      if (input.units % Number(lot.unitsPerPack) !== 0)
+        throw new PharmacyQuotaError('INVALID_UNITS');
+      if (
+        !balance ||
+        Number(balance.reservedUnits) + input.units > balance.sealedPacks * Number(lot.unitsPerPack)
+      )
+        throw new PharmacyQuotaError('QUOTA_EXCEEDS_ON_HAND');
+    }
   }
 
   try {
@@ -188,10 +262,10 @@ export async function releaseDeviceLotQuota(
   quotaId: string,
   now: Date
 ) {
-  const quota = await db.pharmacyDeviceLotQuota.findFirst({
-    where: { id: quotaId, organizationId: scope.organizationId, branchId: scope.branchId },
-    select: { id: true, releasedAt: true },
-  });
+  const [quota] = await db.$queryRaw<Array<{ id: string; releasedAt: Date | null }>>`
+    SELECT id, "releasedAt" FROM pharmacy_device_lot_quotas
+    WHERE id = ${quotaId} AND "organizationId" = ${scope.organizationId} AND "branchId" = ${scope.branchId}
+    FOR UPDATE`;
   if (!quota) throw new PharmacyQuotaError('NOT_FOUND');
   if (quota.releasedAt !== null) throw new PharmacyQuotaError('ALREADY_RELEASED');
 

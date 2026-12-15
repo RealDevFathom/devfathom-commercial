@@ -63,3 +63,25 @@ describe('expiry and return advisor', () => {
     });
   });
 });
+
+describe('no-expiry lots (QA-3)', () => {
+  it('never prints the 9998-12-31 storage marker as an expiry or a return window', () => {
+    const [advice] = adviseExpiryLots(
+      [fact({ expiresAt: new Date('9998-12-31T19:00:00.000Z'), returnWindowDays: 45 })],
+      at
+    );
+    expect(advice.explanation).toContain('expiry: none');
+    expect(advice.explanation).toContain('supplier return window: none, the item has no expiry');
+    expect(advice.explanation).not.toContain('9998');
+    expect(advice.proposalAllowed).toBe(false);
+  });
+});
+
+it('shows the projected clearance date at 00:30 in Karachi', () => {
+  const [item] = adviseExpiryLots(
+    [fact({ onHandUnits: 1, soldUnits: 30, historyDays: 30 })],
+    new Date('2026-09-05T00:30:00+05:00'),
+    'Asia/Karachi'
+  );
+  expect(item?.explanation).toContain('Projected clear: 2026-09-06');
+});

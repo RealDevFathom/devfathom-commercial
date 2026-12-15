@@ -1,6 +1,9 @@
+import { createHash } from 'node:crypto';
+
 import { afterTenantTransaction } from '@/lib/side-effects/scope';
 import { clientIp } from '@/lib/rate-limit';
 import { type ScopedDb, withPlatformDb, withTenantDb } from '@/lib/tenancy/scoped-db';
+import { auditActorBranches } from '@/server/audit-actor-branches';
 
 /**
  * ============================================================================
@@ -93,14 +96,48 @@ const SENSITIVE_SUBSTRINGS = [
   'privatekey',
   'private_key',
   'cookie',
+  // A prepaid account's spend PIN hash must never leave the database, even hashed.
+  'pinhash',
 ];
 
 function isSensitiveKey(key: string): boolean {
   const k = key.toLowerCase();
   // Camera renewal input can be audited before its resolver runs (including
   // denied or invalid requests). Match the identifier exactly, not all grants.
-  // Match PIN exactly so unrelated keys such as shippingAddress remain useful.
-  return k === 'pin' || k === 'previousgrantid' || SENSITIVE_SUBSTRINGS.some((s) => k.includes(s));
+  // Match PIN keys exactly or as a suffix (approvalPin) so unrelated keys such
+  // as shippingAddress remain useful. Camera gateway base URLs are rejected when
+  // they carry credentials or an address, but a rejected value is still audited;
+  // never retain it (DEV-740).
+  return (
+    k === 'pin' ||
+    k.endsWith('pin') ||
+    k === 'previousgrantid' ||
+    k === 'baseurl' ||
+    // DEV-875: a rejected bank-transfer reference may be a card number typed by mistake.
+    k === 'providerref' ||
+    // Cash-memo buyer text can reach validation-failure audit before its resolver.
+    k === 'buyername' ||
+    // DEV-743: a card-terminal review's slip reference and reason are typed by hand and may hold
+    // a card number by mistake; the service refuses one, but raw input is audited before that.
+    k === 'slipref' ||
+    k === 'resolutionreason' ||
+    // A camera viewer grant id is the bearer secret in the stream URL (`?grant=`); a request
+    // refused before its resolver (where the camera procedures skip their input) would keep it.
+    isGrantKey(key) ||
+    SENSITIVE_SUBSTRINGS.some((s) => k.includes(s))
+  );
+}
+
+/** `grant`, `grants`, `grantId`, `liveGrantIds`, `streamGrantToken`; not `previousGrantIdentifier`. */
+function isGrantKey(key: string): boolean {
+  const words = keyWords(key);
+  const last = words.at(-1);
+  if (last === 'grant' || last === 'grants') return true;
+  const previous = words.at(-2);
+  return (
+    (previous === 'grant' || previous === 'grants') &&
+    (last === 'id' || last === 'ids' || last === 'token')
+  );
 }
 
 const MAX_STRING = 20_000;
@@ -108,20 +145,303 @@ const MAX_DEPTH = 8;
 const MAX_ARRAY = 250;
 
 /**
+ * Free text and personal data. Audit input is captured before the resolver runs (so a refused
+ * or invalid request is recorded too), which means whatever a person typed would otherwise be
+ * stored verbatim. Keys are split into words (`voidReason` -> void, reason) and matched on the
+ * last word, so ids, counts and flags (`reasonCode`, `phoneId`, `emailVerified`) stay readable.
+ *
+ * - text: a reason, note, message or clinical text. Stored as its length and SHA-256, so an
+ *   auditor can tell two entries carried the same text without reading it. A SCREAMING_CASE
+ *   value (`reason: 'EXPIRED'`) is an enum, not free text, and is kept.
+ * - personal: a phone number (or part of one), email, email recipient, CNIC, a person's address
+ *   or any part of it (address line, street, city, postal code), date of birth or a person's
+ *   name. Stored as its length only: these are short and guessable, so a hash could be
+ *   reversed. A key that merely mentions one of these and ends in an id, flag or count
+ *   (`phoneId`, `emailVerified`) is kept. A bare `name` is a person's when its object sits under
+ *   a person key (`patient`, `member`, ...) or carries other personal fields; otherwise (a
+ *   product, a branch) it is kept. A bare `city` follows the same rule: a hotel property's
+ *   city stays readable, a delivery's (next to its address line) does not.
+ * - file: a base64 payload. Stored as its decoded byte count and SHA-256; the sibling
+ *   `fileName` and other fields are kept.
+ */
+type RedactionMode = 'text' | 'personal' | null;
+
+const TEXT_WORDS = new Set([
+  'reason',
+  'reasons',
+  'note',
+  'notes',
+  'content',
+  'body',
+  'html',
+  'subject',
+  'text',
+  'message',
+  'messages',
+  'comment',
+  'comments',
+  'description',
+  'directions',
+  'instructions',
+  'remark',
+  'remarks',
+  'memo',
+  'narration',
+  'feedback',
+  'summary',
+]);
+const PERSONAL_WORDS = new Set([
+  'phone',
+  'mobile',
+  'msisdn',
+  'whatsapp',
+  'email',
+  'cnic',
+  'nic',
+  'passport',
+  'birth',
+  'dob',
+]);
+/** Matched on the whole key, its last two words (`deliveryAddressLine1`) or its last word. */
+const PERSONAL_KEYS = new Set([
+  'nationalid',
+  'cnicnumber',
+  'passportnumber',
+  'displayname',
+  'fullname',
+  'firstname',
+  'middlename',
+  'lastname',
+  'givenname',
+  'familyname',
+  'surname',
+  'addressline',
+  'addressline1',
+  'addressline2',
+  'addressline3',
+  'address1',
+  'address2',
+  'streetaddress',
+  'street',
+  'postalcode',
+  'postcode',
+  'zip',
+  'zipcode',
+  'cc',
+  'bcc',
+  'replyto',
+]);
+/** A key mentioning a personal word but ending in one of these is an id, flag or count. */
+const NOT_PERSONAL_LAST = new Set([
+  'id',
+  'ids',
+  'verified',
+  'enabled',
+  'disabled',
+  'count',
+  'required',
+  'consent',
+  'granted',
+  'type',
+  'kind',
+  'status',
+  'hash',
+  'at',
+  'mode',
+]);
+/** A bare `name` inside an object under one of these keys is a person's name. */
+const PERSON_KEYS = new Set([
+  'patient',
+  'patients',
+  'customer',
+  'customers',
+  'buyer',
+  'recipient',
+  'recipients',
+  'guardian',
+  'contact',
+  'contacts',
+  'member',
+  'members',
+  'user',
+  'users',
+  'person',
+  'people',
+  'staff',
+  'employee',
+  'employees',
+  'holder',
+  'prescriber',
+  'doctor',
+  'owner',
+  'cashier',
+  'pharmacist',
+]);
+/** `<owner>Name` names a person; a bare `name` (a product, a branch) is kept. */
+const PERSON_NAME_OWNERS = new Set([
+  'patient',
+  'customer',
+  'buyer',
+  'recipient',
+  'guardian',
+  'contact',
+  'full',
+  'first',
+  'middle',
+  'last',
+  'display',
+  'given',
+  'family',
+  'father',
+  'holder',
+  'prescriber',
+  'doctor',
+]);
+/**
+ * A person's address: a bare `address` or one owned by a patient or customer. A supplier's or a
+ * branch's `shippingAddress` is business data and stays readable.
+ */
+const ADDRESS_OWNERS = new Set([
+  'patient',
+  'customer',
+  'buyer',
+  'recipient',
+  'delivery',
+  'home',
+  'residential',
+  'guardian',
+  'contact',
+]);
+/** `phoneNumber`, `whatsappNumber`, `cnicNumber`. */
+const NUMBER_OWNERS = new Set(['phone', 'mobile', 'whatsapp', 'cnic', 'passport']);
+/** A base64 payload under one of these keys is a file when its object also names a file. */
+const FILE_PAYLOAD_KEYS = new Set(['content', 'data', 'file', 'body', 'payload', 'bytes', 'blob']);
+const FILE_NAME_KEYS = ['fileName', 'filename', 'mimeType', 'contentType'];
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const DATA_URL = /^data:[^;,]{0,128};base64,/;
+const LONG_BASE64 = 1024;
+
+function keyWords(key: string): string[] {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+function redactionModeForKey(key: string): RedactionMode {
+  const words = keyWords(key);
+  const last = words.at(-1);
+  if (!last) return null;
+  if (TEXT_WORDS.has(last)) return 'text';
+  const previous = words.at(-2) ?? '';
+  if (PERSONAL_KEYS.has(words.join('')) || PERSONAL_KEYS.has(previous + last)) return 'personal';
+  if (PERSONAL_KEYS.has(last)) return 'personal';
+  if (PERSONAL_WORDS.has(last)) return 'personal';
+  if (last === 'city' && ADDRESS_OWNERS.has(previous)) return 'personal';
+  // `phoneLast4`, `customerEmailAddress`: a personal word anywhere, unless the key is an id,
+  // flag or count about it.
+  if (words.some((word) => PERSONAL_WORDS.has(word)) && !NOT_PERSONAL_LAST.has(last))
+    return 'personal';
+  if (last === 'name' && PERSON_NAME_OWNERS.has(previous)) return 'personal';
+  if (last === 'number' && NUMBER_OWNERS.has(previous)) return 'personal';
+  if ((last === 'address' || last === 'addresses') && (!previous || ADDRESS_OWNERS.has(previous)))
+    return 'personal';
+  return null;
+}
+
+function isPersonKey(key: string): boolean {
+  return PERSON_KEYS.has(keyWords(key).at(-1) ?? '');
+}
+
+/** `to` is an email recipient list when it holds an address; a date range's `to` is kept. */
+function isEmailRecipients(key: string, value: unknown): boolean {
+  if (key.toLowerCase() !== 'to') return false;
+  const values = Array.isArray(value) ? value : [value];
+  return values.some((item) => typeof item === 'string' && item.includes('@'));
+}
+
+function isFileKey(key: string): boolean {
+  return keyWords(key).at(-1) === 'base64';
+}
+
+function looksBase64(s: string): boolean {
+  return s.length >= 8 && s.length % 4 === 0 && BASE64.test(s);
+}
+
+function looksLikeFile(s: string): boolean {
+  return DATA_URL.test(s) || (s.length >= LONG_BASE64 && looksBase64(s));
+}
+
+function sha256(value: string | Buffer): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+/**
+ * A summary this module already wrote (input serialised twice, e.g. a hotel change map that is
+ * serialised by its helper and again by `recordTrpcAudit`). Kept as it is so the second pass does
+ * not hash the hash. Only the exact shape counts: a 64-hex hash and integer sizes, so a request
+ * cannot smuggle text through by imitating one.
+ */
+const SHA256_HEX = /^[a-f0-9]{64}$/;
+function isAuditSummary(record: Record<string, unknown>): boolean {
+  const keys = Object.keys(record).sort().join(',');
+  const size = (n: unknown) => typeof n === 'number' && Number.isInteger(n) && n >= 0;
+  const hash = typeof record.sha256 === 'string' && SHA256_HEX.test(record.sha256);
+  if (record.redacted === 'text')
+    return keys === 'length,redacted,sha256' && size(record.length) && hash;
+  if (record.redacted === 'personal') return keys === 'length,redacted' && size(record.length);
+  if (record.redacted === 'file')
+    return keys === 'bytes,redacted,sha256' && size(record.bytes) && hash;
+  return false;
+}
+
+function fileSummary(s: string) {
+  const bytes = Buffer.from(s.replace(DATA_URL, ''), 'base64');
+  return { redacted: 'file', bytes: bytes.length, sha256: sha256(bytes) };
+}
+
+function redactString(s: string, mode: RedactionMode | 'raw'): unknown {
+  if (mode !== 'raw' && looksLikeFile(s)) return fileSummary(s);
+  if (mode === 'text' && !/^[A-Z][A-Z0-9_]{0,63}$/.test(s))
+    return { redacted: 'text', length: s.length, sha256: sha256(s) };
+  if (mode === 'personal') return { redacted: 'personal', length: s.length };
+  return s.length > MAX_STRING ? `${s.slice(0, MAX_STRING)}…[+${s.length - MAX_STRING} chars]` : s;
+}
+
+/**
  * Deep-convert an arbitrary value into something safe to store in a Prisma
- * `Json` column: redacts sensitive keys, stringifies Date/BigInt/Decimal,
- * caps very long strings and very large arrays, and guards against deep nesting.
+ * `Json` column: redacts secrets, free text, personal data and file payloads
+ * (see above), stringifies Date/BigInt/Decimal, caps very long strings and very
+ * large arrays, and guards against deep nesting.
  */
 export function toAuditJson(value: unknown, depth = 0): unknown {
+  return auditJson(value, depth, null, true, false);
+}
+
+/**
+ * Handler-written `metadata` (enums, counts, a reason the server chose) redacts secrets only.
+ * The request's own input, and the changes and result a handler attaches, go through
+ * `toAuditJson`.
+ */
+export function toAuditMetadataJson(value: unknown): unknown {
+  return auditJson(value, 0, null, false, false);
+}
+
+function auditJson(
+  value: unknown,
+  depth: number,
+  mode: RedactionMode,
+  redactContent: boolean,
+  /** The object sits under a person key (`patient`, `member`, ...). */
+  personContext: boolean
+): unknown {
   if (value === null || value === undefined) return null;
 
   const t = typeof value;
-  if (t === 'string') {
-    const s = value as string;
-    return s.length > MAX_STRING
-      ? `${s.slice(0, MAX_STRING)}…[+${s.length - MAX_STRING} chars]`
-      : s;
-  }
+  if (t === 'string') return redactString(value as string, redactContent ? mode : 'raw');
+  if (t === 'number' && redactContent && mode === 'personal')
+    return { redacted: 'personal', length: String(value).length };
   if (t === 'number' || t === 'boolean') return value;
   if (t === 'bigint') return (value as bigint).toString();
   if (value instanceof Date) return value.toISOString();
@@ -129,7 +449,9 @@ export function toAuditJson(value: unknown, depth = 0): unknown {
   if (depth >= MAX_DEPTH) return '[Truncated: max depth]';
 
   if (Array.isArray(value)) {
-    const arr = value.slice(0, MAX_ARRAY).map((v) => toAuditJson(v, depth + 1));
+    const arr = value
+      .slice(0, MAX_ARRAY)
+      .map((v) => auditJson(v, depth + 1, mode, redactContent, personContext));
     if (value.length > MAX_ARRAY) arr.push(`…[+${value.length - MAX_ARRAY} items]`);
     return arr;
   }
@@ -139,9 +461,28 @@ export function toAuditJson(value: unknown, depth = 0): unknown {
     const ctorName = (value as { constructor?: { name?: string } }).constructor?.name;
     if (ctorName === 'Decimal') return (value as { toString(): string }).toString();
 
+    const record = value as Record<string, unknown>;
+    if (redactContent && isAuditSummary(record)) return { ...record };
+    const namesFile = redactContent && FILE_NAME_KEYS.some((k) => typeof record[k] === 'string');
+    const personLike =
+      redactContent &&
+      (personContext || Object.keys(record).some((k) => redactionModeForKey(k) === 'personal'));
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = isSensitiveKey(k) ? '[REDACTED]' : toAuditJson(v, depth + 1);
+    for (const [k, v] of Object.entries(record)) {
+      if (isSensitiveKey(k)) out[k] = '[REDACTED]';
+      else if (
+        redactContent &&
+        typeof v === 'string' &&
+        (isFileKey(k) || (namesFile && FILE_PAYLOAD_KEYS.has(k.toLowerCase()) && looksBase64(v)))
+      )
+        out[k] = fileSummary(v);
+      else {
+        const keyMode =
+          ((k === 'name' || k === 'city') && personLike) || isEmailRecipients(k, v)
+            ? 'personal'
+            : redactionModeForKey(k);
+        out[k] = auditJson(v, depth + 1, keyMode ?? mode, redactContent, isPersonKey(k));
+      }
     }
     return out;
   }
@@ -171,6 +512,7 @@ const ROUTER_CATEGORY: Record<string, string> = {
 };
 
 export function categoryForPath(path: string): string {
+  if (path === 'team.changePassword') return 'AUTH';
   const seg = path.split('.')[0] ?? path;
   return ROUTER_CATEGORY[seg] ?? seg.toUpperCase();
 }
@@ -337,6 +679,53 @@ export interface AuditRowInput {
   errorCode?: string | null;
   errorMessage?: string | null;
   durationMs?: number | null;
+  /**
+   * DEV-937: the branches the tRPC recorder took from the request (or, on a
+   * refusal, from a handler's note), in the order it reads them. The writer
+   * keeps one only where the person may act.
+   */
+  verifyBranchIds?: string[];
+}
+
+/**
+ * DEV-937: a branch taken from the request is only what the person named: the
+ * raw input, read before the procedure's schema drops keys it does not know, or
+ * a handler's note made before a refusal. A person could plant entries in
+ * another branch's log by naming it. The entry is placed at the first of those
+ * branches the person may act at: one they are actively assigned to, or any
+ * branch for the owner and an active ADMIN (the counter's branch gate). When
+ * there is none, the first named branch is kept as `requestedBranchId`, for the
+ * owner, and the entry is placed at the branches the person works at
+ * (`actorBranchIds`), so their own managers see it and the named branch's do
+ * not. Branches that are not this workspace's pharmacy branches are left as
+ * they were: no branch-limited reader can match them.
+ */
+async function verifiedBranchMetadata(
+  tenantDb: ScopedDb,
+  row: AuditRowInput
+): Promise<Record<string, unknown>> {
+  const metadata = {
+    ...((row.metadata && typeof row.metadata === 'object' ? row.metadata : {}) as Record<
+      string,
+      unknown
+    >),
+  };
+  const named = [...new Set(row.verifyBranchIds ?? [])];
+  if (!named.length || !row.organizationId || !tenantDb.pharmacyBranch) return metadata;
+  const found = await tenantDb.pharmacyBranch.findMany({
+    where: { organizationId: row.organizationId, id: { in: named } },
+    select: { id: true },
+  });
+  const pharmacyBranches = new Set(found.map((branch) => branch.id));
+  const candidates = named.filter((id) => pharmacyBranches.has(id));
+  if (!candidates.length) return metadata;
+  const actor = row.actorId
+    ? await auditActorBranches(tenantDb, row.organizationId, row.actorId)
+    : { all: false, anyBranch: false, branchIds: [] as string[] };
+  const actedAt = candidates.find((id) => actor.anyBranch || actor.branchIds.includes(id));
+  if (actedAt) return { ...metadata, branchId: actedAt };
+  delete metadata.branchId;
+  return { ...metadata, requestedBranchId: candidates[0], actorBranchIds: actor.branchIds };
 }
 
 /**
@@ -404,7 +793,11 @@ export function recordAudit(row: AuditRowInput, db?: ScopedDb): void | Promise<v
         changes: (row.changes ?? undefined) as never,
         result: (row.result ?? undefined) as never,
         metadata: {
-          ...((row.metadata && typeof row.metadata === 'object' ? row.metadata : {}) as object),
+          ...((row.verifyBranchIds?.length
+            ? await verifiedBranchMetadata(tenantDb, row)
+            : row.metadata && typeof row.metadata === 'object'
+              ? row.metadata
+              : {}) as object),
           ...(placeholder ? { placeholder: true } : {}),
         } as never,
         ip: row.ip ?? null,
@@ -468,7 +861,82 @@ export function recordAudit(row: AuditRowInput, db?: ScopedDb): void | Promise<v
 // Capture-point adapters
 // ---------------------------------------------------------------------------
 
+const AUDIT_BRANCH_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+function branchIdFrom(value: unknown): string | null {
+  return typeof value === 'string' && AUDIT_BRANCH_ID.test(value) ? value : null;
+}
+
+/**
+ * DEV-913: the branch an action was taken at, recorded on the row as
+ * `metadata.branchId` so the audit log can be filtered and scoped by branch.
+ * An annotation wins; otherwise the request's own `branchId` (or the
+ * `pharmacyBranchId` the procedures take), or the `scope.branchId` some
+ * pharmacy procedures take. Never guessed from anything
+ * else, so an entry without a branch stays workspace-wide.
+ */
+export function auditBranchId(input: unknown, detail?: AuditDetail): string | null {
+  const annotated = branchIdFrom(detail?.metadata?.branchId);
+  if (annotated) return annotated;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const record = input as Record<string, unknown>;
+  const direct = branchIdFrom(record.branchId) ?? branchIdFrom(record.pharmacyBranchId);
+  if (direct) return direct;
+  const scope = record.scope;
+  return scope && typeof scope === 'object' && !Array.isArray(scope)
+    ? branchIdFrom((scope as Record<string, unknown>).branchId)
+    : null;
+}
+
+/**
+ * DEV-937: every branch the raw request names, most specific first: the
+ * `pharmacyBranchId` and `scope.branchId` that pharmacy procedures declare, then
+ * a bare top-level `branchId`. The audit middleware wraps the procedure, so it
+ * sees the input before the schema drops keys it does not declare; a bare
+ * `branchId` added to a request that names its branch another way therefore
+ * never wins. The writer checks each in this order and places the entry at the
+ * first the person may act at. A record's own tag (`annotateAuditBranch`) is
+ * read before any of these.
+ */
+export function auditRequestBranchIds(input: unknown): string[] {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return [];
+  const record = input as Record<string, unknown>;
+  const scope = record.scope;
+  const scoped =
+    scope && typeof scope === 'object' && !Array.isArray(scope)
+      ? (scope as Record<string, unknown>).branchId
+      : undefined;
+  return [
+    ...new Set(
+      [record.pharmacyBranchId, scoped, record.branchId]
+        .map(branchIdFrom)
+        .filter((id): id is string => !!id)
+    ),
+  ];
+}
+
 /** Called by the tRPC audit middleware after each procedure resolves. */
+/**
+ * DEV-961: procedures whose input carries an approval secret under a key the redaction above
+ * does not cover (a recovery code, an authenticator code), and whose input is recorded even
+ * when the call is refused before its resolver runs (session checks, the set-up gate, input
+ * validation, a rate limit). Their input is never recorded, whatever the outcome.
+ */
+const SECRET_INPUT_PATHS: ReadonlySet<string> = new Set([
+  'team.changePassword',
+  'twoFactor.beginEnrollment',
+  'twoFactor.confirmEnrollment',
+  'twoFactor.disable',
+  'approvalAuthenticator.beginEnrollment',
+  'approvalAuthenticator.confirmEnrollment',
+  'approvalAuthenticator.useRecoveryCode',
+  'approvalAuthenticator.resetForMember',
+  'approvalAuthenticator.regenerateRecoveryCodes',
+  'approvalAuthenticator.setRequired',
+  // Keep pasted bearer values out of failed cutovers. The resolver records verified IDs.
+  'organizationAdmin.scheduleScimRetirement',
+]);
+
 export function recordTrpcAudit(args: {
   ctx: AuditContext;
   path: string;
@@ -481,6 +949,15 @@ export function recordTrpcAudit(args: {
   const user = args.ctx.session?.user ?? null;
   const detail = args.ctx.audit?.detail ?? {};
   const { code, message } = extractError(args.error);
+  const branchId = auditBranchId(args.input, detail);
+  // DEV-937: a handler's or record's tag on a successful action stands; any
+  // branch the request itself named, and every tag on a refusal, is checked.
+  const annotated = branchIdFrom(detail.metadata?.branchId);
+  const verifyBranchIds = annotated
+    ? args.outcome === 'FAILURE'
+      ? [annotated]
+      : []
+    : auditRequestBranchIds(args.input);
 
   return recordAudit(
     {
@@ -498,11 +975,28 @@ export function recordTrpcAudit(args: {
       targetType: detail.targetType ?? null,
       targetId: detail.targetId ?? null,
       targetLabel: detail.targetLabel ?? null,
-      input: detail.skipInput ? '[skipped]' : toAuditJson(args.input),
+      input:
+        detail.skipInput || SECRET_INPUT_PATHS.has(args.path)
+          ? '[skipped]'
+          : args.path === 'hotelProperty.update' &&
+              args.outcome === 'SUCCESS' &&
+              args.input !== null &&
+              typeof args.input === 'object' &&
+              'name' in args.input &&
+              typeof args.input.name === 'string' &&
+              'city' in args.input &&
+              typeof args.input.city === 'string'
+            ? {
+                ...(toAuditJson(args.input) as Record<string, unknown>),
+                name: toAuditJson(args.input.name),
+                city: toAuditJson(args.input.city),
+              }
+            : toAuditJson(args.input),
       changes: detail.changes ? toAuditJson(detail.changes) : undefined,
       result: detail.result !== undefined ? toAuditJson(detail.result) : undefined,
-      metadata: toAuditJson({
+      metadata: toAuditMetadataJson({
         ...(detail.metadata ?? {}),
+        ...(branchId ? { branchId } : {}),
         ...(user?.isSupportSession
           ? {
               supportSessionId: user.supportSessionId,
@@ -518,6 +1012,7 @@ export function recordTrpcAudit(args: {
       errorCode: code,
       errorMessage: message,
       durationMs: args.durationMs ?? null,
+      ...(verifyBranchIds.length ? { verifyBranchIds } : {}),
     },
     args.ctx.audit?.db
   );

@@ -20,6 +20,10 @@ import { join } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  retirePharmacyRegulatoryRules,
+  seedPharmacyRegulatoryProfile,
+} from '@/lib/test-support/pharmacy-regulatory';
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
 if (TEST_DATABASE_URL) process.env.DATABASE_URL = TEST_DATABASE_URL;
@@ -49,6 +53,7 @@ let directory: string;
 
 const describeDatabase = TEST_DATABASE_URL ? describe : describe.skip;
 const run = randomUUID().slice(0, 8);
+const ruleSetIds: string[] = [];
 const businessDate = new Date('2026-09-29T09:00:00.000Z');
 const DAY_MS = 86_400_000;
 
@@ -57,13 +62,12 @@ beforeAll(async () => {
   directory = await mkdtemp(
     join(process.env.PAPERCLIP_RUN_SCRATCH_DIR ?? tmpdir(), 'counter-evidence-')
   );
-  vi.stubEnv('AZURE_STORAGE_ACCOUNT_NAME', '');
   // Integrated tip: storage fails closed unless an adapter is named explicitly.
   vi.stubEnv('STORAGE_ADAPTER', 'local');
-  // storage.ts fixes its local root from cwd at import: point it at scratch.
-  const cwd = vi.spyOn(process, 'cwd').mockReturnValue(directory);
+  // storage.ts resolves its local root on every call, so pin it to scratch
+  // explicitly (mocking cwd only during import left stills in the repo).
+  vi.stubEnv('LOCAL_UPLOADS_DIR', join(directory, 'private-uploads'));
   storage = await import('@/lib/storage');
-  cwd.mockRestore();
 
   ({ withTenantDb, withPlatformDb } = await import('@/lib/tenancy/scoped-db'));
   ({ processPlatformJobs } = await import('@/lib/platform/jobs'));
@@ -82,6 +86,7 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(async () => {
+  if (TEST_DATABASE_URL) await retirePharmacyRegulatoryRules(withPlatformDb, ruleSetIds);
   vi.unstubAllEnvs();
   if (directory) await rm(directory, { recursive: true, force: true });
 });
@@ -184,6 +189,9 @@ async function setupTenant(label: string, options: { camera?: boolean } = {}) {
     });
     return { medicineId: medicine.id, presentationId: presentation.id, packLevelId: pack.id };
   });
+  ruleSetIds.push(
+    await seedPharmacyRegulatoryProfile(platform, (work) => tenant(scope, work), scope.branchId)
+  );
   const camera =
     options.camera === false
       ? null
@@ -243,6 +251,7 @@ async function setupTenant(label: string, options: { camera?: boolean } = {}) {
       deviceId: `device-${label}`,
       businessDate,
       type: 'BANK_TRANSFER' as const,
+      providerRef: 'BANK-001',
       amountMinor,
       idempotencyKey: randomUUID(),
     };
@@ -440,7 +449,7 @@ describeDatabase('CAM-2 counter evidence on migrated PostgreSQL', () => {
         reprint: true,
         onLocaleChange: () => undefined,
         onFormatChange: () => undefined,
-        onPrint: () => undefined,
+        onPrint: async () => false,
         onRetry: () => undefined,
         evidence: history,
       })

@@ -1,10 +1,12 @@
 import 'server-only';
 
+import { createHash } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { normalizeMedicineText } from './medicine';
 import { parseGs1DataMatrix } from './gs1-datamatrix';
 import { evaluatePackAuthentication } from './pack-authentication';
+import type { PharmacyReportDimensions } from './report-dimensions';
 
 type AuthenticationSource = 'RECEIVING' | 'DISPENSING';
 
@@ -20,6 +22,8 @@ export async function authenticatePharmacyPack(
     actorId: string;
     source: AuthenticationSource;
     payload: string;
+    /** One identity per physical scan. Omit to always record a fresh scan. */
+    requestId?: string;
   }
 ) {
   const branch = await db.pharmacyBranch.findFirst({
@@ -30,6 +34,14 @@ export async function authenticatePharmacyPack(
   // TRPCError: a plain Error reaches a production client only as "Something went wrong".
   if (!branch)
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your pharmacy scope.' });
+
+  const { organizationId, branchId, actorId, source, requestId } = input;
+  const digest = (parts: unknown[]) =>
+    createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+  const scanId = requestId
+    ? 'scan_' + digest([organizationId, branchId, actorId, source, requestId])
+    : undefined;
+  if (scanId) await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${scanId}, 0))`;
 
   const parsed = parseGs1DataMatrix(input.payload);
   const fields = parsed.kind === 'parsed' ? parsed.fields : null;
@@ -74,15 +86,40 @@ export async function authenticatePharmacyPack(
     recordedBatch: batch
       ? {
           id: batch.id,
-          batchNumber: batch.batchNumber,
-          expiry: expiryCode(batch.expiresAt),
+          // Found by the scanned batch number, so it is recorded.
+          batchNumber: batch.batchNumber ?? fields!.batch!,
+          expiry: batch.expiresAt === null ? null : expiryCode(batch.expiresAt),
           recalled: batch.state === 'RECALLED',
         }
       : null,
     serialSeenOnDifferentPack: Boolean(prior),
   });
+  // Always run the live safety checks above. A transport retry may reuse the
+  // original scan only when the payload, matched records and verdict still agree.
+  let eventId: string | undefined;
+  if (scanId) {
+    // The immutable SCANNED event identifies the exact result without storing the raw payload.
+    eventId =
+      'scanned_' +
+      digest([scanId, input.payload, medicineId, batch?.id, verdict.status, verdict.issues]);
+    const previousScan = await db.pharmacyPackAuthenticationScan.findFirst({
+      where: { id: scanId, organizationId, branchId, scannedByUserId: actorId, source },
+      select: {
+        events: { where: { id: eventId, kind: 'SCANNED', actorId }, select: { id: true } },
+      },
+    });
+    if (previousScan) {
+      if (!previousScan.events.length)
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'The pack or its safety status changed. Scan it again with a new request ID.',
+        });
+      return { ...verdict, id: scanId };
+    }
+  }
   const scan = await db.pharmacyPackAuthenticationScan.create({
     data: {
+      ...(scanId && { id: scanId }),
       organizationId: input.organizationId,
       branchId: input.branchId,
       source: input.source,
@@ -99,6 +136,7 @@ export async function authenticatePharmacyPack(
       scannedByUserId: input.actorId,
       events: {
         create: {
+          ...(eventId && { id: eventId }),
           kind: 'SCANNED',
           actorId: input.actorId,
         },
@@ -148,10 +186,38 @@ export async function acknowledgePackAuthenticationFlag(
   });
 }
 
-export async function readPackAuthenticationFlags(db: ScopedDb, branchIds: string[]) {
+/**
+ * Unverified pack scans for the report branches. A scan records the medicine and manufacturing
+ * batch it matched, so batch and ingredient filters narrow it (DEV-256); it records no supplier,
+ * so a supplier filter cannot be applied and the flags read as unavailable (`null`).
+ */
+export async function readPackAuthenticationFlags(
+  db: ScopedDb,
+  branchIds: string[],
+  dimensions: PharmacyReportDimensions & { organizationId?: string } = {}
+) {
+  if (dimensions.supplierId) return null;
   if (!branchIds.length) return [];
+  if (dimensions.ingredientId && !dimensions.organizationId)
+    throw new Error('PACK_AUTHENTICATION_SCOPE_REQUIRED');
+  const medicineIds = dimensions.ingredientId
+    ? (
+        await db.medicineStrengthComponent.findMany({
+          where: {
+            organizationId: dimensions.organizationId,
+            ingredientId: dimensions.ingredientId,
+          },
+          select: { medicineId: true },
+        })
+      ).map((row) => row.medicineId)
+    : null;
   return db.pharmacyPackAuthenticationScan.findMany({
-    where: { branchId: { in: branchIds }, status: { not: 'VERIFIED' } },
+    where: {
+      branchId: { in: branchIds },
+      status: { not: 'VERIFIED' },
+      ...(dimensions.batchId ? { manufacturingBatchId: dimensions.batchId } : {}),
+      ...(medicineIds ? { medicineId: { in: medicineIds } } : {}),
+    },
     orderBy: { createdAt: 'desc' },
     take: 200,
   });

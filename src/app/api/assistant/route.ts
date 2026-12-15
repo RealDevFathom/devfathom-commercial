@@ -8,30 +8,47 @@ import {
 import {
   ASSISTANT_LIMITS,
   assistantRateKeys,
+  ASK_FATHOM_MAX_OUTPUT_TOKENS,
+  assistantStreamError,
   contentLengthTooLarge,
   hasUnavailableApprovedTool,
   messagesTooLarge,
+  stripClientToolResults,
+  UNAVAILABLE_MESSAGE,
   utf8Bytes,
 } from '@/lib/ai/assistant-request';
 import { assistantVertical } from '@/lib/ai/context';
 import { rateLimit } from '@/lib/rate-limit';
-import { readAskFathomSettings } from '@/lib/ai/ask-fathom-settings';
-import { createAIModel, readAIAvailability } from '@/lib/ai/provider';
+import { logAIProviderUnavailable, readAskFathomAvailability } from '@/lib/ai/ask-fathom-settings';
+import { createAIModel } from '@/lib/ai/provider';
 import { assistantToolChoice, buildAssistantTools } from '@/lib/ai/tools';
-import { assistantSystemPrompt } from '@/lib/ai/prompt';
+import { assistantSystemPrompt, resolveReplyLocale } from '@/lib/ai/prompt';
+import { createAnswerGuardTransform, GroundingEvidence } from '@/lib/ai/grounding';
+import { assistantTurnTier } from '@/lib/ai/quick-lookup';
+import { limitToolCalls } from '@/lib/ai/tool-call-limit';
+import {
+  ASK_FATHOM_MAX_MODEL_CALLS,
+  ASK_FATHOM_MAX_TOOL_CALLS,
+  ASK_FATHOM_TURN_TIMEOUT_MS,
+  createTurnBudget,
+} from '@/lib/ai/turn-budget';
 import { responseForPasswordChange } from '@/lib/auth/session-state';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
+import { supportOperatorIdentity } from '@/lib/tenancy/support-session-rule';
 import { createTenantDb } from '@/lib/tenancy/scoped-db';
 import { resolveOrganizationEntitlements } from '@/lib/entitlements';
+import { createAssistantUsageRecorder } from '@/lib/ai/assistant-usage';
+import { createActionLedgerContext, recordProposalsTransform } from '@/lib/ai/action-ledger';
 
-// Allow headroom for multi-step tool runs.
-export const maxDuration = 60;
+// The turn itself stops at 90 s (ASK_FATHOM_TURN_TIMEOUT_MS); this leaves room to
+// finish the stream and log after the deadline.
+export const maxDuration = 120;
 
 // The text of the last couple of user messages — used to route which tool
 // domains to load (including the prior turn handles follow-ups like "do it").
-function recentUserText(messages: UIMessage[]): string {
+function recentUserText(messages: UIMessage[], count = 2): string {
   const texts: string[] = [];
-  for (let i = messages.length - 1; i >= 0 && texts.length < 2; i--) {
+  for (let i = messages.length - 1; i >= 0 && texts.length < count; i--) {
     const m = messages[i];
     if (m.role !== 'user') continue;
     const t = (m.parts ?? [])
@@ -45,8 +62,15 @@ function recentUserText(messages: UIMessage[]): string {
   }
   return texts.reverse().join(' \n ');
 }
+import {
+  ASK_FATHOM_DEMO_ERROR,
+  ASK_FATHOM_DISABLED_ERROR,
+  ASK_FATHOM_NOT_CONFIGURED_ERROR,
+  ASK_FATHOM_RATE_LIMITED_ERROR,
+} from '@/lib/ai/ask-fathom-refusals';
 
-const UNAVAILABLE = 'Ask Fathom is currently unavailable. No cached answer was used.';
+const UNAVAILABLE = UNAVAILABLE_MESSAGE;
+const NOT_CONFIGURED = ASK_FATHOM_NOT_CONFIGURED_ERROR;
 
 export async function POST(req: Request) {
   try {
@@ -74,7 +98,7 @@ async function respond(req: Request) {
   if (!userGate.ok || !orgGate.ok) {
     const retryAfter = Math.max(userGate.retryAfter, orgGate.retryAfter, 1);
     return Response.json(
-      { error: 'Too many assistant requests.' },
+      { error: ASK_FATHOM_RATE_LIMITED_ERROR },
       { status: 429, headers: { 'Retry-After': String(retryAfter) } }
     );
   }
@@ -93,15 +117,13 @@ async function respond(req: Request) {
   const tenantDb = createTenantDb(organization.id);
   // Every POST (including approval continuations) rechecks current company chat policy.
   // Requests already past this gate are not cancelled when an administrator disables chat.
-  const settings = await readAskFathomSettings(tenantDb, organization.id);
-  if (!settings) {
+  // The launcher's askFathomSettings query uses this same check, so the two cannot disagree.
+  const check = await readAskFathomAvailability(tenantDb, organization.id);
+  if (!check) {
     return Response.json({ error: UNAVAILABLE }, { status: 503 });
   }
-  if (!settings.askFathomEnabled) {
-    return Response.json(
-      { error: 'Ask Fathom chat is disabled for your company.' },
-      { status: 403 }
-    );
+  if (!check.availability.askFathomEnabled) {
+    return Response.json({ error: ASK_FATHOM_DISABLED_ERROR }, { status: 403 });
   }
 
   let messages: UIMessage[];
@@ -121,14 +143,32 @@ async function respond(req: Request) {
   } catch {
     return Response.json({ error: 'Invalid assistant messages.' }, { status: 400 });
   }
+  // Tool results in the request come from the client, not this server: drop them.
+  messages = stripClientToolResults(messages);
+  if (!messages.length) {
+    return Response.json({ error: 'Invalid assistant messages.' }, { status: 400 });
+  }
   if (messagesTooLarge(messages)) {
     return Response.json({ error: 'Assistant request is too large.' }, { status: 413 });
   }
-  if (organization.isDemo) {
-    return Response.json({ error: 'Not available in demo.' }, { status: 403 });
+  // Demo is a reason in the shared availability check; the launcher hides on the same value.
+  // The session's own organization flag stays as a second guard: the refusal never loosens.
+  if (check.availability.unavailableReason === 'DEMO_WORKSPACE' || organization.isDemo) {
+    return Response.json({ error: ASK_FATHOM_DEMO_ERROR }, { status: 403 });
   }
-  // Rechecked for every request, including approved tool continuations.
-  if (!readAIAvailability().available) {
+  // Rechecked for every request, including approved tool continuations. An unset,
+  // disabled or incomplete provider (AI_PROVIDER, AI_MODEL, provider credentials) ends here.
+  if (!check.provider.ready) {
+    logAIProviderUnavailable('ASSISTANT_PROVIDER_UNAVAILABLE', check.provider);
+    return Response.json({ error: NOT_CONFIGURED }, { status: 503 });
+  }
+  // The routed chain can also be off (SuperAdmin switch) or have every candidate
+  // at its monthly spend cap: answer with the same unavailable state before streaming.
+  if (check.routed && !check.routed.available) {
+    console.error('ASSISTANT_PROVIDER_UNAVAILABLE', {
+      reason: check.routed.reason,
+      provider: 'auto',
+    });
     return Response.json({ error: UNAVAILABLE }, { status: 503 });
   }
   const entitlements = await resolveOrganizationEntitlements(organization.id, tenantDb);
@@ -143,7 +183,11 @@ async function respond(req: Request) {
     department: session.user.department,
     status: session.user.status,
     enabledModules: entitlements.enabledModules,
+    supportSession: Boolean(actor.support || session.user.isSupportSession),
+    supportOperator: supportOperatorIdentity({ support: actor.support, session }) ?? undefined,
   };
+  // DEV-576 write ledger: approval-gated writes run once, only as proposed.
+  const ledger = createActionLedgerContext({ organizationId: organization.id, userId: ctx.userId });
 
   // SECURITY INVARIANT (AI-04): the approval gate is a UX confirmation, NOT the
   // security boundary. The client supplies the full message history including the
@@ -164,10 +208,22 @@ async function respond(req: Request) {
     )
   );
 
+  // The workspace's stored locale is the default reply language; Urdu script in the
+  // latest message, or an explicit choice of language, still wins.
+  const stored = await tenantDb.organization.findUnique({
+    where: { id: organization.id },
+    select: { locale: true, timezone: true },
+  });
+  const reply = resolveReplyLocale(recentUserText(messages, 1), stored?.locale);
   const hint = recentUserText(messages);
-  const tools = buildAssistantTools(ctx, isApprovalContinuation ? {} : { hint });
+  const assembled = buildAssistantTools(ctx, {
+    locale: reply.locale,
+    req,
+    ...(isApprovalContinuation ? {} : { hint }),
+    ledger,
+  });
   // Client approval history cannot resurrect a disabled or wrong-vertical tool.
-  if (hasUnavailableApprovedTool(messages, new Set(Object.keys(tools)))) {
+  if (hasUnavailableApprovedTool(messages, new Set(Object.keys(assembled)))) {
     return Response.json({ error: 'This action is no longer available.' }, { status: 403 });
   }
   let modelMessages;
@@ -176,35 +232,83 @@ async function respond(req: Request) {
   } catch {
     return Response.json({ error: 'Invalid assistant messages.' }, { status: 400 });
   }
+  // One turn: at most 90 s, 4 model calls (every provider attempt, retries and
+  // failovers included) and 6 tool calls.
+  const turn = createTurnBudget();
+  const tools = limitToolCalls(assembled, ASK_FATHOM_MAX_TOOL_CALLS);
+  const toolChoice = isApprovalContinuation ? 'auto' : assistantToolChoice(hint, tools);
+  const tier = assistantTurnTier({
+    latestUserText: recentUserText(messages, 1),
+    isApprovalContinuation,
+    forcedTool: toolChoice !== 'auto',
+    toolNames: Object.keys(tools),
+  });
+  // Every figure in the answer must come from this turn's tool results, the tools'
+  // earlier results in the conversation or the user's own text.
+  const evidence = new GroundingEvidence();
+  evidence.addConversation(messages);
   let ai: ReturnType<typeof createAIModel>;
   try {
-    ai = createAIModel();
+    ai = createAIModel(process.env, {
+      feature: 'ask-fathom',
+      organizationId: organization.id,
+      tier,
+      turn,
+    });
   } catch {
-    console.error('ASSISTANT_PROVIDER_UNAVAILABLE');
-    return Response.json(
-      { error: 'Ask Fathom is currently unavailable. No cached answer was used.' },
-      { status: 503 }
-    );
+    console.error('ASSISTANT_PROVIDER_UNAVAILABLE', {
+      reason: 'MODEL_CREATE_FAILED',
+      provider: check.provider.provider,
+    });
+    return Response.json({ error: UNAVAILABLE }, { status: 503 });
   }
+  const recordStep = createAssistantUsageRecorder({
+    organizationId: organization.id,
+    userId: ctx.userId,
+    db: tenantDb,
+    feature: 'ask-fathom',
+    fallback: { provider: ai.provider, model: ai.modelId },
+  });
   const result = streamText({
     model: ai.model,
-    system: assistantSystemPrompt(ctx, Object.keys(tools)),
+    system: assistantSystemPrompt(
+      { ...ctx, timeZone: stored?.timezone },
+      Object.keys(tools),
+      reply.locale,
+      reply.workspaceDefault
+    ),
     messages: modelMessages,
     // Cost control: send only the tools relevant to what the user is asking
     // about (a core read set + the matched domain), not all ~96 every request.
     // The hint is the recent user text. See buildAssistantTools / tools.ts.
     tools,
-    toolChoice: isApprovalContinuation ? 'auto' : assistantToolChoice(hint, tools),
-    // Operator actions chain resolve → act → confirm; 6 steps covers that while
-    // capping the worst-case number of (token-heavy) model round-trips per turn.
-    stopWhen: stepCountIs(6),
+    toolChoice,
+    // Each step is one model call; the routed model also spends the shared turn
+    // budget on every attempt, so a retry or failover cannot exceed it either.
+    stopWhen: stepCountIs(ASK_FATHOM_MAX_MODEL_CALLS),
+    // The router owns retries (one jittered retry, then failover); the SDK's own
+    // retries would multiply attempts past the turn budget.
+    maxRetries: 0,
+    // Hard cap on one model call's output, so a runaway answer ends as a normal
+    // finish (and is metered) instead of streaming until the turn timeout.
+    maxOutputTokens: ASK_FATHOM_MAX_OUTPUT_TOKENS,
+    onStepFinish: recordStep,
+    abortSignal: AbortSignal.any([req.signal, AbortSignal.timeout(ASK_FATHOM_TURN_TIMEOUT_MS)]),
+    // 1. Record each approval request in the write ledger before its card leaves.
+    // 2. Dosing, number grounding and language checks on every text block.
+    experimental_transform: [
+      recordProposalsTransform(ledger),
+      createAnswerGuardTransform<typeof tools>(evidence, undefined, reply.locale),
+    ],
     providerOptions: ai.providerOptions,
+    // Approvals are HMAC-signed and verified before any approved tool runs.
+    experimental_toolApprovalSecret: ledger.approvalSecret,
   });
 
   return result.toUIMessageStreamResponse({
-    onError: () => {
+    onError: (error) => {
       console.error('ASSISTANT_STREAM_FAILED');
-      return UNAVAILABLE;
+      return assistantStreamError(error);
     },
   });
 }

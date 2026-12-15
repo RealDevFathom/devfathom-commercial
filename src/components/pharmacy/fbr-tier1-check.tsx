@@ -10,6 +10,7 @@
  * answered. It is guidance, not tax advice, and says so wherever a result is
  * shown.
  */
+import { browserUuid } from '@/lib/browser-uuid';
 import { useState, type FormEvent } from 'react';
 import type { inferRouterOutputs } from '@trpc/server';
 
@@ -29,8 +30,7 @@ import type { AppRouter } from '@/server/routers/_app';
 
 type Status = inferRouterOutputs<AppRouter>['pharmacyOnboarding']['fbrTier1Status'];
 
-const labelClass =
-  'block font-mono text-[0.6875rem] font-semibold uppercase tracking-wide text-text-muted';
+const labelClass = 'block font-mono text-xs font-semibold uppercase tracking-wide text-text-muted';
 
 const dayFormat = new Intl.DateTimeFormat('en', { dateStyle: 'medium' });
 const day = (value: Date | string) => dayFormat.format(new Date(value));
@@ -143,19 +143,17 @@ export function FbrTier1Check({ initial }: { initial: Status }) {
     if (Object.keys(next).length > 0) {
       setErrors(next);
       setSaved(false);
-      event.currentTarget
-        .querySelector<HTMLElement>(`[name="${Object.keys(next)[0]}"]`)
-        ?.focus();
+      event.currentTarget.querySelector<HTMLElement>(`[name="${Object.keys(next)[0]}"]`)?.focus();
       return;
     }
-    record.mutate(answers as FbrTier1Answers);
+    record.mutate({ ...(answers as FbrTier1Answers), requestId: browserUuid() });
   }
 
   const latest = status.latest;
 
   return (
     <div className="space-y-6">
-      <SectionCard title="Not tax advice" titleLevel={2} compact>
+      <SectionCard title="Not tax advice" titleLevel={2}>
         <p className="text-sm text-text-body">{status.disclaimer}</p>
       </SectionCard>
 
@@ -258,8 +256,8 @@ export function FbrTier1Check({ initial }: { initial: Status }) {
         <form className="space-y-6" noValidate onSubmit={submit}>
           <p className="text-sm text-text-muted">
             Any confirmed criterion makes a retailer Tier-1. The turnover claim alone returns
-            “Unsure” until FBR confirms it. Choose “Not sure” or leave an amount blank rather
-            than guess.
+            “Unsure” until FBR confirms it. Choose “Not sure” or leave an amount blank rather than
+            guess.
           </p>
           {status.criteria.map((criterion) => {
             const field = FIELD_FOR[criterion.key];

@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { refundReferenceProblem } from './refund-reference';
 import { createHash } from 'node:crypto';
 
 import { Prisma } from '@/generated/prisma/client';
@@ -35,6 +36,7 @@ import {
   type PaymentCapability,
   type PaymentStatus,
 } from './payment-adapter';
+import { allocateIncrementalTaxRefundCents } from './refund-tax-allocation';
 
 /**
  * M5-L4 / C7 — refund / reversal against an original tender (`payments:refund`).
@@ -63,6 +65,7 @@ export type RefundKind = 'REFUND' | 'VOID_REVERSAL';
 
 export type RefundErrorReason =
   | 'TENDER_NOT_FOUND'
+  | 'BILL_NOT_SETTLED'
   | 'PAYMENT_NOT_FOUND'
   | 'UNSUPPORTED_PAYMENT_PROVIDER'
   | 'INVALID_AMOUNT'
@@ -91,6 +94,7 @@ export type RefundTenderInput = {
   /** Defaults to REFUND. VOID_REVERSAL is only valid for a same-day FULL reversal. */
   kind?: RefundKind;
   reason: string;
+  cardMachineRefundReference?: string;
   /** Authenticated device branch; direct engine callers fall back to actor device lookup. */
   branchId?: string;
   /** The manager co-authorizing the refund (must differ from the actor, C6). */
@@ -131,13 +135,14 @@ type LoadedTender = {
     branchId: string;
     serviceChargeTotal: Prisma.Decimal;
     deliveryFeeTotal: Prisma.Decimal;
+    roundingAdjustment: Prisma.Decimal;
     tenders: { id: string; amount: Prisma.Decimal }[];
   };
 };
 
 type RefundableCardPayment = {
   id: string;
-  provider: 'MOCK';
+  provider: 'MOCK' | 'MANUAL';
   providerRef: string | null;
 };
 
@@ -160,6 +165,11 @@ export async function refundTender(
   const kind: RefundKind = input.kind ?? 'REFUND';
   return runMoneyTransaction(db, async (tx) => {
     const reason = requireReason(input.reason);
+    const cardMachineRefundReference = input.cardMachineRefundReference?.trim() || null;
+    const referenceProblem = cardMachineRefundReference
+      ? refundReferenceProblem(cardMachineRefundReference)
+      : null;
+    if (referenceProblem) throw new RefundError(referenceProblem, 'INVALID');
     const amount = money(input.amount);
     const tipRefundAmount =
       input.tipRefundAmount === undefined ? ZERO : money(input.tipRefundAmount);
@@ -175,13 +185,27 @@ export async function refundTender(
     // unknown tender and cannot burn a key or write co-auth/payment/drawer rows.
     const branchId = await loadActorBranch(tx, input.actor.deviceId, input.branchId);
     const tender = await loadTender(tx, input.originalTenderId, branchId);
+    // Serialize concurrent refunds and tenders against this bill so Σ(refunds) cannot
+    // overshoot the tender (the bill row carries a full RLS policy, so FOR UPDATE is
+    // valid). Under that lock, only a SETTLED bill is refundable: refunding a partial
+    // tender on an OPEN bill would return money while settlement still credits it.
+    // This runs before the idempotency claim, co-authorization and every ledger write.
+    await tx.$queryRaw`SELECT id FROM restaurant_bills WHERE id = ${tender.billId} FOR UPDATE`;
+    await requireSettledBill(tx, tender.billId);
     // Reject card channels without an authoritative reversal adapter before claiming
     // an idempotency key or creating any refund-related records. The transaction is
     // still the final atomicity boundary, but this ordering also keeps non-transactional
     // callers and test doubles free of misleading residue.
     const cardPayment =
       tender.type === 'CARD' ? await requireRefundableCardPayment(tx, tender.paymentId) : null;
+    if (cardMachineRefundReference && cardPayment?.provider !== 'MANUAL') {
+      throw new RefundError(
+        'A card machine refund reference requires a MANUAL card payment.',
+        'INVALID'
+      );
+    }
     const canonicalBytes = JSON.stringify({
+      ...(cardMachineRefundReference ? { cardMachineRefundReference } : {}),
       originalTenderId: tender.id,
       amount: amount.toString(),
       tipRefundAmount: tipRefundAmount.toString(),
@@ -194,10 +218,6 @@ export async function refundTender(
       hash: createHash('sha256').update(canonicalBytes, 'utf8').digest('hex'),
     });
     if (idem.replay) return replayRefundResult(tx, idem.resultRef, idem.resultPayload);
-
-    // Serialize concurrent refunds against this bill so Σ(refunds) cannot overshoot
-    // the tender (the bill row carries a full RLS policy, so FOR UPDATE is valid).
-    await tx.$queryRaw`SELECT id FROM restaurant_bills WHERE id = ${tender.billId} FOR UPDATE`;
 
     // Cap: Σ(refunds) ≤ tender amount; Σ(tip refunds) ≤ tender tip.
     const priorRefunds = await tx.restaurantRefund.aggregate({
@@ -256,6 +276,26 @@ export async function refundTender(
       ? tenderDeliveryTotal
       : roundMoney(tenderDeliveryTotal.mul(cumulativePrincipal).div(tender.amount));
     const deliveryFeeRefundAmount = sub(cumulativeDelivery, priorDeliveryRefund);
+    // A fractional bill's largest-remainder cent is an untaxed rounding adjustment
+    // that settlement never reports as gross sales. Its share of the refund is its
+    // own component, so a full refund nets sales back to exactly zero (DEV-773).
+    const roundingShares = allocate(
+      tender.bill.roundingAdjustment,
+      tender.bill.tenders.map((row) => row.amount.mul(100).toNumber())
+    );
+    const tenderRoundingTotal = roundingShares[tenderIndex] ?? ZERO;
+    const priorRoundingRefund = money(
+      (
+        await tx.restaurantRefund.aggregate({
+          where: { originalTenderId: tender.id },
+          _sum: { roundingRefundAmount: true },
+        })
+      )._sum.roundingRefundAmount ?? ZERO
+    );
+    const cumulativeRounding = equals(cumulativePrincipal, tender.amount)
+      ? tenderRoundingTotal
+      : roundMoney(tenderRoundingTotal.mul(cumulativePrincipal).div(tender.amount));
+    const roundingIncrement = sub(cumulativeRounding, priorRoundingRefund);
 
     const frozenTaxAllocations = (
       await tx.restaurantTaxTenderAllocationSnapshot.findMany({
@@ -296,21 +336,36 @@ export async function refundTender(
           .div(tender.amount)
           .toDecimalPlaces(0, Prisma.Decimal.ROUND_HALF_UP)
           .toNumber();
-    const cumulativeTaxShares =
-      tenderTaxTotal === 0
-        ? []
-        : allocate(new Prisma.Decimal(cumulativeTaxCents).div(100), originalTaxCents);
-    const taxRefundRows = frozenTaxAllocations.map((allocation, index) => {
-      const already = sum(allocation.refundAllocations.map((row) => row.cents.toString()));
-      const cumulative = cumulativeTaxShares[index]?.mul(100) ?? ZERO;
-      return { allocation, cents: cumulative.minus(already).toNumber() };
-    });
-    if (taxRefundRows.some((row) => row.cents < 0)) {
+    const alreadyRefundedTaxCents = frozenTaxAllocations.map((allocation) =>
+      sum(allocation.refundAllocations.map((row) => row.cents.toString())).toNumber()
+    );
+    const taxRefundCents = allocateIncrementalTaxRefundCents(
+      originalTaxCents,
+      alreadyRefundedTaxCents,
+      cumulativeTaxCents
+    );
+    if (!taxRefundCents) {
       throw new RefundError('Frozen tax refund evidence is inconsistent.', 'INVALID');
     }
+    const taxRefundRows = frozenTaxAllocations.map((allocation, index) => ({
+      allocation,
+      cents: taxRefundCents[index]!,
+    }));
     const taxRefundAmount = new Prisma.Decimal(
       taxRefundRows.reduce((total, row) => total + row.cents, 0)
     ).div(100);
+    // Tax and rounding round independently, so on a tiny partial refund both can
+    // step by a cent at once. Rounding takes only what this refund has left after
+    // tax, service and delivery; a deferred cent is caught up by a later refund,
+    // because each refund books the cumulative share minus what was already refunded.
+    const unclassifiedPrincipal = sub(
+      sub(sub(amount, taxRefundAmount), serviceChargeRefundAmount),
+      deliveryFeeRefundAmount
+    );
+    const roundingRefundAmount = Prisma.Decimal.max(
+      ZERO,
+      Prisma.Decimal.min(roundingIncrement, unclassifiedPrincipal)
+    );
 
     // Processing business date (C7): the register's CURRENT business date.
     const branch = await tx.restaurantBranch.findUnique({
@@ -359,12 +414,14 @@ export async function refundTender(
 
     const refund = await tx.restaurantRefund.create({
       data: {
+        cardMachineRefundReference,
         originalTenderId: tender.id,
         billId: tender.billId,
         amount,
         tipRefundAmount,
         serviceChargeRefundAmount,
         deliveryFeeRefundAmount,
+        roundingRefundAmount,
         taxRefundAmount,
         kind,
         businessDate,
@@ -412,6 +469,7 @@ export async function refundTender(
     if (cardPayment) {
       paymentStatus = await applyCardRefund(tx, {
         payment: cardPayment,
+        cardMachineRefundReference,
         kind,
         amount,
         tipRefundAmount,
@@ -476,6 +534,7 @@ async function loadTender(tx: ScopedDb, tenderId: string, branchId: string): Pro
           branchId: true,
           serviceChargeTotal: true,
           deliveryFeeTotal: true,
+          roundingAdjustment: true,
           tenders: {
             orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
             select: { id: true, amount: true },
@@ -488,6 +547,16 @@ async function loadTender(tx: ScopedDb, tenderId: string, branchId: string): Pro
     throw new RefundError('The original tender does not exist.', 'TENDER_NOT_FOUND');
   }
   return tender as LoadedTender;
+}
+
+async function requireSettledBill(tx: ScopedDb, billId: string): Promise<void> {
+  const bill = await tx.restaurantBill.findFirst({
+    where: { id: billId, status: 'SETTLED' },
+    select: { id: true },
+  });
+  if (!bill) {
+    throw new RefundError('Only a settled bill can be refunded.', 'BILL_NOT_SETTLED');
+  }
 }
 
 async function requireOpenDrawer(
@@ -523,7 +592,7 @@ async function requireRefundableCardPayment(
   if (!payment) {
     throw new RefundError('The card payment no longer exists.', 'PAYMENT_NOT_FOUND');
   }
-  if (payment.provider !== 'MOCK') {
+  if (payment.provider !== 'MOCK' && payment.provider !== 'MANUAL') {
     throw new RefundError(
       `Refunds are not supported for the ${payment.provider} payment provider.`,
       'UNSUPPORTED_PAYMENT_PROVIDER'
@@ -538,6 +607,7 @@ async function applyCardRefund(
   tx: ScopedDb,
   input: {
     payment: RefundableCardPayment;
+    cardMachineRefundReference: string | null;
     kind: RefundKind;
     amount: Prisma.Decimal;
     tipRefundAmount: Prisma.Decimal;
@@ -550,15 +620,37 @@ async function applyCardRefund(
   }
 ): Promise<PaymentStatus> {
   const capability: PaymentCapability = input.kind === 'VOID_REVERSAL' ? 'VOID' : 'REFUND';
-  const provider = getPaymentProvider(input.payment.provider);
   const operationRef = `${input.originalTenderId}:${input.actor.deviceId}:${input.actor.idempotencyKey}`;
-  const outcome = provider.execute({
-    capability,
-    amount: input.amount,
-    tipAmount: input.tipRefundAmount,
-    operationRef,
-    priorRef: input.payment.providerRef,
-  });
+  // A MANUAL card payment was taken on the shop's own card machine: no provider API can
+  // reverse it, so the refund is RECORDED here (after the manager/owner approval the
+  // refund rules already require) and the cashier returns the money on the machine.
+  const outcome =
+    input.payment.provider === 'MANUAL'
+      ? {
+          event: {
+            capability,
+            eventType: `${capability}_MANUALLY_RECORDED`,
+            amount: input.amount,
+            providerRef: input.payment.providerRef,
+            payload: {
+              provider: 'MANUAL',
+              cardMachineRefundReference: input.cardMachineRefundReference,
+              manuallyConfirmed: true,
+              capability,
+              amount: input.amount.toString(),
+              tipAmount: input.tipRefundAmount.toString(),
+              recordedByStaffProfileId: input.actor.staffProfileId,
+              deviceId: input.actor.deviceId,
+            },
+          },
+        }
+      : getPaymentProvider('MOCK').execute({
+          capability,
+          amount: input.amount,
+          tipAmount: input.tipRefundAmount,
+          operationRef,
+          priorRef: input.payment.providerRef,
+        });
 
   // The normalized payment status: a void → VOIDED; a refund → REFUNDED once the
   // whole captured principal and tip are returned, else PARTIALLY_REFUNDED.

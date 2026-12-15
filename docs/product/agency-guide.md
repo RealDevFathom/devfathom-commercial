@@ -22,7 +22,7 @@ DevFathom gives an agency one place to run the business:
 
 DevFathom also has products for pharmacies and restaurants. They run on the same platform, but this guide covers only the agency product. Hotel features are not covered.
 
-**Your data stays private.** Each *organization* in DevFathom is kept separate from every other organization at the database level. Staff in another business cannot see your clients, projects or invoices.
+**Who can see your data?** Access to your agency’s clients, projects and invoices depends on permissions in your organization. Membership in another organization does not grant access. Authorized DevFathom staff can use an audited [support session](#5-roles-who-can-do-what) for up to 60 minutes. Your administrators receive an in-app notification when access starts. The current process does not ask for prior approval from your agency.
 
 ---
 
@@ -146,8 +146,9 @@ The table describes baseline access when the relevant modules are enabled. Custo
 - create **custom roles** with their own list of *permissions*, and
 - give or remove a permission for **one person** with a *permission override*.
 
-**DevFathom staff are separate.** The DevFathom platform team uses its own accounts and roles, which are not part of your user list. Authorized support staff can open a *support session* that acts as an active Admin in your organization. The session requires a reason and expires after at most 60 minutes.
-- Active Admins receive an in-app notification when support access starts. The current flow does not ask for customer approval; session start, launch and end are recorded in the platform audit log.
+**Support access.** DevFathom staff use separate platform accounts. An authorized support operator must give a reason before opening a *support session*. During the session, the operator can act as an administrator in your organization. Access lasts at most 60 minutes.
+
+Administrators who are active or on leave receive an in-app notification with the operator’s name, reason and expiry time. The notification informs them that access has started. It does not ask them to approve access. The platform audit log records the start, launch and end of the session.
 
 ---
 
@@ -168,9 +169,9 @@ The table describes baseline access when the relevant modules are enabled. Custo
 
 ## 7. Notes and limits
 
-- **Screenshots:** none yet. The agency test data (`seed-agency-e2e`) is a possible source, but it is **not approved** for docs screenshots. TODO(confirm): which demo organization to use. Ping Inky to wake staging before taking any. Never show logins in screenshots.
+- The guide omits screenshots until a demonstration workspace is approved. Keep customer records and sign-in details out of screenshots.
 - **Not covered here:** hotel features (out of scope), and the pharmacy and restaurant products (they have their own guides).
-- **Getting help:** **TODO(confirm):** the support contact for agency customers.
+- Confirm the contact for agency support before distributing this guide to customers.
 
 ---
 

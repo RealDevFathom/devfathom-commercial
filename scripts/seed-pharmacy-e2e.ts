@@ -38,6 +38,8 @@ const PHARMACY_E2E_ADMIN_CAPABILITIES = [
   'pharmacy:dispense',
   'pharmacy:counter',
   'pharmacy:manage',
+  // DEV-958: closing a cash shift has its own permission; the journey closes a shift as this admin.
+  'pharmacy:shift-close',
   'pharmacy:procurement',
   'pharmacy:inventory',
   'pharmacy:orders',
@@ -56,6 +58,12 @@ const STAGING_DEMO_ADMIN_SENSITIVE_CAPABILITIES = [
   'pharmacy:safety',
   'pharmacy:catalogue-review',
 ] as const;
+
+/**
+ * Licensed on the disposable lane only, for the Pharmacy screen checks under
+ * tests/e2e/screens. The staging demo package does not take them.
+ */
+const SCREEN_CHECK_MODULES = ['pharmacy-finance', 'pharmacy-reports', 'pharmacy-crm'] as const;
 
 const FIXED_AT = new Date('2026-09-01T00:00:00.000Z');
 /** Received well in the past, so nothing is blocked as UNRECEIVED. */
@@ -98,7 +106,7 @@ async function asTenant(run: (tx: Tx) => Promise<void>) {
   });
 }
 
-async function seedCatalog() {
+async function seedCatalog(options: { disposableLane: boolean }) {
   await asPlatform(async (tx) => {
     await tx.platformPackage.upsert({
       where: { id: PHARMACY_E2E.packageId },
@@ -119,7 +127,7 @@ async function seedCatalog() {
         updatedAt: FIXED_AT,
       },
     });
-    for (const key of MODULES) {
+    for (const key of options.disposableLane ? [...MODULES, ...SCREEN_CHECK_MODULES] : MODULES) {
       // Read the registry facts from the catalog so this fixture can never
       // register a module row the application disagrees with.
       const definition = moduleDefinitionForKey(key);
@@ -161,7 +169,11 @@ async function seedCatalog() {
   });
 }
 
-async function seedWorkspace(email: string, passwordHash: string) {
+async function seedWorkspace(
+  email: string,
+  passwordHash: string,
+  options: { disposableLane: boolean }
+) {
   await asPlatform(async (tx) => {
     await tx.$executeRawUnsafe(
       `SELECT set_config('app.current_organization_id', $1, true)`,
@@ -178,6 +190,10 @@ async function seedWorkspace(email: string, passwordHash: string) {
       currency: 'PKR',
       seatLimit: 10,
       activatedAt: FIXED_AT,
+      // DEV-961: the disposable browser lane signs approvers in with a password and approves with
+      // the seeded fixed PINs, which apply while the owner has the authenticator for approvals
+      // turned off. Disposable lane only: the staging demo keeps the default.
+      ...(options.disposableLane ? { requireApprovalAuthenticator: false } : {}),
     };
     await tx.organization.upsert({
       where: { id: PHARMACY_E2E.organizationId },
@@ -256,6 +272,73 @@ async function seedWorkspace(email: string, passwordHash: string) {
       where: { id: PHARMACY_E2E.adminId },
       update: user,
       create: { id: PHARMACY_E2E.adminId, ...user, createdAt: FIXED_AT, updatedAt: FIXED_AT },
+    });
+  });
+}
+
+/** DEV-621/DEV-501: returns and refunds need the signed-in manager's or owner's own PIN. */
+async function seedAdminPin() {
+  await asTenant(async (tx) => {
+    await tx.restaurantStaffProfile.upsert({
+      where: { id: PHARMACY_E2E.adminStaffProfileId },
+      update: { status: 'ACTIVE', updatedAt: FIXED_AT },
+      create: {
+        id: PHARMACY_E2E.adminStaffProfileId,
+        organizationId: PHARMACY_E2E.organizationId,
+        userId: PHARMACY_E2E.adminId,
+        displayName: 'Pharmacy Administrator',
+        status: 'ACTIVE',
+        createdAt: FIXED_AT,
+        updatedAt: FIXED_AT,
+      },
+    });
+    await tx.restaurantOperatorCredential.upsert({
+      where: { id: PHARMACY_E2E.adminPinCredentialId },
+      update: { failedAttempts: 0, lockedUntil: null, revokedAt: null },
+      create: {
+        id: PHARMACY_E2E.adminPinCredentialId,
+        organizationId: PHARMACY_E2E.organizationId,
+        staffProfileId: PHARMACY_E2E.adminStaffProfileId,
+        type: 'PIN',
+        credentialHash: hashSync(PHARMACY_E2E.adminPin, 10),
+        createdAt: FIXED_AT,
+        updatedAt: FIXED_AT,
+      },
+    });
+  });
+}
+
+/**
+ * DEV-1005: the seeded pharmacist's own staff PIN, so the counter lane can show a controlled
+ * line countersigned by a second pharmacist. Disposable lane only.
+ */
+async function seedPharmacistPin() {
+  await asTenant(async (tx) => {
+    await tx.restaurantStaffProfile.upsert({
+      where: { id: PHARMACY_E2E.pharmacistStaffProfileId },
+      update: { status: 'ACTIVE', updatedAt: FIXED_AT },
+      create: {
+        id: PHARMACY_E2E.pharmacistStaffProfileId,
+        organizationId: PHARMACY_E2E.organizationId,
+        userId: PHARMACY_E2E.pharmacistId,
+        displayName: PHARMACY_E2E.pharmacistName,
+        status: 'ACTIVE',
+        createdAt: FIXED_AT,
+        updatedAt: FIXED_AT,
+      },
+    });
+    await tx.restaurantOperatorCredential.upsert({
+      where: { id: PHARMACY_E2E.pharmacistPinCredentialId },
+      update: { failedAttempts: 0, lockedUntil: null, revokedAt: null },
+      create: {
+        id: PHARMACY_E2E.pharmacistPinCredentialId,
+        organizationId: PHARMACY_E2E.organizationId,
+        staffProfileId: PHARMACY_E2E.pharmacistStaffProfileId,
+        type: 'PIN',
+        credentialHash: hashSync(PHARMACY_E2E.pharmacistPin, 10),
+        createdAt: FIXED_AT,
+        updatedAt: FIXED_AT,
+      },
     });
   });
 }
@@ -340,12 +423,15 @@ async function seedStagingDemoSensitiveGrants() {
   );
 }
 
-/** Staging demo only: a Pharmacist (dispense + catalogue review, explicit grants; never `*`). */
+/**
+ * A Pharmacist (dispense + catalogue review, explicit grants; never `*`). Seeded for the
+ * staging demo and, since DEV-497, for the browser lane that proves each role's landing.
+ */
 const STAGING_DEMO_PHARMACIST = {
-  roleId: 'role_pharmacy_counter_e2e_pharmacist',
-  userId: 'user_pharmacy_counter_e2e_pharmacist',
-  email: 'pharmacist.counter@pharmacy-counter-e2e.devfathom.invalid',
-  assignmentId: 'pba_pharmacy_counter_e2e_pharmacist',
+  roleId: PHARMACY_E2E.pharmacistRoleId,
+  userId: PHARMACY_E2E.pharmacistId,
+  email: PHARMACY_E2E.pharmacistEmail,
+  assignmentId: PHARMACY_E2E.pharmacistAssignmentId,
   capabilities: ['pharmacy:dispense', 'pharmacy:catalogue-review'] as const,
 };
 
@@ -458,6 +544,8 @@ async function seedCashier(passwordHash: string) {
     // new ones.
     for (const [id, capability] of [
       [PHARMACY_E2E.cashierCounterPermissionId, 'pharmacy:counter'],
+      // DEV-958: this cashier closes their own shift, which now needs its own permission.
+      [PHARMACY_E2E.cashierShiftClosePermissionId, 'pharmacy:shift-close'],
       [PHARMACY_E2E.cashierOrdersPermissionId, 'pharmacy:orders'],
     ] as const) {
       const existing = await tx.organizationRolePermission.findFirst({
@@ -515,6 +603,106 @@ async function seedCashier(passwordHash: string) {
   });
 }
 
+/**
+ * DEV-751: the procedures (SOP) team for the browser lane — a manager who sets procedures up and
+ * a pharmacist who does them, each on their own role with explicit grants (never `*`) and an
+ * active assignment to the seeded branch. Nothing about procedures themselves is seeded: the spec
+ * turns them on through the same API the setup screen calls.
+ */
+async function seedSopTeam(passwordHash: string) {
+  const sop = PHARMACY_E2E.sop;
+  await asTenant(async (tx) => {
+    for (const member of [
+      {
+        roleId: sop.managerRoleId,
+        roleKey: 'sop-e2e-manager',
+        roleName: 'Procedures Manager',
+        capabilities: sop.managerCapabilities,
+        userId: sop.managerId,
+        email: sop.managerEmail,
+        name: 'Procedures Manager E2E',
+        assignmentId: sop.managerAssignmentId,
+      },
+      {
+        roleId: sop.pharmacistRoleId,
+        roleKey: 'sop-e2e-pharmacist',
+        roleName: 'Procedures Pharmacist',
+        capabilities: sop.pharmacistCapabilities,
+        userId: sop.pharmacistId,
+        email: sop.pharmacistEmail,
+        name: 'Procedures Pharmacist E2E',
+        assignmentId: sop.pharmacistAssignmentId,
+      },
+    ]) {
+      const role = await tx.organizationRole.upsert({
+        where: {
+          organizationId_key: { organizationId: PHARMACY_E2E.organizationId, key: member.roleKey },
+        },
+        update: { name: member.roleName },
+        create: {
+          id: member.roleId,
+          organizationId: PHARMACY_E2E.organizationId,
+          key: member.roleKey,
+          name: member.roleName,
+          isSystem: false,
+          createdAt: FIXED_AT,
+          updatedAt: FIXED_AT,
+        },
+      });
+      for (const capability of member.capabilities) {
+        await tx.organizationRolePermission.upsert({
+          where: { organizationRoleId_capability: { organizationRoleId: role.id, capability } },
+          update: { effect: 'ALLOW' },
+          create: {
+            organizationId: PHARMACY_E2E.organizationId,
+            organizationRoleId: role.id,
+            capability,
+            effect: 'ALLOW',
+          },
+        });
+      }
+      await tx.organizationRolePermission.deleteMany({
+        where: { organizationRoleId: role.id, capability: { in: ['*', 'pharmacy:*', 'sop:*'] } },
+      });
+      const user = {
+        organizationId: PHARMACY_E2E.organizationId,
+        organizationRoleId: role.id,
+        name: member.name,
+        email: member.email,
+        password: passwordHash,
+        role: 'EMPLOYEE' as const,
+        department: 'LEADERSHIP',
+        title: member.roleName,
+        status: 'ACTIVE' as const,
+      };
+      await tx.user.upsert({
+        where: { id: member.userId },
+        update: user,
+        create: { id: member.userId, ...user, createdAt: FIXED_AT, updatedAt: FIXED_AT },
+      });
+      await tx.pharmacyBranchAssignment.upsert({
+        where: {
+          organizationId_branchId_userId: {
+            organizationId: PHARMACY_E2E.organizationId,
+            branchId: PHARMACY_E2E.branchId,
+            userId: member.userId,
+          },
+        },
+        update: { active: true },
+        create: {
+          id: member.assignmentId,
+          organizationId: PHARMACY_E2E.organizationId,
+          branchId: PHARMACY_E2E.branchId,
+          userId: member.userId,
+          active: true,
+          createdAt: FIXED_AT,
+          updatedAt: FIXED_AT,
+        },
+      });
+    }
+  });
+}
+
 type MedicineSeed = {
   id: string;
   name: string;
@@ -524,6 +712,8 @@ type MedicineSeed = {
   presentation: string;
   dosageForm: string;
   rx: boolean;
+  /** DEV-1005: the counter lane's controlled capsule. */
+  controlled?: boolean;
   packLevels: Array<{ id: string; level: 'BOX' | 'STRIP' | 'UNIT'; unitsPerParent: number }>;
   barcode?: string;
   alias?: string;
@@ -534,8 +724,35 @@ type MedicineSeed = {
   onHandUnits: number;
 };
 
+/**
+ * DEV-1005: the controlled capsule is disposable-lane data only; the staging demo seed (which
+ * shares this script) never gets a controlled medicine.
+ */
+const SEED_CONTROLLED = process.env.STAGING_DEMO_SEED !== '1';
+
 function medicineSeeds(): MedicineSeed[] {
-  const { otc, syrup, rx } = PHARMACY_E2E.medicines;
+  const { otc, syrup, rx, controlled } = PHARMACY_E2E.medicines;
+  const controlledSeed: MedicineSeed = {
+    id: controlled.id,
+    name: controlled.name,
+    strength: controlled.strength,
+    presentationId: controlled.presentationId,
+    presentation: controlled.presentation,
+    dosageForm: 'Capsule',
+    rx: true,
+    controlled: true,
+    packLevels: [
+      { id: controlled.packLevelIds.box, level: 'BOX', unitsPerParent: 1 },
+      { id: controlled.packLevelIds.strip, level: 'STRIP', unitsPerParent: 2 },
+      { id: controlled.packLevelIds.unit, level: 'UNIT', unitsPerParent: 10 },
+    ],
+    batchId: controlled.batchId,
+    batchNumber: controlled.batchNumber,
+    barcode: controlled.gtin,
+    unitsPerPack: controlled.unitsPerPack,
+    printedMrpMinor: controlled.printedMrpMinor,
+    onHandUnits: controlled.onHandUnits,
+  };
   return [
     {
       id: otc.id,
@@ -597,6 +814,7 @@ function medicineSeeds(): MedicineSeed[] {
       printedMrpMinor: rx.printedMrpMinor,
       onHandUnits: rx.onHandUnits,
     },
+    ...(SEED_CONTROLLED ? [controlledSeed] : []),
   ];
 }
 
@@ -626,7 +844,7 @@ async function seedMedicines() {
         rx: seed.rx,
         otc: !seed.rx,
         restricted: false,
-        controlled: false,
+        controlled: seed.controlled ?? false,
         highAlert: false,
         lasa: false,
         coldChain: false,
@@ -861,6 +1079,65 @@ async function seedStock() {
   }
 }
 
+/**
+ * Rows the Pharmacy screen checks (tests/e2e/screens) read but cannot remove again: the tax
+ * profile versions and the controlled register are retained records, so a spec cannot delete
+ * them in its own teardown. They belong to the seeded administrator and are idempotent.
+ */
+async function seedScreenCheckRecords() {
+  const { organizationId, branchId, adminId, pharmacistId, medicines } = PHARMACY_E2E;
+  await asTenant(async (tx) => {
+    for (const [version, from, to] of [
+      [1, '2026-01-01', '2026-02-01'],
+      [2, '2026-02-01', null],
+    ] as const) {
+      await tx.$executeRawUnsafe(
+        `INSERT INTO pharmacy_tax_profile_versions
+          (id, "organizationId", "branchId", "versionNumber", name, status, "effectiveFrom",
+           "effectiveTo", "approvalReference", "approvedAt", "approvedByUserId", "idempotencyKey")
+         VALUES ($1, $2, $3, $4, $5, 'PUBLISHED', $6::date, $7::date, $8, $6::date, $9, $1)
+         ON CONFLICT ("organizationId", "idempotencyKey") DO NOTHING`,
+        `tax-profile-s3-${version}`,
+        organizationId,
+        branchId,
+        version,
+        `Synthetic profile ${version}`,
+        from,
+        to,
+        `Synthetic approval ${version}`,
+        adminId
+      );
+    }
+    await tx.$executeRawUnsafe(`SELECT set_config('app.current_user_id', $1, true)`, adminId);
+    await tx.$executeRawUnsafe(
+      `INSERT INTO pharmacy_controlled_register_entries
+         (id, "organizationId", "branchId", serial, "entryKind", "medicineId", "inventoryLotId",
+          "stockMovementId", "batchNumber", "quantityCanonicalUnits", "balanceDelta", "runningBalance",
+          "recordedByUserId", "witnessedByUserId", "counterpartyName", "createdAt")
+       SELECT $1, $2, $3,
+         (SELECT COALESCE(max(serial), 0) + 1 FROM pharmacy_controlled_register_entries
+          WHERE "organizationId" = $2 AND "branchId" = $3),
+         'PURCHASE', $4, m."inventoryLotId", m.id, $5, m."quantityUnits", m."quantityUnits",
+         pharmacy_controlled_stock_for_register($2, $3, m."inventoryLotId"),
+         $6, $7, 'Synthetic S5 Supplier', TIMESTAMP '2026-06-15 10:30:00'
+       FROM pharmacy_stock_movements m JOIN pharmacy_inventory_lots l
+         ON l."organizationId" = m."organizationId" AND l.id = m."inventoryLotId"
+       WHERE m."organizationId" = $2 AND m."branchId" = $3 AND m.kind = 'RECEIPT'
+         AND l."manufacturingBatchId" = $8
+       ORDER BY m.id LIMIT 1
+       ON CONFLICT (id) DO NOTHING`,
+      'register_entry_s5_purchase',
+      organizationId,
+      branchId,
+      medicines.controlled.id,
+      medicines.controlled.batchNumber,
+      adminId,
+      pharmacistId,
+      medicines.controlled.batchId
+    );
+  });
+}
+
 async function seedPrescription() {
   const rx = PHARMACY_E2E.medicines.rx;
   await asTenant(async (tx) => {
@@ -960,6 +1237,62 @@ async function seedPrescription() {
   });
 }
 
+// These sales are subject to retention. Seed them once in the disposable S22 lane,
+// where they are removed with the database, never by bypassing retention.
+async function seedSubstitutionScreen() {
+  const dbUrl = resolvePharmacyE2eDatabaseUrl();
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(new URL(dbUrl).hostname)) {
+    throw new Error('The substitution screen fixtures require loopback PostgreSQL.');
+  }
+  const {
+    branchId,
+    adminId,
+    medicines: { rx },
+  } = PHARMACY_E2E;
+  await asTenant(async (tx) => {
+    for (const [suffix, receiptNumber] of [
+      ['issued', 220022],
+      ['unissued', null],
+    ] as const) {
+      const sale = `sale_s22_${suffix}`;
+      const line = `line_s22_${suffix}`;
+      await tx.$executeRawUnsafe(
+        `INSERT INTO pharmacy_sales (id, "branchId", "createdByUserId", "receiptNumber", "createdAt", "updatedAt")
+       VALUES ($1, $2, $3, $4, '2026-11-01 08:15:00', NOW()) ON CONFLICT (id) DO NOTHING`,
+        sale,
+        branchId,
+        adminId,
+        receiptNumber
+      );
+      await tx.$executeRawUnsafe(
+        `INSERT INTO pharmacy_sale_lines
+         (id, "branchId", "saleId", "medicineId", "presentationId", "packLevelId", "saleUnit", quantity,
+          "canonicalUnitsPerSaleUnit", "canonicalUnits", "unitPriceMinor", "grossMinor", "proRataCeilingMinor",
+          "unitCostMinor", "prescriptionLineId", "prescriptionPatientId", "idempotencyKey")
+       VALUES ($1, $2, $3, $4, $5, $6, 'STRIP', 1, 10, 10, 500, 500, 500, 250, $7, $8, $1)
+       ON CONFLICT (id) DO NOTHING`,
+        line,
+        branchId,
+        sale,
+        rx.id,
+        rx.presentationId,
+        rx.packLevelIds.strip,
+        rx.prescriptionLineId,
+        PHARMACY_E2E.patientId
+      );
+      await tx.$executeRawUnsafe(
+        `INSERT INTO pharmacy_pharmacist_review_items
+         (id, "prescriptionLineId", "saleLineId", "requestedByUserId") VALUES ($1, $2, $3, $4)
+       ON CONFLICT (id) DO NOTHING`,
+        `review_s22_${suffix}`,
+        rx.prescriptionLineId,
+        line,
+        adminId
+      );
+    }
+  });
+}
+
 async function main() {
   try {
     const [role] = await prisma.$queryRaw<
@@ -982,17 +1315,24 @@ async function main() {
     const email = process.env.PHARMACY_E2E_ADMIN_EMAIL!.trim().toLowerCase();
     const passwordHash = hashSync(process.env.PHARMACY_E2E_ADMIN_PASSWORD!, 10);
 
-    await seedCatalog();
-    await seedWorkspace(email, passwordHash);
+    await seedCatalog({ disposableLane: !stagingDemo });
+    await seedWorkspace(email, passwordHash, { disposableLane: !stagingDemo });
+    await seedAdminPin();
     await seedBranch();
     await seedCashier(passwordHash);
+    // DEV-497: the browser lane signs in as cashier, pharmacist and owner.
+    await seedStagingDemoPharmacist(passwordHash);
+    if (!stagingDemo) await seedPharmacistPin();
+    // DEV-751: the procedures lane signs in as a separate manager and pharmacist.
+    if (!stagingDemo) await seedSopTeam(passwordHash);
     await seedMedicines();
     await seedStock();
     await seedPrescription();
-    if (stagingDemo) {
-      await seedStagingDemoSensitiveGrants();
-      await seedStagingDemoPharmacist(passwordHash);
+    if (!stagingDemo) {
+      await seedScreenCheckRecords();
+      await seedSubstitutionScreen();
     }
+    if (stagingDemo) await seedStagingDemoSensitiveGrants();
 
     console.log('Pharmacy counter E2E seed complete.');
   } finally {

@@ -24,7 +24,28 @@ const priorCatalogDigests = {
   AGENCY: '54e0ca2cb112bd14c7bde79c1aba7ceeb7875fc51c5a0e5dd05c0db326440769',
   RESTAURANT: '94d6616c691e680b51b340e75547478e5fdd98e9aa208efc12ce64670dc950a7',
   // QA-130: canonical capability names and explicit Owner report grants.
-  PHARMACY: '72ac46b3a8e9809a563bdb02d78774b4ba26260780dd1700992fd656ef092ff8',
+  // DEV-751: generic sop:* actions in the pharmacy capability catalog and the
+  // appended pharmacy SOP role-template grants, on top of #247's explicit
+  // pharmacy:safety grants (Owner template, bootstrap admin). The pin was
+  // already stale on develop before either change. If DEV-739 (#1413) lands
+  // later, it recomputes this pin with its day-close change and names it here.
+  // DEV-17 (#994): pharmacy:procurement-approve on the Manager and Owner /
+  // Operator templates; the hashed catalog data differs only by those grants.
+  // DEV-509 (#1071): the procurement, dispensing, safety and CRM module route
+  // prefixes now name existing pages; the hashed data differs only by those four.
+  // DEV-519 (#1082): the Finance role template also grants reports:operational.
+  // DEV-622 (#1241): the opt-in "Pharmacist and cashier" role template (with its
+  // description); no existing template changes.
+  // DEV-505 (#1277): pharmacy:inventory on the Manager template; the hashed data
+  // differs only by that one grant.
+  // DEV-19 (#1012): pharmacy:catalogue-edit in the pharmacy capability catalog
+  // and on the Owner / Operator template; the hashed data differs only by those.
+  // DEV-969: exact finance:read and finance:manage grants on Finance and Owner / Operator.
+  // DEV-958: pharmacy:shift-close in the capability catalog and on the Manager, Cashier,
+  // Owner / Operator and Pharmacist and cashier templates; the hashed data differs only by those.
+  // QA pack 08: sop:complete and sop:verify on the Pharmacist and cashier template; the hashed
+  // data differs only by those two grants.
+  PHARMACY: '2206630ab05458a2b6d0101d3281ab662b363211d88eed484bea5b7efe7c3f82',
 };
 
 const property = {

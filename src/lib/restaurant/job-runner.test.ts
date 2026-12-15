@@ -21,6 +21,7 @@ import {
 } from '@/lib/restaurant/job-runner';
 
 type Row = Record<string, unknown>;
+const FIELD_MAX_ATTEMPTS = Symbol('RestaurantJob.maxAttempts');
 
 function applyData(target: Row, data: Row): void {
   for (const [key, value] of Object.entries(data)) {
@@ -42,7 +43,14 @@ function applyData(target: Row, data: Row): void {
 function matchWhere(row: Row, where: Row): boolean {
   for (const [key, cond] of Object.entries(where)) {
     if (cond && typeof cond === 'object' && !(cond instanceof Date)) {
-      if ('lt' in cond) {
+      if ('gte' in cond) {
+        const compared = cond.gte === FIELD_MAX_ATTEMPTS ? row.maxAttempts : cond.gte;
+        if (!((row[key] as number) >= (compared as number))) return false;
+      } else if ('lt' in cond) {
+        if (cond.lt === FIELD_MAX_ATTEMPTS) {
+          if (!((row[key] as number) < (row.maxAttempts as number))) return false;
+          continue;
+        }
         const current = row[key] as Date | null | undefined;
         if (!(current instanceof Date) || !(current < (cond as { lt: Date }).lt)) return false;
       } else if ('not' in cond) {
@@ -64,9 +72,23 @@ function createJobDb(seed: Row[] = []) {
   const jobs = new Map<string, Row>();
   const executions: Row[] = [];
   let seq = 0;
+  let cursor = 0;
   for (const row of seed) jobs.set(row.id as string, { ...row });
 
   const restaurantJob = {
+    findFirst: async ({ where }: { where: { idempotencyKey: string } }) => {
+      const row = [...jobs.values()].find(
+        (candidate) => candidate.idempotencyKey === where.idempotencyKey
+      );
+      return row ? { ...row } : null;
+    },
+    create: async ({ data }: { data: Row }) => {
+      const id = `job_${(seq += 1)}`;
+      const row = { id, createdAt: T0, ...data };
+      jobs.set(id, row);
+      return { ...row };
+    },
+    fields: { maxAttempts: FIELD_MAX_ATTEMPTS },
     findUnique: async ({ where }: { where: { id: string } }) => {
       const row = jobs.get(where.id);
       return row ? { ...row } : null;
@@ -96,8 +118,16 @@ function createJobDb(seed: Row[] = []) {
   };
 
   const db = {
+    pharmacySopSite: { findMany: async () => [] },
     $transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(db),
+    // Producer savepoints (SAVEPOINT / RELEASE / ROLLBACK TO) are no-ops here.
+    $executeRaw: async () => 0,
     $queryRaw: async (sql: { values: unknown[]; strings?: readonly string[] }) => {
+      // Persistent SOP-escalation traversal cursor upsert (tagged-template call,
+      // so the first argument is the TemplateStringsArray itself).
+      if (Array.isArray(sql) && (sql as readonly string[]).join('').includes('ON CONFLICT')) {
+        return [{ position: BigInt(cursor++) }];
+      }
       const now = sql.values[0] as Date;
       const typeFilter = sql.values[1] as string | undefined;
       const excludesType = sql.strings?.join('').includes('<>') ?? false;
@@ -235,6 +265,7 @@ describe('runRestaurantWorkerTick', () => {
       now: T0,
       outboxConsumers: registry,
       discoverOrganizations: async () => ['org_a', 'org_b'],
+      produceDueJobs: async () => 0,
       runInOrg: (orgId, work) => work(jobDbs[orgId]!.db),
       outboxClient: (orgId) => outboxDbs[orgId]!.db,
     });
@@ -250,6 +281,80 @@ describe('runRestaurantWorkerTick', () => {
     expect(orgB.jobs.jobs.get('b1')!.status).toBe('SUCCEEDED');
   });
 
+  it('services a later tenant after a large first-tenant escalation sweep', async () => {
+    const orgA = createJobDb();
+    const orgB = createJobDb([queuedJob({ id: 'b1' })]);
+    Object.assign(orgA.db, {
+      restaurantSopEscalationPolicy: {
+        count: async () => 50,
+        findMany: async ({ skip, take }: { skip: number; take: number }) =>
+          Array.from({ length: 50 }, (_, i) => ({
+            id: `policy_${i}`,
+            scope: 'ORG',
+            branchId: null,
+            stopOnAcknowledged: false,
+            quietHoursStartMinutes: null,
+            quietHoursEndMinutes: null,
+            steps: [{ id: `step_${i}`, delayMinutes: 0 }],
+          })).slice(skip, skip + take),
+      },
+      restaurantSopOccurrence: {
+        count: async () => 100,
+        findMany: async ({ skip, take }: { skip: number; take: number }) =>
+          Array.from({ length: 100 }, (_, i) => ({
+            id: `occ_${i}`,
+            branchId: 'branch_1',
+            windowEndsAt: T0,
+            branch: { timezone: 'UTC' },
+            escalationEvents: [],
+          })).slice(skip, skip + take),
+      },
+    });
+    Object.assign(orgB.db, {
+      restaurantSopEscalationPolicy: { count: async () => 0, findMany: async () => [] },
+      restaurantSopOccurrence: { count: async () => 0, findMany: async () => [] },
+    });
+    const dbs = { org_a: orgA.db, org_b: orgB.db };
+
+    const result = await runRestaurantWorkerTick({
+      workerId: 'worker-1',
+      now: T0,
+      discoverOrganizations: async () => ['org_a', 'org_b'],
+      runInOrg: (orgId, work) => work(dbs[orgId as keyof typeof dbs]),
+      outboxClient: () => createOutboxDb().db,
+    });
+
+    expect(result.organizations).toBe(2);
+    expect(orgA.jobs.size).toBe(500);
+    expect(orgB.jobs.get('b1')!.status).toBe('SUCCEEDED');
+  });
+
+  it('isolates a failing escalation producer so recovery and drain still run', async () => {
+    mocks.runRestaurantJob.mockResolvedValue(undefined);
+    const orgA = createJobDb([queuedJob({ id: 'a1' })]);
+    const orgB = createJobDb([queuedJob({ id: 'b1' })]);
+    const dbs = { org_a: orgA.db, org_b: orgB.db };
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const result = await runRestaurantWorkerTick({
+      workerId: 'worker-1',
+      now: T0,
+      discoverOrganizations: async () => ['org_a', 'org_b'],
+      produceDueJobs: async () => {
+        throw new Error('sweep exploded');
+      },
+      runInOrg: (orgId, work) => work(dbs[orgId as keyof typeof dbs]),
+      outboxClient: () => createOutboxDb().db,
+    });
+
+    expect(result.organizations).toBe(2);
+    expect(result.jobs.succeeded).toBe(2);
+    expect(orgA.jobs.get('a1')!.status).toBe('SUCCEEDED');
+    expect(orgB.jobs.get('b1')!.status).toBe('SUCCEEDED');
+    expect(consoleError).toHaveBeenCalledTimes(2);
+    consoleError.mockRestore();
+  });
+
   it('settles a failing handler as a retry and records the execution', async () => {
     mocks.runRestaurantJob.mockRejectedValue(new Error('handler exploded'));
     const org = createJobDb([queuedJob({ id: 'j1' })]);
@@ -258,6 +363,7 @@ describe('runRestaurantWorkerTick', () => {
       workerId: 'worker-1',
       now: T0,
       discoverOrganizations: async () => ['org_a'],
+      produceDueJobs: async () => 0,
       runInOrg: (_orgId, work) => work(org.db),
       outboxClient: () => createOutboxDb().db,
     });
@@ -288,6 +394,7 @@ describe('runRestaurantWorkerTick', () => {
       workerId: 'worker-1',
       now: T0,
       discoverOrganizations: async () => ['org_a'],
+      produceDueJobs: async () => 0,
       runInOrg: (_orgId, work) => work(org.db),
       outboxClient: () => createOutboxDb().db,
     });
@@ -313,6 +420,7 @@ describe('runRestaurantWorkerTick', () => {
       workerId: 'worker-1',
       now: T0,
       discoverOrganizations: async () => ['org_a'],
+      produceDueJobs: async () => 0,
       runInOrg: (_orgId, work) => work(org.db),
       outboxClient: () => createOutboxDb().db,
     });
@@ -323,6 +431,43 @@ describe('runRestaurantWorkerTick', () => {
     expect(result.jobs.succeeded).toBe(1);
     expect(org.jobs.get('j_stale')!.status).toBe('SUCCEEDED');
   });
+
+  it.each([3, 4])(
+    'does not dispatch a stale job with %i attempts against a budget of 3',
+    async (attempts) => {
+      const abandoned = {
+        status: 'RUNNING',
+        claimedAt: new Date(T0.getTime() - 60 * 60_000),
+        claimedBy: 'dead-worker',
+      };
+      const org = createJobDb([
+        queuedJob({ ...abandoned, id: 'exhausted', attempts, maxAttempts: 3 }),
+        queuedJob({ ...abandoned, id: 'retryable', attempts: 1, maxAttempts: 2 }),
+      ]);
+
+      const result = await runRestaurantWorkerTick({
+        workerId: 'worker-1',
+        now: T0,
+        discoverOrganizations: async () => ['org_a'],
+        produceDueJobs: async () => 0,
+        runInOrg: (_orgId, work) => work(org.db),
+        outboxClient: () => createOutboxDb().db,
+      });
+
+      expect(result.recovered).toBe(2);
+      expect(result.jobs).toMatchObject({ claimed: 1, succeeded: 1 });
+      expect(mocks.runRestaurantJob).toHaveBeenCalledTimes(1);
+      expect(org.jobs.get('exhausted')).toMatchObject({
+        status: 'DEAD',
+        attempts,
+        claimedAt: null,
+        claimedBy: null,
+      });
+      expect(org.jobs.get('retryable')).toMatchObject({ status: 'SUCCEEDED', attempts: 2 });
+      expect(org.executions).toHaveLength(1);
+      expect(org.executions[0]!.jobId).toBe('retryable');
+    }
+  );
 
   it('stops before doing work when the signal is already aborted', async () => {
     const discover = vi.fn(async () => ['org_a']);
@@ -335,12 +480,66 @@ describe('runRestaurantWorkerTick', () => {
       now: T0,
       signal: controller.signal,
       discoverOrganizations: discover,
+      produceDueJobs: async () => 0,
       runInOrg: runInOrg as never,
       outboxClient: () => createOutboxDb().db,
     });
 
     expect(result.organizations).toBe(0);
     expect(runInOrg).not.toHaveBeenCalled();
+  });
+
+  it('produces and drains an escalation job when the tenant queue starts empty', async () => {
+    const org = createJobDb();
+    Object.assign(org.db, {
+      restaurantSopEscalationPolicy: {
+        count: async () => 1,
+        findMany: async () => [
+          {
+            id: 'policy_1',
+            scope: 'BRANCH',
+            branchId: 'branch_1',
+            stopOnAcknowledged: false,
+            quietHoursStartMinutes: null,
+            quietHoursEndMinutes: null,
+            steps: [{ id: 'step_1', delayMinutes: 0 }],
+          },
+        ],
+      },
+      restaurantSopOccurrence: {
+        count: async () => 1,
+        findMany: async () => [
+          {
+            id: 'occ_1',
+            branchId: 'branch_1',
+            windowEndsAt: T0,
+            branch: { timezone: 'UTC' },
+            escalationEvents: [],
+          },
+        ],
+      },
+    });
+
+    expect(org.jobs.size).toBe(0);
+    const result = await runRestaurantWorkerTick({
+      workerId: 'worker-1',
+      now: T0,
+      discoverOrganizations: async () => ['org_with_due_occurrence'],
+      runInOrg: (_orgId, work) => work(org.db),
+      outboxClient: () => createOutboxDb().db,
+    });
+
+    expect(result.jobs).toMatchObject({ claimed: 1, succeeded: 1 });
+    expect(mocks.runRestaurantJob).toHaveBeenCalledWith(
+      expect.objectContaining({ job: expect.objectContaining({ type: 'sop.runEscalation' }) })
+    );
+    expect([...org.jobs.values()]).toEqual([
+      expect.objectContaining({
+        type: 'sop.runEscalation',
+        idempotencyKey: 'sop-escalation:occ_1:policy_1:step_1',
+        status: 'SUCCEEDED',
+      }),
+    ]);
   });
 });
 
@@ -355,6 +554,7 @@ describe('runRestaurantWorker (daemon loop)', () => {
       maxTicks: 3,
       sleep,
       discoverOrganizations: async () => [],
+      produceDueJobs: async () => 0,
       onTick: (tick) => ticks.push(tick),
     });
 
@@ -375,6 +575,7 @@ describe('runRestaurantWorker (daemon loop)', () => {
       signal: controller.signal,
       sleep,
       discoverOrganizations: async () => [],
+      produceDueJobs: async () => 0,
       onTick: () => controller.abort(),
     });
 

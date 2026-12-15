@@ -52,19 +52,37 @@ const input = {
 let attempts: PharmacyCampaignDispatchAttempt[];
 let events: PharmacyCampaignDeliveryEvent[];
 let optedOut: boolean;
+let templateBody: string;
+let catalog: string[];
 let failPersist: boolean;
 let transaction: MarketingTransaction;
 let db: ScopedDb;
 let index: number;
+let policyRow: Record<string, unknown> | null;
+let accountEvents: Array<{
+  field: string;
+  event: string;
+  severity: string;
+  restrictedUntil: Date | null;
+}>;
 beforeEach(() => {
+  accountEvents = [];
   attempts = [];
   events = [];
   optedOut = false;
+  templateBody = 'Store update. Reply STOP.';
+  catalog = [];
   failPersist = false;
   index = 0;
+  policyRow = null;
   const capture = { id: 'capture-a', customerId: 'customer-a', campaignId: 'campaign-a' };
   db = {
     $queryRaw: vi.fn().mockResolvedValue([{ id: 'p', patientId: 'p' }]),
+    pharmacyMarketingSendPolicy: { findUnique: async () => policyRow },
+    pharmacyWhatsAppAccountEvent: {
+      findFirst: async ({ where }: { where: { field: string } }) =>
+        accountEvents.find((row) => row.field === where.field) ?? null,
+    },
     pharmacyCampaignCapture: {
       findMany: async () => [capture],
       findFirst: async () => capture,
@@ -95,9 +113,14 @@ beforeEach(() => {
         frequencyCap: { max: 1, windowDays: 7 },
       }),
     },
+    medicine: {
+      findMany: async () => catalog.map((productName) => ({ productName, brandName: null })),
+    },
+    medicineAlias: { findMany: async () => [] },
+    ingredient: { findMany: async () => [] },
     pharmacyMarketingTemplate: {
       findFirst: async () => ({
-        body: 'Store update. Reply STOP.',
+        body: templateBody,
         approvedByUserId: 'owner-a',
         approvedAt: now,
       }),
@@ -162,6 +185,32 @@ it('persists one attempt under double dispatch and replay', async () => {
   expect(events.map((e) => e.state)).toEqual(['PROVIDER_ACCEPTED', 'DELIVERED']);
   expect(history).toMatchObject({ mode: 'SANDBOX', accepted: 1, delivered: 1 });
 });
+it('blocks a captured campaign before reserving an attempt if the catalogue changed', async () => {
+  templateBody = 'Visit our store for Glo w-max. Reply STOP.';
+  catalog = ['Glowmax Cream 30g'];
+  await expect(dispatchSandboxCampaign(transaction, input, now)).rejects.toMatchObject({
+    subject: 'MARKETING_CAMPAIGN',
+    subjectId: 'campaign-a',
+    result: { outcome: 'BLOCK' },
+  });
+  expect(attempts).toHaveLength(0);
+  expect(events).toHaveLength(0);
+});
+it('auto-pauses dispatch while a WhatsApp account block is active, before any attempt', async () => {
+  accountEvents = [
+    {
+      field: 'account_update',
+      event: 'ACCOUNT_RESTRICTION',
+      severity: 'BLOCK',
+      restrictedUntil: new Date(now.getTime() + 86_400_000),
+    },
+  ];
+  await expect(dispatchSandboxCampaign(transaction, input, now)).rejects.toThrow(
+    'Marketing sends are paused'
+  );
+  expect(attempts).toHaveLength(0);
+  expect(events).toHaveLength(0);
+});
 it('only a confirmed rejection allows a new request-key retry', async () => {
   await dispatchSandboxCampaign(transaction, { ...input, outcome: 'REJECTED' }, now);
   await dispatchSandboxCampaign(transaction, { ...input, retry: true }, now); // same key is replay
@@ -198,6 +247,21 @@ it('persists STOP suppression without calling the adapter', async () => {
   const result = await dispatchSandboxCampaign(transaction, input, now);
   expect(result).toMatchObject({ attempted: 0, suppressed: 1, accepted: 0 });
   expect(events[0]).toMatchObject({ state: 'SUPPRESSED', reason: 'OPTED_OUT' });
+});
+it('suppresses dispatch without calling the adapter while sending is auto-paused', async () => {
+  policyRow = { pausedAt: now, pauseReason: 'QUALITY_DROP' };
+  const result = await dispatchSandboxCampaign(transaction, input, now);
+  expect(result).toMatchObject({ attempted: 0, suppressed: 1, accepted: 0 });
+  expect(events).toEqual([
+    expect.objectContaining({ state: 'SUPPRESSED', reason: 'MARKETING_PAUSED' }),
+  ]);
+});
+it('closes the dispatch window inside the organization policy quiet hours', async () => {
+  policyRow = { quietStartHour: 11, quietEndHour: 13 };
+  await dispatchSandboxCampaign(transaction, input, now);
+  expect(events).toEqual([
+    expect.objectContaining({ state: 'SUPPRESSED', reason: 'WINDOW_CLOSED' }),
+  ]);
 });
 it('retains contradictory evidence regardless of callback ordering', () => {
   const rows = [

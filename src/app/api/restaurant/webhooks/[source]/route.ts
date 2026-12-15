@@ -1,10 +1,17 @@
+import { readBoundedBody } from '@/lib/http/read-bounded-body';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
 import type { Prisma } from '@/generated/prisma/client';
 import { clientIp, rateLimit } from '@/lib/rate-limit';
-import { recordInboundWebhook, webhookEnvelopeSchema } from '@/lib/restaurant/webhook-inbox';
-import { terminalEventSchema, verifyTerminalSignature } from '@/lib/restaurant/terminal-payments';
+import {
+  recordInboundWebhook,
+  WebhookAdmissionError,
+  webhookEnvelopeSchema,
+  verifyWebhookProvider,
+} from '@/lib/restaurant/webhook-inbox';
+import { terminalEventSchema } from '@/lib/restaurant/terminal-payments';
+import { freshTerminalTimestamp } from '@/lib/restaurant/terminal-webhook-keys';
 import { requestHost, resolveExplicitOrganizationByHost } from '@/lib/tenancy/host';
 import { createTenantDb } from '@/lib/tenancy/scoped-db';
 
@@ -23,9 +30,10 @@ import { createTenantDb } from '@/lib/tenancy/scoped-db';
  * This is an UNAUTHENTICATED public endpoint (a webhook source carries no session),
  * so it is IP rate-limited and never trusts a client-supplied organization — the
  * host is the only tenant signal, and an unknown host is a flat 404 (no tenant
- * enumeration). Terminal events require `x-webhook-timestamp` and an HMAC over
- * that timestamp, the source, and the raw body, and are rejected outside ±5
- * minutes. Other sources still record the M7 stub status.
+ * enumeration). All accepted sources require `x-webhook-timestamp` and an HMAC over
+ * the timestamp, source, configuration id and raw body (legacy format during
+ * changeover), and are rejected outside ±5
+ * minutes. Only providers configured for webhooks on this tenant are admitted.
  */
 
 /** A provider slug: lowercase-ish, no path traversal. */
@@ -59,6 +67,16 @@ export async function POST(
     return NextResponse.json({ error: 'Unknown webhook source.' }, { status: 404 });
   }
 
+  const timestamp = request.headers.get(TIMESTAMP_HEADER);
+  const signature = request.headers.get(SIGNATURE_HEADER);
+  if (
+    !freshTerminalTimestamp(timestamp) ||
+    !signature ||
+    !/^(?:sha256=)?[a-f0-9]{64}$/i.test(signature)
+  ) {
+    return NextResponse.json({ error: 'Invalid webhook signature.' }, { status: 401 });
+  }
+
   // Tenant resolution: explicit host only — never the DEFAULT_ORGANIZATION_ID
   // fallback, and never a client-supplied org. An unknown host is indistinguishable
   // from an absent one: a flat 404.
@@ -67,14 +85,43 @@ export async function POST(
     return NextResponse.json({ error: 'Unknown tenant.' }, { status: 404 });
   }
 
-  let rawBody: string;
+  let rawBody;
+  try {
+    rawBody = await readBoundedBody(request, 256 * 1024);
+  } catch {
+    return NextResponse.json({ error: 'Invalid webhook signature.' }, { status: 401 });
+  }
+  if (rawBody === null) return NextResponse.json({ error: 'Body too large.' }, { status: 413 });
   let body: unknown;
   try {
-    rawBody = await request.text();
-    body = JSON.parse(rawBody) as unknown;
+    body = JSON.parse(new TextDecoder().decode(rawBody)) as unknown;
   } catch {
-    return NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400 });
+    // An explicit config header can authenticate even malformed JSON.
+    body = undefined;
   }
+  const selector = z
+    .object({ eventType: z.string(), payload: z.object({ terminalId: z.string() }) })
+    .safeParse(body);
+  const providerSignature = {
+    rawBody,
+    timestamp,
+    signature,
+    configId: request.headers.get('x-webhook-config-id'),
+    terminalId:
+      selector.success && selector.data.eventType.startsWith('terminal.')
+        ? selector.data.payload.terminalId
+        : null,
+  };
+  const db = createTenantDb(organization.id);
+  try {
+    await verifyWebhookProvider(db, source.data, providerSignature);
+  } catch (error) {
+    if (error instanceof WebhookAdmissionError)
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    throw error;
+  }
+  if (body === undefined)
+    return NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400 });
 
   const parsed = webhookEnvelopeSchema.safeParse(body);
   if (!parsed.success) {
@@ -84,27 +131,28 @@ export async function POST(
     );
   }
 
-  const signature = request.headers.get(SIGNATURE_HEADER);
-  const timestamp = request.headers.get(TIMESTAMP_HEADER);
-  const terminalEvent = parsed.data.eventType?.startsWith('terminal.') ?? false;
-  if (terminalEvent && !terminalEventSchema.safeParse(parsed.data.payload).success) {
+  const terminalEvent = parsed.data.eventType?.startsWith('terminal.')
+    ? terminalEventSchema.safeParse(parsed.data.payload)
+    : null;
+  if (terminalEvent && !terminalEvent.success) {
     return NextResponse.json({ error: 'Invalid terminal event.' }, { status: 400 });
   }
-  const verificationStatus = terminalEvent
-    ? verifyTerminalSignature(source.data, rawBody, signature, timestamp)
-    : undefined;
-  // Reject before insert so a bad signature cannot occupy the event-id unique key.
-  if (terminalEvent && verificationStatus === 'FAILED') {
-    return NextResponse.json({ error: 'Invalid webhook signature.' }, { status: 401 });
+  let result;
+  try {
+    result = await recordInboundWebhook(db, {
+      source: source.data,
+      externalEventId: parsed.data.externalEventId,
+      eventType: parsed.data.eventType ?? null,
+      payload: parsed.data.payload as unknown as Prisma.InputJsonValue,
+      verificationStatus: 'VERIFIED',
+      providerSignature,
+    });
+  } catch (error) {
+    if (error instanceof WebhookAdmissionError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
+    throw error;
   }
-  const result = await recordInboundWebhook(createTenantDb(organization.id), {
-    source: source.data,
-    externalEventId: parsed.data.externalEventId,
-    eventType: parsed.data.eventType ?? null,
-    payload: parsed.data.payload as unknown as Prisma.InputJsonValue,
-    signature,
-    verificationStatus,
-  });
 
   // 202 for a freshly-accepted envelope (enqueued for processing); 200 for a
   // duplicate that was already received (idempotent, nothing enqueued).

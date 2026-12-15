@@ -1,3 +1,4 @@
+import { selectFieldControl } from '@/lib/testing/select-field';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { SubstitutionForm } from './substitution-form';
@@ -7,6 +8,7 @@ describe('SubstitutionForm', () => {
     const submit = vi.fn();
     render(
       <SubstitutionForm
+        reviewItemId="fixture-review"
         prescribed={{ id: 'original', label: 'Tablet 10mg' }}
         choices={[{ id: 'replacement', label: 'Tablet 10mg · alternate brand' }]}
         onSubmit={submit}
@@ -14,9 +16,16 @@ describe('SubstitutionForm', () => {
     );
     const button = screen.getByRole('button', { name: 'Record substitution' });
     expect(button).toBeDisabled();
-    fireEvent.change(screen.getByLabelText('Supplied presentation'), {
-      target: { value: 'replacement' },
-    });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Supplied presentation', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      {
+        target: { value: 'replacement' },
+      }
+    );
     fireEvent.change(screen.getByLabelText('Equivalence basis'), {
       target: { value: 'Same active ingredient and strength' },
     });
@@ -30,6 +39,8 @@ describe('SubstitutionForm', () => {
     fireEvent.click(button);
     expect(submit).toHaveBeenCalledWith(
       expect.objectContaining({
+        evidenceReviewItemId: 'fixture-review',
+        acknowledged: true,
         suppliedPresentationId: 'replacement',
         patientCommunication: 'Alternate brand explained',
       })

@@ -1,5 +1,7 @@
 'use client';
 
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
 import { type FormEvent, useEffect, useState } from 'react';
 
 import {
@@ -23,6 +25,7 @@ import type { TerminalRequest } from './checkout-panel';
 
 type Tender = {
   tenderId: string;
+  paymentProvider?: string | null;
   orderNumber: number;
   receiptNumber: string | null;
   type: string;
@@ -70,6 +73,7 @@ export function RefundPanel({
   const [amount, setAmount] = useState('');
   const [tipAmount, setTipAmount] = useState('0.00');
   const [reason, setReason] = useState('');
+  const [cardMachineRefundReference, setCardMachineRefundReference] = useState('');
   const [managerId, setManagerId] = useState('');
   const [managerSecret, setManagerSecret] = useState('');
   const [demoApproval, setDemoApproval] = useState<DemoApproval | null>(null);
@@ -166,6 +170,7 @@ export function RefundPanel({
 
   function selectTender(id: string) {
     setTenderId(id);
+    setCardMachineRefundReference('');
     setResult(null);
     setError(null);
     const next = tenders.find((tender) => tender.tenderId === id);
@@ -225,6 +230,9 @@ export function RefundPanel({
     }
     const approvingStaffProfileId = approval?.staffProfileId ?? managerId;
     const body = {
+      ...(selected.paymentProvider === 'MANUAL' && cardMachineRefundReference.trim()
+        ? { cardMachineRefundReference: cardMachineRefundReference.trim() }
+        : {}),
       originalTenderId: selected.tenderId,
       amount,
       ...(moneyNumber(tipAmount) ? { tipRefundAmount: tipAmount } : {}),
@@ -240,6 +248,9 @@ export function RefundPanel({
         method: 'POST',
         body,
         intent: `refund:${JSON.stringify({
+          ...(selected.paymentProvider === 'MANUAL' && cardMachineRefundReference.trim()
+            ? { cardMachineRefundReference: cardMachineRefundReference.trim() }
+            : {}),
           originalTenderId: selected.tenderId,
           amount,
           tipRefundAmount: tipAmount,
@@ -249,6 +260,7 @@ export function RefundPanel({
         })}`,
       });
       setManagerSecret('');
+      setCardMachineRefundReference('');
       setResult(receipt);
       setState('ready');
       await load();
@@ -338,7 +350,7 @@ export function RefundPanel({
           <form onSubmit={preview} className="space-y-4">
             <div className="space-y-1.5">
               <Label htmlFor="refund-tender">Settled receipt</Label>
-              <select
+              <StudioSelect
                 id="refund-tender"
                 value={tenderId}
                 onChange={(event) => selectTender(event.target.value)}
@@ -351,7 +363,7 @@ export function RefundPanel({
                     · {tender.remainingAmount} remaining
                   </option>
                 ))}
-              </select>
+              </StudioSelect>
             </div>
             {selected ? (
               <dl className="grid grid-cols-3 gap-3 rounded-md bg-surface-sunken p-3 text-sm">
@@ -389,6 +401,19 @@ export function RefundPanel({
                 />
               </div>
             </div>
+            {selected?.paymentProvider === 'MANUAL' ? (
+              <div className="space-y-1.5">
+                <Label htmlFor="refund-machine-reference">
+                  Card machine refund reference (optional)
+                </Label>
+                <Input
+                  id="refund-machine-reference"
+                  maxLength={40}
+                  value={cardMachineRefundReference}
+                  onChange={(event) => setCardMachineRefundReference(event.target.value)}
+                />
+              </div>
+            ) : null}
             <div>
               <Label htmlFor="refund-reason">Reason</Label>
               <Input

@@ -22,9 +22,16 @@
  */
 import { randomBytes } from 'node:crypto';
 
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import type { FinanceSourceKind } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import {
+  retirePharmacyRegulatoryRules,
+  seedPharmacyRegulatoryProfile,
+} from '@/lib/test-support/pharmacy-regulatory';
+
+afterEach(() => vi.useRealTimers());
 
 const TEST_DATABASE_URL = process.env.M8_TEST_RUNTIME_DATABASE_URL ?? process.env.TEST_DATABASE_URL;
 if (TEST_DATABASE_URL) process.env.DATABASE_URL = TEST_DATABASE_URL;
@@ -61,14 +68,19 @@ const EXPIRY_LATER = new Date('2027-09-01T00:00:00.000Z');
 
 type Deps = {
   withTenantDb: (typeof import('@/lib/tenancy/scoped-db'))['withTenantDb'];
+  withPlatformDb: (typeof import('@/lib/tenancy/scoped-db'))['withPlatformDb'];
   postings: typeof import('./finance-postings');
   reports: typeof import('./finance-reports');
   receipts: typeof import('./goods-receipt');
   ledger: typeof import('./stock-ledger');
   operations: typeof import('./inventory-operations');
   sales: typeof import('./sales');
+  journal: typeof import('@/lib/finance/journal');
+  statements: typeof import('./financial-statements');
 };
 let deps: Deps;
+/** Branches whose sale-gate regulatory profile is seeded, mapped to the rule-set id. */
+const regulatedBranches = new Map<string, string>();
 
 function inOrg<T>(organizationId: string, work: (db: ScopedDb) => Promise<T>): Promise<T> {
   return deps.withTenantDb(organizationId, work);
@@ -113,6 +125,21 @@ async function ensureBranch(db: ScopedDb, organizationId: string, branchId: stri
  * as a tenant would build it so RLS and every trigger apply to the fixture too.
  */
 async function fixture(organizationId: string, branchId: string, label: string): Promise<Fixture> {
+  const created = await buildFixture(organizationId, branchId, label);
+  // createSale runs the persisted regulatory gate, which needs the branch's profile.
+  if (!regulatedBranches.has(branchId))
+    regulatedBranches.set(
+      branchId,
+      await seedPharmacyRegulatoryProfile(
+        deps.withPlatformDb,
+        (work) => inOrg(organizationId, work),
+        branchId
+      )
+    );
+  return created;
+}
+
+async function buildFixture(organizationId: string, branchId: string, label: string) {
   return inOrg(organizationId, async (db) => {
     await ensureBranch(db, organizationId, branchId);
     const medicine = await db.medicine.create({
@@ -385,25 +412,40 @@ function totalFor(entry: Entry, accountCode: string, side: 'DEBIT' | 'CREDIT') {
 
 beforeAll(async () => {
   if (!TEST_DATABASE_URL) return;
-  const [scopedDb, postings, reports, receipts, ledger, operations, sales, roleGuard] =
-    await Promise.all([
-      import('@/lib/tenancy/scoped-db'),
-      import('./finance-postings'),
-      import('./finance-reports'),
-      import('./goods-receipt'),
-      import('./stock-ledger'),
-      import('./inventory-operations'),
-      import('./sales'),
-      import('@/lib/testing/rls-role-guard'),
-    ]);
-  deps = {
-    withTenantDb: scopedDb.withTenantDb,
+  const [
+    scopedDb,
     postings,
     reports,
     receipts,
     ledger,
     operations,
     sales,
+    roleGuard,
+    journal,
+    statements,
+  ] = await Promise.all([
+    import('@/lib/tenancy/scoped-db'),
+    import('./finance-postings'),
+    import('./finance-reports'),
+    import('./goods-receipt'),
+    import('./stock-ledger'),
+    import('./inventory-operations'),
+    import('./sales'),
+    import('@/lib/testing/rls-role-guard'),
+    import('@/lib/finance/journal'),
+    import('./financial-statements'),
+  ]);
+  deps = {
+    withTenantDb: scopedDb.withTenantDb,
+    withPlatformDb: scopedDb.withPlatformDb,
+    postings,
+    reports,
+    receipts,
+    ledger,
+    operations,
+    sales,
+    journal,
+    statements,
   };
   await roleGuard.assertRlsEnforcingRole(scopedDb.withPlatformDb);
   // Integrated tip (20261012120000_visibility_context_anchors): tenant rows must reference an
@@ -433,6 +475,11 @@ beforeAll(async () => {
     });
   });
 }, 120_000);
+
+afterAll(async () => {
+  if (TEST_DATABASE_URL)
+    await retirePharmacyRegulatoryRules(deps.withPlatformDb, [...regulatedBranches.values()]);
+});
 
 // ── FIN-01 — one balanced entry per event kind ──────────────────────────────
 
@@ -871,7 +918,13 @@ describeIfDatabase('FIN-01 — count adjustment', () => {
           },
         ],
       });
-      await deps.operations.approveCount(db, scopeOf(short), count.id, `count-${tag('short')}`);
+      await deps.operations.approveCount(
+        db,
+        scopeOf(short),
+        count.id,
+        `count-${tag('short')}`,
+        'Shelf recount'
+      );
       return deps.postings.postCountAdjustmentEntry(db, scopeOf(short), {
         countLineId: count.lines[0]!.id,
         at: LATER,
@@ -901,7 +954,13 @@ describeIfDatabase('FIN-01 — count adjustment', () => {
           },
         ],
       });
-      await deps.operations.approveCount(db, scopeOf(over), count.id, `count-${tag('over')}`);
+      await deps.operations.approveCount(
+        db,
+        scopeOf(over),
+        count.id,
+        `count-${tag('over')}`,
+        'Shelf recount'
+      );
       return deps.postings.postCountAdjustmentEntry(db, scopeOf(over), {
         countLineId: count.lines[0]!.id,
         at: LATER,
@@ -933,7 +992,13 @@ describeIfDatabase('FIN-01 — count adjustment', () => {
           },
         ],
       });
-      await deps.operations.approveCount(db, scopeOf(f), count.id, `count-${tag('exact')}`);
+      await deps.operations.approveCount(
+        db,
+        scopeOf(f),
+        count.id,
+        `count-${tag('exact')}`,
+        'Shelf recount'
+      );
       return deps.postings.postCountAdjustmentEntry(db, scopeOf(f), {
         countLineId: count.lines[0]!.id,
         at: LATER,
@@ -1127,6 +1192,299 @@ describeIfDatabase('FIN-01 — POS settlement and MIG-03 opening events', () => 
     expectBalanced(entry);
     expect(entry).toMatchObject({ sourceKind: 'PHARMACY_OPENING_LEDGER', sourceId: opening.id });
     expect(totalFor(entry, 'ACCOUNTS_PAYABLE', 'CREDIT')).toBe(45_000);
+  });
+});
+
+// DEV-131: the operations journal themselves, in their own transaction, with no
+// separate adapter call from the caller.
+describeIfDatabase('FIN-01 — stock operations post their own journal entries', () => {
+  const entriesFor = (db: ScopedDb, sourceKind: FinanceSourceKind, sourceId: string) =>
+    db.financeJournalEntry.findMany({
+      where: { organizationId: ORG_A, sourceKind, sourceId },
+      include: { lines: { orderBy: { id: 'asc' } } },
+      // An entry and its reversal can share a createdAt; id breaks the tie in posting order.
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+  const net = (entries: Entry[], accountCode: string) =>
+    entries
+      .flatMap((entry) => entry.lines)
+      .filter((leg) => leg.accountCode === accountCode)
+      .reduce((sum, leg) => sum + (leg.side === 'DEBIT' ? leg.amountMinor : -leg.amountMinor), 0);
+
+  it('journals a posted goods receipt and negates it when the receipt is reversed', async () => {
+    const f = await fixture(ORG_A, branch('grn-wired'), 'grn-wired');
+    const result = await inOrg(ORG_A, async (db) => {
+      const received = await postedReceipt(db, f, 'grn-wired', { receivedPacks: 10 });
+      const posted = await entriesFor(db, 'PHARMACY_GOODS_RECEIPT', received.draft.id);
+      await deps.receipts.reverseGoodsReceipt(db, scopeOf(f), {
+        goodsReceiptId: received.draft.id,
+        reason: 'Delivery returned to the supplier',
+        at: LATER,
+      });
+      return {
+        posted,
+        trail: await entriesFor(db, 'PHARMACY_GOODS_RECEIPT', received.draft.id),
+      };
+    });
+
+    expect(result.posted).toHaveLength(1);
+    expectBalanced(result.posted[0]!);
+    expect(totalFor(result.posted[0]!, 'INVENTORY', 'DEBIT')).toBe(100_000);
+    expect(result.trail).toHaveLength(2);
+    expect(result.trail[1]!.reversesEntryId).toBe(result.posted[0]!.id);
+    expect(net(result.trail, 'INVENTORY')).toBe(0);
+    expect(net(result.trail, 'GOODS_RECEIVED_ACCRUAL')).toBe(0);
+  });
+
+  it('journals a dispatched transfer into transit and its receipt out of transit', async () => {
+    const f = await fixture(ORG_A, branch('transfer-wired'), 'transfer-wired');
+    const DESTINATION_BRANCH = branch('transfer-wired-dest');
+    const entries = await inOrg(ORG_A, async (db) => {
+      await ensureBranch(db, ORG_A, DESTINATION_BRANCH);
+      const destination = await db.pharmacyStockLocation.create({
+        data: {
+          organizationId: ORG_A,
+          branchId: DESTINATION_BRANCH,
+          code: `MAIN-${tag('transfer-wired-dest')}`,
+          name: 'Receiving store',
+          kind: 'STORE',
+        },
+      });
+      const { lot } = await stockLot(db, f, {
+        label: 'transfer-wired',
+        units: 40,
+        unitCostMinor: 600,
+        expiresAt: EXPIRY_LATER,
+      });
+      const transfer = await deps.operations.allocateTransfer(db, scopeOf(f), {
+        toBranchId: DESTINATION_BRANCH,
+        lines: [
+          {
+            sourceLotId: lot.id,
+            sourceStockLocationId: f.storeId,
+            destinationStockLocationId: destination.id,
+            quantityUnits: 20,
+          },
+        ],
+      });
+      await deps.operations.approveTransfer(db, { ...scopeOf(f), actorId: WITNESS }, transfer.id);
+      await deps.operations.dispatchTransfer(db, scopeOf(f), transfer.id, tag('wired-dispatch'));
+      await deps.operations.receiveTransferLine(db, scopeOf(f, DESTINATION_BRANCH), {
+        transferId: transfer.id,
+        lineId: transfer.lines[0]!.id,
+        receivedUnits: 20,
+        idempotencyKeyPrefix: tag('wired-receive'),
+      });
+      return entriesFor(db, 'PHARMACY_INTERBRANCH_TRANSFER_LINE', transfer.lines[0]!.id);
+    });
+
+    expect(entries).toHaveLength(2);
+    entries.forEach((entry) => expectBalanced(entry));
+    // Everything that left arrived, so nothing is left in transit, and the
+    // value moved from one branch's inventory to the other's.
+    expect(net(entries, 'INVENTORY_IN_TRANSIT')).toBe(0);
+    const inventory = entries
+      .flatMap((entry) => entry.lines)
+      .filter((leg) => leg.accountCode === 'INVENTORY');
+    const byBranch = (branchId: string) =>
+      inventory
+        .filter((leg) => leg.branchId === branchId)
+        .reduce((sum, leg) => sum + (leg.side === 'DEBIT' ? leg.amountMinor : -leg.amountMinor), 0);
+    expect(byBranch(f.branchId)).toBe(-12_000);
+    expect(byBranch(DESTINATION_BRANCH)).toBe(12_000);
+  });
+
+  it('journals an approved count variance without a separate adapter call', async () => {
+    const f = await fixture(ORG_A, branch('count-wired'), 'count-wired');
+    const entries = await inOrg(ORG_A, async (db) => {
+      const { lot } = await stockLot(db, f, {
+        label: 'count-wired',
+        units: 30,
+        unitCostMinor: 700,
+        expiresAt: EXPIRY_LATER,
+      });
+      const count = await deps.operations.createCount(db, scopeOf(f), {
+        varianceThreshold: 100,
+        readings: [
+          {
+            inventoryLotId: lot.id,
+            stockLocationId: f.storeId,
+            countedSealedPacks: 2,
+            countedLooseUnits: 5,
+          },
+        ],
+      });
+      await deps.operations.approveCount(
+        db,
+        scopeOf(f),
+        count.id,
+        `count-${tag('wired')}`,
+        'Shelf recount'
+      );
+      return entriesFor(db, 'PHARMACY_INVENTORY_COUNT_LINE', count.lines[0]!.id);
+    });
+
+    expect(entries).toHaveLength(1);
+    expectBalanced(entries[0]!);
+    expect(totalFor(entries[0]!, 'INVENTORY_SHRINKAGE', 'DEBIT')).toBe(3_500);
+  });
+});
+
+// DEV-1006: with no ORDER BY, PostgreSQL returns an entry's legs in the order its plan yields.
+// Through the (organizationId, accountCode, branchId) index that is account-code order, which
+// made the FIN-01 return case compare one read of a sale's legs against another and fail now and
+// then. Every entry below is written with its legs in DESCENDING id order, and the leg with the
+// higher id is also the one whose account code sorts first. Heap order and account-code order
+// therefore both disagree with posting (id) order: only an explicit ORDER BY id reads them back
+// ascending, so each case fails deterministically without it.
+describeIfDatabase('FIN-01 — ledger legs read back in posting order', () => {
+  const AT = new Date('2026-09-04T09:00:00.000Z');
+  const ORDER_BRANCH = branch('posting-order');
+  type Leg = [
+    id: string,
+    accountCode: 'INVENTORY' | 'OPENING_BALANCE_EQUITY',
+    side: 'DEBIT' | 'CREDIT',
+  ];
+
+  /** An opening-stock entry of 1 250 whose legs are inserted highest id first. */
+  async function writeEntry(db: ScopedDb, label: string, reversal?: { reversesEntryId: string }) {
+    await ensureBranch(db, ORG_A, ORDER_BRANCH);
+    const entryId = `je_order_${label}_${suffix}`;
+    await db.financeJournalEntry.create({
+      data: {
+        id: entryId,
+        organizationId: ORG_A,
+        branchId: ORDER_BRANCH,
+        sourceKind: 'PHARMACY_OPENING_STOCK',
+        sourceId: reversal ? reversal.reversesEntryId : entryId,
+        description: `Posting order ${label}`,
+        actorId: ACTOR,
+        occurredAt: AT,
+        idempotencyKey: `order-${label}-${suffix}`,
+        ...(reversal
+          ? { reversesEntryId: reversal.reversesEntryId, reversalReason: 'Posting order check' }
+          : {}),
+      },
+    });
+    const legs: Leg[] = reversal
+      ? [
+          [`jl_order_${label}_z_${suffix}`, 'INVENTORY', 'CREDIT'],
+          [`jl_order_${label}_a_${suffix}`, 'OPENING_BALANCE_EQUITY', 'DEBIT'],
+        ]
+      : [
+          [`jl_order_${label}_z_${suffix}`, 'INVENTORY', 'DEBIT'],
+          [`jl_order_${label}_a_${suffix}`, 'OPENING_BALANCE_EQUITY', 'CREDIT'],
+        ];
+    for (const [id, accountCode, side] of legs) {
+      await db.financeJournalLine.create({
+        data: {
+          id,
+          organizationId: ORG_A,
+          entryId,
+          accountCode,
+          side,
+          amountMinor: 1_250,
+          branchId: ORDER_BRANCH,
+        },
+      });
+    }
+    // Ascending id: the order every read must return, whatever the plan.
+    return { entryId, legs: [...legs].reverse() };
+  }
+  const legsOf = (
+    lines: Array<{ id: string; accountCode: string; side: string; amountMinor: number }>
+  ) => lines.map((leg) => [leg.id, leg.accountCode, leg.side, leg.amountMinor]);
+  const expected = (legs: Leg[]) =>
+    legs.map(([id, accountCode, side]) => [id, accountCode, side, 1_250]);
+
+  it('returns a fresh posting and an idempotent replay with every leg in posting order', async () => {
+    const result = await inOrg(ORG_A, async (db) => {
+      const written = await writeEntry(db, 'replay');
+      const replayed = await deps.journal.postJournalEntry(
+        db,
+        { organizationId: ORG_A, actorId: ACTOR },
+        {
+          sourceKind: 'PHARMACY_OPENING_STOCK',
+          sourceId: written.entryId,
+          description: 'Posting order replay',
+          occurredAt: AT,
+          idempotencyKey: `order-replay-${suffix}`,
+          branchId: ORDER_BRANCH,
+          lines: [
+            { accountCode: 'INVENTORY', side: 'DEBIT', amountMinor: 1_250 },
+            { accountCode: 'OPENING_BALANCE_EQUITY', side: 'CREDIT', amountMinor: 1_250 },
+          ],
+        }
+      );
+      // Given credit first: account-code order would put the INVENTORY debit first.
+      const fresh = await deps.journal.postJournalEntry(
+        db,
+        { organizationId: ORG_A, actorId: ACTOR },
+        {
+          sourceKind: 'PHARMACY_OPENING_STOCK',
+          sourceId: `order-fresh-${suffix}`,
+          description: 'Posting order fresh',
+          occurredAt: AT,
+          idempotencyKey: `order-fresh-${suffix}`,
+          branchId: ORDER_BRANCH,
+          lines: [
+            { accountCode: 'OPENING_BALANCE_EQUITY', side: 'CREDIT', amountMinor: 900 },
+            { accountCode: 'INVENTORY', side: 'DEBIT', amountMinor: 900 },
+          ],
+        }
+      );
+      return { written, replayed, fresh };
+    });
+
+    expect(result.replayed.id).toBe(result.written.entryId);
+    expect(legsOf(result.replayed.lines)).toEqual(expected(result.written.legs));
+    expect(result.fresh.lines.map((leg) => [leg.accountCode, leg.side, leg.amountMinor])).toEqual([
+      ['OPENING_BALANCE_EQUITY', 'CREDIT', 900],
+      ['INVENTORY', 'DEBIT', 900],
+    ]);
+    expect(result.fresh.lines.map((leg) => leg.id)).toEqual(
+      result.fresh.lines.map((leg) => leg.id).sort()
+    );
+  });
+
+  it('returns an existing reversal with every leg in posting order', async () => {
+    const result = await inOrg(ORG_A, async (db) => {
+      const original = await writeEntry(db, 'reversed');
+      const reversal = await writeEntry(db, 'reversal', { reversesEntryId: original.entryId });
+      return {
+        reversal,
+        replayed: await deps.journal.reverseJournalEntry(
+          db,
+          { organizationId: ORG_A, actorId: ACTOR },
+          {
+            entryId: original.entryId,
+            reason: 'Posting order check',
+            at: AT,
+            idempotencyKey: `order-reversal-replay-${suffix}`,
+          }
+        ),
+      };
+    });
+
+    expect(result.replayed.id).toBe(result.reversal.entryId);
+    expect(legsOf(result.replayed.lines)).toEqual(expected(result.reversal.legs));
+  });
+
+  it('shows each journal entry on the statements page with its legs in posting order', async () => {
+    const result = await inOrg(ORG_A, async (db) => {
+      const shown = await writeEntry(db, 'statements');
+      const statements = await deps.statements.financialStatements(
+        db,
+        { organizationId: ORG_A, branchId: ORDER_BRANCH },
+        { from: WINDOW.from, to: WINDOW.to, page: 1 }
+      );
+      return { shown, entry: statements.journal.find((entry) => entry.id === shown.entryId) };
+    });
+
+    expect(result.entry).toBeDefined();
+    expect(
+      result.entry!.lines.map((leg) => [leg.id, leg.accountCode, leg.side, leg.amountMinor])
+    ).toEqual(expected(result.shown.legs));
   });
 });
 
@@ -1345,6 +1703,9 @@ describeIfDatabase('FIN-03 — perpetual valuation, margin and leakage', () => {
   });
 
   it('reports discount, write-off and shrinkage as separate leakage', async () => {
+    // approveCount now posts automatically at approval time; keep that event in WINDOW.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(LATER);
     const f = await fixture(ORG_A, branch('leakage'), 'leakage');
     const rows = await inOrg(ORG_A, async (db) => {
       await assignWriteOffWitness(db, f);
@@ -1388,16 +1749,25 @@ describeIfDatabase('FIN-03 — perpetual valuation, margin and leakage', () => {
           },
         ],
       });
-      await deps.operations.approveCount(db, scopeOf(f), count.id, `count-${tag('leakage')}`);
-      await deps.postings.postCountAdjustmentEntry(db, scopeOf(f), {
+      await deps.operations.approveCount(
+        db,
+        scopeOf(f),
+        count.id,
+        `count-${tag('leakage')}`,
+        'Shelf recount'
+      );
+      const adjustment = await deps.postings.postCountAdjustmentEntry(db, scopeOf(f), {
         countLineId: count.lines[0]!.id,
         at: LATER,
       });
+      if (!adjustment) throw new Error('Expected count variance posting');
 
+      // approveCount journals the variance at approval time. The adapter call
+      // above replays that entry unchanged, so reach its actual timestamp.
       return deps.reports.leakageReport(
         db,
         { organizationId: ORG_A, branchId: f.branchId },
-        WINDOW
+        { from: WINDOW.from, to: new Date(adjustment.occurredAt.getTime() + 1) }
       );
     });
 
@@ -1434,5 +1804,75 @@ describeIfDatabase('FIN-03 — perpetual valuation, margin and leakage', () => {
     const credits = rows.reduce((sum, row) => sum + row.creditMinor, 0);
     expect(debits).toBe(credits);
     expect(debits).toBeGreaterThan(0);
+  });
+});
+
+describeIfDatabase('DEV-877 counter period acceptance', () => {
+  it('[DEF-05] refuses a counter sale inside a closed accounting period', async () => {
+    const { openPharmacyDrawer, applyPharmacyTender } = await import('./settlement');
+    const { closeAccountingPeriod, reopenAccountingPeriod } = await import('./bookkeeping');
+    const f = await fixture(ORG_A, branch('closed_period'), 'closed_period');
+    const scope = scopeOf(f);
+    const businessDate = new Date(new Date().toISOString().slice(0, 10));
+    const deviceId = tag('counter');
+    const prepared = await inOrg(ORG_A, async (db) => {
+      await stockLot(db, f, {
+        label: 'closed_period',
+        units: 20,
+        unitCostMinor: 1000,
+        expiresAt: EXPIRY_LATER,
+        unitsPerPack: 1,
+      });
+      const sale = await deps.sales.createSale(db, scope);
+      const { line } = await deps.sales.addSaleLine(db, scope, {
+        saleId: sale.id,
+        medicineId: f.medicineId,
+        presentationId: f.presentationId,
+        packLevelId: f.packLevelId,
+        saleUnit: 'UNIT',
+        quantity: 1,
+        canonicalUnitsPerSaleUnit: 1,
+        idempotencyKey: tag('closed_period_line'),
+      });
+      await openPharmacyDrawer(db, scope, { deviceId, businessDate, openingFloatMinor: 0 });
+      const period = await closeAccountingPeriod(db, scope, {
+        startsAt: new Date(Date.now() - 60_000),
+        endsAt: new Date(Date.now() + 60_000),
+      });
+      return { sale, line, period };
+    });
+    const payment = {
+      saleId: prepared.sale.id,
+      deviceId,
+      businessDate,
+      type: 'CASH' as const,
+      amountMinor: prepared.line.unitPriceMinor,
+      idempotencyKey: tag('closed_period_payment'),
+    };
+    await expect(
+      inOrg(ORG_A, (db) => applyPharmacyTender(db, scope, payment))
+    ).rejects.toMatchObject({ reason: 'PERIOD_CLOSED' });
+    await inOrg(ORG_A, async (db) => {
+      expect(await db.pharmacyTender.count({ where: { branchId: f.branchId } })).toBe(0);
+      expect(await db.financeJournalEntry.count({ where: { branchId: f.branchId } })).toBe(0);
+      expect(await db.pharmacyMoneyIdempotencyKey.count({ where: { deviceId } })).toBe(0);
+      expect(
+        await db.pharmacySaleEvent.count({ where: { saleId: prepared.sale.id, kind: 'COMPLETED' } })
+      ).toBe(0);
+      const sale = await db.pharmacySale.findFirstOrThrow({ where: { id: prepared.sale.id } });
+      expect(sale.status).toBe('OPEN');
+      expect(sale.receiptNumber).toBeNull();
+      await reopenAccountingPeriod(db, scope, {
+        periodId: prepared.period.id,
+        reason: 'Acceptance fixture reopen',
+      });
+    });
+    await expect(
+      inOrg(ORG_A, (db) => applyPharmacyTender(db, scope, payment))
+    ).resolves.toMatchObject({ settled: true, replayed: false });
+    await inOrg(ORG_A, async (db) => {
+      expect(await db.financeJournalEntry.count({ where: { branchId: f.branchId } })).toBe(2);
+      expect(await db.pharmacyTender.count({ where: { branchId: f.branchId } })).toBe(1);
+    });
   });
 });

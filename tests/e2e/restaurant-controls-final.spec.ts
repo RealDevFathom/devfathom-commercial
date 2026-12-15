@@ -1,3 +1,4 @@
+import { chooseSelectField, selectFieldNative } from './fixtures/select-field';
 import { expect, test, type Page } from '@playwright/test';
 import { RESTAURANT_E2E_BRANCH_COUNT } from '../../scripts/restaurant-e2e-database';
 
@@ -30,9 +31,9 @@ test('Finance is readable by the owner and denied to an authenticated assigned-b
     .locator('[data-slot="section-card"]', {
       has: owner.getByRole('heading', { name: 'Filters' }),
     })
-    .getByLabel('Branch')
+    .getByRole('combobox', { name: 'Branch', exact: true })
     .filter({ visible: true });
-  await expect(ownerBranchFilter).toContainText(/Gulberg Café|DHA Café/);
+  await expect(await selectFieldNative(ownerBranchFilter)).toContainText(/Gulberg Café|DHA Café/);
   await assertNoRawDatabaseIds(owner);
 
   const operatorContext = await browser.newContext();
@@ -61,9 +62,10 @@ test('a newly opened drawer survives reload and lock recovery while a foreign de
     const terminalOrigin = terminalBrowserBaseUrl();
     await installSeededTerminalCookie(page.context(), fixture.delivery.pos, terminalOrigin);
     await page.goto(new URL('/pos', terminalOrigin).href);
-    await page
-      .getByLabel('Operator', { exact: true })
-      .selectOption(fixture.deliveryOperator.staffProfileId);
+    await chooseSelectField(
+      page.getByRole('combobox', { name: 'Operator', exact: true }),
+      fixture.deliveryOperator.staffProfileId
+    );
     await page.getByLabel('Operator PIN', { exact: true }).fill(fixture.deliveryOperator.pin);
     await page.getByRole('button', { name: 'Unlock terminal' }).click();
     await expect(page.getByRole('heading', { name: 'Order pad' })).toBeVisible();
@@ -85,9 +87,10 @@ test('a newly opened drawer survives reload and lock recovery while a foreign de
     await page.reload();
     await expect(page.getByRole('heading', { name: 'Terminal locked' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Unlock terminal' })).toBeVisible();
-    await page
-      .getByLabel('Operator', { exact: true })
-      .selectOption(fixture.deliveryOperator.staffProfileId);
+    await chooseSelectField(
+      page.getByRole('combobox', { name: 'Operator', exact: true }),
+      fixture.deliveryOperator.staffProfileId
+    );
     await page.getByLabel('Operator PIN', { exact: true }).fill(fixture.deliveryOperator.pin);
     await page.getByRole('button', { name: 'Unlock terminal' }).click();
     await expect(page.getByRole('heading', { name: 'Order pad' })).toBeVisible();
@@ -219,12 +222,19 @@ test('dashboard date and visibility preferences persist and reports render the s
     const widgetLayout = page.locator('[data-slot="section-card"]', {
       has: page.getByRole('heading', { name: 'Widget layout', exact: true, level: 2 }),
     });
-    await managementOverview.getByLabel('Saved date range').selectOption('30');
+    await chooseSelectField(
+      managementOverview.getByRole('combobox', { name: 'Saved date range' }),
+      '30'
+    );
     await widgetLayout.getByRole('button', { name: 'Hide Exceptions' }).click();
     await managementOverview.getByRole('button', { name: 'Save dashboard' }).click();
     await expect(managementOverview.getByRole('button', { name: 'Edit dashboard' })).toBeVisible();
     await page.reload();
-    await expect(managementOverview.getByLabel('Closed-date range')).toHaveValue('30');
+    await expect(
+      await selectFieldNative(
+        managementOverview.getByRole('combobox', { name: 'Closed-date range' })
+      )
+    ).toHaveValue('30');
     await managementOverview.getByRole('button', { name: 'Edit dashboard' }).click();
     await expect(widgetLayout.getByRole('button', { name: 'Show Exceptions' })).toBeVisible();
 
@@ -233,7 +243,10 @@ test('dashboard date and visibility preferences persist and reports render the s
     const reportFilters = page.locator('[data-slot="section-card"]', {
       has: page.getByRole('heading', { name: 'Report filters', exact: true, level: 2 }),
     });
-    await reportFilters.getByLabel('Branch').selectOption(fixture.branchId);
+    await chooseSelectField(
+      reportFilters.getByRole('combobox', { name: 'Branch', exact: true }),
+      fixture.branchId
+    );
     await reportFilters.getByLabel('From date').fill('2026-08-27');
     await reportFilters.getByLabel('To date').fill('2026-08-27');
     await reportFilters.getByRole('button', { name: 'Apply filters' }).click();
@@ -349,9 +362,10 @@ async function setDayCloseBranchCutoff(page: Page, origin: string, cutoff: strin
 
 async function unlockDayCloseRegister(pos: Page) {
   await expect(pos.getByRole('heading', { name: 'Terminal locked' })).toBeVisible();
-  await pos
-    .getByLabel('Operator', { exact: true })
-    .selectOption(DAY_CLOSE_BRANCH.operator.staffProfileId);
+  await chooseSelectField(
+    pos.getByRole('combobox', { name: 'Operator', exact: true }),
+    DAY_CLOSE_BRANCH.operator.staffProfileId
+  );
   await pos.getByLabel('Operator PIN', { exact: true }).fill(DAY_CLOSE_BRANCH.operator.pin);
   await pos.getByRole('button', { name: 'Unlock terminal' }).click();
   await expect(pos.getByRole('heading', { name: 'Order pad' })).toBeVisible();
@@ -359,7 +373,9 @@ async function unlockDayCloseRegister(pos: Page) {
 
 async function sellThroughCheckout(pos: Page, kds: Page, tender: 'CASH' | 'CARD') {
   // The branch publishes DINE_IN only; a counter check needs no table.
-  await expect(pos.getByLabel('Channel')).toHaveValue('DINE_IN');
+  await expect(
+    await selectFieldNative(pos.getByRole('combobox', { name: 'Channel', exact: true }))
+  ).toHaveValue('DINE_IN');
   await pos.getByLabel('Covers').fill('1');
   await pos.getByRole('button', { name: new RegExp(`^${fixture.menuItem.name}`) }).click();
   await pos.getByRole('spinbutton', { name: 'Quantity', exact: true }).fill('1');
@@ -412,9 +428,16 @@ async function sellThroughCheckout(pos: Page, kds: Page, tender: 'CASH' | 'CARD'
   );
   await checkout.getByRole('button', { name: 'Cut single bill' }).click();
   expect((await loyaltyRead).status()).toBe(200);
-  await checkout.getByLabel('Tender type').selectOption(tender);
+  await chooseSelectField(
+    checkout.getByRole('combobox', { name: 'Tender type', exact: true }),
+    tender
+  );
   await checkout.getByLabel('Amount').fill(DAY_CLOSE_BRANCH.saleTotal);
   if (tender === 'CASH') await checkout.getByLabel('Cash received').fill('20.00');
+  if (tender === 'CARD') {
+    await checkout.getByLabel('Approval code').fill('E2E739');
+    await checkout.getByLabel('Last 4 digits or reference').fill('4242');
+  }
   const tenderResponse = pos.waitForResponse(
     (response) =>
       response.url().endsWith('/api/restaurant/checkout/tender') &&
@@ -464,18 +487,29 @@ test('a cashier walks drawer, cash and card sales, receipt, day close, and Finan
     await kds.getByRole('button', { name: 'Enroll device' }).click();
     const enrol = kds.getByRole('dialog', { name: 'Enroll this browser' });
     await enrol.getByLabel('Device name').fill('WHA-1576 Day-close KDS');
-    await expect(enrol.getByLabel('Branch')).toBeEnabled();
-    await enrol.getByLabel('Branch').selectOption(DAY_CLOSE_BRANCH.branchId);
-    await enrol.getByLabel('Device kind').selectOption('KDS');
-    await expect(enrol.getByLabel('KDS station')).toBeEnabled();
-    await enrol.getByLabel('KDS station').selectOption({ index: 1 });
+    await expect(enrol.getByRole('combobox', { name: 'Branch', exact: true })).toBeEnabled();
+    await chooseSelectField(
+      enrol.getByRole('combobox', { name: 'Branch', exact: true }),
+      DAY_CLOSE_BRANCH.branchId
+    );
+    await chooseSelectField(
+      enrol.getByRole('combobox', { name: 'Device kind', exact: true }),
+      'KDS'
+    );
+    const station = enrol.getByRole('combobox', { name: 'KDS station', exact: true });
+    await expect(station).toBeEnabled();
+    const firstStation = (await selectFieldNative(station)).locator('option').nth(1);
+    await chooseSelectField(station, { label: await firstStation.innerText() });
     await enrol.getByRole('checkbox').check();
     await enrol.getByRole('button', { name: 'Enroll this browser' }).click();
     await expect(kds).toHaveURL(/\/kds$/);
     await expect(
       kds.getByText(`WHA-1576 Day-close KDS · ${DAY_CLOSE_BRANCH.branchName}`)
     ).toBeVisible();
-    await kds.getByLabel('Acting operator').selectOption(DAY_CLOSE_BRANCH.operator.staffProfileId);
+    await chooseSelectField(
+      kds.getByRole('combobox', { name: 'Acting operator', exact: true }),
+      DAY_CLOSE_BRANCH.operator.staffProfileId
+    );
     await kds.getByLabel('Operator PIN', { exact: true }).fill(DAY_CLOSE_BRANCH.operator.pin);
     await kds.getByRole('button', { name: 'Verify PIN and unlock' }).click();
     await expect(kds.getByRole('heading', { name: 'Kitchen floor' })).toBeVisible();
@@ -560,10 +594,16 @@ test('a cashier walks drawer, cash and card sales, receipt, day close, and Finan
     await pos.getByRole('button', { name: 'Close day' }).click();
     await expect(dayClose.getByLabel('Business date')).toHaveValue(businessDate);
     const blocked = await readiness();
-    expect(blocked.readiness).toMatchObject({ openBillCount: 0, openDrawerCount: 1 });
+    expect(blocked.readiness).toMatchObject({
+      openBillCount: 0,
+      unresolvedOrderCount: 0,
+      openDrawerCount: 1,
+    });
     expect(blocked.totals).toMatchObject({ grossSales: '28.00', refundTotal: '0.00' });
     await expect(dayClose.getByRole('heading', { name: 'Close blocked' })).toBeVisible();
-    await expect(dayClose.getByText('Resolve 0 open order(s) and 1 open drawer(s).')).toBeVisible();
+    await expect(
+      dayClose.getByText('Resolve 0 active order(s), 0 open bill(s) and 1 open drawer(s).')
+    ).toBeVisible();
     await expect(dayClose.getByRole('button', { name: 'Close business day' })).toHaveCount(0);
     await dayClose.getByRole('button', { name: 'Close day panel' }).click();
 
@@ -591,7 +631,11 @@ test('a cashier walks drawer, cash and card sales, receipt, day close, and Finan
 
     await pos.getByRole('button', { name: 'Close day' }).click();
     const ready = await readiness();
-    expect(ready.readiness).toMatchObject({ openBillCount: 0, openDrawerCount: 0 });
+    expect(ready.readiness).toMatchObject({
+      openBillCount: 0,
+      unresolvedOrderCount: 0,
+      openDrawerCount: 0,
+    });
     expect(ready.existingCloseId).toBeNull();
     await expect(dayClose.getByRole('heading', { name: 'Ready to close' })).toBeVisible();
     const closeResponse = pos.waitForResponse(
@@ -628,9 +672,9 @@ test('a cashier walks drawer, cash and card sales, receipt, day close, and Finan
     await expect(dayClose.locator('dl').first()).toContainText(
       /Refunds\s*0\.00[\s\S]*Cash expected\s*64\.00\s*Cash counted\s*63\.50\s*Cash variance\s*-0\.50/
     );
-    await expect(
-      dayClose.getByRole('link', { name: 'Review in Restaurant Finance' })
-    ).toBeVisible();
+    const reviewFinance = dayClose.getByRole('button', { name: 'Review in Restaurant Finance' });
+    await expect(reviewFinance).toBeVisible();
+    await expect(reviewFinance).toHaveAttribute('href', '/restaurant/money?tab=daily-close');
     await dayClose.getByRole('button', { name: 'Close day panel' }).click();
 
     // Finance: the owner finds the close and its variance for the branch and date.
@@ -639,10 +683,10 @@ test('a cashier walks drawer, cash and card sales, receipt, day close, and Finan
     const filters = finance.locator('[data-slot="section-card"]', {
       has: finance.getByRole('heading', { name: 'Filters' }),
     });
-    await filters
-      .getByLabel('Branch')
-      .filter({ visible: true })
-      .selectOption(DAY_CLOSE_BRANCH.branchId);
+    await chooseSelectField(
+      filters.getByRole('combobox', { name: 'Branch', exact: true }),
+      DAY_CLOSE_BRANCH.branchId
+    );
     await filters.getByLabel('Business date').fill(businessDate);
     const closeRow = finance
       .getByRole('region', { name: `Daily close chain table for ${businessDate}` })

@@ -6,6 +6,9 @@ import { Prisma } from '@/generated/prisma/client';
 import type { RestaurantDeliveryFulfillmentStatus } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
+import { customerBranchFilter } from './customers';
+import { OrderCommandError, serveDeliveredOrderItems } from './orders';
+
 export type DeliveryErrorReason =
   | 'NOT_FOUND'
   | 'INVALID_INPUT'
@@ -221,26 +224,48 @@ function addressData(input: DeliveryAddressInput) {
   };
 }
 
-export function listDeliveryAddresses(db: ScopedDb, organizationId: string, customerId: string) {
+export function listDeliveryAddresses(
+  db: ScopedDb,
+  organizationId: string,
+  customerId: string,
+  branchIds: string[]
+) {
   return db.restaurantCustomerAddress.findMany({
-    where: { organizationId, customerId, deletedAt: null },
+    where: {
+      organizationId,
+      customerId,
+      deletedAt: null,
+      customer: { anonymizedAt: null, ...customerBranchFilter(branchIds) },
+    },
     orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
   });
 }
 
-async function lockCustomer(tx: ScopedDb, organizationId: string, customerId: string) {
+async function lockCustomer(
+  tx: ScopedDb,
+  organizationId: string,
+  customerId: string,
+  branchIds?: string[]
+) {
   const rows = await tx.$queryRaw<Array<{ id: string }>>(
     Prisma.sql`SELECT "id" FROM "restaurant_customers" WHERE "organizationId" = ${organizationId} AND "id" = ${customerId} AND "anonymizedAt" IS NULL FOR UPDATE`
   );
+  if (branchIds && rows.length === 1) {
+    const visible = await tx.restaurantCustomer.findFirst({
+      where: { id: customerId, organizationId, ...customerBranchFilter(branchIds) },
+      select: { id: true },
+    });
+    if (!visible) throw new DeliveryError('Customer does not exist.', 'NOT_FOUND');
+  }
   if (rows.length !== 1) throw new DeliveryError('Customer does not exist.', 'NOT_FOUND');
 }
 
 export function createDeliveryAddress(
   db: ScopedDb,
-  input: DeliveryAddressInput & { organizationId: string; customerId: string }
+  input: DeliveryAddressInput & { organizationId: string; branchIds?: string[]; customerId: string }
 ) {
   return transaction(db, async (tx) => {
-    await lockCustomer(tx, input.organizationId, input.customerId);
+    await lockCustomer(tx, input.organizationId, input.customerId, input.branchIds);
     const count = await tx.restaurantCustomerAddress.count({
       where: {
         organizationId: input.organizationId,
@@ -272,10 +297,15 @@ export function createDeliveryAddress(
 
 export function updateDeliveryAddress(
   db: ScopedDb,
-  input: DeliveryAddressInput & { organizationId: string; customerId: string; addressId: string }
+  input: DeliveryAddressInput & {
+    organizationId: string;
+    branchIds?: string[];
+    customerId: string;
+    addressId: string;
+  }
 ) {
   return transaction(db, async (tx) => {
-    await lockCustomer(tx, input.organizationId, input.customerId);
+    await lockCustomer(tx, input.organizationId, input.customerId, input.branchIds);
     if (input.isDefault)
       await tx.restaurantCustomerAddress.updateMany({
         where: {
@@ -313,10 +343,10 @@ export function updateDeliveryAddress(
 
 export function setDefaultDeliveryAddress(
   db: ScopedDb,
-  input: { organizationId: string; customerId: string; addressId: string }
+  input: { organizationId: string; branchIds?: string[]; customerId: string; addressId: string }
 ) {
   return transaction(db, async (tx) => {
-    await lockCustomer(tx, input.organizationId, input.customerId);
+    await lockCustomer(tx, input.organizationId, input.customerId, input.branchIds);
     const exists = await tx.restaurantCustomerAddress.findFirst({
       where: {
         id: input.addressId,
@@ -345,10 +375,16 @@ export function setDefaultDeliveryAddress(
 
 export function deleteDeliveryAddress(
   db: ScopedDb,
-  input: { organizationId: string; customerId: string; addressId: string; now?: Date }
+  input: {
+    organizationId: string;
+    branchIds?: string[];
+    customerId: string;
+    addressId: string;
+    now?: Date;
+  }
 ) {
   return transaction(db, async (tx) => {
-    await lockCustomer(tx, input.organizationId, input.customerId);
+    await lockCustomer(tx, input.organizationId, input.customerId, input.branchIds);
     const address = await tx.restaurantCustomerAddress.findFirst({
       where: {
         id: input.addressId,
@@ -480,6 +516,7 @@ export function createDeliveryFulfillment(
         organizationId: input.organizationId,
         customerId: input.customerId,
         deletedAt: null,
+        customer: { anonymizedAt: null },
       },
     });
     if (!address)
@@ -559,9 +596,18 @@ export function transitionDeliveryFulfillment(
     fulfillmentId: string;
     status: Exclude<RestaurantDeliveryFulfillmentStatus, 'PENDING'>;
     now?: Date;
+    /** The operator + terminal recorded on the order events a hand-off writes. */
+    actor?: { staffProfileId: string; deviceId: string } | null;
   }
 ) {
   return transaction(db, async (tx) => {
+    if (input.status === 'DELIVERED') {
+      // DELIVERED serves the order's items, so take the order row first and the
+      // fulfillment second, the same lock order closeOrder uses.
+      await tx.$queryRaw(
+        Prisma.sql`SELECT o."id" FROM "restaurant_orders" o JOIN "restaurant_delivery_fulfillments" f ON f."orderId" = o."id" WHERE f."id" = ${input.fulfillmentId} AND f."organizationId" = ${input.organizationId} AND f."branchId" = ${input.branchId} FOR UPDATE OF o`
+      );
+    }
     const [current] = await tx.$queryRaw<
       Array<{
         status: RestaurantDeliveryFulfillmentStatus;
@@ -629,6 +675,22 @@ export function transitionDeliveryFulfillment(
           : input.status === 'CANCELLED'
             ? { cancelledAt: now }
             : { failedAt: now };
+    if (input.status === 'DELIVERED') {
+      // The guest has the food: serve the remaining PREPARED items in this same
+      // transaction so the delivered, paid order can close. Close bookkeeping
+      // (loyalty, inventory) stays with closeOrder and runs once there.
+      try {
+        await serveDeliveredOrderItems(tx, current.orderId, {
+          staffProfileId: input.actor?.staffProfileId ?? null,
+          deviceId: input.actor?.deviceId ?? null,
+        });
+      } catch (error) {
+        if (error instanceof OrderCommandError && error.reason === 'ITEM_STATE') {
+          throw new DeliveryError(error.message, 'INVALID_TRANSITION');
+        }
+        throw error;
+      }
+    }
     return tx.restaurantDeliveryFulfillment.update({
       where: { id: input.fulfillmentId },
       data: { status: input.status, paymentMode, ...timestamps },

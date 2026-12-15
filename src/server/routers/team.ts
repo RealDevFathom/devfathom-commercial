@@ -10,17 +10,56 @@ import {
   capabilityProcedure,
   assertModuleLicensed,
 } from '../trpc';
+import {
+  isSupportSessionActor,
+  refuseSupportSession,
+  SUPPORT_NOTICE_REFUSED_MESSAGE,
+  SUPPORT_SESSION_STARTED_NOTIFICATION_TYPE,
+} from '@/lib/tenancy/support-session-rule';
 import { can, subjectFromSession } from '@/lib/abac';
+import {
+  allowedCapabilities,
+  assertCanSetRole,
+  assertHoldsCapabilities,
+} from '@/lib/team/role-grant-authority';
 import { assertNotificationOwner } from '../authz';
 import { annotateAudit, diffChanges } from '../audit';
 import { appUrl, templates, sendEmail } from '@/lib/email';
+import { INVITE_HOST_UNAVAILABLE, tenantInviteOrigin } from '@/lib/tenancy/invite-url';
 import { notify } from '@/lib/notifications';
 import type { NotificationPrefs } from '@/lib/notifications';
 import { emailSchema } from '@/lib/email-address';
 import { assertInOrganization, workspaceId } from '../org-refs';
 import { passwordSchema } from '@/lib/password-policy';
-import { generateInviteToken } from '@/lib/invite-token';
+import { refundRateLimit, reserveRateLimit } from '@/lib/rate-limit';
+import {
+  tenantLoginAccountKey,
+  tenantLoginIpKey,
+  TENANT_LOGIN_ACCOUNT_LIMIT,
+  TENANT_LOGIN_IP_LIMIT,
+  TENANT_LOGIN_WINDOW_MS,
+} from '@/lib/auth/login-rate-limits';
+import {
+  adminPasswordResetData,
+  passwordResetDenial,
+  RESET_PARTY_SELECT,
+} from '@/lib/auth/admin-password-reset';
+import { canGrantRole, loadRoleGrantIssuer } from '@/lib/team/invitation-authority';
+import {
+  applyMemberEmailChangeEffects,
+  emailChangeDenial,
+  sendMemberEmailChangeNotices,
+  type MemberEmailChange,
+} from '@/lib/auth/member-email-change';
+import {
+  requirePasswordReauthentication,
+  tooManyAttemptsMessage,
+} from '@/lib/password-reauthentication';
+import { createMemberInvitation } from '@/lib/member-invitation';
+import { inviteRoleRefusal } from '@/lib/vertical-catalog';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { guardMemberEdit, isPharmacyContext, verifyMemberEditPin } from '../pharmacy-access';
+import { AccessChangeError, INVITATION_ISSUED_AT_KEY } from '@/lib/team/pharmacy-access-guard';
 
 // IMP-AUTH-04: per-category × per-channel notification opt-outs. Sparse —
 // anything unset means "opted in" (notify() defaults to ON). Keys mirror
@@ -43,7 +82,66 @@ const notificationPrefsSchema = z
   .strict();
 
 // "LEADERSHIP" → "Leadership", "ADMIN" → "Admin". Acronym roles stay upper-case.
+// DEV-828 F01: the only User fields a profile save hands back to the caller.
+const PROFILE_RESPONSE_SELECT = {
+  id: true,
+  name: true,
+  phone: true,
+  bio: true,
+  skills: true,
+} as const satisfies Prisma.UserSelect;
+const profileResponseSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  phone: z.string().nullable(),
+  bio: z.string().nullable(),
+  skills: z.array(z.string()),
+});
+
 const titleCase = (s: string) => (s === 'HR' ? 'HR' : s.charAt(0) + s.slice(1).toLowerCase());
+
+/**
+ * DEV-974 × DEV-959B: in a pharmacy, an email change made by someone else issues the member's
+ * invitation again, which the access rules check as giving them everything they hold. When
+ * those rules refuse an administrator, say plainly what happened instead of naming a sub-role.
+ * The owner's PIN request (PRECONDITION_FAILED) and every other refusal pass through as they are,
+ * and so does every refusal of a call that also changes the role or status (DEV-1004): the
+ * refusal may be about that change, so its own words are kept.
+ */
+async function withPharmacyEmailRefusal<T>(active: boolean, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if (
+      active &&
+      error instanceof TRPCError &&
+      error.code === 'FORBIDDEN' &&
+      error.cause instanceof AccessChangeError
+    ) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message:
+          "Only the owner can change this person's sign-in email: confirming it gives them their access again, which only the owner can approve.",
+        cause: error,
+      });
+    }
+    throw error;
+  }
+}
+
+async function assertRoleGrant(
+  tx: Prisma.TransactionClient,
+  issuerId: string,
+  role: Parameters<typeof canGrantRole>[1],
+  pharmacyEmailChange = false
+) {
+  const issuer = await loadRoleGrantIssuer(tx, issuerId);
+  if (!issuer || !(await canGrantRole(issuer, role))) {
+    const message = 'You do not have permission to grant this member access.';
+    if (pharmacyEmailChange) throw new AccessChangeError({ code: 'FORBIDDEN', message });
+    throw new TRPCError({ code: 'FORBIDDEN', message });
+  }
+}
 
 // #424: the organization row lock serializes admin-roster changes across
 // requests, but a batched tRPC request runs every mutation concurrently inside
@@ -79,31 +177,6 @@ function withAdminRosterLock<T>(
   return result;
 }
 
-// How long an invitation link stays valid.
-const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const OCCUPIED_SEAT_STATUSES = ['ACTIVE', 'ON_LEAVE', 'INVITED'] as const;
-
-// HTTP batch mutations share a transaction. PostgreSQL row locks do not
-// serialize callers inside that same transaction, so queue the entire invite
-// operation as well as locking the organization against other transactions.
-const inviteQueues = new WeakMap<Prisma.TransactionClient, Promise<void>>();
-
-async function serializeInvite<T>(tx: Prisma.TransactionClient, run: () => Promise<T>): Promise<T> {
-  const previous = inviteQueues.get(tx) ?? Promise.resolve();
-  let release!: () => void;
-  const pending = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  inviteQueues.set(tx, pending);
-  await previous;
-  try {
-    return await run();
-  } finally {
-    release();
-    if (inviteQueues.get(tx) === pending) inviteQueues.delete(tx);
-  }
-}
-
 // IMP-HR-01: the leave types we track balances for (mirrors the LeaveType enum).
 const LEAVE_TYPES = ['VACATION', 'SICK', 'REMOTE'] as const;
 
@@ -128,6 +201,35 @@ function tasksVisibleTo(viewerId: string): Prisma.TaskWhereInput {
       { column: { board: { project: { members: { some: { userId: viewerId } } } } } },
     ],
   };
+}
+
+// Reserve before comparing passwords. Give back this request's slots if a
+// later budget blocks it or the change succeeds. Earlier failures still count.
+async function reservePasswordChange(
+  userId: string,
+  organizationId: string,
+  email: string,
+  ip: string | null
+) {
+  const budgets = [
+    [`password-change:user:${userId}`, TENANT_LOGIN_ACCOUNT_LIMIT],
+    [tenantLoginIpKey(ip), TENANT_LOGIN_IP_LIMIT],
+    [tenantLoginAccountKey(organizationId, email), TENANT_LOGIN_ACCOUNT_LIMIT],
+  ] as const;
+  const refunds: (() => Promise<void>)[] = [];
+  const refund = () => Promise.all(refunds.map((giveBack) => giveBack()));
+  for (const [key, limit] of budgets) {
+    const attempt = await reserveRateLimit(key, limit, TENANT_LOGIN_WINDOW_MS);
+    if (!attempt.ok) {
+      await refund();
+      throw new TRPCError({
+        code: 'TOO_MANY_REQUESTS',
+        message: tooManyAttemptsMessage(attempt.retryAfter),
+      });
+    }
+    refunds.push(() => refundRateLimit(key, TENANT_LOGIN_WINDOW_MS, attempt));
+  }
+  return refund;
 }
 
 export const teamRouter = router({
@@ -193,6 +295,7 @@ export const teamRouter = router({
   // their profile. The admin never sets (or sees) a password. Re-inviting someone
   // who is still pending just refreshes their details and issues a new link.
   inviteMember: adminProcedure
+    .meta(refuseSupportSession)
     .input(
       z.object({
         name: z.string().min(1),
@@ -213,9 +316,15 @@ export const teamRouter = router({
         phone: z.string().optional(),
         bio: z.string().optional(),
         skills: z.array(z.string()).default([]),
+        /** DEV-959B: the inviter's PIN, when the invite gives a weighty sub-role (pharmacy). */
+        pin: z.string().min(1).max(64).optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
+      // Retain the shared role gate. Issuance rechecks the live grant under the workspace lock.
+      if (input.role !== 'EMPLOYEE' || input.organizationRoleId !== null) {
+        await assertCanSetRole(ctx.session.user, ctx.db, { type: 'User', targetRole: input.role });
+      }
       const email = input.email;
       const department = await ctx.db.organizationDepartment.findFirst({
         where: { key: input.department, active: true },
@@ -225,18 +334,34 @@ export const teamRouter = router({
       const organizationRole = input.organizationRoleId
         ? await ctx.db.organizationRole.findFirst({
             where: { id: input.organizationRoleId, organizationId: workspaceId(ctx) },
-            select: { id: true, name: true },
+            select: { id: true, name: true, key: true },
           })
         : null;
       if (input.organizationRoleId && !organizationRole) {
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid role template.' });
       }
-      const { token, tokenHash } = generateInviteToken();
-      const expiresAt = new Date(Date.now() + INVITE_TTL_MS);
+      // Inviting with a custom role hands out everything it allows: the inviter must hold
+      // every capability it grants. A pharmacy runs the stricter access guard instead.
+      if (organizationRole && !isPharmacyContext(ctx)) {
+        const permissions = await ctx.db.organizationRolePermission.findMany({
+          where: { organizationId: workspaceId(ctx), organizationRoleId: organizationRole.id },
+          select: { capability: true, effect: true },
+        });
+        await assertHoldsCapabilities(ctx.session.user, ctx.db, allowedCapabilities(permissions));
+      }
+      // SEC-I (DEV-827): the invite grants exactly what the chosen role's label says.
+      const roleRefusal = inviteRoleRefusal(
+        ctx.entitlements.vertical,
+        input.role,
+        organizationRole?.key ?? null
+      );
+      if (roleRefusal) throw new TRPCError({ code: 'BAD_REQUEST', message: roleRefusal });
       const profile = {
         name: input.name,
         role: input.role,
-        organizationRoleId: organizationRole?.id ?? null,
+        // An unselected template (including the form's null) must not clear a
+        // pending invite's staff role. New users default to no template in DB.
+        ...(organizationRole ? { organizationRoleId: organizationRole.id } : {}),
         department: input.department,
         title: input.title,
         phone: input.phone ?? null,
@@ -244,67 +369,102 @@ export const teamRouter = router({
         skills: input.skills,
       };
 
-      const user = await ctx.db.$transaction((tx) =>
-        serializeInvite(tx, async () => {
-          const organizationId = workspaceId(ctx);
-          // Serialize all seat-consuming writes for this organization. The count
-          // must happen after taking the lock so a concurrent invite that just
-          // committed is included before this transaction decides to create.
-          await tx.$queryRaw`SELECT "id" FROM "organizations" WHERE "id" = ${organizationId} FOR UPDATE`;
-          const existing = await tx.user.findFirst({
-            where: { email },
-            select: { id: true, status: true },
-          });
-          // Only a still-pending invite may be re-sent; an active/real account blocks.
-          if (existing && existing.status !== 'INVITED') {
-            throw new TRPCError({
-              code: 'CONFLICT',
-              message: 'A user with this email already exists',
-            });
-          }
-          if (!existing) {
-            const occupiedSeats = await tx.user.count({
-              where: { status: { in: [...OCCUPIED_SEAT_STATUSES] } },
-            });
-            if (occupiedSeats >= ctx.entitlements.seatLimit) {
-              throw new TRPCError({
-                code: 'FORBIDDEN',
-                message: `Seat limit reached (${occupiedSeats}/${ctx.entitlements.seatLimit}). Increase the organization license before inviting another member.`,
-              });
-            }
-          }
-
-          // Upsert the user (re-invite refreshes the seeded details), then replace
-          // any prior invitation with a fresh single-use token.
-          const u = existing
-            ? await tx.user.update({
-                where: { id: existing.id },
-                data: { ...profile, password: null, status: 'INVITED' },
-              })
-            : await tx.user.create({
-                data: { ...profile, email, password: null, status: 'INVITED' },
-              });
-
-          await tx.invitation.upsert({
-            where: { userId: u.id },
-            create: {
-              userId: u.id,
-              email,
-              tokenHash,
-              invitedById: ctx.session.user.id,
-              expiresAt,
-            },
-            update: { tokenHash, expiresAt, acceptedAt: null, invitedById: ctx.session.user.id },
-          });
-
-          return u;
-        })
+      const pinVerified = await verifyMemberEditPin(
+        ctx,
+        workspaceId(ctx),
+        input.pin,
+        'team.inviteMember'
       );
+      const inviteOrigin = await tenantInviteOrigin(ctx.db, workspaceId(ctx));
+      if (!inviteOrigin) {
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message: INVITE_HOST_UNAVAILABLE });
+      }
+      let issuedAt: Date | undefined;
+      const { user, token } = await ctx.db.$transaction(async (tx) => {
+        // DEV-959B: an invite creates (or refreshes) the member with their role now, so in a
+        // pharmacy it passes the access rules here; accepting it later changes no role.
+        return guardMemberEdit(
+          ctx,
+          tx as unknown as ScopedDb,
+          {
+            organizationId: workspaceId(ctx),
+            // A pending member with this address, found under the organisation lock.
+            targetId: async () =>
+              (await tx.user.findFirst({ where: { email }, select: { id: true } }))?.id ?? null,
+            pinVerified,
+            // An owner re-sending an invitation with their PIN approves it again, so it can
+            // still be accepted after a refresh that changes nothing.
+            recordApproval: true,
+            // Re-sending gives everything again: no earlier approval is carried forward.
+            reissue: true,
+            // Names this exact issue of the invitation, so accepting it can rely only on the
+            // approval given for it (every re-send changes the row's updatedAt).
+            metadata: {
+              get [INVITATION_ISSUED_AT_KEY]() {
+                return issuedAt?.toISOString() ?? null;
+              },
+            },
+            action: 'team.inviteMember',
+            describe: (name) => `Invited ${name} with their role`,
+          },
+          async () => {
+            const value = await createMemberInvitation(tx, {
+              organizationId: workspaceId(ctx),
+              email,
+              seatLimit: ctx.entitlements.seatLimit,
+              invitedById: ctx.session.user.id,
+              profile,
+              authorize: async (existing) => {
+                const selectedRole =
+                  organizationRole &&
+                  (await tx.organizationRole.findUnique({
+                    where: { id: organizationRole.id },
+                    select: { permissions: { select: { capability: true, effect: true } } },
+                  }));
+                if (organizationRole && !selectedRole) {
+                  throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid role template.' });
+                }
+                const current =
+                  existing &&
+                  (await tx.user.findUnique({
+                    where: { id: existing.id },
+                    select: { ...RESET_PARTY_SELECT, organizationRoleId: true },
+                  }));
+                if (existing && !current) {
+                  throw new TRPCError({ code: 'NOT_FOUND', message: 'Member not found.' });
+                }
+                const template = selectedRole ?? current?.organizationRole;
+                const overrides = current?.permissionOverrides ?? [];
+                await assertRoleGrant(tx, ctx.session.user.id, {
+                  id: existing?.id,
+                  role: input.role,
+                  changesRole:
+                    !!current &&
+                    (current.role !== input.role ||
+                      (!selectedRole && current.organizationRoleId !== null)),
+                  permissions:
+                    template || overrides.length
+                      ? [...(template?.permissions ?? []), ...overrides]
+                      : undefined,
+                });
+              },
+            });
+            if (isPharmacyContext(ctx))
+              issuedAt = (
+                await tx.invitation.findUnique({
+                  where: { userId: value.user.id },
+                  select: { updatedAt: true },
+                })
+              )?.updatedAt;
+            return { targetId: value.user.id, value };
+          }
+        );
+      });
 
-      const inviteUrl = `${appUrl()}/invite/${token}`;
+      const inviteUrl = `${inviteOrigin}/invite/${token}`;
 
-      // Best-effort send — never fail the mutation on an email hiccup; the admin
-      // still gets the inviteUrl back to share manually if delivery is unverified.
+      // Preserve the invitation on delivery failure so the admin can share its link.
+      let emailDelivery: 'SENT' | 'FAILED' = 'SENT';
       const mail = templates.inviteMember({
         name: user.name,
         inviterName: ctx.session.user.name ?? undefined,
@@ -320,11 +480,12 @@ export const teamRouter = router({
           html: mail.html,
           text: mail.text,
         });
-      } catch (err) {
-        console.error('[inviteMember] invite email failed for', email, err);
+      } catch {
+        emailDelivery = 'FAILED';
+        console.error('[inviteMember] invite email failed.');
       }
 
-      return { id: user.id, inviteUrl };
+      return { id: user.id, inviteUrl, emailDelivery };
     }),
 
   getById: protectedProcedure.input(z.object({ id: z.string() })).query(async ({ ctx, input }) => {
@@ -766,6 +927,17 @@ export const teamRouter = router({
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
       await assertNotificationOwner(ctx, input.id);
+      // DEV-1053: the "support access started" notice is the owner's record that an operator
+      // was inside the business. The support session it announces may not clear it.
+      if (isSupportSessionActor(ctx)) {
+        const notice = await ctx.db.notification.findUnique({
+          where: { id: input.id },
+          select: { type: true },
+        });
+        if (notice?.type === SUPPORT_SESSION_STARTED_NOTIFICATION_TYPE) {
+          throw new TRPCError({ code: 'FORBIDDEN', message: SUPPORT_NOTICE_REFUSED_MESSAGE });
+        }
+      }
       return ctx.db.notification.update({
         where: { id: input.id },
         data: { isRead: true },
@@ -774,7 +946,14 @@ export const teamRouter = router({
 
   markAllNotificationsRead: protectedProcedure.mutation(async ({ ctx }) => {
     await ctx.db.notification.updateMany({
-      where: { userId: ctx.session.user.id, isRead: false },
+      where: {
+        userId: ctx.session.user.id,
+        isRead: false,
+        // DEV-1053: a support session leaves every "support access started" notice unread.
+        ...(isSupportSessionActor(ctx)
+          ? { type: { not: SUPPORT_SESSION_STARTED_NOTIFICATION_TYPE } }
+          : {}),
+      },
       data: { isRead: true },
     });
     return { success: true };
@@ -789,14 +968,35 @@ export const teamRouter = router({
         skills: z.array(z.string()).optional(),
       })
     )
+    // DEV-828 F01: never return the whole User row — it carries the password
+    // verifier and the TOTP seed. Select only what the profile editor shows, and
+    // parse the result through an explicit schema so a new column cannot leak.
+    .output(profileResponseSchema)
     .mutation(async ({ ctx, input }) => {
       return ctx.db.user.update({
         where: { id: ctx.session.user.id },
         data: input,
+        select: PROFILE_RESPONSE_SELECT,
       });
     }),
 
   changePassword: protectedProcedure
+    .meta(refuseSupportSession)
+    .use(async ({ ctx, next }) => {
+      annotateAudit(ctx, {
+        targetType: 'User',
+        targetId: ctx.session.user.id,
+        description: 'Password change attempted',
+      });
+      const result = await next();
+      // A driver error may include the password hash in query arguments.
+      if (!result.ok && result.error.code === 'INTERNAL_SERVER_ERROR')
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Could not change password.',
+        });
+      return result;
+    })
     .input(
       z.object({
         currentPassword: z.string().min(1),
@@ -804,12 +1004,19 @@ export const teamRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      const organizationId = workspaceId(ctx);
       const user = await ctx.db.user.findUnique({
-        where: { id: ctx.session.user.id },
-        select: { password: true },
+        where: { id: ctx.session.user.id, organizationId },
+        select: { password: true, email: true },
       });
       if (!user || !user.password) throw new TRPCError({ code: 'NOT_FOUND' });
 
+      const refund = await reservePasswordChange(
+        ctx.session.user.id,
+        organizationId,
+        user.email,
+        ctx.requestMeta.ip
+      );
       const valid = await compare(input.currentPassword, user.password);
       if (!valid)
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'Current password is incorrect' });
@@ -828,13 +1035,15 @@ export const teamRouter = router({
           tokenVersion: { increment: 1 },
         },
       });
+      await refund();
+      annotateAudit(ctx, { description: 'Password changed successfully' });
       return { success: true };
     }),
 
   // IMP-AUTH-03: "sign out everywhere". Bumping the caller's tokenVersion revokes
   // every JWT issued before now (including the current one) on its next jwt()
   // revalidation — the cross-device kill switch after a suspected compromise.
-  signOutEverywhere: protectedProcedure.mutation(async ({ ctx }) => {
+  signOutEverywhere: protectedProcedure.meta(refuseSupportSession).mutation(async ({ ctx }) => {
     await ctx.db.user.update({
       where: { id: ctx.session.user.id },
       data: { tokenVersion: { increment: 1 } },
@@ -885,11 +1094,15 @@ export const teamRouter = router({
     }),
 
   adminUpdateMember: adminProcedure
+    .meta(refuseSupportSession)
     .input(
       z.object({
         id: z.string(),
         name: z.string().min(1).optional(),
-        email: z.string().email().optional(),
+        // DEV-974: stored in the one canonical (trimmed, lower-case) form.
+        email: emailSchema.optional(),
+        // DEV-974: required only when a member changes their OWN email.
+        currentPassword: z.string().min(1).max(256).optional(),
         role: z.enum(['ADMIN', 'HR', 'EMPLOYEE']).optional(),
         department: z
           .string()
@@ -903,10 +1116,59 @@ export const teamRouter = router({
         bio: z.string().nullable().optional(),
         skills: z.array(z.string()).optional(),
         status: z.enum(['ACTIVE', 'INACTIVE', 'ON_LEAVE']).optional(),
+        /** DEV-959B: the editor's PIN, when the change touches a weighty sub-role (pharmacy). */
+        pin: z.string().min(1).max(64).optional(),
       })
     )
-    .mutation(async ({ ctx, input }) => {
-      const { id, ...data } = input;
+    .mutation(async ({ ctx, input: rawInput }) => {
+      const { pin, ...input } = rawInput;
+      const { id, currentPassword, ...data } = input;
+      const actorId = ctx.session.user.id;
+      const organizationId = workspaceId(ctx);
+      // DEV-974: the email is the sign-in identity. A support session never changes
+      // it, and a member changing their own proves it is them with their password
+      // (checked before the transaction: bcrypt must not pin a pooled connection).
+      let emailMayChange = false;
+      // DEV-1004: whether this call also changes the member's role or status, so a refusal of
+      // that change is reported as it is and not as an email refusal.
+      let roleOrStatusChanging = false;
+      if (input.email !== undefined) {
+        if (ctx.support || ctx.session.user.isSupportSession) {
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'A support session cannot change a sign-in email.',
+          });
+        }
+        const current = await ctx.db.user.findUnique({
+          where: { id },
+          select: { email: true, role: true, status: true },
+        });
+        emailMayChange = !!current && current.email !== input.email;
+        roleOrStatusChanging =
+          !!current &&
+          ((input.role !== undefined && input.role !== current.role) ||
+            (input.status !== undefined && input.status !== current.status));
+        if (id === actorId && emailMayChange) {
+          if (!currentPassword) {
+            throw new TRPCError({
+              code: 'FORBIDDEN',
+              message: 'Enter your current password to change your sign-in email.',
+            });
+          }
+          await requirePasswordReauthentication(ctx.db, {
+            organizationId,
+            userId: id,
+            password: currentPassword,
+            purpose: 'email-change',
+          });
+        }
+      }
+      // DEV-974 + DEV-959B: an email change by someone else sends the member back to
+      // INVITED and issues their invitation again, to the new address. In a pharmacy that
+      // is checked as giving them everything again (only the owner, with a PIN, for weighty
+      // access), and the owner's approval of THIS issue is recorded so the member can
+      // confirm from the new address.
+      const reissuingInvitation = emailMayChange && id !== actorId;
       if (input.department) {
         const department = await ctx.db.organizationDepartment.findFirst({
           where: { key: input.department, active: true },
@@ -928,78 +1190,205 @@ export const teamRouter = router({
       ] as const;
       const demoting = input.role !== undefined && input.role !== 'ADMIN';
       const deactivating = input.status !== undefined && input.status !== 'ACTIVE';
-      const organizationId = workspaceId(ctx);
       // Coordinate promotions/reactivations as well as removals. Read the
       // target only after locking so a stale role/status cannot skip the guard.
       const rosterChange = input.role !== undefined || input.status !== undefined;
-      const { before, updated } = await withAdminRosterLock(
-        ctx.db,
+      const pinVerified = await verifyMemberEditPin(
+        ctx,
         organizationId,
-        rosterChange,
-        async (tx) => {
-          const before = await tx.user.findUnique({
-            where: { id },
-            select: Object.fromEntries(auditFields.map((f) => [f, true])) as Record<
-              (typeof auditFields)[number],
-              true
-            >,
-          });
-          if (
-            before?.role === 'ADMIN' &&
-            before.status === 'ACTIVE' &&
-            (demoting || deactivating)
-          ) {
-            const activeAdmins = await tx.user.count({
-              where: { organizationId, role: 'ADMIN', status: 'ACTIVE' },
-            });
-            if (activeAdmins <= 1) {
-              throw new TRPCError({
-                code: 'BAD_REQUEST',
-                message: 'Cannot demote or deactivate the last active admin.',
-              });
-            }
-          }
-          // Return only the member profile needed by callers. Prisma returns every
-          // scalar column when `select` is omitted, which would expose credential
-          // and session fields (including the bcrypt password hash) over tRPC.
-          const updated = await tx.user.update({
-            where: { id },
-            data,
-            select: {
-              id: true,
-              name: true,
-              email: true,
-              role: true,
-              department: true,
-              title: true,
-              avatar: true,
-              phone: true,
-              bio: true,
-              skills: true,
-              startDate: true,
-              status: true,
-              lastActiveAt: true,
-            },
-          });
-          return { before, updated };
-        }
+        pin,
+        'team.adminUpdateMember'
       );
+      let issuedAt: Date | undefined;
+      const { before, updated, emailChange } = await withPharmacyEmailRefusal(
+        reissuingInvitation && !roleOrStatusChanging && isPharmacyContext(ctx),
+        () =>
+          withAdminRosterLock(ctx.db, organizationId, rosterChange || emailMayChange, async (tx) =>
+            guardMemberEdit(
+              ctx,
+              tx as unknown as ScopedDb,
+              {
+                organizationId,
+                targetId: id,
+                pinVerified,
+                action: 'team.adminUpdateMember',
+                describe: (name) =>
+                  reissuingInvitation
+                    ? `Changed the sign-in email of ${name}; they confirm it from the new address`
+                    : `Changed the role or status of ${name}`,
+                ...(reissuingInvitation
+                  ? {
+                      recordApproval: true,
+                      reissue: true,
+                      metadata: {
+                        get [INVITATION_ISSUED_AT_KEY]() {
+                          return issuedAt?.toISOString() ?? null;
+                        },
+                      },
+                    }
+                  : {}),
+              },
+              async () => {
+                const value = await updateRow(tx);
+                if (value.emailChange?.confirmationToken && isPharmacyContext(ctx))
+                  issuedAt = (
+                    await tx.invitation.findUnique({
+                      where: { userId: id },
+                      select: { updatedAt: true },
+                    })
+                  )?.updatedAt;
+                return { targetId: id, value };
+              }
+            )
+          )
+      );
+      async function updateRow(tx: Prisma.TransactionClient) {
+        const before = await tx.user.findUnique({
+          where: { id },
+          select: Object.fromEntries(auditFields.map((f) => [f, true])) as Record<
+            (typeof auditFields)[number],
+            true
+          >,
+        });
+        const changingEmail =
+          before !== null && input.email !== undefined && input.email !== before.email;
+        if (changingEmail) {
+          // DEV-974: nobody else changes an owner's email, and an administrator
+          // changes only the email of a member below them.
+          const denial = await emailChangeDenial(tx, { actorId, targetId: id });
+          if (denial === 'Member not found.') {
+            throw new TRPCError({ code: 'NOT_FOUND', message: denial });
+          }
+          if (denial) throw new TRPCError({ code: 'FORBIDDEN', message: denial });
+          if (
+            id !== actorId &&
+            ['ACTIVE', 'ON_LEAVE', 'INVITED'].includes(input.status ?? before.status)
+          ) {
+            const target = await tx.user.findUnique({ where: { id }, select: RESET_PARTY_SELECT });
+            if (!target) throw new TRPCError({ code: 'NOT_FOUND', message: 'Member not found.' });
+            await assertRoleGrant(
+              tx,
+              actorId,
+              {
+                id,
+                role: input.role ?? target.role,
+                permissions:
+                  target.organizationRole || target.permissionOverrides.length
+                    ? [
+                        ...(target.organizationRole?.permissions ?? []),
+                        ...target.permissionOverrides,
+                      ]
+                    : undefined,
+              },
+              isPharmacyContext(ctx)
+            );
+          }
+          const clash = await tx.user.findFirst({
+            where: { email: input.email, id: { not: id } },
+            select: { id: true },
+          });
+          if (clash) {
+            throw new TRPCError({
+              code: 'CONFLICT',
+              message: 'Another member already uses this email.',
+            });
+          }
+        }
+        // The edit form always sends the current role; only an actual
+        // grant or revoke needs `team:setRole`. Checked against the locked row.
+        if (input.role !== undefined && before?.role !== input.role) {
+          await assertCanSetRole(ctx.session.user, tx, {
+            type: 'User',
+            id,
+            targetRole: input.role,
+          });
+        }
+        if (before?.role === 'ADMIN' && before.status === 'ACTIVE' && (demoting || deactivating)) {
+          const activeAdmins = await tx.user.count({
+            where: { organizationId, role: 'ADMIN', status: 'ACTIVE' },
+          });
+          if (activeAdmins <= 1) {
+            throw new TRPCError({
+              code: 'BAD_REQUEST',
+              message: 'Cannot demote or deactivate the last active admin.',
+            });
+          }
+        }
+        // Return only the member profile needed by callers. Prisma returns every
+        // scalar column when `select` is omitted, which would expose credential
+        // and session fields (including the bcrypt password hash) over tRPC.
+        const updated = await tx.user.update({
+          where: { id },
+          data,
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            role: true,
+            department: true,
+            title: true,
+            avatar: true,
+            phone: true,
+            bio: true,
+            skills: true,
+            startDate: true,
+            status: true,
+            lastActiveAt: true,
+          },
+        });
+        // DEV-974: cancel pending resets; a change made by someone else must be
+        // confirmed from the new address before it can sign in or get a reset.
+        let emailChange: MemberEmailChange | null = null;
+        if (changingEmail) {
+          emailChange = await applyMemberEmailChangeEffects(tx, {
+            userId: id,
+            name: updated.name,
+            from: before.email,
+            to: updated.email,
+            status: updated.status,
+            selfChange: id === actorId,
+            changedById: actorId,
+          });
+          if (emailChange.confirmationToken) updated.status = 'INVITED';
+        }
+        return { before, updated, emailChange };
+      }
+      if (emailChange) {
+        await sendMemberEmailChangeNotices(emailChange, ctx.session.user.name ?? null);
+      }
       annotateAudit(ctx, {
         targetType: 'User',
         targetId: id,
         targetLabel: updated.name,
-        description: `Updated team member ${updated.name}`,
+        description: emailChange
+          ? `Changed the sign-in email of ${updated.name}`
+          : `Updated team member ${updated.name}`,
         changes:
           diffChanges(
             before as Record<string, unknown> | null,
             updated as unknown as Record<string, unknown>,
             [...auditFields]
           ) ?? undefined,
+        ...(emailChange
+          ? {
+              metadata: {
+                emailChange: {
+                  from: emailChange.from,
+                  to: emailChange.to,
+                  changedById: actorId,
+                  selfChange: emailChange.selfChange,
+                  confirmationRequired: emailChange.confirmationToken !== null,
+                  pendingResetsCancelled: true,
+                },
+              },
+            }
+          : {}),
       });
       return updated;
     }),
 
   adminResetPassword: adminProcedure
+    .meta(refuseSupportSession)
     .input(
       z.object({
         id: z.string(),
@@ -1007,17 +1396,36 @@ export const teamRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const hashed = await hash(input.newPassword, 12);
-      // AUTH-01: an admin reset must also revoke the member's existing sessions.
-      const user = await ctx.db.user.update({
-        where: { id: input.id },
-        data: {
-          password: hashed,
-          passwordChangedAt: null,
-          mustChangePassword: true,
-          tokenVersion: { increment: 1 },
-        },
-        select: { name: true },
+      const user = await withAdminRosterLock(ctx.db, workspaceId(ctx), true, async (tx) => {
+        const denial = await passwordResetDenial(tx as ScopedDb, {
+          actorId: ctx.session.user.id,
+          targetId: input.id,
+        });
+        if (denial === 'Member not found.') {
+          throw new TRPCError({ code: 'NOT_FOUND', message: denial });
+        }
+        if (denial) throw new TRPCError({ code: 'FORBIDDEN', message: denial });
+        const target = await tx.user.findUnique({
+          where: { id: input.id },
+          select: RESET_PARTY_SELECT,
+        });
+        if (!target) throw new TRPCError({ code: 'NOT_FOUND', message: 'Member not found.' });
+        await assertRoleGrant(tx, ctx.session.user.id, {
+          id: input.id,
+          role: target.role,
+          changesRole: true,
+          permissions: [
+            ...(target.organizationRole?.permissions ?? []),
+            ...target.permissionOverrides,
+          ],
+        });
+        const hashed = await hash(input.newPassword, 12);
+        // AUTH-01: an admin reset must also revoke the member's existing sessions.
+        return tx.user.update({
+          where: { id: input.id },
+          data: adminPasswordResetData(hashed),
+          select: { name: true },
+        });
       });
       // The new password is redacted by the audit layer; record only that a
       // reset happened, by whom, and for whom.
@@ -1035,6 +1443,7 @@ export const teamRouter = router({
   // INACTIVE) so audit history and FK integrity survive. Captures a mandatory
   // reason, records it in the audit trail, and emails the member a notice.
   layOffMember: hrProcedure
+    .meta(refuseSupportSession)
     .input(z.object({ id: z.string(), reason: z.string().min(3).max(2000) }))
     .mutation(async ({ ctx, input }) => {
       if (input.id === ctx.session.user.id) {
@@ -1049,48 +1458,66 @@ export const teamRouter = router({
         ctx.db,
         organizationId,
         true,
-        async (tx) => {
-          const before = await tx.user.findUnique({
-            where: { id: input.id },
-            select: { status: true, name: true, email: true, role: true },
-          });
-          if (!before) {
-            throw new TRPCError({ code: 'NOT_FOUND', message: 'Member not found' });
-          }
-          // Check the current role under the same lock as role changes: HR may
-          // lay off non-admins only, including after a concurrent promotion.
-          const subject = subjectFromSession(ctx.session.user);
-          if (
-            !(await can(
-              subject,
-              'team:layoff',
-              { type: 'User', targetRole: before.role },
-              { source: 'TRPC', db: tx }
-            ))
-          ) {
-            throw new TRPCError({
-              code: 'FORBIDDEN',
-              message: 'You do not have permission to lay off this member.',
-            });
-          }
-          if (before.role === 'ADMIN' && before.status === 'ACTIVE') {
-            const activeAdmins = await tx.user.count({
-              where: { organizationId, role: 'ADMIN', status: 'ACTIVE' },
-            });
-            if (activeAdmins <= 1) {
-              throw new TRPCError({
-                code: 'BAD_REQUEST',
-                message: 'You cannot lay off the last active admin',
-              });
-            }
-          }
-          const updated = await tx.user.update({
-            where: { id: input.id },
-            data: { status: 'INACTIVE', tokenVersion: { increment: 1 } },
-          });
-          return { before, updated };
-        }
+        async (tx) =>
+          // DEV-959B: in a pharmacy, laying off an owner or administrator passes the access
+          // rules (only the owner, and never the last active owner).
+          guardMemberEdit(
+            ctx,
+            tx as unknown as ScopedDb,
+            {
+              organizationId,
+              targetId: input.id,
+              pinVerified: false,
+              action: 'team.layOffMember',
+              describe: (name) => `Laid off ${name}`,
+            },
+            async () => ({ targetId: input.id, value: await layOff(tx) })
+          )
       );
+      async function layOff(tx: Prisma.TransactionClient) {
+        const before = await tx.user.findUnique({
+          where: { id: input.id },
+          select: { status: true, name: true, email: true, role: true },
+        });
+        if (!before) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Member not found' });
+        }
+        // Check the current role under the same lock as role changes: HR may
+        // lay off non-admins only, including after a concurrent promotion.
+        const subject = subjectFromSession(ctx.session.user);
+        if (
+          !(await can(
+            subject,
+            'team:layoff',
+            { type: 'User', targetRole: before.role },
+            { source: 'TRPC', db: tx }
+          ))
+        ) {
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'You do not have permission to lay off this member.',
+          });
+        }
+        if (before.role === 'ADMIN' && before.status === 'ACTIVE') {
+          const activeAdmins = await tx.user.count({
+            where: { organizationId, role: 'ADMIN', status: 'ACTIVE' },
+          });
+          if (activeAdmins <= 1) {
+            throw new TRPCError({
+              code: 'BAD_REQUEST',
+              message: 'You cannot lay off the last active admin',
+            });
+          }
+        }
+        // DEV-828 F02: select only the notice/audit fields; the full row
+        // carries the member's password verifier and TOTP seed.
+        const updated = await tx.user.update({
+          where: { id: input.id },
+          data: { status: 'INACTIVE', tokenVersion: { increment: 1 } },
+          select: { id: true, name: true, status: true },
+        });
+        return { before, updated };
+      }
       annotateAudit(ctx, {
         targetType: 'User',
         targetId: input.id,
@@ -1117,7 +1544,7 @@ export const teamRouter = router({
         console.error('[layOffMember] notice email failed for', before.email, err);
       }
 
-      return updated;
+      return { success: true as const, id: updated.id, status: updated.status };
     }),
 
   // Performance notes — admin-authored feedback on a team member.

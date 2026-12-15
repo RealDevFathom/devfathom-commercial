@@ -1,38 +1,23 @@
 import { TRPCError } from '@trpc/server';
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { packConversions, salePackUnits, type PackLevelNode } from './pack-conversion';
 
 export type PriceScope = { organizationId: string; actorId: string };
 const invalid = (message: string): never => {
   throw new TRPCError({ code: 'BAD_REQUEST', message });
 };
 
-/** Canonical units are derived only from an unambiguous BOX/STRIP/UNIT chain. */
 export function packUnits(
-  nodes: readonly {
-    id: string;
-    parentPackLevelId: string | null;
-    unitsPerParent: number;
-    level: string;
-  }[],
-  id: string
+  nodes: readonly Pick<PackLevelNode, 'id' | 'level' | 'parentPackLevelId' | 'unitsPerParent'>[],
+  id: string,
+  at = new Date()
 ): number {
-  let node = nodes.find((n) => n.id === id);
-  const seen = new Set<string>();
-  let units = 1;
-  while (node) {
-    if (seen.has(node.id)) return invalid('Cyclic pack conversion');
-    seen.add(node.id);
-    const children = nodes.filter((n) => n.parentPackLevelId === node!.id);
-    if (node.level === 'UNIT' && children.length === 0) return units;
-    if (children.length !== 1) return invalid('Missing or ambiguous pack conversion');
-    node = children[0];
-    if (!Number.isSafeInteger(node.unitsPerParent) || node.unitsPerParent <= 0)
-      return invalid('Invalid pack conversion');
-    units *= node.unitsPerParent;
-    if (!Number.isSafeInteger(units)) return invalid('Invalid pack conversion');
+  try {
+    return salePackUnits(nodes, id, at);
+  } catch {
+    return invalid('Missing or ambiguous pack conversion');
   }
-  return invalid('Missing pack conversion');
 }
 
 export function priceVariance(selling: number | null, mrp: number | null, units: number) {
@@ -40,9 +25,54 @@ export function priceVariance(selling: number | null, mrp: number | null, units:
   return {
     amountMinor,
     percent: amountMinor === null || mrp === 0 ? null : (amountMinor / mrp!) * 100,
-    sellingUnitMinor: selling === null ? null : selling / units,
-    mrpUnitMinor: mrp === null ? null : mrp / units,
+    sellingUnitMinor: selling === null || selling < units ? null : Math.floor(selling / units),
+    mrpUnitMinor: mrp === null || mrp < units ? null : Math.floor(mrp / units),
   };
+}
+
+function pricedPackConversion(
+  levels: readonly PackLevelNode[],
+  id: string,
+  dosageForm: string | null,
+  at: Date
+) {
+  const conversion = packConversions(levels, at).find((pack) => pack.packLevelId === id);
+  if (!conversion) return;
+  const { chain } = conversion;
+  const last = chain.at(-1)!;
+  // The receiving helper picks a path even at a branch point. Don't use a guessed
+  // path for a price preview, or treat a stopped cycle as a complete chain.
+  if (
+    chain.some(
+      (level, index) =>
+        levels.filter((node) => node.parentPackLevelId === level.packLevelId).length !==
+        (index === chain.length - 1 ? 0 : 1)
+    )
+  )
+    return;
+
+  // A chain ending in an explicit UNIT node is also checked as a complete sale
+  // hierarchy; both paths size packs by the same rule.
+  const explicitUnit = last.level === 'UNIT';
+  const units = explicitUnit ? packUnits(levels, id, at) : conversion.canonicalUnitsPerPack;
+  if (!Number.isSafeInteger(units) || units < 1 || (!explicitUnit && units === 1)) return;
+  const form = dosageForm
+    ?.trim()
+    .toLowerCase()
+    .match(/\b(tablet|capsule|sachet|vial|ampoule)s?\b/);
+  const item = form?.[1] ?? 'item';
+  const count = (quantity: number, name: string) =>
+    `${quantity} ${name}${quantity === 1 ? '' : name === 'box' ? 'es' : 's'}`;
+  if (conversion.level === 'UNIT') return { units, item, label: count(units, item) };
+
+  const steps = [count(1, conversion.level.toLowerCase())];
+  for (const step of chain.slice(1)) {
+    if (step.level === 'UNIT') break;
+    const quantity = conversion.canonicalUnitsPerPack / step.canonicalUnitsPerPack;
+    steps.push(count(quantity, step.level.toLowerCase()));
+  }
+  steps.push(count(units, item));
+  return { units, item, label: steps.join(' = ') };
 }
 
 export async function currentPackPrice(
@@ -88,7 +118,7 @@ export async function resolveNoticePack(
     },
   });
   try {
-    packUnits(nodes, pack.id);
+    packUnits(nodes, pack.id, at);
   } catch {
     return null;
   }
@@ -97,95 +127,38 @@ export async function resolveNoticePack(
 
 // All policy writers share this transaction lock; unique effective dates also
 // reject conflicting writes rather than silently choosing an arbitrary winner.
-async function lockPrices(db: ScopedDb, scope: PriceScope) {
+export async function lockPrices(db: ScopedDb, scope: PriceScope) {
   await db.$queryRaw(
     Prisma.sql`SELECT pg_advisory_xact_lock(hashtext(${scope.organizationId}), hashtext('pharmacy-pack-prices'))`
   );
 }
 
-export async function confirmPriceChanges(db: ScopedDb, scope: PriceScope, ids: readonly string[]) {
+/** DEV-693 owner decision (#1318): the one answer to any attempt to confirm a DRAP notice. */
+export const DRAP_PRICE_INFORMATION_ONLY =
+  'DRAP price notices are for information only and never change a price. Set the pack price yourself from the MRP printed on the pack.';
+
+/**
+ * DEV-693: a DRAP notice must never change a price, because shelf stock can
+ * predate a DRAP price order. Every price-change proposal was drafted from a
+ * DRAP notice (its ingest is required), so confirming one is refused before any
+ * write. The proposal rows stay exactly as they are, as history. Owners set
+ * prices with `setManualPackPrice`, which this does not touch.
+ */
+export async function confirmPriceChanges(
+  db: ScopedDb,
+  scope: PriceScope,
+  ids: readonly string[]
+): Promise<never> {
   if (!ids.length || ids.length > 100 || new Set(ids).size !== ids.length)
     return invalid('Select 1–100 distinct notices');
-  return db.$transaction(async (tx) => {
-    const scoped = tx as ScopedDb;
-    await lockPrices(scoped, scope);
-    const results = [];
-    for (const id of [...ids].sort()) {
-      const proposal = await scoped.pharmacyPriceChangeProposal.findFirst({
-        where: { organizationId: scope.organizationId, id },
-        include: { ingest: true },
-      });
-      if (!proposal) throw new TRPCError({ code: 'NOT_FOUND', message: 'Price notice not found' });
-      const existing = await scoped.pharmacyPackPrice.findFirst({
-        where: { organizationId: scope.organizationId, proposalId: id },
-      });
-      if (proposal.status === 'CONFIRMED') {
-        if (!existing) return invalid('Legacy confirmation needs pack mapping and review');
-        results.push(proposal);
-        continue;
-      }
-      const notice = proposal.ingest.priceNotice as {
-        presentation?: string;
-        packLevel?: string;
-      } | null;
-      const pack = await resolveNoticePack(
-        scoped,
-        scope.organizationId,
-        proposal.medicineId,
-        notice?.presentation,
-        notice?.packLevel,
-        proposal.effectiveDate
-      );
-      if (!pack || pack.id !== proposal.packLevelId || proposal.ingest.matchStatus !== 'MATCHED')
-        return invalid('Notice needs unambiguous presentation/pack mapping');
-      const previous = await currentPackPrice(
-        scoped,
-        scope.organizationId,
-        pack.id,
-        proposal.effectiveDate
-      );
-      const price = await scoped.pharmacyPackPrice.create({
-        data: {
-          organizationId: scope.organizationId,
-          presentationId: pack.presentationId,
-          packLevelId: pack.id,
-          mrpMinor: proposal.notifiedPriceMinor,
-          sellingPriceMinor: previous?.sellingPriceMinor ?? null,
-          effectiveFrom: proposal.effectiveDate,
-          source: 'drap',
-          proposalId: id,
-          createdById: scope.actorId,
-        },
-      });
-      results.push(
-        await scoped.pharmacyPriceChangeProposal.update({
-          where: { organizationId_id: { organizationId: scope.organizationId, id } },
-          data: { status: 'CONFIRMED', confirmedById: scope.actorId, confirmedAt: new Date() },
-        })
-      );
-      await scoped.auditLog.create({
-        data: {
-          organizationId: scope.organizationId,
-          actorId: scope.actorId,
-          source: 'TRPC',
-          category: 'PHARMACY',
-          operation: 'UPDATE',
-          action: 'pharmacyMedicine.confirmPrices',
-          targetType: 'PharmacyPackPrice',
-          targetId: price.id,
-          changes: {
-            previousMrpMinor: previous?.mrpMinor ?? null,
-            mrpMinor: price.mrpMinor,
-            packLevelId: pack.id,
-            effectiveFrom: price.effectiveFrom.toISOString(),
-            proposalId: id,
-            branchOverrides: 'preserved; review derived from org version',
-          },
-        },
-      });
-    }
-    return results;
-  });
+  for (const id of [...ids].sort()) {
+    const proposal = await db.pharmacyPriceChangeProposal.findFirst({
+      where: { organizationId: scope.organizationId, id },
+      select: { id: true, ingestId: true },
+    });
+    if (!proposal) throw new TRPCError({ code: 'NOT_FOUND', message: 'Price notice not found' });
+  }
+  return invalid(DRAP_PRICE_INFORMATION_ONLY);
 }
 
 /** Explicit policy input, never inferred from the last sale. Admin-only router. */
@@ -198,8 +171,13 @@ export async function setManualPackPrice(
     mrpMinor: number;
     sellingPriceMinor: number | null;
     effectiveFrom: Date;
-  }
+  },
+  /** DEV-928: who proposed this price when `scope.actorId` is the approver replaying it. */
+  proposedById?: string
 ) {
+  // MRP is the legal ceiling; a selling policy above it is never valid.
+  if (input.sellingPriceMinor !== null && input.sellingPriceMinor > input.mrpMinor)
+    return invalid('Selling price cannot exceed MRP');
   return db.$transaction(async (tx) => {
     const scoped = tx as ScopedDb;
     await lockPrices(scoped, scope);
@@ -220,6 +198,18 @@ export async function setManualPackPrice(
       where: { organizationId: scope.organizationId, packLevelId: pack.id, branchId: null },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     });
+    // DEV-928: the price this one replaces, in the same scope (this branch, or the
+    // organisation-wide price), read before the append-only insert.
+    const previous = await scoped.pharmacyPackPrice.findFirst({
+      where: {
+        organizationId: scope.organizationId,
+        packLevelId: pack.id,
+        branchId: input.branchId ?? null,
+        // A price scheduled for later is not the one this price replaces.
+        effectiveFrom: { lte: input.effectiveFrom },
+      },
+      orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
+    });
     const price = await scoped.pharmacyPackPrice.create({
       data: {
         ...input,
@@ -228,6 +218,7 @@ export async function setManualPackPrice(
         isOverride: !!input.branchId,
         source: 'manual',
         createdById: scope.actorId,
+        proposedById: proposedById ?? scope.actorId,
         reviewedOrgPriceId: input.branchId ? orgPrice?.id : null,
       },
     });
@@ -246,6 +237,11 @@ export async function setManualPackPrice(
           sellingPriceMinor: price.sellingPriceMinor,
           effectiveFrom: price.effectiveFrom.toISOString(),
           branchId: price.branchId,
+          packLevelId: price.packLevelId,
+          proposedById: price.proposedById,
+          approvedById: scope.actorId,
+          previousMrpMinor: previous?.mrpMinor ?? null,
+          previousSellingPriceMinor: previous?.sellingPriceMinor ?? null,
         },
       },
     });
@@ -256,7 +252,9 @@ export async function setManualPackPrice(
 export async function priceIntelligence(db: ScopedDb, scope: PriceScope) {
   const now = new Date();
   const notices = await db.pharmacyDrapIngest.findMany({
-    where: { organizationId: scope.organizationId, kind: 'PRICE' },
+    // DEV-693: a notice that raised an official-price alert is information only
+    // and is listed with the alerts, not in this confirm queue.
+    where: { organizationId: scope.organizationId, kind: 'PRICE', priceAlerts: { none: {} } },
     include: { priceChanges: { include: { medicine: { include: { aliases: true } } } } },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
   });
@@ -292,7 +290,7 @@ export async function priceIntelligence(db: ScopedDb, scope: PriceScope) {
           },
         })
       : [];
-    const units = mapped ? packUnits(nodes, pack!.id) : null;
+    const units = mapped ? packUnits(nodes, pack!.id, proposal!.effectiveDate) : null;
     rows.push({
       id: ingest.id,
       proposalId: proposal?.id ?? null,
@@ -305,7 +303,10 @@ export async function priceIntelligence(db: ScopedDb, scope: PriceScope) {
       packLevelId: pack?.id ?? null,
       units,
       status: !mapped ? 'NEEDS_MAPPING' : proposal!.status,
-      eligible: mapped && proposal?.status === 'PROPOSED',
+      // DEV-803: the proposal's own end state, kept even when the notice is unmapped.
+      proposalStatus: proposal?.status ?? null,
+      // DEV-693: DRAP notices are information only; none can be confirmed.
+      eligible: false,
       effectiveDate:
         proposal?.effectiveDate ?? (notice?.effectiveDate ? new Date(notice.effectiveDate) : null),
       notifiedMrpMinor: proposal?.notifiedPriceMinor ?? notice?.notifiedPriceMinor ?? null,
@@ -333,18 +334,27 @@ export async function priceIntelligence(db: ScopedDb, scope: PriceScope) {
   for (const policy of policies) {
     if (!currentPolicies.has(policy.packLevelId)) currentPolicies.set(policy.packLevelId, policy);
   }
+  const levelsByPresentation = new Map<string, PackLevelNode[]>();
+  for (const pack of packs) {
+    const levels = levelsByPresentation.get(pack.presentationId) ?? [];
+    levels.push(pack);
+    levelsByPresentation.set(pack.presentationId, levels);
+  }
   const packRows = packs.flatMap((pack) => {
     const policy = currentPolicies.get(pack.id);
     if (!policy) return [];
-    let units: number | null = null;
+    let conversion: ReturnType<typeof pricedPackConversion>;
     try {
-      units = packUnits(
-        packs.filter((p) => p.presentationId === pack.presentationId),
-        pack.id
+      conversion = pricedPackConversion(
+        levelsByPresentation.get(pack.presentationId) ?? [],
+        pack.id,
+        pack.presentation.dosageForm,
+        now
       );
     } catch {
       // Keep same-pack variance available; ambiguous conversions have no unit preview.
     }
+    const units = conversion?.units ?? null;
     const variance = priceVariance(policy.sellingPriceMinor, policy.mrpMinor, units ?? 1);
     return [
       {
@@ -355,6 +365,7 @@ export async function priceIntelligence(db: ScopedDb, scope: PriceScope) {
         presentation: pack.presentation.presentation,
         packLevel: pack.level,
         units,
+        ...(conversion && { packConversion: { label: conversion.label, item: conversion.item } }),
         effectiveDate: policy.effectiveFrom,
         source: policy.source,
         confirmedMrpMinor: policy.mrpMinor,
@@ -368,11 +379,17 @@ export async function priceIntelligence(db: ScopedDb, scope: PriceScope) {
   return { asOf: now, rows, packRows };
 }
 
-export async function priceOverrides(db: ScopedDb, scope: PriceScope, branchId?: string) {
+export async function priceOverrides(
+  db: ScopedDb,
+  scope: PriceScope,
+  branchId?: string,
+  /** Limit to these branches; omitted means every branch. */
+  branchIds?: readonly string[]
+) {
   const prices = await db.pharmacyPackPrice.findMany({
     where: {
       organizationId: scope.organizationId,
-      branchId: branchId ?? { not: null },
+      branchId: branchId ?? (branchIds ? { in: [...branchIds] } : { not: null }),
       isOverride: true,
     },
     orderBy: { effectiveFrom: 'desc' },

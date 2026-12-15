@@ -4,6 +4,8 @@ type Classification = 'revenue' | 'contra_revenue' | 'cogs' | 'expense' | 'balan
 
 // Exhaustive for today's chart. Future runtime codes remain visibly unmapped until classified.
 export const profitAndLossClassification = {
+  CARD_REFUNDS_PAYABLE: 'balance_sheet',
+  CUSTOMER_PREPAID: 'balance_sheet',
   SALES_REVENUE: 'revenue',
   SALES_DISCOUNT: 'contra_revenue',
   COST_OF_GOODS_SOLD: 'cogs',
@@ -22,6 +24,7 @@ export const profitAndLossClassification = {
   ACCOUNTS_RECEIVABLE: 'balance_sheet',
   ACCOUNTS_PAYABLE: 'balance_sheet',
   OPENING_BALANCE_EQUITY: 'balance_sheet',
+  MANUAL_NONTRADE_ACCRUAL: 'balance_sheet',
 } as const satisfies Record<FinanceAccountCode, Classification>;
 
 const profitAndLossAccounts = (
@@ -95,6 +98,8 @@ export function projectProfitAndLoss(totals: AccountMovement[]) {
         }));
       return {
         currency,
+        classificationCoverage:
+          unmappedAccounts.length === 0 ? ('mapped' as const) : ('unmapped' as const),
         rows,
         netRevenueMinor: netRevenue.toString(),
         grossProfitMinor: grossProfit.toString(),

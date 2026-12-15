@@ -1,6 +1,14 @@
+import { PharmacySupplierReturnError } from '@/lib/pharmacy/supplier-returns';
+import { ControlledRestorationDenied } from '@/lib/pharmacy/controlled-restoration-authorization';
+import { PharmacyReceivingError, receiptReversalRefusals } from '@/lib/pharmacy/receiving';
+import { APPROVAL_BLOCKED } from '@/lib/pharmacy/purchase-approval';
+import { DuplicateSupplierInvoiceError } from '@/lib/pharmacy/supplier-invoice-duplicate';
 import { ZodError } from 'zod';
 
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
+import { amountInputError, amountInputToMinor } from '@/lib/money-input';
+import { formatWorkspaceDateTime } from '@/lib/timezone';
+import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
 import { pharmacyPurchasingRouter } from '@/server/routers/pharmacy-purchasing';
 import { createTRPCContext } from '@/server/trpc';
 
@@ -15,13 +23,31 @@ import { createTRPCContext } from '@/server/trpc';
 
 export const PURCHASING_ROUTE = '/pharmacy/purchasing';
 
-export const PURCHASING_TABS = [
-  { href: PURCHASING_ROUTE, label: 'Overview', requirement: 'PUR-01..06' },
-  { href: `${PURCHASING_ROUTE}/suppliers`, label: 'Suppliers', requirement: 'PUR-01' },
-  { href: `${PURCHASING_ROUTE}/orders`, label: 'Requisitions & orders', requirement: 'PUR-02/03' },
-  { href: `${PURCHASING_ROUTE}/receiving`, label: 'Goods in', requirement: 'PUR-02/04/05' },
-  { href: `${PURCHASING_ROUTE}/returns`, label: 'Returns & claims', requirement: 'PUR-06' },
-] as const;
+/**
+ * `onlyWith` marks a tab that is not for everyone who can open Purchasing. The Brand mix tab
+ * follows `pharmacySales.higherMarginBrandMix`, which accepts procurement, dispense or manage.
+ * The Returns & claims tab also needs financial report access (the returns page refuses without
+ * it), so a page that knows the person lacks it passes `returns={false}` to `PurchasingTabs`.
+ */
+export const PURCHASING_TABS: readonly {
+  href: string;
+  label: string;
+  onlyWith?: 'brandMix' | 'returns';
+}[] = [
+  { href: PURCHASING_ROUTE, label: 'Overview' },
+  { href: `${PURCHASING_ROUTE}/suppliers`, label: 'Suppliers' },
+  { href: `${PURCHASING_ROUTE}/orders`, label: 'Requisitions & orders' },
+  { href: `${PURCHASING_ROUTE}/reorder`, label: 'Reorder' },
+  { href: `${PURCHASING_ROUTE}/receiving`, label: 'Goods in' },
+  { href: `${PURCHASING_ROUTE}/returns`, label: 'Returns & claims', onlyWith: 'returns' },
+  { href: `${PURCHASING_ROUTE}/price-lists`, label: 'Price lists' },
+  { href: `${PURCHASING_ROUTE}/brand-mix`, label: 'Brand mix', onlyWith: 'brandMix' },
+];
+
+/** A tab's link with the branch already chosen, so moving between tabs never asks again. */
+export function purchasingTabHref(href: string, branchId?: string | null): string {
+  return branchId ? `${href}?branch=${encodeURIComponent(branchId)}` : href;
+}
 
 /**
  * Resolve the tenant actor first, then hand the resolved session and
@@ -84,6 +110,11 @@ const DOMAIN_MESSAGES: Record<string, { message: string; field?: string }> = {
     message:
       'Whoever raised the demand or drafted the order cannot approve it. Ask a second person to decide.',
   },
+  SELF_VERIFICATION: {
+    message:
+      'Whoever filed a licence cannot also verify it. Ask a colleague with purchasing access to verify it from the licence list.',
+    field: 'verified',
+  },
   INVALID_TRANSITION: {
     message: 'The document has already moved on. Reload the page to see its current state.',
   },
@@ -94,6 +125,11 @@ const DOMAIN_MESSAGES: Record<string, { message: string; field?: string }> = {
   CROSS_BRANCH_REFERENCE: { message: 'That record belongs to a different branch.' },
   MISSING_PACK_CONVERSION: {
     message: 'This pack level has no effective conversion. Set one on the medicine first.',
+    field: 'packLevelId',
+  },
+  PACK_CONVERSION_MISMATCH: {
+    message:
+      "The units per pack on this line do not match the medicine's pack setup. Reload the page so the line uses the current pack conversion.",
     field: 'packLevelId',
   },
   RETURN_WINDOW_CLOSED: {
@@ -109,6 +145,9 @@ const DOMAIN_MESSAGES: Record<string, { message: string; field?: string }> = {
     field: 'amountMinor',
   },
   BLOCKED_STOCK: { message: 'That stock is quarantined or recalled and cannot be moved.' },
+  REVERSAL_RECALL_HOLD: { message: receiptReversalRefusals.REVERSAL_RECALL_HOLD },
+  REVERSAL_STOCK_MOVED: { message: receiptReversalRefusals.REVERSAL_STOCK_MOVED },
+  REVERSAL_PACKS_OPENED: { message: receiptReversalRefusals.REVERSAL_PACKS_OPENED },
   COLD_CHAIN_STORAGE_REQUIRED: {
     message:
       'This medicine requires cold-chain storage. Choose a validated cold-chain zone before posting the receipt.',
@@ -119,6 +158,11 @@ const DOMAIN_MESSAGES: Record<string, { message: string; field?: string }> = {
     message:
       'A controlled medicine needs the qualified person named on the receipt to enter their PIN before it can be posted.',
     field: 'witnessPin',
+  },
+  DUPLICATE_SUPPLIER_INVOICE: {
+    message:
+      'This supplier invoice is already filed as a receipt from this supplier. A bill is received once; check the invoice number against the receipts list.',
+    field: 'supplierInvoiceRef',
   },
   DUPLICATE_SERIAL: {
     message:
@@ -134,6 +178,44 @@ const DOMAIN_MESSAGES: Record<string, { message: string; field?: string }> = {
     message: 'This GTIN is not the barcode of the medicine on this line.',
     field: 'serialNumber',
   },
+  SERIALIZED_PACK_QUANTITY: {
+    message:
+      "A serialized pack is received one pack per line. Scan each pack's 2D code; its serial is never copied to other packs.",
+    field: 'receivedPacks',
+  },
+  UNTRACKED_NOT_ELIGIBLE: {
+    message:
+      'Only a strip or unit below box level, inside a larger pack, can be received without batch and expiry. Receive this pack with its batch and expiry.',
+    field: 'packLevelId',
+  },
+  UNTRACKED_ACKNOWLEDGEMENT_REQUIRED: {
+    message:
+      'Tick that you understand batch and expiry will not be recorded before receiving this line without them.',
+    field: 'batchNumber',
+  },
+  UNTRACKED_SERIALIZED: {
+    message:
+      'A serialized or scanned 2D pack always carries its batch and expiry. Untick "Receive without batch and expiry", or clear the scan.',
+    field: 'serialNumber',
+  },
+  UNTRACKED_WITH_BATCH: {
+    message:
+      'A line received without batch and expiry must leave the batch and expiry blank. Clear them, or untick "Receive without batch and expiry".',
+    field: 'batchNumber',
+  },
+  CARTON_PACK_COUNT: {
+    message:
+      'This GS1-128 carton label states a different pack count. Receive the count printed on the carton, or enter the packs by hand.',
+    field: 'receivedPacks',
+  },
+  MISSING_BATCH: {
+    message: 'Batch: enter the batch number printed on the pack.',
+    field: 'batchNumber',
+  },
+  MISSING_EXPIRY: {
+    message: 'Expiry: enter the expiry date printed on the pack.',
+    field: 'printedExpiry',
+  },
   EXPIRED_PACK: {
     message:
       'This pack is already expired. Reject the units into quarantine, or do not receive it.',
@@ -142,10 +224,25 @@ const DOMAIN_MESSAGES: Record<string, { message: string; field?: string }> = {
 };
 
 const KNOWN_REJECTIONS = new Set([
+  'SELF_VERIFICATION',
+  APPROVAL_BLOCKED,
   'DUPLICATE_SERIAL',
+  'DUPLICATE_SUPPLIER_INVOICE',
   'EXPIRED_PACK',
+  'MISSING_BATCH',
+  'MISSING_EXPIRY',
   'GS1_INVALID',
   'GTIN_MEDICINE_MISMATCH',
+  'PACK_CONVERSION_MISMATCH',
+  'SERIALIZED_PACK_QUANTITY',
+  'CARTON_PACK_COUNT',
+  'UNTRACKED_NOT_ELIGIBLE',
+  'UNTRACKED_ACKNOWLEDGEMENT_REQUIRED',
+  'UNTRACKED_SERIALIZED',
+  'UNTRACKED_WITH_BATCH',
+  'REVERSAL_STOCK_MOVED',
+  'REVERSAL_RECALL_HOLD',
+  'REVERSAL_PACKS_OPENED',
 ]);
 
 export type ActionFailure = { message: string; field?: string };
@@ -167,9 +264,19 @@ export function purchasingOutcome() {
       };
     },
     failure(error: unknown, fallback: string): ActionFailure & { outcome: 'rejected' | 'unknown' } {
-      const raw = error instanceof Error ? error.message : '';
+      const raw =
+        error instanceof Error &&
+        (error.cause instanceof PharmacyReceivingError ||
+          error.cause instanceof DuplicateSupplierInvoiceError)
+          ? error.cause.reason
+          : error instanceof Error
+            ? error.message
+            : '';
       const known =
         (!writeStarted && error instanceof PurchasingValidationError) ||
+        (error instanceof Error &&
+          (error.cause instanceof ControlledRestorationDenied ||
+            error.cause instanceof PharmacySupplierReturnError)) ||
         zodFailure(error) !== null ||
         KNOWN_REJECTIONS.has(raw) ||
         uniqueViolation(error, raw);
@@ -201,6 +308,9 @@ function zodFailure(error: unknown): ActionFailure | null {
         )
         .replace(/^./, (character) => character.toUpperCase())
     : null;
+  if (field === 'stockLocationId') {
+    return { message: 'Choose where to receive into.', field };
+  }
   return {
     message: label ? `${label}: ${issue.message}` : issue.message,
     ...(field ? { field } : {}),
@@ -220,6 +330,10 @@ export function actionFailure(error: unknown, fallback: string): ActionFailure {
   }
   const zod = zodFailure(error);
   if (zod) return zod;
+  // P31a: the refusal names the bill and the receipt that already holds it.
+  if (error instanceof Error && error.cause instanceof DuplicateSupplierInvoiceError) {
+    return { message: error.cause.message, field: 'supplierInvoiceRef' };
+  }
   const raw = error instanceof Error ? error.message : '';
   const domain = DOMAIN_MESSAGES[raw];
   if (domain) return domain;
@@ -347,21 +461,21 @@ export function optionalIntegerField(
 
 /**
  * Money is captured in rupees because that is what is printed on the invoice,
- * and stored in paisa because §8A forbids a float anywhere near a cost. Two
- * decimal places exactly; a third would be silently dropped.
+ * and stored in paisa because §8A forbids a float anywhere near a cost. DEV-942:
+ * read by the shared exact reader in `src/lib/money-input.ts`; a third decimal,
+ * a sign or an amount past the safe-integer limit is refused with its reason.
  */
 export function moneyFieldMinor(form: FormData, name: string, label: string): number {
-  const raw = field(form, name);
-  if (!/^\d+(\.\d{1,2})?$/.test(raw)) {
-    throw Object.assign(
-      new PurchasingValidationError(`${label}: enter an amount like 1250 or 1250.75.`),
-      {
-        field: name,
-      }
-    );
-  }
-  const [rupees, paisa = ''] = raw.split('.');
-  return Number(rupees) * 100 + Number(paisa.padEnd(2, '0'));
+  const parsed = amountInputToMinor(field(form, name));
+  if (parsed.status === 'OK') return parsed.minor;
+  throw Object.assign(
+    new PurchasingValidationError(
+      parsed.status === 'EMPTY'
+        ? `${label}: enter an amount like 1250 or 1250.75.`
+        : `${label}: ${amountInputError(parsed.reason)}`
+    ),
+    { field: name }
+  );
 }
 
 export function optionalMoneyFieldMinor(
@@ -427,11 +541,13 @@ export function dateOnly(value: Date | string | null | undefined): string {
   );
 }
 
-export function dateTime(value: Date | string | null | undefined): string {
+/** An instant on the workspace clock with the zone named: "3 Nov 2026, 6:24 PM PKT". */
+export function dateTime(
+  value: Date | string | null | undefined,
+  timeZone?: string | null
+): string {
   if (!value) return '—';
-  return new Intl.DateTimeFormat('en-PK', { dateStyle: 'medium', timeStyle: 'short' }).format(
-    new Date(value)
-  );
+  return formatWorkspaceDateTime(value, timeZone);
 }
 
 /** `YYYY-MM-DD` for a `defaultValue` on `<input type="date">`. */
@@ -439,6 +555,7 @@ export function dateInputValue(value: Date): string {
   return value.toISOString().slice(0, 10);
 }
 
-export function today(): string {
-  return dateInputValue(new Date());
+/** Today in the workspace's zone: a GRN keyed in 00:00–04:59 PKT is today's, not yesterday's. */
+export function today(timeZone: string | null | undefined): string {
+  return pharmacyCalendarDay(timeZone);
 }

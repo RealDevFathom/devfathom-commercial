@@ -1,4 +1,6 @@
 'use client';
+
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { useEffect, type ReactNode } from 'react';
 import { usePosRuntime, type PosNotice } from './use-pos-runtime';
 import { CheckoutPanel } from './checkout-panel';
@@ -18,7 +20,9 @@ import { StatusPill } from '@/components/ui/status-pill';
 import { ORDER_CHANNELS } from '@/lib/restaurant/order-channels';
 import type { CommercialTermsQuote } from '@/lib/restaurant/commercial-terms';
 import { quoteDraftCheckTotal } from '@/lib/restaurant/draft-check-total';
+import { TaxConfigurationError } from '@/lib/restaurant/tax-calculator';
 import { shouldHandleCounterKey } from '@/lib/pharmacy/counter-keymap';
+import type { PosDraftReview } from '@/lib/restaurant/pos-command-queue';
 
 export function OrderPad({ demo = false }: { demo?: boolean }) {
   const pos = usePosRuntime({ demo });
@@ -94,7 +98,7 @@ export function OrderPad({ demo = false }: { demo?: boolean }) {
             <form onSubmit={workspace.unlock} className="space-y-4">
               <div className="space-y-1.5">
                 <Label htmlFor="operator-id">Operator</Label>
-                <select
+                <StudioSelect
                   {...controls.operatorIdProps}
                   className="h-11 w-full rounded-md border border-input bg-surface-card px-3 text-sm text-text-strong outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
                 >
@@ -110,7 +114,7 @@ export function OrderPad({ demo = false }: { demo?: boolean }) {
                       {operator.displayName} — {operator.role}
                     </option>
                   ))}
-                </select>
+                </StudioSelect>
                 {pos.operatorDirectoryState === 'error' ? (
                   <div className="flex items-center justify-between gap-3 text-sm text-text-muted">
                     <span role="alert">Operators could not be loaded.</span>
@@ -212,17 +216,23 @@ export function OrderPad({ demo = false }: { demo?: boolean }) {
               {pos.reviewDrafts.map((draft) => (
                 <div
                   key={draft.draftId}
+                  role="region"
+                  aria-label={`Queued order ${draft.sequence} review`}
                   className="rounded-md border border-warning/30 bg-warning/10 p-3"
                 >
-                  <p className="font-medium">Needs review · {draft.review?.message}</p>
+                  <div id={`review-${draft.draftId}`} aria-live="polite" aria-atomic="true">
+                    <p className="font-medium">Needs review · {draft.review?.message}</p>
+                    <ReviewDetails review={draft.review} />
+                  </div>
                   <div className="mt-2 flex flex-wrap gap-2">
                     <Button
                       type="button"
                       variant="outline"
+                      aria-describedby={`review-${draft.draftId}`}
                       disabled={
                         !pos.online || pos.busy || draft.review?.reason === 'COMPOSER_UNVERIFIED'
                       }
-                      onClick={workspace.sendReviewedOrder(draft)}
+                      onClick={workspace.sendReviewedOrder(draft.draftId, draft.review)}
                     >
                       Send deliberately
                     </Button>
@@ -253,7 +263,7 @@ export function OrderPad({ demo = false }: { demo?: boolean }) {
                 <div className="min-h-0 flex-1 space-y-2 overflow-y-auto">
                   <div className="space-y-1.5">
                     <Label htmlFor="order-channel">Channel</Label>
-                    <select
+                    <StudioSelect
                       {...controls.orderChannelProps}
                       className="h-11 w-full rounded-md border border-input bg-surface-card px-3 text-sm text-text-strong outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
                     >
@@ -266,7 +276,7 @@ export function OrderPad({ demo = false }: { demo?: boolean }) {
                               : 'Delivery'}
                         </option>
                       ))}
-                    </select>
+                    </StudioSelect>
                   </div>
                   {pos.channel === 'DELIVERY' ? (
                     <fieldset
@@ -320,7 +330,7 @@ export function OrderPad({ demo = false }: { demo?: boolean }) {
                       </div>
                       <div className="space-y-1.5">
                         <Label htmlFor="delivery-address">Saved address</Label>
-                        <select
+                        <StudioSelect
                           {...controls.deliveryAddressProps}
                           className="h-11 w-full rounded-md border border-input bg-surface-card px-3 text-sm focus-visible:ring-3 focus-visible:ring-ring/50"
                         >
@@ -330,11 +340,11 @@ export function OrderPad({ demo = false }: { demo?: boolean }) {
                               {address.label} · {address.recipientName}
                             </option>
                           ))}
-                        </select>
+                        </StudioSelect>
                       </div>
                       <div className="space-y-1.5">
                         <Label htmlFor="delivery-zone">Delivery zone</Label>
-                        <select
+                        <StudioSelect
                           {...controls.deliveryZoneProps}
                           className="h-11 w-full rounded-md border border-input bg-surface-card px-3 text-sm focus-visible:ring-3 focus-visible:ring-ring/50"
                         >
@@ -344,7 +354,7 @@ export function OrderPad({ demo = false }: { demo?: boolean }) {
                               {zone.name}
                             </option>
                           ))}
-                        </select>
+                        </StudioSelect>
                         {pos.selectedDeliveryZone ? (
                           <p className="text-sm text-text-muted">
                             Minimum {pos.selectedDeliveryZone!.minimumSubtotal} · Fee{' '}
@@ -419,7 +429,7 @@ export function OrderPad({ demo = false }: { demo?: boolean }) {
                     {pos.channel === 'DINE_IN' ? (
                       <div className="space-y-1.5">
                         <Label htmlFor="order-section">Floor section</Label>
-                        <select
+                        <StudioSelect
                           {...controls.orderSectionProps}
                           className="h-11 w-full rounded-md border border-input bg-surface-card px-3 text-sm focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
                         >
@@ -429,7 +439,7 @@ export function OrderPad({ demo = false }: { demo?: boolean }) {
                               {section.name}
                             </option>
                           ))}
-                        </select>
+                        </StudioSelect>
                       </div>
                     ) : (
                       <div />
@@ -641,12 +651,13 @@ function draftCheckTotal(pos: {
         quantity: line.quantity,
         modifierDeltas: modifierDeltas(line, pos.draftMenu),
       })),
-      ...(terms.profiles.length ? { profiles: terms.profiles, rules: terms.rules } : {}),
+      profiles: terms.profiles,
+      rules: terms.rules,
       serviceChargeRate: pos.channel === 'DINE_IN' ? (terms.serviceChargeRate ?? '0') : '0',
       deliveryFee: pos.channel === 'DELIVERY' ? (pos.selectedDeliveryZone?.fee ?? '0.00') : '0.00',
     });
-  } catch {
-    return '—';
+  } catch (error) {
+    return error instanceof TaxConfigurationError ? 'Tax unavailable' : '—';
   }
 }
 
@@ -710,7 +721,7 @@ function PosShell({
     <div className="pos-calm studio-viewport h-dvh overflow-hidden text-text-strong">
       <a
         href="#pos-main"
-        className="sr-only fixed top-3 left-3 z-50 rounded-[3px] bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground focus:not-sr-only"
+        className="sr-only fixed top-3 left-3 z-50 rounded-control bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground focus:not-sr-only"
       >
         Skip to order pad
       </a>
@@ -745,6 +756,61 @@ function PosShell({
           </div>
         </main>
       </div>
+    </div>
+  );
+}
+
+function ReviewDetails({ review }: { review: PosDraftReview | null }) {
+  const catalog = review?.catalog;
+  if (!catalog) return null;
+  const line = catalog.line;
+  const channelName = (channel: string | null) =>
+    channel === 'DINE_IN' ? 'Dine in' : channel === 'TAKEAWAY' ? 'Takeaway' : 'Delivery';
+  return (
+    <div className="mt-2 space-y-1 text-sm text-text-body">
+      {review?.originalCatalogRequired && (
+        <p>The saved order’s menu must be loaded before approval. Nothing has been sent.</p>
+      )}
+      {catalog.retainedOriginal && (
+        <p>
+          Reviewing the saved order’s original menu. Changes to other publications are not applied
+          to this order.
+        </p>
+      )}
+      <p>
+        Menu: {catalog.menuName} · {channelName(catalog.channel)}
+      </p>
+      <p>Channel: {catalog.channelOpen ? 'Open' : 'Closed'}</p>
+      <p>
+        Publication:{' '}
+        {catalog.publicationMatchesOrder
+          ? 'Same as the saved order'
+          : 'Different from the saved order'}
+      </p>
+      {(catalog.channel !== catalog.orderChannel || !catalog.publicationMatchesOrder) && (
+        <p>
+          This menu is for a different channel or publication. Sending keeps the order’s original{' '}
+          {channelName(catalog.orderChannel)} channel and publication; these menu prices will not
+          replace its saved prices.
+        </p>
+      )}
+      {line && (
+        <>
+          <p className="font-medium">
+            Line {line.number} · {line.name ?? 'Item no longer on the menu'}
+          </p>
+          <p>
+            Price: {line.quotedPrice ?? 'not recorded'} → {line.currentPrice ?? 'unavailable'}
+          </p>
+          <p>Item: {line.available ? 'Available' : 'Unavailable'}</p>
+          {line.modifiers.map((modifier, index) => (
+            <p key={modifier.optionId}>
+              {modifier.name ?? `Selected modifier ${index + 1}`}:{' '}
+              {modifier.quotedPrice ?? 'not recorded'} → {modifier.currentPrice ?? 'unavailable'}
+            </p>
+          ))}
+        </>
+      )}
     </div>
   );
 }

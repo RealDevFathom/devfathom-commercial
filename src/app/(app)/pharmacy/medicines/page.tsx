@@ -1,4 +1,8 @@
+import { AddMedicineForm } from '@/components/pharmacy/add-medicine-form';
+import { CatalogueApprovalQueue } from '@/components/pharmacy/catalogue-approval-queue';
 import type { Metadata } from 'next';
+import Link from 'next/link';
+import { buttonVariants } from '@/components/ui/button';
 import { StagedMedicineCatalogue } from '@/components/pharmacy/staged-medicine-catalogue';
 
 import { MedicineReferenceWorkbench } from '@/components/pharmacy/medicine-reference-workbench';
@@ -6,8 +10,9 @@ import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { medicineConnectorHealth } from '@/lib/pharmacy/licensed-reference-connectors';
 import { createTRPCContext } from '@/server/trpc';
+import { can, subjectFromSession } from '@/lib/abac';
 
-export const metadata: Metadata = { title: 'Medicine catalogue' };
+export const metadata: Metadata = { title: 'Medicine catalog' };
 
 export default async function MedicineReferencePage({
   searchParams = Promise.resolve({}),
@@ -15,32 +20,63 @@ export default async function MedicineReferencePage({
   searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const ctx = await createTRPCContext();
-  if (ctx.session?.user.role !== 'ADMIN') {
+  const sessionUser = ctx.session?.user;
+  // DEV-19: a pharmacist who holds the catalogue review permission but is not a
+  // workspace administrator reviews proposals in the queue. The server checks
+  // every read and decision again.
+  if (
+    sessionUser &&
+    sessionUser.role !== 'ADMIN' &&
+    (await can(subjectFromSession(sessionUser), 'pharmacy:catalogue-review', undefined, {
+      db: ctx.db,
+      source: 'TRPC',
+      ip: ctx.requestMeta?.ip ?? null,
+    }))
+  ) {
     return (
-      <main className="min-w-0 space-y-6">
+      <div className="min-w-0 space-y-6">
         <PageHeader
           eyebrow="Pharmacy / catalog governance"
-          heading="Medicine reference connectors"
-          description="Normalize reference sources into reviewable medicine candidates."
+          heading="Catalog review"
+          description="Approve or reject catalog edits submitted for review."
         />
-        <SectionCard title="Catalog administration permission required" titleLevel={2}>
+        <CatalogueApprovalQueue reviewerView />
+      </div>
+    );
+  }
+  if (sessionUser?.role !== 'ADMIN') {
+    return (
+      <div className="min-w-0 space-y-6">
+        <PageHeader
+          eyebrow="Pharmacy / catalog governance"
+          heading="Medicine catalog"
+          description="Review and add medicines to your catalog."
+        />
+        <SectionCard title="You cannot open the medicine catalog" titleLevel={2}>
           <p className="text-sm text-text-muted">
-            A workspace administrator must upload source files, inspect provenance, and publish
-            reference assertions. No connector data has been exposed or changed.
+            You cannot open the medicine catalog. Ask the owner.
           </p>
+          <Link
+            href="/pharmacy/counter"
+            className={`${buttonVariants({ variant: 'outline' })} mt-4`}
+          >
+            Back to the Counter
+          </Link>
         </SectionCard>
-      </main>
+      </div>
     );
   }
   return (
-    <main className="min-w-0 space-y-6">
-      {await StagedMedicineCatalogue({ searchParams })}
+    <div className="min-w-0 space-y-6">
+      {await StagedMedicineCatalogue({ searchParams, ctx })}
+      <CatalogueApprovalQueue />
+      <AddMedicineForm />
       <details className="rounded-md border border-border bg-surface-card p-6">
         <summary className="min-h-11 cursor-pointer font-semibold focus-visible:outline-2 focus-visible:outline-ring">
           Medicine reference connectors
         </summary>
         <MedicineReferenceWorkbench health={medicineConnectorHealth()} />
       </details>
-    </main>
+    </div>
   );
 }

@@ -72,3 +72,20 @@ it('opens the persisted result after a normal valid form submission', async () =
   );
   expect(generate).toHaveBeenCalledTimes(1);
 });
+
+it('uses the workspace clock for a saved instant and translates status labels', () => {
+  render(
+    <GrowthEntries
+      branchId="b"
+      entries={{
+        status: 'AVAILABLE',
+        locale: 'en',
+        timeZone: 'Asia/Karachi',
+        items: [{ id: 's', status: 'READY', createdAt: '2026-11-02T20:00:00Z' }],
+        truncated: false,
+      }}
+      onGenerate={vi.fn()}
+    />
+  );
+  expect(screen.getByRole('link')).toHaveTextContent('3 Nov 2026, 1:00 AM PKT · Ready to review');
+});

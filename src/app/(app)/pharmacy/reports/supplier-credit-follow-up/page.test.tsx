@@ -1,3 +1,4 @@
+import { selectFieldControl } from '@/lib/testing/select-field';
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FollowUpReturn, FollowUpCredit } from '@/lib/pharmacy/supplier-credit-follow-up';
@@ -99,7 +100,9 @@ function envelope<T>(
   };
 }
 const context = () => ({
-  session: { user: { id: 'user-1', role: 'ADMIN', status: 'ACTIVE' } },
+  session: {
+    user: { id: 'user-1', role: 'ADMIN', status: 'ACTIVE', organizationId: scope.organizationId },
+  },
   entitlements: { organizationId: scope.organizationId },
   organization: { id: scope.organizationId, currency: 'PKR' },
   requestMeta: { ip: null },
@@ -153,9 +156,15 @@ describe('supplier-credit Reports preparation', () => {
     expect(screen.getByText('PKR 25.00 allocated')).toBeVisible();
     expect(screen.getByText('PKR 50.01 unallocated')).toBeVisible();
     expect(screen.getByText(/works without Ask Fathom/)).toBeVisible();
-    expect(screen.getByLabelText('Branch')).toHaveValue('branch-1');
+    expect(
+      selectFieldControl(
+        screen.getByLabelText('Branch', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      )
+    ).toHaveValue('branch-1');
     expect(screen.getByLabelText('From')).toHaveValue(filters.from);
-    expect(screen.getByLabelText('To')).toHaveValue(filters.to);
+    expect(screen.getByLabelText('To (included)')).toHaveValue(filters.to);
     expect(screen.getByRole('button', { name: 'Prepare draft' }).closest('form')).toHaveAttribute(
       'method',
       'get'
@@ -264,6 +273,33 @@ describe('supplier-credit Reports preparation', () => {
     expect(screen.getAllByText('CREDIT-CANDIDATE')).toHaveLength(1);
   });
 
+  it('defaults to and filters by the Karachi business day, not the UTC day', async () => {
+    mocks.tenantContext.mockResolvedValue({
+      ...context(),
+      organization: { ...context().organization, timezone: 'Asia/Karachi' },
+    });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    // 01:30 PKT on 15 November is still 14 November in UTC.
+    vi.setSystemTime(new Date('2026-11-14T20:30:00.000Z'));
+    try {
+      render(
+        await Page({
+          searchParams: Promise.resolve({ branch: scope.branchId }),
+        })
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+    // 17 Oct–15 Nov on the Karachi clock: 19:00 UTC on 16 Oct to the last instant of 15 Nov PKT.
+    expect(mocks.purchaseReturns).toHaveBeenCalledWith(
+      expect.objectContaining({
+        from: new Date('2026-10-16T19:00:00.000Z'),
+        to: new Date('2026-11-15T18:59:59.999Z'),
+      })
+    );
+    expect(screen.getByText(/return creation dates, inclusive, in PKT/)).toBeVisible();
+  });
+
   it('rereads changed allocations on the next preparation', async () => {
     await show();
     expect(screen.getByText('PKR 75.01')).toBeVisible();
@@ -341,7 +377,7 @@ describe('supplier-credit Reports preparation', () => {
     expect(
       screen.getAllByText('Incomplete coverage: more source records are available.')
     ).toHaveLength(2);
-    expect(screen.getAllByText(/Observed: 2026-09-12T07:00:00.000Z/)).toHaveLength(2);
+    expect(screen.getAllByText(/Observed: 12 Sept 2026, 07:00\./)).toHaveLength(2);
     const next = new URL(
       screen.getByRole('link', { name: 'Next returns page' }).getAttribute('href')!,
       'https://example.test'
@@ -412,10 +448,26 @@ describe('supplier-credit Reports preparation', () => {
     const creditsRead = vi
       .fn()
       .mockResolvedValue([{ ...credit(), receivedAt: new Date('2026-08-01T00:00:00Z') }]);
+    const assignmentRead = vi.fn().mockResolvedValue({ id: 'assignment-1' });
     const caller = pharmacyPurchasingRouter.createCaller({
       ...context(),
       db: {
+        user: {
+          findUnique: vi.fn().mockResolvedValue({
+            id: 'user-1',
+            status: 'ACTIVE',
+            organizationRole: {
+              permissions: [{ capability: 'reports:financial', effect: 'ALLOW' }],
+            },
+            permissionOverrides: [],
+          }),
+        },
         pharmacyBranch: { findFirst: vi.fn().mockResolvedValue({ id: scope.branchId }) },
+        pharmacyBranchAssignment: {
+          findFirst: assignmentRead,
+          findMany: vi.fn().mockResolvedValue([{ branchId: scope.branchId }]),
+        },
+        organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'UTC' }) },
         pharmacyPurchaseReturn: { findMany: returnsRead },
         pharmacySupplierCredit: { findMany: creditsRead },
       },
@@ -437,6 +489,11 @@ describe('supplier-credit Reports preparation', () => {
     );
     expect(creditsRead).toHaveBeenCalledWith(
       expect.objectContaining({ where: { ...scope, receivedAt: undefined }, take: 51 })
+    );
+    expect(assignmentRead).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { ...scope, userId: 'user-1', active: true },
+      })
     );
     expect(screen.getByText('DEBIT-ORIGINAL')).toBeVisible();
     expect(screen.getByText('PKR 75.01')).toBeVisible();

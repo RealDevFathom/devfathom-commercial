@@ -5,6 +5,18 @@ import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
   output: 'standalone',
+  logging: {
+    incomingRequests: {
+      ignore: [
+        // Join URLs contain private links, including in local development.
+        /^\/my-pharmacy\/join\//,
+        /^\/wallet\/join\//,
+        /^\/supplier\/po\//,
+        /^\/receipt(?:\/|\?|$)/,
+        /^\/api\/trpc\/(?:[^?]*(?:,|%2c))?pharmacySupplierLinks(?:\.|%2e)/i,
+      ],
+    },
+  },
   // Dev-only (WHA-1623). The browser suites serve `next dev` on 127.0.0.1, and
   // Next 16 blocks its dev websocket for any origin not listed here. That
   // socket also carries the React debug channel, so without it the page never
@@ -30,11 +42,21 @@ const nextConfig: NextConfig = {
     formats: ['image/avif', 'image/webp'],
   },
   experimental: {
+    // The largest remaining proxied input is the legacy catalogue staging
+    // action. Its ~3.4 MiB encoded file and mapping fit its 4 MiB action cap.
+    proxyClientMaxBodySize: '4mb',
     // Coupled to Dockerfile's per-process NODE_OPTIONS heap ceiling. Raising this
     // multiplies concurrently available heaps and must be evaluated against the
     // image builder's total memory before changing the worker count.
     cpus: 1,
     optimizePackageImports: ['@base-ui/react', 'cmdk'],
+    serverActions: {
+      // DEV-851: a whole legacy catalogue export (about 19,000 products) is
+      // staged in one action as a gzip-compressed, base64 file of at most
+      // 2.5 MiB (STAGING_MAX_UPLOAD_BYTES), which encodes to about 3.4 MB.
+      // Keep this the smallest value that fits it; the default is 1 MB.
+      bodySizeLimit: '4mb',
+    },
   },
   headers: async () => [
     {
@@ -54,6 +76,13 @@ const nextConfig: NextConfig = {
           value: 'max-age=63072000; includeSubDomains; preload',
         },
       ],
+    },
+    {
+      // DEV-973: defence in depth for the print window. It is opened with
+      // noopener, which isolates it on plain http too, where browsers ignore
+      // this header.
+      source: '/pharmacy/counter/print-window.html',
+      headers: [{ key: 'Cross-Origin-Opener-Policy', value: 'same-origin' }],
     },
   ],
   poweredByHeader: false,

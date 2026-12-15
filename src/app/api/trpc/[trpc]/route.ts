@@ -11,6 +11,12 @@ import { appRouter } from '@/server/routers/_app';
 import { anonymousFallbackRouter } from '@/server/routers/anonymous-fallback';
 import { createTRPCContext } from '@/server/trpc';
 import {
+  admitTrelloImport,
+  checkTrelloImportHeaders,
+  preflightTrelloImport,
+  trelloImportIndex,
+} from '@/server/trello-import-transport';
+import {
   isTenantLifecycleAccessible,
   requestHost,
   requireOrganizationForRequest,
@@ -19,14 +25,21 @@ import {
   TenantHostError,
   type TenantOrganization,
 } from '@/lib/tenancy/host';
-import { withTenantDb } from '@/lib/tenancy/scoped-db';
+import { withPlatformDb, withTenantDb } from '@/lib/tenancy/scoped-db';
 import type { SupportIdentity } from '@/lib/tenancy/support-session';
-import { responseForPasswordChange } from '@/lib/auth/session-state';
+import {
+  ApprovalAuthenticatorSetupRequiredError,
+  responseForPasswordChange,
+} from '@/lib/auth/session-state';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import { anonymousToken, classifyAnonymousRequest } from '@/lib/auth/anonymous-access';
 import { organizationForAnonymousToken } from '@/lib/auth/anonymous-tenant';
 import { admitAnonymousRequest } from '@/lib/auth/anonymous-rate-limit';
+import { trustedRequestOrigin } from '@/lib/http-origin';
+import { supplierLinkId } from '@/lib/pharmacy/supplier-action-links';
 import { clientIp } from '@/lib/rate-limit';
+import { readBoundedBody } from '@/lib/http/read-bounded-body';
+import { proxyRequestHeaders } from '@/lib/security/proxy-request-headers';
 
 /**
  * `/api/trpc` is the only tRPC transport in the app, and it required a session
@@ -35,7 +48,7 @@ import { clientIp } from '@/lib/rate-limit';
  * account. This handler now has two ways in:
  *
  *   1. A tenant actor, exactly as before. Unchanged.
- *   2. No session, an EXACT allowlist of five procedures, and a tenant derived
+ *   2. No session, an EXACT allowlist of procedures, and a tenant derived
  *      from evidence the caller supplied — a globally unique token, or a host
  *      that is explicitly bound to one organization.
  *
@@ -45,6 +58,10 @@ import { clientIp } from '@/lib/rate-limit';
  */
 
 const TRPC_ENDPOINT = '/api/trpc';
+const ANONYMOUS_BODY_BYTES = 256 * 1024;
+// Retain the previous 8 MiB transport capacity for signed-in callers such
+// as restaurant menu import. Trello has a separately throttled 16 MiB limit.
+const AUTHENTICATED_BODY_BYTES = 8 * 1024 * 1024;
 
 function unauthorized() {
   return Response.json({ error: 'Unauthorized' }, { status: 401 });
@@ -132,7 +149,78 @@ function procedurePaths(req: Request): string[] {
   const { pathname } = new URL(req.url);
   const start = pathname.indexOf(prefix);
   if (start < 0) return [];
-  return decodeURIComponent(pathname.slice(start + prefix.length)).split(',');
+  // The fetch adapter trims once from the URL pathname and again from its
+  // endpoint-relative path, then decodes procedure names.
+  const path = pathname.slice(start + prefix.length).replace(/\/{1,2}$/, '');
+  return decodeURIComponent(path).split(',');
+}
+
+/**
+ * P01: a POST carries mutations, and a request runs in ONE transaction that a nested
+ * `$transaction` reuses and whose procedures share one `ctx.audit`. Two mutations in one POST
+ * would therefore share that transaction: the row locks, advisory locks and idempotency reads
+ * that keep two payments from settling the same balance could not tell them apart. So a POST
+ * names exactly one procedure; a batch of several is refused before any transaction is opened.
+ * The app's client sends every mutation on its own request (`@/lib/trpc-provider`); GET query
+ * batches are unaffected.
+ */
+function refusedMutationBatch(req: Request): Response | null {
+  if (req.method !== 'POST' || procedurePaths(req).length <= 1) return null;
+  return requestFailed(
+    new TRPCError({
+      code: 'BAD_REQUEST',
+      message:
+        'Send one mutation per request: each mutation must run in its own transaction. Use a non-batching link for mutations.',
+    })
+  );
+}
+
+function isPlatformAiSettingsRequest(req: Request): boolean {
+  const paths = procedurePaths(req);
+  return paths.length > 0 && paths.every((path) => path.startsWith('aiSettings.'));
+}
+
+async function servePlatformAiSettings(req: Request) {
+  const refused = refusedMutationBatch(req);
+  if (refused) return refused;
+  if (wantsStreamedResponse(req)) {
+    return requestFailed(
+      new TRPCError({
+        code: 'UNSUPPORTED_MEDIA_TYPE',
+        message: `Streamed responses (${STREAMED_ACCEPT}) are not supported by this endpoint: its database transaction has to end with the request. Use a non-streaming batch link.`,
+      })
+    );
+  }
+
+  return withPlatformDb(
+    async (platformDb) => {
+      let procedureFailed = false;
+      const response = await fetchRequestHandler({
+        endpoint: TRPC_ENDPOINT,
+        req,
+        router: appRouter,
+        // One platform transaction covers the whole HTTP batch. The procedures
+        // reuse it, rather than committing independently before a sibling fails.
+        createContext: () =>
+          ({
+            platformDb,
+            requestMeta: { ip: clientIp(req), userAgent: req.headers.get('user-agent') },
+          }) as never,
+        onError: ({ error, path }) => {
+          procedureFailed = true;
+          if (error.code === 'INTERNAL_SERVER_ERROR') {
+            console.error(`[trpc] ${path ?? 'request'} failed:`, error);
+          }
+        },
+      });
+      if (procedureFailed) throw new TransactionAborted(response);
+      return response;
+    },
+    { timeout: 60_000 }
+  ).catch((error: unknown) => {
+    if (!(error instanceof TransactionAborted)) throw error;
+    return req.method === 'POST' ? withoutDiscardedResults(req, error.response) : error.response;
+  });
 }
 
 /** What a failed entry of an aborted response says about itself. */
@@ -279,13 +367,17 @@ async function withoutDiscardedResults(req: Request, response: Response): Promis
  *     is the conservative direction — a client can retry, whereas a half-applied
  *     batch cannot be repaired — and `withoutDiscardedResults` reports each one
  *     as discarded, naming the failure that caused it. A rolled-back write must
- *     never come back wearing a `result`.
+ *     never come back wearing a `result`. Since P01 a POST names exactly one
+ *     procedure (`refusedMutationBatch`), so this is a single mutation's own
+ *     transaction; the rewrite stays as defence in depth.
  */
 async function serveInTenantScope(
   req: Request,
   organization: TenantOrganization,
   actor: { session: Session | null; support: SupportIdentity | null }
 ): Promise<Response> {
+  const refused = refusedMutationBatch(req);
+  if (refused) return refused;
   if (wantsStreamedResponse(req)) {
     return requestFailed(
       new TRPCError({
@@ -342,12 +434,12 @@ function runAnonymously(req: Request, organization: TenantOrganization) {
  * Returning 401 here instead would tell an unauthenticated caller whether a
  * token string exists somewhere in the system.
  */
-function runFallback(req: Request) {
+function runFallback(req: Request, context: { invalidSupplierToken?: boolean } = {}) {
   return fetchRequestHandler({
     endpoint: TRPC_ENDPOINT,
     req,
     router: anonymousFallbackRouter,
-    createContext: () => ({}),
+    createContext: () => context,
   });
 }
 
@@ -364,27 +456,76 @@ function servable(organization: TenantOrganization | null): TenantOrganization |
   return isTenantLifecycleAccessible(organization.status) ? organization : null;
 }
 
+async function boundPost(req: Request, limit: number): Promise<Request | Response> {
+  if (req.method !== 'POST' || !req.body) return req;
+
+  const body = await readBoundedBody(req, limit);
+  if (body === null) {
+    return requestFailed(
+      new TRPCError({ code: 'PAYLOAD_TOO_LARGE', message: 'Request body is too large.' })
+    );
+  }
+  return new Request(req.url, {
+    method: req.method,
+    headers: req.headers,
+    signal: req.signal,
+    body,
+  });
+}
+
 async function handleAnonymous(req: Request): Promise<Response> {
   const routing = classifyAnonymousRequest(req);
   if (routing.kind === 'denied') return unauthorized();
 
-  const token = routing.kind === 'token' ? await anonymousToken(req) : null;
+  // Keep the existing limiter ahead of the body read whenever its key is already known.
+  const tokenNeedsBody =
+    routing.kind === 'token' &&
+    req.method === 'POST' &&
+    !new URL(req.url).searchParams.get('input');
+  const tokenRequest = tokenNeedsBody ? await boundPost(req, ANONYMOUS_BODY_BYTES) : req;
+  if (tokenRequest instanceof Response) return tokenRequest;
+  const token = routing.kind === 'token' ? await anonymousToken(tokenRequest) : null;
 
   // Throttle BEFORE any database work, so neither the platform-scope token
   // lookup nor the tenant transaction can be driven by an unauthenticated flood.
-  const admitted = await admitAnonymousRequest({ kind: routing.kind, token, ip: clientIp(req) });
-  if (!admitted.ok) {
-    return Response.json(
-      { error: 'Too many requests. Please try again later.' },
-      { status: 429, headers: { 'retry-after': String(admitted.retryAfter) } }
-    );
+  const supplierOperation = routing.procedures.some(
+    (path) => path === 'pharmacySupplierLinks.get' || path === 'pharmacySupplierLinks.submit'
+  );
+  const invalidSupplierToken =
+    supplierOperation && routing.procedures.length === 1 && (!token || !supplierLinkId(token));
+  if (!invalidSupplierToken) {
+    const admitted = await admitAnonymousRequest({
+      kind: supplierOperation && routing.procedures.length === 1 ? 'supplier-link' : routing.kind,
+      token,
+      ip: clientIp(req),
+    });
+    if (!admitted.ok) {
+      return Response.json(
+        { error: 'Too many requests. Please try again later.' },
+        { status: 429, headers: { 'retry-after': String(admitted.retryAfter) } }
+      );
+    }
   }
 
+  const boundedRequest = tokenNeedsBody ? tokenRequest : await boundPost(req, ANONYMOUS_BODY_BYTES);
+  if (boundedRequest instanceof Response) return boundedRequest;
+
+  if (supplierOperation) {
+    // Each token lookup and rate-limit charge represents one supplier operation.
+    if (routing.procedures.length !== 1)
+      return Response.json({ error: 'Use one supplier link at a time.' }, { status: 400 });
+    if (
+      routing.procedures[0] === 'pharmacySupplierLinks.submit' &&
+      req.headers.get('origin') !== trustedRequestOrigin(req)
+    )
+      return Response.json({ error: 'Forbidden.' }, { status: 403 });
+    if (invalidSupplierToken) return runFallback(boundedRequest, { invalidSupplierToken: true });
+  }
   if (routing.kind === 'token') {
     const organizationId = await organizationForAnonymousToken(token);
     const organization = organizationId ? await resolveOrganizationById(organizationId) : null;
     const target = servable(organization);
-    return target ? runAnonymously(req, target) : runFallback(req);
+    return target ? runAnonymously(boundedRequest, target) : runFallback(boundedRequest);
   }
 
   // Host-routed: `passwordReset.request` carries an email, not a token, so the
@@ -394,14 +535,46 @@ async function handleAnonymous(req: Request): Promise<Response> {
   // never named. An unnamed tenant means nothing is sent, and the caller still
   // gets the ordinary generic confirmation.
   const organization = servable(await resolveExplicitOrganizationByHost(requestHost(req)));
-  return organization ? runAnonymously(req, organization) : runFallback(req);
+  return organization ? runAnonymously(boundedRequest, organization) : runFallback(boundedRequest);
 }
 
-async function handler(req: Request) {
+async function dispatch(req: Request) {
   try {
+    // This flow uses a separate platform session inside each procedure, so
+    // cap the transport before dispatch just as for a public POST.
+    if (isPlatformAiSettingsRequest(req)) {
+      const bounded = await boundPost(req, ANONYMOUS_BODY_BYTES);
+      return bounded instanceof Response ? bounded : servePlatformAiSettings(bounded);
+    }
+    const importIndex = trelloImportIndex(req, procedurePaths(req));
+    if (importIndex !== null) checkTrelloImportHeaders(req);
     const actor = await resolveTenantActor({ request: req });
-    if (!actor) return handleAnonymous(req);
+    if (!actor) return importIndex === null ? handleAnonymous(req) : unauthorized();
 
+    if (importIndex !== null) {
+      const admission = await admitTrelloImport(actor.session.user.id);
+      if (!admission.ok) {
+        const response = requestFailed(
+          new TRPCError({
+            code: 'TOO_MANY_REQUESTS',
+            message: 'Too many Trello imports. Try again later.',
+          })
+        );
+        response.headers.set('retry-after', String(Math.max(1, admission.retryAfter)));
+        return response;
+      }
+      req = await preflightTrelloImport(req, importIndex);
+    } else {
+      const bounded = await boundPost(req, AUTHENTICATED_BODY_BYTES);
+      if (bounded instanceof Response) return bounded;
+      req = bounded;
+    }
+
+    if (
+      procedurePaths(req).includes('pharmacySupplierLinks.submit') &&
+      req.headers.get('origin') !== trustedRequestOrigin(req)
+    )
+      return Response.json({ error: 'Forbidden.' }, { status: 403 });
     const organization = await requireOrganizationForRequest(
       req,
       actor.session.user.organizationId
@@ -411,8 +584,12 @@ async function handler(req: Request) {
       support: actor.support,
     });
   } catch (error) {
+    // Keep the account gate's denial, but use the envelope tRPC clients can decode.
+    if (error instanceof ApprovalAuthenticatorSetupRequiredError)
+      return requestFailed(new TRPCError({ code: 'FORBIDDEN', message: error.message }));
     const passwordChange = responseForPasswordChange(error);
     if (passwordChange) return passwordChange;
+    if (error instanceof TRPCError) return requestFailed(error);
     if (error instanceof TenantHostError) {
       return Response.json({ error: error.message }, { status: error.status });
     }
@@ -420,4 +597,32 @@ async function handler(req: Request) {
   }
 }
 
-export { handler as GET, handler as POST };
+async function handler(incoming: Request) {
+  const { requestHeaders, csp } = proxyRequestHeaders(incoming);
+  const request = new Request(incoming.url, {
+    method: incoming.method,
+    headers: requestHeaders,
+    body: incoming.body,
+    signal: incoming.signal,
+    duplex: 'half',
+  } as RequestInit);
+  const response = await dispatch(request);
+  response.headers.set('Content-Security-Policy', csp);
+  return response;
+}
+
+export { handler as GET, handler as HEAD, handler as POST };
+
+export {
+  uploadMethodResponse as PUT,
+  uploadMethodResponse as PATCH,
+  uploadMethodResponse as DELETE,
+} from '@/lib/uploads/multipart-request';
+
+export function OPTIONS(request: Request) {
+  const { csp } = proxyRequestHeaders(request);
+  return new Response(null, {
+    status: 204,
+    headers: { Allow: 'GET, HEAD, OPTIONS, POST', 'Content-Security-Policy': csp },
+  });
+}

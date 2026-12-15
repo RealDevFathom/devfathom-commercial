@@ -2,6 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { addReservedSaleLine } from './sales';
 import { allocateForSale, allocateReservedForSale } from './stock-ledger';
 
+// The persisted regulatory gate has its own suites (regulatory.test.ts, sale-regulatory-gate.test.ts).
+vi.mock('./regulatory', async () => ({
+  ...(await vi.importActual<typeof import('./regulatory')>('./regulatory')),
+  assertStoredPharmacyMayOperate: vi.fn(async () => undefined),
+}));
+
 const scope = { organizationId: 'org', branchId: 'branch', actorId: 'staff' };
 const row = {
   ...scope,
@@ -30,6 +36,8 @@ const reservation = {
     { inventoryLotId: 'split', stockLocationId: 'shelf-a', units: 1 },
   ],
 };
+// Sale posting resolves each lot's MRP rounding rule by (pack level, batch).
+const lotIdentity = { packLevelId: 'pack', batch: { batchNumber: 'B-1' } };
 function fixture() {
   return {
     $queryRaw: vi
@@ -59,9 +67,13 @@ function fixture() {
           printedMrpMinor: 100,
           unitsPerPack: 1,
           unitCostMinor: 50,
+          ...lotIdentity,
         }))
       ),
     },
+    medicinePackMrp: { findMany: vi.fn().mockResolvedValue([]) },
+    // T3e review 3: the sale-line lot rule reads the stored levels; none are stored here.
+    packLevel: { findMany: vi.fn().mockResolvedValue([]) },
     pharmacySaleLine: { create: vi.fn(async ({ data }) => ({ id: 'sale-line', ...data })) },
     pharmacySaleLineAllocation: { create: vi.fn() },
     pharmacySaleEvent: { create: vi.fn() },
@@ -71,8 +83,8 @@ describe('internal reserved checkout allocation', () => {
   it('bills each mixed-MRP allocation at its own lot price', async () => {
     const db = fixture();
     db.pharmacyInventoryLot.findMany.mockResolvedValue([
-      { id: 'reserved', printedMrpMinor: 100, unitsPerPack: 1, unitCostMinor: 50 },
-      { id: 'split', printedMrpMinor: 101, unitsPerPack: 1, unitCostMinor: 50 },
+      { id: 'reserved', printedMrpMinor: 100, unitsPerPack: 1, unitCostMinor: 50, ...lotIdentity },
+      { id: 'split', printedMrpMinor: 101, unitsPerPack: 1, unitCostMinor: 50, ...lotIdentity },
     ]);
     const result = await addReservedSaleLine(
       db as never,
@@ -200,6 +212,7 @@ describe('internal reserved checkout allocation', () => {
         printedMrpMinor: 100,
         unitsPerPack: 1,
         unitCostMinor: 101,
+        ...lotIdentity,
       }))
     );
     await expect(
@@ -363,5 +376,29 @@ describe('normal sale disposition-bound physical arrangement', () => {
         looseUnitDelta: -30,
       }),
     });
+  });
+});
+
+describe('DEV-73 pharmacist-approved prescription hand-off', () => {
+  async function bucketQueryValues(flag?: boolean) {
+    const db = fixture();
+    await allocateReservedForSale(db as never, scope, { ...input, requiredUnits: 1 }, 'pack', {
+      expiresAt: reservation.expiresAt,
+      allocations: [{ inventoryLotId: 'reserved', stockLocationId: 'shelf-a', units: 1 }],
+      ...(flag === undefined ? {} : { pharmacistApprovedRx: flag }),
+    });
+    const query = db.$queryRaw.mock.calls[0]![0] as { sql: string; values: unknown[] };
+    return query;
+  }
+
+  it('keeps prescription-only stock out of a reserved hand-off unless a pharmacist approved it', async () => {
+    const plain = await bucketQueryValues();
+    expect(plain.sql).toContain('AND medicine.rx');
+    expect(plain.sql).toContain('NOT medicine.restricted AND NOT medicine.controlled');
+    expect(plain.values).toContain(false);
+    expect(plain.values).not.toContain(true);
+    const approved = await bucketQueryValues(true);
+    expect(approved.values).toContain(true);
+    expect(approved.sql).toContain('NOT medicine.restricted AND NOT medicine.controlled');
   });
 });

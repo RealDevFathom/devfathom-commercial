@@ -1,5 +1,12 @@
+import { TRPCError } from '@trpc/server';
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+// OW4: these pages offer the branches the person reaches. The reach rule has its own tests; here
+// the person reaches every branch the page lists.
+vi.mock('@/lib/pharmacy/finance-branch-reach', async (original) => ({
+  ...(await original<typeof import('@/lib/pharmacy/finance-branch-reach')>()),
+  reachedBranchFilter: async () => () => true,
+}));
 
 const mocks = vi.hoisted(() => ({
   tenantContext: vi.fn(),
@@ -64,15 +71,23 @@ describe('cheque maturity accounts page', () => {
 
   it('labels empty and exact-cap live reads without claiming completeness', async () => {
     const view = await show();
-    expect(screen.getByText(/contained no safe cheque evidence/i)).toBeVisible();
-    expect(screen.getByText(/full branch coverage unknown/i)).toBeVisible();
+    expect(screen.getByText(/No cheques were found in the latest records/i)).toBeVisible();
+    const coverage = screen.getByText(/full branch coverage unknown/i);
+    expect(coverage.closest('details')).not.toHaveAttribute('open');
+    coverage.closest('details')!.open = true;
+    expect(coverage).toBeVisible();
     view.unmount();
     mocks.workspace.mockResolvedValue({
       transactions: Array.from({ length: 50 }, (_, index) => cheque(index)),
     });
     await show();
+    const limits = screen
+      .getByText(/exactly 50 means the read cap was reached/i)
+      .closest('details')!;
+    expect(limits).not.toHaveAttribute('open');
+    limits.open = true;
     expect(screen.getByText(/exactly 50 means the read cap was reached/i)).toBeVisible();
-    expect(screen.getAllByText('PDC')).toHaveLength(50);
+    expect(screen.getAllByText('Post-dated')).toHaveLength(50);
     expect(screen.getAllByText('PKR 1.00')).toHaveLength(50);
     expect(screen.queryByText(/^100 PKR$/)).toBeNull();
   });
@@ -119,4 +134,36 @@ describe('cheque maturity accounts page', () => {
       }
     }
   );
+  it('keeps unknown-currency raw amounts in Details without guessing a scale', async () => {
+    mocks.workspace.mockResolvedValue({
+      transactions: [{ ...cheque(0), amountMinor: 12500, currency: 'JPY' }],
+    });
+    await show();
+    expect(screen.getByText('Amount unavailable (currency not confirmed)')).toBeVisible();
+    const raw = screen.getByText('12500 JPY (smallest unit)');
+    expect(raw.closest('details')).not.toHaveAttribute('open');
+    expect(raw).not.toBeVisible();
+    raw.closest('details')!.open = true;
+    expect(raw).toBeVisible();
+    expect(screen.queryByText('JPY 125.00')).not.toBeInTheDocument();
+    expect(screen.getByText('Post-dated')).toBeVisible();
+  });
+  it('shows bounced cheques in the danger colour', async () => {
+    mocks.workspace.mockResolvedValue({
+      transactions: [{ ...cheque(0), chequeStatus: 'BOUNCED' }],
+    });
+    await show();
+    const pill = screen.getByText('Bounced');
+    expect(pill.className).toContain('text-destructive');
+    expect(pill.className).not.toContain('text-warning');
+  });
+});
+
+it('explains a finance refusal and who can grant access', async () => {
+  mocks.workspace.mockRejectedValueOnce(
+    new TRPCError({ code: 'FORBIDDEN', message: 'private detail' })
+  );
+  await show();
+  expect(screen.getByText(/Ask your workspace owner for finance access/)).toBeVisible();
+  expect(screen.queryByText(/private detail/)).toBeNull();
 });

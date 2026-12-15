@@ -1,6 +1,8 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import {
   Mail,
@@ -566,11 +568,13 @@ function ComposeDialog({
   onOpenChange: (v: boolean) => void;
   mailboxes: { id: string; emailAddress: string }[];
 }) {
+  const fromSelectId = useId();
   const [from, setFrom] = useState(mailboxes[0]?.id ?? '');
   const [to, setTo] = useState('');
   const [cc, setCc] = useState('');
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
+  const [idempotencyKey] = useState(() => crypto.randomUUID());
 
   const send = trpc.email.sendMessage.useMutation({
     onSuccess: () => {
@@ -591,8 +595,14 @@ function ComposeDialog({
         </DialogHeader>
         <div className="space-y-3">
           <div>
-            <label className="mb-1 block text-xs font-medium text-muted-foreground">From</label>
-            <select
+            <label
+              htmlFor={fromSelectId}
+              className="mb-1 block text-xs font-medium text-muted-foreground"
+            >
+              From
+            </label>
+            <StudioSelect
+              id={fromSelectId}
               value={from}
               onChange={(e) => setFrom(e.target.value)}
               className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
@@ -602,7 +612,7 @@ function ComposeDialog({
                   {m.emailAddress}
                 </option>
               ))}
-            </select>
+            </StudioSelect>
           </div>
           <Input
             placeholder="To (comma separated)"
@@ -628,6 +638,7 @@ function ComposeDialog({
             onClick={() =>
               send.mutate({
                 mailboxId: from,
+                idempotencyKey,
                 to: recipients,
                 cc: splitAddrs(cc),
                 subject,

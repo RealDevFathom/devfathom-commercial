@@ -20,7 +20,8 @@
  * acceptance run: that ROLLBACK actually discards the rows, that RLS holds
  * across the boundary, and concurrent behaviour.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { oversizedRequest } from '../../../../tests/fixtures/bounded-request';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const harness = vi.hoisted(() => ({
   /** Rows the current transaction has written, restored on ROLLBACK. */
@@ -31,9 +32,30 @@ const harness = vi.hoisted(() => ({
   scopeStatements: [] as string[],
   scopeTenants: [] as string[],
   scopeActors: [] as string[],
+  credential: { failedAttempts: 0, lockedUntil: null as Date | null },
+  verifyPin: vi.fn(),
 }));
 
+// DEV-879: these fixtures model an approver with no approval authenticator, so the PIN is
+// checked exactly as before. approval-authenticator.test.ts covers the authenticator path.
+vi.mock('@/lib/approval-authenticator', async () => {
+  const { verifyOperatorCredential } = await import('@/lib/restaurant/operator-credentials');
+  return {
+    verifyApprovalSecret: async (
+      _db: unknown,
+      input: { secret: string; credentialHash: string }
+    ) =>
+      (await verifyOperatorCredential('PIN', input.secret, input.credentialHash)) ? 'PIN' : null,
+  };
+});
 vi.mock('server-only', () => ({}));
+vi.mock('@/lib/abac', () => ({ can: vi.fn(async () => true) }));
+vi.mock('@/lib/restaurant/operator-credentials', async () => ({
+  ...(await vi.importActual<typeof import('@/lib/restaurant/operator-credentials')>(
+    '@/lib/restaurant/operator-credentials'
+  )),
+  verifyOperatorCredential: harness.verifyPin,
+}));
 
 vi.mock('@/lib/db', () => {
   const tx = {
@@ -55,8 +77,32 @@ vi.mock('@/lib/db', () => {
     db: {
       async $transaction(run: (client: typeof tx) => Promise<unknown>) {
         const snapshot = [...harness.writes];
+        // Each connection buffers its own credential writes. An outer rollback
+        // cannot undo a credential update committed on a separate connection.
+        let credentialUpdate: typeof harness.credential | undefined;
+        const client = {
+          ...tx,
+          $queryRaw: async () => [],
+          user: { findFirst: async () => ({ id: 'user_1', status: 'ACTIVE' }) },
+          restaurantOperatorCredential: {
+            findFirst: async () => ({
+              id: 'credential',
+              credentialHash: 'hash',
+              ...(credentialUpdate ?? harness.credential),
+              staffProfile: {
+                status: 'ACTIVE',
+                user: { id: 'witness', organizationId: 'org_acme', status: 'ACTIVE' },
+              },
+            }),
+            update: async ({ data }: { data: typeof harness.credential }) => {
+              credentialUpdate = data;
+              return data;
+            },
+          },
+        };
         try {
-          const result = await run(tx);
+          const result = await run(client);
+          if (credentialUpdate) harness.credential = credentialUpdate;
           harness.outcomes.push('COMMIT');
           return result;
         } catch (error) {
@@ -74,15 +120,34 @@ vi.mock('@/lib/db', () => {
 vi.mock('@/server/routers/_app', async () => {
   const { initTRPC, TRPCError } = await import('@trpc/server');
   const superjson = (await import('superjson')).default;
+  const { authorizeControlledRestoration, ControlledRestorationDenied } =
+    await import('@/lib/pharmacy/controlled-restoration-authorization');
 
   const t = initTRPC
     .context<{
       db: { ledger: { create: (args: { data: { label: string } }) => Promise<unknown> } };
+      platformDb: { ledger: { create: (args: { data: { label: string } }) => Promise<unknown> } };
     }>()
     .create({ transformer: superjson });
 
   return {
     appRouter: t.router({
+      witnessPin: t.procedure.mutation(async ({ ctx }) => {
+        try {
+          await authorizeControlledRestoration(
+            ctx.db as never,
+            { organizationId: 'org_acme', branchId: 'branch', actorId: 'user_1' },
+            { staffProfileId: 'staff', pin: '1234' },
+            'pharmacy:safety'
+          );
+        } catch (error) {
+          if (error instanceof ControlledRestorationDenied) {
+            throw new TRPCError({ code: 'FORBIDDEN', message: error.message });
+          }
+          throw error;
+        }
+        return { witnessed: true };
+      }),
       write: t.procedure.mutation(async ({ ctx }) => {
         await ctx.db.ledger.create({ data: { label: 'requisition' } });
         return { committed: true };
@@ -94,11 +159,20 @@ vi.mock('@/server/routers/_app', async () => {
         await ctx.db.ledger.create({ data: { label: 'action' } });
         throw new Error('event failed');
       }),
+      invitations: t.router({ get: t.procedure.query(() => true) }),
       passwordReset: t.router({
+        validate: t.procedure.query(() => true),
         request: t.procedure.mutation(async ({ ctx }) => {
           await ctx.db.ledger.create({ data: { label: 'anonymous-action' } });
           throw new Error('anonymous event failed');
         }),
+      }),
+      pharmacySupplierLinks: t.router({
+        get: t.procedure.query(() => true),
+        submit: t.procedure.input((value: unknown) => value).mutation(({ input }) => input),
+      }),
+      trelloImport: t.router({
+        importBoard: t.procedure.input((value: unknown) => value).mutation(({ input }) => input),
       }),
       read: t.procedure.query(() => ({ read: true })),
       // A deliberate refusal: the caller is told exactly this, and nothing failed.
@@ -111,11 +185,18 @@ vi.mock('@/server/routers/_app', async () => {
         await ctx.db.ledger.create({ data: { label: 'cache' } });
         throw new Error('lookup failed');
       }),
+      aiSettings: t.router({
+        write: t.procedure.mutation(async ({ ctx }) => {
+          await ctx.platformDb.ledger.create({ data: { label: 'platform-setting' } });
+          return { committed: true };
+        }),
+        fail: t.procedure.mutation(() => {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: 'invalid setting' });
+        }),
+      }),
     }),
   };
 });
-
-vi.mock('@/server/routers/anonymous-fallback', () => ({ anonymousFallbackRouter: {} }));
 
 vi.mock('@/server/trpc', () => ({
   createTRPCContext: async (opts: { db: unknown }) => ({ db: opts.db }),
@@ -123,17 +204,22 @@ vi.mock('@/server/trpc', () => ({
 
 const mocks = vi.hoisted(() => ({
   resolveTenantActor: vi.fn(),
+  rateLimit: vi.fn(),
   requireOrganizationForRequest: vi.fn(),
   resolveOrganizationById: vi.fn(),
   resolveExplicitOrganizationByHost: vi.fn(),
 }));
 
+vi.mock('@/lib/rate-limit', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/rate-limit')>()),
+  rateLimit: mocks.rateLimit,
+}));
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: mocks.resolveTenantActor }));
 vi.mock('@/lib/auth/anonymous-tenant', () => ({
   organizationForAnonymousToken: vi.fn(async () => null),
 }));
 vi.mock('@/lib/auth/anonymous-rate-limit', () => ({
-  admitAnonymousRequest: () => ({ ok: true }),
+  admitAnonymousRequest: vi.fn(async () => ({ ok: true })),
 }));
 vi.mock('@/lib/tenancy/host', async () => {
   const actual = await vi.importActual<typeof import('@/lib/tenancy/host')>('@/lib/tenancy/host');
@@ -145,10 +231,21 @@ vi.mock('@/lib/tenancy/host', async () => {
   };
 });
 
-import { createTRPCUntypedClient, httpBatchLink, TRPCClientError } from '@trpc/client';
+import { createTRPCUntypedClient, httpBatchLink, httpLink, TRPCClientError } from '@trpc/client';
+import { admitAnonymousRequest } from '@/lib/auth/anonymous-rate-limit';
+import { organizationForAnonymousToken } from '@/lib/auth/anonymous-tenant';
 import type { AnyTRPCRouter } from '@trpc/server';
 import superjson from 'superjson';
 import { TenantHostError } from '@/lib/tenancy/host';
+import { MAX_TRELLO_REQUEST_BYTES, TRELLO_LIMIT_MESSAGE } from '@/types/trello-import-limits';
+import { SUPPLIER_LINK_GENERIC_MESSAGE } from '@/lib/auth/anonymous-access';
+import { issueSupplierActionLink } from '@/lib/pharmacy/supplier-action-links';
+import {
+  SUPPLIER_ACCESS_HEADER,
+  SUPPLIER_DOCUMENT_TOKEN_HEADER,
+} from '@/lib/pharmacy/supplier-document-contract';
+import { POST as uploadSupplierDocument } from '../pharmacy/supplier-documents/upload/route';
+import { ApprovalAuthenticatorSetupRequiredError } from '@/lib/auth/session-state';
 import { GET, POST } from './[trpc]/route';
 
 const ORGANIZATION = { id: 'org_acme', slug: 'acme', status: 'ACTIVE' };
@@ -186,6 +283,18 @@ const client = createTRPCUntypedClient<AnyTRPCRouter>({
   ],
 });
 
+/** What the app sends mutations on since P01: one request per call. */
+const unbatchedClient = createTRPCUntypedClient<AnyTRPCRouter>({
+  links: [
+    httpLink({
+      url: ENDPOINT,
+      transformer: superjson,
+      fetch: ((input: RequestInfo | URL, init?: RequestInit) =>
+        POST(new Request(input as string, init))) as typeof fetch,
+    }),
+  ],
+});
+
 type Settled = PromiseSettledResult<unknown>;
 const reason = (settled: Settled) =>
   settled.status === 'rejected' ? (settled.reason as TRPCClientError<AnyTRPCRouter>) : null;
@@ -197,8 +306,51 @@ beforeEach(() => {
   harness.scopeStatements.length = 0;
   harness.scopeTenants.length = 0;
   harness.scopeActors.length = 0;
+  harness.credential = { failedAttempts: 0, lockedUntil: null };
+  harness.verifyPin.mockReset().mockResolvedValue(false);
   mocks.resolveTenantActor.mockResolvedValue({ session: SESSION, support: null });
   mocks.requireOrganizationForRequest.mockResolvedValue(ORGANIZATION);
+});
+
+describe('durable witness PIN lockout through HTTP', () => {
+  it('accepts a fresh valid PIN and clears prior failed attempts', async () => {
+    harness.credential.failedAttempts = 2;
+    harness.verifyPin.mockResolvedValue(true);
+    expect((await mutate(['witnessPin'])).status).toBe(200);
+    expect(harness.credential).toEqual({ failedAttempts: 0, lockedUntil: null });
+    expect(harness.outcomes).toEqual(['COMMIT', 'COMMIT']);
+  });
+
+  it('commits each failed attempt despite request rollback and refuses a correct PIN while locked', async () => {
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      expect((await mutate(['witnessPin'])).status).toBe(403);
+      expect(harness.credential.failedAttempts).toBe(attempt < 5 ? attempt : 0);
+    }
+    expect(harness.credential.lockedUntil!.getTime()).toBeGreaterThan(Date.now());
+    expect(harness.outcomes).toEqual(
+      Array.from({ length: 5 }, () => ['COMMIT', 'ROLLBACK']).flat()
+    );
+    expect(harness.verifyPin).toHaveBeenCalledTimes(5);
+    harness.verifyPin.mockResolvedValue(true);
+    expect((await mutate(['witnessPin'])).status).toBe(403);
+    expect(harness.verifyPin).toHaveBeenCalledTimes(5);
+    expect(harness.writes).toEqual([]);
+    expect(harness.scopeTenants.every((id) => id === 'org_acme')).toBe(true);
+    expect(harness.scopeActors.every((id) => id === 'user_1')).toBe(true);
+  });
+
+  // P01: a sibling mutation can no longer share the PIN attempt's request. The batch is refused
+  // before any transaction opens, so no attempt is made, counted or reset by it.
+  it('refuses a PIN attempt batched with a sibling mutation before any attempt is made', async () => {
+    const response = await mutate(['write', 'witnessPin']);
+    expect(response.status).toBe(400);
+    const body = await response.json();
+    expect(body.error.json.data.code).toBe('BAD_REQUEST');
+    expect(harness.verifyPin).not.toHaveBeenCalled();
+    expect(harness.credential).toEqual({ failedAttempts: 0, lockedUntil: null });
+    expect(harness.writes).toEqual([]);
+    expect(harness.outcomes).toEqual([]);
+  });
 });
 
 describe('a procedure that fails after writing', () => {
@@ -220,55 +372,73 @@ describe('a procedure that fails after writing', () => {
     expect(harness.writes).toEqual([]);
   });
 
-  it('reports the rolled-back sibling of a batch as an error, never as a result', async () => {
+  // P01: two mutations may no longer share one request, and so one transaction.
+  // The batch is refused as a whole, before a transaction opens or a resolver
+  // runs, so nothing can come back wearing a `result` and nothing is written.
+  it('refuses a batch of two mutations before any transaction, never with a result', async () => {
     const response = await mutate(['write', 'writeThenFail']);
 
-    // One transaction spans the batch, so it cannot half-apply. Discarding the
-    // successful sibling is the conservative direction: a client can retry it,
-    // but a half-applied batch could not be repaired.
-    expect(harness.outcomes).toEqual(['ROLLBACK']);
+    expect(response.status).toBe(400);
+    expect(harness.outcomes).toEqual([]);
     expect(harness.writes).toEqual([]);
+    expect(harness.scopeStatements).toEqual([]);
 
-    // Nothing survived, so nothing may be described as a `result`. The 207 that
-    // "mixed outcomes" would produce is itself the bug: `httpBatchLink` reads
-    // each entry independently, so a `result` entry fulfils its caller's promise
-    // whatever the overall status says.
-    type Entry = { error: { json: { message: string; data: { path?: string } } } };
-    const body = (await response.json()) as [Entry, Entry];
-    expect(body).toHaveLength(2);
-    expect(body[0]).not.toHaveProperty('result');
-    expect(body[1]).not.toHaveProperty('result');
-    expect(response.status).toBe(500);
-
-    // The discarded entry says so, names its own procedure, and carries the
-    // sibling failure that caused the rollback.
-    expect(body[0].error.json.message).toMatch(/rolled back/i);
-    expect(body[0].error.json.message).toContain('"writeThenFail"');
-    expect(body[0].error.json.message).toContain('event failed');
-    expect(body[0].error.json.data.path).toBe('write');
-
-    // The original failure is preserved exactly, not replaced by the rollback.
-    expect(body[1].error.json.message).toBe('event failed');
-    expect(body[1].error.json.data.path).toBe('writeThenFail');
+    // One envelope for the whole request, which httpBatchLink applies to every
+    // operation it sent, so each caller's promise rejects.
+    type Envelope = { error: { json: { message: string; data: { code: string } } } };
+    const body = (await response.json()) as Envelope;
+    expect(Array.isArray(body)).toBe(false);
+    expect(body).not.toHaveProperty('result');
+    expect(body.error.json.data.code).toBe('BAD_REQUEST');
+    expect(body.error.json.message).toMatch(/one mutation per request/i);
   });
 
-  it('rejects both promises in the real client, with no ID for a discarded row', async () => {
+  it('rejects both promises of a batching client, with no ID for any row', async () => {
     const settled = await Promise.allSettled([
       client.mutation('write'),
       client.mutation('writeThenFail'),
     ]);
 
-    // One transaction proves the two calls really did share one HTTP request.
-    expect(harness.outcomes).toEqual(['ROLLBACK']);
+    expect(harness.outcomes).toEqual([]);
     expect(harness.writes).toEqual([]);
 
-    // This is the assertion that matters: the caller is told both calls failed.
-    // Before the fix the first promise fulfilled, handing the caller an ID for a
-    // row the rollback had already discarded — a success no refetch can undo.
+    // The caller is told both calls failed, and why.
     expect(settled.map((entry) => entry.status)).toEqual(['rejected', 'rejected']);
-    expect(reason(settled[0])?.message).toMatch(/rolled back/i);
-    expect(reason(settled[0])?.data?.code).toBe('INTERNAL_SERVER_ERROR');
-    expect(reason(settled[1])?.message).toBe('event failed');
+    expect(reason(settled[0])?.data?.code).toBe('BAD_REQUEST');
+    expect(reason(settled[1])?.data?.code).toBe('BAD_REQUEST');
+    expect(reason(settled[0])?.message).toMatch(/one mutation per request/i);
+  });
+
+  it('still rolls back a single failing mutation and reports its own failure', async () => {
+    const settled = await Promise.allSettled([unbatchedClient.mutation('writeThenFail')]);
+
+    expect(harness.outcomes).toEqual(['ROLLBACK']);
+    expect(harness.writes).toEqual([]);
+    expect(reason(settled[0])?.message).toBe('event failed');
+  });
+});
+
+describe('platform AI settings batches', () => {
+  // P01: the platform transaction is per request too, so a batch of settings
+  // mutations is refused before it opens, and no sibling can report success.
+  it('refuses a batch of settings mutations and returns no false success', async () => {
+    const response = await mutate(['aiSettings.write', 'aiSettings.fail']);
+    const body = (await response.json()) as { error: { json: { data: { code: string } } } };
+
+    expect(response.status).toBe(400);
+    expect(mocks.resolveTenantActor).not.toHaveBeenCalled();
+    expect(harness.outcomes).toEqual([]);
+    expect(harness.writes).toEqual([]);
+    expect(body).not.toHaveProperty('result');
+    expect(body.error.json.data.code).toBe('BAD_REQUEST');
+  });
+
+  it('still commits a single settings mutation', async () => {
+    const response = await mutate(['aiSettings.write']);
+
+    expect(response.status).toBe(200);
+    expect(harness.outcomes).toEqual(['COMMIT']);
+    expect(harness.writes).toEqual(['platform-setting']);
   });
 });
 
@@ -432,14 +602,24 @@ describe('requests that succeed', () => {
     expect(harness.writes).toEqual(['requisition']);
   });
 
-  it('keeps every entry of an all-succeeding batch a result', async () => {
+  // P01: even two succeeding mutations may not share one transaction; each must
+  // be sent, locked and committed on its own request.
+  it('refuses a batch of two succeeding mutations and commits neither', async () => {
     const response = await mutate(['write', 'write']);
 
-    expect(response.status).toBe(200);
-    const body = (await response.json()) as [{ result: unknown }, { result: unknown }];
-    expect(body[0]).toHaveProperty('result');
-    expect(body[1]).toHaveProperty('result');
-    expect(harness.outcomes).toEqual(['COMMIT']);
+    expect(response.status).toBe(400);
+    expect(harness.outcomes).toEqual([]);
+    expect(harness.writes).toEqual([]);
+  });
+
+  it('commits two mutations sent on their own requests, each in its own transaction', async () => {
+    const settled = await Promise.all([
+      unbatchedClient.mutation('write'),
+      unbatchedClient.mutation('write'),
+    ]);
+
+    expect(settled).toEqual([{ committed: true }, { committed: true }]);
+    expect(harness.outcomes).toEqual(['COMMIT', 'COMMIT']);
     expect(harness.writes).toEqual(['requisition', 'requisition']);
   });
 
@@ -469,9 +649,49 @@ describe('requests that succeed', () => {
     expect(response.status).toBe(200);
     expect(harness.outcomes).toEqual(['COMMIT']);
   });
+
+  // P01 refuses only POST batches: queries keep sharing one GET request.
+  it('still serves a GET batch of several queries in one request', async () => {
+    const input = { '0': { json: null }, '1': { json: null }, '2': { json: null } };
+    const query = encodeURIComponent(JSON.stringify(input));
+    const response = await GET(new Request(url('read,read,read', `?batch=1&input=${query}`)));
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { result: { data: { json: unknown } } }[];
+    expect(body.map((entry) => entry.result.data.json)).toEqual([
+      { read: true },
+      { read: true },
+      { read: true },
+    ]);
+    expect(harness.outcomes).toEqual(['COMMIT']);
+  });
 });
 
 describe('paths that never reach a transaction', () => {
+  it.each([
+    'pharmacySales.reopenDay',
+    'pharmacyRxSoloShift.setPolicy',
+    'pharmacyPharmacistCheck.setPolicy',
+  ])(
+    'serializes an authenticator setup refusal for %s before opening a transaction',
+    async (procedure) => {
+      mocks.resolveTenantActor.mockRejectedValueOnce(new ApprovalAuthenticatorSetupRequiredError());
+      const response = await mutate([procedure]);
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toMatchObject({
+        error: {
+          json: {
+            message: 'Set up your authenticator app for approvals before continuing.',
+            data: { code: 'FORBIDDEN' },
+          },
+        },
+      });
+      expect(mocks.requireOrganizationForRequest).not.toHaveBeenCalled();
+      expect(harness.outcomes).toEqual([]);
+      expect(harness.writes).toEqual([]);
+    }
+  );
+
   it('answers 401 for an unauthenticated, non-allowlisted procedure', async () => {
     mocks.resolveTenantActor.mockResolvedValue(null);
 
@@ -530,3 +750,376 @@ describe('tenant scope across aborts', () => {
     expect(harness.writes).toEqual([]);
   });
 });
+
+describe('Trello import HTTP preflight', () => {
+  const path = 'trelloImport.importBoard';
+  const board = { name: 'Trello board', lists: [], cards: [] };
+  const input = { trelloJson: board, newProjectName: 'Imported', memberMapping: {} };
+
+  beforeEach(() => {
+    mocks.rateLimit.mockReset().mockResolvedValue({ ok: true });
+  });
+
+  function post(body: string, procedure = path) {
+    return POST(
+      new Request(url(procedure, '?batch=1'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body,
+      })
+    );
+  }
+
+  it.each([
+    ['unsigned', 401, () => mocks.resolveTenantActor.mockResolvedValueOnce(null)],
+    [
+      'rate-limited',
+      429,
+      () => mocks.rateLimit.mockResolvedValueOnce({ ok: false, retryAfter: 42 }),
+    ],
+  ] as const)(
+    'refuses an %s Trello import without opening its body',
+    async (_label, status, reject) => {
+      reject();
+      const request = new Request(url(path, '?batch=1'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ '0': { json: input } }),
+      });
+      const reader = vi.spyOn(request.body!, 'getReader');
+      const response = await POST(request);
+      expect(response.status).toBe(status);
+      expect(reader).not.toHaveBeenCalled();
+      expect(request.bodyUsed).toBe(false);
+      expect(harness.outcomes).toEqual([]);
+      if (status === 401) {
+        expect(mocks.rateLimit).not.toHaveBeenCalled();
+      } else {
+        expect(response.headers.get('retry-after')).toBe('42');
+        expect(await response.json()).toMatchObject({
+          error: { json: { data: { code: 'TOO_MANY_REQUESTS' } } },
+        });
+        expect(mocks.rateLimit).toHaveBeenCalledExactlyOnceWith(
+          'trello-import:user:user_1',
+          5,
+          600_000
+        );
+        expect(mocks.resolveTenantActor.mock.invocationCallOrder[0]).toBeLessThan(
+          mocks.rateLimit.mock.invocationCallOrder[0]!
+        );
+      }
+    }
+  );
+
+  it.each([
+    ['wrong media type', 400, { 'content-type': 'text/plain' }],
+    [
+      'oversized declaration',
+      413,
+      {
+        'content-type': 'application/json',
+        'content-length': String(MAX_TRELLO_REQUEST_BYTES + 1),
+      },
+    ],
+  ] as const)(
+    'refuses %s before auth, throttle or body access',
+    async (_label, status, headers) => {
+      const request = new Request(url(path, '?batch=1'), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ '0': { json: input } }),
+      });
+      expect((await POST(request)).status).toBe(status);
+      expect(mocks.resolveTenantActor).not.toHaveBeenCalled();
+      expect(mocks.rateLimit).not.toHaveBeenCalled();
+      expect(request.bodyUsed).toBe(false);
+      expect(harness.outcomes).toEqual([]);
+    }
+  );
+
+  it('hands an exact-byte-limit request to the real tRPC adapter and transaction', async () => {
+    const json = JSON.stringify({ '0': { json: input } });
+    const response = await post(json.padEnd(MAX_TRELLO_REQUEST_BYTES));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([{ result: { data: { json: input } } }]);
+    expect(harness.outcomes).toEqual(['COMMIT']);
+  });
+
+  it('serves an import when Next binds methods through a request proxy', async () => {
+    const request = new Request(url(path, '?batch=1'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ '0': { json: input } }),
+    });
+    const proxied = new Proxy(request, {
+      get(target, key) {
+        const value = Reflect.get(target, key, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const response = await POST(proxied);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([{ result: { data: { json: input } } }]);
+    expect(harness.outcomes).toEqual(['COMMIT']);
+  });
+
+  it('rejects actual bytes beyond the limit even without Content-Length before opening a tenant transaction', async () => {
+    const json = JSON.stringify({ '0': { json: input } });
+    const response = await post(json.padEnd(MAX_TRELLO_REQUEST_BYTES + 1));
+    expect(response.status).toBe(413);
+    expect(await response.json()).toMatchObject({
+      error: { json: { message: TRELLO_LIMIT_MESSAGE } },
+    });
+    expect(mocks.resolveTenantActor).toHaveBeenCalledOnce();
+    expect(mocks.rateLimit).toHaveBeenCalledOnce();
+    expect(harness.outcomes).toEqual([]);
+  });
+
+  it.each(['', '/', '//'])(
+    'rejects a nested limit across a batch with suffix %j before opening a tenant transaction',
+    async (suffix) => {
+      const over = {
+        ...input,
+        trelloJson: { ...board, cards: [{ attachments: Array(101).fill(null) }] },
+      };
+      const response = await post(
+        JSON.stringify({ '0': { json: null }, '1': { json: over } }),
+        `write,${path}${suffix}`
+      );
+      expect(response.status).toBe(413);
+      expect(mocks.resolveTenantActor).toHaveBeenCalledOnce();
+      expect(mocks.rateLimit).toHaveBeenCalledOnce();
+      expect(harness.outcomes).toEqual([]);
+      expect(harness.writes).toEqual([]);
+    }
+  );
+
+  it('names the imported list limit before opening a tenant transaction', async () => {
+    const trelloJson = {
+      ...board,
+      lists: Array.from({ length: 501 }, (_, id) => ({ id: String(id) })),
+    };
+    const response = await post(JSON.stringify({ '0': { json: { ...input, trelloJson } } }));
+    expect(response.status).toBe(413);
+    expect(await response.json()).toMatchObject({
+      error: { json: { message: expect.stringContaining('500 lists') } },
+    });
+    expect(mocks.resolveTenantActor).toHaveBeenCalledOnce();
+    expect(mocks.rateLimit).toHaveBeenCalledOnce();
+    expect(harness.outcomes).toEqual([]);
+  });
+
+  it('rejects a repeated import path in a single transaction', async () => {
+    const response = await post(
+      JSON.stringify({ '0': { json: input }, '1': { json: input } }),
+      `${path},${path}`
+    );
+    expect(response.status).toBe(400);
+    expect(mocks.resolveTenantActor).not.toHaveBeenCalled();
+    expect(harness.outcomes).toEqual([]);
+  });
+});
+
+it.each([
+  ['passwordReset.request', 256 * 1024],
+  ['pharmacySupplierLinks.submit', 256 * 1024],
+] as const)('stops reading at the anonymous tRPC cap for %s', async (procedure, limit) => {
+  mocks.resolveTenantActor.mockResolvedValue(null);
+  const input = oversizedRequest(limit, {
+    url: url(procedure, '?batch=1'),
+    headers: { 'content-type': 'application/json' },
+  });
+
+  expect((await POST(input.request)).status).toBe(413);
+  expect(input.cancelled()).toBe(true);
+  expect(input.bytesRead()).toBe(limit + 16_384);
+  expect(harness.scopeTenants).toEqual([]);
+});
+
+it('rejects an over-cap anonymous supplier submission declaration even with a short delivered body', async () => {
+  mocks.resolveTenantActor.mockResolvedValue(null);
+  const limit = 256 * 1024;
+  const request = new Request(url('pharmacySupplierLinks.submit', '?batch=1'), {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'content-length': String(limit + 1),
+    },
+    body: '{}',
+  });
+  const reader = vi.spyOn(request.body!, 'getReader');
+
+  expect((await POST(request)).status).toBe(413);
+  expect(reader).not.toHaveBeenCalled();
+  expect(request.bodyUsed).toBe(false);
+  expect(organizationForAnonymousToken).not.toHaveBeenCalled();
+});
+
+async function issuedSupplierToken() {
+  vi.stubEnv('AUTH_SECRET', 'only-for-in-process-tests');
+  const { token } = await issueSupplierActionLink(
+    {
+      pharmacySupplierRelationship: { findFirst: async () => ({ supplierId: 'supplier' }) },
+      pharmacyPurchaseOrder: {
+        findFirst: async () => ({ id: 'order', supplierId: 'supplier', status: 'SENT' }),
+      },
+      pharmacyGoodsReceiptLine: { findMany: async () => [] },
+      pharmacySupplierActionLink: { create: async () => ({}) },
+    } as never,
+    {
+      organizationId: ORGANIZATION.id,
+      branchId: 'branch',
+      relationshipId: 'relationship',
+      purchaseOrderId: 'order',
+      actorUserId: 'buyer',
+    }
+  );
+  return token;
+}
+
+afterEach(() => vi.unstubAllEnvs());
+
+it('preserves shared admission for a supplier, invitation and reset after 1,000 invalid supplier iterations', async () => {
+  const validSupplierToken = await issuedSupplierToken();
+  const origin = new URL(ENDPOINT).origin;
+  const limiter = vi.mocked(admitAnonymousRequest);
+  let remaining = 3;
+  limiter.mockImplementation(async () => {
+    if (remaining === 0) return { ok: false, retryAfter: 60 };
+    remaining--;
+    return { ok: true };
+  });
+  mocks.resolveTenantActor.mockResolvedValue(null);
+  const query = (path: string, token: string) => {
+    const endpoint = new URL(url(path));
+    endpoint.searchParams.set('input', JSON.stringify({ json: { token } }));
+    return GET(new Request(endpoint));
+  };
+
+  try {
+    for (let i = 0; i < 1_000; i++) {
+      const token = ['unsigned-fixture', 'invalid.fixture.signature', ''][i % 3]!;
+      const page = await query('pharmacySupplierLinks.get', token);
+      expect(page.status).toBe(404);
+      expect((await page.json()).error.json.message).toBe(SUPPLIER_LINK_GENERIC_MESSAGE);
+      const upload = await uploadSupplierDocument(
+        new Request(new URL('/api/pharmacy/supplier-documents/upload', origin), {
+          method: 'POST',
+          headers: {
+            origin,
+            [SUPPLIER_ACCESS_HEADER]: 'order-link',
+            [SUPPLIER_DOCUMENT_TOKEN_HEADER]: token,
+          },
+        })
+      );
+      expect(upload.status).toBe(404);
+      expect(await upload.text()).toBe(SUPPLIER_LINK_GENERIC_MESSAGE);
+    }
+    expect(limiter.mock.calls.length).toBe(0);
+    expect(remaining).toBe(3);
+    expect(organizationForAnonymousToken).not.toHaveBeenCalled();
+
+    for (const [path, token] of [
+      ['pharmacySupplierLinks.get', validSupplierToken],
+      ['invitations.get', 'invitation-fixture'],
+      ['passwordReset.validate', 'reset-fixture'],
+    ] as const) {
+      mocks.resolveOrganizationById.mockResolvedValueOnce(ORGANIZATION);
+      vi.mocked(organizationForAnonymousToken).mockResolvedValueOnce(ORGANIZATION.id);
+      const response = await query(path, token);
+      expect(response.status).toBe(200);
+      expect((await response.json()).result.data.json).toBe(true);
+    }
+    expect(limiter.mock.calls.map(([input]) => input.kind)).toEqual([
+      'supplier-link',
+      'token',
+      'token',
+    ]);
+    expect(remaining).toBe(0);
+  } finally {
+    limiter.mockReset().mockResolvedValue({ ok: true });
+  }
+}, 15_000);
+
+it('replays an anonymous supplier submission at exactly 256 KiB for tenant lookup and the tRPC parser', async () => {
+  const payload = { token: await issuedSupplierToken(), kind: 'ACKNOWLEDGEMENT' };
+  mocks.resolveTenantActor.mockResolvedValue(null);
+  mocks.resolveOrganizationById.mockResolvedValueOnce(ORGANIZATION);
+  vi.mocked(organizationForAnonymousToken).mockResolvedValueOnce(ORGANIZATION.id);
+
+  const response = await POST(
+    new Request(url('pharmacySupplierLinks.submit', '?batch=1'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: new URL(ENDPOINT).origin },
+      body: JSON.stringify({ '0': { json: payload } }).padEnd(256 * 1024),
+    })
+  );
+
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual([{ result: { data: { json: payload } } }]);
+  expect(admitAnonymousRequest).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: 'supplier-link', token: payload.token })
+  );
+  expect(organizationForAnonymousToken).toHaveBeenCalledWith(payload.token);
+  expect(harness.scopeTenants).toEqual([ORGANIZATION.id]);
+});
+
+it('checks the host-routed anonymous throttle before reading the body', async () => {
+  mocks.resolveTenantActor.mockResolvedValue(null);
+  vi.mocked(admitAnonymousRequest).mockResolvedValueOnce({ ok: false, retryAfter: 60 });
+  const input = oversizedRequest(256 * 1024, {
+    url: url('passwordReset.request', '?batch=1'),
+    headers: { 'content-type': 'application/json' },
+  });
+
+  const response = await POST(input.request);
+  expect(response.status).toBe(429);
+  expect(response.headers.get('retry-after')).toBe('60');
+  expect(input.bytesRead()).toBe(0);
+  expect(mocks.resolveExplicitOrganizationByHost).not.toHaveBeenCalled();
+});
+
+it('refuses an oversized anonymous POST before a 4 MiB proxy clone could fill', async () => {
+  mocks.resolveTenantActor.mockResolvedValue(null);
+  const input = oversizedRequest(4 * 1024 * 1024, {
+    url: url('pharmacySupplierLinks.submit', '?batch=1'),
+    headers: { 'content-type': 'application/json', 'x-devfathom-request-method': 'GET' },
+  });
+  const response = await POST(input.request);
+  expect(response.status).toBe(413);
+  expect(response.headers.get('content-security-policy')).toContain("'nonce-");
+  expect(input.cancelled()).toBe(true);
+  expect(input.bytesRead()).toBe(256 * 1024 + 16_384);
+  const actorRequest = mocks.resolveTenantActor.mock.calls[0]![0].request as Request;
+  expect(actorRequest.headers.get('x-devfathom-request-method')).toBe('POST');
+  expect(harness.outcomes).toEqual([]);
+});
+
+it('retains the signed-in body capacity past the new shared proxy cap', async () => {
+  const response = await POST(
+    new Request(url('pharmacySupplierLinks.submit', '?batch=1'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: new URL(ENDPOINT).origin },
+      body: JSON.stringify({ '0': { json: { synthetic: true } } }).padEnd(8 * 1024 * 1024),
+    })
+  );
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual([{ result: { data: { json: { synthetic: true } } } }]);
+  expect(harness.outcomes).toEqual(['COMMIT']);
+});
+
+it.each([null, 'http://acme.example.com:3001', 'https://other.example'])(
+  'refuses an outside supplier response from origin %s',
+  async (origin) => {
+    mocks.resolveTenantActor.mockResolvedValue(null);
+    const response = await POST(
+      new Request(url('pharmacySupplierLinks.submit', '?batch=1'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(origin ? { origin } : {}) },
+        body: JSON.stringify({ '0': { json: { token: 'supplier-link' } } }),
+      })
+    );
+    expect(response.status).toBe(403);
+    expect(organizationForAnonymousToken).not.toHaveBeenCalled();
+  }
+);

@@ -58,10 +58,7 @@ export const RETRY_CAP_MS = 30 * 60_000;
 export const DEFAULT_LEASE_MS = 15 * 60_000;
 
 export type SchedulerErrorReason =
-  | 'INVALID'
-  | 'JOB_NOT_FOUND'
-  | 'INVALID_STATE'
-  | 'DUPLICATE_ENQUEUE';
+  'INVALID' | 'JOB_NOT_FOUND' | 'INVALID_STATE' | 'DUPLICATE_ENQUEUE' | 'WEBHOOK_CAPACITY';
 
 export class SchedulerError extends Error {
   constructor(
@@ -144,6 +141,16 @@ export async function enqueue(
       });
       return { job, deduplicated: false };
     } catch (error) {
+      // RW429 is the queue trigger's refusal, including operator requeues.
+      const failure = error as {
+        cause?: { originalCode?: string };
+        meta?: { driverAdapterError?: { cause?: { originalCode?: string } } };
+      } | null;
+      const state =
+        failure?.cause?.originalCode ?? failure?.meta?.driverAdapterError?.cause?.originalCode;
+      if (state === 'RW429') {
+        throw new SchedulerError('Too many pending webhook jobs.', 'WEBHOOK_CAPACITY');
+      }
       if (key && isUniqueViolation(error)) {
         throw new SchedulerError(
           `A job with idempotency key "${key}" already exists.`,
@@ -392,23 +399,42 @@ export async function recoverStaleJobs(
     );
   }
   const cutoff = new Date(now.getTime() - leaseMs);
-  const result = await db.restaurantJob.updateMany({
-    where: {
-      status: 'RUNNING',
+  return runSchedulerTransaction(db, async (tx) => {
+    const where = {
+      status: 'RUNNING' as const,
       claimedAt: { lt: cutoff },
       ...(jobType && { type: jobType }),
       ...(excludeJobType && { type: { not: excludeJobType } }),
-    },
-    data: {
-      status: 'QUEUED',
-      nextAttemptAt: now,
-      claimedAt: null,
-      claimedBy: null,
-      claimToken: null,
-      lastError: 'Recovered after the worker lease expired.',
-    },
+    };
+    const exhausted = await tx.restaurantJob.updateMany({
+      where: {
+        ...where,
+        attempts: { gte: tx.restaurantJob.fields.maxAttempts },
+      },
+      data: {
+        status: 'DEAD',
+        claimedAt: null,
+        claimedBy: null,
+        claimToken: null,
+        lastError: 'Worker lease expired after the retry budget was exhausted.',
+      },
+    });
+    const retried = await tx.restaurantJob.updateMany({
+      where: {
+        ...where,
+        attempts: { lt: tx.restaurantJob.fields.maxAttempts },
+      },
+      data: {
+        status: 'QUEUED',
+        nextAttemptAt: now,
+        claimedAt: null,
+        claimedBy: null,
+        claimToken: null,
+        lastError: 'Recovered after the worker lease expired.',
+      },
+    });
+    return exhausted.count + retried.count;
   });
-  return result.count;
 }
 
 /**

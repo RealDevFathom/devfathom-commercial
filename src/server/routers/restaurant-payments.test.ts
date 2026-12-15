@@ -14,6 +14,8 @@ const D = (v: string) => new Prisma.Decimal(v);
 
 const mocks = vi.hoisted(() => ({
   can: vi.fn<(subject: unknown, action: unknown) => Promise<boolean>>(() => Promise.resolve(true)),
+  rotate: vi.fn(),
+  findActor: vi.fn(),
   tenderFindMany: vi.fn(),
   refundFindMany: vi.fn(),
   paymentFindUnique: vi.fn(),
@@ -51,6 +53,8 @@ import type { TRPCContext } from '../trpc';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 const db = {
+  $executeRaw: mocks.rotate,
+  user: { findFirst: mocks.findActor },
   restaurantTender: { findMany: mocks.tenderFindMany },
   restaurantRefund: { findMany: mocks.refundFindMany },
   restaurantPayment: { findUnique: mocks.paymentFindUnique },
@@ -58,7 +62,7 @@ const db = {
   restaurantTerminalProviderConfig: { findMany: mocks.terminalConfigFindMany },
 } as unknown as ScopedDb;
 
-function caller() {
+function caller(role = 'EMPLOYEE') {
   return restaurantPaymentsRouter.createCaller({
     db,
     entitlements: {
@@ -69,9 +73,15 @@ function caller() {
     },
     session: {
       expires: 'later',
-      user: { id: 'user_gm', role: 'EMPLOYEE', department: 'OPERATIONS', status: 'ACTIVE' },
+      user: {
+        id: 'user_gm',
+        role,
+        organizationId: 'org-test',
+        department: 'OPERATIONS',
+        status: 'ACTIVE',
+      },
     },
-    organization: null,
+    organization: { id: 'org-test' },
     support: null,
     requestMeta: { ip: null, userAgent: null },
     audit: { detail: {} },
@@ -81,6 +91,11 @@ function caller() {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.can.mockResolvedValue(true);
+  mocks.findActor.mockResolvedValue({
+    role: 'EMPLOYEE',
+    status: 'ACTIVE',
+    permissionOverrides: [],
+  });
   mocks.tenderFindMany.mockResolvedValue([]);
   mocks.refundFindMany.mockResolvedValue([]);
 });
@@ -165,6 +180,7 @@ describe('refund reads (C12)', () => {
       taxRefundAmount: D('0.75'),
       businessDate: new Date('2026-08-20T00:00:00.000Z'),
       reason: 'return',
+      cardMachineRefundReference: 'BANK-REF-42',
       coAuthorizationId: 'coauth_1',
       drawerSessionId: null,
       paymentId: 'pay_1',
@@ -179,6 +195,7 @@ describe('refund reads (C12)', () => {
     expect(result.refunds[0].serviceChargeRefundAmount).toBe('1.25');
     expect(result.refunds[0].taxRefundAmount).toBe('0.75');
     expect(result.refunds[0].kind).toBe('REFUND');
+    expect(result.refunds[0].cardMachineRefundReference).toBe('BANK-REF-42');
     expect(result.refunds[0].businessDate).toBe('2026-08-20');
     expect(result.nextCursor).toBe('r1');
   });
@@ -323,5 +340,91 @@ describe('capability gating + strict inputs', () => {
       // @ts-expect-error — surplus field must be rejected, never stripped
       caller().listTenders({ branchId: 'b1', surplus: true })
     ).rejects.toBeDefined();
+  });
+});
+
+describe('terminal webhook key administration', () => {
+  const input = { branchId: 'branch-1', configId: 'cfg-1' };
+  it('requires both the configuration capability and a business administrator', async () => {
+    await expect(caller().rotateTerminalWebhookSecret(input)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    mocks.can.mockResolvedValue(false);
+    await expect(caller('ADMIN').rotateTerminalWebhookSecret(input)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(mocks.rotate).not.toHaveBeenCalled();
+  });
+  it('permits a live non-admin system owner and rejects an owner with an explicit deny', async () => {
+    const actor = {
+      role: 'EMPLOYEE',
+      status: 'ACTIVE',
+      organizationRole: { key: 'owner', isSystem: true, permissions: [] },
+      permissionOverrides: [],
+    };
+    mocks.requireBranchScope.mockResolvedValue(undefined);
+    mocks.findActor.mockResolvedValue(actor);
+    mocks.rotate.mockResolvedValue(1);
+    vi.stubEnv('PLATFORM_ENCRYPTION_KEY', 'isolated-test-key');
+    try {
+      expect((await caller().rotateTerminalWebhookSecret(input)).secret).toHaveLength(43);
+      expect(mocks.findActor).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 'user_gm', organizationId: 'org-test' } })
+      );
+      mocks.findActor.mockResolvedValue({
+        ...actor,
+        permissionOverrides: [{ capability: '*', effect: 'DENY' }],
+      });
+      await expect(caller().rotateTerminalWebhookSecret(input)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+      mocks.findActor.mockResolvedValue({ ...actor, role: 'ADMIN', status: 'INACTIVE' });
+      await expect(caller('ADMIN').rotateTerminalWebhookSecret(input)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+      expect(mocks.rotate).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+  it('returns a fresh secret once per rotation and passes only ciphertext to the scoped write', async () => {
+    vi.stubEnv('PLATFORM_ENCRYPTION_KEY', 'test-only-key');
+    try {
+      mocks.requireBranchScope.mockResolvedValue(undefined);
+      mocks.rotate.mockResolvedValue(1);
+      mocks.findActor.mockResolvedValue({
+        role: 'ADMIN',
+        status: 'ACTIVE',
+        permissionOverrides: [],
+      });
+      const first = await caller('ADMIN').rotateTerminalWebhookSecret(input);
+      const second = await caller('ADMIN').rotateTerminalWebhookSecret(input);
+      expect(second.secret).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(second.secret).not.toBe(first.secret);
+      expect(mocks.requireBranchScope).toHaveBeenCalledWith(expect.anything(), input.branchId);
+      const { decryptSecret } = await import('@/lib/secret-crypto');
+      expect(decryptSecret(mocks.rotate.mock.calls[1]![1])).toBe(second.secret);
+      expect(mocks.rotate.mock.calls[1]!.slice(2)).toEqual([
+        'org-test',
+        input.branchId,
+        input.configId,
+      ]);
+      await caller('ADMIN').getTerminalConfig({ branchId: input.branchId });
+      expect(mocks.terminalConfigFindMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          select: {
+            id: true,
+            branchId: true,
+            source: true,
+            externalTerminalId: true,
+            deviceId: true,
+            mode: true,
+            updatedAt: true,
+          },
+        })
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

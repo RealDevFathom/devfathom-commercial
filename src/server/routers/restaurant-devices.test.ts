@@ -17,6 +17,7 @@
 import { randomBytes } from 'node:crypto';
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { expectNoPersistedPin } from '@/lib/test-support/persisted-pin';
 
 const mocks = vi.hoisted(() => ({
   annotateAudit: vi.fn(),
@@ -704,7 +705,11 @@ describeIfDatabase('restaurantDevices router (real DB)', () => {
         metadata: expect.objectContaining({ coAuthorizationId: result.coAuthorizationId }),
       })
     );
-    expect(JSON.stringify(mocks.annotateAudit.mock.calls)).not.toContain(APPROVING_PIN);
+    expectNoPersistedPin(mocks.annotateAudit.mock.calls, APPROVING_PIN, {
+      id: [orgId],
+      organizationId: [orgId],
+      branchId: [branchId],
+    });
     expect(JSON.stringify(mocks.annotateAudit.mock.calls)).not.toContain(result.secret);
   });
 
@@ -821,6 +826,37 @@ describeIfDatabase('restaurantDevices router (real DB)', () => {
       code: 'FORBIDDEN',
     });
     expect(mocks.annotateAudit.mock.calls).toEqual([[expect.anything(), { skipInput: true }]]);
+  });
+
+  it('denies revoke to a branch actor holding devices:manage but not devices:revoke', async () => {
+    // Branch-scoped: the acting role grants devices:manage only, never devices:revoke.
+    mocks.can.mockImplementation(async (...args: unknown[]) => args[1] !== 'restaurant:configure');
+    const api = caller();
+    const { device } = await api.initiateEnrollment({ branchId, name: 'POS-no-revoke' });
+    const coAuthorizationsBefore = await deps.withTenantDb(orgId, (tx) =>
+      tx.restaurantCoAuthorization.count({ where: { targetId: device.id } })
+    );
+
+    await expect(
+      api.revoke({
+        deviceId: device.id,
+        approvingStaffProfileId: approvingStaffId,
+        approvingType: 'PIN',
+        approvingSecret: APPROVING_PIN,
+        reason: 'manage is not revoke',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const after = await deps.withTenantDb(orgId, (tx) =>
+      Promise.all([
+        tx.restaurantRegisteredDevice.findUniqueOrThrow({
+          where: { id: device.id },
+          select: { status: true, revokedAt: true },
+        }),
+        tx.restaurantCoAuthorization.count({ where: { targetId: device.id } }),
+      ])
+    );
+    expect(after).toEqual([{ status: 'ACTIVE', revokedAt: null }, coAuthorizationsBefore]);
   });
 
   it('lets an organization-wide owner list approvers and revoke on a branch they are not linked to', async () => {

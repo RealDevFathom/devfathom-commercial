@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import sharp from 'sharp';
 import { z } from 'zod';
-import { getUpload, putUpload } from '@/lib/storage';
+import { deleteUpload, getUpload, putUpload } from '@/lib/storage';
 
 export const MAX_PRESCRIPTION_FILE_BYTES = 5 * 1024 * 1024;
 const maxBase64Length = 4 * Math.ceil(MAX_PRESCRIPTION_FILE_BYTES / 3);
@@ -84,6 +84,12 @@ async function validateImage(bytes: Buffer, contentType: PrescriptionUpload['con
   }
 }
 
+/**
+ * Shared bounded-image guards. DEV-752 pack photos reuse the same base64,
+ * size, format, frame and pixel-decode checks without the prescription store.
+ */
+export { decode as decodeBoundedImageBase64, validateImage as assertSingleFrameImage };
+
 export async function persistPrescriptionFile(
   organizationId: string,
   uploadedByUserId: string,
@@ -118,6 +124,14 @@ export async function persistPrescriptionFile(
   return { sourceFileRef: url, url, size: bytes.length, contentType: parsed.contentType };
 }
 
+/**
+ * Best-effort removal of a stored prescription photo no row points at (the
+ * transaction that should have referenced it failed). Idempotent.
+ */
+export async function discardPrescriptionFile(organizationId: string, sourceFileRef: string) {
+  await deleteUpload(namespace(organizationId), `${prescriptionFileId(sourceFileRef)}.json`);
+}
+
 export async function loadPrescriptionFile(organizationId: string, sourceFileRef: string) {
   const id = prescriptionFileId(sourceFileRef);
   const storageNamespace = namespace(organizationId);
@@ -126,11 +140,7 @@ export async function loadPrescriptionFile(organizationId: string, sourceFileRef
     raw = await getUpload(storageNamespace, `${id}.json`);
   } catch (error) {
     const missing = error as { code?: string; statusCode?: number };
-    if (
-      missing.code === 'ENOENT' ||
-      missing.code === 'BlobNotFound' ||
-      missing.statusCode === 404
-    ) {
+    if (missing.code === 'ENOENT' || missing.statusCode === 404) {
       throw new TRPCError({
         code: 'NOT_FOUND',
         message: 'Prescription image unavailable. Upload it again.',
