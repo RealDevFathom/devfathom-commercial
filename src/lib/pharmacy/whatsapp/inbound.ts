@@ -57,32 +57,33 @@ export async function findCustomerByWhatsApp(
   organizationId: string,
   waId: string
 ): Promise<KnownCustomer | null> {
-  const last4 = phoneLast4(waId);
-  if (!last4) return null;
-  const candidates = await db.pharmacyCustomer.findMany({
-    where: { organizationId, active: true, patient: { phone: { endsWith: last4 } } },
-    select: {
-      id: true,
-      userId: true,
-      patientId: true,
-      active: true,
-      whatsappOptIn: true,
-      patient: { select: { phone: true } },
-    },
-    take: 50,
-  });
-  const matches = candidates.filter(
-    (candidate) => normalizeWhatsAppNumber(candidate.patient.phone) === waId
-  );
-  if (matches.length !== 1) return null;
-  const match = matches[0]!;
-  return {
-    id: match.id,
-    userId: match.userId,
-    patientId: match.patientId,
-    active: match.active,
-    whatsappOptIn: match.whatsappOptIn,
-  };
+  if (!waId || normalizeWhatsAppNumber(waId) !== waId) return null;
+
+  // Mirror normalizeWhatsAppNumber: the local mobile may include its trunk zero,
+  // and the international access prefix 00 is removed once before normalization.
+  const forms = [waId];
+  if (/^923\d{9}$/.test(waId)) forms.push(waId.slice(2), `0${waId.slice(2)}`);
+  const storedDigits = [...forms, ...forms.map((value) => `00${value}`)];
+
+  // Match the entire number before limiting. Two active matches are enough to
+  // refuse an ambiguous sender. No patient phone needs to leave the database.
+  // Materialize the matching patient IDs once. With fresh imports and stale
+  // table statistics a nested loop can otherwise normalize every phone per customer.
+  const matches = await db.$queryRaw<KnownCustomer[]>`
+    WITH matching_patients AS MATERIALIZED (
+      SELECT id, "organizationId" FROM pharmacy_patients
+      WHERE "organizationId" = ${organizationId}
+        AND regexp_replace(
+          translate(phone, '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789'),
+          '[^0-9]', '', 'g'
+        ) = ANY(${storedDigits}::text[])
+    )
+    SELECT c.id, c."userId", c."patientId", c.active, c."whatsappOptIn"
+    FROM pharmacy_customers c
+    JOIN matching_patients p ON p."organizationId" = c."organizationId" AND p.id = c."patientId"
+    WHERE c."organizationId" = ${organizationId} AND c.active
+    LIMIT 2`;
+  return matches.length === 1 ? matches[0]! : null;
 }
 
 async function orderBranch(db: ScopedDb, organizationId: string, customerId: string) {
