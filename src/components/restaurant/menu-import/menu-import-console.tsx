@@ -2,7 +2,15 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { useMemo, useRef, useState, type ChangeEvent, type DragEvent, type ReactNode } from 'react';
+import {
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+  type ReactNode,
+} from 'react';
 import { useRouter } from 'next/navigation';
 import type { inferRouterOutputs } from '@trpc/server';
 
@@ -23,6 +31,12 @@ import {
 } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
 import { trpc } from '@/lib/trpc';
+import {
+  MENU_IMPORT_MAX_MB,
+  MENU_IMPORT_SIZE_MESSAGE,
+  MENU_IMPORT_UPLOAD_URL,
+} from '@/lib/restaurant/menu-import-upload-contract';
+import type { CreateMenuImportResult } from '@/lib/restaurant/menu-import';
 import type { AppRouter } from '@/server/routers/_app';
 
 /**
@@ -200,21 +214,6 @@ function formatBytes(bytes: number): string {
 }
 
 /**
- * Base64 without `FileReader`, so the encode is awaited rather than raced with
- * a callback. Chunked because `String.fromCharCode(...bytes)` blows the call
- * stack on a multi-megabyte upload.
- */
-async function fileToBase64(file: File): Promise<string> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const CHUNK = 0x8000;
-  let binary = '';
-  for (let offset = 0; offset < bytes.length; offset += CHUNK) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + CHUNK));
-  }
-  return btoa(binary);
-}
-
-/**
  * The hint sits outside the `<label>` on purpose. Several hints echo the
  * extracted value, and a wrapping label would fold that untrusted text into the
  * control's accessible name — so the name stays the field, and the hint stays
@@ -335,8 +334,9 @@ export function RestaurantMenuImportConsole({
   const [statusMessage, setStatusMessage] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const [isEncoding, setIsEncoding] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const uploadInProgress = useRef(false);
+  const uploadErrorId = useId();
 
   const active = moduleEnabled && canImport && !loadError;
 
@@ -356,20 +356,6 @@ export function RestaurantMenuImportConsole({
     void detailQuery.refetch();
     void summaryQuery.refetch();
   }
-
-  const uploadMutation = trpc.restaurantMenuImport.upload.useMutation({
-    onSuccess: (result) => {
-      setUploadError('');
-      setSelectedImportId(result.importId);
-      setStatusMessage(
-        result.deduplicated
-          ? 'That file was already uploaded; resumed the existing import.'
-          : `Uploaded ${result.pageCount} page(s). Extraction is queued.`
-      );
-      router.refresh();
-    },
-    onError: (error) => setUploadError(errorMessage(error, 'The upload could not be accepted.')),
-  });
 
   const reviewMutation = trpc.restaurantMenuImport.reviewLine.useMutation({
     onSuccess: (line) => {
@@ -407,11 +393,7 @@ export function RestaurantMenuImportConsole({
   });
 
   const busy =
-    isEncoding ||
-    uploadMutation.isPending ||
-    reviewMutation.isPending ||
-    commitMutation.isPending ||
-    discardMutation.isPending;
+    uploading || reviewMutation.isPending || commitMutation.isPending || discardMutation.isPending;
 
   const detail = detailQuery.data;
   const summary: ImportSummary | undefined = summaryQuery.data;
@@ -419,15 +401,20 @@ export function RestaurantMenuImportConsole({
   const readyToCommit = summary?.readyToCommit ?? false;
 
   async function submitFile(file: File | undefined) {
-    if (!file || busy || !limitsQuery.data?.available || limitsQuery.error) return;
+    if (
+      !file ||
+      busy ||
+      uploadInProgress.current ||
+      !limitsQuery.data?.available ||
+      limitsQuery.error
+    )
+      return;
     const limits = limitsQuery.data;
     setUploadError('');
     // Honour the server's limits before spending the user's bandwidth. The
     // server re-checks both, and decides the type from the bytes, not this hint.
     if (limits && file.size > limits.maxBytes) {
-      setUploadError(
-        `${file.name} is ${formatBytes(file.size)}. The maximum upload size is ${formatBytes(limits.maxBytes)}.`
-      );
+      setUploadError(MENU_IMPORT_SIZE_MESSAGE);
       return;
     }
     // `allowedMimeTypes` is a literal union on the wire; the browser's reported
@@ -439,18 +426,36 @@ export function RestaurantMenuImportConsole({
       );
       return;
     }
-    setIsEncoding(true);
+    const fallback = 'The upload could not be accepted. Try again shortly.';
+    uploadInProgress.current = true;
+    setUploading(true);
     try {
-      const content = await fileToBase64(file);
-      uploadMutation.mutate({
-        fileName: file.name,
-        content,
-        declaredMimeType: file.type || null,
-      });
+      const body = new FormData();
+      body.set('file', file);
+      const response = await fetch(MENU_IMPORT_UPLOAD_URL, { method: 'POST', body });
+      if (!response.ok) {
+        const contentType = response.headers.get('content-type') ?? '';
+        const message = contentType.startsWith('text/plain')
+          ? await response.text()
+          : contentType.startsWith('application/json')
+            ? ((await response.json()) as { error?: unknown }).error
+            : null;
+        setUploadError(typeof message === 'string' && message ? message : fallback);
+        return;
+      }
+      const result = (await response.json()) as CreateMenuImportResult;
+      setSelectedImportId(result.importId);
+      setStatusMessage(
+        result.deduplicated
+          ? 'That file was already uploaded; resumed the existing import.'
+          : `Uploaded ${result.pageCount} page(s). Extraction is queued.`
+      );
+      router.refresh();
     } catch {
-      setUploadError('The file could not be read from this device.');
+      setUploadError(fallback);
     } finally {
-      setIsEncoding(false);
+      uploadInProgress.current = false;
+      setUploading(false);
     }
   }
 
@@ -579,7 +584,7 @@ export function RestaurantMenuImportConsole({
         actions={
           limitsQuery.data ? (
             <span className="font-mono text-[0.625rem] tracking-wide text-text-muted uppercase">
-              Max {formatBytes(limitsQuery.data.maxBytes)}
+              Max {MENU_IMPORT_MAX_MB} MB
             </span>
           ) : null
         }
@@ -610,23 +615,24 @@ export function RestaurantMenuImportConsole({
           <div className="mt-4 flex justify-center">
             <Field label="Menu file">
               <input
-                ref={fileInputRef}
                 type="file"
                 accept={limitsQuery.data?.allowedMimeTypes.join(',')}
                 onChange={onFileChange}
+                aria-invalid={Boolean(uploadError)}
+                aria-describedby={uploadError ? uploadErrorId : undefined}
                 disabled={busy || !limitsQuery.data?.available || Boolean(limitsQuery.error)}
                 className="block w-full text-sm text-text-muted file:mr-3 file:h-11 file:cursor-pointer file:rounded-md file:border file:border-input file:bg-surface-raised file:px-4 file:text-sm file:font-medium file:text-text-strong hover:file:bg-muted focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
               />
             </Field>
           </div>
-          {isEncoding || uploadMutation.isPending ? (
+          {uploading ? (
             <p role="status" className="mt-3 text-sm text-text-muted">
-              {isEncoding ? 'Reading the file…' : 'Uploading…'}
+              Uploading…
             </p>
           ) : null}
         </div>
         {uploadError ? (
-          <p role="alert" className="mt-3 text-sm text-destructive">
+          <p id={uploadErrorId} role="alert" className="mt-3 text-sm text-destructive">
             {uploadError}
           </p>
         ) : null}
