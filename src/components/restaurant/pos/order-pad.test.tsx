@@ -1,5 +1,5 @@
 import { selectFieldControl } from '@/lib/testing/select-field';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -114,6 +114,7 @@ function menu(publicationId: string, itemName: string) {
 }
 
 function transport({
+  terms = commercialTerms,
   failedOpenAttempts = 0,
   openErrors = [],
   detailResponse = detail,
@@ -127,6 +128,7 @@ function transport({
   checkoutSettled = false,
   closeError,
 }: {
+  terms?: typeof commercialTerms;
   failedOpenAttempts?: number;
   openErrors?: { status: number; error: string }[];
   detailResponse?: OrderDetail;
@@ -248,7 +250,7 @@ function transport({
       return json({ fulfillmentId: 'fulfillment-1' }, 201);
     }
     if (path.endsWith('/orders/commercial-terms')) {
-      return json(commercialTerms);
+      return json(terms);
     }
     if (path.includes('/orders/effective-menu')) {
       const publicationId = new URL(path, 'http://localhost').searchParams.get('publicationId');
@@ -1499,6 +1501,29 @@ describe('OrderPad transport', () => {
       '00000000-0000-4000-8000-000000000063',
     ]);
   });
+
+  it.each([
+    { state: 'missing', profiles: [], rules: [] },
+    {
+      state: 'expired',
+      profiles: commercialTerms.profiles.map((profile) => ({
+        ...profile,
+        effectiveTo: '2021-01-01T00:00:00.000Z',
+      })),
+      rules: commercialTerms.rules,
+    },
+  ])(
+    'shows that the cash estimate is unavailable when the tax profile is $state',
+    async ({ profiles, rules }) => {
+      await unlock(transport({ terms: { ...commercialTerms, profiles, rules } }));
+      fireEvent.click(screen.getByRole('button', { name: /Coffee4\.00/ }));
+      fireEvent.click(screen.getByRole('checkbox', { name: /Oat milk/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Add to order' }));
+      const estimate = screen.getByText('Estimated cash total').parentElement!;
+      expect(await within(estimate).findByText('Tax unavailable')).toBeVisible();
+      expect(estimate).not.toHaveTextContent('4.95');
+    }
+  );
 
   it('labels the modifier-priced draft total as an estimated cash total', async () => {
     await unlock(transport());

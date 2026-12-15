@@ -41,7 +41,7 @@ export type OrderDetail = {
   items: OrderItem[];
   kitchenTickets: Array<{ id: string; ticketNumber: number; stationId: string }>;
   tables: { id: string; tableId: string; active: boolean }[];
-  totals: { subtotal: string; tax: string; serviceCharge: string; deliveryFee?: string };
+  totals: { subtotal: string; tax: string | null; serviceCharge: string; deliveryFee?: string };
 };
 
 export function canCloseDeliveredOrder(
@@ -453,7 +453,7 @@ export function OrderTicketPanel({
                 {order.totals.subtotal}
               </span>
               <span className="ml-2 font-mono tabular-nums">
-                Tax {order.totals.tax} · Service {order.totals.serviceCharge}
+                Tax {order.totals.tax ?? 'unavailable'} · Service {order.totals.serviceCharge}
                 {order.channel === 'DELIVERY'
                   ? ` · Delivery fee ${order.totals.deliveryFee ?? '0'}`
                   : ''}

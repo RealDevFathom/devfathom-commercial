@@ -287,6 +287,22 @@ describe('OrderTicketPanel', () => {
     expect(screen.queryByRole('button', { name: 'Close order' })).not.toBeInTheDocument();
   });
 
+  it.each([
+    { tax: null, label: 'Tax unavailable' },
+    { tax: '0.00', label: 'Tax 0.00' },
+  ])('shows $label alongside the recorded service charge', ({ tax, label }) => {
+    render(
+      <OrderTicketPanel
+        order={{ ...order, totals: { ...order.totals, tax, serviceCharge: '1.20' } }}
+        actingOperatorId="staff-1"
+        pending={false}
+        {...handlers()}
+      />
+    );
+    expect(screen.getByText(label + ' · Service 1.20')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Void Steak' })).toBeVisible();
+  });
+
   it('opens delivery checkout before dispatch without calling close and shows its fee separately', () => {
     const actions = handlers();
     render(
