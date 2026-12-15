@@ -281,20 +281,24 @@ test('owner identifies Reports & Insights and opens Compare branches for the sel
   await expect(reports).toHaveAttribute('aria-current', 'page');
   if (await group.isVisible()) await reports.press('Escape');
   const compare = main.getByRole('link', { name: 'Compare branches', exact: true });
-  await expect(compare).toHaveAttribute('href', /^\/pharmacy\/reports\/branch-comparison\?/);
-  // Keep the report open while checking the linked comparison for the selected period.
-  const pending = page.waitForEvent('popup');
-  await compare.press('Control+Enter');
-  const comparison = await pending;
-  const comparisonErrors = observeErrors(comparison);
-  await expect(comparison).toHaveURL(/\/pharmacy\/reports\/branch-comparison\?/);
+  const period = new URLSearchParams({
+    from: await main.locator('input[type="date"][name="from"]').inputValue(),
+    to: await main.locator('input[type="date"][name="to"]').inputValue(),
+  });
+  const target = root + '/branch-comparison?' + period;
+  await expect(compare).toHaveAttribute('href', target);
+  // Finish the initial streamed report before navigating away. A required
+  // request cancelled during navigation should still fail this check.
+  await compare.focus();
+  await page.waitForLoadState('networkidle', { timeout: 15_000 });
+  await compare.press('Enter');
+  await expect(page).toHaveURL(target);
   await expect(
-    comparison.getByRole('heading', { level: 1, name: 'Branch comparison', exact: true })
+    main.getByRole('heading', { level: 1, name: 'Branch comparison', exact: true })
   ).toBeVisible();
   await expect(
-    comparison.getByRole('heading', { name: 'Branch performance', exact: true })
+    main.getByRole('heading', { name: 'Branch performance', exact: true })
   ).toBeVisible();
-  expect(comparisonErrors).toEqual([]);
   expect(errors).toEqual([]);
 });
 
