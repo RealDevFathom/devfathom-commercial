@@ -599,6 +599,47 @@ describe('DEV-943: capture valid-from defaults to the shop’s day', () => {
   });
 });
 
+it('names each reminder channel separately from its own visible consent hint', () => {
+  const date = new Date('2026-06-01T12:00:00Z');
+  mocks.workspace.data = {
+    ...(mocks.workspace.data as object),
+    prescriptions: [
+      {
+        patient: { displayName: 'Patient A' },
+        prescriber: { name: 'Dr A' },
+        custodyState: 'RETURNED',
+        validFrom: date,
+        validUntil: date,
+        lines: [
+          {
+            id: 'line',
+            medicine: { productName: 'Medicine A' },
+            presentation: { presentation: 'Tablet' },
+            directions: 'Reviewed directions',
+            fills: ['first', 'second'].map((id) => ({
+              id,
+              dispensedAt: date,
+              quantityCanonicalUnits: 1,
+            })),
+          },
+        ],
+      },
+    ],
+  };
+  render(<PrescriptionsConsole />);
+  const channels = screen.getAllByRole('combobox', { name: 'Reminder channel' });
+  expect(channels).toHaveLength(2);
+  const hint = 'Consent is checked for this channel.';
+  const hints = channels.map((channel) => {
+    const localHint = within(channel.closest('form')!).getByText(hint);
+    expect(localHint).toBeVisible();
+    expect(channel).toHaveAccessibleDescription(hint);
+    expect(channel).toHaveAttribute('aria-describedby', localHint.id);
+    return localHint.id;
+  });
+  expect(new Set(hints).size).toBe(2);
+});
+
 it('announces capture beside the matching medication card and clears it across branch switches', async () => {
   const date = new Date('2026-06-01T12:00:00Z');
   const card = {
