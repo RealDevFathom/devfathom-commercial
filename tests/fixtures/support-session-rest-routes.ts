@@ -55,6 +55,9 @@ export const REST_REFUSES_SUPPORT: Readonly<Record<string, { why: string; via?: 
     why: 'Device enrolment. Refused with the shared message and audited.',
   },
   'pharmacy/data-export': { why: 'The whole-business export is the owner’s own.' },
+  'cameras/playback': {
+    why: 'Support sessions cannot see playback branches or request a recording.',
+  },
   'pharmacy/cameras/[cameraId]/stream': { why: 'Live video is not part of support access.' },
   'restaurant/cameras/[cameraId]/stream': { why: 'Live video is not part of support access.' },
   'pharmacy/counter/bind': {
