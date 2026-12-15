@@ -248,7 +248,8 @@ export function OwnerDataExportConsole({
               <th scope="col" className="px-4 py-3 font-medium">
                 Link expires
               </th>
-              <th scope="col" className="px-4 py-3 text-right font-medium">
+              {/* Anchor the visually hidden heading inside the scrollable table on narrow screens. */}
+              <th scope="col" className="relative px-4 py-3 text-right font-medium">
                 <span className="sr-only">Action</span>
               </th>
             </tr>
