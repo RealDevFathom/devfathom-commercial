@@ -183,6 +183,31 @@ describe('dashboard combined trade', () => {
     expect(result.total.salesMinor).toBe(120000);
     expect(result.points.reduce((sum, p) => sum + p.salesMinor, 0)).toBe(result.total.salesMinor);
   });
+  it('keeps every business day contiguous across a native leap year', async () => {
+    const selected = [{ ...branches[0]!, today: '2028-12-31' }];
+    const result = await readDashboardTrade(db, 'synthetic-org', selected, {
+      view: 'live',
+      preset: 'year',
+    });
+    expect(readImportedTrade).not.toHaveBeenCalled();
+    const windows = vi.mocked(readTradeWindows).mock.calls.flatMap((call) => call[3]);
+    expect(windows).toHaveLength(366);
+    expect(windows[59]).toMatchObject({ date: '2028-02-29', offset: 59 });
+    // Karachi's 05:00 business boundary is midnight UTC throughout 2028.
+    for (const [offset, window] of windows.entries()) {
+      const from = new Date(Date.UTC(2028, 0, offset + 1));
+      expect(window).toMatchObject({
+        offset,
+        date: from.toISOString().slice(0, 10),
+        from,
+        to: new Date(Date.UTC(2028, 0, offset + 2)),
+      });
+    }
+    expect(result.chartUnit).toBe('month');
+    expect(result.points).toHaveLength(12);
+    expect(result.total).toMatchObject({ salesMinor: 366000, marginMinor: 91500 });
+    expect(result.closedDays).toBe(366);
+  });
   it('does not invent unknown margin or cash as zero', async () => {
     vi.mocked(readTradeWindows).mockResolvedValue([
       { ...point, marginMinor: null, cashVarianceMinor: null },
