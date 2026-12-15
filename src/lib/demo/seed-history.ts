@@ -15,7 +15,7 @@ import { enrollDevice } from '@/lib/restaurant/devices';
 import { closeDrawerSession, openDrawerSession } from '@/lib/restaurant/drawer-sessions';
 import { addItem, advanceItem, closeOrder, openOrder, sendOrder } from '@/lib/restaurant/orders';
 import { refundTender } from '@/lib/restaurant/refunds';
-import { publishTaxProfile } from '@/lib/restaurant/tax-publication';
+import { initializeDemoTaxProfile } from '@/lib/restaurant/tax-publication';
 import { applyTender, type ApplyTenderResult } from '@/lib/restaurant/tenders';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { buildEffectiveMenu } from '@/server/routers/restaurant-menus';
@@ -255,7 +255,7 @@ export async function seedDemoRestaurantHistory(
         })
       )
       .digest('hex');
-    const publishedTax = await publishTaxProfile(db as unknown as Prisma.TransactionClient, {
+    const publishedTax = await initializeDemoTaxProfile(db, {
       organizationId: seed.identity.organizationId,
       branchId,
       effectiveFrom: taxEffectiveFrom,
@@ -270,7 +270,6 @@ export async function seedDemoRestaurantHistory(
         note: 'Fictional restaurant demo data; not tax or legal guidance.',
       },
       ...taxProfileMetadata,
-      replaceOpenProfile: false,
     });
     if (publishedTax.kind !== 'created' && publishedTax.kind !== 'replay') {
       throw new Error(`Synthetic demo tax profile publication is occupied for ${branch.name}.`);
