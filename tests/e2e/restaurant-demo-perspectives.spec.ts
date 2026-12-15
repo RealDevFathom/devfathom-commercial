@@ -195,7 +195,7 @@ async function addModifiedItem(page: Page) {
       await option.check();
     }
   }
-  await page.getByLabel('Quantity').fill('2');
+  await page.getByRole('spinbutton', { name: 'Quantity', exact: true }).fill('2');
   await page.getByLabel('Seat', { exact: true }).fill('1');
   await page.getByRole('button', { name: 'Add to order', exact: true }).click();
   const line = page.getByRole('listitem').filter({ hasText: itemName });
@@ -321,6 +321,12 @@ test('seven real logins share a waiter, kitchen and cashier handoff with enforce
     ).toBeVisible();
     const { itemName, modifierName } = await addModifiedItem(waiter.page);
 
+    // The kitchen schedules its next poll five seconds after the previous
+    // response. Observe that refresh before checking the incoming ticket.
+    const refresh = await kitchen.page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/restaurant/kds/queue'
+    );
+    expect(refresh.status()).toBe(200);
     const ticket = kitchen.page
       .getByRole('article')
       .filter({ hasText: new RegExp(`Order #${opened.orderNumber}\\b`) });
