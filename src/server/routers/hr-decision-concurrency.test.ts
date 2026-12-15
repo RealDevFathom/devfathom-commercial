@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  can: vi.fn(async (..._args: unknown[]) => true),
+  can: vi.fn<(...args: unknown[]) => Promise<boolean>>().mockResolvedValue(true),
   notify: vi.fn(),
   annotateAudit: vi.fn(),
 }));
@@ -134,9 +134,9 @@ describe('atomic HR decisions', () => {
       context({ leaveRequest: { findFirst }, $transaction: transaction })
     );
 
-    await expect(
-      caller.updateLeaveStatus({ id: leave.id, status: 'APPROVED' })
-    ).resolves.toBe(leave);
+    await expect(caller.updateLeaveStatus({ id: leave.id, status: 'APPROVED' })).resolves.toBe(
+      leave
+    );
 
     expect(transaction).toHaveBeenCalledOnce();
     expect(mocks.notify).toHaveBeenCalledOnce();
@@ -148,7 +148,13 @@ describe('atomic HR decisions', () => {
       userId: 'employee-1',
       status: 'PENDING',
       proposedLastDay: new Date('2026-01-01'),
-      user: { id: 'employee-1', role: 'EMPLOYEE', name: 'Employee', email: 'e@example.test' },
+      user: {
+        id: 'employee-1',
+        role: 'EMPLOYEE',
+        status: 'ACTIVE',
+        name: 'Employee',
+        email: 'e@example.test',
+      },
     };
     const updateMany = vi.fn().mockResolvedValue({ count: 0 });
     const findFirstOrThrow = vi.fn();
@@ -192,7 +198,13 @@ describe('atomic HR decisions', () => {
       userId: 'employee-1',
       status: 'DECLINED',
       proposedLastDay: new Date('2026-01-01'),
-      user: { id: 'employee-1', role: 'EMPLOYEE', name: 'Employee', email: 'e@example.test' },
+      user: {
+        id: 'employee-1',
+        role: 'EMPLOYEE',
+        status: 'ACTIVE',
+        name: 'Employee',
+        email: 'e@example.test',
+      },
     };
     const tx = {
       $queryRaw: vi.fn().mockResolvedValue([{ id: resignation.id }]),
@@ -209,9 +221,9 @@ describe('atomic HR decisions', () => {
       })
     );
 
-    await expect(
-      caller.review({ id: resignation.id, decision: 'APPROVED' })
-    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    await expect(caller.review({ id: resignation.id, decision: 'APPROVED' })).rejects.toMatchObject(
+      { code: 'CONFLICT' }
+    );
 
     expect(mocks.can.mock.calls.map((args) => args[1])).toEqual(['hr:access']);
     expect(tx.resignation.updateMany).not.toHaveBeenCalled();
@@ -227,7 +239,13 @@ describe('atomic HR decisions', () => {
       userId: 'employee-1',
       status: 'PENDING',
       proposedLastDay: lastWorkingDay,
-      user: { id: 'employee-1', role: 'EMPLOYEE', name: 'Employee', email: 'e@example.test' },
+      user: {
+        id: 'employee-1',
+        role: 'EMPLOYEE',
+        status: 'ACTIVE',
+        name: 'Employee',
+        email: 'e@example.test',
+      },
     };
     const decided = { ...resignation, status: 'APPROVED', lastWorkingDay, reviewNote: null };
     const tx = {
@@ -252,7 +270,8 @@ describe('atomic HR decisions', () => {
     expect(transaction).toHaveBeenCalledOnce();
     expect(tx.user.update).toHaveBeenCalledWith({
       where: { organizationId_id: { organizationId: 'org-1', id: resignation.userId } },
-      data: { status: 'INACTIVE' },
+      data: { status: 'INACTIVE', tokenVersion: { increment: 1 } },
+      select: { id: true },
     });
     expect(mocks.annotateAudit).toHaveBeenCalledOnce();
     expect(mocks.notify).toHaveBeenCalledOnce();
@@ -298,7 +317,7 @@ describe('atomic HR decisions', () => {
       { code: 'FORBIDDEN' }
     );
 
-    expect(tx.$queryRaw).toHaveBeenCalledOnce();
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
     expect(tx.resignation.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: resignation.id, organizationId: 'org-1' } })
     );

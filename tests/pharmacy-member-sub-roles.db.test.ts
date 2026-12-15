@@ -1421,6 +1421,27 @@ const member = (key: string) => MEMBERS.find((candidate) => candidate.key === ke
       expect(await activeOwners(orgC)).toEqual([{ id: id('solo') }]);
     });
 
+    it('retains the only pharmacy owner on a scheduled exit even with another administrator', async () => {
+      const { processDueResignationOffboarding } = await import('@/lib/resignation-offboarding');
+      const notice = id('scheduled_solo');
+      const day = new Date('2099-05-01');
+      await rows(
+        `INSERT INTO resignations (id,"organizationId","userId",reason,"proposedLastDay","updatedAt") VALUES ($1,$2,$3,'Moving on',$4,now())`,
+        [notice, orgC, id('solo'), day]
+      );
+      const result = await callers
+        .resignations('managerc')
+        .review({ id: notice, decision: 'APPROVED', lastWorkingDay: day });
+      await expect(
+        processDueResignationOffboarding(result.offboardingDueAt!, 5, orgC)
+      ).resolves.toMatchObject({ offboarded: 0, blocked: 1 });
+      expect((await userRow('solo')).status).toBe('ACTIVE');
+      expect(await activeOwners(orgC)).toEqual([{ id: id('solo') }]);
+      expect(await rows('SELECT "offboardedAt" FROM resignations WHERE id=$1', [notice])).toEqual([
+        { offboardedAt: null },
+      ]);
+    });
+
     // ── DEV-959B round-2 review: races, re-activation and invitation acceptance ──
 
     /** Holds the organisation row lock from a second connection until `release` runs. */

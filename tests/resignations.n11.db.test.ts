@@ -186,6 +186,42 @@ describe.skipIf(!runtime)('N11 resignation transitions on PostgreSQL', () => {
     ).toEqual([{ email: session('Employee').user.email }]);
   });
 
+  it('runs a confirmed HR schedule once at the workspace day boundary', async () => {
+    const { processDueResignationOffboarding } = await import('@/lib/resignation-offboarding');
+    const notice = await pending();
+    const oldZone = organization.timezone;
+    try {
+      organization.timezone = 'Asia/Karachi';
+      const reviewer = await routerCall('Reviewer');
+      const decision = await reviewer.review({
+        id: notice.id,
+        decision: 'APPROVED',
+        lastWorkingDay: new Date('2099-01-01'),
+      });
+      const dueAt = new Date('2098-12-31T19:00:00Z');
+      expect(decision.offboardingDueAt).toEqual(dueAt);
+      const read = async () =>
+        (
+          await client.query('SELECT status,"tokenVersion" FROM users WHERE id=$1', [
+            memberId('Employee'),
+          ])
+        ).rows[0];
+      const before = await read();
+      expect(before.status).toBe('ACTIVE');
+      await processDueResignationOffboarding(new Date(dueAt.getTime() - 1), 5, orgId);
+      expect(await read()).toEqual(before);
+      await expect(processDueResignationOffboarding(dueAt, 5, orgId)).resolves.toMatchObject({
+        offboarded: 1,
+      });
+      await expect(processDueResignationOffboarding(dueAt, 5, orgId)).resolves.toMatchObject({
+        offboarded: 0,
+      });
+      expect(await read()).toEqual({ status: 'INACTIVE', tokenVersion: before.tokenVersion + 1 });
+    } finally {
+      organization.timezone = oldZone;
+    }
+  });
+
   it('keeps reviewed decisions and refuses a stale version of a still-pending notice', async () => {
     const employee = await routerCall('Employee');
     const reviewer = await routerCall('Reviewer');
