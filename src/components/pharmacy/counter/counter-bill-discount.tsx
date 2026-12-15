@@ -75,11 +75,12 @@ export function useCounterBillDiscount({
   nameLeftOut = false,
 }: CounterBillDiscountInput) {
   const approvalCopy = useCounterApprovalCopy();
-  const setting = trpc.pharmacySales.billDiscountSetting.useQuery({ branchId });
-  const maximum = trpc.pharmacySales.discountMaximum.useQuery(
+  const setting = trpc.pharmacySales.billDiscountSetting.useQuery(
     { branchId },
-    { enabled: setting.data?.enabled === true }
+    { enabled: Boolean(branchId) }
   );
+  const enabled = Boolean(branchId) && setting.data?.enabled === true;
+  const maximum = trpc.pharmacySales.discountMaximum.useQuery({ branchId }, { enabled });
   const apply = trpc.pharmacySales.applyBillDiscount.useMutation();
   const stored = maximum.data?.maxDiscountBps;
   const maxBps = stored !== undefined && stored < NO_MAXIMUM_DISCOUNT_BPS ? stored : null;
@@ -145,7 +146,7 @@ export function useCounterBillDiscount({
     }
   };
 
-  return { enabled: setting.data?.enabled === true, maxBps, pending: apply.isPending, send };
+  return { enabled, maxBps, pending: apply.isPending, send };
 }
 
 /**

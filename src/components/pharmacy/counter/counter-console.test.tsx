@@ -2997,6 +2997,11 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
         canFixSetup: false,
       });
       render(<PharmacyCounterConsole />);
+      expect(mocks.queryInputs).toHaveBeenCalledWith(
+        'billDiscountSetting',
+        { branchId: '' },
+        expect.objectContaining({ enabled: false })
+      );
       const alert = screen.getByRole('alert');
       expect(alert).toHaveTextContent(
         'You are not assigned to an active branch, so this counter cannot sell.'
@@ -8077,9 +8082,17 @@ describe('DEV-41 post-merge branch reasons and composed explanations', () => {
     ({ state, result }) => {
       enableBranchChildren();
       mocks.queries.counterBranches = result;
+      // A previously enabled setting cannot authorize a branch read while access is unresolved.
+      mocks.queries.billDiscountSetting = query({ enabled: true, canChange: false });
       const view = render(
         <PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />
       );
+      for (const name of ['billDiscountSetting', 'discountMaximum']) {
+        expect(mocks.queryOptions).toHaveBeenCalledWith(
+          name,
+          expect.objectContaining({ enabled: false })
+        );
+      }
       if (state === 'loading') {
         expect(screen.getByRole('status', { name: 'Loading pharmacy counter' })).toBeVisible();
       } else if (state.startsWith('failed')) {
@@ -8111,6 +8124,13 @@ describe('DEV-41 post-merge branch reasons and composed explanations', () => {
         branches: [{ id: 'branch-a', name: 'Synthetic branch', code: 'MT1' }],
       });
       view.rerender(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+      for (const name of ['billDiscountSetting', 'discountMaximum']) {
+        expect(mocks.queryInputs).toHaveBeenCalledWith(
+          name,
+          { branchId: 'branch-a' },
+          expect.objectContaining({ enabled: true })
+        );
+      }
       expect(screen.getByLabelText('Branch')).toBeEnabled();
       expect(screen.getByLabelText('Branch')).not.toHaveAccessibleDescription();
       expect(screen.getByRole('button', { name: /^Hold/ })).toBeEnabled();
