@@ -59,8 +59,15 @@ function tenderDb(
     },
     // No regulatory profile at all, so no qualified person either.
     branchRegulatoryProfile: { findFirst: vi.fn().mockResolvedValue(null) },
+    pharmacyPharmacistReviewItem: { findMany: vi.fn(async () => []) },
     pharmacyPharmacistReviewDecision: {
-      findFirst: vi.fn().mockResolvedValue(signedReview ? { id: 'review-1' } : null),
+      findFirst: vi
+        .fn()
+        .mockResolvedValue(
+          signedReview ? { id: 'review-1', kind: 'SIGN', signedAt: new Date() } : null
+        ),
+      // DEV-1071: no refusal holds the prescription line on another bill.
+      findMany: vi.fn(async () => []),
     },
     $executeRaw: vi.fn().mockResolvedValue(1),
     $queryRaw: vi.fn().mockResolvedValue([]),
