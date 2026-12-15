@@ -39,6 +39,7 @@ import {
   type HotelRoomStatusValue,
 } from '@/lib/hotel/inventory';
 import { trpc } from '@/lib/trpc';
+import { cn } from '@/lib/utils';
 import type { AppRouter } from '@/server/routers/_app';
 
 type RouterOutputs = inferRouterOutputs<AppRouter>;
@@ -58,6 +59,8 @@ const labelClass =
   'block font-mono text-[0.6875rem] font-semibold uppercase tracking-wide text-text-muted';
 const selectClass =
   'mt-1 min-h-11 w-full rounded-md border border-border-strong bg-surface px-3 py-2 text-sm focus-visible:outline-ring disabled:opacity-50 aria-invalid:border-destructive';
+
+const statusSelectClass = cn(selectClass, 'border-text-muted dark:border-input');
 
 const STATUS_TONE: Record<
   HotelRoomStatusValue,
@@ -1004,7 +1007,7 @@ function RoomsCard({
           dirty, and housekeeping marks it clean before it can be sold.
         </p>
       ) : (
-        <div className="overflow-x-auto">
+        <div className="@container overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-border-subtle text-left font-mono text-[0.6875rem] uppercase tracking-wide text-text-muted">
@@ -1319,9 +1322,10 @@ function StatusEditor({
     if (!status) return;
     onSubmit(bed, status.value, String(form.get('reason') ?? '').trim());
   };
+  // Keep the editor inside the visible table width, allowing for the cell's px-3 on each side.
   return (
     <form
-      className="grid gap-3 sm:grid-cols-[auto_1fr_2fr_auto] sm:items-end"
+      className="sticky left-3 grid max-w-[calc(100cqi-1.5rem)] gap-3 sm:grid-cols-[auto_1fr_2fr_auto] sm:items-end"
       onSubmit={submit}
       onKeyDown={closeOnEscape(onCancel)}
       aria-label={`Change status of room ${room.number}`}
@@ -1333,7 +1337,8 @@ function StatusEditor({
             ref={first}
             value={target}
             onChange={(event) => setTarget(event.target.value)}
-            className={selectClass}
+            className={statusSelectClass}
+            wrapLabels
             disabled={busy}
           >
             <option value="room">Whole room</option>
@@ -1355,7 +1360,8 @@ function StatusEditor({
           id={`${prefix}-status`}
           ref={isDorm ? undefined : first}
           name="status"
-          className={selectClass}
+          className={statusSelectClass}
+          wrapLabels
           disabled={busy || moves.length === 0}
           aria-invalid={Boolean(errors.status)}
           defaultValue={moves[0]?.value ?? ''}

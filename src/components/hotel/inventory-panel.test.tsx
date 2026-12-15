@@ -411,6 +411,18 @@ describe('HotelInventoryPanel', () => {
     ).not.toBeInTheDocument();
   });
 
+  it.each(['101', '201'])('keeps room %s status fields within the visible table width', (room) => {
+    mount();
+    fireEvent.click(screen.getByRole('button', { name: `Status of room ${room}` }));
+    const editor = screen.getByRole('form', { name: `Change status of room ${room}` });
+    expect(editor.closest('table')?.parentElement).toHaveClass('@container', 'overflow-x-auto');
+    expect(editor).toHaveClass('sticky', 'left-3', 'max-w-[calc(100cqi-1.5rem)]');
+    const labels = room === '201' ? ['Change', 'New status'] : ['New status'];
+    for (const name of labels) {
+      expect(within(editor).getByRole('combobox', { name })).toHaveClass('whitespace-normal');
+    }
+  });
+
   it('moves focus into an editor when it opens, closes it with Escape and hands focus back', () => {
     mount();
     const trigger = screen.getByRole('button', { name: 'Status of room 101' });
