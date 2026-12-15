@@ -456,6 +456,17 @@ function openTheDrawer() {
   mocks.queries.drawerStatus = query({ openDrawer: { id: 'drawer-default' } });
 }
 
+function expectBillNavigation() {
+  expect(screen.getByRole('region', { name: 'Cart' })).toBeInTheDocument();
+  const total = screen.getByRole('complementary', { name: 'Bill total' });
+  expect(screen.getByRole('link', { name: 'Skip to bill total' })).toHaveAttribute(
+    'href',
+    `#${total.id}`
+  );
+  const phone = within(screen.getByLabelText('Phone payment'));
+  expect(phone.getByRole('button', { name: 'Bill' })).toBeEnabled();
+}
+
 function query(data?: unknown): Query {
   return {
     data,
@@ -745,6 +756,13 @@ describe('DEV-498 counter workspace', () => {
     await act(async () => vi.advanceTimersByTime(5000));
     expect(screen.queryByText('Cash drawer opened for this counter.')).not.toBeInTheDocument();
     expect(within(document.querySelector('header')!).getByText('Drawer open')).toBeInTheDocument();
+    const bill = screen.getByRole('region', { name: 'Counter bill' });
+    expect(within(bill).getByRole('heading', { name: 'Scan or search' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Skip to scan or search' })).toHaveAttribute(
+      'href',
+      `#${bill.id}`
+    );
+    expectBillNavigation();
   });
 });
 
@@ -2324,6 +2342,20 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     mocks.queries.drawerStatus = query({ openDrawer: null });
   });
 
+  function expectTillSetup(name: string) {
+    expect(screen.queryByRole('heading', { name: 'Start a bill' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Cart' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Phone payment')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Scan or search')).not.toBeInTheDocument();
+    const step = screen.getByRole('region', { name });
+    expect(within(step).getByRole('heading', { name, level: 2 })).toBeInTheDocument();
+    const shortcuts = screen.getByRole('navigation', { name: 'Counter shortcuts' });
+    const link = within(shortcuts).getByRole('link');
+    expect(link).toHaveAccessibleName(`Skip to ${name.toLowerCase()}`);
+    expect(link).toHaveAttribute('href', `#${step.id}`);
+  }
+
   it('DEV-714: a closed drawer flags only Cash and still takes a bank transfer', async () => {
     const message = COUNTER_CASH_DRAWER_CLOSED_MESSAGE;
     renderPayment(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
@@ -2402,7 +2434,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
       /New bills, payments and drawer changes are blocked\. The owner or a manager can reopen today for trading on Day close/
     );
     expect(screen.getByText('Day closed')).toBeInTheDocument();
-    expect(screen.queryByLabelText('Scan or search')).not.toBeInTheDocument();
+    expectTillSetup('Business day closed');
     expect(screen.queryByRole('button', { name: 'Open cash drawer' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
     expect(drawerStatus.refetch).toHaveBeenCalledTimes(1);
@@ -2448,9 +2480,18 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
       screen.getByRole('form', { name: 'Open the cash drawer to start the shift' })
     ).toBeInTheDocument();
     expect(screen.getByLabelText('Bill status')).toHaveTextContent('Drawer closed');
-    // No scan field, so no bill can be built that payment would then refuse.
-    expect(screen.queryByLabelText('Scan or search')).not.toBeInTheDocument();
+    expectTillSetup('Cash drawer');
     expect(mocks.mutations.create).not.toHaveBeenCalled();
+  });
+
+  it('offers the next cash shift before starting a bill on an open drawer', () => {
+    mocks.queries.drawerStatus = query({
+      openDrawer,
+      cashShift: { openShift: null, lastClosedShift: null, currency: 'PKR' },
+    });
+    render(<PharmacyCounterConsole initialBranchId="branch-a" />);
+    expect(screen.getByRole('form', { name: 'Open the next shift' })).toBeInTheDocument();
+    expectTillSetup('Cash shift');
   });
 
   it('records the opening cash the manager counted, in minor units (DEV-725)', async () => {
@@ -3161,6 +3202,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
       mocks.queries.drawerStatus = { ...query(), isSuccess: false };
       render(<PharmacyCounterConsole initialBranchId="branch-a" />);
       expect(screen.getByText(/blocking site storage/)).toBeInTheDocument();
+      expectBillNavigation();
       expect(screen.getByRole('button', { name: 'Open cash drawer' })).toBeDisabled();
       expect(screen.queryByLabelText('Scan or search')).not.toBeInTheDocument();
     } finally {
@@ -3376,12 +3418,15 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     expect(document.activeElement).toBe(amount);
   });
 
-  it('announces a held bill as "Bill held." (CRT-003)', async () => {
-    openTheDrawer();
+  it('announces a held bill as "Bill held." and keeps Resume with a closed drawer (CRT-003)', async () => {
+    closeDrawer();
     mocks.mutations.transition!.mockResolvedValue({});
     render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    expectBillNavigation();
     fireEvent.click(screen.getByRole('button', { name: /^Hold/ }));
     expect(await screen.findByText('Bill held.')).toBeInTheDocument();
+    expectBillNavigation();
+    expect(screen.getByRole('button', { name: /^Resume/ })).toBeEnabled();
   });
 
   it('runs F9 and Shift+F4 from the scan field, where focus rests for the whole bill (POS-01)', async () => {
@@ -8129,6 +8174,11 @@ describe('DEV-41 remaining disabled explanations', () => {
           isError: state === 'access-error',
         };
       render(<PharmacyCounterConsole initialBranchId="branch-a" />);
+      if (state !== 'loading') expectBillNavigation();
+      if (state === 'access-error') {
+        fireEvent.click(screen.getByRole('button', { name: 'Retry payment access' }));
+        expect(mocks.queries.settlementAccess!.refetch).toHaveBeenCalledOnce();
+      }
       const reason =
         state === 'loading'
           ? 'Checking the cash drawer. Please wait.'
@@ -9360,6 +9410,7 @@ describe('DEV-977B Counter v2 phase 2A: one-step add, quantity and unit on the b
       cashShift: { openShift: null, lastClosedShift: null, currency: 'PKR' },
     });
     render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    expectBillNavigation();
     const cartRegion = screen.getByRole('region', { name: 'Cart' });
     for (const name of ['+ Synthetic item', '− Synthetic item', 'Remove Synthetic item']) {
       const button = within(cartRegion).getByRole('button', { name });

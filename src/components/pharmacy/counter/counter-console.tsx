@@ -1236,52 +1236,6 @@ function ScopedPharmacyCounterConsole({
         : searchQuery.isError
           ? 'error'
           : 'ready';
-  const resultsShown = searchState !== 'idle' && !resultsDismissed;
-  // The search toolbar and fixed phone payment bar can both change height. Keep the
-  // results inside the visible part of the counter, including with the keyboard open.
-  useLayoutEffect(() => {
-    const list = resultScrollRef.current;
-    const footer = phonePaymentRef.current;
-    const counter = list?.closest('[data-counter-console]');
-    if (!resultsShown || !list || !counter) return;
-    const viewport = window.visualViewport;
-    const fit = () => {
-      if (!counter.clientHeight) return;
-      const visibleBottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight;
-      const bar = footer?.getBoundingClientRect();
-      const bottom = Math.min(
-        visibleBottom,
-        counter.getBoundingClientRect().top + counter.clientTop + counter.clientHeight,
-        bar?.height ? bar.top : visibleBottom
-      );
-      const available = Math.floor(bottom - list.getBoundingClientRect().top);
-      list.style.setProperty('--counter-results-space', `${Math.max(0, available)}px`);
-      revealHighlightedResult(list);
-    };
-    fit();
-    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
-    resize?.observe(counter);
-    if (list.parentElement) resize?.observe(list.parentElement);
-    if (footer) resize?.observe(footer);
-    counter.addEventListener('scroll', fit);
-    window.addEventListener('resize', fit);
-    viewport?.addEventListener('resize', fit);
-    viewport?.addEventListener('scroll', fit);
-    return () => {
-      resize?.disconnect();
-      counter.removeEventListener('scroll', fit);
-      window.removeEventListener('resize', fit);
-      viewport?.removeEventListener('resize', fit);
-      viewport?.removeEventListener('scroll', fit);
-      list.style.removeProperty('--counter-results-space');
-    };
-  }, [resultsShown]);
-
-  useLayoutEffect(() => {
-    const list = resultScrollRef.current;
-    if (resultsShown && searchState === 'ready' && list) revealHighlightedResult(list);
-  }, [resultsShown, searchState, highlightId, activeRow?.medicineId, searchQuery.data?.rows]);
-
   // DEV-977B (Counter v2): a search still running after a moment says so.
   const [slowQuery, setSlowQuery] = useState<string | null>(null);
   useEffect(() => {
@@ -1349,6 +1303,60 @@ function ScopedPharmacyCounterConsole({
   // built rather than only when payment is refused. The server still refuses it.
   const dayClosed =
     branchAuthorized && !tradingDayQuery.isError && tradingDayQuery.data?.dayClosed === true;
+  const tillStep = dayClosed
+    ? 'Business day closed'
+    : drawerRequired
+      ? 'Cash drawer'
+      : shiftRequired
+        ? 'Cash shift'
+        : null;
+
+  const resultsShown = !tillStep && searchState !== 'idle' && !resultsDismissed;
+  // The search toolbar and fixed phone payment bar can both change height. Keep the
+  // results inside the visible part of the counter, including with the keyboard open.
+  useLayoutEffect(() => {
+    const list = resultScrollRef.current;
+    const footer = phonePaymentRef.current;
+    const counter = list?.closest('[data-counter-console]');
+    if (!resultsShown || !list || !counter) return;
+    const viewport = window.visualViewport;
+    const fit = () => {
+      if (!counter.clientHeight) return;
+      const visibleBottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight;
+      const bar = footer?.getBoundingClientRect();
+      const bottom = Math.min(
+        visibleBottom,
+        counter.getBoundingClientRect().top + counter.clientTop + counter.clientHeight,
+        bar?.height ? bar.top : visibleBottom
+      );
+      const available = Math.floor(bottom - list.getBoundingClientRect().top);
+      list.style.setProperty('--counter-results-space', `${Math.max(0, available)}px`);
+      revealHighlightedResult(list);
+    };
+    fit();
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
+    resize?.observe(counter);
+    if (list.parentElement) resize?.observe(list.parentElement);
+    if (footer) resize?.observe(footer);
+    counter.addEventListener('scroll', fit);
+    window.addEventListener('resize', fit);
+    viewport?.addEventListener('resize', fit);
+    viewport?.addEventListener('scroll', fit);
+    return () => {
+      resize?.disconnect();
+      counter.removeEventListener('scroll', fit);
+      window.removeEventListener('resize', fit);
+      viewport?.removeEventListener('resize', fit);
+      viewport?.removeEventListener('scroll', fit);
+      list.style.removeProperty('--counter-results-space');
+    };
+  }, [resultsShown]);
+
+  useLayoutEffect(() => {
+    const list = resultScrollRef.current;
+    if (resultsShown && searchState === 'ready' && list) revealHighlightedResult(list);
+  }, [resultsShown, searchState, highlightId, activeRow?.medicineId, searchQuery.data?.rows]);
+
   // DEV-860: the ready-to-sell check lists missing setup before the first scan. The
   // server answers with reason codes and whether this account may fix them.
   const saleReadiness = trpc.pharmacySales.saleReadiness.useQuery(
@@ -4468,6 +4476,11 @@ function ScopedPharmacyCounterConsole({
   }
 
   const connectionOnline = online && !offlineMode.serverUnreachable;
+  // Keep the bill and its recovery controls available during a drawer re-open.
+  // The bill panel also holds the retry when payment access cannot be verified.
+  const preparingTill = Boolean(
+    tillStep && canSettlePayments && !saleId && !heldSaleId && !sessionBusy
+  );
   const statusLine = [
     connectionOnline ? 'Online' : 'Offline',
     branches.find((entry) => entry.id === branchId)?.name,
@@ -4668,7 +4681,7 @@ function ScopedPharmacyCounterConsole({
     <>
       <nav
         aria-label="Counter shortcuts"
-        className="sr-only focus-within:not-sr-only focus-within:mb-3"
+        className="sr-only focus-within:not-sr-only focus-within:p-2"
       >
         <a
           href="#counter-scan-search"
@@ -4680,14 +4693,16 @@ function ScopedPharmacyCounterConsole({
           }}
           className="inline-flex min-h-11 items-center rounded-md px-3 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-ring"
         >
-          Skip to scan or search
+          {tillStep ? `Skip to ${tillStep.toLowerCase()}` : 'Skip to scan or search'}
         </a>
-        <a
-          href="#counter-bill-total"
-          className="inline-flex min-h-11 items-center rounded-md px-3 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-ring"
-        >
-          Skip to bill total
-        </a>
+        {!preparingTill && (
+          <a
+            href="#counter-bill-total"
+            className="inline-flex min-h-11 items-center rounded-md px-3 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            Skip to bill total
+          </a>
+        )}
       </nav>
       {/* Reserve space outside the scroller: one reason stays visible without covering controls. */}
       {counterBusyReason ? (
@@ -4756,15 +4771,21 @@ function ScopedPharmacyCounterConsole({
         </div>
       )}
       <div
-        className="min-h-0 flex-1 overflow-y-auto pb-28 max-lg:scroll-pt-36 max-lg:scroll-pb-28 lg:grid lg:grid-cols-[minmax(0,1fr)_340px] lg:grid-rows-[auto_auto_minmax(0,1fr)] lg:overflow-hidden lg:pb-0 xl:grid-cols-[minmax(0,1fr)_380px]"
+        className={
+          preparingTill
+            ? 'min-h-0 flex-1 overflow-y-auto'
+            : 'min-h-0 flex-1 overflow-y-auto pb-28 max-lg:scroll-pt-36 max-lg:scroll-pb-28 lg:grid lg:grid-cols-[minmax(0,1fr)_340px] lg:grid-rows-[auto_auto_minmax(0,1fr)] lg:overflow-hidden lg:pb-0 xl:grid-cols-[minmax(0,1fr)_380px]'
+        }
         data-counter-console=""
       >
         {/* From 1024px this wrapper steps aside (display: contents) and its sections take
             their places in the counter grid: search and bill on the left, the line being
             added on the right. */}
-        <div className="min-w-0 lg:contents">
+        <div className={preparingTill ? 'mx-auto w-full max-w-3xl' : 'min-w-0 lg:contents'}>
           {branchAuthorized && !saleId && saleReadiness.data ? (
-            <div className="shrink-0 px-4 pt-3 lg:col-start-1 lg:row-start-1 lg:border-e lg:border-border-subtle lg:px-6 lg:pt-4">
+            <div
+              className={`shrink-0 px-4 pt-3 lg:col-start-1 lg:row-start-1 lg:px-6 lg:pt-4 ${preparingTill ? '' : 'lg:border-e lg:border-border-subtle'}`}
+            >
               <CounterSaleReadiness
                 readiness={saleReadiness.data}
                 branchId={branchId}
@@ -4778,15 +4799,15 @@ function ScopedPharmacyCounterConsole({
           <section
             id="counter-scan-search"
             tabIndex={-1}
-            aria-label="Counter bill"
-            className="relative z-10 shrink-0 border-b border-border-subtle bg-surface-page px-4 py-3 outline-none focus-visible:outline-2 focus-visible:outline-ring max-lg:sticky max-lg:top-0 lg:col-start-1 lg:row-start-2 lg:self-start lg:border-e lg:px-6 lg:pt-4 lg:pb-3.5"
+            aria-label={tillStep ?? 'Counter bill'}
+            className={`relative z-10 shrink-0 border-b border-border-subtle bg-surface-page px-4 py-3 outline-none focus-visible:outline-2 focus-visible:outline-ring lg:col-start-1 lg:row-start-2 lg:self-start lg:px-6 lg:pt-4 lg:pb-3.5 ${preparingTill ? 'border-transparent' : 'lg:border-e'} ${tillStep ? '' : 'max-lg:sticky max-lg:top-0'}`}
           >
             {/* DEV-972: the search help sits beside the heading, so the medicines found start
                 directly under the search box. DEV-977: both are announced, not drawn; the
                 field shows its key and the results list shows how to move through it. */}
             <div className="sr-only">
-              <h2>Scan or search</h2>
-              {!dayClosed && !drawerRequired ? (
+              <h2>{tillStep ?? 'Scan or search'}</h2>
+              {!tillStep ? (
                 <p id="counter-search-help">
                   {formatBinding(keymap.bindings.focusSearch)} focuses search. Enter adds the
                   selected medicine, or a barcode. {formatBinding(keymap.bindings.openTender)} opens
@@ -5265,6 +5286,7 @@ function ScopedPharmacyCounterConsole({
                 field is too short to search they stay in place for screen readers only. */}
             <div
               id="counter-search-results"
+              hidden={Boolean(tillStep)}
               ref={resultScrollRef}
               data-counter-results=""
               onKeyDown={(event) => {
@@ -5359,6 +5381,7 @@ function ScopedPharmacyCounterConsole({
               exception, above the bill, so the totals and Take payment are never covered. */}
           <div
             data-counter-bill-column=""
+            hidden={preparingTill}
             className="min-w-0 lg:col-start-1 lg:row-start-3 lg:min-h-0 lg:overflow-y-auto lg:border-e lg:border-border-subtle"
           >
             {activeRow && !drawerRequired && !dayClosed ? (
@@ -5582,6 +5605,7 @@ function ScopedPharmacyCounterConsole({
         </div>
         <aside
           id="counter-bill-total"
+          hidden={preparingTill}
           tabIndex={-1}
           aria-label="Bill total"
           className="flex min-w-0 flex-col gap-3.5 p-4 outline-none lg:col-start-2 lg:row-span-3 lg:row-start-1 lg:min-h-0 lg:overflow-y-auto lg:bg-surface-card lg:p-5 [&_button]:rounded-[var(--radius-sm)]"
@@ -5947,57 +5971,59 @@ function ScopedPharmacyCounterConsole({
           />
         </aside>
       </div>
-      <div
-        ref={phonePaymentRef}
-        aria-label="Phone payment"
-        className="fixed inset-x-0 bottom-0 z-30 flex items-center gap-3 border-t border-border-default bg-surface-card px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:hidden"
-      >
-        <div className="min-w-0 flex-1">
-          <p id="counter-phone-pay-reason" className="text-xs text-text-muted">
-            {billState === 'settled'
-              ? `Paid · receipt ${cart?.receiptNumber}`
-              : canSettlePayments || settlementDenied
-                ? (payDisabledReason ?? 'Balance due')
-                : 'Balance due'}
-          </p>
-          <p className="break-words text-2xl leading-tight font-semibold text-text-strong tabular-nums">
-            {billState === 'settled'
-              ? formatMinor(paidMinor)
-              : balanceMinor === null
-                ? '—'
-                : formatMinor(balanceMinor)}
-          </p>
-        </div>
-        <Button
-          variant="outline"
-          className="h-14 min-w-11 rounded-[var(--radius-sm)]"
-          onClick={() =>
-            document.getElementById('counter-bill-total')?.scrollIntoView({ block: 'start' })
-          }
+      {!preparingTill && (
+        <div
+          ref={phonePaymentRef}
+          aria-label="Phone payment"
+          className="fixed inset-x-0 bottom-0 z-30 flex items-center gap-3 border-t border-border-default bg-surface-card px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:hidden"
         >
-          Bill
-        </Button>
-        {billState === 'settled' ? (
-          <Button className="h-14 text-base" disabled={busy} onClick={startNextBill}>
-            Start next bill
-          </Button>
-        ) : (
+          <div className="min-w-0 flex-1">
+            <p id="counter-phone-pay-reason" className="text-xs text-text-muted">
+              {billState === 'settled'
+                ? `Paid · receipt ${cart?.receiptNumber}`
+                : canSettlePayments || settlementDenied
+                  ? (payDisabledReason ?? 'Balance due')
+                  : 'Balance due'}
+            </p>
+            <p className="break-words text-2xl leading-tight font-semibold text-text-strong tabular-nums">
+              {billState === 'settled'
+                ? formatMinor(paidMinor)
+                : balanceMinor === null
+                  ? '—'
+                  : formatMinor(balanceMinor)}
+            </p>
+          </div>
           <Button
-            className="h-14 min-w-36 rounded-[var(--radius-sm)] text-[17px]"
-            disabled={!canSettlePayments || billState !== 'ready' || blocked || busy}
-            // While payment access is unresolved, the reason (with its retry) sits in the bill panel.
-            aria-describedby={
-              canSettlePayments || settlementDenied
-                ? 'counter-phone-pay-reason'
-                : 'counter-pay-reason'
+            variant="outline"
+            className="h-14 min-w-11 rounded-[var(--radius-sm)]"
+            onClick={() =>
+              document.getElementById('counter-bill-total')?.scrollIntoView({ block: 'start' })
             }
-            onClick={openPayment}
           >
-            Take payment{' '}
-            <span className="sr-only">· {formatBinding(keymap.bindings.openTender)}</span>
+            Bill
           </Button>
-        )}
-      </div>
+          {billState === 'settled' ? (
+            <Button className="h-14 text-base" disabled={busy} onClick={startNextBill}>
+              Start next bill
+            </Button>
+          ) : (
+            <Button
+              className="h-14 min-w-36 rounded-[var(--radius-sm)] text-[17px]"
+              disabled={!canSettlePayments || billState !== 'ready' || blocked || busy}
+              // While payment access is unresolved, the reason (with its retry) sits in the bill panel.
+              aria-describedby={
+                canSettlePayments || settlementDenied
+                  ? 'counter-phone-pay-reason'
+                  : 'counter-pay-reason'
+              }
+              onClick={openPayment}
+            >
+              Take payment{' '}
+              <span className="sr-only">· {formatBinding(keymap.bindings.openTender)}</span>
+            </Button>
+          )}
+        </div>
+      )}
       <CounterOverlay
         title="Take payment"
         // Counter v2 (A2, C4): the sheet's name carries the bill total, as drawn.
@@ -6640,7 +6666,7 @@ function ScopedPharmacyCounterConsole({
           }}
         />
       </CounterOverlay>
-      <p className="sr-only" aria-live="polite">
+      <p hidden={Boolean(tillStep)} className="sr-only" aria-live="polite">
         {COUNTER_ACTION_LABELS.focusSearch}: {formatBinding(keymap.bindings.focusSearch)}
       </p>
     </>

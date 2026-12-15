@@ -301,8 +301,28 @@ test('a11y — counter targets, names, skip destinations and full-page axe acros
   await signIn(page);
   await page.goto('/pharmacy/counter');
   await expect(page.getByRole('heading', { name: 'Counter', level: 1 })).toBeVisible();
-  await expect(page.getByLabel('Opening cash', { exact: true })).toBeEnabled();
+  const openingCash = page.getByLabel('Opening cash', { exact: true });
+  await expect(openingCash).toBeEnabled({ timeout: 15_000 });
   await expectCounterTargets(page);
+  const drawerLink = page.getByRole('link', { name: 'Skip to cash drawer', exact: true });
+  await expect(drawerLink).toBeAttached({ timeout: 15_000 });
+  // Readiness actions can sit between the drawer and the shortcut.
+  await expect(openingCash).toBeFocused();
+  await expect
+    .poll(async () => {
+      await page.keyboard.press('Shift+Tab');
+      return drawerLink.evaluate((link) => link.matches(':focus-visible'));
+    })
+    .toBe(true);
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#counter-scan-search')).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(openingCash).toBeFocused();
+  await expect(page.getByRole('complementary', { name: /^Bill (total|options)$/ })).toBeHidden();
+  const desktop = page.viewportSize()!;
+  await page.setViewportSize({ width: 375, height: 900 });
+  await expect(page.getByLabel('Phone payment')).toBeHidden();
+  await page.setViewportSize(desktop);
   await openDrawer(page);
   await search(page, PHARMACY_E2E.medicines.otc.brandName);
   await stageFirstResult(page, PHARMACY_E2E.medicines.otc.name);
