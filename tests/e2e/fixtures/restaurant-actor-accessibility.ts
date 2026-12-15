@@ -6,7 +6,8 @@ import {
   readAcceptanceReceipt,
 } from '../../../scripts/restaurant-acceptance-target';
 import { restaurantE2eEnvironment } from '../../../scripts/restaurant-e2e-database';
-import { fixtureTotp, signInPlatformActor } from './restaurant-platform-auth';
+import { completeRestaurantApprovalSetup } from './restaurant-approval-setup';
+import { signInPlatformActor } from './restaurant-platform-auth';
 
 export type ActorKey = 'superAdmin' | 'agency' | 'restaurantAdmin' | 'restaurantOperator';
 
@@ -235,34 +236,7 @@ export async function signInCateringAdmin(page: Page) {
 
 async function signInSeededApprover(page: Page, origin: string) {
   await signInAs(page, 'restaurantAdmin');
-  // A returning admin passes through /dashboard?landing=1 and /restaurant.
-  // Opening a disclosure during that redirect closes it under the test's keyboard focus.
-  await page.waitForURL(
-    (url) =>
-      url.origin === origin &&
-      (url.pathname === '/approval-authenticator-setup' || url.pathname === '/restaurant/orders')
-  );
-  if (new URL(page.url()).pathname === '/approval-authenticator-setup') {
-    try {
-      const start = page.getByRole('form', { name: 'Start set-up' });
-      await start
-        .getByLabel('Your current password', { exact: true })
-        .fill(actorFixture.restaurantAdmin.password);
-      await start.getByRole('button', { name: 'Continue', exact: true }).click();
-      const form = page.getByRole('form', { name: 'Confirm your authenticator' });
-      const key = (await form.locator('code').textContent())?.replace(/\s+/g, '');
-      if (!key) throw new Error('No setup key.');
-      await form.getByLabel('6-digit code from your app', { exact: true }).fill(fixtureTotp(key));
-      await form.getByRole('button', { name: 'Check code and turn on', exact: true }).click();
-      await page.getByRole('checkbox', { name: 'I have saved my recovery codes' }).check();
-      await page.getByRole('button', { name: 'Continue to the workspace', exact: true }).click();
-      await page.waitForURL(`${origin}/dashboard`);
-    } catch {
-      // Keep the setup key and recovery codes out of Playwright failure snapshots.
-      await page.close();
-      throw new Error('The synthetic restaurant administrator could not complete enrollment.');
-    }
-  }
+  await completeRestaurantApprovalSetup(page, origin, actorFixture.restaurantAdmin.password);
   return origin;
 }
 
