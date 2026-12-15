@@ -10,7 +10,7 @@ DevFathom separates each business's information and uses tenant and branch acces
 limit what staff can reach. These controls still need correct setup and ongoing security testing.
 
 DevFathom includes products for **pharmacies**, **restaurants** and **agencies**. This overview
-focuses on pharmacy; restaurant and agency customer guides have not been written yet.
+focuses on pharmacy. Restaurant owners and staff can use the [restaurant guide](restaurant-guide.md).
 
 > TODO(confirm): When DevFathom will be generally available to customers, and whether it is currently offered only as a pilot.
 
