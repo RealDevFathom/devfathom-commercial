@@ -115,6 +115,40 @@ describe('nearExpiryDays', () => {
 });
 
 describe('CounterCartPanel', () => {
+  it('uses Studio body text only for safety block remedies on the bill', () => {
+    const value = cart([]);
+    const saleLineRef = value.lines[0]!.saleLineId;
+    render(
+      <CounterCartPanel
+        cart={value}
+        state="ready"
+        onRetry={vi.fn()}
+        now={NOW}
+        alerts={[
+          {
+            key: 'pack',
+            saleLineRef,
+            severity: 'SAFETY_BLOCK',
+            code: 'PACK_MISMATCH',
+            message: 'Pack mismatch',
+            remedy: 'Scan a matching pack.',
+          },
+          {
+            key: 'advice',
+            saleLineRef,
+            severity: 'CLINICAL_ADVICE',
+            code: 'COLD_CHAIN_HANDLING',
+            message: 'Cold chain',
+            remedy: 'Keep refrigerated.',
+          },
+        ]}
+      />
+    );
+    const block = within(screen.getByRole('alert'));
+    expect(block.getByText('Scan a matching pack.')).toHaveClass('text-text-body');
+    expect(screen.getByText('Keep refrigerated.')).not.toHaveClass('text-text-body');
+  });
+
   it('QA 07.10: a one-unit batch reads "1 unit", not "1 units"', () => {
     const value = cart([inDays(400)]);
     value.lines[0]!.allocations[0]!.canonicalUnits = 1;
