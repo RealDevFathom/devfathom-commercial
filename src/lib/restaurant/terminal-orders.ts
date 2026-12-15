@@ -14,7 +14,12 @@ import { loadBranchCommercialTerms } from './branch-commercial-terms';
 import { evaluateOrderSettlement } from './bills';
 import { reviveCommercialTerms } from './commercial-terms';
 import { CoAuthorizationError } from './co-authorization';
-import { quoteDraftCheckBreakdown } from './draft-check-total';
+import {
+  quoteDraftCheckBreakdown,
+  quoteDraftServiceCharge,
+  type DraftCheckBreakdown,
+} from './draft-check-total';
+import { TaxConfigurationError } from './tax-calculator';
 import { operatorHasCapability } from './checkout-routes';
 import { KitchenTicketError } from './kitchen-tickets';
 import { DELIVERY_CHANNEL_UNAVAILABLE_MESSAGE, orderChannelSchema } from './order-channels';
@@ -600,27 +605,31 @@ export async function getOrderForBranch(db: ScopedDb, orderId: string, branchId:
     modifierDeltas: item.modifiers.map((modifier) => modifier.priceDelta.toString()),
   });
   const serviceChargeRate = order.channel === 'DINE_IN' ? (terms.serviceChargeRate ?? '0') : '0';
-  const quoted = quoteDraftCheckBreakdown({
-    at,
-    lines: purchasedItems.map(toDraftLine),
-    serviceChargeRate,
-    deliveryFee: (
-      order.deliveryFulfillment?.deliveryFeeSnapshot ?? new Prisma.Decimal(0)
-    ).toString(),
-    ...(terms.profiles.length > 0 ? { profiles: terms.profiles, rules: terms.rules } : {}),
-  });
+  const deliveryFee = money(
+    order.deliveryFulfillment?.deliveryFeeSnapshot ?? new Prisma.Decimal(0)
+  );
+  let quoted: DraftCheckBreakdown | null = null;
+  try {
+    quoted = quoteDraftCheckBreakdown({
+      at,
+      lines: purchasedItems.map(toDraftLine),
+      serviceChargeRate,
+      deliveryFee,
+      profiles: terms.profiles,
+      rules: terms.rules,
+    });
+  } catch (error) {
+    // An unavailable tax estimate must not prevent the terminal reading an existing order.
+    if (!(error instanceof TaxConfigurationError)) throw error;
+  }
   const billedServiceCharge = order.bills.reduce(
     (total, bill) => total.plus(bill.serviceChargeTotal),
     new Prisma.Decimal(0)
   );
   const unbilledServiceCharge =
-    unbilledItems.length === 0
-      ? '0'
-      : quoteDraftCheckBreakdown({
-          at,
-          lines: unbilledItems.map(toDraftLine),
-          serviceChargeRate,
-        }).serviceCharge;
+    order.bills.length === 0 && quoted
+      ? quoted.serviceCharge
+      : quoteDraftServiceCharge(unbilledItems.map(toDraftLine), serviceChargeRate);
   const settlement = order.deliveryFulfillment ? await evaluateOrderSettlement(db, order.id) : null;
   return {
     id: order.id,
@@ -673,12 +682,12 @@ export async function getOrderForBranch(db: ScopedDb, orderId: string, branchId:
     })),
     totals: {
       subtotal: money(deriveSubtotal(purchasedItems)),
-      tax: quoted.tax,
+      tax: quoted?.tax ?? null,
       serviceCharge:
         order.bills.length > 0
           ? money(billedServiceCharge.plus(unbilledServiceCharge))
-          : quoted.serviceCharge,
-      deliveryFee: money(order.deliveryFulfillment?.deliveryFeeSnapshot ?? new Prisma.Decimal(0)),
+          : unbilledServiceCharge,
+      deliveryFee,
     },
   };
 }
