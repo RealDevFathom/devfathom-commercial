@@ -841,6 +841,7 @@ function SubtasksSection({
               className="flex-1 rounded-lg border border-border bg-secondary/50 px-3 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
             />
             <button
+              aria-label="Create and link subtask"
               onClick={handleCreateLink}
               disabled={!newTitle.trim() || createTask.isPending || setParent.isPending}
               className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground hover:text-primary disabled:opacity-30"

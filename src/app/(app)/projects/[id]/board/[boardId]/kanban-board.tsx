@@ -903,6 +903,7 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
                           {createColumn.isPending ? 'Adding...' : 'Add Column'}
                         </button>
                         <button
+                          aria-label="Cancel adding column"
                           onClick={() => {
                             setAddingColumn(false);
                             setNewColumnName('');
@@ -1277,7 +1278,11 @@ function AddTaskForm({
         >
           Add
         </button>
-        <button onClick={onCancel} className="text-muted-foreground hover:text-foreground">
+        <button
+          aria-label="Cancel adding task"
+          onClick={onCancel}
+          className="text-muted-foreground hover:text-foreground"
+        >
           <X className="h-4 w-4" />
         </button>
       </div>
