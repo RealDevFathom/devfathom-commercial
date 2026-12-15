@@ -10,6 +10,7 @@
  * answered. It is guidance, not tax advice, and says so wherever a result is
  * shown.
  */
+import { browserUuid } from '@/lib/browser-uuid';
 import { useState, type FormEvent } from 'react';
 import type { inferRouterOutputs } from '@trpc/server';
 
@@ -145,7 +146,7 @@ export function FbrTier1Check({ initial }: { initial: Status }) {
       event.currentTarget.querySelector<HTMLElement>(`[name="${Object.keys(next)[0]}"]`)?.focus();
       return;
     }
-    record.mutate(answers as FbrTier1Answers);
+    record.mutate({ ...(answers as FbrTier1Answers), requestId: browserUuid() });
   }
 
   const latest = status.latest;

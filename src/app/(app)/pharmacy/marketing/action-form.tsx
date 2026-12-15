@@ -2,6 +2,7 @@
 
 import { useId, useState, useTransition, type ReactNode } from 'react';
 import Link from 'next/link';
+import { browserUuid } from '@/lib/browser-uuid';
 import { Button } from '@/components/ui/button';
 import type { OwnApprovalKind } from '@/lib/approval-secret-input';
 import { marketingAction } from './actions';
@@ -42,6 +43,9 @@ export function MarketingActionForm({
         if (pending || disabled) return;
         setResult(null);
         const data = new FormData(event.currentTarget);
+        // One identity for this submission and its transport retries only.
+        if (['template', 'draft', 'basket-generate', 'growth-generate'].includes(operation))
+          data.set('requestId', browserUuid());
         startTransition(async () => {
           let next: Awaited<ReturnType<typeof marketingAction>>;
           try {

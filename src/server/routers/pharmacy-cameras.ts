@@ -465,11 +465,7 @@ export const pharmacyCamerasRouter = router({
         targetId: row.id,
         description: `Configured pharmacy camera preset ${input.preset ?? 'none'}; ${input.enabled ? 'enabled' : 'disabled'}`,
       });
-      return ctx.db.camera.update({
-        where: { id: row.id },
-        data: { enabled: input.enabled },
-        select: { id: true },
-      });
+      return { id: row.id };
     }),
   setRetention: cameraProcedure
     .input(z.object({ branchId: id, days: z.number().int().min(1).max(90) }).strict())
@@ -477,8 +473,14 @@ export const pharmacyCamerasRouter = router({
       const organizationId = ctx.session.user.organizationId;
       await targetBranch(ctx, organizationId, input.branchId);
       // The existing retention job reads gateway.retentionDays; nothing else changes here.
-      const updated = await ctx.db.cameraGateway.updateMany({
-        where: { organizationId, branchId: input.branchId, status: 'ACTIVE', revokedAt: null },
+      const active = {
+        organizationId,
+        branchId: input.branchId,
+        status: 'ACTIVE',
+        revokedAt: null,
+      };
+      await ctx.db.cameraGateway.updateMany({
+        where: { ...active, retentionDays: { not: input.days } },
         data: { retentionDays: input.days },
       });
       annotateAudit(ctx, {
@@ -486,7 +488,11 @@ export const pharmacyCamerasRouter = router({
         targetId: input.branchId,
         description: `Set camera evidence retention to ${input.days} days`,
       });
-      return { days: input.days, gateways: updated.count };
+      // Return the number covered by the policy, including previously configured gateways.
+      const gateways = await ctx.db.cameraGateway.count({
+        where: { ...active, retentionDays: input.days },
+      });
+      return { days: input.days, gateways };
     }),
   issueViewerGrant: cameraProcedure
     .meta(refuseSupportSession)

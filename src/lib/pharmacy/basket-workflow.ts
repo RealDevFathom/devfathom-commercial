@@ -14,6 +14,8 @@ import { bundleProposalWhatsAppText, mineBundleProposals } from './basket-analys
 import { growthPeriodInput, growthPeriods, type GrowthReviewRow } from './growth-insights';
 import {
   approveMarketingTemplate,
+  checkMarketingSubmission,
+  lockMarketingSubmission,
   createMarketingDraft,
   MarketingWorkflowError,
   type MarketingScope,
@@ -70,6 +72,23 @@ export async function generateBasketInsights(
   const input = basketGenerateInput.parse(raw);
   if (input.branchId !== scope.branchId) throw new MarketingWorkflowError('Branch mismatch.');
   growthPeriods(input.from, input.cutoff, new Date(), scope.timezone);
+  const snapshot: BasketSnapshot = {
+    from: input.from.toISOString(),
+    cutoff: input.cutoff.toISOString(),
+    config: input.config,
+  };
+  const submission = await lockMarketingSubmission(db, scope, 'baskets', input.requestId);
+  if (submission) {
+    const [prior] = await db.$queryRaw<BasketInsight[]>(Prisma.sql`
+      SELECT id,snapshot,output FROM growth_insights
+      WHERE "organizationId"=${scope.organizationId} AND "branchId"=${scope.branchId}
+        AND "actorId"=${scope.actorId} AND id=${submission} AND vertical='PHARMACY' AND provider=${SOURCE}`);
+    if (prior) {
+      checkMarketingSubmission(prior.snapshot, snapshot);
+      return { id: prior.id, count: prior.output.recommendations.length };
+    }
+  }
+  const id = submission ?? randomUUID();
   const sales = await db.pharmacySale.findMany({
     where: {
       organizationId: scope.organizationId,
@@ -105,12 +124,6 @@ export async function generateBasketInsights(
     medicines.map(({ productName, ...medicine }) => ({ ...medicine, name: productName })),
     input.config
   );
-  const snapshot: BasketSnapshot = {
-    from: input.from.toISOString(),
-    cutoff: input.cutoff.toISOString(),
-    config: input.config,
-  };
-  const id = randomUUID();
   const output = { recommendations };
   const hash = createHash('sha256').update(JSON.stringify({ snapshot, output })).digest('hex');
   await db.$executeRaw(Prisma.sql`INSERT INTO growth_insights

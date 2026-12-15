@@ -643,6 +643,20 @@ export const SOLO_OWNER_APPROVAL_POLICY = SOLO_OWNER_POLICY;
 
 const selfVerification = () => new TRPCError({ code: 'FORBIDDEN', message: 'SELF_VERIFICATION' });
 
+// Serialize a retry with the original filing or authorization before comparing state.
+async function lockSupplier(db: ScopedDb, organizationId: string, id: string) {
+  await db.$queryRaw`SELECT id FROM pharmacy_suppliers WHERE "organizationId"=${organizationId} AND id=${id} FOR NO KEY UPDATE`;
+  const supplier = await db.pharmacySupplier.findFirst({ where: { organizationId, id } });
+  if (!supplier)
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Supplier is outside this workspace.' });
+  return supplier;
+}
+
+// Use the same branch lock as advice drafts. It also protects the first settings insert.
+async function lockAdviceBranch(db: ScopedDb, scope: ReceivingScope) {
+  await db.$queryRaw`SELECT id FROM pharmacy_branches WHERE "organizationId"=${scope.organizationId} AND id=${scope.branchId} FOR NO KEY UPDATE`;
+}
+
 const purchasingRouter = router({
   /** Pharmacy-only tenants can establish their own approval PIN without restaurant modules. */
   provisionMyPurchasePin: purchasing
@@ -775,20 +789,36 @@ const purchasingRouter = router({
         })
     )
     .mutation(async ({ ctx, input }) => {
-      if (!(await ctx.db.pharmacySupplier.findFirst({ where: { id: input.supplierId } })))
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'Supplier is outside this workspace.' });
-      const { verified, ...licence } = input;
-      // PUR-01 (#979, PR J): whoever files a licence cannot also verify it. A
-      // colleague verifies it with `verifySupplierLicence`; only the solo owner,
-      // who has no colleague, may file it already verified.
-      if (verified && !(await isSoloOwner(ctx))) throw selfVerification();
-      return ctx.db.pharmacySupplierLicence.create({
-        data: {
+      const { organizationId, actorId } = procurementActor(ctx);
+      return ctx.db.$transaction(async (tx) => {
+        const db = txDb(tx);
+        await lockSupplier(db, organizationId, input.supplierId);
+        const { verified, ...licence } = input;
+        // PUR-01 (#979, PR J): whoever files a licence cannot also verify it. A
+        // colleague verifies it with `verifySupplierLicence`; only the solo owner,
+        // who has no colleague, may file it already verified.
+        if (verified && !(await isSoloOwner(ctx, db))) throw selfVerification();
+        // An identical, current filing by this person already represents the evidence.
+        // A correction, different filer or different verification is a separate filing.
+        const filing = {
           ...licence,
-          recordedByUserId: ctx.session.user.id,
-          verifiedAt: verified ? new Date() : null,
-          verifiedByUserId: verified ? ctx.session.user.id : null,
-        },
+          recordedByUserId: actorId,
+          evidenceUri: licence.evidenceUri ?? null,
+          supersedesId: licence.supersedesId ?? null,
+          verifiedByUserId: verified ? actorId : null,
+        };
+        const prior = await db.pharmacySupplierLicence.findFirst({
+          where: {
+            organizationId,
+            ...filing,
+            verifiedAt: verified ? { not: null } : null,
+            supersededBy: { none: {} },
+          },
+        });
+        if (prior) return prior;
+        return db.pharmacySupplierLicence.create({
+          data: { ...filing, verifiedAt: verified ? new Date() : null },
+        });
       });
     }),
 
@@ -853,11 +883,15 @@ const purchasingRouter = router({
     .meta(PROCUREMENT_AND_APPROVAL)
     .input(z.object({ supplierId: z.string().min(1).max(200), authorized: z.boolean() }).strict())
     .mutation(async ({ ctx, input }) => {
-      if (!(await ctx.db.pharmacySupplier.findFirst({ where: { id: input.supplierId } })))
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'Supplier is outside this workspace.' });
-      return ctx.db.pharmacySupplier.update({
-        where: { id: input.supplierId },
-        data: { authorized: input.authorized },
+      const { organizationId } = procurementActor(ctx);
+      return ctx.db.$transaction(async (tx) => {
+        const db = txDb(tx);
+        const supplier = await lockSupplier(db, organizationId, input.supplierId);
+        if (supplier.authorized === input.authorized) return supplier;
+        return db.pharmacySupplier.update({
+          where: { id: input.supplierId },
+          data: { authorized: input.authorized },
+        });
       });
     }),
 
@@ -1758,13 +1792,12 @@ const purchasingRouter = router({
               where: { id: input.purchaseOrderId, organizationId: scope.organizationId },
               select: { branchId: true, requisitionId: true },
             });
-            if (target) {
-              await orderBranches(
-                ctx,
-                { branchId: target.branchId, requisitionId: target.requisitionId },
-                db
-              );
-            }
+            if (!target) throw recordNotFound();
+            await orderBranches(
+              ctx,
+              { branchId: target.branchId, requisitionId: target.requisitionId },
+              db
+            );
             // Lock the referenced order before validating any mutable data so
             // cancellation cannot commit while the receipt is being checked.
             const order = await lockReceivablePurchaseOrder(db, scope, {
@@ -2788,7 +2821,20 @@ const purchasingRouter = router({
       ctx,
       workspace.branches.map((branch) => branch.id)
     );
-    return { ...workspace, reachableBranchIds };
+    const reachable = new Set(reachableBranchIds);
+    return {
+      ...workspace,
+      reachableBranchIds,
+      branches: workspace.branches.filter(({ id }) => reachable.has(id)),
+      stockLocations: workspace.stockLocations.filter(({ branchId }) => reachable.has(branchId)),
+      procurementApprovers: workspace.procurementApprovers.map((person) => ({
+        ...person,
+        branchIds: person.branchIds.filter((id) => reachable.has(id)),
+        ...(person.soloBranchIds && {
+          soloBranchIds: person.soloBranchIds.filter((id) => reachable.has(id)),
+        }),
+      })),
+    };
   }),
 
   /** PUR-01 — suppliers with licence evidence and the current trade decision. */
@@ -2928,16 +2974,21 @@ const purchasingRouter = router({
   /** SAFE-05: audited, advisory pack authentication at the goods-in bench. */
   authenticatePack: purchasing
     .meta(PROCUREMENT)
-    .input(z.object({ branchId, payload: z.string().max(512) }).strict())
+    .input(
+      z.object({ branchId, payload: z.string().max(512), requestId: z.uuid().optional() }).strict()
+    )
     .mutation(async ({ ctx, input }) => {
       const scope = await receivingScope(ctx, input.branchId);
       ctx.audit.detail = { category: 'PHARMACY_SAFETY', action: 'receiving_pack_scan' };
-      return authenticatePharmacyPack(ctx.db, {
-        ...scope,
-        actorId: ctx.session.user.id,
-        source: 'RECEIVING',
-        payload: input.payload,
-      });
+      const scan = (db: ScopedDb) =>
+        authenticatePharmacyPack(db, {
+          ...scope,
+          actorId: ctx.session.user.id,
+          source: 'RECEIVING',
+          payload: input.payload,
+          requestId: input.requestId,
+        });
+      return input.requestId ? ctx.db.$transaction((tx) => scan(txDb(tx))) : scan(ctx.db);
     }),
 
   /** PUR-06 — supplier credits recorded at this branch and what they cover. */
@@ -3168,20 +3219,32 @@ const purchasingRouter = router({
     .input(z.object({ branchId, settings: lostDemandTriggerConfigSchema }).strict())
     .mutation(async ({ ctx, input }) => {
       const scope = await receivingScope(ctx, input.branchId);
-      return ctx.db.pharmacyLostDemandTriggerSetting.upsert({
-        where: {
-          organizationId_branchId: {
+      return ctx.db.$transaction(async (tx) => {
+        const db = txDb(tx);
+        await lockAdviceBranch(db, scope);
+        const prior = await db.pharmacyLostDemandTriggerSetting.findFirst({
+          where: {
             organizationId: scope.organizationId,
             branchId: scope.branchId,
+            ...input.settings,
           },
-        },
-        create: {
-          organizationId: scope.organizationId,
-          branchId: scope.branchId,
-          ...input.settings,
-          updatedByUserId: ctx.session.user.id,
-        },
-        update: { ...input.settings, updatedByUserId: ctx.session.user.id },
+        });
+        if (prior) return prior;
+        return db.pharmacyLostDemandTriggerSetting.upsert({
+          where: {
+            organizationId_branchId: {
+              organizationId: scope.organizationId,
+              branchId: scope.branchId,
+            },
+          },
+          create: {
+            organizationId: scope.organizationId,
+            branchId: scope.branchId,
+            ...input.settings,
+            updatedByUserId: ctx.session.user.id,
+          },
+          update: { ...input.settings, updatedByUserId: ctx.session.user.id },
+        });
       });
     }),
 
@@ -3193,15 +3256,31 @@ const purchasingRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const scope = await receivingScope(ctx, input.branchId);
-      return ctx.db.pharmacyLostDemandAdviceDecision.create({
-        data: {
+      return ctx.db.$transaction(async (tx) => {
+        const db = txDb(tx);
+        await lockAdviceBranch(db, scope);
+        const card = {
           organizationId: scope.organizationId,
           branchId: scope.branchId,
           demandKey: input.demandKey,
-          decision: 'IGNORED',
-          reason: input.reason || null,
-          actorUserId: ctx.session.user.id,
-        },
+        };
+        const reason = input.reason || null;
+        const prior = await db.pharmacyLostDemandAdviceDecision.findFirst({
+          where: card,
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        });
+        if (
+          prior?.decision === 'IGNORED' &&
+          prior.actorUserId === scope.actorId &&
+          prior.reason === reason
+        ) {
+          // A newer lost request can make this same card actionable again.
+          const { advice } = await readLostDemandAdvice(db, scope);
+          if (!advice.some((row) => row.demandKey === input.demandKey)) return prior;
+        }
+        return db.pharmacyLostDemandAdviceDecision.create({
+          data: { ...card, decision: 'IGNORED', reason, actorUserId: scope.actorId },
+        });
       });
     }),
 

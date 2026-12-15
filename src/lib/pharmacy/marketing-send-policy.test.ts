@@ -16,6 +16,7 @@ const now = new Date('2026-10-06T07:00:00Z');
 
 function database(row: Record<string, unknown> | null, counts = { blocks: 0, delivered: 0 }) {
   return {
+    $executeRaw: vi.fn(),
     pharmacyMarketingSendPolicy: {
       findUnique: vi.fn(async () => row),
       upsert: vi.fn(async () => ({})),

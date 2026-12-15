@@ -18,7 +18,8 @@ import { claimUploadOrThrow } from '../upload-claims';
  * Every query carries an explicit `organizationId` predicate. Forced row-level
  * security is the second wall and never the only one (UX rule 16).
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -128,6 +129,7 @@ const fbrTier1Rupees = z
 /** #709 — the FBR Tier-1 self-check answers. The result is never accepted from the client. */
 const fbrTier1Input = z
   .object({
+    requestId: z.uuid().optional(),
     chainOutlet: fbrTier1Choice,
     airConditionedMallOrPlaza: fbrTier1Choice,
     electricityBillRupees12Months: fbrTier1Rupees,
@@ -261,6 +263,32 @@ async function jurisdictionsInForce(ctx: TRPCContext, at: Date) {
   });
 }
 
+// Keep intentional re-attestations and annual rechecks distinct, even with identical answers.
+// The same authenticated submission can reuse its immutable history entry after a lost response.
+function submissionId(ctx: TRPCContext, action: 'gate' | 'tier1', requestId: string) {
+  const user = ctx.session!.user;
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        ctx.entitlements.organizationId,
+        user.id,
+        user.isSupportSession === true,
+        user.supportSessionId,
+        user.platformUserId,
+        action,
+        requestId,
+      ])
+    )
+    .digest('hex');
+}
+function changedSubmission() {
+  return new TRPCError({
+    code: 'CONFLICT',
+    message:
+      'This submission has already been recorded with different details. Submit the revised details separately.',
+  });
+}
+
 export const pharmacyOnboardingRouter = router({
   /** The workspace-home checklist and the activation status beside it. */
   overview: adminProcedure.query(({ ctx }) => readOverview(ctx)),
@@ -278,6 +306,7 @@ export const pharmacyOnboardingRouter = router({
       z
         .object({
           gate: gateInput,
+          requestId: z.uuid().optional(),
           evidenceRef: z
             .string({ message: 'Say where the evidence for this step is recorded.' })
             .trim()
@@ -300,6 +329,23 @@ export const pharmacyOnboardingRouter = router({
 
       const recordedAt = new Date();
       await ctx.db.$transaction(async (tx) => {
+        const eventId = input.requestId ? submissionId(ctx, 'gate', input.requestId) : randomUUID();
+        if (input.requestId) {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${eventId}, 0))`;
+          const prior = await tx.pharmacyOnboardingEvent.findFirst({
+            where: { id: eventId, organizationId, actorId },
+            select: { gate: true, evidenceRef: true, note: true },
+          });
+          if (prior) {
+            if (
+              prior.gate !== input.gate ||
+              prior.evidenceRef !== input.evidenceRef ||
+              prior.note !== (input.note || null)
+            )
+              throw changedSubmission();
+            return;
+          }
+        }
         // The gate rows hang off the onboarding state by organization, and no
         // other surface creates it, so this is where it comes into existence.
         await tx.pharmacyOnboardingState.upsert({
@@ -333,7 +379,7 @@ export const pharmacyOnboardingRouter = router({
         // evidence. This is the record an inspection reads.
         await tx.pharmacyOnboardingEvent.create({
           data: {
-            id: randomUUID(),
+            id: eventId,
             organizationId,
             gate: input.gate,
             fromStatus: previous?.status ?? null,
@@ -388,6 +434,26 @@ export const pharmacyOnboardingRouter = router({
     };
     const evaluation = evaluateFbrTier1(answers);
     await ctx.db.$transaction(async (tx) => {
+      const submission = input.requestId ? submissionId(ctx, 'tier1', input.requestId) : undefined;
+      if (submission) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${submission}, 0))`;
+        const prior = await tx.auditLog.findFirst({
+          where: {
+            organizationId,
+            actorId: user.id,
+            action: FBR_TIER1_CHECK_ACTION,
+            targetType: FBR_TIER1_CHECK_TARGET_TYPE,
+            targetId: organizationId,
+            outcome: 'SUCCESS',
+            metadata: { path: ['submissionId'], equals: submission },
+          },
+          select: { input: true },
+        });
+        if (prior) {
+          if (!isDeepStrictEqual(prior.input, answers)) throw changedSubmission();
+          return;
+        }
+      }
       await recordAudit(
         {
           organizationId,
@@ -411,6 +477,7 @@ export const pharmacyOnboardingRouter = router({
             criteria: evaluation.criteria,
           },
           metadata: {
+            ...(submission && { submissionId: submission }),
             rulesVersion: evaluation.rulesVersion,
             disclaimer: evaluation.disclaimer,
             ...(user.isSupportSession
@@ -814,6 +881,7 @@ export const pharmacyOnboardingRouter = router({
     .mutation(async ({ ctx, input }) => {
       const organizationId = ctx.entitlements.organizationId;
       const effectiveFrom = midnightUtc(input.effectiveFrom);
+      await requireAdmittedBranch(ctx, input.branchId);
 
       const branch = await ctx.db.pharmacyBranch.findFirst({
         where: { organizationId, id: input.branchId, active: true },
@@ -822,8 +890,6 @@ export const pharmacyOnboardingRouter = router({
       if (!branch) {
         throw badRequest('branchId', 'Choose one of this workspace’s active branches.');
       }
-      // Nothing of the branch is read back or written until the person is admitted to it.
-      await requireAdmittedBranch(ctx, branch.id);
 
       const normalizeProvince = normalizeRegulatoryProvince;
       const normalizePremises = normalizeRegulatoryPremises;
