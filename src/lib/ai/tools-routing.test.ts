@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import * as pharmacyReports from '@/lib/ai/tools/pharmacy-reports';
 import { assistantToolChoice, buildAssistantTools, type AssistantContext } from '@/lib/ai/tools';
 import { assistantSystemPrompt } from '@/lib/ai/prompt';
 import { can } from '@/lib/abac';
@@ -289,6 +291,63 @@ describe('composed Pharmacy selection guards', () => {
       expect(english[name].description).toContain('in Latin script');
     }
   });
+
+  it.each(['ur', 'en'] as const)(
+    'keeps provider tools intact and descriptions lazy for %s',
+    (locale) => {
+      const inputSchema = z.object({});
+      const outputSchema = z.string();
+      const metadata = { source: 'fixture' };
+      const description = vi.fn(() => 'Report.');
+      const builder = vi.spyOn(pharmacyReports, 'buildPharmacyReportTools').mockReturnValueOnce({
+        providerReport: {
+          type: 'provider',
+          id: 'fixture.report',
+          isProviderExecuted: true,
+          args: { limit: 1 },
+          supportsDeferredResults: true,
+          metadata,
+          inputSchema,
+          outputSchema,
+        },
+        localReport: {
+          type: 'dynamic',
+          description,
+          metadata,
+          inputSchema,
+          outputSchema,
+          needsApproval: true,
+        },
+      });
+      try {
+        const tools = buildAssistantTools({ ...adminCtx, vertical: 'PHARMACY' }, { locale });
+        expect(tools.providerReport).not.toHaveProperty('description');
+        expect(tools.providerReport).toMatchObject({
+          id: 'fixture.report',
+          args: { limit: 1 },
+          supportsDeferredResults: true,
+          metadata,
+        });
+        expect(tools.localReport.inputSchema).toBe(inputSchema);
+        expect(tools.localReport.metadata).toBe(metadata);
+        expect(tools.localReport.needsApproval).toBe(true);
+        expect(description).not.toHaveBeenCalled();
+        const describeReport = tools.localReport.description;
+        if (typeof describeReport !== 'function')
+          throw new Error('Expected a lazy tool description');
+        const options = { context: { branch: 'fixture' } };
+        expect(describeReport(options)).toContain(
+          locale === 'ur'
+            ? 'Report. Summarize results in Urdu script'
+            : 'Report. Summarize results in Latin script'
+        );
+        expect(description).toHaveBeenCalledWith(options);
+      } finally {
+        builder.mockRestore();
+      }
+    }
+  );
+
   it.each(['ADMIN', 'EMPLOYEE'] as const)(
     'restricts finance and explicit work-pack selection for %s',
     (role) => {
