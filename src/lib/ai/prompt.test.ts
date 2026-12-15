@@ -45,6 +45,9 @@ it('defaults the reply language to the workspace locale, normalised, with an exp
   expect(normalizeStoredLocale('UR')).toBe('ur');
   expect(normalizeStoredLocale('en-PK')).toBe('en');
   expect(normalizeStoredLocale(null)).toBe('en');
+  expect(resolveReplyLocale('فروخت کتنی ہے؟ Reply in English', 'ur-PK').locale).toBe('en');
+  expect(resolveReplyLocale('Show invoices in Urdu', 'en').locale).toBe('ur');
+  expect(resolveReplyLocale('اردو میں بتائیں', 'en').locale).toBe('ur');
   expect(resolveReplyLocale('Show invoices', 'ur-PK')).toEqual({
     locale: 'ur',
     workspaceDefault: true,

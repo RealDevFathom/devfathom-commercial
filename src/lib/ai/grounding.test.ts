@@ -9,6 +9,7 @@ import {
   extractFigures,
   GROUNDING_REJECTED_TEXT,
   GroundingEvidence,
+  LANGUAGE_REJECTED_TEXT,
 } from './grounding';
 
 function evidenceFrom(...outputs: unknown[]) {
@@ -333,9 +334,9 @@ describe('checkGrounding with realistic tool results', () => {
 
 type Part = TextStreamPart<ToolSet>;
 
-async function runGuard(parts: Part[], evidence = new GroundingEvidence()) {
+async function runGuard(parts: Part[], evidence = new GroundingEvidence(), locale?: 'en' | 'ur') {
   const log = vi.fn();
-  const transform = createAnswerGuardTransform<ToolSet>(evidence, log)();
+  const transform = createAnswerGuardTransform<ToolSet>(evidence, log, locale)();
   const input = new ReadableStream<Part>({
     start(controller) {
       for (const part of parts) controller.enqueue(part);
@@ -371,6 +372,65 @@ const toolResult = (output: unknown) =>
   }) as Part;
 
 describe('createAnswerGuardTransform', () => {
+  it.each([
+    ['en', 'آج کوئی فروخت نہیں ہوئی۔'],
+    ['ur', 'No sales today.'],
+  ] as const)(
+    'withholds a wrong-language %s block, including when a step closes early',
+    async (locale, reply) => {
+      const { out, log } = await runGuard(
+        [
+          toolResult(pharmacyClaims),
+          { type: 'text-start', id: 't1' },
+          { type: 'text-delta', id: 't1', text: reply.slice(0, 3) },
+          { type: 'text-delta', id: 't1', text: reply.slice(3) },
+          { type: 'finish-step' } as Part,
+        ],
+        undefined,
+        locale
+      );
+      expect(text(out)).toBe(LANGUAGE_REJECTED_TEXT[locale]);
+      expect(log).toHaveBeenCalledWith('ASSISTANT_LANGUAGE_REJECTED', { characters: reply.length });
+      expect(out[0]).toEqual(toolResult(pharmacyClaims));
+    }
+  );
+
+  it.each([
+    ['ur', 'فروخت PKR 123,456 [رپورٹ](/pharmacy/reports?branch=br_gulberg_01)'],
+    ['en', 'Sales PKR 123,456'],
+    ['ur', 'PKR 123,456'],
+  ] as const)('keeps grounded %s figures and links unchanged', async (locale, reply) => {
+    const { out, log } = await runGuard(
+      [
+        toolResult(pharmacyClaims),
+        { type: 'text-start', id: 't1' },
+        { type: 'text-delta', id: 't1', text: reply },
+        { type: 'text-end', id: 't1' },
+      ],
+      undefined,
+      locale
+    );
+    expect(text(out)).toBe(reply);
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Take 2 tablets daily.', 'ASSISTANT_DOSING_REJECTED', 'فارماسسٹ'],
+    ['Revenue was 9876543.', 'ASSISTANT_GROUNDING_REJECTED', 'تصدیق'],
+  ])('keeps safety and evidence ahead of language for %s', async (reply, event, word) => {
+    const { out, log } = await runGuard(
+      [
+        { type: 'text-start', id: 't1' },
+        { type: 'text-delta', id: 't1', text: reply },
+        { type: 'text-end', id: 't1' },
+      ],
+      undefined,
+      'ur'
+    );
+    expect(log).toHaveBeenCalledWith(event, expect.any(Object));
+    expect(text(out)).toContain(word);
+  });
+
   it('releases a grounded block once, keeping start → delta → end order', async () => {
     const { out, log } = await runGuard([
       { type: 'start-step', request: {}, warnings: [] } as unknown as Part,

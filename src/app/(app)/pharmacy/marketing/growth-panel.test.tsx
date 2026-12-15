@@ -61,10 +61,15 @@ function history(
 it.each(['CONFIGURATION', 'PROVIDER', 'TIMEOUT', 'OUTPUT'] as const)(
   'shows safe owner guidance for %s without diagnostics',
   (code) => {
+    const saved = history(code);
+    saved.insights[0].snapshot.current = {
+      from: '2026-10-31T19:00:00Z',
+      cutoff: '2026-11-02T19:00:00Z',
+    };
     const { container } = render(
       <GrowthPanel
         branchId="synthetic-branch"
-        history={history(code)}
+        history={saved}
         templates={[]}
         timeZone="Asia/Karachi"
       />
@@ -76,10 +81,12 @@ it.each(['CONFIGURATION', 'PROVIDER', 'TIMEOUT', 'OUTPUT'] as const)(
     expect(container).toHaveTextContent('PKT');
     expect(container).toHaveTextContent('Saved 3 Nov 2026, 1:00 AM PKT');
     if (code === 'CONFIGURATION') {
-      expect(screen.getByText("AI suggestions aren't set up yet. Contact support.")).toBeVisible();
-      expect(screen.queryByText(/not available right now/)).not.toBeInTheDocument();
+      expect(screen.getByText('AI was not configured when this result was saved.')).toBeVisible();
+      expect(
+        screen.queryByText(/were unavailable when this result was saved/)
+      ).not.toBeInTheDocument();
     } else if (code === 'PROVIDER' || code === 'TIMEOUT') {
-      expect(screen.getByText(/not available right now/)).toBeVisible();
+      expect(screen.getByText(/were unavailable when this result was saved/)).toBeVisible();
     }
   }
 );
@@ -108,10 +115,15 @@ it('links to AI settings and asks for plain local days with sensible defaults', 
 it.each(['CONFIGURATION', 'PROVIDER', 'TIMEOUT'] as const)(
   'lets the owner regenerate a saved %s result for the same local days',
   (code) => {
+    const saved = history(code);
+    saved.insights[0].snapshot.current = {
+      from: '2026-10-31T19:00:00Z',
+      cutoff: '2026-11-02T19:00:00Z',
+    };
     const { container } = render(
       <GrowthPanel
         branchId="synthetic-branch"
-        history={history(code)}
+        history={saved}
         templates={[]}
         timeZone="Asia/Karachi"
       />
@@ -120,7 +132,7 @@ it.each(['CONFIGURATION', 'PROVIDER', 'TIMEOUT'] as const)(
     const form = button.closest('form')!;
     expect(form).toHaveAttribute('data-operation', 'growth-generate');
     expect(form).toHaveAttribute('data-zone', 'Asia/Karachi');
-    // 2026-11-01T00:00Z..2026-11-02T00:00Z is 1 Nov 05:00 to 2 Nov 04:59 in Karachi.
+    // Two completed local days, with an exclusive cutoff at midnight.
     expect(form.querySelector('input[name="from"]')).toHaveValue('2026-11-01');
     expect(form.querySelector('input[name="lastDay"]')).toHaveValue('2026-11-02');
     expect(container).toHaveTextContent('generate fresh suggestions for 1 – 2 Nov 2026');
@@ -186,4 +198,50 @@ it('shows saved evidence with local dates, real currency amounts and plain label
   expect(container).not.toHaveTextContent(
     /minor units|exclusive|fresh at|cohort:|e1:|e2:|\d{4}-\d{2}-\d{2}T/
   );
+});
+
+it('never widens a partial local day into a two-day retry', () => {
+  const { container } = render(
+    <GrowthPanel
+      branchId="test"
+      templates={[]}
+      history={history('TIMEOUT')}
+      timeZone="Asia/Karachi"
+    />
+  );
+  expect(container).toHaveTextContent(
+    '1 Nov 2026, 5:00 AM PKT until just before 2 Nov 2026, 5:00 AM PKT'
+  );
+  expect(screen.queryByRole('button', { name: 'Generate again for these days' })).toBeNull();
+  expect(container).toHaveTextContent('Choose full local days');
+});
+it('keeps fractional minor units exact and isolates amounts on Urdu evidence cards', () => {
+  const saved = history('CONFIGURATION');
+  saved.insights[0].snapshot.facts = [
+    {
+      ref: 'e1',
+      metric: 'settled_sales_minor',
+      value: '-999999999999999999.1234',
+      period: 'CURRENT',
+      cohortSize: 30,
+      coverage: 'COMPLETE',
+      freshAt: '2026-11-02T20:00:00Z',
+    },
+  ];
+  const { container } = render(
+    <GrowthPanel
+      branchId="test"
+      templates={[]}
+      history={saved}
+      timeZone="Asia/Karachi"
+      locale="ur"
+    />
+  );
+  expect(container.querySelector('bdi[dir="ltr"]')).toHaveTextContent(
+    '-PKR 9,999,999,999,999,999.991234'
+  );
+  expect(container).toHaveTextContent('واپسی کے بعد فروخت');
+  expect(container).toHaveTextContent('مکمل ریکارڈ');
+  expect(container).toHaveTextContent('\u206601:00 GMT+5\u2069');
+  expect(container).not.toHaveTextContent('Sales after refunds');
 });

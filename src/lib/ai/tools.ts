@@ -28,6 +28,7 @@ import {
   type AssistantContext,
   type ToolSet,
 } from '@/lib/ai/context';
+import type { AssistantReplyLocale } from './reply-locale';
 import { buildPeopleTools } from '@/lib/ai/tools/people';
 import { buildResignationsTools } from '@/lib/ai/tools/resignations';
 import { buildProjectsTools } from '@/lib/ai/tools/projects';
@@ -173,7 +174,12 @@ function selectDomains(hint: string): Set<Domain> {
  */
 export function buildAssistantTools(
   ctx: AssistantContext,
-  opts: { hint?: string; ledger?: ActionLedgerContext; req?: Request } = {}
+  opts: {
+    hint?: string;
+    locale?: AssistantReplyLocale;
+    ledger?: ActionLedgerContext;
+    req?: Request;
+  } = {}
 ): ToolSet {
   const hint = (opts.hint ?? '').trim();
   if (hint && UNSUPPORTED_TOOL_INTENT.test(hint)) return {};
@@ -276,7 +282,19 @@ export function buildAssistantTools(
   for (const [domain, set] of Object.entries(perDomain) as [Domain, ToolSet][]) {
     const wholeDomain = selectAll || domains!.has(domain);
     for (const [name, t] of Object.entries(set)) {
-      if (wholeDomain || CORE_TOOLS.has(name)) tools[name] = t;
+      if (wholeDomain || CORE_TOOLS.has(name)) {
+        // Only the description varies. Preserve canonical tool data, schemas and approval gates.
+        tools[name] = opts.locale
+          ? {
+              ...t,
+              description:
+                (t.description ?? '') +
+                (opts.locale === 'ur'
+                  ? ' Summarize results in Urdu script.'
+                  : ' Summarize results in Latin script (English or Roman Urdu).'),
+            }
+          : t;
+      }
     }
   }
 
