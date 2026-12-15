@@ -248,7 +248,7 @@ test('an added staff seat persists, and editing it reassigns name, email, and br
     await dialog.getByLabel('Display name').fill(NEW_STAFF.name);
     await dialog.getByLabel('Email').fill(NEW_STAFF.email);
     await selectBranchByName(dialog.getByRole('combobox', { name: 'Branch' }), PRIMARY_BRANCH);
-    await dialog.getByLabel('Status').selectOption('ACTIVE');
+    await chooseSelectField(dialog.getByRole('combobox', { name: 'Status' }), 'ACTIVE');
     await submitStaffDialog(dialog);
     created = true;
     await expect(page.getByText('Staff profile created.')).toBeVisible();
@@ -263,9 +263,9 @@ test('an added staff seat persists, and editing it reassigns name, email, and br
     await expect(row, 'the directory must name the branch, not only its id').toContainText(
       PRIMARY_BRANCH
     );
-    await expect(row.getByRole('combobox', { name: `Status for ${NEW_STAFF.name}` })).toHaveValue(
-      'ACTIVE'
-    );
+    await expect(
+      await selectFieldNative(row.getByRole('combobox', { name: `Status for ${NEW_STAFF.name}` }))
+    ).toHaveValue('ACTIVE');
 
     // ── Edit the seat: rename, re-address, and reassign the primary branch ──────
     await row.getByRole('button', { name: 'Edit' }).click();
@@ -306,10 +306,10 @@ test('an added staff seat persists, and editing it reassigns name, email, and br
       // the edit and needs no branch on how far the test progressed.
       const live = staffRow(page, NEW_STAFF.name);
       await expect(live).toHaveCount(1);
-      await live.getByRole('combobox').selectOption('ARCHIVED');
+      await chooseSelectField(live.getByRole('combobox'), 'ARCHIVED');
       await expect(page.getByText('Staff status updated.')).toBeVisible();
       await page.reload();
-      await expect(live.getByRole('combobox')).toHaveValue('ARCHIVED');
+      await expect(await selectFieldNative(live.getByRole('combobox'))).toHaveValue('ARCHIVED');
     }
   }
 });

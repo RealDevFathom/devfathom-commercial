@@ -55,6 +55,9 @@ export const REST_REFUSES_SUPPORT: Readonly<Record<string, { why: string; via?: 
     why: 'Device enrolment. Refused with the shared message and audited.',
   },
   'pharmacy/data-export': { why: 'The whole-business export is the owner’s own.' },
+  'cameras/playback': {
+    why: 'Support sessions cannot see playback branches or request a recording.',
+  },
   'pharmacy/cameras/[cameraId]/stream': { why: 'Live video is not part of support access.' },
   'restaurant/cameras/[cameraId]/stream': { why: 'Live video is not part of support access.' },
   'pharmacy/counter/bind': {
@@ -205,6 +208,7 @@ export const REST_NOT_A_MEMBER_SESSION: Readonly<Record<string, readonly string[
     'wallet/apple/v1/devices/[deviceLibraryIdentifier]/registrations/[passTypeIdentifier]/[serialNumber]',
     'wallet/apple/v1/log',
     'wallet/apple/v1/passes/[passTypeIdentifier]/[serialNumber]',
+    'wallet/logo/[suffix]',
     'wallet/enroll/start',
     'wallet/enroll/verify',
     'workspace-requests',

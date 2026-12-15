@@ -586,7 +586,9 @@ test('a published shift is stamped to the branch operating day, re-versions on e
     // The dialog states the zone its `datetime-local` inputs are read in; the
     // SERVER still derives the operating day from the branch cutoff.
     await expect(createDialog).toContainText(`Times are entered in ${BRANCH_TIMEZONE}`);
-    await createDialog.getByLabel('Operator').selectOption({ label: SOP_OWNER_STAFF_NAME });
+    await chooseSelectField(createDialog.getByRole('combobox', { name: 'Operator', exact: true }), {
+      label: SOP_OWNER_STAFF_NAME,
+    });
     await createDialog.getByLabel('Starts').fill(`${businessDay}T09:00`);
     await createDialog.getByLabel('Ends').fill(`${businessDay}T17:00`);
     await createDialog.getByLabel('Role').fill(SHIFT_ROLE);
@@ -760,7 +762,10 @@ async function openOperationsPos(page: Page, delivery: boolean) {
   const operator = delivery ? fixture.deliveryOperator : fixture.operator;
   await installSeededTerminalCookie(page.context(), device, origin);
   await page.goto(new URL('/pos', origin).href);
-  await page.getByLabel('Operator', { exact: true }).selectOption(operator.staffProfileId);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Operator', exact: true }),
+    operator.staffProfileId
+  );
   await page.getByLabel('Operator PIN', { exact: true }).fill(operator.pin);
   await page.getByRole('button', { name: 'Unlock terminal' }).click();
   await expect(page.getByRole('heading', { name: 'Order pad' })).toBeVisible();
@@ -811,7 +816,7 @@ test('WHA-1599 floor table edit reaches the POS table map', async ({ page }, tes
     expect(result.rows).toEqual([{ code: 'QA1599', capacity: 7 }]);
   });
   await openOperationsPos(page, false);
-  await page.getByLabel('Channel', { exact: true }).selectOption('DINE_IN');
+  await chooseSelectField(page.getByRole('combobox', { name: 'Channel', exact: true }), 'DINE_IN');
   const table = page.getByRole('checkbox', { name: /QA1599.*7 seats/ });
   await expect(table).toBeEnabled();
   await table.check();
@@ -842,7 +847,10 @@ test('WHA-1599 delivery zone and saved address attach through POS to KDS', async
   await dialog.getByRole('button', { name: 'Add zone', exact: true }).click();
   await expect(dialog).toBeHidden();
   await expect(main(page).getByText('QA1599 zone', { exact: true })).toBeVisible();
-  await page.getByLabel('Customer', { exact: true }).selectOption(fixture.customer.id);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Customer', exact: true }),
+    fixture.customer.id
+  );
   await page.getByRole('button', { name: 'Add address', exact: true }).click();
   dialog = page.getByRole('dialog');
   await dialog.getByLabel('Address label').fill('QA1599 home');
@@ -859,12 +867,16 @@ test('WHA-1599 delivery zone and saved address attach through POS to KDS', async
     contentType: 'image/png',
   });
   await openOperationsPos(page, true);
-  await page.getByLabel('Channel', { exact: true }).selectOption('DELIVERY');
+  await chooseSelectField(page.getByRole('combobox', { name: 'Channel', exact: true }), 'DELIVERY');
   await page.getByLabel('Customer name').fill(fixture.customer.name);
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await page.getByRole('button', { name: new RegExp(fixture.customer.name) }).click();
-  await page.getByLabel('Saved address').selectOption({ label: 'QA1599 home · E2E Guest' });
-  await page.getByLabel('Delivery zone').selectOption({ label: 'QA1599 zone' });
+  await chooseSelectField(page.getByRole('combobox', { name: 'Saved address', exact: true }), {
+    label: 'QA1599 home · E2E Guest',
+  });
+  await chooseSelectField(page.getByRole('combobox', { name: 'Delivery zone', exact: true }), {
+    label: 'QA1599 zone',
+  });
   await page.getByRole('button', { name: new RegExp(fixture.menuItem.name) }).click();
   await page.getByLabel(new RegExp(fixture.modifier.name)).check();
   await page.getByRole('button', { name: 'Add to order' }).click();
@@ -896,7 +908,10 @@ test('WHA-1599 delivery zone and saved address attach through POS to KDS', async
     await installSeededTerminalCookie(context, fixture.delivery.kds, origin);
     const kds = await context.newPage();
     await kds.goto('/kds');
-    await kds.getByLabel('Acting operator').selectOption(fixture.deliveryOperator.staffProfileId);
+    await chooseSelectField(
+      kds.getByRole('combobox', { name: 'Acting operator', exact: true }),
+      fixture.deliveryOperator.staffProfileId
+    );
     await kds.getByLabel('Operator PIN', { exact: true }).fill(fixture.deliveryOperator.pin);
     await kds.getByRole('button', { name: 'Verify PIN and unlock' }).click();
     const order = kds.getByRole('article').filter({ hasText: `Order #${opened.orderNumber}` });
