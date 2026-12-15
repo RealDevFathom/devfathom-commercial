@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { require as requireTs } from 'tsx/cjs/api';
 
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
 
@@ -6,7 +7,7 @@ import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
 // playwright.config.ts. Run with --workers=1 on the local seeded app because
 // the two projects extend the same workspace, which must have two active branches.
 // With PLAYWRIGHT_BASE_URL set to the loopback app, run:
-// node --import tsx node_modules/@playwright/test/cli.js test tests/e2e/journeys/pharmacy-journey-3.spec.ts --workers=1
+// node node_modules/@playwright/test/cli.js test tests/e2e/journeys/pharmacy-journey-3.spec.ts --workers=1
 test.skip(process.env.PHARMACY_E2E !== '1', 'Requires the disposable pharmacy counter seed.');
 test.use({ reducedMotion: 'reduce', serviceWorkers: 'block' });
 
@@ -112,7 +113,10 @@ for (const initiallySealed of [false, true]) {
     // The fixture imports Prisma's generated ESM client. Load it only in the
     // opted-in disposable lane so ordinary Playwright discovery can skip this spec.
     const { assertStock, assertPaid, assertNoExtraSales, assertSealedRefusal, withPackBranch } =
-      await import('./pharmacy-journey-3.fixture');
+      requireTs(
+        './pharmacy-journey-3.fixture.ts',
+        __filename
+      ) as typeof import('./pharmacy-journey-3.fixture');
     await withPackBranch(
       baseURL,
       branchName,
