@@ -55,6 +55,10 @@ export type PharmacyMetricContract = {
   permission: 'reports:operational' | 'reports:financial';
 };
 
+function expiryValueDefinition(days: 30 | 60 | 90 | 180) {
+  return `This total covers active batches that expire in less than ${days} days from now. It excludes expired stock. The report multiplies each lot’s available units on hand by the recorded unit cost and adds the results.`;
+}
+
 export const PHARMACY_METRIC_CONTRACT: readonly PharmacyMetricContract[] = [
   [
     'salesMinor',
@@ -131,7 +135,7 @@ export const PHARMACY_METRIC_CONTRACT: readonly PharmacyMetricContract[] = [
   [
     'expiryValueMinor30',
     'Expiry value · 30 days',
-    'On-hand units in AVAILABLE disposition and ACTIVE batches, expiring after read time and before 30 days, multiplied by frozen unit cost.',
+    expiryValueDefinition(30),
     'pharmacy_stock_balances + pharmacy_inventory_lots + pharmacy_manufacturing_batches',
     'selected branches at read time',
     '/pharmacy/inventory/expiry?within=30',
@@ -140,7 +144,7 @@ export const PHARMACY_METRIC_CONTRACT: readonly PharmacyMetricContract[] = [
   [
     'expiryValueMinor60',
     'Expiry value · 60 days',
-    'On-hand units in AVAILABLE disposition and ACTIVE batches, expiring after read time and before 60 days, multiplied by frozen unit cost.',
+    expiryValueDefinition(60),
     'pharmacy_stock_balances + pharmacy_inventory_lots + pharmacy_manufacturing_batches',
     'selected branches at read time',
     '/pharmacy/inventory/expiry?within=60',
@@ -149,7 +153,7 @@ export const PHARMACY_METRIC_CONTRACT: readonly PharmacyMetricContract[] = [
   [
     'expiryValueMinor90',
     'Expiry value · 90 days',
-    'On-hand units in AVAILABLE disposition and ACTIVE batches, expiring after read time and before 90 days, multiplied by frozen unit cost.',
+    expiryValueDefinition(90),
     'pharmacy_stock_balances + pharmacy_inventory_lots + pharmacy_manufacturing_batches',
     'selected branches at read time',
     '/pharmacy/inventory/expiry?within=90',
@@ -158,7 +162,7 @@ export const PHARMACY_METRIC_CONTRACT: readonly PharmacyMetricContract[] = [
   [
     'expiryValueMinor180',
     'Expiry value · 180 days',
-    'On-hand units in AVAILABLE disposition and ACTIVE batches, expiring after read time and before 180 days, multiplied by frozen unit cost.',
+    expiryValueDefinition(180),
     'pharmacy_stock_balances + pharmacy_inventory_lots + pharmacy_manufacturing_batches',
     'selected branches at read time',
     '/pharmacy/inventory/expiry?within=180',
