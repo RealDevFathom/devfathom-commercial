@@ -18,26 +18,7 @@ export function profitFacts(
 ) {
   const daily = chart === 'profitDay' || chart === 'marginDay';
   const category = chart === 'profitCategory';
-  // Resolve distinct branch clocks with the same business-day helper used by the drawer.
-  const days: { id: string; day: string; start_at: string; stop_at: string }[] = [];
-  if (daily) {
-    const cache = new Map<string, { from: Date; to: Date }>();
-    for (const [index, w] of windows.entries()) {
-      const dayEnd = branches[index]!.businessDayEndsAtHistory;
-      for (let day = w.first; day <= w.last; day = shiftPharmacyDay(day, 1)) {
-        const key = JSON.stringify([day, dayEnd]);
-        const times =
-          cache.get(key) ?? pharmacyBusinessDayRange(day, day, { timeZone: zone, dayEnd });
-        cache.set(key, times);
-        days.push({
-          id: w.id,
-          day,
-          start_at: times.from.toISOString(),
-          stop_at: times.to.toISOString(),
-        });
-      }
-    }
-  }
+  const days = daily ? visualDays(windows, branches, zone) : [];
   const ledger = grossMarginQuery(
     { organizationId: org, branchIds: windows.map((w) => w.id) },
     {
@@ -100,4 +81,31 @@ export function profitFacts(
       LEFT JOIN pharmacy_sales s ON s."organizationId"=sl."organizationId" AND s."branchId"=sl."branchId" AND s.id=sl."saleId"`
         : Prisma.empty
     }`;
+}
+
+export function visualDays(
+  windows: Window[],
+  branches: { id: string; businessDayEndsAtHistory?: unknown }[],
+  zone: string
+) {
+  // Resolve distinct branch clocks with the same business-day helper used by the drawer.
+  const days: { id: string; day: string; start_at: string; stop_at: string }[] = [];
+
+  const cache = new Map<string, { from: Date; to: Date }>();
+  for (const [index, w] of windows.entries()) {
+    const dayEnd = branches[index]!.businessDayEndsAtHistory;
+    for (let day = w.first; day <= w.last; day = shiftPharmacyDay(day, 1)) {
+      const key = JSON.stringify([day, dayEnd]);
+      const times =
+        cache.get(key) ?? pharmacyBusinessDayRange(day, day, { timeZone: zone, dayEnd });
+      cache.set(key, times);
+      days.push({
+        id: w.id,
+        day,
+        start_at: times.from.toISOString(),
+        stop_at: times.to.toISOString(),
+      });
+    }
+  }
+  return days;
 }

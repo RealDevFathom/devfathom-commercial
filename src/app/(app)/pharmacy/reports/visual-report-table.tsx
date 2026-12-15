@@ -45,7 +45,7 @@ export function VisualReportTable({
   const capNote = rankingTruncated
     ? 'Only the first ' +
       RANKED_FIGURE_LIMIT.toLocaleString('en') +
-      ' ranked medicines are included in the table and export. Narrow the dates or branch for a shorter list.'
+      ' ranked rows are included in the table and export. Narrow the dates or branch for a shorter list.'
     : '';
   const sorted =
     sort === 'rank'

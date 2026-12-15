@@ -95,10 +95,14 @@ describe('Ask Fathom pharmacy reports', () => {
         role: 'EMPLOYEE',
         enabledModules: ['pharmacy-reports'],
       },
-      {
-        pharmacyBranch: { findMany: branchFindMany },
-        organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'Asia/Karachi' }) },
-      } as never
+      withReach(
+        {
+          pharmacyBranch: { findMany: branchFindMany },
+          organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'Asia/Karachi' }) },
+        } as never,
+        'admin',
+        { branches: ['branch_1'], assigned: ['branch_1'] }
+      )
     );
     const result = await buildPharmacyReportTools(helpers).askPharmacyWorkPacks.execute!(
       {

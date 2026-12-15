@@ -1,5 +1,21 @@
 import { reportRatePercent } from './report-kpi-flags';
 export const CHARTS = {
+  purchaseDay: 'Purchases and sales by day',
+  purchaseSupplier: 'Purchases by supplier',
+  supplierReturn: 'Returns to suppliers',
+  creditDay: 'Credit given and collected by day',
+  creditCustomer: 'Customers given the most credit',
+  creditAge: 'Overdue credit by age',
+  cashDay: 'Cash over and short by day',
+  cashShift: 'Cash over and short by shift',
+  cashCashier: 'Cash over and short by cashier',
+  stockDay: 'Stock value by day',
+  stockCategory: 'Stock value by category',
+  stockExpiry: 'Stock expiring soon',
+  slowUnits: 'Slowest selling medicines',
+  stockout: 'Out of stock',
+  importedDay: 'Imported sales and refunds by day',
+  importedRate: 'Imported refund rate',
   profitDay: 'Gross profit by day',
   marginDay: 'Gross margin by day',
   profitCategory: 'Gross profit by category',
@@ -20,12 +36,24 @@ export const CHARTS = {
 export type ChartId = keyof typeof CHARTS;
 export const RANKED_FIGURE_LIMIT = 5000;
 export function isRankedChart(chart: ChartId) {
-  return chart === 'topMargin' || chart === 'bottomMargin' || chart === 'returnMedicine';
+  return (
+    chart === 'topMargin' ||
+    chart === 'bottomMargin' ||
+    chart === 'returnMedicine' ||
+    chart === 'slowUnits' ||
+    chart === 'creditCustomer' ||
+    chart === 'stockout'
+  );
 }
 export const REPORT_CHARTS = {
   Sales: ['salesDay', 'salesHour', 'salesWeekday', 'salesPayment', 'salesCashier', 'salesCategory'],
-  Profit: ['profitDay', 'marginDay', 'profitCategory', 'topMargin', 'bottomMargin'],
   Returns: ['returnsDay', 'returnRate', 'returnMedicine', 'physicalReason', 'returnReason'],
+  Profit: ['profitDay', 'marginDay', 'profitCategory', 'topMargin', 'bottomMargin'],
+  Purchasing: ['purchaseDay', 'purchaseSupplier', 'supplierReturn'],
+  Stock: ['stockDay', 'stockCategory', 'stockExpiry', 'slowUnits', 'stockout'],
+  'Customers and credit': ['creditDay', 'creditCustomer', 'creditAge'],
+  'Cash and shifts': ['cashDay', 'cashShift', 'cashCashier'],
+  'Imported history': ['importedDay', 'importedRate'],
 } as const satisfies Record<string, readonly ChartId[]>;
 export type ChartRow = {
   key: string;
@@ -38,6 +66,7 @@ export type ChartRow = {
 export function chartValue(chart: ChartId, amount: number, base: number) {
   if (
     chart === 'returnRate' ||
+    chart === 'importedRate' ||
     chart === 'marginDay' ||
     chart === 'topMargin' ||
     chart === 'bottomMargin'

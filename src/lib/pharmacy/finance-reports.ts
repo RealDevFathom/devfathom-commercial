@@ -42,8 +42,8 @@ function branchFilter(scope: JournalReportScope) {
     : Prisma.sql`AND TRUE`;
 }
 
-const inventoryAccounts = Prisma.sql`line."accountCode" IN ('INVENTORY', 'INVENTORY_IN_TRANSIT')`;
-const inventoryChange = Prisma.sql`CASE WHEN line."side" = 'DEBIT' THEN line."amountMinor"::bigint ELSE -line."amountMinor"::bigint END`;
+export const inventoryAccounts = Prisma.sql`line."accountCode" IN ('INVENTORY', 'INVENTORY_IN_TRANSIT')`;
+export const inventoryChange = Prisma.sql`CASE WHEN line."side" = 'DEBIT' THEN line."amountMinor"::bigint ELSE -line."amountMinor"::bigint END`;
 export type ValuationRow = {
   branchId: string | null;
   lotId: string;

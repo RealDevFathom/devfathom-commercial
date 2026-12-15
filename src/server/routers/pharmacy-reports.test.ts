@@ -2462,6 +2462,19 @@ describe('visual chart read boundary', () => {
       code: 'FORBIDDEN',
     });
   });
+  it.each(['creditCustomer', 'cashShift', 'purchaseSupplier', 'stockDay'] as const)(
+    'requires source module access for %s and its details',
+    async (chart) => {
+      mocks.can.mockResolvedValue(true);
+      vi.mocked(hasModule).mockImplementation((_, key) => key === 'pharmacy-reports');
+      mocks.branchFindMany.mockResolvedValue([{ id: 'b1', name: 'Main' }]);
+      for (const bucket of [undefined, 'other'])
+        await expect(caller().visualChart({ ...input, chart, bucket })).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'This report requires additional access.',
+        });
+    }
+  );
   it('rejects a mismatched workspace before reading report evidence', async () => {
     const ctx = context();
     ctx.organization = { ...ctx.organization!, id: 'other' };

@@ -120,3 +120,62 @@ it('explains the positive net revenue requirement on both medicine margin rankin
     2
   );
 });
+
+it('offers only admitted source reports and does not sum daily stock balances', () => {
+  read.mockImplementation(({ chart, previous }) => ({
+    data: {
+      period: { from: '2026-11-23', to: '2026-11-24' },
+      rows:
+        chart === 'stockDay'
+          ? [1000, previous ? 3000 : 4000].map((value, i) => ({
+              key: '2026-11-' + (23 + i),
+              label: 'Day ' + i,
+              amount: value,
+              value,
+              base: 0,
+              excluded: 0,
+            }))
+          : [],
+    },
+  }));
+  render(
+    <VisualReports
+      initialReport="Sales"
+      branches={[]}
+      currency="PKR"
+      today="2026-11-24"
+      access={{ Stock: true }}
+    />
+  );
+  expect(screen.queryByRole('button', { name: 'Purchasing' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Stock' }));
+  expect(screen.getByText('Up PKR 10.00')).toBeVisible();
+  expect(screen.queryByText('PKR 50.00')).not.toBeInTheDocument();
+  expect(screen.getByText(/Available stock.*Current position/)).toBeVisible();
+});
+it('labels the source and date range for imported sales and leaves missing days unavailable', () => {
+  read.mockReturnValue({
+    data: {
+      period: { from: '2026-11-24', to: '2026-11-25' },
+      coverage: { from: '2025-01-01', to: '2026-11-24' },
+      rows: [
+        { key: '2026-11-24', label: '2026-11-24', amount: 800, value: 800, base: 40, excluded: 0 },
+      ],
+    },
+  });
+  render(
+    <VisualReports
+      initialReport="Imported history"
+      branches={[]}
+      currency="PKR"
+      today="2026-11-24"
+      access={{ 'Imported history': true }}
+    />
+  );
+  expect(
+    screen.getAllByText(/Imported from Abuzar · 2025-01-01 to 2026-11-24/).length
+  ).toBeGreaterThan(1);
+  const figure = screen.getByRole('figure', { name: 'Imported sales and refunds by day' });
+  fireEvent.click(within(figure).getByText('Chart values and details'));
+  expect(within(figure).getAllByText('Unavailable').length).toBeGreaterThan(0);
+});

@@ -34,8 +34,9 @@ type ReportName = keyof typeof REPORT_CHARTS;
 type Drill = { chart: ChartId; key: string; label: string; previous?: boolean };
 const isProfit = (chart: ChartId) => REPORT_CHARTS.Profit.some((id) => id === chart);
 const percent = (chart: ChartId) =>
-  ['returnRate', 'topMargin', 'bottomMargin', 'marginDay'].includes(chart);
-const unitCount = (chart: ChartId) => chart === 'returnMedicine' || chart === 'physicalReason';
+  ['importedRate', 'returnRate', 'topMargin', 'bottomMargin', 'marginDay'].includes(chart);
+const unitCount = (chart: ChartId) =>
+  ['returnMedicine', 'physicalReason', 'stockout', 'slowUnits'].includes(chart);
 const formatter = (chart: ChartId, currency: string | null) => (v: number) =>
   percent(chart)
     ? v.toLocaleString('en', { maximumFractionDigits: 2 }) + '%'
@@ -43,8 +44,38 @@ const formatter = (chart: ChartId, currency: string | null) => (v: number) =>
       ? v.toLocaleString('en') + ' units'
       : reportMoney(v, currency);
 const isDaily = (chart: ChartId) =>
-  ['salesDay', 'returnsDay', 'returnRate', 'profitDay', 'marginDay'].includes(chart);
+  [
+    'purchaseDay',
+    'cashDay',
+    'creditDay',
+    'stockDay',
+    'importedDay',
+    'importedRate',
+    'salesDay',
+    'returnsDay',
+    'returnRate',
+    'profitDay',
+    'marginDay',
+  ].includes(chart);
 const caption: Record<ChartId, string> = {
+  purchaseDay: 'Posted goods receipts, net of reversals, alongside completed sales',
+  purchaseSupplier: 'Net goods receipts at posted cost by supplier',
+  supplierReturn: 'Expected credit for dispatched returns, before settlement',
+  stockDay:
+    'Posted inventory at each business close, including stock in transit. Today shows the latest value',
+  stockCategory:
+    'Posted stock value by product category at period end or now, whichever is earlier',
+  stockExpiry: 'Available stock at frozen unit cost. Each window includes the shorter windows',
+  stockout: 'Units needed on current out-of-stock alerts',
+  slowUnits: 'Fewest units sold among medicines with completed sales',
+  cashDay: 'Net variance on closed shifts. Positive is over, negative is short',
+  cashCashier: 'Net over or short by cashier on closed shifts',
+  cashShift: 'Counted cash less expected cash for each closed shift',
+  creditDay: 'Charges and payments received, excluding refunds',
+  creditCustomer: 'Customer accounts ranked by credit given',
+  creditAge: 'Unpaid charges by time past due, including dishonoured cheques',
+  importedDay: 'Daily summary totals, separate from live sales',
+  importedRate: 'Imported refunds as a share of imported sales',
   salesDay: 'Completed sales after discounts',
   salesHour: 'Sales by the local hour of payment',
   salesWeekday: 'Sales by business weekday',
@@ -64,9 +95,43 @@ const caption: Record<ChartId, string> = {
     'Lowest gross margin percentages. Only products with positive net revenue are ranked',
 };
 const rangeLabel = (p: ReportPeriod) => (p.from === p.to ? p.from : p.from + ' to ' + p.to);
+const snapshot = (chart: ChartId) => ['creditAge', 'stockExpiry', 'stockout'].includes(chart);
+const hasGaps = (chart: ChartId) =>
+  isProfit(chart) || ['importedDay', 'stockDay', 'cashDay'].includes(chart);
+const secondary: Partial<Record<ChartId, string>> = {
+  purchaseDay: 'Completed sales',
+  creditDay: 'Collected',
+  returnsDay: 'Completed sales',
+  importedDay: 'Refunds',
+};
+const extraLabel = (chart: ChartId) =>
+  isProfit(chart)
+    ? 'Net revenue'
+    : chart === 'returnRate' || chart === 'importedRate'
+      ? 'Sales'
+      : secondary[chart];
+const headline: Partial<Record<ChartId, string>> = {
+  salesDay: 'Total sales',
+  returnsDay: 'Total refunds',
+  profitDay: 'Gross profit',
+  creditDay: 'Credit given',
+  purchaseDay: 'Net purchases',
+  cashDay: 'Closed shift variance',
+  stockDay: 'Closing stock value',
+  importedDay: 'Imported sales',
+};
+const baseTotal = (rows?: ChartRow[]) =>
+  rows?.length ? rows.reduce((sum, row) => sum + row.base, 0) : null;
+const scopeLabel = (chart: ChartId, period: ReportPeriod, coverage?: ReportPeriod | null) =>
+  snapshot(chart)
+    ? 'Current position'
+    : (coverage ? 'Imported from Abuzar · ' + rangeLabel(coverage) + ' · Selected dates · ' : '') +
+      rangeLabel(period);
+
 function total(rows: ChartRow[] | undefined, chart: ChartId) {
   if (!rows) return null;
-  if (!rows.length && !isProfit(chart) && !percent(chart)) return 0;
+  if (chart === 'stockDay') return rows.at(-1)?.value ?? null;
+  if (!rows.length && !hasGaps(chart) && !percent(chart)) return 0;
   if (!rows.some((row) => row.value !== null)) return null;
   return chartValue(
     chart,
@@ -165,13 +230,16 @@ function ChartPanel({
     (currencies.length === 1 &&
       priorCurrencies.length === 1 &&
       currencies[0] !== priorCurrencies[0]);
-  const comparisonData = differentCurrency ? undefined : prior.data;
-  if (currencies.length > 1)
+  const comparisonData = !compare || differentCurrency ? undefined : prior.data;
+  if (
+    currencies.length > 1 ||
+    (chart === 'purchaseDay' && currencies.length === 1 && currencies[0] !== currency)
+  )
     return (
       <SectionCard title={CHARTS[chart]}>
         <p role="status">
-          This period contains postings in {currencies.join(' and ')}. Choose a branch or period
-          with one currency to see profit.
+          The posted currency ({currencies.join(' and ')}) must be consistent across the figures.
+          Choose another branch or period.
         </p>
       </SectionCard>
     );
@@ -191,10 +259,10 @@ function ChartPanel({
       points.push({
         key: date,
         label: date,
-        value: row?.value ?? (isProfit(chart) ? null : 0),
-        previous: previous?.value ?? (comparisonData && !isProfit(chart) ? 0 : null),
+        value: row?.value ?? (hasGaps(chart) ? null : 0),
+        previous: previous?.value ?? (comparisonData && !hasGaps(chart) ? 0 : null),
         previousKey: comparisonData ? shiftPharmacyDay(comparisonData.period.from, i) : undefined,
-        secondary: row?.base ?? 0,
+        secondary: row?.base ?? (hasGaps(chart) ? null : 0),
       });
     }
   } else
@@ -210,7 +278,9 @@ function ChartPanel({
       {!current.data ? (
         current.isError ? (
           <p role="alert">
-            This chart could not be loaded.{' '}
+            {current.error?.data?.code === 'BAD_REQUEST'
+              ? current.error.message
+              : 'This chart could not be loaded.'}{' '}
             <Button variant="outline" onClick={() => current.refetch()}>
               Try again
             </Button>
@@ -223,18 +293,12 @@ function ChartPanel({
       ) : (
         <>
           <p className="mb-4 text-sm text-text-muted">
-            {caption[chart]} · {rangeLabel(current.data.period)}.
+            {caption[chart]} · {scopeLabel(chart, current.data.period, current.data.coverage)}.
           </p>
           {main && (
             <div className="mb-6 grid gap-4 sm:grid-cols-2">
               <ChangeStat
-                label={
-                  chart === 'salesDay'
-                    ? 'Total sales'
-                    : chart === 'returnsDay'
-                      ? 'Total refunds'
-                      : 'Gross profit'
-                }
+                label={headline[chart] ?? CHARTS[chart]}
                 value={total(rows, chart)}
                 prior={total(comparisonData?.rows, chart)}
                 compare={compare}
@@ -242,7 +306,7 @@ function ChartPanel({
               />
               {chart === 'salesDay' ? (
                 <PaymentStat filters={filters} compare={compare} currency={currency} />
-              ) : (
+              ) : chart === 'profitDay' || chart === 'returnsDay' ? (
                 <ChangeStat
                   percentage
                   label={chart === 'returnsDay' ? 'Return rate' : 'Gross margin'}
@@ -254,7 +318,15 @@ function ChartPanel({
                   compare={compare}
                   format={formatter('returnRate', currency)}
                 />
-              )}
+              ) : secondary[chart] ? (
+                <ChangeStat
+                  label={secondary[chart]!}
+                  value={baseTotal(rows)}
+                  prior={baseTotal(comparisonData?.rows)}
+                  compare={compare}
+                  format={format}
+                />
+              ) : null}
             </div>
           )}
           {isProfit(chart) && (
@@ -280,11 +352,17 @@ function ChartPanel({
           <BusinessChart
             title={CHARTS[chart]}
             points={points}
-            empty="No matching activity. Try a different branch or a wider period."
+            empty={
+              snapshot(chart)
+                ? 'No current records for the selected branches.'
+                : chart === 'importedDay' || chart === 'importedRate'
+                  ? 'No imported activity for these dates and branches. Check the import range or select another branch.'
+                  : 'No matching activity. Try a different branch or a wider period.'
+            }
             format={format}
             line={isDaily(chart)}
             comparison={compare && main && !!comparisonData}
-            secondaryLabel={chart === 'returnsDay' ? 'Completed sales' : undefined}
+            secondaryLabel={secondary[chart]}
             unitScale={percent(chart) || unitCount(chart) ? 1 : 100}
             onSelectPrevious={
               compare && main
@@ -333,7 +411,17 @@ function DetailPanel({
     },
     chartQueryOptions
   );
-  const postedCurrency = q.data?.postedCurrencies?.[0] ?? currency;
+  const currencies = q.data?.postedCurrencies ?? [];
+  if (
+    currencies.length > 1 ||
+    (selection.chart === 'purchaseDay' && currencies.length === 1 && currencies[0] !== currency)
+  )
+    return (
+      <Button variant="outline" onClick={close}>
+        Incompatible currencies. Close details
+      </Button>
+    );
+  const postedCurrency = currencies[0] ?? currency;
   const amount = (v: number) =>
     unitCount(selection.chart) ? v + ' units' : reportMoney(v, postedCurrency);
   return (
@@ -349,18 +437,20 @@ function DetailPanel({
         <p role="status">{q.isError ? 'The records could not be loaded.' : 'Loading records…'}</p>
       ) : (
         <>
-          <p className="text-sm text-text-muted">Records for {rangeLabel(q.data.period)}</p>
+          <p className="text-sm text-text-muted">
+            Records · {scopeLabel(selection.chart, q.data.period, q.data.coverage)}
+          </p>
           <ul className="divide-y divide-border-subtle">
             {q.data.rows.map((row) => (
               <li className="flex flex-wrap justify-between gap-2 py-2" key={row.key}>
-                <span>{row.label}</span>
+                <span className="min-w-0 break-words">{row.label}</span>
                 <span className="tabular-nums">
                   {row.excluded ? 'Excluded' : amount(row.amount)}
-                  {(selection.chart === 'returnsDay' ||
-                    selection.chart === 'returnRate' ||
-                    isProfit(selection.chart)) &&
-                  row.base !== 0
-                    ? ' · Sales ' + reportMoney(row.base, postedCurrency)
+                  {extraLabel(selection.chart) && row.base !== 0
+                    ? ' · ' +
+                      extraLabel(selection.chart) +
+                      ' ' +
+                      reportMoney(row.base, postedCurrency)
                     : ''}
                 </span>
               </li>
@@ -407,25 +497,32 @@ function Figures({
   if (!q.data)
     return <p role="status">{q.isError ? 'Figures could not be loaded.' : 'Loading figures…'}</p>;
   const currencies = q.data.postedCurrencies ?? [];
-  if (currencies.length > 1)
-    return (
-      <p role="status">Choose one posted currency before viewing or exporting profit figures.</p>
-    );
+  if (
+    currencies.length > 1 ||
+    (chart === 'purchaseDay' && currencies.length === 1 && currencies[0] !== currency)
+  )
+    return <p role="status">Choose one posted currency before viewing or exporting amounts.</p>;
   const postedCurrency = currencies[0] ?? currency;
   return (
     <VisualReportTable
       rows={q.data.rows}
-      ranking={ranked ? (chart === 'bottomMargin' ? 'lowest' : 'highest') : undefined}
+      ranking={
+        ranked
+          ? chart === 'bottomMargin' || chart === 'slowUnits'
+            ? 'lowest'
+            : 'highest'
+          : undefined
+      }
       rankingTruncated={q.data.rankingTruncated}
       unit={percent(chart) ? 'percent' : unitCount(chart) ? 'units' : 'money'}
       currency={postedCurrency}
       title={CHARTS[chart]}
-      scope={branchLabel + ' · ' + rangeLabel(q.data.period)}
+      scope={branchLabel + ' · ' + scopeLabel(chart, q.data.period, q.data.coverage)}
       format={formatter(chart, postedCurrency)}
       extra={
-        isProfit(chart) || chart === 'returnsDay' || chart === 'returnRate'
+        extraLabel(chart)
           ? {
-              label: isProfit(chart) ? 'Net revenue' : 'Sales',
+              label: extraLabel(chart)!,
               format: (r) => reportMoney(r.base, postedCurrency),
             }
           : undefined
@@ -441,7 +538,9 @@ export function VisualReports({
   today,
   currency,
   initialReport,
+  access = {},
 }: {
+  access?: Partial<Record<ReportName, boolean>>;
   branches: { id: string; name: string }[];
   initialBranch?: string;
   initialPeriod?: ReportPeriod;
@@ -483,20 +582,22 @@ export function VisualReports({
     <div className="min-w-0 space-y-5" data-report-print>
       <div className="space-y-4 print:hidden">
         <nav aria-label="Visual reports" className="flex flex-wrap gap-2">
-          {(['Sales', 'Returns', 'Profit'] as const).map((name) => (
-            <Button
-              key={name}
-              variant={report === name ? 'default' : 'outline'}
-              aria-pressed={report === name}
-              onClick={() => {
-                setReport(name);
-                setSelection(null);
-                setTable(REPORT_CHARTS[name][0]);
-              }}
-            >
-              {name}
-            </Button>
-          ))}
+          {(Object.keys(REPORT_CHARTS) as ReportName[])
+            .filter((name) => access[name] ?? ['Sales', 'Returns', 'Profit'].includes(name))
+            .map((name) => (
+              <Button
+                key={name}
+                variant={report === name ? 'default' : 'outline'}
+                aria-pressed={report === name}
+                onClick={() => {
+                  setReport(name);
+                  setSelection(null);
+                  setTable(REPORT_CHARTS[name][0]);
+                }}
+              >
+                {name}
+              </Button>
+            ))}
         </nav>
         <div className="flex flex-wrap items-end gap-4">
           <label className="min-w-36 text-sm font-medium">
@@ -515,7 +616,7 @@ export function VisualReports({
               ))}
             </SelectField>
           </label>
-          <label className="min-w-40 text-sm font-medium">
+          <label className="min-w-40 max-w-full text-sm font-medium">
             Branch
             <SelectField
               value={branch}
@@ -589,7 +690,7 @@ export function VisualReports({
               className="print:hidden"
             >
               <DetailPanel
-                key={selection.chart + selection.key}
+                key={selection.chart + selection.key + String(selection.previous)}
                 selection={selection}
                 filters={filters}
                 currency={currency}

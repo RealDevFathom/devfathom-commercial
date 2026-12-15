@@ -318,6 +318,22 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
         cashMinor: 325,
         includeUnposted: false,
       });
+      const stock = await readVisualChart(
+        db,
+        scope,
+        'Asia/Karachi',
+        { chart: 'stockDay', preset: 'today' },
+        at
+      );
+      const categories = await readVisualChart(
+        db,
+        scope,
+        'Asia/Karachi',
+        { chart: 'stockCategory', preset: 'today' },
+        at
+      );
+      expect(stock.rows.map((r) => r.amount)).toEqual([-900]);
+      expect(stock.rows[0]?.amount).toBe(categories.rows.reduce((sum, r) => sum + r.amount, 0));
       for (const [date, expected] of [
         [earlier, 900],
         [later, 630],
@@ -373,10 +389,16 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
     await scoped.withTenantDb(org, async (db) => {
       const indexes = await db.$queryRaw<
         { indexname: string; indexdef: string }[]
-      >`SELECT indexname,indexdef FROM pg_indexes WHERE schemaname='public' AND indexname IN ('pharmacy_dashboard_sale_days','pharmacy_visual_sale_dates_idx','pharmacy_visual_return_dates_idx','pharmacy_visual_return_lines_idx')`;
+      >`SELECT indexname,indexdef FROM pg_indexes WHERE schemaname='public' AND indexname IN ('pharmacy_dashboard_sale_days','pharmacy_visual_credit_idx','pharmacy_visual_returns_idx','pharmacy_visual_return_dates_idx','pharmacy_visual_return_lines_idx')`;
       expect(Object.fromEntries(indexes.map((row) => [row.indexname, row.indexdef]))).toEqual({
         pharmacy_dashboard_sale_days: expect.stringContaining(
           `("organizationId", "branchId", "businessDate") WHERE (status = 'COMPLETED'::"PharmacySaleStatus")`
+        ),
+        pharmacy_visual_credit_idx: expect.stringContaining(
+          '("organizationId", "branchId", "occurredAt")'
+        ),
+        pharmacy_visual_returns_idx: expect.stringContaining(
+          '("organizationId", "branchId", "dispatchedAt")'
         ),
         pharmacy_visual_return_dates_idx: expect.stringContaining(
           '("organizationId", "branchId", "createdAt")'
@@ -537,4 +559,422 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
       });
     }
   );
+
+  it.each([
+    ...REPORT_CHARTS.Purchasing,
+    ...REPORT_CHARTS.Stock,
+    ...REPORT_CHARTS['Cash and shifts'],
+    ...REPORT_CHARTS['Customers and credit'],
+    ...REPORT_CHARTS['Imported history'],
+  ])('%s respects scope and reconciles the selected evidence', async (chart) => {
+    await scoped.withTenantDb(org, async (db) => {
+      const input = { chart, preset: 'custom' as const, custom };
+      const report = await readVisualChart(
+        db,
+        branches,
+        'Asia/Karachi',
+        input,
+        new Date('2026-11-26'),
+        org
+      );
+      if (chart === 'stockDay' || chart === 'stockCategory')
+        expect(report.rows.map((r) => r.amount)).toEqual([-450]);
+      else if (chart === 'slowUnits') expect(report.rows.map((r) => r.amount)).toEqual([11]);
+      else if (chart === 'purchaseDay') expect(report.rows.map((r) => r.base)).toEqual([1000]);
+      else expect(report.rows).toEqual([]);
+      for (const row of report.rows) {
+        const details = await readVisualChart(
+          db,
+          branches,
+          'Asia/Karachi',
+          { ...input, bucket: row.key },
+          new Date('2026-11-26'),
+          org
+        );
+        expect(details.rows.reduce((sum, r) => sum + r.amount, 0)).toBe(row.amount);
+        expect(details.rows.reduce((sum, r) => sum + r.base, 0)).toBe(row.base);
+      }
+    });
+  });
+  it('separates uploaded Abuzar summaries from live totals and filters by branch', async () => {
+    const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const dir = await mkdtemp(join(tmpdir(), 'visual-reports-'));
+    try {
+      const file = join(dir, 'summary.json');
+      vi.stubEnv('PHARMACY_IMPORTED_TRADE_FILE', file);
+      vi.stubEnv('PHARMACY_IMPORTED_TRADE_ORGANIZATION_ID', org);
+      vi.stubEnv('PHARMACY_IMPORTED_TRADE_BRANCH_ID', branch);
+      await writeFile(
+        file,
+        JSON.stringify({
+          version: 1,
+          organizationId: org,
+          branchId: branch,
+          lastImportedDay: day,
+          days: [{ date: day, salesMinor: 800, refundsMinor: 40 }],
+        })
+      );
+      await scoped.withTenantDb(org, async (db) => {
+        const input = { chart: 'importedDay' as const, custom, preset: 'custom' as const };
+        const imported = await readVisualChart(
+          db,
+          branches,
+          'Asia/Karachi',
+          input,
+          new Date(),
+          org
+        );
+        expect(imported.coverage).toEqual(custom);
+        expect(imported.rows).toMatchObject([{ amount: 800, base: 40 }]);
+        expect(
+          (
+            await readVisualChart(
+              db,
+              branches,
+              'Asia/Karachi',
+              { ...input, chart: 'importedRate' },
+              new Date(),
+              org
+            )
+          ).rows
+        ).toMatchObject([{ value: reportRatePercent(40, 800) }]);
+        expect(
+          (
+            await readVisualChart(
+              db,
+              [{ id: org + '_other' }],
+              'Asia/Karachi',
+              input,
+              new Date(),
+              org
+            )
+          ).rows
+        ).toEqual([]);
+        expect(
+          (
+            await readVisualChart(
+              db,
+              branches,
+              'Asia/Karachi',
+              { ...input, chart: 'salesDay' },
+              new Date(),
+              org
+            )
+          ).rows
+        ).toMatchObject([{ amount: 1000 }]);
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+  it('reconciles customer credit excluding refunds from collections and restores the RLS branch', async () => {
+    await scoped.withTenantDb(org, async (db) => {
+      await db.$queryRaw`SELECT set_config('app.current_branch_id',${branch},true)`;
+      const patient = await db.pharmacyPatient.create({ data: { displayName: 'Sample patient' } });
+      const customer = await db.pharmacyCustomer.create({
+        data: { patientId: patient.id, displayName: 'Sample customer' },
+      });
+      const account = await db.pharmacyFamilyAccount.create({
+        data: { branchId: branch, payerCustomerId: customer.id, displayName: 'Sample family' },
+      });
+      const member = await db.pharmacyFamilyMember.create({
+        data: { branchId: branch, familyAccountId: account.id, customerId: customer.id },
+      });
+      const common = {
+        familyAccountId: account.id,
+        branchId: branch,
+        actorId: 'cashier',
+        occurredAt: new Date(day + 'T08:00:00Z'),
+      };
+      const charge = await db.pharmacyKhataEvent.create({
+        data: {
+          ...common,
+          memberId: member.id,
+          kind: 'CHARGE',
+          amountMinor: 500,
+          dueAt: new Date('2020-01-01'),
+        },
+      });
+      const payment = await db.pharmacyKhataEvent.create({
+        data: { ...common, kind: 'PAYMENT', amountMinor: 150, settlesChargeId: charge.id },
+      });
+      await db.pharmacyKhataEvent.create({
+        data: {
+          ...common,
+          id: 'khata-refund:' + org,
+          kind: 'PAYMENT',
+          amountMinor: 20,
+          settlesChargeId: charge.id,
+        },
+      });
+      await db.pharmacyKhataEvent.create({
+        data: {
+          ...common,
+          kind: 'DISHONOURED_CHEQUE',
+          amountMinor: 150,
+          settlesChargeId: payment.id,
+        },
+      });
+      const { readKhataAgingMinor } = await import('./reports');
+      const expected = await readKhataAgingMinor(db, [branch]);
+      const saved = org + '_other';
+      await db.$queryRaw`SELECT set_config('app.current_branch_id',${saved},true)`;
+      const query = (chart: 'creditDay' | 'creditCustomer' | 'creditAge') =>
+        readVisualChart(db, branches, 'Asia/Karachi', { chart, preset: 'custom', custom });
+      expect((await query('creditDay')).rows).toMatchObject([{ amount: 500, base: 150 }]);
+      expect((await query('creditCustomer')).rows).toMatchObject([
+        { label: 'Sample family', amount: 500 },
+      ]);
+      expect((await query('creditAge')).rows).toMatchObject([
+        { label: '90 days or more', amount: expected },
+      ]);
+      expect(
+        await db.$queryRaw`SELECT current_setting('app.current_branch_id',true) AS id`
+      ).toEqual([{ id: saved }]);
+    });
+  });
+  it('reconciles posted goods receipt cost and supplier return credit', async () => {
+    await scoped.withTenantDb(org, async (db) => {
+      const at = new Date(day + 'T08:00:00Z');
+      const supplier = await db.pharmacySupplier.create({
+        data: {
+          name: 'Sample supplier',
+          authorized: true,
+          licences: {
+            create: {
+              licenceType: 'DRUG_SALE',
+              licenceNumber: 'DSL',
+              issuingAuthority: 'DRAP',
+              issuedAt: new Date('2025-01-01'),
+              expiresAt: new Date('2028-01-01'),
+              verifiedAt: new Date('2025-01-02'),
+            },
+          },
+        },
+      });
+      const location = await db.pharmacyStockLocation.create({
+        data: { branchId: branch, code: 'TEST', kind: 'STORE', name: 'Test' },
+      });
+      const receipt = await db.pharmacyGoodsReceipt.create({
+        data: {
+          branchId: branch,
+          reference: 'receipt',
+          supplierId: supplier.id,
+          supplierInvoiceRef: 'invoice',
+          supplierInvoiceDate: at,
+          warrantyEvidenceRef: 'evidence',
+          receivedByUserId: 'cashier',
+          receivedAt: at,
+          directPurchase: true,
+          bypassReason: 'Direct purchase',
+          bypassApprovedByUserId: 'owner',
+          bypassApprovedAt: at,
+          lines: {
+            create: {
+              lineNumber: 1,
+              medicineId: medicine,
+              packLevelId: branch + '_pack',
+              batchNumber: 'sample',
+              printedExpiry: new Date('2030-01-01'),
+              expiryPrecision: 'DAY',
+              printedMrpMinor: 100,
+              canonicalUnitsPerPack: 1,
+              receivedPacks: 11,
+              receivedCanonicalUnits: 11,
+              acceptedCanonicalUnits: 11,
+              invoicedPricePerPackMinor: 50,
+              unitCostMinor: 50,
+              stockLocationId: location.id,
+              inventoryLotId: branch + '_lot',
+            },
+          },
+        },
+      });
+      await db.pharmacyGoodsReceipt.update({
+        where: { id: receipt.id },
+        data: { status: 'POSTED', postedAt: at },
+      });
+      const { postGoodsReceiptEntry } = await import('./finance-postings');
+      await postGoodsReceiptEntry(
+        db,
+        { organizationId: org, branchId: branch, actorId: 'cashier' },
+        { goodsReceiptId: receipt.id, at }
+      );
+      const returnNote = await db.pharmacyPurchaseReturn.create({
+        data: {
+          supplierId: supplier.id,
+          branchId: branch,
+          reference: 'return',
+          kind: 'PURCHASE_RETURN',
+          status: 'DISPATCHED',
+          createdByUserId: 'cashier',
+          submittedByUserId: 'cashier',
+          submittedAt: at,
+          dispatchedByUserId: 'cashier',
+          dispatchedAt: at,
+        },
+      });
+      const line = await db.pharmacyPurchaseReturnLine.create({
+        data: {
+          branchId: branch,
+          purchaseReturnId: returnNote.id,
+          lineNumber: 1,
+          inventoryLotId: branch + '_lot',
+          stockLocationId: location.id,
+          quantityUnits: 1,
+          reason: 'Return',
+          returnWindowEndsAt: at,
+          expectedCreditMinor: 50,
+        },
+      });
+      const query = (chart: 'purchaseDay' | 'purchaseSupplier' | 'supplierReturn') =>
+        readVisualChart(db, branches, 'Asia/Karachi', { chart, preset: 'custom', custom });
+      expect((await query('purchaseDay')).rows).toMatchObject([{ amount: 550, base: 1000 }]);
+      expect((await query('purchaseSupplier')).rows).toMatchObject([
+        { amount: 550, label: supplier.name },
+      ]);
+      expect((await query('supplierReturn')).rows).toMatchObject([
+        { amount: line.expectedCreditMinor, label: supplier.name },
+      ]);
+    });
+  });
+  it('shows closed shift variances under both shift and cashier', async () => {
+    await scoped.withTenantDb(org, async (db) => {
+      const { seedDepartments } = await import('@/lib/test-support/departments');
+      await seedDepartments(db, [org], ['LEADERSHIP']);
+      const actor = await db.user.create({
+        data: {
+          email: org + '@example.test',
+          name: 'Test cashier',
+          department: 'LEADERSHIP',
+          title: 'Cashier',
+          role: 'EMPLOYEE',
+          status: 'ACTIVE',
+        },
+      });
+      const scope = { organizationId: org, branchId: branch, actorId: actor.id };
+      await db.pharmacyBranch.update({
+        where: { id: branch },
+        data: { cashShiftsEnabled: true, cashShiftVarianceToleranceMinor: 50 },
+      });
+      const drawer = await db.pharmacyDrawerSession.create({
+        data: {
+          branchId: branch,
+          cashShifts: true,
+          deviceId: 'sample-device',
+          businessDate: new Date(day),
+          openedByActorId: actor.id,
+          openingFloatMinor: 100,
+        },
+      });
+      const shift = await db.pharmacyCashShift.create({
+        data: {
+          branchId: branch,
+          drawerSessionId: drawer.id,
+          deviceId: drawer.deviceId,
+          businessDate: drawer.businessDate,
+          sequence: 1,
+          cashierId: actor.id,
+          openedByActorId: actor.id,
+          openingFloatMinor: 100,
+        },
+      });
+      const { closePharmacyCashShift } = await import('./cash-shifts');
+      const { report } = await closePharmacyCashShift(
+        db,
+        scope,
+        { shiftId: shift.id, countedCashMinor: 90, varianceNote: 'Test' },
+        { actorIsManager: true }
+      );
+      for (const chart of REPORT_CHARTS['Cash and shifts']) {
+        const result = await readVisualChart(db, branches, 'Asia/Karachi', {
+          chart,
+          preset: 'custom',
+          custom,
+        });
+        expect(result.rows).toMatchObject([{ amount: report.varianceMinor }]);
+      }
+    });
+  });
+  it('matches command centre expiry balances and excludes stale stockout signals', async () => {
+    await scoped.withTenantDb(org, async (db) => {
+      const { readExpiryBalances } = await import('./reports');
+      const at = new Date();
+      const location = await db.pharmacyStockLocation.create({
+        data: { branchId: branch, code: 'EXP', name: 'Shelf', kind: 'STORE' },
+      });
+      for (const offset of [15, 45, 75]) {
+        const batch = await db.pharmacyManufacturingBatch.create({
+          data: {
+            medicineId: medicine,
+            batchNumber: 'EXP-' + offset,
+            expiresAt: new Date(at.getTime() + offset * 86400000),
+          },
+        });
+        const lot = await db.pharmacyInventoryLot.create({
+          data: {
+            branchId: branch,
+            manufacturingBatchId: batch.id,
+            packLevelId: branch + '_pack',
+            unitsPerPack: 1,
+            supplierName: 'Test',
+            supplierInvoiceRef: 'EXP-' + offset,
+            unitCostMinor: offset,
+            printedMrpMinor: 100,
+            receivedAt: at,
+          },
+        });
+        await db.pharmacyStockMovement.create({
+          data: {
+            branchId: branch,
+            inventoryLotId: lot.id,
+            stockLocationId: location.id,
+            kind: 'RECEIPT',
+            disposition: 'AVAILABLE',
+            quantityUnits: 10,
+            sealedPackDelta: 10,
+            looseUnitDelta: 0,
+            actorId: 'synthetic',
+            idempotencyKey: lot.id,
+          },
+        });
+      }
+      for (const stale of [true, false]) {
+        const computedAt = new Date(at.getTime() - (stale ? 7200000 : 0));
+        await db.pharmacyStockSignal.create({
+          data: {
+            branchId: branch,
+            medicineId: medicine,
+            kind: 'STOCKOUT',
+            dedupKey: 'test-' + stale,
+            cause: 'Short',
+            ownerUserId: 'fixture',
+            dueAt: at,
+            explanation: 'Shortage',
+            dataWindowStart: computedAt,
+            dataWindowEnd: computedAt,
+            sourceObservedAt: computedAt,
+            computedAt,
+            freshnessSeconds: 3600,
+            confidence: 'EXACT',
+            neededUnits: 3,
+            onHandUnits: 0,
+            inboundUnits: 0,
+          },
+        });
+      }
+      const [expiry] = await readExpiryBalances(db, [branch]);
+      const query = (chart: 'stockExpiry' | 'stockout') =>
+        readVisualChart(db, branches, 'Asia/Karachi', { chart, preset: 'custom', custom });
+      expect((await query('stockExpiry')).rows.map((r) => r.value)).toEqual([
+        expiry.d30,
+        expiry.d60,
+        expiry.d90,
+      ]);
+      expect((await query('stockout')).rows).toMatchObject([{ value: 3 }]);
+    });
+  });
 });

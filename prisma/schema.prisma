@@ -1529,6 +1529,7 @@ model PharmacyKhataEvent {
 
   @@unique([organizationId, branchId, id])
   @@index([organizationId, branchId, familyAccountId, occurredAt])
+  @@index([organizationId, branchId, occurredAt], map: "pharmacy_visual_credit_idx")
   @@map("pharmacy_khata_events")
 }
 
@@ -14730,6 +14731,7 @@ model PharmacyPurchaseReturn {
   @@unique([organizationId, reference], map: "pharmacy_purchase_returns_org_reference_key")
   @@index([organizationId, branchId, status], map: "pharmacy_purchase_returns_org_branch_status_idx")
   @@index([organizationId, supplierId, status], map: "pharmacy_purchase_returns_org_supplier_status_idx")
+  @@index([organizationId, branchId, dispatchedAt], map: "pharmacy_visual_returns_idx")
   @@map("pharmacy_purchase_returns")
 }
 

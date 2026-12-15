@@ -240,7 +240,7 @@ export default async function PharmacyReportsPage({
         <PageHeader
           eyebrow={screenCopy.reports.pharmacyOperations}
           heading={screenCopy.reports.reports}
-          description="Sales, returns and gross profit for your branches."
+          description="Explore activity and compare periods across your branches."
           actions={
             <Link
               className={buttonVariants({ variant: 'outline' })}
@@ -267,6 +267,17 @@ export default async function PharmacyReportsPage({
           />
         ) : (
           <VisualReports
+            access={{
+              ...catalog.visualModules,
+              'Imported history': Boolean(
+                process.env.PHARMACY_IMPORTED_TRADE_FILE &&
+                ctx.organization?.id &&
+                process.env.PHARMACY_IMPORTED_TRADE_ORGANIZATION_ID === ctx.organization.id &&
+                branchResult.branches.some(
+                  (b) => b.id === process.env.PHARMACY_IMPORTED_TRADE_BRANCH_ID
+                )
+              ),
+            }}
             branches={branchResult.branches.map(({ id, name }) => ({ id, name }))}
             initialBranch={branch}
             initialPeriod={initialPeriod}

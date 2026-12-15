@@ -10,7 +10,16 @@ import {
 } from './visual-report-period';
 import { receiptLabel } from './visual-report-receipt';
 import { physicalReturnLines } from './visual-report-returns';
-import { profitFacts } from './visual-profit-query';
+import { readImportedTrade } from './imported-trade';
+import { creditFacts } from './visual-credit-query';
+import {
+  purchaseFacts,
+  cashFacts,
+  stockActivityFacts,
+  stockValueFacts,
+  STOCK_LINE_LIMIT,
+} from './visual-operations-query';
+import { profitFacts, visualDays } from './visual-profit-query';
 import {
   REPORT_CHARTS,
   RANKED_FIGURE_LIMIT,
@@ -31,6 +40,7 @@ type ChartInput = {
   offset?: number;
 };
 type Row = {
+  size?: bigint;
   currencies: string[] | null;
   periodExcluded?: bigint;
   included: bigint;
@@ -41,9 +51,6 @@ type Row = {
   excluded: bigint;
 };
 const sql = Prisma.sql;
-
-// Imported history extension point: a future source supplies separate, labelled series with
-// its own coverage dates. These facts are exclusively live transactions.
 
 function saleFacts(chart: ChartId, zone: string) {
   let key = sql`s."businessDate"::text`;
@@ -65,7 +72,7 @@ function saleFacts(chart: ChartId, zone: string) {
     key = sql`COALESCE(completion."actorId",s."createdByUserId")`;
     label = sql`COALESCE(u.name, 'Unknown cashier')`;
   }
-  const returns = chart === 'returnRate' || chart === 'returnsDay';
+  const returns = chart === 'returnRate' || chart === 'returnsDay' || chart === 'purchaseDay';
   return sql`SELECT ${key} AS key, ${label} AS label, l.id AS ref,
     concat(${receiptLabel}, ' · ',m."productName") AS detail,
     ${returns ? sql`0` : reportSaleLineMinor}::bigint AS amount, ${returns ? reportSaleLineMinor : sql`0`}::bigint AS base, 0 AS excluded
@@ -111,7 +118,8 @@ export async function readVisualChart(
   branches: Branch[],
   timeZone: string | undefined | null,
   input: ChartInput,
-  now = new Date()
+  now = new Date(),
+  organizationId?: string
 ) {
   if (!branches.length) throw new RangeError('A report needs at least one permitted branch.');
   const zone = workspaceTimezone(timeZone);
@@ -137,25 +145,73 @@ export async function readVisualChart(
       .at(-1)!,
   };
   const profit = REPORT_CHARTS.Profit.some((id) => id === input.chart);
-  const facts = profit
-    ? profitFacts(input.chart, windows, branches, zone, input.bucket !== undefined)
-    : chartFacts(input.chart, zone);
+  const { chart } = input;
+  const stockValue = chart === 'stockDay' || chart === 'stockCategory';
+  const purchases = chart === 'purchaseDay' || chart === 'purchaseSupplier';
+  const days = ['stockDay', 'purchaseDay', 'creditDay', 'creditCustomer'].includes(chart)
+    ? visualDays(windows, branches, zone)
+    : [];
+  // A balance is a snapshot, not a flow. When branches are on different business
+  // dates, align their closing points by days back from their own last close. Never
+  // label the last branch to close as the entire business's stock value.
+  if (chart === 'stockDay') {
+    const offsets = new Map(
+      windows.map((w) => [w.id, (Date.parse(period.to) - Date.parse(w.last)) / 86400000])
+    );
+    for (const d of days) d.day = shiftPharmacyDay(d.day, offsets.get(d.id)!);
+  }
+  let coverage: ReportPeriod | null = null;
+  async function selectFacts() {
+    if (profit) return profitFacts(chart, windows, branches, zone, input.bucket !== undefined);
+    if (stockValue) return stockValueFacts(chart, now);
+    if (REPORT_CHARTS.Stock.some((id) => id === chart)) return stockActivityFacts(chart);
+    if (REPORT_CHARTS['Cash and shifts'].some((id) => id === chart)) return cashFacts(chart);
+    if (REPORT_CHARTS['Customers and credit'].some((id) => id === chart))
+      return creditFacts(
+        db,
+        chart,
+        branches.map((b) => b.id),
+        days
+      );
+    if (chart === 'purchaseDay')
+      return sql`${purchaseFacts(chart)} UNION ALL SELECT sales.*,NULL::text AS currency FROM (${saleFacts(chart, zone)}) sales`;
+    if (chart === 'purchaseSupplier' || chart === 'supplierReturn') return purchaseFacts(chart);
+    if (chart === 'importedDay' || chart === 'importedRate') {
+      if (!organizationId) throw new RangeError('Choose an authorized workspace.');
+      const archive = await readImportedTrade(
+        organizationId,
+        branches.map((b) => b.id)
+      );
+      const w = windows.find((w) => w.id === archive?.branchId);
+      const first = archive?.days.map((d) => d.date).sort()[0];
+      if (first && archive) coverage = { from: first, to: archive.lastImportedDay };
+      const rows =
+        archive && w ? archive.days.filter((d) => d.date >= w.first && d.date <= w.last) : [];
+      const rate = chart === 'importedRate';
+      return sql`SELECT date AS key,date AS label,date AS ref,concat('Abuzar daily summary · ',date) AS detail,
+        ${rate ? sql`"refundsMinor"` : sql`"salesMinor"`} AS amount,${rate ? sql`"salesMinor"` : sql`"refundsMinor"`} AS base,0 AS excluded
+        FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS d(date text,"salesMinor" bigint,"refundsMinor" bigint)`;
+    }
+    return chartFacts(chart, zone);
+  }
+  const facts = await selectFacts();
   const drill = input.bucket !== undefined;
   const groups = drill ? sql`ref,detail` : sql`key,label`;
   const rankMargin = input.chart === 'topMargin' || input.chart === 'bottomMargin';
   const ranked = !drill && isRankedChart(input.chart);
   const expanded = ranked && input.allRankedFigures === true;
-  const currencies = profit
-    ? sql`ARRAY_AGG(DISTINCT currency) FILTER(WHERE currency IS NOT NULL)`
-    : sql`NULL::text[]`;
+  const currencies =
+    profit || purchases || stockValue
+      ? sql`ARRAY_AGG(DISTINCT currency) FILTER(WHERE currency IS NOT NULL)`
+      : sql`NULL::text[]`;
   const grouped = sql`SELECT ${drill ? sql`ref AS key,detail AS label` : sql`key,label`},
-    ${currencies} AS currencies, COUNT(*) FILTER (WHERE excluded=0) AS included,
+    ${stockValue ? sql`MAX(size) AS size,` : Prisma.empty} ${currencies} AS currencies, COUNT(*) FILTER (WHERE excluded=0) AS included,
     SUM(amount)::bigint AS amount, SUM(base)::bigint AS base, SUM(excluded)::bigint AS excluded
     FROM facts ${drill ? sql`WHERE key=${input.bucket}` : Prisma.empty} GROUP BY ${groups}`;
   // Rank on the displayed percentage (the same rounding as reportRatePercent), then a stable tie-break.
   const sort = rankMargin
     ? sql`floor(amount::numeric * 10000 / NULLIF(base,0) + 0.5) ${input.chart === 'bottomMargin' ? sql`ASC` : sql`DESC`}, label, key`
-    : sql`amount DESC, label, key`;
+    : sql`amount ${chart === 'slowUnits' ? sql`ASC` : sql`DESC`}, label, key`;
   const result = ranked
     ? sql`, ranked AS (
           SELECT * FROM grouped ${rankMargin ? sql`WHERE included>0 AND base>0` : Prisma.empty}
@@ -176,7 +232,10 @@ export async function readVisualChart(
   );
   const data = await db.$queryRaw<Row[]>(sql`WITH bounds(id, first, stop, start_at, stop_at) AS (
     VALUES ${bounds}
-  ), facts AS (${facts}), grouped AS (${grouped}) ${result}`);
+  ), days AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(days)}::jsonb)
+    AS d(id text,day text,start_at timestamp,stop_at timestamp)), facts AS (${facts}), grouped AS (${grouped}) ${result}`);
+  if (Number(data[0]?.size) > STOCK_LINE_LIMIT)
+    throw new RangeError('Too many stock postings. Choose one branch or an earlier date.');
   // An empty ranking still has one metadata row to disclose excluded lines and currencies.
   const rows = ranked ? data.filter((row) => row.key != null) : data;
   const number = (value: bigint) => {
@@ -186,6 +245,7 @@ export async function readVisualChart(
   };
   return {
     period,
+    coverage: coverage as ReportPeriod | null,
     excludedLines: number(
       data[0]?.periodExcluded ?? rows.reduce((sum, row) => sum + row.excluded, BigInt(0))
     ),

@@ -7,4 +7,10 @@ CREATE INDEX IF NOT EXISTS pharmacy_visual_return_dates_idx
 CREATE INDEX IF NOT EXISTS pharmacy_visual_return_lines_idx
   ON pharmacy_sale_return_lines ("organizationId", "branchId", "returnId");
 
+CREATE INDEX IF NOT EXISTS pharmacy_visual_credit_idx
+  ON pharmacy_khata_events ("organizationId", "branchId", "occurredAt");
+
+CREATE INDEX IF NOT EXISTS pharmacy_visual_returns_idx
+  ON pharmacy_purchase_returns ("organizationId", "branchId", "dispatchedAt");
+
 COMMIT;
