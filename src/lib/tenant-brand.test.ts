@@ -59,6 +59,14 @@ describe('tenant brand hover tokens (DEV-51)', () => {
     expect(tokens['--accent-brand-hover']!.toUpperCase()).not.toBe(accent.toUpperCase());
   });
 
+  it('keeps the light label on a darker hover fill for a coral tenant primary', () => {
+    expect(tenantBrandTokens(brand('#bd3f2a', null))).toMatchObject({
+      '--primary-foreground': '#FFFCF6',
+      '--primary-hover': '#9B3422',
+    });
+    expect(tenantBrandTokens(brand('#bd3f2a', null), 'dark')).not.toHaveProperty('--primary-hover');
+  });
+
   it('moves away from the label colour so hover contrast never drops', () => {
     // Dark brand under a light label darkens; light brand under a dark label lightens.
     expect(brandHoverColor('#246B5A')).toBe('#1E584A');
