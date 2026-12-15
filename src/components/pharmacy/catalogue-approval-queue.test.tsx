@@ -5,6 +5,7 @@ const m = vi.hoisted(() => ({
   queue: {
     data: [] as unknown[],
     isPending: false,
+    refetch: vi.fn(),
     error: null as null | { message: string },
   },
   search: {
@@ -13,10 +14,15 @@ const m = vi.hoisted(() => ({
     error: null,
   },
   access: {
+    isPending: false,
+    isFetching: false,
+    refetch: vi.fn(),
+    error: null as null | { message: string },
     data: { canEdit: true, canDecide: true, ownerPinApproval: false, isOwner: false } as
       | undefined
       | { canEdit: boolean; canDecide: boolean; ownerPinApproval: boolean; isOwner: boolean },
   },
+  queueOptions: undefined as undefined | { enabled?: boolean; retry?: boolean },
   selfApproval: {
     data: { canSelfApprove: false, reviewers: [] as string[] } as
       undefined | { canSelfApprove: boolean; reviewers: string[] },
@@ -42,7 +48,12 @@ vi.mock('@/lib/trpc', () => ({
       },
     }),
     pharmacyMedicine: {
-      catalogueEdits: { useQuery: () => m.queue },
+      catalogueEdits: {
+        useQuery: (_input: undefined, options: { enabled?: boolean; retry?: boolean }) => {
+          m.queueOptions = options;
+          return m.queue;
+        },
+      },
       catalogueQueueAccess: { useQuery: () => m.access },
       catalogueSelfApproval: {
         useQuery: (_input: undefined, options: { enabled?: boolean }) => {
@@ -74,6 +85,10 @@ beforeEach(() => {
   m.approvalMode.data = { required: false };
   m.queue.isPending = false;
   m.queue.error = null;
+  m.queueOptions = undefined;
+  m.access.isPending = false;
+  m.access.isFetching = false;
+  m.access.error = null;
   m.decide.isPending = false;
   m.decide.error = null;
   m.selfApproval.data = { canSelfApprove: false, reviewers: [] };
@@ -95,6 +110,7 @@ describe('DEV-19 catalog queue permissions', () => {
   it('hides the decision controls from an editor without the review permission and says why', () => {
     m.access.data = { canEdit: true, canDecide: false, ownerPinApproval: false, isOwner: false };
     render(<CatalogueApprovalQueue />);
+    expect(m.queueOptions).toMatchObject({ enabled: true, retry: false });
     expect(screen.getByRole('heading', { name: 'Fixture lotion' })).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Approve edit' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Reject edit' })).toBeNull();
@@ -113,6 +129,7 @@ describe('DEV-19 catalog queue permissions', () => {
   it('lets a reviewer who cannot edit decide without offering the edit form', () => {
     m.access.data = { canEdit: false, canDecide: true, ownerPinApproval: false, isOwner: false };
     render(<CatalogueApprovalQueue />);
+    expect(m.queueOptions).toMatchObject({ enabled: true });
     expect(screen.getByRole('button', { name: 'Approve edit' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Reject edit' })).toBeEnabled();
     expect(screen.queryByRole('button', { name: 'Submit edit for review' })).toBeNull();
@@ -120,9 +137,60 @@ describe('DEV-19 catalog queue permissions', () => {
   });
   it('offers no controls until the permissions are known', () => {
     m.access.data = undefined;
-    render(<CatalogueApprovalQueue />);
+    m.access.isPending = true;
+    const view = render(<CatalogueApprovalQueue />);
+    expect(m.queueOptions).toMatchObject({ enabled: false });
+    expect(screen.getByRole('status')).toHaveTextContent('Checking catalog permission');
+    expect(screen.queryByRole('article')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Approve edit' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Submit edit for review' })).toBeNull();
+    m.access.isPending = false;
+    view.rerender(<CatalogueApprovalQueue />);
+    expect(m.queueOptions).toMatchObject({ enabled: false });
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.queryByRole('article')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+  it.each([
+    { canEdit: false, canDecide: false, ownerPinApproval: false, isOwner: false },
+    { canEdit: false, canDecide: true, ownerPinApproval: true, isOwner: true },
+  ])(
+    'requires reviewer or editor access even when ownerPinApproval=$ownerPinApproval',
+    (access) => {
+      m.access.data = access;
+      m.queue.isPending = true;
+      render(<CatalogueApprovalQueue />);
+      expect(m.queueOptions).toMatchObject({ enabled: false });
+      expect(m.selfApprovalOptions).toMatchObject({ enabled: false });
+      expect(screen.getByText(/Your role cannot open the catalog queue/)).toBeVisible();
+      expect(screen.queryByRole('status')).toBeNull();
+      expect(screen.queryByRole('article')).toBeNull();
+      expect(screen.queryByRole('button')).toBeNull();
+    }
+  );
+  it('keeps focus during a background refresh but hides cached edits if access fails', () => {
+    m.access.data = { canEdit: true, canDecide: true, ownerPinApproval: true, isOwner: true };
+    const view = render(<CatalogueApprovalQueue />);
+    expect(m.queueOptions).toMatchObject({ enabled: true });
+    expect(screen.getByText('Reviewed lotion')).toBeVisible();
+    const pin = screen.getByLabelText('Solo owner PIN (for self-approval)');
+    pin.focus();
+    m.access.isFetching = true;
+    view.rerender(<CatalogueApprovalQueue />);
+    expect(m.queueOptions).toMatchObject({ enabled: true });
+    expect(pin).toHaveFocus();
+    m.access.isFetching = false;
+    m.access.error = { message: 'Cannot check catalog permission.' };
+    view.rerender(<CatalogueApprovalQueue />);
+    expect(m.queueOptions).toMatchObject({ enabled: false });
+    expect(m.selfApprovalOptions).toMatchObject({ enabled: false });
+    expect(screen.getByRole('alert')).toHaveTextContent('Cannot check catalog permission.');
+    expect(screen.queryByRole('article')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Submit edit for review' })).toBeNull();
+    expect(screen.queryByLabelText('Solo owner PIN (for self-approval)')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(m.access.refetch).toHaveBeenCalledOnce();
+    expect(m.queue.refetch).not.toHaveBeenCalled();
   });
 });
 describe('DEV-766 catalog approval queue', () => {
@@ -354,6 +422,7 @@ describe('DEV-766 catalog approval queue', () => {
     expect(m.invalidate).toHaveBeenCalledOnce();
   });
   it('distinguishes loading, empty and permission-denied states', () => {
+    const cached = m.queue.data;
     m.queue.data = [];
     m.queue.isPending = true;
     const view = render(<CatalogueApprovalQueue />);
@@ -365,11 +434,16 @@ describe('DEV-766 catalog approval queue', () => {
     m.queue.error = {
       message: 'Catalog administration permission required.',
     };
+    m.queue.data = cached;
     view.rerender(<CatalogueApprovalQueue />);
     expect(screen.getByRole('alert')).toHaveTextContent(
       'Catalog administration permission required.'
     );
     expect(screen.queryByText('No catalog edits are awaiting review.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('article')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Submit edit for review' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(m.queue.refetch).toHaveBeenCalledOnce();
   });
 });
 
