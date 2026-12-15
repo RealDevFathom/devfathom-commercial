@@ -545,6 +545,7 @@ export const navigation: NavItem[] = [
     href: '/pharmacy/settings/counters',
     icon: MonitorSmartphone,
     adminOnly: true,
+    memberCapabilities: ['admin:access'],
     group: 'Pharmacy',
     module: 'pharmacy-counter',
   },

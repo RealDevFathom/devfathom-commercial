@@ -1,6 +1,7 @@
 import { canAccessPharmacyFinance } from '@/lib/pharmacy/finance-access';
 import { reachedBranchIds } from '@/lib/pharmacy/finance-branch-reach';
 import { hasModule } from '@/lib/entitlements';
+import { isSupportSessionActor } from '@/lib/tenancy/support-session-rule';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { can, subjectFromSession } from '@/lib/abac';
@@ -19,6 +20,7 @@ import { canAccessPharmacyCounter, canClosePharmacyDay } from './pharmacy-sales'
  * - `pharmacy:dispense` — the pharmacist queue and substitution evidence.
  * - `reports:operational` — the pharmacy reports command centre: the grant
  *   itself, or a Manager's reports for their assigned branches (DEV-505).
+ * - `admin:access` — offline receipt history in Counter computers, outside support sessions.
  * - `pharmacy:counter` — the counter's capability family and active branch scope.
  * - `pharmacy:close` — the day-close console, answered by the procedures' own
  *   close gate for some branch (an administrator, a member granted
@@ -37,6 +39,7 @@ export const PHARMACY_NAVIGATION_CAPABILITIES = [
   'pharmacy:dispense',
   CATALOGUE_REVIEW_ACTION,
   'reports:operational',
+  'admin:access',
   'pharmacy:counter',
   'pharmacy:orders',
   'pharmacy:close',
@@ -85,6 +88,11 @@ export const pharmacyAccessRouter = router({
             const { granted, branches } = await pharmacyReportAccessDetail(ctx);
             allowed = branches === 'ALL' || branches.length > 0;
             reportsGranted = granted && allowed;
+          } else if (capability === 'admin:access') {
+            allowed =
+              !isSupportSessionActor(ctx) &&
+              hasModule(ctx.entitlements, 'pharmacy-counter') &&
+              (await can(subject, capability, undefined, options));
           } else if (capability === 'finance:read') {
             allowed =
               hasModule(ctx.entitlements, 'pharmacy-finance') &&

@@ -48,7 +48,12 @@ import { PHARMACY_NAVIGATION_CAPABILITIES, pharmacyAccessRouter } from './pharma
 
 const db = {};
 
-function caller(user: { id: string; role: string } = { id: 'cashier', role: 'EMPLOYEE' }) {
+function caller(
+  user: { id: string; role: string; isSupportSession?: boolean } = {
+    id: 'cashier',
+    role: 'EMPLOYEE',
+  }
+) {
   return pharmacyAccessRouter.createCaller({
     db,
     entitlements: {
@@ -135,6 +140,25 @@ describe('#979 pharmacy rail capability read', () => {
     expect(asked).not.toContain('pharmacy:close');
     expect(mocks.counterAccess).toHaveBeenCalledTimes(1);
     expect(mocks.closeAccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers admin:access to a granted employee outside support sessions', async () => {
+    mocks.can.mockImplementation(async (_, action) => action === 'admin:access');
+    const user = { id: 'reader', role: 'EMPLOYEE' };
+    expect((await caller(user).navigation()).capabilities).toEqual(['admin:access']);
+    const support = caller({ ...user, isSupportSession: true });
+    expect((await support.navigation()).capabilities).not.toContain('admin:access');
+  });
+
+  it('withholds admin:access from navigation without the counter module', async () => {
+    const { hasModule } = await import('@/lib/entitlements');
+    vi.mocked(hasModule).mockImplementation((_, key) => key !== 'pharmacy-counter');
+    mocks.can.mockImplementation(async (_, action) => action === 'admin:access');
+    try {
+      expect((await caller().navigation()).capabilities).not.toContain('admin:access');
+    } finally {
+      vi.mocked(hasModule).mockReturnValue(true);
+    }
   });
 
   it('advertises Counter only when the counter server guard authorizes access', async () => {
