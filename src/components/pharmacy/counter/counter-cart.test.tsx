@@ -497,26 +497,62 @@ describe('DEV-977B (Counter v2, A1) quantity, unit and removal on the bill line'
     cleanup();
   });
 
-  it('takes a typed quantity on Enter, ignores a blank or zero, and removes at one with minus', () => {
+  it.each(['', '0', '-2', '1.5', '12a', '1e2', ' 12', '12345', '00001'])(
+    'rejects a malformed or oversized quantity "%s" without converting it to a sale',
+    (value) => {
+      const controls = renderLine(editable());
+      const input = screen.getByLabelText('Quantity: Synthetic tablet');
+      fireEvent.change(input, { target: { value } });
+      expect(input).toHaveValue(value);
+      fireEvent.keyDown(input, { key: 'Enter' });
+      fireEvent.blur(input);
+      expect(input).toHaveValue('2');
+      expect(input).toHaveAccessibleDescription(/Quantity unchanged/);
+      expect(screen.getByRole('alert')).toHaveTextContent('1 to 9999');
+      expect(controls.onChange).not.toHaveBeenCalled();
+      expect(controls.onRemove).not.toHaveBeenCalled();
+      cleanup();
+    }
+  );
+
+  it('keeps the recorded quantity until confirmed and never repeats Enter on blur', () => {
     const controls = renderLine(editable({ quantity: 1, canonicalUnits: 10 }));
     const input = screen.getByLabelText('Quantity: Synthetic tablet');
-    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.change(input, { target: { value: '12' } });
     fireEvent.keyDown(input, { key: 'Enter' });
-    expect(controls.onChange).not.toHaveBeenCalled();
     expect(input).toHaveValue('1');
-    fireEvent.change(input, { target: { value: '0' } });
-    fireEvent.keyDown(input, { key: 'Enter' });
-    expect(controls.onChange).not.toHaveBeenCalled();
-    expect(input).toHaveValue('1');
-    fireEvent.change(input, { target: { value: '12a' } });
-    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.blur(input);
     expect(controls.onChange).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ saleLineId: 'line-a' }),
-      expect.objectContaining({ quantity: 12 })
+      { kind: 'STRIP', packLevelId: 'pack-strip', canonicalUnitsPerSaleUnit: 10, quantity: 12 }
     );
-    // At one, minus takes the line off the bill.
+    // At one, minus still takes the line off the bill.
     fireEvent.click(screen.getByRole('button', { name: '− Synthetic tablet' }));
     expect(controls.onRemove).toHaveBeenCalledTimes(1);
+    cleanup();
+  });
+
+  it('validates on blur, clears errors on edit, and cancels an unfinished change on Escape', () => {
+    const controls = renderLine(editable());
+    const input = screen.getByLabelText('Quantity: Synthetic tablet');
+    fireEvent.change(input, { target: { value: '1.5' } });
+    fireEvent.blur(input);
+    expect(input).toHaveValue('2');
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+    fireEvent.change(input, { target: { value: '3' } });
+    expect(input).not.toHaveAttribute('aria-invalid');
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    fireEvent.blur(input);
+    expect(input).toHaveValue('2');
+    expect(controls.onChange).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: '9999' } });
+    fireEvent.blur(input);
+    expect(controls.onChange).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ saleLineId: 'line-a' }),
+      expect.objectContaining({ quantity: 9999 })
+    );
+    expect(input).toHaveValue('2');
     cleanup();
   });
 
