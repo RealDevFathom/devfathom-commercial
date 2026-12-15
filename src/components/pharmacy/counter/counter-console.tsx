@@ -1516,6 +1516,7 @@ function ScopedPharmacyCounterConsole({
    * really was signed.
    */
   const alerts = useMemo(() => {
+    const at = new Date();
     const lines: CounterAlertLine[] = (cart?.lines ?? []).map((line) => {
       // DEV-629: a non-controlled line is covered only by the prescription the server attached
       // to it, because that is what settlement checks; a controlled line keeps its register gate.
@@ -1558,13 +1559,16 @@ function ScopedPharmacyCounterConsole({
             }
           : null,
         requestedCanonicalUnits: line.canonicalUnits,
-        nearestSafeExpiry: line.allocations[0]?.expiresAt
-          ? new Date(line.allocations[0].expiresAt)
-          : null,
+        // The cart returns allocations in ID order, so the first lot may expire later.
+        nearestSafeExpiry: line.allocations.reduce<Date | null>((soonest, { expiresAt }) => {
+          if (!expiresAt) return soonest;
+          const expiry = new Date(expiresAt);
+          return expiry > at && (!soonest || expiry < soonest) ? expiry : soonest;
+        }, null),
         discountMinor: line.discountMinor,
       };
     });
-    return counterAlertsFor(lines, { at: new Date(), timeZone: workspaceZone, pharmacistCheckOff });
+    return counterAlertsFor(lines, { at, timeZone: workspaceZone, pharmacistCheckOff });
   }, [cart, patient, workspaceZone, pharmacistCheckOff]);
 
   const packBlocked = cart?.lines.some((line) => line.packCheckBlocked) === true;
