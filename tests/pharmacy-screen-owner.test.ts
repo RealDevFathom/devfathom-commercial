@@ -94,15 +94,15 @@ describe('production screen network checks', () => {
   });
   it.each([
     ['document navigation', { resourceType: () => 'document' }],
-    ['current screen', { url: () => page + '?_rsc=segment' }],
+    ['current screen', { url: (): string => page + '?_rsc=segment' }],
     ['data request', { url: () => app + '/api/trpc/pharmacySales.refundAccess?_rsc=segment' }],
     ['required route read', { headers: () => ({ rsc: '1' }) }],
     ['missing RSC marker', { url: () => app + '/dashboard' }],
     ['form submission', { method: () => 'POST' }],
-    ['another origin', { url: () => 'https://example.invalid/dashboard?_rsc=segment' }],
-    ['network error', { failure: () => ({ errorText: 'net::ERR_FAILED' }) }],
+    ['another origin', { url: (): string => 'https://example.invalid/dashboard?_rsc=segment' }],
+    ['network error', { failure: (): { errorText: string } => ({ errorText: 'net::ERR_FAILED' }) }],
     ['access denied', { failure: () => ({ errorText: 'net::ERR_ACCESS_DENIED' }) }],
-    ['HTTP response', { failure: () => null }],
+    ['HTTP response', { failure: (): null => null }],
   ] as const)('keeps %s visible to the screen assertions', (_, change) => {
     expect(canceledRoutePrefetch(page, { ...prefetch, ...change })).toBe(false);
   });
