@@ -122,21 +122,27 @@ export function CatalogueApprovalQueue({ reviewerView = false }: { reviewerView?
   const [decisionNotice, setDecisionNotice] = useState('');
   // DEV-961: the owner's own approval follows the "Authenticator for approvals" setting.
   const ownApproval = useOwnerSelfApprovalCopy();
-  const search = trpc.pharmacyMedicine.search.useQuery(
-    { query: query || ' ', limit: 25 },
-    { enabled: query.trim().length > 1, retry: false }
-  );
-  const utils = trpc.useUtils();
-  const queue = trpc.pharmacyMedicine.catalogueEdits.useQuery(undefined, {
-    retry: false,
-  });
-  // DEV-19: show only the controls the server will accept for this member.
   const access = trpc.pharmacyMedicine.catalogueQueueAccess.useQuery(undefined, {
     retry: false,
   });
-  const canEdit = access.data?.canEdit === true;
-  const canDecide = access.data?.canDecide === true;
-  const ownerPinApproval = access.data?.ownerPinApproval === true;
+  // A failed refresh can retain cached permissions. Keep the form mounted during
+  // ordinary background refreshes, but only a successful access result admits it.
+  const permission = access.isPending || access.error ? undefined : access.data;
+  const canEdit = permission?.canEdit === true;
+  // The solo owner fallback allows decisions. That owner reads the queue as an editor.
+  const canRead =
+    canEdit || (permission?.canDecide === true && permission?.ownerPinApproval === false);
+  const canDecide = canRead && permission?.canDecide === true;
+  const ownerPinApproval = permission?.ownerPinApproval === true;
+  const search = trpc.pharmacyMedicine.search.useQuery(
+    { query: query || ' ', limit: 25 },
+    { enabled: canEdit && query.trim().length > 1, retry: false }
+  );
+  const utils = trpc.useUtils();
+  const queue = trpc.pharmacyMedicine.catalogueEdits.useQuery(undefined, {
+    enabled: canRead,
+    retry: false,
+  });
   // DEV-976: whether this member may approve their own edits, and who else can, decided on the
   // server by the same rule as the approval itself.
   const selfApproval = trpc.pharmacyMedicine.catalogueSelfApproval.useQuery(undefined, {
@@ -182,6 +188,39 @@ export function CatalogueApprovalQueue({ reviewerView = false }: { reviewerView?
       await utils.pharmacyMedicine.catalogueEdits.invalidate();
     },
   });
+  // A disabled query may still hold previous results or remain pending indefinitely.
+  if (!canRead || queue.error) {
+    const request = canRead ? queue : access;
+    return (
+      <SectionCard title="Catalog edits awaiting approval" titleLevel={2}>
+        {request.error ? (
+          <>
+            <p role="alert" className="mb-2 text-destructive">
+              {request.error.message}
+            </p>
+            <Button
+              type="button"
+              size="touch"
+              variant="outline"
+              disabled={request.isFetching}
+              onClick={() => void request.refetch()}
+            >
+              Try again
+            </Button>
+          </>
+        ) : access.isPending ? (
+          <p role="status" className="text-sm text-text-muted">
+            Checking catalog permission…
+          </p>
+        ) : (
+          <p className="text-sm text-text-muted">
+            Your role cannot open the catalog queue. Ask a catalog editor to submit the change or a
+            catalog reviewer to decide it.
+          </p>
+        )}
+      </SectionCard>
+    );
+  }
   return (
     <SectionCard title="Catalog edits awaiting approval" titleLevel={2}>
       <p className="mb-4 text-sm text-text-muted">{ownApproval.catalogueIntro}</p>
@@ -287,11 +326,6 @@ export function CatalogueApprovalQueue({ reviewerView = false }: { reviewerView?
         </div>
       ) : null}
       {queue.isPending ? <p role="status">Loading catalog edits…</p> : null}
-      {queue.error ? (
-        <p role="alert" className="text-destructive">
-          {queue.error.message}
-        </p>
-      ) : null}
       {decide.error ? (
         <p role="alert" className="mb-4 text-destructive">
           <PinAwareMessage message={decide.error.message} />
@@ -302,7 +336,7 @@ export function CatalogueApprovalQueue({ reviewerView = false }: { reviewerView?
           {decisionNotice}
         </p>
       ) : null}
-      {!queue.isPending && !queue.error && queue.data?.length === 0 ? (
+      {!queue.isPending && queue.data?.length === 0 ? (
         <p className="text-sm text-text-muted">No catalog edits are awaiting review.</p>
       ) : null}
       {reviewerView && <ReviewerApprovedImport />}
