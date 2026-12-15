@@ -669,6 +669,60 @@ describe('family Khata tender', () => {
     balanceMinor: 500,
     creditLimitMinor: 1000,
   };
+  it.each([{ code: 'FORBIDDEN' }, { httpStatus: 403 }])(
+    'explains a denied Khata lookup (%j) without offering signup or payment',
+    async (data) => {
+      const { props } = setup({
+        loadKhataAccounts: vi.fn().mockRejectedValue({ data }),
+        signUpKhata: vi.fn(),
+      });
+      chooseTender('KHATA');
+      const message =
+        "You don't have access to Khata accounts. Ask a manager or owner to check your access.";
+      expect(await screen.findByRole('alert')).toHaveTextContent(message);
+      expect(screen.queryByText(/Refresh the bill and retry/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Choose a family Khata account before/)).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Open Khata account' })).not.toBeInTheDocument();
+      const take = screen.getByRole('button', { name: 'Take payment' });
+      expect(take).toBeDisabled();
+      expect(take).toHaveAccessibleDescription(expect.stringContaining(message));
+      expect(props.onTender).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps the Khata retry message for a network failure, regardless of error text', async () => {
+    setup({
+      loadKhataAccounts: vi.fn().mockRejectedValue(new Error('Network error (403 FORBIDDEN)')),
+    });
+    chooseTender('KHATA');
+    const message = 'Khata accounts could not be loaded. Refresh the bill and retry.';
+    expect(await screen.findByRole('alert')).toHaveTextContent(message);
+    const take = screen.getByRole('button', { name: 'Take payment' });
+    expect(take).toBeDisabled();
+    expect(take).toHaveAccessibleDescription(expect.stringContaining(message));
+  });
+
+  it('ignores a late Khata denial after a newer lookup succeeds', async () => {
+    let refuse!: (error: unknown) => void;
+    const pending = new Promise<never>((_, reject) => {
+      refuse = reject;
+    });
+    const { props, rerender } = setup({
+      balanceMinor: 250,
+      loadKhataAccounts: () => pending,
+    });
+    chooseTender('KHATA');
+    expect(screen.getByText('Loading Khata ledger…')).toBeVisible();
+    rerender(<CounterTenderPanel {...props} loadKhataAccounts={async () => [account]} />);
+    await screen.findByText(/Ledger balance/);
+    await act(async () => {
+      refuse({ data: { code: 'FORBIDDEN' } });
+      await pending.catch(() => undefined);
+    });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Take payment' })).toBeEnabled();
+  });
+
   it('blocks over-limit payment until an owner or manager gives a reason and re-enters their password', async () => {
     const reauthenticateOwner = vi.fn().mockResolvedValue(undefined);
     const { props } = setup({
