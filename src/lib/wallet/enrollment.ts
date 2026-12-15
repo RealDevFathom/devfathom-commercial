@@ -176,7 +176,21 @@ export async function verifyEnrollment(input: {
     >`SELECT id FROM restaurant_wallet_tenant_config WHERE "organizationId"=${input.organizationId} AND enabled FOR SHARE`;
     if (!allowed) return null;
     await db.$queryRaw`SELECT id FROM restaurant_wallet_enrollment_attempts WHERE id=${input.attemptId} FOR UPDATE`;
-    const attempt = await db.walletEnrollmentAttempt.findUnique({ where: { id: input.attemptId } });
+    const attempt = await db.walletEnrollmentAttempt.findUnique({
+      where: { id: input.attemptId },
+      select: {
+        id: true,
+        branchId: true,
+        pharmacyBranchId: true,
+        linkId: true,
+        identifierKind: true,
+        normalizedValue: true,
+        otpHash: true, // Used only by otpMatches below.
+        consumedAt: true,
+        expiresAt: true,
+        failedAttempts: true,
+      },
+    });
     if (
       !attempt ||
       attempt.branchId !== link.branchId ||
@@ -216,7 +230,10 @@ export async function verifyEnrollment(input: {
             input.cardCode
           );
           if (!issued) return null;
-          await tx.walletEnrollmentAttempt.delete({ where: { id: attempt.id } });
+          await tx.walletEnrollmentAttempt.delete({
+            where: { id: attempt.id },
+            select: { id: true },
+          });
           return { ...issued, phone: attempt.normalizedValue, phoneJoin: true };
         }
         if (!link.branchId || attempt.identifierKind === 'WALLET') return null;
@@ -304,7 +321,7 @@ export async function verifyEnrollment(input: {
               idempotencyKey,
             },
           }),
-          tx.walletEnrollmentAttempt.delete({ where: { id: attempt.id } }),
+          tx.walletEnrollmentAttempt.delete({ where: { id: attempt.id }, select: { id: true } }),
         ]);
         return {
           passes: serials,

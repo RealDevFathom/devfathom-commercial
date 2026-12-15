@@ -24,7 +24,7 @@ const migration = readFileSync(
 
   beforeAll(async () => {
     await client.connect();
-    await client.query(`CREATE SCHEMA ${schema}; SET search_path TO ${schema};
+    await client.query(`CREATE SCHEMA "${schema}"; SET search_path TO "${schema}";
       CREATE TABLE organizations (id text PRIMARY KEY, status text NOT NULL, timezone text);`);
     await client.query(migration);
     // Idempotent: a second run changes nothing and does not fail.
@@ -36,13 +36,16 @@ const migration = readFileSync(
       CREATE POLICY organization_isolation ON organizations
         USING (current_setting('app.is_platform_admin', true) = 'true' OR id = NULLIF(current_setting('app.current_organization_id', true), ''))
         WITH CHECK (current_setting('app.is_platform_admin', true) = 'true' OR id = NULLIF(current_setting('app.current_organization_id', true), ''));
-      CREATE ROLE ${runtimeRole} NOLOGIN NOSUPERUSER NOBYPASSRLS;
-      GRANT USAGE ON SCHEMA ${schema} TO ${runtimeRole};
-      GRANT SELECT, INSERT, UPDATE ON organizations TO ${runtimeRole};`);
+      CREATE ROLE "${runtimeRole}" NOLOGIN NOSUPERUSER NOBYPASSRLS;
+      -- PostgreSQL 16 lets the owner create a role without being able to assume it.
+      -- Permit SET ROLE only for this fixture. Dropping the role removes the membership.
+      GRANT "${runtimeRole}" TO CURRENT_USER WITH SET TRUE, INHERIT FALSE;
+      GRANT USAGE ON SCHEMA "${schema}" TO "${runtimeRole}";
+      GRANT SELECT, INSERT, UPDATE ON organizations TO "${runtimeRole}";`);
   });
   afterAll(async () => {
-    await client.query(`DROP SCHEMA ${schema} CASCADE`);
-    await client.query(`DROP ROLE IF EXISTS ${runtimeRole}`);
+    await client.query(`DROP SCHEMA "${schema}" CASCADE`);
+    await client.query(`DROP ROLE IF EXISTS "${runtimeRole}"`);
     await client.end();
   });
 
@@ -50,7 +53,7 @@ const migration = readFileSync(
   async function asTenantRuntime(organizationId: string, statement: string) {
     await client.query('BEGIN');
     try {
-      await client.query(`SET LOCAL ROLE ${runtimeRole}`);
+      await client.query(`SET LOCAL ROLE "${runtimeRole}"`);
       await client.query(`SELECT set_config('app.is_platform_admin', 'false', true)`);
       await client.query(`SELECT set_config('app.current_organization_id', $1, true)`, [
         organizationId,

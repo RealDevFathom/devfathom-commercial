@@ -39,6 +39,8 @@ export async function branchPoster(
   const carrier = pharmacy ? { pharmacyBranchId: branchId } : { branchId };
   const existing = await db.walletEnrollmentLink.findFirst({
     where: { organizationId, ...carrier, phoneJoin: true, active: true },
+    // Compare the stored verifier only to decide whether a reprint needs a new hash.
+    select: { id: true, tokenHash: true },
   });
   const id = existing?.id ?? randomUUID(),
     token = posterToken(id),

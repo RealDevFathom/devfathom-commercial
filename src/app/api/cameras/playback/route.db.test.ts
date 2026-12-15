@@ -221,19 +221,24 @@ describe.skipIf(!url)('recorded moments on disposable PostgreSQL, synthetic reco
     expect(response.headers.get('cache-control')).toContain('no-store');
     expect(response.status).toBe(200);
     expect(mocks.recordings).toHaveBeenCalledWith(
-      expect.objectContaining({
+      {
         organizationId,
         branchId,
         cameraId: till,
         gatewayId,
+        baseUrl: 'https://upstream.example.test/',
         vertical: 'pharmacy',
-      }),
+      },
       at
     );
     const data = await response.formData();
-    expect(JSON.parse(String(data.get('moment')))).toMatchObject({
+    expect(JSON.parse(String(data.get('moment')))).toEqual({
       at: at.toISOString(),
       cameraId: till,
+      choices: [
+        { id: till, name: 'Till' },
+        { id: counter, name: 'Counter' },
+      ],
       timeZone: 'Asia/Karachi',
       offset: 9,
       seconds: 90,
@@ -367,14 +372,20 @@ describe.skipIf(!url)('recorded moments on disposable PostgreSQL, synthetic reco
       vertical,
       enabledModules: ['restaurant-integrations', 'audit'],
     });
-    expect((await post({ source: 'audit', id: entry })).status).toBe(200);
+    const response = await post({ source: 'audit', id: entry });
+    expect(response.status).toBe(200);
+    const moment = (await response.formData()).get('moment');
+    expect(JSON.parse(String(moment)).choices).toEqual([{ id: counter, name: 'Counter' }]);
+    expect(moment).not.toMatch(/upstream|private-path|internal|gatewaySecretHash/);
     expect(mocks.recordings).toHaveBeenCalledWith(
-      expect.objectContaining({
+      {
         organizationId: org,
         branchId: branch,
         cameraId: counter,
+        gatewayId,
+        baseUrl: 'https://upstream.example.test/',
         vertical: 'restaurant',
-      }),
+      },
       at
     );
     expect((await post({ source: 'audit', id: audit })).status).toBe(403);

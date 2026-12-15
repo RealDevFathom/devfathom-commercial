@@ -187,6 +187,7 @@ export async function deliverWalletUpdates(
           tx.walletPass.update({
             where: { id: row.passId },
             data: { lastPushedBalance: row.balance, lastPushedAt: now },
+            select: { id: true },
           }),
         ])
       );

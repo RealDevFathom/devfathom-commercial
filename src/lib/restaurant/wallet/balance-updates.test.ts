@@ -42,7 +42,10 @@ describe('wallet balance updates', () => {
       expect.objectContaining({ data: expect.objectContaining({ status: 'SENT' }) })
     );
     expect(passUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ lastPushedBalance: 42 }) })
+      expect.objectContaining({
+        data: expect.objectContaining({ lastPushedBalance: 42 }),
+        select: { id: true },
+      })
     );
   });
 
