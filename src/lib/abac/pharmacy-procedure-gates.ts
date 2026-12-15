@@ -1629,6 +1629,14 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     gate: 'meta PROCUREMENT -> pharmacy:procurement; lib requireOrganizationPurchaser: owner or organization-wide central purchasing grant',
     lines: ['receive-stock/central-purchasing'],
   },
+  'pharmacyPurchasing.draftCentralTransfer': {
+    gate: 'meta PROCUREMENT -> pharmacy:procurement; both assigned branches + lib requireOrganizationPurchaser: owner or organization-wide central purchasing grant',
+    lines: ['receive-stock/central-purchasing'],
+  },
+  'pharmacyPurchasing.suggestCentralTransfer': {
+    gate: 'meta PROCUREMENT -> pharmacy:procurement; both assigned branches + lib requireOrganizationPurchaser: owner or organization-wide central purchasing grant',
+    lines: ['receive-stock/central-purchasing'],
+  },
   'pharmacyPurchasing.allocateSupplierCredit': {
     gate: 'meta PROCUREMENT_AND_FINANCE -> pharmacy:procurement AND reports:financial (assigned branch)',
     lines: [
