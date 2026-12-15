@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { dashboardPeriodInput } from '@/lib/pharmacy/dashboard-period';
 import { readDashboardTrade } from '@/lib/pharmacy/dashboard-trade';
 import { readDashboardApprovals } from '../pharmacy-dashboard-approvals';
@@ -42,11 +43,7 @@ import {
   readPharmacyDailyWorkPack,
   validateDailyWorkPackInput,
 } from '@/lib/pharmacy/daily-work-pack';
-import {
-  PHARMACY_WIDGET_KEYS,
-  pharmacyDashboardDefault,
-  type PharmacyDashboardPreference,
-} from '@/lib/pharmacy/dashboard';
+import { PHARMACY_WIDGET_KEYS, pharmacyDashboardDefault } from '@/lib/pharmacy/dashboard';
 import {
   PHARMACY_METRIC_CONTRACT,
   MAX_PHARMACY_REPORT_DAYS,
@@ -94,6 +91,10 @@ import {
   PHARMACY_GROWTH_CATEGORIES,
   readPharmacyCategoryGrowthReport,
 } from '@/lib/pharmacy/category-growth-report';
+
+import { CHARTS, REPORT_CHARTS, type ChartId } from '@/lib/pharmacy/visual-chart';
+import { readVisualChart } from '@/lib/pharmacy/visual-report-query';
+import { MAX_PHARMACY_REPORT_BRANCHES } from '@/lib/pharmacy/reports';
 
 const reports = capabilityProcedure('reports:operational');
 
@@ -457,7 +458,90 @@ function badRequest(error: unknown, fallback: string): never {
 
 const seasonalBranch = z.object({ branchId: z.string().trim().min(1).max(128) }).strict();
 
+async function visualModules(ctx: TRPCContext, chart?: ChartId) {
+  const needs = (charts: readonly ChartId[]) => !chart || charts.includes(chart);
+  const counter = hasModule(ctx.entitlements, 'pharmacy-counter');
+  const finance = hasModule(ctx.entitlements, 'pharmacy-finance');
+  return {
+    Purchasing:
+      needs(REPORT_CHARTS.Purchasing) &&
+      finance &&
+      hasModule(ctx.entitlements, 'pharmacy-procurement') &&
+      (await canAccessPharmacyFinance(ctx.session!.user, {
+        db: ctx.db,
+        source: 'TRPC',
+        ip: ctx.requestMeta.ip,
+      })),
+    Stock:
+      needs(REPORT_CHARTS.Stock) &&
+      finance &&
+      hasModule(ctx.entitlements, 'pharmacy-inventory') &&
+      (await canReadPharmacyLedger(ctx)),
+    'Customers and credit': counter,
+    'Cash and shifts': counter,
+  };
+}
+
 export const pharmacyReportsRouter = router({
+  visualChart: reports
+    .input(
+      z
+        .object({
+          chart: z.enum(Object.keys(CHARTS) as [ChartId, ...ChartId[]]),
+          preset: z.enum(['today', 'yesterday', 'week', 'month', 'lastMonth', 'year', 'custom']),
+          custom: filters.pick({ from: true, to: true }).optional(),
+          branchId: z.string().min(1).max(128).optional(),
+          previous: z.boolean().optional(),
+          allRankedFigures: z.literal(true).optional(),
+          bucket: z.string().max(4096).optional(),
+          offset: z.number().int().nonnegative().max(2147483647).optional(),
+        })
+        .strict()
+    )
+    .query(async ({ ctx, input }) => {
+      const organizationId = ctx.entitlements.organizationId;
+      if (
+        !organizationId ||
+        ctx.organization?.id !== organizationId ||
+        ctx.session.user.organizationId !== organizationId
+      )
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Organization is outside your report scope.',
+        });
+      await requireFinancialReports(ctx);
+      const available = await reportScope(ctx, await pharmacyReportAccess(ctx));
+      const branches = available.branches.filter(
+        (branch) => !input.branchId || branch.id === input.branchId
+      );
+      if (!branches.length)
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
+      if (branches.length > MAX_PHARMACY_REPORT_BRANCHES)
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Choose one branch for this report.' });
+      const access = await visualModules(ctx, input.chart);
+      for (const report of Object.keys(access) as (keyof typeof access)[]) {
+        if (!access[report] && REPORT_CHARTS[report].some((chart) => chart === input.chart))
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'This report requires additional access.',
+          });
+      }
+      try {
+        return await readVisualChart(
+          ctx.db,
+          branches,
+          ctx.organization?.timezone,
+          input,
+          new Date(),
+          organizationId
+        );
+      } catch (error) {
+        if (error instanceof RangeError)
+          throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
+        throw error;
+      }
+    }),
+
   categoryGrowth: reports
     .input(
       filters
@@ -1121,6 +1205,7 @@ export const pharmacyReportsRouter = router({
     }),
   catalog: branchReports.query(async ({ ctx }) => ({
     reports: pharmacyReportCatalog(),
+    visualModules: await visualModules(ctx),
     currency:
       ctx.organization?.id === ctx.entitlements.organizationId
         ? (ctx.organization?.currency ?? null)
@@ -1731,32 +1816,39 @@ export const pharmacyReportsRouter = router({
       select: { timezone: true },
     });
     if (!organization) throw new TRPCError({ code: 'NOT_FOUND', message: 'Workspace not found.' });
-    return ctx.db.pharmacyOwnerDigestSetting.upsert({
-      where: {
-        organizationId_userId_branchId: {
-          organizationId: available.organizationId,
-          userId: ctx.session!.user.id,
-          branchId: input.branchId,
-        },
-      },
-      update: {
+    const scope = {
+      organizationId: available.organizationId,
+      userId: ctx.session.user.id,
+      branchId: input.branchId,
+    };
+    return ctx.db.$transaction(async (tx) => {
+      const key = JSON.stringify(['owner-digest', scope]);
+      await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
+      const where = { organizationId_userId_branchId: scope };
+      const select = { branchId: true, enabled: true, timeMinutes: true, nextDueAt: true } as const;
+      const current = await tx.pharmacyOwnerDigestSetting.findUnique({ where, select });
+      // The scheduler owns an existing due time. Resubmitting the same schedule
+      // must never move a pending delivery to tomorrow.
+      if (
+        current &&
+        current.enabled === input.enabled &&
+        current.timeMinutes === timeMinutes &&
+        (current.nextDueAt !== null) === input.enabled
+      )
+        return current;
+      const schedule = {
         enabled: input.enabled,
         timeMinutes,
         nextDueAt: input.enabled
           ? nextDigestDueAt(new Date(), organization.timezone, timeMinutes)
           : null,
-      },
-      create: {
-        organizationId: available.organizationId,
-        userId: ctx.session!.user.id,
-        branchId: input.branchId,
-        enabled: input.enabled,
-        timeMinutes,
-        nextDueAt: input.enabled
-          ? nextDigestDueAt(new Date(), organization.timezone, timeMinutes)
-          : null,
-      },
-      select: { branchId: true, enabled: true, timeMinutes: true, nextDueAt: true },
+      };
+      return tx.pharmacyOwnerDigestSetting.upsert({
+        where,
+        update: schedule,
+        create: { ...scope, ...schedule },
+        select,
+      });
     });
   }),
   getPreferences: branchReports.query(async ({ ctx }) => {
@@ -1773,18 +1865,25 @@ export const pharmacyReportsRouter = router({
     return parsed.success ? parsed.data : fallback;
   }),
   updatePreferences: branchReports.input(preference).mutation(async ({ ctx, input }) => {
-    const user = await ctx.db.user.findUnique({
-      where: { id: ctx.session!.user.id },
-      select: { preferences: true },
+    const userId = ctx.session.user.id;
+    const organizationId = ctx.entitlements.organizationId;
+    return ctx.db.$transaction(async (tx) => {
+      // Compare and merge on the locked row so concurrent retries see the saved layout.
+      const [user] = await tx.$queryRaw<{ preferences: unknown }[]>`
+        SELECT preferences FROM users
+        WHERE id=${userId} AND "organizationId"=${organizationId} FOR NO KEY UPDATE`;
+      if (!user) throw new TRPCError({ code: 'NOT_FOUND', message: 'User not found.' });
+      const base =
+        user.preferences && typeof user.preferences === 'object' && !Array.isArray(user.preferences)
+          ? (user.preferences as Record<string, unknown>)
+          : {};
+      if (!isDeepStrictEqual(base.pharmacyDashboard, input)) {
+        await tx.user.update({
+          where: { id: userId, organizationId },
+          data: { preferences: { ...base, pharmacyDashboard: input } },
+        });
+      }
+      return input;
     });
-    const base =
-      user?.preferences && typeof user.preferences === 'object' && !Array.isArray(user.preferences)
-        ? (user.preferences as Record<string, unknown>)
-        : {};
-    await ctx.db.user.update({
-      where: { id: ctx.session!.user.id },
-      data: { preferences: { ...base, pharmacyDashboard: input } },
-    });
-    return input as PharmacyDashboardPreference;
   }),
 });
