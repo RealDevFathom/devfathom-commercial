@@ -34,11 +34,11 @@ import { formatMinor } from '@/lib/pharmacy/counter-receipt';
 import { clearCounterShell } from '@/lib/pharmacy/counter-shell';
 import { BRANCH_NOT_ASSIGNED } from '@/lib/pharmacy/counter-setup';
 import { ed25519Supported } from '@/lib/pharmacy/counter-snapshot-verifier';
-import { workspaceTimezone } from '@/lib/timezone';
 import { trpc } from '@/lib/trpc';
 import { Switch } from '@/components/ui/switch';
 
 import { browserCounterOfflineDeps, useCounterEnrolment } from './counter/use-counter-offline';
+import { formatCounterTime as when, OfflineReceiptHistory } from './offline-receipt-history';
 
 const controlClass =
   'mt-1 min-h-11 w-full rounded-[var(--radius-sm)] border border-border-default bg-surface-raised px-3 text-sm text-text-body outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60';
@@ -53,18 +53,6 @@ function errorText(error: unknown, fallback: string): string {
   if (code === 'NOT_FOUND')
     return 'This counter no longer exists at this branch. Refresh the list.';
   return fallback;
-}
-
-/** A date and time on the pharmacy's own clock, never the browser's: "8 Dec 2026, 2:05 AM". */
-function when(value: string | null, empty: string, timeZone: string | null | undefined): string {
-  if (!value) return empty;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return empty;
-  return new Intl.DateTimeFormat('en-PK', {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-    timeZone: workspaceTimezone(timeZone),
-  }).format(date);
 }
 
 function NoticeLine({ notice }: { notice: Notice | null }) {
@@ -960,26 +948,27 @@ function ReceiptNumberGaps({
 
 /**
  * DEV-957 phase 1: enrol this computer as a pharmacy counter, list the branch's
- * counters, rotate and revoke them, and prepare this counter for offline. Every
- * procedure is administrator-only and branch-scoped on the server; `canManage`
- * only avoids a dead end for everyone else.
+ * counters, rotate and revoke them, and prepare this counter for offline. Receipt
+ * history has a separate read gate. The server checks access for each branch.
  */
 export function PharmacyCounterComputersConsole({
   canManage,
+  canReadHistory = false,
   organizationId,
 }: {
   canManage: boolean;
+  canReadHistory?: boolean;
   organizationId: string;
 }) {
   const utils = trpc.useUtils();
   const branchesQuery = trpc.pharmacySales.counterBranches.useQuery(undefined, {
     staleTime: 60_000,
-    enabled: canManage,
+    enabled: canManage || canReadHistory,
   });
   const enrolment = useCounterEnrolment(organizationId);
   const branches = branchesQuery.data?.branches ?? [];
   const [selected, setSelected] = useState('');
-  const preferred = enrolment?.branchId ?? '';
+  const preferred = canManage ? (enrolment?.branchId ?? '') : '';
   const branchId = branches.some((branch) => branch.id === selected)
     ? selected
     : branches.some((branch) => branch.id === preferred)
@@ -992,7 +981,7 @@ export function PharmacyCounterComputersConsole({
   );
   const [enrolledNotice, setEnrolledNotice] = useState<string | null>(null);
 
-  if (!canManage)
+  if (!canManage && !canReadHistory)
     return (
       <SectionCard title="Counter computers" titleLevel={2}>
         <p className="text-sm text-text-body">
@@ -1019,9 +1008,45 @@ export function PharmacyCounterComputersConsole({
           {branchesQuery.isError
             ? 'Branches could not be loaded. Reload the page to try again.'
             : branchesQuery.data?.setupReason === BRANCH_NOT_ASSIGNED
-              ? 'You are not assigned to an active pharmacy branch. Ask the owner to assign you to a branch before enrolling this computer.'
+              ? canManage
+                ? 'You are not assigned to an active pharmacy branch. Ask the owner to assign you to a branch before enrolling this computer.'
+                : 'Ask the owner to assign you to an active pharmacy branch to view receipt history.'
               : 'No active pharmacy branch is available. Add or activate a branch first.'}
         </p>
+      </SectionCard>
+    );
+
+  const branchSelector = (
+    <div className="max-w-md">
+      <Label htmlFor="counter-computers-branch">Branch</Label>
+      <StudioSelect
+        id="counter-computers-branch"
+        className={controlClass}
+        value={branchId}
+        onChange={(event) => setSelected(event.target.value)}
+      >
+        {branches.map((option) => (
+          <option key={option.id} value={option.id}>
+            {option.name} ({option.code})
+          </option>
+        ))}
+      </StudioSelect>
+    </div>
+  );
+  const history = canReadHistory ? (
+    <OfflineReceiptHistory
+      key={`history-${branchId}`}
+      branchId={branchId}
+      timeZone={branchesQuery.data?.timezone}
+    />
+  ) : null;
+  if (!canManage)
+    return (
+      <SectionCard title={`Counters of ${branch.name}`} titleLevel={2}>
+        <div className="space-y-6">
+          {branchSelector}
+          {history}
+        </div>
       </SectionCard>
     );
 
@@ -1032,21 +1057,7 @@ export function PharmacyCounterComputersConsole({
     <>
       <SectionCard title="This computer" titleLevel={2}>
         <div className="space-y-6">
-          <div className="max-w-md">
-            <Label htmlFor="counter-computers-branch">Branch</Label>
-            <StudioSelect
-              id="counter-computers-branch"
-              className={controlClass}
-              value={branchId}
-              onChange={(event) => setSelected(event.target.value)}
-            >
-              {branches.map((option) => (
-                <option key={option.id} value={option.id}>
-                  {option.name} ({option.code})
-                </option>
-              ))}
-            </StudioSelect>
-          </div>
+          {branchSelector}
           {enrolledHere ? (
             <div className="space-y-6">
               <div className="flex flex-wrap items-center gap-2">
@@ -1100,6 +1111,7 @@ export function PharmacyCounterComputersConsole({
           branchName={branch.name}
           timeZone={branchesQuery.data?.timezone}
         />
+        {history}
       </SectionCard>
     </>
   );
