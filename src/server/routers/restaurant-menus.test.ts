@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   pubFindUnique: vi.fn(),
   pubCreate: vi.fn(),
   pubUpdate: vi.fn(),
+  windowCreate: vi.fn(),
   windowFindMany: vi.fn(),
   exceptionFindMany: vi.fn(),
   overrideFindMany: vi.fn(),
@@ -76,7 +77,7 @@ const db = {
     create: mocks.pubCreate,
     update: mocks.pubUpdate,
   },
-  restaurantMenuAvailabilityWindow: { findMany: mocks.windowFindMany },
+  restaurantMenuAvailabilityWindow: { findMany: mocks.windowFindMany, create: mocks.windowCreate },
   restaurantMenuAvailabilityException: { findMany: mocks.exceptionFindMany },
   restaurantBranchMenuItemOverride: {
     findMany: mocks.overrideFindMany,
@@ -620,5 +621,34 @@ describe('effectiveMenu — branch-timezone availability (C5, through the router
       itemOverrides: [{ menuItemId: 'item_a', isAvailable: false, priceOverride: null }],
     });
     expect(await availabilityOf(pub, 'DINE_IN', new Date('2026-06-01T12:00:00Z'))).toBe(false);
+  });
+});
+
+describe('availability minute bounds', () => {
+  const publication = { publicationId: 'pub_1', daysOfWeek: [1] };
+
+  it.each([
+    [0, 1440],
+    [1439, 1440],
+    [1439, 0],
+  ])('persists the exact window from %i to %i', async (startMinutes, endMinutes) => {
+    const input = { ...publication, startMinutes, endMinutes };
+    mocks.windowCreate.mockResolvedValue({ id: 'window_1', ...input });
+    await caller().addAvailabilityWindow(input);
+    expect(mocks.windowCreate).toHaveBeenCalledWith({ data: expect.objectContaining(input) });
+  });
+
+  it.each([
+    [-1, 1440],
+    [1440, 1440],
+    [1.5, 1440],
+    [0, -1],
+    [0, 1441],
+    [0, 1.5],
+  ])('rejects a window from %s to %s before persistence', async (startMinutes, endMinutes) => {
+    await expect(
+      caller().addAvailabilityWindow({ ...publication, startMinutes, endMinutes })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mocks.windowCreate).not.toHaveBeenCalled();
   });
 });

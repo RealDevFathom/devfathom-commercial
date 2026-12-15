@@ -44,7 +44,14 @@ const db: any = {
   },
   organizationDepartment: { findFirst: vi.fn(async () => ({ id: 'd' })) },
   organizationRole: { findFirst: vi.fn(async () => null), findMany: vi.fn(async () => []) },
-  organization: { findUnique: vi.fn(async () => ({ vertical: null })) },
+  organization: {
+    findUnique: vi.fn(async () => ({
+      vertical: null,
+      slug: 'acme',
+      deploymentMode: 'SHARED',
+      domains: [{ host: 'team.acme.test' }],
+    })),
+  },
   invitation: { upsert: vi.fn() },
   $transaction: async (run: (tx: unknown) => Promise<unknown>) => run(db),
 };

@@ -1062,8 +1062,7 @@ export function Sidebar({
   };
 
   return (
-    <aside
-      role="navigation"
+    <nav
       aria-label="Main navigation"
       data-collapsed={collapsed || undefined}
       className={cn(
@@ -1097,7 +1096,7 @@ export function Sidebar({
             </span>
             <span
               className={cn(
-                'font-mono uppercase tracking-[0.2em] text-sidebar-foreground/55',
+                'font-mono uppercase tracking-[0.2em] text-sidebar-foreground',
                 pharmacy ? 'text-xs' : 'text-[9px]'
               )}
             >
@@ -1118,7 +1117,7 @@ export function Sidebar({
       </div>
 
       {/* Navigation */}
-      <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-5">
+      <div className="flex-1 space-y-6 overflow-y-auto px-3 py-5">
         {sections.map(({ key, heading, items }) => {
           if (items.length === 0) return null;
           return (
@@ -1126,7 +1125,7 @@ export function Sidebar({
               {!collapsed && heading && (
                 <p
                   className={cn(
-                    'px-2 pb-2 font-mono font-semibold uppercase text-sidebar-foreground/45',
+                    'px-2 pb-2 font-mono font-semibold uppercase text-sidebar-foreground',
                     pharmacy ? 'text-xs tracking-[0.16em]' : 'text-[9px] tracking-[0.2em]'
                   )}
                 >
@@ -1143,13 +1142,14 @@ export function Sidebar({
                   <Link
                     href={item.href}
                     onClick={onNavigate}
+                    aria-label={collapsed ? item.label : undefined}
                     aria-current={isActive ? 'page' : undefined}
                     className={cn(
                       'group relative flex min-h-11 items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors duration-150',
                       collapsed && 'justify-center px-0',
                       isActive
                         ? 'text-sidebar-accent-foreground'
-                        : 'text-sidebar-foreground/85 hover:bg-white/[0.06] hover:text-sidebar-accent-foreground'
+                        : 'text-sidebar-foreground hover:bg-white/[0.06] hover:text-sidebar-accent-foreground'
                     )}
                   >
                     {isActive && (
@@ -1163,23 +1163,15 @@ export function Sidebar({
                     {/* Index (numeric) or architectural icon */}
                     {numbered ? (
                       <span
-                        className={cn(
-                          'relative z-10 w-5 shrink-0 text-center font-mono text-[10px] tabular-nums transition-colors',
-                          isActive
-                            ? 'text-sidebar-primary'
-                            : 'text-sidebar-foreground/45 group-hover:text-sidebar-foreground/70'
-                        )}
+                        aria-hidden="true"
+                        className="relative z-10 w-5 shrink-0 text-center font-mono text-[10px] tabular-nums"
                       >
                         {String(num).padStart(2, '0')}
                       </span>
                     ) : (
                       <Icon
-                        className={cn(
-                          'relative z-10 h-[18px] w-[18px] shrink-0 transition-colors',
-                          isActive
-                            ? 'text-sidebar-primary'
-                            : 'text-sidebar-foreground/60 group-hover:text-sidebar-foreground'
-                        )}
+                        aria-hidden="true"
+                        className="relative z-10 h-[18px] w-[18px] shrink-0"
                       />
                     )}
                     {!collapsed && <span className="relative z-10 truncate">{item.label}</span>}
@@ -1215,14 +1207,14 @@ export function Sidebar({
             </div>
           );
         })}
-      </nav>
+      </div>
 
       {/* Collapse toggle */}
       {collapsible && (
         <button
           onClick={toggleCollapsed}
           className={cn(
-            'mx-3 mb-3 flex min-h-11 items-center rounded-xl p-2 font-mono uppercase tracking-[0.16em] text-sidebar-foreground/55 transition-colors',
+            'mx-3 mb-3 flex min-h-11 items-center rounded-xl p-2 font-mono uppercase tracking-[0.16em] text-sidebar-foreground transition-colors',
             pharmacy ? 'text-xs' : 'text-[9px]',
             ' hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring',
             collapsed ? 'justify-center' : 'justify-between px-3'
@@ -1244,7 +1236,7 @@ export function Sidebar({
             data-sidebar-identity="offline"
           >
             <Avatar aria-hidden="true" className="h-9 w-9 shrink-0">
-              <AvatarFallback className="bg-sidebar-primary/20 text-xs font-medium text-sidebar-primary">
+              <AvatarFallback className="bg-muted text-xs font-medium text-foreground">
                 –
               </AvatarFallback>
             </Avatar>
@@ -1257,7 +1249,7 @@ export function Sidebar({
                 </span>
                 <span
                   className={cn(
-                    'truncate font-mono text-sidebar-foreground/50',
+                    'truncate font-mono text-sidebar-foreground',
                     pharmacy ? 'text-xs' : 'text-[11px]'
                   )}
                 >
@@ -1271,7 +1263,7 @@ export function Sidebar({
           <div className={cn('flex items-center gap-3', collapsed ? 'justify-center' : '')}>
             <Avatar className="h-9 w-9 shrink-0">
               <AvatarImage src={session.user.image ?? undefined} alt={session.user.name} />
-              <AvatarFallback className="bg-sidebar-primary/20 text-xs font-medium text-sidebar-primary">
+              <AvatarFallback className="bg-muted text-xs font-medium text-foreground">
                 {getInitials(session.user.name)}
               </AvatarFallback>
             </Avatar>
@@ -1282,7 +1274,7 @@ export function Sidebar({
                 </span>
                 <span
                   className={cn(
-                    'truncate font-mono text-sidebar-foreground/50',
+                    'truncate font-mono text-sidebar-foreground',
                     pharmacy ? 'text-xs' : 'text-[11px]'
                   )}
                 >
@@ -1293,7 +1285,7 @@ export function Sidebar({
           </div>
         ) : null}
       </div>
-    </aside>
+    </nav>
   );
 }
 

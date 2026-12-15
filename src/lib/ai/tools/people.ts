@@ -20,6 +20,7 @@ import {
   type ToolSet,
 } from '@/lib/ai/context';
 import { appUrl, templates, sendEmail } from '@/lib/email';
+import { INVITE_HOST_UNAVAILABLE, tenantInviteOrigin } from '@/lib/tenancy/invite-url';
 import { normalizeEmail } from '@/lib/email-address';
 import { assertSeatAvailable, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { generateInviteToken } from '@/lib/invite-token';
@@ -990,6 +991,8 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
           }
         }
 
+        const inviteOrigin = await tenantInviteOrigin(h.db, ctx.organizationId);
+        if (!inviteOrigin) return { error: INVITE_HOST_UNAVAILABLE };
         const { token, tokenHash } = generateInviteToken();
         const expiresAt = new Date(Date.now() + INVITE_TTL_MS);
         const profile = {
@@ -1041,7 +1044,7 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
         if ('error' in invited) return { error: invited.error };
         const user = invited.value;
 
-        const inviteUrl = `${appUrl()}/invite/${token}`;
+        const inviteUrl = `${inviteOrigin}/invite/${token}`;
         let emailed = true;
         const mail = templates.inviteMember({
           name: user.name,
@@ -1058,8 +1061,8 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
             html: mail.html,
             text: mail.text,
           });
-        } catch (err) {
-          console.error('[assistant] invite email failed for', lowerEmail, err);
+        } catch {
+          console.error('[assistant] invite email failed.');
           emailed = false;
         }
 

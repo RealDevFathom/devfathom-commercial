@@ -6,7 +6,8 @@ import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import { annotateAudit } from '../audit';
 import { StaffProfileError } from '@/lib/restaurant/staff';
 import { can, subjectFromSession, type Action } from '@/lib/abac';
-import { appUrl, sendEmail, templates } from '@/lib/email';
+import { sendEmail, templates } from '@/lib/email';
+import { INVITE_HOST_UNAVAILABLE, tenantInviteOrigin } from '@/lib/tenancy/invite-url';
 import { emailSchema } from '@/lib/email-address';
 import {
   EmptyDepartmentCatalogError,
@@ -725,6 +726,10 @@ export const restaurantStaffRouter = router({
           'EMPLOYEE'
         );
 
+        const inviteOrigin = await tenantInviteOrigin(ctx.db, organizationId);
+        if (!inviteOrigin) {
+          throw new TRPCError({ code: 'PRECONDITION_FAILED', message: INVITE_HOST_UNAVAILABLE });
+        }
         const { user, token, staff } = await ctx.db.$transaction(async (tx) => {
           const invitation = await createMemberInvitation(tx, {
             organizationId,
@@ -773,7 +778,7 @@ export const restaurantStaffRouter = router({
           },
         });
 
-        const inviteUrl = `${appUrl()}/invite/${token}`;
+        const inviteUrl = `${inviteOrigin}/invite/${token}`;
         // Best-effort send, as `team.inviteMember`: the inviter still gets the
         // link to share by hand when delivery fails.
         const mail = templates.inviteMember({
@@ -791,8 +796,8 @@ export const restaurantStaffRouter = router({
             html: mail.html,
             text: mail.text,
           });
-        } catch (err) {
-          console.error('[restaurantStaff.invite] invite email failed for', input.email, err);
+        } catch {
+          console.error('[restaurantStaff.invite] invite email failed.');
         }
 
         return { staffProfileId: staff.id, userId: user.id, inviteUrl };

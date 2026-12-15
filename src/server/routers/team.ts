@@ -25,6 +25,7 @@ import {
 import { assertNotificationOwner } from '../authz';
 import { annotateAudit, diffChanges } from '../audit';
 import { appUrl, templates, sendEmail } from '@/lib/email';
+import { INVITE_HOST_UNAVAILABLE, tenantInviteOrigin } from '@/lib/tenancy/invite-url';
 import { notify } from '@/lib/notifications';
 import type { NotificationPrefs } from '@/lib/notifications';
 import { emailSchema } from '@/lib/email-address';
@@ -334,6 +335,10 @@ export const teamRouter = router({
         input.pin,
         'team.inviteMember'
       );
+      const inviteOrigin = await tenantInviteOrigin(ctx.db, workspaceId(ctx));
+      if (!inviteOrigin) {
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message: INVITE_HOST_UNAVAILABLE });
+      }
       let issuedAt: Date | undefined;
       const { user, token } = await ctx.db.$transaction(async (tx) => {
         // DEV-959B: an invite creates (or refreshes) the member with their role now, so in a
@@ -416,7 +421,7 @@ export const teamRouter = router({
         );
       });
 
-      const inviteUrl = `${appUrl()}/invite/${token}`;
+      const inviteUrl = `${inviteOrigin}/invite/${token}`;
 
       // Preserve the invitation on delivery failure so the admin can share its link.
       let emailDelivery: 'SENT' | 'FAILED' = 'SENT';
@@ -435,9 +440,9 @@ export const teamRouter = router({
           html: mail.html,
           text: mail.text,
         });
-      } catch (err) {
+      } catch {
         emailDelivery = 'FAILED';
-        console.error('[inviteMember] invite email failed for', email, err);
+        console.error('[inviteMember] invite email failed.');
       }
 
       return { id: user.id, inviteUrl, emailDelivery };

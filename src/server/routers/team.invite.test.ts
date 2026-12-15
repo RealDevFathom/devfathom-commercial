@@ -70,10 +70,18 @@ function party(id: string, role = 'EMPLOYEE', organizationRole: unknown = null) 
 function partiesWithOwnerActor({ where }: { where: { id: string } }) {
   return where.id === 'user_admin' ? party(where.id, 'ADMIN', OWNER_ROLE) : party(where.id);
 }
+import { templates } from '@/lib/email';
 import { INVITE_ROLE_MISMATCH, INVITE_ROLE_NOT_OFFERED } from '@/lib/vertical-catalog';
 import { router, type TRPCContext } from '../trpc';
 
 const db = {
+  organization: {
+    findUnique: vi.fn().mockResolvedValue({
+      slug: 'studio',
+      deploymentMode: 'SHARED',
+      domains: [{ host: 'team.studio.test' }],
+    }),
+  },
   user: {
     findFirst: mocks.findFirst,
     create: mocks.create,
@@ -177,6 +185,18 @@ describe('team.inviteMember duplicate guard', () => {
     );
   });
 
+  it('leaves invitations untouched when the workspace cannot be resolved', async () => {
+    db.organization.findUnique.mockImplementationOnce(async () => null);
+    await expect(
+      caller().inviteMember({ ...invite, email: 'alex@company.com' })
+    ).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.invitationUpsert).not.toHaveBeenCalled();
+    expect(mocks.sendEmail).not.toHaveBeenCalled();
+  });
+
   it.each(['SENT', 'FAILED'] as const)(
     'reports %s while retaining a usable invitation',
     async (delivery) => {
@@ -185,7 +205,9 @@ describe('team.inviteMember duplicate guard', () => {
       mocks.invitationUpsert.mockResolvedValue({});
       mocks.sendEmail.mockResolvedValue({ messageId: 'provider-id' });
       if (delivery === 'FAILED')
-        mocks.sendEmail.mockRejectedValueOnce(new Error('Provider unavailable'));
+        mocks.sendEmail.mockImplementationOnce(async () => {
+          throw new Error(vi.mocked(templates.inviteMember).mock.calls[0]![0].acceptUrl);
+        });
       const log = vi.spyOn(console, 'error').mockImplementation(() => {});
       try {
         const result = await caller().inviteMember({ ...invite, email: 'alex@company.com' });
@@ -194,6 +216,15 @@ describe('team.inviteMember duplicate guard', () => {
           inviteUrl: expect.stringMatching(/\/invite\/.+/),
           emailDelivery: delivery,
         });
+        expect(result.inviteUrl).toMatch(/^https:\/\/team\.studio\.test\/invite\/.+/);
+        expect(templates.inviteMember).toHaveBeenCalledWith(
+          expect.objectContaining({ acceptUrl: result.inviteUrl })
+        );
+        expect(db.organization.findUnique).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { id: 'org_test' } })
+        );
+        if (delivery === 'FAILED')
+          expect(log.mock.calls).toEqual([['[inviteMember] invite email failed.']]);
         expect(mocks.invitationUpsert).toHaveBeenCalledOnce();
         expect(mocks.sendEmail).toHaveBeenCalledOnce();
         expect(mocks.invitationUpsert.mock.invocationCallOrder[0]).toBeLessThan(

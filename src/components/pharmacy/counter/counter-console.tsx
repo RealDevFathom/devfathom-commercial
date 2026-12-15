@@ -1651,7 +1651,8 @@ function ScopedPharmacyCounterConsole({
   // DEV-977 phase 3 (Counter v2 A4): the discount sheet's "Whole bill" choice uses the same
   // whole-bill procedure and approval dialog as the bill's own form (DEV-956).
   const sheetBillDiscount = useCounterBillDiscount({
-    branchId,
+    // This hook also runs before the counter can verify a selected or enrolled branch.
+    branchId: branchAuthorized ? branchId : '',
     saleId: cart?.saleId ?? '',
     lines: cart?.lines ?? [],
     requestApproval: requestBillDiscountApproval,

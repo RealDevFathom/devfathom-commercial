@@ -275,8 +275,8 @@ export const SHOP_SCREEN_COPY = {
     selectedSupplierUnavailable: 'Selected supplier unavailable',
     supplierNamesCouldNotLoadApplyFiltersAgain:
       'Supplier names could not load. Apply filters again to retry.',
-    ingredientId: 'Ingredient ID',
-    batchId: 'Batch ID',
+    ingredientFilter: 'Ingredient',
+    batchFilter: 'Batch',
     from: 'From',
     to: 'To (included)',
     applyFilters: 'Apply filters',

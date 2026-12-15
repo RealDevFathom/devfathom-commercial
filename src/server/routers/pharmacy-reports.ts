@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { batchPhrase, EXPIRY_NOT_RECORDED } from '@/lib/pharmacy/unrecorded-batch';
 import { dashboardPeriodInput } from '@/lib/pharmacy/dashboard-period';
 import { readDashboardTrade } from '@/lib/pharmacy/dashboard-trade';
 import { readDashboardApprovals } from '../pharmacy-dashboard-approvals';
@@ -1058,6 +1059,82 @@ export const pharmacyReportsRouter = router({
       select: { id: true, name: true },
     });
   }),
+  filterOptions: branchReports
+    .input(
+      z
+        .object({
+          dimension: z.enum(['ingredient', 'batch']),
+          branchId: z.string().trim().min(1).max(128).optional(),
+          selectedId: z.string().trim().min(1).max(128).optional(),
+          search: z.string().trim().max(100),
+        })
+        .strict()
+    )
+    .query(async ({ ctx, input }) => {
+      const { organizationId, branches } = await reportScope(ctx, ctx.reportBranches);
+      const branchIds = branches
+        .filter((b) => !input.branchId || b.id === input.branchId)
+        .map((b) => b.id);
+      if (!branchIds.length)
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
+
+      const limit = 20;
+      const match = {
+        contains: input.search.replace(/[\\%_]/g, (char) => `\\${char}`),
+        mode: 'insensitive' as const,
+      };
+      // A retained selection uses the same scope as search, even outside the first page.
+      const read = async (id?: string) => {
+        const take = id ? 1 : limit + 1;
+        if (input.dimension === 'ingredient') {
+          // Ingredients are catalogue-wide. Lost demand can include medicines never stocked.
+          const ingredients = await ctx.db.ingredient.findMany({
+            where: { organizationId, ...(id ? { id } : input.search ? { name: match } : {}) },
+            select: { id: true, name: true },
+            orderBy: { name: 'asc' },
+            take,
+          });
+          return ingredients.map(({ id, name }) => ({ id, label: name }));
+        }
+        // A manufacturing batch may span branches. Include historic lots without requiring
+        // stock on hand, an active medicine or an unexpired batch.
+        const batches = await ctx.db.pharmacyManufacturingBatch.findMany({
+          where: {
+            organizationId,
+            lots: { some: { organizationId, branchId: { in: branchIds } } },
+            ...(id
+              ? { id }
+              : input.search
+                ? {
+                    OR: [{ batchNumber: match }, { medicine: { productName: match } }],
+                  }
+                : {}),
+          },
+          select: {
+            id: true,
+            batchNumber: true,
+            expiresAt: true,
+            medicine: { select: { productName: true } },
+          },
+          orderBy: [{ medicine: { productName: 'asc' } }, { batchNumber: 'asc' }, { id: 'asc' }],
+          take,
+        });
+        return batches.map(({ id, batchNumber, expiresAt, medicine }) => ({
+          id,
+          label: [
+            medicine.productName,
+            batchPhrase(batchNumber),
+            expiresAt ? `Expires ${expiresAt.toISOString().slice(0, 10)}` : EXPIRY_NOT_RECORDED,
+          ].join(' · '),
+        }));
+      };
+      const matches = await read();
+      const options = matches.slice(0, limit);
+      if (input.selectedId && !options.some((item) => item.id === input.selectedId)) {
+        options.unshift(...(await read(input.selectedId)));
+      }
+      return { options, more: matches.length > limit, hasMatches: matches.length > 0 };
+    }),
   replenishment: branchReports
     .input(pharmacyReplenishmentReportInput)
     .query(async ({ ctx, input }) => {
