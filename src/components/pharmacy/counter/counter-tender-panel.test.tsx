@@ -1010,6 +1010,47 @@ it('DEV-1046 searches by name, offers masked matches and selects with the keyboa
   await screen.findByText(/Ledger balance/);
   expect(props.onTender).not.toHaveBeenCalled();
 });
+
+it('#2397 carries only the latest unmatched Khata search into signup and resets consent', async () => {
+  const loadKhataAccounts = vi.fn().mockResolvedValue([]);
+  const signUpKhata = vi.fn();
+  const { props } = setup({ loadKhataAccounts, signUpKhata });
+  chooseTender('KHATA');
+  const search = screen.getByRole('combobox', { name: 'Family Khata account' });
+  const consent = () =>
+    screen.getByLabelText('Customer consents to a Khata account and loyalty record');
+  const open = () => screen.getByRole('button', { name: 'Open Khata account' });
+  async function followMiss(term: string) {
+    fireEvent.change(search, { target: { value: term } });
+    expect(await screen.findByText(`No account found for '${term}'.`)).toBeVisible();
+    expect(loadKhataAccounts).toHaveBeenLastCalledWith(term);
+    fireEvent.click(screen.getByRole('button', { name: 'Sign this customer up' }));
+    expect(screen.getByLabelText('Customer name')).toHaveFocus();
+  }
+
+  await followMiss('Ayesha Khan');
+  expect(screen.getByLabelText('Customer name')).toHaveValue('Ayesha Khan');
+  expect(screen.getByLabelText('Phone')).toHaveValue('');
+  fireEvent.change(screen.getByLabelText('Phone'), { target: { value: '0300 1234567' } });
+  fireEvent.click(consent());
+  expect(open()).toBeEnabled();
+
+  await followMiss('(0321) 5551234');
+  expect(search).toHaveValue('(0321) 5551234');
+  expect(screen.getByLabelText('Phone')).toHaveValue('0321 5551234');
+  expect(screen.getByLabelText('Customer name')).toHaveValue('');
+  expect(consent()).not.toBeChecked();
+  expect(open()).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Take payment' })).toBeDisabled();
+  expect(signUpKhata).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText('Customer name'), { target: { value: 'New customer' } });
+  expect(open()).toBeDisabled();
+  fireEvent.click(consent());
+  expect(open()).toBeEnabled();
+  expect(signUpKhata).not.toHaveBeenCalled();
+  expect(props.onTender).not.toHaveBeenCalled();
+});
+
 describe('DEV-716 inline Khata signup', () => {
   it.each(['loading', 'stale', 'error'] as const)(
     'keeps signup available without allowing a tender during %s',

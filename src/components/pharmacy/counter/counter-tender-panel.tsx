@@ -1328,7 +1328,8 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                     setSignupConsent(false);
                     const phone = /^[+\d\s()-]+$/.test(term);
                     setSignupName(phone ? '' : term);
-                    setSignupPhone(phone ? term : '');
+                    // Search accepts parentheses. Carry the same digits into the stricter signup field.
+                    setSignupPhone(phone ? term.replace(/[()]/g, '') : '');
                   },
                 }}
                 id="khata-account"
