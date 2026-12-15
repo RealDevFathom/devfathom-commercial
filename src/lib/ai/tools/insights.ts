@@ -20,6 +20,7 @@ import { tool } from 'ai';
 import { z } from 'zod';
 import { Prisma } from '@/generated/prisma/client';
 import { matchScore, type AssistantHelpers, type ToolSet } from '@/lib/ai/context';
+import { agencyNoteVisibility } from './notes';
 
 const DAY_MS = 86_400_000;
 
@@ -131,7 +132,7 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
   // ──────────────────────────── ACTIVITY FEED ───────────────────────────────
   tools.getRecentActivity = tool({
     description:
-      'Recent activity across the hub — what changed lately (tasks created, projects updated, invoices, etc.). Use for "what is happening", "recent updates", "what is new", "latest activity". Employees see their own activity and activity on their projects; admins see everything.',
+      'Recent activity across the hub — what changed lately (tasks created, projects updated, invoices, etc.). Use for "what is happening", "recent updates", "what is new", "latest activity". Employees see their own activity and activity on their projects. Note activity requires current access, even for admins.',
     inputSchema: z.object({
       withinDays: z.number().int().nullish().describe('Default 14'),
     }),
@@ -152,18 +153,33 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
         take: 30,
         orderBy: { createdAt: 'desc' },
         select: {
+          entityType: true,
+          entityId: true,
           type: true,
           message: true,
           createdAt: true,
           user: { select: { name: true } },
         },
       });
-      return activity.map((a) => ({
-        who: a.user.name,
-        what: a.message,
-        type: a.type,
-        when: a.createdAt,
-      }));
+      // Old messages may contain titles from before a share was revoked.
+      const noteIds = activity.flatMap((a) =>
+        a.entityType === 'Note' && a.entityId ? [a.entityId] : []
+      );
+      const readable = noteIds.length
+        ? await h.db.note.findMany({
+            where: { id: { in: noteIds }, ...agencyNoteVisibility(h.ctx.userId) },
+            select: { id: true },
+          })
+        : [];
+      const visible = new Set(readable.map((note) => note.id));
+      return activity
+        .filter((a) => a.entityType !== 'Note' || (a.entityId && visible.has(a.entityId)))
+        .map((a) => ({
+          who: a.user.name,
+          what: a.message,
+          type: a.type,
+          when: a.createdAt,
+        }));
     },
   });
 
@@ -229,13 +245,7 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
           where: {
             AND: [
               { OR: [{ title: insensitive }, { contentText: insensitive }] },
-              {
-                OR: [
-                  { authorId: userId },
-                  { visibility: 'TEAM' },
-                  { visibility: 'SHARED', shares: { some: { userId } } },
-                ],
-              },
+              agencyNoteVisibility(userId),
             ],
           },
           select: {
