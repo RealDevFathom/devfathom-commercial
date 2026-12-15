@@ -208,8 +208,16 @@ async function respond(req: Request) {
     )
   );
 
+  // The workspace's stored locale is the default reply language; Urdu script in the
+  // latest message, or an explicit choice of language, still wins.
+  const stored = await tenantDb.organization.findUnique({
+    where: { id: organization.id },
+    select: { locale: true, timezone: true },
+  });
+  const reply = resolveReplyLocale(recentUserText(messages, 1), stored?.locale);
   const hint = recentUserText(messages);
   const assembled = buildAssistantTools(ctx, {
+    locale: reply.locale,
     req,
     ...(isApprovalContinuation ? {} : { hint }),
     ledger,
@@ -254,13 +262,6 @@ async function respond(req: Request) {
     });
     return Response.json({ error: UNAVAILABLE }, { status: 503 });
   }
-  // The workspace's stored locale is the default reply language; Urdu script in the
-  // latest message, or an explicit choice of language, still wins.
-  const stored = await tenantDb.organization.findUnique({
-    where: { id: organization.id },
-    select: { locale: true, timezone: true },
-  });
-  const reply = resolveReplyLocale(recentUserText(messages, 1), stored?.locale);
   const recordStep = createAssistantUsageRecorder({
     organizationId: organization.id,
     userId: ctx.userId,
@@ -294,10 +295,10 @@ async function respond(req: Request) {
     onStepFinish: recordStep,
     abortSignal: AbortSignal.any([req.signal, AbortSignal.timeout(ASK_FATHOM_TURN_TIMEOUT_MS)]),
     // 1. Record each approval request in the write ledger before its card leaves.
-    // 2. Number grounding and the dosing guard on every text block.
+    // 2. Dosing, number grounding and language checks on every text block.
     experimental_transform: [
       recordProposalsTransform(ledger),
-      createAnswerGuardTransform<typeof tools>(evidence),
+      createAnswerGuardTransform<typeof tools>(evidence, undefined, reply.locale),
     ],
     providerOptions: ai.providerOptions,
     // Approvals are HMAC-signed and verified before any approved tool runs.

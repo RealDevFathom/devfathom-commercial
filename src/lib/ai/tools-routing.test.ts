@@ -276,6 +276,19 @@ describe('assistant tool routing', () => {
 });
 
 describe('composed Pharmacy selection guards', () => {
+  it('applies the chosen language to the selected tool descriptions without changing access', () => {
+    const subject: AssistantContext = { ...adminCtx, vertical: 'PHARMACY' };
+    for (const [hint, name] of [
+      ['finance', 'askPharmacyFinanceInsights'],
+      ['work packs', 'askPharmacyWorkPacks'],
+    ]) {
+      const urdu = buildAssistantTools(subject, { hint, locale: 'ur' });
+      const english = buildAssistantTools(subject, { hint, locale: 'en' });
+      expect(Object.keys(urdu)).toEqual(Object.keys(english));
+      expect(urdu[name].description).toContain('in Urdu script');
+      expect(english[name].description).toContain('in Latin script');
+    }
+  });
   it.each(['ADMIN', 'EMPLOYEE'] as const)(
     'restricts finance and explicit work-pack selection for %s',
     (role) => {
