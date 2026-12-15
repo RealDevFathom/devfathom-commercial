@@ -49,6 +49,79 @@ describe('lintWhatsAppMessage', () => {
     expect(result.reasons[0]).toMatchObject({ code, match, source: 'TEMPLATE', outcome: 'BLOCK' });
   });
 
+  it.each([
+    'MS Contin',
+    'm$ contin',
+    'xan ax',
+    'X-a-n-a-x',
+    'Xa\u200bnax',
+    'Xa\u00adnax',
+    'Xаnax',
+    'Xan٤x',
+    'Tramadօl',
+    'Ꮯodeine',
+    'Tramadοl',
+    'Xᴀnax',
+    'Rıtalın',
+    'Xánax',
+    'Tram@d|l',
+    'Tramado1',
+    'Tramadoł',
+    'N€ur0ntin',
+    'superxanax',
+    'Xanaxing',
+    'GABICA50',
+    '℞',
+    'زانـاکس',
+    'زَانَاکس',
+    'انسولين',
+    'پینا ڈول',
+    'P a n a d o l',
+    'Rx discount',
+    '℞ discount',
+    'ask your doctor',
+    'nuskha',
+    'نسخہ پر رعایت',
+    'ڈاکٹر سے پوچھیں',
+    'tablets',
+    'pills',
+    'syrup',
+  ])('blocks archived medicine copy without a matching catalogue entry: %s', (template) => {
+    expect(lintWhatsAppMessage({ purpose: 'MARKETING', template })).toMatchObject({
+      outcome: 'BLOCK',
+      reasons: [expect.objectContaining({ code: 'STATIC_MEDICINE_TERM', source: 'TEMPLATE' })],
+    });
+  });
+
+  it('reports only the matching catalogue term for split names in a variable', () => {
+    const result = lintWhatsAppMessage({
+      purpose: 'UTILITY',
+      variables: ['Private info: Glo w-max cre am'],
+      catalogNames,
+    });
+    expect(result.reasons).toEqual([
+      {
+        code: 'CATALOG_MEDICINE_NAME',
+        outcome: 'BLOCK',
+        source: 'VARIABLE',
+        index: 0,
+        term: 'glowmax cream',
+        match: 'EXACT',
+      },
+    ]);
+  });
+
+  it('preserves word boundaries and keeps unrelated variables separate', () => {
+    expect(
+      lintWhatsAppMessage({
+        purpose: 'MARKETING',
+        template: 'Insulated, lyrical, ergonomic, scatters, trams/Dolmen, valiant',
+        variables: ['xan', 'ax'],
+        catalogNames: ['cat'],
+      }).outcome
+    ).toBe('PASS');
+  });
+
   it('blocks an exact catalogue name that contains digits', () => {
     expect(
       lintWhatsAppMessage({

@@ -189,7 +189,11 @@ describe('strict inputs', () => {
 
   it('requires at least one receive line', async () => {
     await expect(
-      caller().receivePurchaseOrder({ purchaseOrderId: 'po1', lines: [] })
+      caller().receivePurchaseOrder({
+        idempotencyKey: 'fixture-key',
+        purchaseOrderId: 'po1',
+        lines: [],
+      })
     ).rejects.toBeDefined();
     expect(mocks.receivePurchaseOrder).not.toHaveBeenCalled();
   });
@@ -230,12 +234,14 @@ describe('quantity/cost decimal domain (DEV-774)', () => {
   it.each(invalid)('rejects a %s receive cost or discrepancy quantity', async (_label, value) => {
     await expect(
       caller().receivePurchaseOrder({
+        idempotencyKey: 'fixture-key',
         purchaseOrderId: 'po1',
         lines: [{ purchaseOrderLineId: 'l1', receivedQuantity: '1', unitCost: value }],
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     await expect(
       caller().receivePurchaseOrder({
+        idempotencyKey: 'fixture-key',
         purchaseOrderId: 'po1',
         lines: [
           {
@@ -280,6 +286,7 @@ describe('quantity/cost decimal domain (DEV-774)', () => {
     async (_label, value) => {
       await expect(
         caller().createSupplierReturn({
+          idempotencyKey: 'fixture-key',
           locationId: 'loc1',
           lines: [{ stockItemId: 'si1', quantity: value }],
         })
@@ -298,6 +305,7 @@ describe('quantity/cost decimal domain (DEV-774)', () => {
       movements: [],
     });
     await caller().receivePurchaseOrder({
+      idempotencyKey: 'fixture-key',
       purchaseOrderId: 'po1',
       lines: [
         {
@@ -360,6 +368,7 @@ describe('Decimal-as-string serialization (D07)', () => {
       ],
     });
     const result = await caller().receivePurchaseOrder({
+      idempotencyKey: 'fixture-key',
       purchaseOrderId: 'po1',
       lines: [{ purchaseOrderLineId: 'l1', receivedQuantity: '10' }],
     });
@@ -407,9 +416,11 @@ describe('branch authorization', () => {
       await expect(caller().getReceipt({ receiptId: 'receipt2' })).resolves.toMatchObject({
         branchId: 'b2',
       });
-      await expect(caller().cancelPurchaseOrder({ purchaseOrderId: 'po2' })).resolves.toMatchObject({
-        status: 'CANCELLED',
-      });
+      await expect(caller().cancelPurchaseOrder({ purchaseOrderId: 'po2' })).resolves.toMatchObject(
+        {
+          status: 'CANCELLED',
+        }
+      );
       await expect(caller().closePurchaseOrder({ purchaseOrderId: 'po2' })).resolves.toMatchObject({
         status: 'CLOSED',
       });
@@ -435,11 +446,13 @@ describe('branch authorization', () => {
       () => caller().approvePurchaseOrder({ purchaseOrderId: 'po1' }),
       () =>
         caller().receivePurchaseOrder({
+          idempotencyKey: 'fixture-key',
           purchaseOrderId: 'po1',
           lines: [{ purchaseOrderLineId: 'l1', receivedQuantity: '1' }],
         }),
       () =>
         caller().createSupplierReturn({
+          idempotencyKey: 'fixture-key',
           locationId: 'loc1',
           lines: [{ stockItemId: 'si1', quantity: '1' }],
         }),
@@ -543,9 +556,9 @@ describe('branch authorization', () => {
     mocks.findPurchaseOrder.mockResolvedValue({ branchId: 'b2', locationId: 'loc2' });
     mocks.submitPurchaseOrder.mockResolvedValue({ ...minimalOrder(), branchId: 'b2' });
 
-    await expect(
-      caller().submitPurchaseOrder({ purchaseOrderId: 'po2' })
-    ).resolves.toMatchObject({ branchId: 'b2' });
+    await expect(caller().submitPurchaseOrder({ purchaseOrderId: 'po2' })).resolves.toMatchObject({
+      branchId: 'b2',
+    });
 
     expect(usedActions()).toContain('restaurant:configure');
     expect(mocks.submitPurchaseOrder).toHaveBeenCalledWith(expect.anything(), 'po2');
@@ -565,9 +578,9 @@ describe('branch authorization', () => {
     await expect(caller().getPurchaseOrder({ purchaseOrderId: 'po2' })).resolves.toMatchObject({
       branchId: 'b2',
     });
-    await expect(
-      caller().submitPurchaseOrder({ purchaseOrderId: 'po2' })
-    ).resolves.toMatchObject({ branchId: 'b2' });
+    await expect(caller().submitPurchaseOrder({ purchaseOrderId: 'po2' })).resolves.toMatchObject({
+      branchId: 'b2',
+    });
 
     expect(usedActions()).not.toContain('restaurant:configure');
     expect(mocks.getPurchaseOrder).toHaveBeenCalledWith(expect.anything(), 'po2');
@@ -630,6 +643,7 @@ describe('branch authorization', () => {
       () => caller().approvePurchaseOrder({ purchaseOrderId: 'po2' }),
       () =>
         caller().receivePurchaseOrder({
+          idempotencyKey: 'fixture-key',
           purchaseOrderId: 'po2',
           lines: [{ purchaseOrderLineId: 'line2', receivedQuantity: '1' }],
         }),
@@ -667,9 +681,9 @@ describe('branch authorization', () => {
       code: 'NOT_FOUND',
       message: 'Purchase receipt not found.',
     });
-    await expect(caller().submitPurchaseOrder({ purchaseOrderId: 'missing' })).rejects.toMatchObject(
-      { code: 'NOT_FOUND' }
-    );
+    await expect(
+      caller().submitPurchaseOrder({ purchaseOrderId: 'missing' })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
 
     expect(mocks.findStaffProfiles).not.toHaveBeenCalled();
     expect(mocks.getPurchaseOrder).not.toHaveBeenCalled();
@@ -696,6 +710,7 @@ describe('actor + idempotency plumbing', () => {
 
     await expect(
       caller().receivePurchaseOrder({
+        idempotencyKey: 'fixture-key',
         purchaseOrderId: 'po1',
         locationId: 'loc2',
         lines: [{ purchaseOrderLineId: 'l1', receivedQuantity: '1' }],

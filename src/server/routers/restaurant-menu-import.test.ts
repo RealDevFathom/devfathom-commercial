@@ -9,7 +9,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   can: vi.fn(async () => true),
   annotateAudit: vi.fn(),
-  createMenuImport: vi.fn(),
   reviewMenuImportLine: vi.fn(),
   commitMenuImport: vi.fn(),
   discardMenuImport: vi.fn(),
@@ -43,7 +42,6 @@ vi.mock('@/lib/restaurant/menu-import', async () => {
   return {
     MenuImportError: actual.MenuImportError,
     getMenuImportAvailability: actual.getMenuImportAvailability,
-    createMenuImport: mocks.createMenuImport,
     reviewMenuImportLine: mocks.reviewMenuImportLine,
     commitMenuImport: mocks.commitMenuImport,
     discardMenuImport: mocks.discardMenuImport,
@@ -60,10 +58,7 @@ import { ALL_ACTIONS } from '@/lib/abac/policies';
 import { restaurantMenuImportRouter } from './restaurant-menu-import';
 import type { TRPCContext } from '../trpc';
 
-const PNG_BASE64 =
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
-
-function caller(overrides: { organizationId?: string | null } = {}) {
+function caller() {
   return restaurantMenuImportRouter.createCaller({
     db: { organization: { findUnique: vi.fn(async () => ({ currency: 'PKR' })) } },
     entitlements: {
@@ -80,7 +75,7 @@ function caller(overrides: { organizationId?: string | null } = {}) {
         role: 'EMPLOYEE',
         department: 'OPERATIONS',
         status: 'ACTIVE',
-        organizationId: overrides.organizationId === undefined ? 'org_1' : overrides.organizationId,
+        organizationId: 'org_1',
       },
     },
     organization: null,
@@ -102,7 +97,7 @@ afterEach(() => vi.unstubAllEnvs());
 describe('gating', () => {
   it('registers menu:import as a real capability gated on the menu module', () => {
     expect(ALL_ACTIONS).toContain('menu:import');
-    expect(moduleForProcedure('restaurantMenuImport.upload')).toBe('restaurant-menu');
+    expect(moduleForProcedure('restaurantMenuImport.uploadLimits')).toBe('restaurant-menu');
   });
 
   it('denies every procedure when the capability check says no', async () => {
@@ -110,22 +105,15 @@ describe('gating', () => {
     const api = caller();
     await expect(api.list()).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(api.uploadLimits()).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    await expect(api.upload({ fileName: 'menu.png', content: PNG_BASE64 })).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-    });
     await expect(api.commit({ importId: 'imp_1' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(api.discard({ importId: 'imp_1' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(api.reviewLine({ lineId: 'line_1', decision: 'ACCEPTED' })).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
-    expect(mocks.createMenuImport).not.toHaveBeenCalled();
   });
 
-  it('refuses an upload with no organization in scope', async () => {
-    await expect(
-      caller({ organizationId: null }).upload({ fileName: 'menu.png', content: PNG_BASE64 })
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    expect(mocks.createMenuImport).not.toHaveBeenCalled();
+  it('does not expose the obsolete text upload mutation', () => {
+    expect(restaurantMenuImportRouter._def.procedures).not.toHaveProperty('upload');
   });
 
   it('publishes the upload limits a client should pre-check against', async () => {
@@ -142,9 +130,6 @@ describe('gating', () => {
 describe('input schemas are strict', () => {
   it('rejects an unknown field rather than silently dropping it', async () => {
     const api = caller();
-    await expect(
-      api.upload({ fileName: 'm.png', content: PNG_BASE64, adapter: 'VISION' } as never)
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     // The caller must not be able to choose who is recorded as the reviewer.
     await expect(
       api.reviewLine({ lineId: 'l1', decision: 'ACCEPTED', reviewedById: 'someone' } as never)
@@ -154,49 +139,10 @@ describe('input schemas are strict', () => {
     });
   });
 
-  it('rejects a non-base64 payload before any decode', async () => {
-    await expect(
-      caller().upload({ fileName: 'm.png', content: 'not base64!!' })
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    expect(mocks.createMenuImport).not.toHaveBeenCalled();
-  });
-
-  it('rejects a payload larger than the size cap could ever decode to', async () => {
-    await expect(
-      caller().upload({ fileName: 'm.png', content: 'A'.repeat(MAX_UPLOAD_BYTES * 2) })
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    expect(mocks.createMenuImport).not.toHaveBeenCalled();
-  });
-
   it('rejects an unknown review decision', async () => {
     await expect(
       caller().reviewLine({ lineId: 'l1', decision: 'AUTO_APPROVE' } as never)
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-  });
-});
-
-describe('upload', () => {
-  it('decodes the payload and records the acting user as the uploader', async () => {
-    mocks.createMenuImport.mockResolvedValue({
-      importId: 'imp_1',
-      status: 'PENDING_EXTRACTION',
-      deduplicated: false,
-      pageCount: 2,
-    });
-
-    await caller().upload({
-      fileName: 'menu.png',
-      content: PNG_BASE64,
-      declaredMimeType: 'image/png',
-    });
-
-    const [db, organizationId, input] = mocks.createMenuImport.mock.calls[0]!;
-    expect(db).toBeDefined();
-    expect(organizationId).toBe('org_1');
-    expect(input.createdById).toBe('user_1');
-    expect(input.defaultCurrency).toBe('PKR');
-    expect(Buffer.isBuffer(input.content)).toBe(true);
-    expect(input.content.subarray(0, 4)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
   });
 });
 
@@ -327,24 +273,5 @@ describe('audit evidence is ids only', () => {
     });
     await caller().commit({ importId: 'imp_1' });
     expect(mocks.annotateAudit.mock.calls[0]![1].description).toMatch(/nothing was created/);
-  });
-});
-
-describe('safe unavailable mapping', () => {
-  it('maps extraction and storage failures to safe 503', async () => {
-    const { MenuExtractionError } = await import('@/lib/restaurant/menu-extraction');
-    const { StorageUnavailableError } = await import('@/lib/storage');
-    for (const error of [
-      new MenuExtractionError('fake internal detail', 'ADAPTER_UNAVAILABLE'),
-      new StorageUnavailableError('disabled'),
-    ]) {
-      mocks.createMenuImport.mockRejectedValueOnce(error);
-      await expect(
-        caller().upload({ fileName: 'menu.png', content: PNG_BASE64 })
-      ).rejects.toMatchObject({
-        code: 'SERVICE_UNAVAILABLE',
-        message: 'Menu uploads are unavailable.',
-      });
-    }
   });
 });

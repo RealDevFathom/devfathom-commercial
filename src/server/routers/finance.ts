@@ -426,7 +426,7 @@ export const financeRouter = router({
       const subtotal = sumMoney(lineItems.map((it) => it.amount));
       assertDerivedInvoiceMoney(lineItems, subtotal, subtotal);
 
-      const invoice = await ctx.db.$transaction(async (tx) => {
+      return ctx.db.$transaction(async (tx) => {
         // Serialize edits with payment settlement. Without this lock, a payment can
         // mark the invoice PAID after the status check but before figures are saved.
         await tx.$queryRaw`SELECT id FROM invoices WHERE id = ${input.id} FOR UPDATE`;
@@ -450,6 +450,21 @@ export const financeRouter = router({
         );
         const totalsError = invoiceTotalsError(totals);
         if (totalsError) throw new TRPCError({ code: 'BAD_REQUEST', message: totalsError });
+
+        // A partial payment leaves the invoice editable. Read its sum after the
+        // shared row lock so a payment committed while we waited is included.
+        const payments = await tx.payment.aggregate({
+          where: { invoiceId: input.id },
+          _sum: { amount: true },
+        });
+        const amountPaid = round2(Number(payments._sum.amount ?? 0));
+        if (totals.total < amountPaid) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: `Invoice total cannot be less than the recorded payments of ${amountPaid.toFixed(2)}.`,
+          });
+        }
+
         const data: Record<string, unknown> = { items: lineItems, ...totals };
         if (input.dueDate) data.dueDate = input.dueDate;
         if (input.notes !== undefined) data.notes = input.notes.trim() || null;
@@ -460,7 +475,7 @@ export const financeRouter = router({
           if (input.status === 'DRAFT') data.sentAt = null;
         }
 
-        return tx.invoice.update({
+        const invoice = await tx.invoice.update({
           where: { id: input.id },
           data,
           include: {
@@ -469,10 +484,8 @@ export const financeRouter = router({
             payments: { orderBy: { paidAt: 'desc' } },
           },
         });
+        return { ...invoice, amountPaid, balance: round2(Number(invoice.total) - amountPaid) };
       });
-
-      const amountPaid = round2(invoice.payments.reduce((s, p) => s + Number(p.amount), 0));
-      return { ...invoice, amountPaid, balance: round2(Number(invoice.total) - amountPaid) };
     }),
 
   // IMP-FIN-01: email the invoice to the client's primary contact (falling back to

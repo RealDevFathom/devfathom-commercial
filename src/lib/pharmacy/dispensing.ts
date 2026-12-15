@@ -1,7 +1,12 @@
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
+import { readReviewRelease } from './review-release';
+
 export class PharmacyDispensingError extends Error {
-  constructor(readonly code: 'PHARMACIST_APPROVAL_REQUIRED' | 'SUBSTITUTION_RECORD_REQUIRED') {
+  constructor(
+    readonly code: 'PHARMACIST_APPROVAL_REQUIRED' | 'SUBSTITUTION_RECORD_REQUIRED',
+    readonly refused = false
+  ) {
     super(
       code === 'PHARMACIST_APPROVAL_REQUIRED'
         ? 'A signed pharmacist decision is required.'
@@ -13,11 +18,9 @@ export class PharmacyDispensingError extends Error {
 
 /** Stable POS-A integration boundary: completion must call this for required lines. */
 export async function assertPharmacistApproved(db: ScopedDb, saleLineId: string): Promise<void> {
-  const signed = await db.pharmacyPharmacistReviewDecision.findFirst({
-    where: { reviewItem: { saleLineId }, kind: 'SIGN', signedAt: { not: null } },
-    select: { id: true },
-  });
-  if (!signed) throw new PharmacyDispensingError('PHARMACIST_APPROVAL_REQUIRED');
+  const release = await readReviewRelease(db, { reviewItem: { saleLineId } });
+  if (!release.signature)
+    throw new PharmacyDispensingError('PHARMACIST_APPROVAL_REQUIRED', Boolean(release.refusal));
 }
 
 /** RX-04 sale-line mutation guard: same presentation is allowed; a change needs evidence. */

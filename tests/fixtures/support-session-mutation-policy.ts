@@ -16,7 +16,12 @@
  */
 
 /** Refused by the central rule. Keys are paths; `standalone:` marks a router outside `appRouter`. */
-export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonly string[] }> = [
+export const SUPPORT_MAY_NOT: ReadonlyArray<{
+  reason: string;
+  mutations: readonly string[];
+  /** DEV-1071: refused with the clinical-decision message instead of the access one. */
+  message?: 'clinical';
+}> = [
   {
     reason:
       'Members: creating, inviting, activating or deactivating a member, or changing who a member is.',
@@ -83,6 +88,7 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
       'pharmacyPurchasing.provisionMyPurchasePin',
       'restaurantStaff.issueCredential',
       'restaurantStaff.revokeCredential',
+      'restaurantStaff.revokeMyTerminalCredential',
       'restaurantStaff.rotateCredential',
       'standalone:pharmacyPrepaid.setPin',
     ],
@@ -118,6 +124,7 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
       'webhooks.create',
       'webhooks.update',
       'webhooks.delete',
+      'restaurantPayments.rotateTerminalWebhookSecret',
       'restaurantNotifications.configureWebhook',
       'restaurantNotifications.deleteWebhook',
       'organizationAdmin.updateEmail',
@@ -158,6 +165,12 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
     reason:
       'Money: settling a refund to the payment company. Both can end in a booked refund, so a support session never runs them.',
     mutations: ['pharmacyProviderRefunds.recheck', 'pharmacyProviderRefunds.resolve'],
+  },
+  {
+    reason:
+      'A pharmacist\u2019s clinical decision on a prescription line: signing it (also signing a line one rang up alone under the solo rule, with one\u2019s own PIN), refusing it, or overriding a refusal. It is the registered pharmacist\u2019s own professional judgement, and a signature or an override releases a medicine for sale, so an operator acting as a pharmacist may not make it (DEV-1071).',
+    mutations: ['pharmacyDispensing.decideReview', 'pharmacyDispensing.selfSignReview'],
+    message: 'clinical',
   },
   {
     reason: 'Access links handed to people outside the business.',
@@ -212,7 +225,12 @@ export const SUPPORT_MAY_NOT_BY_ROUTER: ReadonlyArray<{
   {
     reason:
       'Pharmacy staff PINs: both resolvers refuse a support session with "A support session cannot set or reset a PIN." Proved by pharmacy-pin.test.ts.',
-    mutations: ['pharmacyPin.resetForMember', 'pharmacyPin.setMine'],
+    mutations: [
+      'pharmacyPin.resetForMember',
+      'pharmacyPin.setMine',
+      'accountPin.resetForMember',
+      'accountPin.setMine',
+    ],
   },
   {
     reason:
@@ -265,7 +283,7 @@ export const SUPPORT_MAY: Readonly<Record<string, string>> = {
     'approveCreditSetOff pay record rejectCreditSetOff requestCreditSetOff reverseCreditSetOff reverseInvoice reverseSettlement',
   pharmacyCameras: 'capturePending setRetention testConnection',
   pharmacyCardTerminal: 'charge checkStatus recordRefundAction resolveReview',
-  pharmacyDispensing: 'decideReview enqueueReview recordSubstitution selfSignReview',
+  pharmacyDispensing: 'enqueueReview recordSubstitution',
   pharmacyFinance:
     'cancelOutflowDraft closePeriod createSettlementBatch importBankLine post publishTaxProfile reconcile reopenPeriod reverse',
   pharmacyGeneralJournal: 'cancelDraft createDraft post reverse updateDraft',
@@ -320,7 +338,7 @@ export const SUPPORT_MAY: Readonly<Record<string, string>> = {
     'addStockCountLine addStockTransferLine completeStockTransfer createLowStockRule createStockCount createStockItem createStockLocation createStockTransfer deleteLowStockRule postSaleReversal postStockCount postWastage setStockLocationActive submitStockCount updateLowStockRule',
   restaurantJobs: 'requeueDeadJob',
   restaurantLoyalty: 'adjust configure enrollAccount redeem',
-  restaurantMenuImport: 'commit discard reviewLine upload',
+  restaurantMenuImport: 'commit discard reviewLine',
   restaurantMenus:
     'activatePriceListVersion addAvailabilityWindow addPriceEntry clearItemOverride createItem createMenu createPriceList createPriceListVersion createPublication createSection deleteItem deleteMenu deleteSection publishPublication removeAvailabilityException removeAvailabilityWindow removePriceEntry retirePublication setAvailabilityException setItemOverride setPublicationChannels supersedePriceListVersion updateItem updateMenu updatePriceEntry updateSection',
   restaurantNotifications: 'markAllRead markRead retryWebhook testWebhook updateMatrix',

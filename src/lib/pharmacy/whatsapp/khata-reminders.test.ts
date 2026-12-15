@@ -797,7 +797,7 @@ describe('DEV-29 send-time variable compliance re-check', () => {
       targetId: 'family-1',
       outcome: 'FAILURE',
       metadata: {
-        linterVersion: 'wa-compliance-lint-v1',
+        linterVersion: 'wa-compliance-lint-v2',
         outcome: 'BLOCK',
         reasons: [expect.objectContaining({ source: 'VARIABLE', index: 0, outcome: 'BLOCK' })],
       },
