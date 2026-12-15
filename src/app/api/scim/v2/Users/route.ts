@@ -10,7 +10,7 @@ import {
   scimUser,
   withScimAuth,
 } from '@/lib/scim';
-import { resolveOrganizationEntitlements } from '@/lib/entitlements';
+import { lockOrganizationSeat } from '@/lib/organization-seat';
 import { emailSchema, normalizeEmail } from '@/lib/email-address';
 import {
   EmptyDepartmentCatalogError,
@@ -87,7 +87,8 @@ export async function POST(request: Request) {
       const existing = await ctx.db.user.findFirst({ where: { email }, select: { id: true } });
       if (existing)
         return scimError(409, 'A user with this userName already exists.', 'uniqueness');
-      const entitlements = await resolveOrganizationEntitlements(ctx.organizationId, ctx.db);
+      // Keep the directory's early refusal for every create, even inactive accounts.
+      const { entitlements } = ctx;
       if (entitlements.activeSeats >= entitlements.seatLimit) {
         return scimError(403, 'The organization seat limit has been reached.');
       }
@@ -98,6 +99,9 @@ export async function POST(request: Request) {
       // does not have it — a restaurant has KITCHEN/FRONT_OF_HOUSE only.
       const department = await resolveProvisionedDepartmentKey(ctx.db, ctx.organizationId, role);
       const user = await scimAccessChange(ctx, null, 'scim.createUser', async () => {
+        // Another writer could have filled the last seat before the access guard acquired its lock.
+        if (input.active)
+          await lockOrganizationSeat(ctx.db, ctx.organizationId, entitlements.seatLimit);
         const created = await ctx.db.user.create({
           data: {
             organizationId: ctx.organizationId,

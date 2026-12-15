@@ -1,4 +1,5 @@
 import { hashInviteToken } from '@/lib/invite-token';
+import { lockOrganizationSeat } from '@/lib/organization-seat';
 import { z } from 'zod';
 import {
   recordScimEvent,
@@ -194,6 +195,8 @@ export async function PUT(request: Request, route: { params: Promise<{ id: strin
       }
       let emailChange: MemberEmailChange | null = null;
       let user = await scimAccessChange(ctx, [id], 'scim.replaceUser', async () => {
+        if (input.active)
+          await lockOrganizationSeat(ctx.db, ctx.organizationId, ctx.entitlements.seatLimit, id);
         const written = await ctx.db.user.update({
           where: { id },
           data: {
@@ -284,6 +287,8 @@ export async function PATCH(request: Request, route: { params: Promise<{ id: str
       }
       let emailChange: MemberEmailChange | null = null;
       let user = await scimAccessChange(ctx, [id], 'scim.patchUser', async () => {
+        if (data.status === 'ACTIVE')
+          await lockOrganizationSeat(ctx.db, ctx.organizationId, ctx.entitlements.seatLimit, id);
         const written = await ctx.db.user.update({ where: { id }, data, select: USER_SELECT });
         if (changingEmail)
           emailChange = await finishDirectoryEmailChange(ctx, written, current.email);
