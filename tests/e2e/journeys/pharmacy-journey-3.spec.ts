@@ -147,7 +147,7 @@ for (const initiallySealed of [false, true]) {
         await state(openingCash).toBeEnabled();
         if ((await openingCash.getAttribute('readonly')) === null) await openingCash.fill('0');
         await state(openingCash).toHaveValue('0');
-        await page.getByRole('button', { name: 'Open drawer', exact: true }).click();
+        await page.getByRole('button', { name: 'Open cash drawer', exact: true }).click();
         await state(
           page.getByRole('status').filter({ hasText: 'Cash drawer opened for this counter' })
         ).toBeVisible();
@@ -161,16 +161,13 @@ for (const initiallySealed of [false, true]) {
           if (initiallySealed) {
             const arrangementRefusal = page.getByRole('alert').filter({
               hasText:
-                'This quantity does not match how the batch sits on the shelf. Sell the open loose units first, or break a pack in Inventory before selling strips or loose units.',
+                'The available stock cannot be sold in this pack size. Choose an available sale unit.',
             });
             await state(allocation.or(arrangementRefusal)).toBeVisible();
             if (await arrangementRefusal.isVisible()) {
               await assertStock(db, branchId, lotId, medicine.unitsPerPack, 1);
               await assertSealedRefusal(db, branchId);
-              // Develop requires Inventory to break this sealed pack first.
-              // Only the confirmed arrangement refusal is expected here. Remove
-              // the annotation when the Counter auto-opening lands in PR #2392.
-              test.fail(true, 'Counter cannot add loose tablets from sealed stock (PR #2392).');
+              // Verify a refusal left stock intact, then fail this sale journey.
               expect(
                 await allocation.isVisible(),
                 'Counter should add seven tablets from the sealed pack'
@@ -186,7 +183,9 @@ for (const initiallySealed of [false, true]) {
         const remainder = await searchMedicine(page);
         await state(remainder.row).toContainText('Stock: 9 strips + 3 tabs (93 tabs)');
         const next = await stageMedicine(page);
-        await next.getByRole('radio', { name: /^Box of 100\b/ }).click();
+        const box = next.getByRole('radio', { name: /^Box of 100\b/ });
+        await box.click();
+        await state(box).toHaveAttribute('aria-checked', 'true');
         await state(
           next.getByText('Not enough stock for this quantity. Reduce it or record the shortage.')
         ).toBeVisible();
