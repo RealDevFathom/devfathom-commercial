@@ -1,5 +1,6 @@
 import { chooseSelectField, selectFieldNative } from './fixtures/select-field';
 import { expect, test } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
 
 import {
   controlPlaneEnvironmentAvailable,
@@ -7,7 +8,6 @@ import {
   loginPlatformRequest,
   signInProvisionedTenant,
   platformMutationHeaders,
-  resetOrganization,
   withAdminDatabase,
 } from './fixtures/platform-control-plane';
 import { moduleDefinitionForKey } from '@/lib/module-catalog';
@@ -31,10 +31,12 @@ test.skip(
   'Requires a fresh test/e2e PostgreSQL database, restricted DATABASE_URL, admin setup URL, and seeded platform admin email/password.'
 );
 
+// Lifecycle events are append-only. Each run gets its own organization and shared-login identity.
+const suffix = randomUUID().replaceAll('-', '');
 const tenant = {
-  slug: 'e2e-restaurant-admin-staff',
+  slug: `e2e-restaurant-admin-staff-${suffix}`,
   displayName: 'E2E Administrator Staff Diner',
-  email: 'admin-staff-owner@e2e.invalid',
+  email: `admin-staff-owner-${suffix}@e2e.invalid`,
   password: 'Local-only-admin-staff-42!',
   branchName: 'Clifton Flagship',
 } as const;
@@ -43,7 +45,6 @@ const sharedBaseUrl = process.env.PLAYWRIGHT_SHARED_BASE_URL;
 
 test.beforeAll(async () => {
   await ensureControlPlaneCatalog();
-  await resetOrganization(tenant.slug);
 });
 
 type StaffRow = {
