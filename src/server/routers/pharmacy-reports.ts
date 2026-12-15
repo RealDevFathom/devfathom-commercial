@@ -519,6 +519,7 @@ export const pharmacyReportsRouter = router({
           previous: z.boolean().optional(),
           allRankedFigures: z.literal(true).optional(),
           bucket: z.string().max(4096).optional(),
+          periodAnchor: z.iso.datetime().optional(),
           offset: z.number().int().nonnegative().max(2147483647).optional(),
         })
         .strict()

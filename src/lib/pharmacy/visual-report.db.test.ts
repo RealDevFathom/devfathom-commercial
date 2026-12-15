@@ -1042,4 +1042,77 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
       expect((await query('stockout')).rows).toMatchObject([{ value: 3 }]);
     });
   });
+
+  it('keeps displayed sales details on their original day when Karachi crosses 05:00', async () => {
+    await scoped.withTenantDb(org, async (db) => {
+      const before = new Date('2026-11-24T23:59:59.999Z');
+      const cutoff = new Date('2026-11-25T00:00:00.000Z');
+      const input = { chart: 'salesDay', preset: 'today' } as const;
+      const displayed = await readVisualChart(db, branches, 'Asia/Karachi', input, before);
+      expect(displayed.period).toEqual({ from: day, to: day });
+      expect(displayed.rows).toMatchObject([{ key: day, value: 1000 }]);
+
+      const live = await readVisualChart(db, branches, 'Asia/Karachi', input, cutoff);
+      expect(live.period).toEqual({ from: '2026-11-25', to: '2026-11-25' });
+      expect(live.rows).toEqual([]);
+
+      const details = await readVisualChart(
+        db,
+        branches,
+        'Asia/Karachi',
+        { ...input, bucket: day, periodAnchor: displayed.periodAnchor },
+        cutoff
+      );
+      expect(details.period).toEqual(displayed.period);
+      expect(displayed.periodAnchor).toBe(before.toISOString());
+      expect(live.periodAnchor).toBe(cutoff.toISOString());
+      expect(details.rows.map((row) => row.amount).sort((a, b) => a - b)).toEqual([100, 900]);
+      expect(details.rows.reduce((sum, row) => sum + row.amount, 0)).toBe(displayed.rows[0]!.value);
+    });
+  });
+
+  it('compares only the distinct prior business dates across a split month boundary', async () => {
+    await scoped.withTenantDb(org, async (db) => {
+      const late = org + '_month_late';
+      const midnight = org + '_month_midnight';
+      // Supply clocks as the suite's main branch does. Stored changes must start in the future.
+      const scope = [
+        { id: late, businessDayEndsAtHistory: 5 },
+        { id: midnight, businessDayEndsAtHistory: 0 },
+      ];
+      for (const { id } of scope) {
+        await db.pharmacyBranch.create({
+          data: {
+            id,
+            code: id,
+            name: id,
+            addressLine: 'Test',
+            city: 'Karachi',
+            provinceCode: 'SD',
+          },
+        });
+      }
+      await seedVisualReport(db, late, late + '_first', '2026-10-02', { includeUnposted: false });
+      await seedVisualReport(db, late, late + '_current', '2026-11-30');
+      await seedVisualReport(db, midnight, midnight + '_prior', '2026-11-30');
+
+      // At 04:30 on December 1 in Karachi, November is still open at the late branch.
+      // Its preceding 30 days are October 2–31. Only the midnight branch compares November 30.
+      const prior = await readVisualChart(
+        db,
+        scope,
+        'Asia/Karachi',
+        { chart: 'salesDay', preset: 'month', previous: true },
+        new Date('2026-11-30T23:30:00Z')
+      );
+      expect(prior.comparisonDates).toEqual([
+        ...Array.from({ length: 30 }, (_, i) => shiftPharmacyDay('2026-10-02', i)),
+        '2026-11-30',
+      ]);
+      expect(prior.rows).toMatchObject([
+        { key: '2026-10-02', value: 900 },
+        { key: '2026-11-30', value: 1000 },
+      ]);
+    });
+  });
 });

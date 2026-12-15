@@ -36,7 +36,13 @@ import { VisualReportTable } from './visual-report-table';
 
 type Filters = { preset: ReportPreset; custom?: ReportPeriod; branchId?: string };
 type ReportName = keyof typeof REPORT_CHARTS;
-type Drill = { chart: ChartId; key: string; label: string; previous?: boolean };
+type Drill = {
+  chart: ChartId;
+  key: string;
+  label: string;
+  previous?: boolean;
+  periodAnchor: string;
+};
 const isProfit = (chart: ChartId) => REPORT_CHARTS.Profit.some((id) => id === chart);
 const percent = (chart: ChartId) =>
   ['importedRate', 'returnRate', 'topMargin', 'bottomMargin', 'marginDay'].includes(chart);
@@ -262,22 +268,38 @@ function ChartPanel({
   const format = formatter(chart, currencies[0] ?? currency),
     rows = current.data?.rows ?? [],
     before = comparisonData?.rows ?? [];
-  const period = current.data?.period;
+  const chartData = current.data;
+  const period = chartData?.period;
   const previousRows = new Map(before.map((row) => [row.key, row]));
   const points: BusinessChartPoint[] = [];
   if (main && period && isDaily(chart) && (rows.length || before.length)) {
     const currentRows = new Map(rows.map((r) => [r.key, r]));
     for (let date = period.from, i = 0; date <= period.to; date = shiftPharmacyDay(date, 1), i++) {
       const row = currentRows.get(date);
-      const previous = comparisonData
-        ? previousRows.get(shiftPharmacyDay(comparisonData.period.from, i))
-        : null;
+      // Branches can be in different months. Their previous windows need not be adjacent.
+      let previousKey: string | undefined;
+      if (comparisonData) {
+        const { comparisonDates, period: priorPeriod } = comparisonData;
+        // Stock snapshots are aligned by days back from the last close on the server.
+        const candidate =
+          chart === 'stockDay'
+            ? shiftPharmacyDay(
+                priorPeriod.to,
+                (Date.parse(date) - Date.parse(period.to)) / 86400000
+              )
+            : comparisonDates
+              ? comparisonDates[i]
+              : shiftPharmacyDay(priorPeriod.from, i);
+        if (candidate && candidate >= priorPeriod.from && candidate <= priorPeriod.to)
+          previousKey = candidate;
+      }
+      const previous = previousKey ? previousRows.get(previousKey) : undefined;
       points.push({
         key: date,
         label: date,
         value: row?.value ?? (hasGaps(chart) ? null : 0),
-        previous: previous?.value ?? (comparisonData && !hasGaps(chart) ? 0 : null),
-        previousKey: comparisonData ? shiftPharmacyDay(comparisonData.period.from, i) : undefined,
+        previous: previous?.value ?? (previousKey && !hasGaps(chart) ? 0 : null),
+        previousKey,
         secondary: row?.base ?? (hasGaps(chart) ? null : 0),
       });
     }
@@ -291,7 +313,7 @@ function ChartPanel({
       className={main ? 'min-w-0' : 'min-w-0 h-full'}
       compact={!main}
     >
-      {!current.data ? (
+      {!chartData ? (
         current.isError ? (
           <p role="alert">
             {current.error?.data?.code === 'BAD_REQUEST'
@@ -309,7 +331,7 @@ function ChartPanel({
       ) : (
         <>
           <p className="mb-4 text-sm text-text-muted">
-            {caption[chart]} · {scopeLabel(chart, current.data.period, current.data.coverage)}.
+            {caption[chart]} · {scopeLabel(chart, chartData.period, chartData.coverage)}.
           </p>
           {main && (
             <div className="mb-6 grid gap-4 sm:grid-cols-2">
@@ -383,17 +405,25 @@ function ChartPanel({
             onSelectPrevious={
               compare && main
                 ? (p) => {
-                    if (p.previousKey)
+                    if (p.previousKey && comparisonData)
                       select({
                         chart,
                         key: p.previousKey,
                         label: p.previousKey + ' (previous period)',
                         previous: true,
+                        periodAnchor: comparisonData.periodAnchor,
                       });
                   }
                 : undefined
             }
-            onSelect={(p) => select({ chart, key: p.key!, label: p.label })}
+            onSelect={(p) =>
+              select({
+                chart,
+                key: p.key!,
+                label: p.label,
+                periodAnchor: chartData.periodAnchor,
+              })
+            }
           />
           {main && compare && comparisonData && (
             <p className="mt-2 text-xs text-text-muted">
@@ -423,6 +453,7 @@ function DetailPanel({
       chart: selection.chart,
       bucket: selection.key,
       previous: selection.previous,
+      periodAnchor: selection.periodAnchor,
       offset,
     },
     chartQueryOptions
@@ -519,6 +550,7 @@ function Figures({
   )
     return <p role="status">Choose one posted currency before viewing or exporting amounts.</p>;
   const postedCurrency = currencies[0] ?? currency;
+  const { periodAnchor } = q.data;
   return (
     <VisualReportTable
       rows={q.data.rows}
@@ -543,7 +575,7 @@ function Figures({
             }
           : undefined
       }
-      select={(row) => select({ chart, key: row.key, label: row.label })}
+      select={(row) => select({ chart, key: row.key, label: row.label, periodAnchor })}
     />
   );
 }
@@ -721,7 +753,12 @@ export function VisualReports({
               className="print:hidden"
             >
               <DetailPanel
-                key={selection.chart + selection.key + String(selection.previous)}
+                key={JSON.stringify([
+                  selection.chart,
+                  selection.key,
+                  selection.previous,
+                  selection.periodAnchor,
+                ])}
                 selection={selection}
                 filters={filters}
                 currency={currency}

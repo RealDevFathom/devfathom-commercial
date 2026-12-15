@@ -37,6 +37,7 @@ type ChartInput = {
   previous?: boolean;
   allRankedFigures?: true;
   bucket?: string;
+  periodAnchor?: string;
   offset?: number;
 };
 type Row = {
@@ -123,9 +124,15 @@ export async function readVisualChart(
 ) {
   if (!branches.length) throw new RangeError('A report needs at least one permitted branch.');
   const zone = workspaceTimezone(timeZone);
+  // Resolve a drill using the instant its chart used, even on a later page of results.
+  // Only dates are pinned. Permission checks and current inventory still use the live clock.
+  const drill = input.bucket !== undefined;
+  const anchor = input.periodAnchor === undefined ? now : new Date(input.periodAnchor);
+  if (input.periodAnchor !== undefined && (!drill || !Number.isFinite(+anchor) || anchor > now))
+    throw new RangeError('Choose a valid report time for these details.');
   const windows = branches.map((branch) => {
     const clock = { timeZone: zone, dayEnd: branch.businessDayEndsAtHistory };
-    const current = reportPeriod(input.preset, pharmacyBusinessDay(clock, now), input.custom);
+    const current = reportPeriod(input.preset, pharmacyBusinessDay(clock, anchor), input.custom);
     const period = input.previous ? previousReportPeriod(current) : current;
     const range = pharmacyBusinessDayRange(period.from, period.to, clock);
     return {
@@ -193,7 +200,6 @@ export async function readVisualChart(
     return chartFacts(chart, zone);
   }
   const facts = await selectFacts();
-  const drill = input.bucket !== undefined;
   const groups = drill ? sql`ref,detail` : sql`key,label`;
   const rankMargin = input.chart === 'topMargin' || input.chart === 'bottomMargin';
   const ranked = !drill && isRankedChart(input.chart);
@@ -241,8 +247,24 @@ export async function readVisualChart(
     if (!Number.isSafeInteger(n)) throw new RangeError('Report total exceeds supported precision.');
     return n;
   };
+  // Across a month boundary one branch may compare a single day while another
+  // compares a whole month. Skip any intervening days that neither branch queried.
+  // Stock snapshots already use offsets from each branch's last close.
+  let comparisonDates: string[] | undefined;
+  if (input.previous && !drill && chart !== 'stockDay') {
+    const spans = new Map(windows.map((w) => [w.first, w.last]));
+    if (spans.size > 1) {
+      const dates = new Set<string>();
+      for (const [start, end] of spans) {
+        for (let day = start; day <= end; day = shiftPharmacyDay(day, 1)) dates.add(day);
+      }
+      comparisonDates = [...dates].sort();
+    }
+  }
   return {
     period,
+    periodAnchor: anchor.toISOString(),
+    comparisonDates,
     coverage: coverage as ReportPeriod | null,
     excludedLines: number(
       data[0]?.periodExcluded ?? rows.reduce((sum, row) => sum + row.excluded, BigInt(0))
