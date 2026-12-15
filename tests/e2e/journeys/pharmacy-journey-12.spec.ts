@@ -16,7 +16,8 @@ import {
 
 const { organizationId } = PHARMACY_E2E;
 const pharmacistId = pharmacist.id;
-const blockedReason = 'Resolve the pack check or remove the blocked line before taking payment.';
+const blockedReason =
+  'Open More, then Pack check to scan a matching pack. Or remove the blocked line before payment.';
 const price = '250.00';
 const matchingPack = `(01)${gtin}(10)${medicine.batchNumber}(17)280630`;
 

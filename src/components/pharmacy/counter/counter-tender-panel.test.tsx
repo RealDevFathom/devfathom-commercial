@@ -1233,6 +1233,67 @@ describe('DEV-499 tender speed', () => {
     );
   });
 
+  it('requires a cash figure after the cashier clears the prefill', async () => {
+    const { props } = setup();
+    const cash = screen.getByLabelText('Cash received');
+    const take = screen.getByRole('button', { name: 'Take payment' });
+    fireEvent.change(cash, { target: { value: '' } });
+    expect(cash).toHaveAttribute('aria-invalid', 'true');
+    expect(cash).toHaveAccessibleDescription(/Enter the cash received or choose Exact/);
+    expect(screen.getByText('Enter the cash received or choose Exact.')).toBeVisible();
+    expect(take).toBeDisabled();
+    expect(take).toHaveAccessibleDescription(/Enter the cash received or choose Exact/);
+    fireEvent.keyDown(cash, { key: 'Enter' });
+    fireEvent.keyDown(cash.closest('[tabindex="-1"]')!, { key: 'Enter' });
+    fireEvent.click(take);
+    expect(props.onTender).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Exact' }));
+    expect(cash).toHaveValue('250.00');
+    expect(take).toBeEnabled();
+    fireEvent.click(take);
+    await waitFor(() =>
+      expect(props.onTender).toHaveBeenCalledExactlyOnceWith(
+        { type: 'CASH', amountMinor: 25000, cashReceivedMinor: 25000 },
+        { amount: '', cashReceived: '250.00' }
+      )
+    );
+  });
+
+  it('keeps a cleared cash figure specific to an editable, valid cash split', async () => {
+    const { props, rerender } = setup();
+    const amount = screen.getByLabelText('Amount');
+    const take = screen.getByRole('button', { name: 'Take payment' });
+    const reminder = 'Enter the cash received or choose Exact.';
+    fireEvent.change(amount, { target: { value: '125.50' } });
+    fireEvent.change(screen.getByLabelText('Cash received'), { target: { value: '   ' } });
+    expect(screen.getByText(reminder)).toBeVisible();
+    expect(take).toBeDisabled();
+    fireEvent.change(amount, { target: { value: '0' } });
+    expect(screen.queryByText(reminder)).not.toBeInTheDocument();
+    fireEvent.change(amount, { target: { value: '125.50' } });
+    rerender(<CounterTenderPanel {...props} disabled />);
+    expect(screen.queryByText(reminder)).not.toBeInTheDocument();
+    rerender(<CounterTenderPanel {...props} />);
+    chooseTender('BANK_TRANSFER');
+    expect(screen.queryByText(reminder)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Transfer reference'), {
+      target: { value: 'BANK-001' },
+    });
+    expect(take).toBeEnabled();
+    chooseTender('CASH');
+    expect(take).toBeDisabled();
+    const cash = screen.getByLabelText('Cash received');
+    fireEvent.change(cash, { target: { value: '150.00' } });
+    expect(screen.queryByText(reminder)).not.toBeInTheDocument();
+    fireEvent.keyDown(cash, { key: 'Enter' });
+    await waitFor(() =>
+      expect(props.onTender).toHaveBeenCalledExactlyOnceWith(
+        { type: 'CASH', amountMinor: 12550, cashReceivedMinor: 15000 },
+        { amount: '125.50', cashReceived: '150.00' }
+      )
+    );
+  });
+
   it('sets Cash received from quick-cash buttons and shows the change', async () => {
     const { props } = setup({ balanceMinor: 70000 });
     const quick = within(screen.getByRole('group', { name: 'Quick cash' }));

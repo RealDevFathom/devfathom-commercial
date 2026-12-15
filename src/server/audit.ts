@@ -512,6 +512,7 @@ const ROUTER_CATEGORY: Record<string, string> = {
 };
 
 export function categoryForPath(path: string): string {
+  if (path === 'team.changePassword') return 'AUTH';
   const seg = path.split('.')[0] ?? path;
   return ROUTER_CATEGORY[seg] ?? seg.toUpperCase();
 }
@@ -922,6 +923,7 @@ export function auditRequestBranchIds(input: unknown): string[] {
  * validation, a rate limit). Their input is never recorded, whatever the outcome.
  */
 const SECRET_INPUT_PATHS: ReadonlySet<string> = new Set([
+  'team.changePassword',
   'twoFactor.beginEnrollment',
   'twoFactor.confirmEnrollment',
   'twoFactor.disable',

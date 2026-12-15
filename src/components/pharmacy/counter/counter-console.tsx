@@ -1541,6 +1541,7 @@ function ScopedPharmacyCounterConsole({
           activeIngredients: line.activeIngredients ?? [],
         },
         blocked: [],
+        packCheckBlocked: line.packCheckBlocked,
         emergencySupply: line.emergencySupply ?? false,
         prescription: prescriptionLine
           ? {
@@ -1568,8 +1569,10 @@ function ScopedPharmacyCounterConsole({
 
   const packBlocked = cart?.lines.some((line) => line.packCheckBlocked) === true;
   const blocked = hasBlockingAlert(alerts) || packBlocked;
+  const blockCount = alerts.filter((alert) => alert.severity === 'SAFETY_BLOCK').length;
+  const blockSummary = `${blockCount} ${plural('safety block', blockCount)}`;
   const safetyLabel = blocked
-    ? `${alerts.filter((alert) => alert.severity === 'SAFETY_BLOCK').length} safety block · payment locked`
+    ? `${blockSummary} · payment locked`
     : `No safety blocks · ${alerts.length} ${alerts.length === 1 ? 'note' : 'notes'} to pass on`;
   const loyaltyLabel = customerQuery.data
     ? `${customerQuery.data.pointsBalance} loyalty points${customerQuery.data.customer.creditLimitMinor > 0 || customerQuery.data.creditBalanceMinor > 0 ? ' · Khata' : ''}`
@@ -1841,7 +1844,7 @@ function ScopedPharmacyCounterConsole({
         : tenderReadRequired
           ? 'Refresh this bill to verify payment before taking more money.'
           : packBlocked
-            ? 'Resolve the pack check or remove the blocked line before taking payment.'
+            ? 'Open More, then Pack check to scan a matching pack. Or remove the blocked line before payment.'
             : blocked
               ? 'Resolve the safety block in the prescription panel before taking payment.'
               : billState === 'idle'
@@ -5129,7 +5132,7 @@ function ScopedPharmacyCounterConsole({
                     >
                       <ShieldCheck aria-hidden="true" />
                       <span className="hidden md:inline">{safetyLabel}</span>
-                      <span className="md:hidden">{blocked ? 'Safety block' : 'No blocks'}</span>
+                      <span className="md:hidden">{blocked ? blockSummary : 'No blocks'}</span>
                     </Button>
                     <Button
                       variant="outline"

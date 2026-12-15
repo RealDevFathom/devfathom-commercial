@@ -285,6 +285,7 @@ export function AppShell({
     if (!mobileMenuOpen) return;
     const drawer = mobileMenuRef.current;
     const opener = mobileMenuOpenerRef.current;
+    const openedAt = window.location.href;
     const focusable = () =>
       Array.from(drawer?.querySelectorAll<HTMLElement>(MOBILE_MENU_FOCUSABLE) ?? []).filter(
         (element) => element.tabIndex >= 0
@@ -327,7 +328,13 @@ export function AppShell({
     return () => {
       document.removeEventListener('keydown', onKeyDown);
       desktop?.removeEventListener?.('change', closeOnDesktop);
+      if (opener !== mobileMenuOpenerRef.current || window.location.href !== openedAt) return;
       if (opener?.isConnected) opener.focus();
+      // The Counter can finish loading with the drawer open, replacing both Menu
+      // buttons. Restore the same one only if nothing else has claimed focus.
+      else if (ownChrome && opener?.id && document.activeElement === document.body) {
+        document.getElementById(opener.id)?.focus();
+      }
     };
   }, [mobileMenuOpen, ownChrome]);
 
@@ -368,7 +375,10 @@ export function AppShell({
           >
             <Sidebar
               brand={brand}
-              onNavigate={() => setMobileMenuOpen(false)}
+              onNavigate={() => {
+                mobileMenuOpenerRef.current = null;
+                setMobileMenuOpen(false);
+              }}
               onClose={() => setMobileMenuOpen(false)}
               collapsible={false}
               pharmacyOnboarding={pharmacyOnboarding}

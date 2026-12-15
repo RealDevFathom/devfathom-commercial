@@ -6953,6 +6953,61 @@ describe('DEV-618 counter composition', () => {
     expect(screen.getByLabelText('Bill status')).toHaveTextContent('No open bill');
   });
 
+  it('counts a pack mismatch once and shows the same remedy on the bill and in Checks', () => {
+    const line = cart().lines[0]!;
+    mocks.queries.counterCart!.data = cart({
+      lines: [line, { ...line, saleLineId: 'line-b', packCheckBlocked: true }],
+    });
+    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    const safety = screen.getByRole('button', { name: '1 safety block · payment locked' });
+    expect(within(safety).getByText('1 safety block')).toBeInTheDocument();
+    const bill = screen.getByRole('region', { name: 'Cart' });
+    const message = 'The scanned pack does not match Synthetic item on bill line 2.';
+    const remedy =
+      'Set the pack aside and tell the pharmacist. Open More, then Pack check to scan a matching pack.';
+    expect(within(bill).getByText(message)).toBeInTheDocument();
+    expect(within(bill).getByText(remedy)).toBeInTheDocument();
+    const pay = within(screen.getByLabelText('Bill total')).getByRole('button', {
+      name: /^Take payment/,
+    });
+    expect(pay).toBeDisabled();
+    expect(pay).toHaveAccessibleDescription(/Open More, then Pack check/);
+    fireEvent.click(safety);
+    expect(mocks.rxPanelProps.mock.lastCall![0].alerts).toEqual([
+      expect.objectContaining({
+        severity: 'SAFETY_BLOCK',
+        code: 'PACK_MISMATCH',
+        saleLineRef: 'line-b',
+        message,
+        remedy,
+      }),
+    ]);
+    expect(mocks.mutations.tender).not.toHaveBeenCalled();
+  });
+
+  it('counts each mismatched pack separately alongside one shared prescription block', () => {
+    const line = cart().lines[0]!;
+    mocks.queries.counterCart!.data = cart({
+      lines: ['line-a', 'line-b'].map((saleLineId) => ({
+        ...line,
+        saleLineId,
+        rx: true,
+        packCheckBlocked: true,
+      })),
+    });
+    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    const safety = screen.getByRole('button', { name: '3 safety blocks · payment locked' });
+    const bill = screen.getByRole('region', { name: 'Cart' });
+    expect(within(bill).getAllByText(/scanned pack does not match/)).toHaveLength(2);
+    fireEvent.click(safety);
+    const alerts = mocks.rxPanelProps.mock.lastCall![0].alerts;
+    expect(
+      alerts.filter((alert) => alert.code === 'PACK_MISMATCH').map((alert) => alert.saleLineRef)
+    ).toEqual(['line-a', 'line-b']);
+    expect(alerts.filter((alert) => alert.code === 'RX_WITHOUT_PRESCRIPTION')).toHaveLength(1);
+    expect(mocks.mutations.tender).not.toHaveBeenCalled();
+  });
+
   it('opens checks from context and Shift+F2 and keeps phone clearance', async () => {
     render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
     const search = screen.getByLabelText('Scan or search');

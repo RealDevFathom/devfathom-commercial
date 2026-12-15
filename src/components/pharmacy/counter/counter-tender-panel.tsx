@@ -334,8 +334,14 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
       cashReceived ?? (type === 'CASH' && editable && amountValid ? formatMinor(amountMinor!) : '');
     const typedCash = amountInputToMinor(cashText);
     const cashReceivedMinor = typedCash.status === 'OK' ? typedCash.minor : null;
-    const cashInvalid = type === 'CASH' && typedCash.status === 'INVALID';
-    const cashError = typedCash.status === 'INVALID' ? amountInputError(typedCash.reason) : null;
+    // An untouched prefill means exact cash. Clearing it requires a new figure or Exact.
+    const cashMissing =
+      editable && amountValid && cashReceived !== null && typedCash.status === 'EMPTY';
+    const cashInvalid = type === 'CASH' && (cashMissing || typedCash.status === 'INVALID');
+    const cashError =
+      typedCash.status === 'INVALID'
+        ? amountInputError(typedCash.reason)
+        : 'Enter the cash received or choose Exact.';
     const cashShort =
       type === 'CASH' &&
       cashReceivedMinor !== null &&
@@ -543,7 +549,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                                 : type === 'WALLET' && !APPROVER_PIN.test(prepaidPin)
                                   ? 'Ask the customer to enter their prepaid PIN.'
                                   : cashInvalid
-                                    ? cashError
+                                    ? null // The cash field and payment button share the inline error.
                                     : cashShort
                                       ? copy.tender.cashShort
                                       : manual && manualSettingsLoading
@@ -1548,6 +1554,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
               'tender-status tender-error',
               blocked ? 'tender-blocked' : '',
               type === 'CASH' && cashDrawerClosed ? 'tender-cash-drawer' : '',
+              cashInvalid ? 'tender-cash-error' : '',
               isKhata && !account && khataError ? 'tender-khata-error' : '',
               disabledReason ? 'tender-disabled-reason' : '',
             ]
