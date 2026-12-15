@@ -563,7 +563,7 @@ async function dispatch(req: Request) {
         response.headers.set('retry-after', String(Math.max(1, admission.retryAfter)));
         return response;
       }
-      await preflightTrelloImport(req, importIndex);
+      req = await preflightTrelloImport(req, importIndex);
     } else {
       const bounded = await boundPost(req, AUTHENTICATED_BODY_BYTES);
       if (bounded instanceof Response) return bounded;
