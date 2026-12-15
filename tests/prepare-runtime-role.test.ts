@@ -24,10 +24,14 @@ const correctRole: Role = {
   rolinherit: false,
 };
 
+const callable = { schema_usage: true, executable: true, nonpublic_execute: true };
+const publicOnly = { ...callable, nonpublic_execute: false };
+const unavailable = { ...publicOnly, executable: false };
+
 function clientWithRoles(
   roles: Array<Role | undefined>,
-  errors: { attributes?: unknown; password?: unknown; similarity?: unknown } = {},
-  similarityExecutable = false
+  errors: { attributes?: unknown; password?: unknown; similarity?: unknown; owner?: unknown } = {},
+  access: Array<typeof callable | null> = [unavailable, callable]
 ) {
   const queries: Array<{ sql: string; values?: unknown[] }> = [];
   const client: RuntimeRoleClient = {
@@ -41,8 +45,9 @@ function clientWithRoles(
         throw errors.attributes;
       if (sql.startsWith('GRANT EXECUTE ON FUNCTION public.similarity_op') && errors.similarity)
         throw errors.similarity;
+      if (sql === OWNER_SIMILARITY_GRANT && errors.owner) throw errors.owner;
       if (sql.includes('has_function_privilege'))
-        return { rows: [{ allowed: similarityExecutable }] as Row[] };
+        return { rows: [access.shift()].filter(Boolean) as Row[] };
       if (sql.startsWith("SELECT format('ALTER ROLE"))
         return { rows: [{ sql: "ALTER ROLE devfathom_app PASSWORD 'redacted'" }] as Row[] };
       return { rows: [] };
@@ -146,12 +151,63 @@ describe('runtime role preparation', () => {
     const denied = () =>
       Object.assign(new Error('permission denied for function similarity_op'), { code: '42501' });
 
-    it('grants as the extension owner when DATABASE_URL may not grant it', async () => {
-      const { client } = clientWithRoles(
-        [correctRole, correctRole],
-        { similarity: denied() },
-        true
+    const verified = 'medicine search similarity operator: verified non-PUBLIC access';
+    const functionGrant = 'GRANT EXECUTE ON FUNCTION public.similarity_op(text,text)';
+
+    it('verifies schema and effective non-public access after a successful grant', async () => {
+      const { client, queries } = clientWithRoles([correctRole, correctRole]);
+      const open = vi.fn(async () => clientWithRoles([]).client);
+      const output = logger();
+      await prepareRuntimeRole(client, undefined, 'devfathom', output, open);
+      const grant = queries.findIndex(({ sql }) => sql.startsWith(functionGrant));
+      expect(grant).toBeGreaterThan(0);
+      const check = queries[grant + 1]!.sql;
+      expect(check).toContain("to_regprocedure('public.similarity_op(text,text)')");
+      expect(check).toContain("ext.extname = 'pg_trgm'");
+      expect(check).toContain("has_schema_privilege('devfathom_app', fn.pronamespace, 'USAGE')");
+      expect(check).toContain("has_function_privilege('devfathom_app', fn.oid, 'EXECUTE')");
+      expect(check).toContain('acl.grantee <> 0');
+      expect(check).toContain("pg_has_role('devfathom_app', acl.grantee, 'USAGE')");
+      expect(open).not.toHaveBeenCalled();
+      expect(output.log).toHaveBeenCalledWith(verified);
+    });
+
+    it.each([
+      { after: unavailable, reason: 'cannot execute' },
+      { after: publicOnly, reason: 'relies on PUBLIC EXECUTE' },
+      { after: { ...callable, schema_usage: false }, reason: 'lacks USAGE on schema public' },
+    ])('rejects a resolved grant when the runtime role $reason', async ({ after, reason }) => {
+      const { client } = clientWithRoles([correctRole, correctRole], {}, [callable, after]);
+      const output = logger();
+      await expect(prepareRuntimeRole(client, undefined, 'devfathom', output)).rejects.toThrow(
+        reason
       );
+      expect(output.log).not.toHaveBeenCalledWith(expect.stringContaining('medicine search'));
+    });
+
+    it.each([
+      { when: 'before the grant', access: [null], attempted: false },
+      { when: 'before owner fallback', access: [unavailable, null], attempted: true },
+    ])('refuses a same-name non-member $when', async ({ access, attempted }) => {
+      const { client, queries } = clientWithRoles([correctRole, correctRole], {}, access);
+      const open = vi.fn(async () => clientWithRoles([]).client);
+      await expect(
+        prepareRuntimeRole(client, undefined, 'devfathom', logger(), open)
+      ).rejects.toThrow('Expected public.similarity_op(text,text) to be a member of pg_trgm.');
+      expect(queries.some(({ sql }) => sql.startsWith(functionGrant))).toBe(attempted);
+      expect(open).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { path: 'permission denied', error: denied(), after: unavailable },
+      { path: 'warning only', error: undefined, after: unavailable },
+      { path: 'PUBLIC only', error: undefined, after: publicOnly },
+    ])('rechecks access after the owner fallback for $path', async ({ error, after }) => {
+      const { client } = clientWithRoles([correctRole, correctRole], { similarity: error }, [
+        unavailable,
+        after,
+        callable,
+      ]);
       const admin = clientWithRoles([]);
       const open = vi.fn(async () => admin.client);
       const output = logger();
@@ -162,46 +218,74 @@ describe('runtime role preparation', () => {
         OWNER_SIMILARITY_GRANT,
         'COMMIT',
       ]);
+      expect(OWNER_SIMILARITY_GRANT).toContain("dep.deptype = 'e'");
+      expect(OWNER_SIMILARITY_GRANT).toContain("ext.extname = 'pg_trgm'");
       expect(OWNER_SIMILARITY_GRANT).toContain('SET LOCAL ROLE');
       expect(OWNER_SIMILARITY_GRANT).toContain(
         'GRANT EXECUTE ON FUNCTION public.similarity_op(text,text) TO devfathom_app'
       );
-      expect(output.log).toHaveBeenCalledWith(
-        'medicine search similarity operator: granted (as extension owner)'
-      );
+      expect(output.log).toHaveBeenCalledWith(verified + ' after owner fallback');
+    });
+
+    it('rolls back if the owner connection cannot confirm extension membership', async () => {
+      const { client } = clientWithRoles([correctRole, correctRole], {}, [unavailable, publicOnly]);
+      const admin = clientWithRoles([], { owner: new Error('member missing') });
+      const output = logger();
+      await expect(
+        prepareRuntimeRole(client, undefined, 'devfathom', output, async () => admin.client)
+      ).rejects.toThrow('member missing');
+      expect(admin.queries.map(({ sql }) => sql)).toEqual([
+        'BEGIN',
+        OWNER_SIMILARITY_GRANT,
+        'ROLLBACK',
+      ]);
+      expect(output.log).not.toHaveBeenCalledWith(expect.stringContaining('medicine search'));
     });
 
     it('fails with guidance when the runtime role still cannot execute it', async () => {
-      const { client } = clientWithRoles([correctRole, correctRole], { similarity: denied() });
+      const { client } = clientWithRoles([correctRole, correctRole], { similarity: denied() }, [
+        unavailable,
+        unavailable,
+      ]);
       await expect(prepareRuntimeRole(client, undefined, 'devfathom', logger())).rejects.toThrow(
         'devfathom_app cannot execute public.similarity_op(text,text)'
       );
     });
 
-    it('fails when the owner grant still leaves the runtime role without access', async () => {
-      const { client } = clientWithRoles([correctRole, correctRole], { similarity: denied() });
+    it.each([
+      {
+        after: unavailable,
+        reason: 'devfathom_app cannot execute public.similarity_op(text,text)',
+      },
+      { after: publicOnly, reason: 'relies on PUBLIC EXECUTE' },
+      { after: { ...callable, schema_usage: false }, reason: 'lacks USAGE on schema public' },
+    ])('fails when the role still $reason after owner fallback', async ({ after, reason }) => {
+      const { client } = clientWithRoles([correctRole, correctRole], { similarity: denied() }, [
+        unavailable,
+        unavailable,
+        after,
+      ]);
       const admin = clientWithRoles([]);
+      const output = logger();
       await expect(
-        prepareRuntimeRole(client, undefined, 'devfathom', logger(), async () => admin.client)
-      ).rejects.toThrow('devfathom_app cannot execute public.similarity_op(text,text)');
+        prepareRuntimeRole(client, undefined, 'devfathom', output, async () => admin.client)
+      ).rejects.toThrow(reason);
+      expect(output.log).not.toHaveBeenCalledWith(expect.stringContaining('medicine search'));
     });
 
     it('accepts an existing grant made during extension preparation', async () => {
-      const { client } = clientWithRoles(
-        [correctRole, correctRole],
-        { similarity: denied() },
-        true
-      );
+      const { client } = clientWithRoles([correctRole, correctRole], { similarity: denied() }, [
+        callable,
+        callable,
+      ]);
       const output = logger();
       await prepareRuntimeRole(client, undefined, 'devfathom', output);
-      expect(output.log).toHaveBeenCalledWith(
-        'medicine search similarity operator: skipped (already executable)'
-      );
+      expect(output.log).toHaveBeenCalledWith(verified);
     });
 
     it('rethrows errors other than permission denied', async () => {
       const broken = Object.assign(new Error('function does not exist'), { code: '42883' });
-      const { client } = clientWithRoles([correctRole, correctRole], { similarity: broken }, true);
+      const { client } = clientWithRoles([correctRole, correctRole], { similarity: broken });
       await expect(prepareRuntimeRole(client, undefined, 'devfathom', logger())).rejects.toThrow(
         'function does not exist'
       );
