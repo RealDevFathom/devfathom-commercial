@@ -651,12 +651,20 @@ export const pharmacyReportsRouter = router({
     .query(async ({ ctx, input }) => {
       await requireFinancialReports(ctx);
       await requireOwnerBranch(ctx, input.branchId);
-      return readWinBackPreview(ctx.db, ctx.entitlements.organizationId, {
-        branchId: input.branchId,
-        page: input.page,
-        ...(input.projectionMonths !== undefined && { projectionMonths: input.projectionMonths }),
-        timeZone: ctx.organization?.timezone,
-      });
+      // Server-rendered reports use a per-statement facade. Keep the branch setting for
+      // refill reads and count and page the same snapshot. HTTP reuses its request transaction.
+      return ctx.db.$transaction(
+        (tx) =>
+          readWinBackPreview(tx as ScopedDb, ctx.entitlements.organizationId, {
+            branchId: input.branchId,
+            page: input.page,
+            ...(input.projectionMonths !== undefined && {
+              projectionMonths: input.projectionMonths,
+            }),
+            timeZone: ctx.organization?.timezone,
+          }),
+        { isolationLevel: 'RepeatableRead' }
+      );
     }),
   /** DEV-79: estimated lost, recovered and net demand value by branch, salt and distributor. */
   lostSalesRecovery: reports

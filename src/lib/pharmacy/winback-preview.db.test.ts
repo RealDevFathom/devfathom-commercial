@@ -1,7 +1,8 @@
 /** Run on the local migrated pharmacy test database as the restricted runtime role. */
 import { randomUUID } from 'node:crypto';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { seedDepartments } from '@/lib/test-support/departments';
+import type { TRPCContext } from '@/server/trpc';
 
 const url = process.env.TEST_DATABASE_URL;
 if (url) process.env.DATABASE_URL = url;
@@ -388,6 +389,71 @@ describe.skipIf(!url)('win-back preview on restricted PostgreSQL', () => {
     expect(Object.values(result.segmentCounts).reduce((a, b) => a + b, 0)).toBe(10);
   });
 
+  async function reportsPage(organizationId: string, branchId: string) {
+    const { pharmacyReportsRouter } = await import('@/server/routers/pharmacy-reports');
+    const userId = `${organizationId}_user`;
+    const db = scoped.createTenantDb(organizationId, userId);
+    await db.pharmacyBranchAssignment.create({
+      data: { organizationId, branchId, userId },
+    });
+    await db.userPermissionOverride.createMany({
+      data: ['reports:operational', 'reports:financial'].map((capability) => ({
+        organizationId,
+        userId,
+        capability,
+        effect: 'ALLOW' as const,
+        reason: 'Win-back preview fixture',
+      })),
+    });
+    const caller = pharmacyReportsRouter.createCaller({
+      db,
+      organization: { id: organizationId, vertical: 'PHARMACY', timezone: 'Asia/Karachi' },
+      entitlements: { organizationId, enabledModules: ['pharmacy-reports'], modules: [] },
+      session: {
+        expires: 'later',
+        user: { id: userId, organizationId, role: 'ADMIN', status: 'ACTIVE' },
+      },
+      support: null,
+      requestMeta: { ip: null, userAgent: null },
+      audit: { detail: {} },
+    } as unknown as TRPCContext);
+    return { db, refresh: () => caller.winBackPreview({ branchId, page: 1 }) };
+  }
+
+  it('keeps the reports page on one branch snapshot and sees a concurrent opt-out on refresh', async () => {
+    const catalogue = await import('./medicine-names');
+    const { db, refresh } = await reportsPage(org, branchA);
+    const setOptIn = (whatsappOptIn: boolean) =>
+      db.pharmacyCustomer.update({
+        where: { organizationId_id: { organizationId: org, id: `${org}_offer` } },
+        data: { whatsappOptIn },
+      });
+
+    const before = await preview(org, branchA);
+    const readNames = catalogue.readTenantMedicineNames;
+    const names = vi.spyOn(catalogue, 'readTenantMedicineNames');
+    vi.setSystemTime(now);
+    try {
+      expect(await refresh()).toEqual(before);
+
+      // Commit on another connection after reading templates, before counting eligible customers.
+      names.mockImplementationOnce(async (...args) => {
+        await setOptIn(false);
+        return readNames(...args);
+      });
+      expect(await refresh()).toEqual(before);
+      expect(await refresh()).toMatchObject({
+        total: 1,
+        kindCounts: { REFILL_DUE_UTILITY: 1, NON_DRUG_MARKETING: 0 },
+        items: [{ customerId: `${org}_refill`, kind: 'REFILL_DUE_UTILITY', includesOffer: false }],
+      });
+    } finally {
+      names.mockRestore();
+      vi.useRealTimers();
+      await setOptIn(true);
+    }
+  }, 30_000);
+
   it('is branch scoped: another branch and another organisation never leak in', async () => {
     const other = await preview(org, branchB);
     expect(other.scoredCustomers).toBe(2);
@@ -477,6 +543,13 @@ describe.skipIf(!url)('win-back preview on restricted PostgreSQL', () => {
     });
 
     const result = await preview(organizationId, branchId);
+    const { refresh } = await reportsPage(organizationId, branchId);
+    vi.setSystemTime(now);
+    try {
+      expect.soft(await refresh(), 'server-rendered preview').toEqual(result);
+    } finally {
+      vi.useRealTimers();
+    }
     const rows = (id: string) => result.items.filter((item) => item.customerId === id);
     expect.soft(rows(future), 'before the reminder window').toEqual([]);
     expect.soft(rows(mixed), 'a due retail item cannot make the medicine due').toEqual([]);
