@@ -101,10 +101,13 @@ export async function drainWahaDeferred(
   organizationId: string,
   kinds: DeferredKind[],
   limit: number,
-  now = new Date(),
+  fixedNow?: Date,
   connected = true
 ) {
-  const expired = await expireDeferred(organizationId, kinds, now);
+  // A fixed instant is only for deterministic callers. Production work can span
+  // a quiet-hours boundary or a receipt deadline, even during eligibility checks.
+  const clock = () => fixedNow ?? new Date();
+  const expired = await expireDeferred(organizationId, kinds, clock());
   const summary = {
     scanned: 0,
     sent: 0,
@@ -136,7 +139,7 @@ export async function drainWahaDeferred(
         FROM pharmacy_message_logs log JOIN pharmacy_waha_attempts a
           ON a."organizationId"=log."organizationId" AND a."deferredLogId"=log.id
         WHERE log."organizationId"=${organizationId} AND log.status='DEFERRED'
-          AND log.kind=ANY(${kinds}::text[]) AND log."earliestSendAt"<=${now}
+          AND log.kind=ANY(${kinds}::text[]) AND log."earliestSendAt"<=${clock()}
           AND NOT EXISTS (SELECT 1 FROM pharmacy_waha_attempts running
             WHERE running."organizationId"=${organizationId} AND running."deferredLeaseUntil">now())
         ORDER BY (log.kind='RECEIPT_LINK') DESC, log."createdAt", log.id LIMIT 1 FOR UPDATE OF log SKIP LOCKED`;
@@ -191,6 +194,7 @@ export async function drainWahaDeferred(
             normalizeWhatsAppNumber(customer.patient.phone) !== delivery.to
           )
             throw new WahaStaleDelivery('WAHA_RECIPIENT_CHANGED');
+          const now = clock();
           if (row.kind === 'RECEIPT_LINK')
             return refreshDeferredContent(
               db,
@@ -236,7 +240,7 @@ export async function drainWahaDeferred(
             delivery.to,
             delivery.purpose,
             content,
-            now,
+            clock(),
             {
               logId: row.id,
               token,
@@ -289,7 +293,7 @@ export async function drainWahaDeferred(
           fallback.request,
           config,
           createSmsProvider(config),
-          now
+          clock()
         );
         if (result) tallySms(summary.sms, result);
       }
@@ -342,7 +346,7 @@ export async function runDeferredSenderJob(kinds: DeferredKind[], limit: number)
     limit,
     ({ limit: batch, config, connected }) =>
       config?.organizationId
-        ? drainWahaDeferred(config.organizationId, kinds, batch, now, connected)
+        ? drainWahaDeferred(config.organizationId, kinds, batch, undefined, connected)
         : Promise.resolve({
             scanned: 0,
             sent: 0,
