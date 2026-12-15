@@ -5,11 +5,19 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { hashInviteToken } from '@/lib/invite-token';
+
 const mocks = vi.hoisted(() => ({
+  lockedAccount: vi.fn(async ({ where }: { where: { email: string } }): Promise<unknown> => ({
+    email: where.email,
+    invitation: null,
+  })),
+  refresh: vi.fn().mockResolvedValue({ count: 1 }),
+  queryRaw: vi.fn(),
   findFirst: vi.fn(),
   create: vi.fn(),
   update: vi.fn(),
-  invitationUpsert: vi.fn(),
+  invitationCreate: vi.fn(),
   departmentFindFirst: vi.fn(),
   roleFindFirst: vi.fn(),
   roleFindMany: vi.fn(),
@@ -73,7 +81,7 @@ const db = {
   organizationDepartment: { findFirst: mocks.departmentFindFirst },
   organizationRole: { findFirst: mocks.roleFindFirst, findMany: mocks.roleFindMany },
   organizationRolePermission: { findMany: vi.fn(async () => []) },
-  invitation: { upsert: mocks.invitationUpsert },
+  invitation: { create: mocks.invitationCreate, updateMany: mocks.refresh },
   organization: {
     findUnique: vi.fn(async () => ({
       vertical: null,
@@ -84,8 +92,16 @@ const db = {
   },
   $transaction: async (run: (tx: unknown) => Promise<unknown>) =>
     run({
-      user: { create: mocks.create, update: mocks.update },
-      invitation: { upsert: mocks.invitationUpsert },
+      $queryRaw: mocks.queryRaw,
+      user: {
+        create: mocks.create,
+        update: mocks.update,
+        findUnique: (args: {
+          where: { id: string; email: string };
+          select: Record<string, unknown>;
+        }) => (args.select.invitation ? mocks.lockedAccount(args) : partyFindUnique(args)),
+      },
+      invitation: { create: mocks.invitationCreate, updateMany: mocks.refresh },
     }),
 };
 
@@ -120,9 +136,81 @@ describe('assistant inviteMember guards', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.create.mockResolvedValue({ id: 'user_2', name: 'Alex Carter' });
-    mocks.invitationUpsert.mockResolvedValue({});
+    mocks.invitationCreate.mockResolvedValue({});
     mocks.departmentFindFirst.mockResolvedValue({ id: 'dept_1' });
     mocks.resolveEntitlements.mockResolvedValue({ activeSeats: 1, seatLimit: 5 });
+  });
+
+  const expired = {
+    email: 'Alex@Company.COM',
+    acceptedAt: null,
+    organizationId: 'org_1',
+    tokenHash: hashInviteToken('expired'),
+    expiresAt: new Date(0),
+  };
+
+  it('binds a reissued expired mixed-case invitation to the saved email and new link', async () => {
+    mocks.findFirst.mockResolvedValue({ id: 'user_invited', status: 'INVITED' });
+    mocks.lockedAccount.mockResolvedValueOnce({ email: 'alex@company.com', invitation: expired });
+    mocks.update.mockResolvedValue({ id: 'user_invited', name: 'Alex Carter' });
+
+    await inviteTool().execute({ ...base, email: 'ALEX@Company.com' });
+
+    const url = vi.mocked(templates.inviteMember).mock.calls[0]![0].acceptUrl;
+    const tokenHash = hashInviteToken(url.split('/').at(-1)!);
+    expect(tokenHash).not.toBe(expired.tokenHash);
+    const { where, data: update } = mocks.refresh.mock.calls[0]![0];
+    expect(update).toMatchObject({ email: 'alex@company.com', tokenHash });
+    expect(update.expiresAt.getTime()).toBeGreaterThan(Date.now());
+    expect(where).toMatchObject({
+      userId: 'user_invited',
+      tokenHash: expired.tokenHash,
+      acceptedAt: null,
+    });
+    expect(sendEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ to: expect.objectContaining({ email: 'alex@company.com' }) })
+    );
+    expect(mocks.queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.lockedAccount.mock.invocationCallOrder[0]!
+    );
+    expect(mocks.lockedAccount).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: 'user_invited',
+          organizationId: 'org_1',
+          status: 'INVITED',
+          email: 'alex@company.com',
+        },
+      })
+    );
+  });
+
+  it.each([
+    ['address rotation', null],
+    [
+      'different recipient',
+      { email: 'alex@company.com', invitation: { ...expired, email: 'other@company.com' } },
+    ],
+    [
+      'accepted invitation',
+      { email: 'alex@company.com', invitation: { ...expired, acceptedAt: new Date() } },
+    ],
+    [
+      'different workspace',
+      { email: 'alex@company.com', invitation: { ...expired, organizationId: 'org_other' } },
+    ],
+  ] as const)('refuses reissue after %s', async (_case, account) => {
+    mocks.findFirst.mockResolvedValue({ id: 'user_invited', status: 'INVITED' });
+    mocks.lockedAccount.mockResolvedValueOnce(account);
+    mocks.update.mockResolvedValue({ id: 'user_invited', name: 'Alex Carter' });
+
+    expect((await inviteTool().execute({ ...base, email: 'ALEX@Company.com' })).error).toMatch(
+      /invitation has changed/i
+    );
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.invitationCreate).not.toHaveBeenCalled();
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 
   it.each([['ALEX@COMPANY.COM'], ['Alex@Company.com'], ['  alex@company.com  ']])(
@@ -168,7 +256,7 @@ describe('assistant inviteMember guards', () => {
     if (!ok) expect(error.mock.calls).toEqual([['[assistant] invite email failed.']]);
     const token = acceptUrl.split('/invite/')[1]!;
     expect(token.length).toBeGreaterThan(20);
-    expect(mocks.invitationUpsert).toHaveBeenCalledOnce();
+    expect(mocks.invitationCreate).toHaveBeenCalledOnce();
     expect(result).toMatchObject({ email: 'new.person@company.com', emailed: ok });
     expect(result).not.toHaveProperty('inviteUrl');
     expect(JSON.stringify(result)).not.toContain(token);
@@ -244,7 +332,7 @@ describe('assistant inviteMember guards', () => {
     expect(result.error).toBe('Invalid role template.');
     expect(mocks.create).not.toHaveBeenCalled();
     expect(mocks.update).not.toHaveBeenCalled();
-    expect(mocks.invitationUpsert).not.toHaveBeenCalled();
+    expect(mocks.invitationCreate).not.toHaveBeenCalled();
   });
 
   it.each([undefined, null])(
@@ -256,7 +344,7 @@ describe('assistant inviteMember guards', () => {
       await inviteTool().execute({ ...base, email: 'staff@company.com', organizationRoleId });
 
       expect(mocks.update.mock.calls[0]![0].data).not.toHaveProperty('organizationRoleId');
-      expect(mocks.invitationUpsert).toHaveBeenCalledOnce();
+      expect(mocks.invitationCreate).toHaveBeenCalledOnce();
     }
   );
 
@@ -287,7 +375,7 @@ describe('assistant inviteMember guards', () => {
     expect(result.error).toBe('Seat limit reached (5/5).');
     expect(mocks.resolveEntitlements).toHaveBeenCalledWith('org_1', db);
     expect(mocks.create).not.toHaveBeenCalled();
-    expect(mocks.invitationUpsert).not.toHaveBeenCalled();
+    expect(mocks.invitationCreate).not.toHaveBeenCalled();
   });
 
   it('DEV-974: refuses refreshing the pending invite of an administrator', async () => {
@@ -309,7 +397,7 @@ describe('assistant inviteMember guards', () => {
 
     expect(result.error).toBe('Only the owner can re-send this invitation.');
     expect(mocks.update).not.toHaveBeenCalled();
-    expect(mocks.invitationUpsert).not.toHaveBeenCalled();
+    expect(mocks.invitationCreate).not.toHaveBeenCalled();
   });
 
   it('refreshes a pending invite at the seat limit without consuming another seat', async () => {
@@ -322,7 +410,7 @@ describe('assistant inviteMember guards', () => {
     expect(result.error).toBeUndefined();
     expect(mocks.resolveEntitlements).not.toHaveBeenCalled();
     expect(mocks.update).toHaveBeenCalled();
-    expect(mocks.invitationUpsert).toHaveBeenCalled();
+    expect(mocks.invitationCreate).toHaveBeenCalled();
   });
 
   // WHA-278 — departments are tenant-configured rows behind a composite foreign
@@ -342,7 +430,7 @@ describe('assistant inviteMember guards', () => {
       error: '"KITCHEN" is not an active department in this workspace.',
     });
     expect(mocks.create).not.toHaveBeenCalled();
-    expect(mocks.invitationUpsert).not.toHaveBeenCalled();
+    expect(mocks.invitationCreate).not.toHaveBeenCalled();
   });
 
   it('re-checks admin permission when the tool runs, ignoring the approval that built it', async () => {
@@ -375,7 +463,7 @@ describe('assistant inviteMember guards', () => {
 
     expect(result.error).toBe('Only admins can invite members.');
     expect(mocks.create).not.toHaveBeenCalled();
-    expect(mocks.invitationUpsert).not.toHaveBeenCalled();
+    expect(mocks.invitationCreate).not.toHaveBeenCalled();
   });
 
   it('accepts a non-agency department key the workspace does configure', async () => {
@@ -403,7 +491,7 @@ describe('assistant inviteMember pharmacy role labels', () => {
     vi.clearAllMocks();
     mocks.findFirst.mockResolvedValue(null);
     mocks.create.mockResolvedValue({ id: 'user_2', name: 'Alex Carter' });
-    mocks.invitationUpsert.mockResolvedValue({});
+    mocks.invitationCreate.mockResolvedValue({});
     mocks.departmentFindFirst.mockResolvedValue({ id: 'dept_1' });
     mocks.resolveEntitlements.mockResolvedValue({ activeSeats: 1, seatLimit: 5 });
   });
