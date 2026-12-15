@@ -1221,7 +1221,7 @@ function InvoicePaymentsPanel() {
         </div>
 
         {overdueMsg && (
-          <p className="border-b border-border/60 bg-amber-500/10 px-6 py-2.5 text-xs text-amber-600 dark:text-amber-400">
+          <p className="border-b border-border/60 bg-warning/10 px-6 py-2.5 text-xs text-warning">
             {overdueMsg}
           </p>
         )}
@@ -1285,10 +1285,10 @@ const InvoicePaymentRow = memo(function InvoicePaymentRow({
           className={cn(
             'inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium',
             isOverdue
-              ? 'bg-red-500/10 text-red-500'
+              ? 'bg-destructive/10 text-destructive'
               : isPaid
-                ? 'bg-emerald-500/10 text-emerald-500'
-                : 'bg-blue-500/10 text-blue-500'
+                ? 'bg-success/10 text-success'
+                : 'bg-muted text-foreground'
           )}
         >
           {isOverdue && <AlertTriangle className="h-3 w-3" />}
@@ -1301,7 +1301,7 @@ const InvoicePaymentRow = memo(function InvoicePaymentRow({
           <p
             className={cn(
               'text-sm font-semibold tabular-nums',
-              fullyPaid ? 'text-emerald-500' : isOverdue ? 'text-red-500' : 'text-foreground'
+              fullyPaid ? 'text-success' : isOverdue ? 'text-destructive' : 'text-foreground'
             )}
           >
             {fullyPaid ? 'Paid in full' : `${moneyLabel(inv.balance, inv.currency)} due`}
@@ -1365,9 +1365,9 @@ function PaymentStat({
         className={cn(
           'mt-0.5 text-sm font-semibold tabular-nums',
           tone === 'emerald'
-            ? 'text-emerald-500'
+            ? 'text-success'
             : tone === 'red'
-              ? 'text-red-500'
+              ? 'text-destructive'
               : 'text-foreground'
         )}
       >
@@ -1382,8 +1382,8 @@ function PaymentLine({ p, onInvalidate }: { p: PaymentItem; onInvalidate: () => 
   const deletePayment = trpc.finance.deletePayment.useMutation({ onSuccess: onInvalidate });
   return (
     <div className="group flex items-center gap-3 rounded-lg border border-border/60 bg-background px-3 py-2">
-      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10">
-        <ArrowDownLeft className="h-3.5 w-3.5 text-emerald-500" />
+      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-success/10">
+        <ArrowDownLeft className="h-3.5 w-3.5 text-success" />
       </div>
       <div className="min-w-0 flex-1">
         <p className="text-sm font-medium text-foreground tabular-nums">
@@ -1400,7 +1400,7 @@ function PaymentLine({ p, onInvalidate }: { p: PaymentItem; onInvalidate: () => 
       <button
         onClick={() => deletePayment.mutate({ id: p.id })}
         disabled={deletePayment.isPending}
-        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/0 transition-all hover:!bg-red-500/10 hover:!text-red-500 group-hover:text-muted-foreground disabled:opacity-50"
+        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
         title="Delete payment"
       >
         {deletePayment.isPending ? (
@@ -1482,7 +1482,7 @@ function AddPaymentForm({
             className={cn(
               'w-full rounded-lg border bg-background px-2.5 py-1.5 text-right text-sm text-foreground focus:outline-none focus:ring-2',
               overpay
-                ? 'border-red-500 focus:border-red-500 focus:ring-red-500/20'
+                ? 'border-destructive focus:border-destructive focus:ring-destructive/20'
                 : 'border-border focus:border-primary focus:ring-primary/20'
             )}
           />
@@ -1537,12 +1537,12 @@ function AddPaymentForm({
         />
       </div>
       {overpay && (
-        <p className="mt-1.5 text-xs text-red-500">
+        <p className="mt-1.5 text-xs text-destructive">
           Amount exceeds the {moneyLabel(balance, currency)} balance.
         </p>
       )}
       {addPayment.error && (
-        <p className="mt-1.5 text-xs text-red-500">{addPayment.error.message}</p>
+        <p className="mt-1.5 text-xs text-destructive">{addPayment.error.message}</p>
       )}
     </div>
   );

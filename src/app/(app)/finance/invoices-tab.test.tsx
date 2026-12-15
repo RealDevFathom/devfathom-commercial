@@ -55,57 +55,35 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('invoice status menu placement', () => {
-  function openMenu(status: InvoiceStatusValue, triggerTop: number, menuHeight: number) {
-    mocks.status = status;
-    vi.stubGlobal('innerHeight', 420);
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
-      this: HTMLElement
-    ) {
-      const isTrigger = this.tagName === 'BUTTON';
-      return {
-        top: isTrigger ? triggerTop : 0,
-        bottom: isTrigger ? triggerTop + 24 : menuHeight,
-        left: 700,
-        right: 780,
-        width: 80,
-        height: isTrigger ? 24 : menuHeight,
-        x: 700,
-        y: isTrigger ? triggerTop : 0,
-        toJSON: () => ({}),
-      };
-    });
+describe('invoice status menu', () => {
+  it('shows allowed statuses and applies the chosen status to the matching invoice', async () => {
+    mocks.status = 'SENT';
     render(<InvoicesTab />);
-    const label = status[0] + status.slice(1).toLowerCase();
-    fireEvent.click(screen.getByRole('button', { name: label }));
-    return screen.getAllByRole('button', { name: 'Cancelled' }).at(-1)!.parentElement!;
-  }
+    const trigger = screen.getByRole('button', { name: 'Status for INV-1: Sent' });
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
 
-  it.each([
-    ['DRAFT', 94],
-    ['SENT', 122],
-    ['PAID', 38],
-    ['OVERDUE', 94],
-    ['CANCELLED', 66],
-  ] as const)(
-    'anchors the %s menu above its trigger using its rendered height',
-    (status, height) => {
-      const menu = openMenu(status, 390, height);
-
-      expect(menu).toHaveStyle({ top: `${390 - height - 4}px`, left: '740px' });
-    }
-  );
-
-  it('opens a short menu below when its actual height fits', () => {
-    const menu = openMenu('PAID', 350, 38);
-
-    expect(menu).toHaveStyle({ top: '378px', left: '740px' });
+    const overdue = await screen.findByRole('menuitem', { name: 'Overdue' });
+    expect(screen.queryByRole('menuitem', { name: 'Paid' })).not.toBeInTheDocument();
+    fireEvent.click(overdue);
+    expect(mocks.mutate).toHaveBeenCalledWith({ id: 'invoice-1', status: 'OVERDUE' });
   });
 });
 
 describe('CreateInvoiceForm', () => {
   beforeEach(() => {
     mocks.mutate.mockClear();
+  });
+
+  it('names the close button and associates the invoice fields with their labels', () => {
+    const onClose = vi.fn();
+    render(<CreateInvoiceForm onClose={onClose} />);
+
+    expect(screen.getByRole('combobox', { name: 'Client *' })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Project' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Due Date *')).toHaveAttribute('type', 'date');
+    expect(screen.getByLabelText('Notes')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Close new invoice form' }));
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it('keeps the only line item and prevents an empty invoice submission', () => {

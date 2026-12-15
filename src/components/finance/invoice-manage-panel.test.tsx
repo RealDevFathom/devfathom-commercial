@@ -46,6 +46,12 @@ describe('invoice edit adjustments', () => {
     render(<InvoiceManagePanel />);
     fireEvent.click(screen.getByRole('button', { name: /INV-1/ }));
   }
+  it('associates the due date and notes with their labels', () => {
+    open();
+    expect(screen.getByLabelText('Due date *')).toHaveAttribute('type', 'date');
+    expect(screen.getByLabelText('Notes')).toBeInTheDocument();
+  });
+
   it('loads persisted adjustments and saves an edited discount with a matching preview', () => {
     open();
     expect(screen.getByLabelText('Tax (PKR)')).toHaveValue(5);
