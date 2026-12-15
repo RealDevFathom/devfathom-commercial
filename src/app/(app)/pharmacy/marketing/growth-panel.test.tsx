@@ -135,7 +135,8 @@ it.each(['CONFIGURATION', 'PROVIDER', 'TIMEOUT'] as const)(
     // Two completed local days, with an exclusive cutoff at midnight.
     expect(form.querySelector('input[name="from"]')).toHaveValue('2026-11-01');
     expect(form.querySelector('input[name="lastDay"]')).toHaveValue('2026-11-02');
-    expect(container).toHaveTextContent('generate fresh suggestions for 1 – 2 Nov 2026');
+    // ICU 77 omits the spaces around a same-month range dash. ICU 78 adds thin spaces.
+    expect(container).toHaveTextContent(/generate fresh suggestions for 1\s?–\s?2 Nov 2026/);
   }
 );
 
@@ -187,8 +188,8 @@ it('shows saved evidence with local dates, real currency amounts and plain label
       timeZone="Asia/Karachi"
     />
   );
-  expect(container).toHaveTextContent('1 – 7 Nov 2026, Pakistan time (PKT).');
-  expect(container).toHaveTextContent('Comparison: 25 – 31 Oct 2026');
+  expect(container).toHaveTextContent(/1\s?–\s?7 Nov 2026, Pakistan time \(PKT\)\./);
+  expect(container).toHaveTextContent(/Comparison: 25\s?–\s?31 Oct 2026/);
   expect(container).toHaveTextContent(
     'Sales after refunds: PKR 12,345.50 · chosen days · complete data · group size: 40 · updated 8 Nov 2026, 8:30 AM PKT'
   );
@@ -198,6 +199,24 @@ it('shows saved evidence with local dates, real currency amounts and plain label
   expect(container).not.toHaveTextContent(
     /minor units|exclusive|fresh at|cohort:|e1:|e2:|\d{4}-\d{2}-\d{2}T/
   );
+});
+
+it.each([
+  ['UTC', '2026-11-01T00:00:00Z', '2026-11-02T00:00:00Z', '2026-11-01', '1 Nov 2026'],
+  // The spring and autumn clock changes make these 23-hour and 25-hour calendar days.
+  ['America/New_York', '2026-03-08T05:00:00Z', '2026-03-09T04:00:00Z', '2026-03-08', '8 Mar 2026'],
+  ['America/New_York', '2026-11-01T04:00:00Z', '2026-11-02T05:00:00Z', '2026-11-01', '1 Nov 2026'],
+])('retries exactly one local day in %s beginning at %s', (timeZone, from, cutoff, day, label) => {
+  const saved = history('TIMEOUT');
+  saved.insights[0].snapshot.current = { from, cutoff };
+  render(<GrowthPanel branchId="test" history={saved} templates={[]} timeZone={timeZone} />);
+  const form = screen
+    .getByRole('button', { name: 'Generate again for these days' })
+    .closest('form')!;
+  expect(form).toHaveAttribute('data-zone', timeZone);
+  expect(form.querySelector('input[name="from"]')).toHaveValue(day);
+  expect(form.querySelector('input[name="lastDay"]')).toHaveValue(day);
+  expect(form).toHaveTextContent('generate fresh suggestions for ' + label + '.');
 });
 
 it('never widens a partial local day into a two-day retry', () => {
