@@ -139,4 +139,25 @@ describe('DEV-19 medicine page access', () => {
     expect(screen.getByRole('textbox', { name: 'Connector draft' })).toBe(draft);
     expect(draft).toHaveValue('Unsaved mapping');
   });
+
+  it('leaves the rest of the catalog available if the reference tools fail to load', async () => {
+    member('ADMIN');
+    vi.doMock('@/components/pharmacy/medicine-reference-workbench', () => {
+      throw new Error('Reference chunk unavailable');
+    });
+    try {
+      render(await MedicinePage({}));
+      expect(screen.queryByRole('alert')).toBeNull();
+      fireEvent.click(screen.getByText('Medicine reference connectors', { selector: 'summary' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'The medicine reference tools could not load'
+      );
+      expect(screen.getByText('Staged catalog')).toBeVisible();
+      expect(screen.getByText('Add medicine form')).toBeVisible();
+    } finally {
+      vi.doMock('@/components/pharmacy/medicine-reference-workbench', () => ({
+        MedicineReferenceWorkbench: mocks.workbench,
+      }));
+    }
+  });
 });
