@@ -7,6 +7,7 @@ import { resolveProvisionedDepartmentKey } from '@/lib/department-provisioning';
 import { publicRequestOrigin } from '@/lib/http-origin';
 import { decryptSecret } from '@/lib/secret-crypto';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
+import { lockOrganizationSeat, OrganizationSeatLimitError } from '@/lib/organization-seat';
 import { SSO_TRANSACTION_TTL_MS } from '@/lib/sso-limits';
 import { normalizeEmail } from '@/lib/email-address';
 import { requireOrganizationForRequest } from '@/lib/tenancy/host';
@@ -214,8 +215,14 @@ export async function provisionIdentityUser(
     }
     if (!connection.allowJit) throw new Error('No provisioned account matches this identity.');
     const entitlements = await resolveOrganizationEntitlements(connection.organizationId, db);
-    if (entitlements.activeSeats >= entitlements.seatLimit) {
-      throw new Error('The organization seat limit has been reached.');
+    // withTenantDb holds the lock through the duplicate check and user creation.
+    try {
+      await lockOrganizationSeat(db, connection.organizationId, entitlements.seatLimit);
+    } catch (error) {
+      if (error instanceof OrganizationSeatLimitError) {
+        throw new Error('The organization seat limit has been reached.');
+      }
+      throw error;
     }
     // D20: never let the composite unique index surface as a raw Prisma error.
     // The lookup above already normalizes, so reaching here with a duplicate
