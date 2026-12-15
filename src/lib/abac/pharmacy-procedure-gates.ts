@@ -624,7 +624,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['manage-stock/work-stock-alerts', 'manage-stock/workspace-administrator-reach-stock'],
   },
   'pharmacyInventory.nearExpiryBoard': {
-    gate: 'expiryQuarantine -> pharmacy:inventory OR pharmacy:safety (assigned branch / admin exception); value at risk only with reports:financial (null otherwise)',
+    gate: 'expiryQuarantine -> pharmacy:inventory OR pharmacy:safety (assigned branch / admin exception); value at risk only with pharmacy-finance and reports:financial (null otherwise)',
     lines: [
       'manage-stock/workspace-administrator-reach-stock',
       'financial-reports/see-stock-cost-value',
@@ -757,6 +757,14 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
   'pharmacyInventory.temperatureZoneStatuses': {
     gate: 'expiryQuarantine -> pharmacy:inventory OR pharmacy:safety (assigned branch / admin exception); the inventory page reads it',
     lines: ['manage-stock/workspace-administrator-reach-stock'],
+  },
+  'pharmacyInventory.stockValuation': {
+    gate: 'expiryQuarantine -> pharmacy:inventory OR pharmacy:safety in admitted branches; business rollup only with all-branch reach; money only with pharmacy-finance and either reports:financial or existing pharmacy finance:read',
+    lines: [
+      'manage-stock/workspace-administrator-reach-stock',
+      'financial-reports/see-stock-cost-value',
+      'read-finance-accounts/view-accounts',
+    ],
   },
   'pharmacyInventory.transfer': {
     gate: 'inventoryControl -> pharmacy:inventory (assigned branch / admin exception); moves a lot between two locations in one branch',

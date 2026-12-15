@@ -43,11 +43,20 @@ import {
   PHARMACY_FINANCE_MANAGE,
   PHARMACY_FINANCE_READ,
 } from '@/lib/abac/pharmacy-finance-actions';
-import { canManagePharmacyAccounts } from '@/lib/pharmacy/finance-access';
+import {
+  canManagePharmacyAccounts,
+  canReadPharmacyFinancialReports,
+  canReadPharmacyOperationalReports,
+} from '@/lib/pharmacy/finance-access';
 import { requireFinanceBranchReach } from '@/lib/pharmacy/finance-branch-reach';
 import { pharmacyFinanceGate, pharmacyFinanceMemberProcedure } from '../pharmacy-finance-gate';
 import { assertInOrganization } from '../org-refs';
-import { contextualCapabilityProcedure, router, type TRPCContext } from '../trpc';
+import {
+  assertAdminQueryAccess,
+  contextualCapabilityProcedure,
+  router,
+  type TRPCContext,
+} from '../trpc';
 
 const id = z.string().trim().min(1).max(128);
 const moneyMinor = z.number().int().positive().max(999_999_999);
@@ -152,6 +161,34 @@ async function resolveReportScope(ctx: TRPCContext, branchId: string): Promise<R
 const ledgerReportProcedure = ledgerReportAccess.use(async ({ ctx, input, next }) =>
   next({ ctx: { ...ctx, reportScope: await resolveReportScope(ctx, input.branchId) } })
 );
+
+/** Inventory links only to a workspace and a ledger report the member can open. */
+export async function canOpenPharmacyStockValuation(ctx: TRPCContext, branchId: string) {
+  const session = ctx.session;
+  if (
+    !session?.user ||
+    !hasModule(ctx.entitlements, 'pharmacy-finance') ||
+    !hasModule(ctx.entitlements, 'pharmacy-reports')
+  )
+    return false;
+  try {
+    if (session.user.role === 'ADMIN') await assertAdminQueryAccess(ctx, 'workspace');
+    const reportCtx = { ...ctx, session };
+    if (
+      !(await canReadPharmacyOperationalReports(reportCtx)) ||
+      !(await canReadPharmacyFinancialReports(reportCtx))
+    )
+      return false;
+    const branch = id.safeParse(branchId);
+    if (!branch.success) return false;
+    await resolveReportScope(ctx, branch.data);
+    return true;
+  } catch (error) {
+    if (error instanceof TRPCError && (error.code === 'FORBIDDEN' || error.code === 'UNAUTHORIZED'))
+      return false;
+    throw error;
+  }
+}
 
 type ReportCurrency = {
   currency: string | null;

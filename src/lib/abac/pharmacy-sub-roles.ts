@@ -968,7 +968,7 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     allows: [
       {
         id: 'view-accounts',
-        text: 'Open licensed Pharmacy Finance and read supplier invoices, payments, reversals, journals and bank statements at your admitted branches. Financial statements and journal evidence also require report access.',
+        text: 'Open licensed Pharmacy Finance and read supplier invoices, payments, reversals, journals and bank statements at your admitted branches. See stock value in Inventory with stock access. Financial statements and journal evidence also require report access.',
         sites: {
           'src/server/routers/pharmacy-access.ts': 2,
           'src/app/(app)/pharmacy/accounts/journal-evidence-export/page.tsx': 1,
@@ -1069,8 +1069,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       },
       {
         id: 'see-stock-cost-value',
-        text: "See stock cost and value at risk on the expiry board and the inventory page's near-expiry summary",
-        sites: { 'src/server/routers/pharmacy-inventory.ts': 2 },
+        text: 'See stock costs and value at risk on the expiry board and in licensed Inventory. With the required branch, Finance and operational report access, open the linked Finance valuation',
+        sites: {
+          'src/server/routers/pharmacy-inventory.ts': 1,
+          'src/lib/pharmacy/finance-access.ts': 1,
+        },
       },
       {
         id: 'view-customer-khata-accounts',
@@ -1143,7 +1146,10 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
       {
         id: 'workspace-administrator-use-financial',
         text: 'With Use financial reports, read cash-flow forecasts, valuations, margins and leakage for admitted branches. Financial statements also require See accounts or existing owner access',
-        sites: { 'src/server/routers/pharmacy-finance.ts': 2 },
+        sites: {
+          'src/server/routers/pharmacy-finance.ts': 2,
+          'src/lib/pharmacy/finance-access.ts': 1,
+        },
       },
       {
         id: 'workspace-administrator-use-financial-2',
@@ -1312,6 +1318,7 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
   Record<string, Readonly<Record<string, NonGrantingSite>>>
 > = {
   'finance:read': {
+    'src/lib/pharmacy/finance-access.ts': { count: 2, reason: 'request memo key and its type' },
     'src/app/api/v1/clients/[id]/route.ts': {
       count: 1,
       reason: 'API bearer-token scope, granted separately from a person’s pharmacy role',
@@ -1610,7 +1617,11 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
       count: 4,
       reason: 'dashboard widget tags; values are redacted on the server',
     },
-    'src/lib/pharmacy/advice-access.ts': { count: 2, reason: 'comment and whether to show a link' },
+    'src/lib/pharmacy/advice-access.ts': {
+      count: 1,
+      reason: 'comment describing the shared check',
+    },
+    'src/lib/pharmacy/finance-access.ts': { count: 2, reason: 'request memo key and its type' },
     'src/lib/pharmacy/reports.ts': { count: 1, reason: 'type declaration' },
     'src/app/(app)/pharmacy/accounts/account-code-reference/page.tsx': {
       count: 1,
@@ -1652,7 +1663,11 @@ export const PHARMACY_ACTION_NON_GRANTING_SITES: Readonly<
       count: 7,
       reason: 'dashboard widget tags; values are redacted on the server',
     },
-    'src/lib/pharmacy/advice-access.ts': { count: 2, reason: 'comment and whether to show a link' },
+    'src/lib/pharmacy/advice-access.ts': {
+      count: 1,
+      reason: 'comment describing the shared check',
+    },
+    'src/lib/pharmacy/finance-access.ts': { count: 2, reason: 'request memo key and its type' },
     'src/lib/pharmacy/reports.ts': { count: 1, reason: 'type declaration' },
     'src/app/(app)/dashboard/pharmacist-home.tsx': {
       count: 3,

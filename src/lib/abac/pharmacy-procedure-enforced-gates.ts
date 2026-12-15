@@ -156,6 +156,7 @@ export const PHARMACY_PROCEDURE_ENFORCED_GATES: Readonly<Record<string, readonly
   'pharmacyInventory.snoozeSignal': ['pharmacy:inventory'],
   'pharmacyInventory.stockSignalDashboard': ['signed-in'],
   'pharmacyInventory.stockSignalDigest': ['signed-in'],
+  'pharmacyInventory.stockValuation': ['pharmacy:inventory OR pharmacy:safety'],
   'pharmacyInventory.temperatureZoneStatuses': ['pharmacy:inventory OR pharmacy:safety'],
   'pharmacyInventory.transfer': ['pharmacy:inventory'],
   'pharmacyInventory.transferBoard': ['pharmacy:inventory'],
