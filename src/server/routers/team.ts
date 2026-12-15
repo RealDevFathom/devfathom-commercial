@@ -30,6 +30,14 @@ import type { NotificationPrefs } from '@/lib/notifications';
 import { emailSchema } from '@/lib/email-address';
 import { assertInOrganization, workspaceId } from '../org-refs';
 import { passwordSchema } from '@/lib/password-policy';
+import { refundRateLimit, reserveRateLimit } from '@/lib/rate-limit';
+import {
+  tenantLoginAccountKey,
+  tenantLoginIpKey,
+  TENANT_LOGIN_ACCOUNT_LIMIT,
+  TENANT_LOGIN_IP_LIMIT,
+  TENANT_LOGIN_WINDOW_MS,
+} from '@/lib/auth/login-rate-limits';
 import {
   adminPasswordResetData,
   passwordResetDenial,
@@ -42,7 +50,10 @@ import {
   sendMemberEmailChangeNotices,
   type MemberEmailChange,
 } from '@/lib/auth/member-email-change';
-import { requirePasswordReauthentication } from '@/lib/password-reauthentication';
+import {
+  requirePasswordReauthentication,
+  tooManyAttemptsMessage,
+} from '@/lib/password-reauthentication';
 import { createMemberInvitation } from '@/lib/member-invitation';
 import { inviteRoleRefusal } from '@/lib/vertical-catalog';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
@@ -189,6 +200,35 @@ function tasksVisibleTo(viewerId: string): Prisma.TaskWhereInput {
       { column: { board: { project: { members: { some: { userId: viewerId } } } } } },
     ],
   };
+}
+
+// Reserve before comparing passwords. Give back this request's slots if a
+// later budget blocks it or the change succeeds. Earlier failures still count.
+async function reservePasswordChange(
+  userId: string,
+  organizationId: string,
+  email: string,
+  ip: string | null
+) {
+  const budgets = [
+    [`password-change:user:${userId}`, TENANT_LOGIN_ACCOUNT_LIMIT],
+    [tenantLoginIpKey(ip), TENANT_LOGIN_IP_LIMIT],
+    [tenantLoginAccountKey(organizationId, email), TENANT_LOGIN_ACCOUNT_LIMIT],
+  ] as const;
+  const refunds: (() => Promise<void>)[] = [];
+  const refund = () => Promise.all(refunds.map((giveBack) => giveBack()));
+  for (const [key, limit] of budgets) {
+    const attempt = await reserveRateLimit(key, limit, TENANT_LOGIN_WINDOW_MS);
+    if (!attempt.ok) {
+      await refund();
+      throw new TRPCError({
+        code: 'TOO_MANY_REQUESTS',
+        message: tooManyAttemptsMessage(attempt.retryAfter),
+      });
+    }
+    refunds.push(() => refundRateLimit(key, TENANT_LOGIN_WINDOW_MS, attempt));
+  }
+  return refund;
 }
 
 export const teamRouter = router({
@@ -937,6 +977,21 @@ export const teamRouter = router({
 
   changePassword: protectedProcedure
     .meta(refuseSupportSession)
+    .use(async ({ ctx, next }) => {
+      annotateAudit(ctx, {
+        targetType: 'User',
+        targetId: ctx.session.user.id,
+        description: 'Password change attempted',
+      });
+      const result = await next();
+      // A driver error may include the password hash in query arguments.
+      if (!result.ok && result.error.code === 'INTERNAL_SERVER_ERROR')
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Could not change password.',
+        });
+      return result;
+    })
     .input(
       z.object({
         currentPassword: z.string().min(1),
@@ -944,12 +999,19 @@ export const teamRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      const organizationId = workspaceId(ctx);
       const user = await ctx.db.user.findUnique({
-        where: { id: ctx.session.user.id },
-        select: { password: true },
+        where: { id: ctx.session.user.id, organizationId },
+        select: { password: true, email: true },
       });
       if (!user || !user.password) throw new TRPCError({ code: 'NOT_FOUND' });
 
+      const refund = await reservePasswordChange(
+        ctx.session.user.id,
+        organizationId,
+        user.email,
+        ctx.requestMeta.ip
+      );
       const valid = await compare(input.currentPassword, user.password);
       if (!valid)
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'Current password is incorrect' });
@@ -968,6 +1030,8 @@ export const teamRouter = router({
           tokenVersion: { increment: 1 },
         },
       });
+      await refund();
+      annotateAudit(ctx, { description: 'Password changed successfully' });
       return { success: true };
     }),
 
