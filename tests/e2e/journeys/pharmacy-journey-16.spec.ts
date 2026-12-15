@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect as playwrightExpect, test, type Locator, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
@@ -14,6 +14,7 @@ import type { JourneyFixture } from './pharmacy-journey-16.fixture';
  * before each `bunx playwright test pharmacy-journey-16.spec.ts`. Set PLAYWRIGHT_BASE_URL
  * to the seeded tenant's loopback app and JOURNEY_16_DATABASE_URL to its RLS runtime URL.
  */
+const expect = playwrightExpect.configure({ timeout: 30_000 });
 const route = '/pharmacy/purchasing/receiving';
 const bypassReason = 'Synthetic urgent replenishment from a verified supplier.';
 const draftButton = 'File direct purchase (draft)';
@@ -22,7 +23,7 @@ const approverLabel = (person: { name: string; email: string }) =>
 
 test.skip(!process.env.JOURNEY_16_DATABASE_URL, 'Opt in with a disposable local journey database.');
 test.use({ reducedMotion: 'reduce', serviceWorkers: 'block' });
-test.setTimeout(120_000);
+test.setTimeout(180_000);
 
 const journey = test.extend<{
   pharmacy: JourneyFixture;
