@@ -22,7 +22,7 @@ import { ActivationPreflightError, PlatformSecurityError } from '@/lib/platform/
 import { sharedDeploymentUrl, unmetActivationGates } from '@/lib/platform/activation-gates';
 import { decryptSecret, encryptSecret } from '@/lib/secret-crypto';
 import { verifyTotp } from '@/lib/totp';
-import { type ScopedDb, withPlatformDb } from '@/lib/tenancy/scoped-db';
+import { type ScopedDb, withOrganizationDefaults, withPlatformDb } from '@/lib/tenancy/scoped-db';
 import { revokeOperatorSessions } from '@/lib/platform/capabilities';
 import type { DemoSeatIdentity } from '@/lib/platform/command-types';
 import { demoApproverEmail } from '@/lib/demo/approval';
@@ -1254,6 +1254,16 @@ async function bootstrapOrganization(
         userId: admin.id,
       },
     });
+    // Reserve a dormant shop in this transaction under tenant RLS. A retry
+    // must preserve both the database-generated key and any owner activation.
+    await withOrganizationDefaults(db, organization.id, (tenant) =>
+      tenant.pharmacyShop.upsert({
+        where: { organizationId: organization.id },
+        create: { organizationId: organization.id, enabled: false },
+        update: {},
+        select: { organizationId: true },
+      })
+    );
   }
   // §9 Step 6 — instantiate the vertical's role templates from the catalog.
   //

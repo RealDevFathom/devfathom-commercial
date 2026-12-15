@@ -21,6 +21,7 @@ import {
   roleTemplatesForVertical,
 } from '@/lib/vertical-catalog';
 import { evaluatePharmacyReadiness, PHARMACY_ONBOARDING_STEPS } from '@/lib/pharmacy/onboarding';
+import { withOrganizationDefaults } from '@/lib/tenancy/scoped-db';
 
 const mocks = vi.hoisted(() => ({
   pkgFindUnique: vi.fn(),
@@ -42,6 +43,7 @@ const mocks = vi.hoisted(() => ({
   // restaurant branch above, so a test can tell which one provisioning wrote.
   pharmacyBranchCreate: vi.fn(),
   pharmacyAssignmentCreate: vi.fn(),
+  pharmacyShopUpsert: vi.fn(),
   acknowledgementFindMany: vi.fn(),
   // WHA-1181 — restaurant onboarding and activation now also link each
   // organization administrator to a staff profile. Default implementations
@@ -104,7 +106,9 @@ vi.mock('@/lib/tenancy/scoped-db', () => ({
     run(platformDb)
   ),
   withOrganizationDefaults: vi.fn(
-    async (tx: unknown, _organizationId: string, run: (db: unknown) => Promise<unknown>) => run(tx)
+    // Only the tenant-scoped callback can access a pharmacy's shop.
+    async (tx: object, _organizationId: string, run: (db: unknown) => Promise<unknown>) =>
+      run({ ...tx, pharmacyShop: { upsert: mocks.pharmacyShopUpsert } })
   ),
 }));
 
@@ -310,6 +314,7 @@ describe('organization.create vertical + package compatibility', () => {
     );
     // AGENCY path is byte-identical: exactly the bootstrap admin role, no branch.
     expect(mocks.roleCreate).toHaveBeenCalledTimes(1);
+    expect(mocks.pharmacyShopUpsert).not.toHaveBeenCalled();
     expect(mocks.branchCreate).not.toHaveBeenCalled();
     expect(mocks.assignmentCreate).not.toHaveBeenCalled();
   });
@@ -328,6 +333,7 @@ describe('organization.create vertical + package compatibility', () => {
     expect(mocks.orgCreate).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ vertical: 'RESTAURANT' }) })
     );
+    expect(mocks.pharmacyShopUpsert).not.toHaveBeenCalled();
     // One default branch on the org timezone, conservative name.
     expect(mocks.branchCreate).toHaveBeenCalledTimes(1);
     expect(mocks.branchCreate).toHaveBeenCalledWith(
@@ -420,6 +426,44 @@ describe('organization.create vertical + package compatibility', () => {
       .data.department;
     expect(adminDepartment).toBe('FRONT_OF_HOUSE');
     expect(seeded.map((row) => row.key)).toContain(adminDepartment);
+  });
+
+  describe('pharmacy shop provisioning', () => {
+    beforeEach(() => {
+      mocks.pkgFindUnique.mockResolvedValue({
+        id: 'pkg_p',
+        active: true,
+        defaultSeats: 25,
+        vertical: 'PHARMACY',
+        moduleLinks: [],
+      });
+    });
+
+    it('provisions one disabled shop within the same transaction and leaves an existing shop unchanged', async () => {
+      await run('organization.create', pharmacyCreatePayload());
+
+      expect(withOrganizationDefaults).toHaveBeenCalledExactlyOnceWith(
+        platformDb,
+        'org_new',
+        expect.any(Function)
+      );
+      expect(mocks.pharmacyShopUpsert).toHaveBeenCalledExactlyOnceWith({
+        where: { organizationId: 'org_new' },
+        create: { organizationId: 'org_new', enabled: false },
+        update: {},
+        select: { organizationId: true },
+      });
+    });
+
+    it('aborts pharmacy provisioning if the shop cannot be created', async () => {
+      const failure = new Error('Synthetic shop insert failure');
+      mocks.pharmacyShopUpsert.mockRejectedValueOnce(failure);
+
+      await expect(run('organization.create', pharmacyCreatePayload())).rejects.toBe(failure);
+      expect(mocks.auditCreate).toHaveBeenCalledExactlyOnceWith({
+        data: expect.objectContaining({ action: 'organization.create', success: false }),
+      });
+    });
   });
 
   // -------------------------------------------------------------------------
