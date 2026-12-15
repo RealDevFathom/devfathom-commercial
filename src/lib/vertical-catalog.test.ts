@@ -32,6 +32,7 @@ import {
   memberDepartmentKeyForVertical,
   isPackageCompatibleWithVertical,
   isRestaurantModuleKey,
+  isRestaurantVertical,
   jobRoleTemplatesForVertical,
   limitKeysForVertical,
   mandatoryModulesForVertical,
@@ -42,6 +43,7 @@ import {
   packagesForVertical,
   restaurantModuleByKey,
   roleTemplatesForVertical,
+  walletModuleForVertical,
 } from './vertical-catalog';
 
 describe('vertical definitions (§2)', () => {
@@ -52,6 +54,37 @@ describe('vertical definitions (§2)', () => {
     expect(VERTICALS.PHARMACY.label).toBe('Pharmacy');
     expect(VERTICALS.HOSPITALITY.label).toBe('Hospitality');
   });
+});
+
+describe('restaurant tenant identity', () => {
+  it('only accepts the exact vertical, never a module or a missing tenant value', () => {
+    expect(isRestaurantVertical('RESTAURANT')).toBe(true);
+    for (const other of [
+      'AGENCY',
+      'PHARMACY',
+      'HOSPITALITY',
+      'restaurant',
+      'restaurant-integrations',
+      'restaurant-core',
+      'UNKNOWN',
+      null,
+      undefined,
+    ]) {
+      expect(isRestaurantVertical(other)).toBe(false);
+    }
+  });
+});
+
+describe('wallet loyalty module selection', () => {
+  it('requires the module belonging to that business', () => {
+    expect(walletModuleForVertical('PHARMACY')).toBe('pharmacy-crm');
+    expect(walletModuleForVertical('RESTAURANT')).toBe('restaurant-loyalty');
+  });
+
+  it.each(['AGENCY', 'HOSPITALITY', 'UNKNOWN', 'restaurant', '', null, undefined])(
+    'fails closed for %j',
+    (vertical) => expect(walletModuleForVertical(vertical)).toBeNull()
+  );
 });
 
 describe('vertical department defaults', () => {

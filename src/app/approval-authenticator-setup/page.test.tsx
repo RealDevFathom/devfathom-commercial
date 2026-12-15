@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { verticalForModuleKey, type EntitlementView } from '@/lib/module-catalog';
 
 const mocks = vi.hoisted(() => ({
   resolveTenantActor: vi.fn(),
@@ -52,7 +53,7 @@ import ApprovalAuthenticatorSetupPage from './page';
 
 const actor = (
   user: Record<string, unknown>,
-  vertical: 'PHARMACY' | 'RESTAURANT' = 'PHARMACY'
+  vertical: NonNullable<EntitlementView['vertical']> = 'PHARMACY'
 ) => ({
   session: { user: { id: 'user_1', ...user } },
   organization: {
@@ -128,10 +129,18 @@ describe('QA pack 04: set-up page words', () => {
     expect(screen.queryByText(/An administrator reset your authenticator/)).toBeNull();
   });
 
+  it('uses neutral PIN guidance for other workspaces', async () => {
+    mocks.resolveTenantActor.mockResolvedValue(
+      actor({ approvalAuthenticatorSetupRequired: true }, 'AGENCY')
+    );
+    render(await ApprovalAuthenticatorSetupPage());
+    expect(screen.getByText(/switch the workspace to PINs/)).toBeTruthy();
+  });
+
   it('shows restaurant PIN guidance to an owner who still needs to enroll', async () => {
     mocks.owner = true;
     mocks.resolveTenantActor.mockResolvedValue(
-      actor({ approvalAuthenticatorSetupRequired: true }, 'RESTAURANT')
+      actor({ approvalAuthenticatorSetupRequired: true }, verticalForModuleKey('restaurant-core')!)
     );
     try {
       render(await ApprovalAuthenticatorSetupPage());

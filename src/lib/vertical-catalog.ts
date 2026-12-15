@@ -1896,6 +1896,29 @@ export const HOSPITALITY_PACKAGES: readonly PackageDefinition[] = [
 // Pure helpers — the compatibility surface consumers must call
 // ---------------------------------------------------------------------------
 
+// Access checks must depend on tenant identity, independently of which modules are sold.
+export function isRestaurantVertical(
+  vertical: string | null | undefined
+): vertical is 'RESTAURANT' {
+  return vertical === RESTAURANT;
+}
+
+/** A missing or unsupported vertical cannot use wallet loyalty cards. */
+export function walletModuleForVertical(
+  vertical: string | null | undefined
+): 'pharmacy-crm' | 'restaurant-loyalty' | null {
+  if (vertical === PHARMACY) return 'pharmacy-crm';
+  if (isRestaurantVertical(vertical)) return 'restaurant-loyalty';
+  return null;
+}
+
+/** Name the business in approval setup guidance only where the PIN switch applies. */
+export function approvalWorkspaceForVertical(vertical: string | null | undefined): string {
+  if (isRestaurantVertical(vertical)) return 'restaurant';
+  if (vertical === PHARMACY) return 'pharmacy';
+  return 'workspace';
+}
+
 /** Commercial modules owned by a vertical. */
 export function modulesForVertical(vertical: OrganizationVertical): readonly CommercialModule[] {
   if (vertical === 'HOSPITALITY') return HOSPITALITY_MODULES;

@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { can, subjectFromSession } from '@/lib/abac';
+import { isRestaurantVertical } from '@/lib/vertical-catalog';
 import { hasAllCapabilityAccess } from '@/lib/abac/owner-access';
 import { auditRowBranchId } from '@/lib/audit-labels';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
@@ -30,7 +31,7 @@ export async function playbackBranches(
     isDemo ||
     !user?.id ||
     user.organizationId !== organizationId ||
-    (vertical !== 'PHARMACY' && vertical !== 'RESTAURANT') ||
+    (vertical !== 'PHARMACY' && !isRestaurantVertical(vertical)) ||
     (source === 'sale' && vertical !== 'PHARMACY')
   )
     return [];

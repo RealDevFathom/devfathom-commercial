@@ -2,6 +2,7 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { adminProcedure, router, type TRPCContext } from '../trpc';
 import { hasModule } from '@/lib/entitlements';
+import { walletModuleForVertical } from '@/lib/vertical-catalog';
 import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import { cardDesignInput, saveCardDesign } from '@/lib/wallet/design';
 import { walletLogo } from '@/lib/wallet/logo';
@@ -11,12 +12,7 @@ import { branchPoster } from '@/lib/wallet/poster';
 
 function business(ctx: TRPCContext) {
   const org = ctx.organization;
-  const requiredModule =
-    org?.vertical === 'PHARMACY'
-      ? 'pharmacy-crm'
-      : org?.vertical === 'RESTAURANT'
-        ? 'restaurant-loyalty'
-        : null;
+  const requiredModule = walletModuleForVertical(org?.vertical);
   if (
     !org ||
     ctx.session?.user.organizationId !== org.id ||

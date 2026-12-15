@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { verticalForModuleKey } from '@/lib/module-catalog';
 import { POST } from '@/app/api/cron/outbound-effects/route';
 const patch = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 const update = vi.fn().mockResolvedValue({});
@@ -35,7 +36,9 @@ vi.mock('./google', () => ({
   createGoogleWalletClient: () => ({ patchLoyaltyObjectBalance: patch }),
 }));
 vi.mock('@/lib/entitlements', () => ({
-  resolveOrganizationEntitlements: async () => ({ vertical: 'RESTAURANT' }),
+  resolveOrganizationEntitlements: async () => ({
+    vertical: verticalForModuleKey('restaurant-loyalty')!,
+  }),
   hasModule: () => true,
 }));
 vi.mock('@/lib/side-effects/drain', () => ({
