@@ -42,15 +42,15 @@ afterEach(() => {
 it('prints the full two-candidate ceiling without starting a provider', () => {
   const result = spawnSync(
     process.execPath,
-    [require.resolve('tsx/cli'), 'scripts/assistant-eval.ts', '--preflight'],
-    { encoding: 'utf8' }
+    ['--require', 'tsx/cjs', 'scripts/assistant-eval.ts', '--preflight'],
+    { encoding: 'utf8', timeout: 5000 }
   );
   expect(result.status).toBe(0);
   expect(JSON.parse(result.stdout)).toMatchObject({
     attempts: 96,
     inputTokens: 100800000,
-    outputTokens: 10281200,
-    reservationMicroUsd: 1162218000,
+    outputTokens: 214_736,
+    reservationMicroUsd: 1_011_221_040,
     affordable: false,
   });
 });
@@ -61,17 +61,28 @@ it('refuses the full comparison before any network path, even from an empty ledg
   expect(() => {
     requireAffordableComparison();
     send();
-  }).toThrow(/1162.218/);
+  }).toThrow(/1011\.22104/);
   expect(send).not.toHaveBeenCalled();
+  // Each of the four isolated CLI invocations has its own 5s timeout.
   for (const args of [[], ['--live'], ['--live', '--mock'], ['1']]) {
     const result = spawnSync(
       process.execPath,
-      [require.resolve('tsx/cli'), 'scripts/assistant-eval.ts', ...args],
-      { encoding: 'utf8' }
+      ['--require', 'tsx/cjs', 'scripts/assistant-eval.ts', ...args],
+      { encoding: 'utf8', timeout: 5000 }
     );
     expect(result.status).toBe(1);
     expect(result.stderr).toMatch(/cumulative \$100 ceiling|Usage/);
   }
+}, 21_000);
+
+it('refuses the historical seeded command before loading any provider or database', () => {
+  const result = spawnSync(
+    process.execPath,
+    ['--require', 'tsx/cjs', 'scripts/assistant-eval-seeded.ts', '1'],
+    { encoding: 'utf8', timeout: 5000 }
+  );
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain('Live seeded evaluation is disabled');
 });
 
 it('blocks missing or mismatched explicit project attribution and benchmark credentials', async () => {
@@ -91,6 +102,13 @@ it('blocks missing or mismatched explicit project attribution and benchmark cred
 
 it('rejects unpriced routes, inputs, options, stale pricing and lost output caps before dispatch', async () => {
   const send = vi.fn();
+  for (const caseId of ['report-en', 'menu', 'prescription'] as const) {
+    const capped = guardedBenchmarkFetch(db, model, caseId, billing, send);
+    await expect(capped(endpoint, request())).rejects.toThrow(/output token limit/);
+    await expect(capped(endpoint, request({ max_output_tokens: 128000 }))).rejects.toThrow(
+      /output token limit/
+    );
+  }
   const guarded = guardedBenchmarkFetch(db, model, 'pack', billing, send);
   for (const fields of [
     {},
@@ -199,13 +217,13 @@ it('shares the last dollars across concurrent candidates and retains failed rese
         billing,
         send
       );
-      return () => guarded(endpoint, request({ model: candidate }));
+      return () => guarded(endpoint, request({ model: candidate, max_output_tokens: 1500 }));
     });
     await Promise.allSettled(Array.from({ length: 10 }, (_, i) => calls[i % 2]()));
-    expect(send).toHaveBeenCalledTimes(8);
+    expect(send).toHaveBeenCalledTimes(9);
     expect(
       first.prepare('SELECT SUM(micro_usd) AS cost FROM benchmark_reservations').get()?.cost
-    ).toBe(99360000);
+    ).toBe(94_702_500);
   } finally {
     first.close();
     second.close();
@@ -221,7 +239,7 @@ it('shares the last dollars across concurrent candidates and retains failed rese
         send
       )(endpoint, request({ max_output_tokens: 1000 }))
     ).rejects.toThrow(/Cumulative/);
-    expect(send).toHaveBeenCalledTimes(8);
+    expect(send).toHaveBeenCalledTimes(9);
   } finally {
     reopened.close();
     rmSync(dir, { recursive: true, force: true });

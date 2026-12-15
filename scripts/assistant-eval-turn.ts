@@ -8,7 +8,7 @@ import {
 import { createAnswerGuardTransform, GroundingEvidence } from '@/lib/ai/grounding';
 import { assistantSystemPrompt, resolveReplyLocale } from '@/lib/ai/prompt';
 import { assistantTurnTier } from '@/lib/ai/quick-lookup';
-import { createAIModel, type CreateAIModelOptions, type AIModelSelection } from '@/lib/ai/provider';
+import type { CreateAIModelOptions, AIModelSelection } from '@/lib/ai/provider';
 import {
   ASK_FATHOM_MAX_MODEL_CALLS,
   ASK_FATHOM_MAX_TOOL_CALLS,
@@ -16,7 +16,10 @@ import {
   createTurnBudget,
 } from '@/lib/ai/turn-budget';
 import { limitToolCalls } from '@/lib/ai/tool-call-limit';
-import { hasUnavailableApprovedTool } from '@/lib/ai/assistant-request';
+import {
+  ASK_FATHOM_MAX_OUTPUT_TOKENS,
+  hasUnavailableApprovedTool,
+} from '@/lib/ai/assistant-request';
 
 export type EvalActor = AssistantContext & { locale: string; timeZone: string };
 export type Answerer = { provider: string; modelId: string };
@@ -25,33 +28,45 @@ export async function runEvalTurn(input: {
   ctx: EvalActor;
   history?: UIMessage[];
   ledger?: ActionLedgerContext;
-  executeFixture?: (name: string, args: unknown) => unknown;
-  select?: (options: CreateAIModelOptions) => AIModelSelection;
+  executeFixture: (name: string, args: unknown) => unknown;
+  select: (options: CreateAIModelOptions) => AIModelSelection;
 }) {
   const { ctx, prompt, ledger, executeFixture } = input;
-  const messages =
-    input.history ??
-    ([
-      { id: 'eval-user', role: 'user', parts: [{ type: 'text', text: prompt }] },
-    ] satisfies UIMessage[]);
+  const messages: UIMessage[] = input.history ?? [
+    { id: 'eval-user', role: 'user', parts: [{ type: 'text', text: prompt }] },
+  ];
   const continuation = messages.some((m) =>
     m.parts.some((p) => 'state' in p && p.state === 'approval-responded')
   );
-  const base = buildAssistantTools(ctx, continuation ? {} : { hint: prompt });
+  // Like the assistant route, route follow-ups using two user messages, but
+  // resolve language and tier from the most recent non-empty user text only.
+  const recent = messages
+    .filter((message) => message.role === 'user')
+    .map((message) =>
+      message.parts
+        .filter((p) => p.type === 'text')
+        .map((p) => p.text)
+        .join(' ')
+    )
+    .filter((text) => text.trim())
+    .slice(-2);
+  const latestUserText = recent.at(-1) ?? '';
+  const hint = recent.join(' \n ');
+  const reply = resolveReplyLocale(latestUserText, ctx.locale);
+  const base = buildAssistantTools(ctx, {
+    locale: reply.locale,
+    ...(continuation ? {} : { hint }),
+  });
   if (hasUnavailableApprovedTool(messages, new Set(Object.keys(base))))
     throw new Error('Unavailable approved tool');
   const executed: string[] = [];
   for (const [name, t] of Object.entries(base)) {
-    const execute = t.execute;
-    if (!execute) continue;
+    if (!t.execute) continue;
     base[name] = {
       ...t,
-      execute: async (args, options) => {
+      execute: async (args) => {
         executed.push(name);
-        const value = executeFixture
-          ? await executeFixture(name, args)
-          : await execute(args, options);
-        return value;
+        return executeFixture(name, args);
       },
     };
   }
@@ -60,15 +75,14 @@ export async function runEvalTurn(input: {
     ASK_FATHOM_MAX_TOOL_CALLS
   );
   const names = Object.keys(tools);
-  const toolChoice = continuation ? 'auto' : assistantToolChoice(prompt, tools);
-  const reply = resolveReplyLocale(prompt, ctx.locale);
+  const toolChoice = continuation ? 'auto' : assistantToolChoice(hint, tools);
   const turn = createTurnBudget();
-  const ai = (input.select ?? ((opts) => createAIModel(process.env, opts)))({
+  const ai = input.select({
     feature: 'ask-fathom',
     organizationId: ctx.organizationId,
     turn,
     tier: assistantTurnTier({
-      latestUserText: prompt,
+      latestUserText,
       isApprovalContinuation: continuation,
       forcedTool: toolChoice !== 'auto',
       toolNames: names,
@@ -84,11 +98,12 @@ export async function runEvalTurn(input: {
     tools,
     toolChoice,
     maxRetries: 0,
+    maxOutputTokens: ASK_FATHOM_MAX_OUTPUT_TOKENS,
     stopWhen: stepCountIs(ASK_FATHOM_MAX_MODEL_CALLS),
     abortSignal: AbortSignal.timeout(ASK_FATHOM_TURN_TIMEOUT_MS),
     experimental_transform: [
       ...(ledger ? [recordProposalsTransform<typeof tools>(ledger)] : []),
-      createAnswerGuardTransform<typeof tools>(evidence),
+      createAnswerGuardTransform<typeof tools>(evidence, undefined, reply.locale),
     ],
     experimental_toolApprovalSecret: ledger?.approvalSecret,
   });

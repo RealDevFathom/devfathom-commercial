@@ -9,7 +9,7 @@ const report = call('askPharmacyOwnerQuestion', {
   to: '2026-11-02',
 });
 const citation =
-  'Finch, 2026-11-02. lost_demand_events (2026-11-03T00:00:00Z) /pharmacy/reports?branchId=finch';
+  'Finch, 2026-11-02. pharmacy_unfulfilled_demand_events (2026-11-03T00:00:00Z) /pharmacy/reports?section=demand&from=2026-11-02&to=2026-11-02&branchId=finch';
 export const chatReplies: Record<string, Reply[]> = {
   'two-tool-read': [
     call('listProjects', { status: 'ACTIVE' }),

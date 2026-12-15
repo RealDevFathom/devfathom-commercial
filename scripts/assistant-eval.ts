@@ -12,6 +12,8 @@ if (args.length === 1 && args[0] === '--preflight') {
       resolve(dirname(require.resolve('vitest/package.json')), 'vitest.mjs'),
       'run',
       '--disableConsoleIntercept',
+      '--maxWorkers=1',
+      '--no-cache',
       'tests/assistant-benchmark.test.ts',
       'tests/assistant-eval.test.ts',
       'tests/assistant-benchmark-budget.test.ts',

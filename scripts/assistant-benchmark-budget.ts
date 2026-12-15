@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { DatabaseSync } from 'node:sqlite';
+import { ASK_FATHOM_MAX_OUTPUT_TOKENS } from '../src/lib/ai/assistant-request';
 import { ASK_FATHOM_MAX_MODEL_CALLS } from '../src/lib/ai/turn-budget';
 
 export const candidates = ['gpt-6.1-sol', 'gpt-6.2-sol'] as const;
@@ -9,14 +10,16 @@ export const capMicroUsd = 100_000_000;
 // https://developers.openai.com/api/docs/models/gpt-6.2-sol
 const verifiedDate = '2026-11-30';
 const contextTokens = 1_050_000;
-export const modelOutputTokens = 128_000;
+// Preflight must not load the server-only router. The mock suite checks
+// these profiles against the exact caps it passes to the provider.
+const routerDefaultOutputTokens = 8_192;
 // Global Standard. The most expensive input bucket is a 12h cache write ($5/M).
 // Reserve long-context rates for every token, even for short requests.
 const inputMicroUsdPerToken = 5 * 2;
 const outputMicroUsdPerToken = 10 * 1.5;
 
 function turn(turns = 1) {
-  return { attempts: turns * ASK_FATHOM_MAX_MODEL_CALLS, output: modelOutputTokens };
+  return { attempts: turns * ASK_FATHOM_MAX_MODEL_CALLS, output: ASK_FATHOM_MAX_OUTPUT_TOKENS };
 }
 function structured(output: number, generations = 1) {
   // The router permits one transient retry. Growth also permits one repair.
@@ -30,9 +33,9 @@ export const profiles = {
   'report-en': turn(),
   'report-ur': turn(),
   'report-roman-ur': turn(),
-  menu: structured(modelOutputTokens),
+  menu: structured(routerDefaultOutputTokens),
   pack: structured(300),
-  prescription: structured(modelOutputTokens),
+  prescription: structured(routerDefaultOutputTokens),
   invoice: structured(8_000),
   growth: structured(1_000, 2),
 };
@@ -141,8 +144,7 @@ export function guardedBenchmarkFetch(
       throw new Error('Unpriced benchmark request');
     }
     const profile = profiles[caseId];
-    const output =
-      body.max_output_tokens === undefined ? modelOutputTokens : body.max_output_tokens;
+    const output = body.max_output_tokens;
     if (output !== profile.output) throw new Error('Unbounded or unexpected output token limit');
 
     const requestBody = JSON.stringify({ ...body, service_tier: 'default', store: false });

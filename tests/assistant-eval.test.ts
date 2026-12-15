@@ -40,8 +40,15 @@ it('exposes only entitled tools, uses the workspace locale, and attributes the a
       timeZone: 'Asia/Karachi',
     },
     select,
+    executeFixture: vi.fn(),
   });
   const options = model.doStreamCalls[0]!;
+  expect(options.maxOutputTokens).toBe(1500);
+  expect(
+    options.tools?.find((tool) => tool.type === 'function' && tool.name === 'listClients')
+  ).toMatchObject({
+    description: expect.stringContaining('Summarize results in Urdu script.'),
+  });
   const names = options.tools?.map((tool) => tool.name);
   expect(names).toContain('listClients');
   expect(names).not.toContain('createClient');
@@ -56,6 +63,50 @@ it('exposes only entitled tools, uses the workspace locale, and attributes the a
   expect(result.answerer).toEqual({ provider: 'openai', modelId: 'fixture-fallback' });
   expect(result.text).toBe('پہلے۔ ٹھیک ہے');
 });
+it('routes follow-ups using the last two user turns and resolves language from the latest', async () => {
+  const model = new MockLanguageModelV3({
+    doStream: async () => ({
+      stream: convertArrayToReadableStream([
+        { type: 'text-start', id: 'answer' },
+        { type: 'text-delta', id: 'answer', delta: 'ٹھیک ہے' },
+        { type: 'text-end', id: 'answer' },
+        {
+          type: 'finish',
+          finishReason: { unified: 'stop', raw: 'stop' },
+          usage: {
+            inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+            outputTokens: { total: 1, text: 1, reasoning: 0 },
+          },
+        },
+      ]),
+    }),
+  });
+  const result = await runEvalTurn({
+    prompt: 'Unrelated fallback in English.',
+    history: [
+      { id: 'old', role: 'user', parts: [{ type: 'text', text: 'Export database' }] },
+      { id: 'prior', role: 'user', parts: [{ type: 'text', text: 'List clients in English.' }] },
+      { id: 'reply', role: 'assistant', parts: [{ type: 'text', text: 'Which clients?' }] },
+      { id: 'latest', role: 'user', parts: [{ type: 'text', text: 'All, in Urdu.' }] },
+    ],
+    ctx: {
+      organizationId: 'fixture-org',
+      userId: 'fixture-employee',
+      role: 'EMPLOYEE',
+      vertical: 'AGENCY',
+      enabledModules: ['clients'],
+      locale: 'en',
+      timeZone: 'UTC',
+    },
+    select: () => ({ model, provider: 'openai', modelId: 'synthetic' }),
+    executeFixture: vi.fn(),
+  });
+  const options = model.doStreamCalls[0]!;
+  expect(options.tools?.map((tool) => tool.name)).toContain('getClient');
+  expect(options.prompt[0]?.content).toContain('The user chose Urdu');
+  expect(result.text).toBe('ٹھیک ہے');
+});
+
 it('counts the six-tool limit as a failed tool result and stops the model after four steps', async () => {
   const model: MockLanguageModelV3 = new MockLanguageModelV3({
     doStream: async () => {

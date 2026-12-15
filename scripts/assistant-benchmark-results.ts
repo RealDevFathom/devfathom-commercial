@@ -6,6 +6,7 @@ export type MeasuredCase = {
   answerer: Answerer | null;
   steps: Answerer[];
   passed: boolean;
+  failure?: string;
   elapsedMs: number;
   /** Includes unsuccessful attempts. Null when any attempt has unknown charges. */
   costUsd: number | null;

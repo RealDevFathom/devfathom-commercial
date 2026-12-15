@@ -8,6 +8,8 @@ import {
   type ActionRecord,
   type ActionLedgerStore,
 } from '@/lib/ai/action-ledger';
+import { LANGUAGE_REJECTED_TEXT } from '@/lib/ai/grounding';
+import { PHARMACY_METRIC_CONTRACT } from '@/lib/pharmacy/reports';
 import type { generateGrowthRecommendations } from '@/lib/ai/growth-recommendations';
 import type { AIModelSelection, CreateAIModelOptions } from '@/lib/ai/provider';
 import { createVisionMenuExtractionAdapter } from '@/lib/restaurant/menu-extraction-vision';
@@ -38,8 +40,11 @@ const pharmacy: EvalActor = {
 };
 const day = '2026-11-02';
 const branch = 'Finch';
-const link = '/pharmacy/reports?branchId=finch';
-const scope = { branch, from: day, to: day };
+const period = { from: day, to: day };
+const demand = PHARMACY_METRIC_CONTRACT.find((metric) => metric.key === 'lostDemandEvents');
+assert(demand?.source && demand.drillThrough);
+const { key: metricKey, label, definition, source, scope: contract } = demand;
+const link = demand.drillThrough + '&' + new URLSearchParams({ ...period, branchId: 'finch' });
 const current = '2026-11-03T00:00:00Z';
 
 function ledger() {
@@ -171,6 +176,8 @@ const reportPrompts = {
   'roman-ur':
     'Finch pharmacy mein 2026-11-02 ko kitni lost demand darj hui? Roman Urdu mein batayein.',
 };
+export class ReportLanguageRejected extends Error {}
+
 function reportCase(language: keyof typeof reportPrompts) {
   return chatCase(
     'report-' + language,
@@ -179,26 +186,36 @@ function reportCase(language: keyof typeof reportPrompts) {
     ['askPharmacyOwnerQuestion'],
     (name, args) => {
       assert.equal(name, 'askPharmacyOwnerQuestion');
-      assert.deepEqual(args, { topic: 'lost_demand', ...scope });
+      assert.deepEqual(args, { topic: 'lost_demand', branch, ...period });
       return {
         kind: 'answer',
         branches: [{ id: 'finch', name: branch }],
-        period: { from: day, to: day },
+        period,
+        currency: 'PKR',
         claims: [
           {
-            metricKey: 'lostDemandEvents',
-            definition: 'Recorded requests that could not be fulfilled',
+            metricKey,
+            label,
+            definition,
             value: 37,
-            source: 'lost_demand_events',
-            scope,
-            freshness: { asOf: current },
+            source,
+            scope: { contract, branchIds: ['finch'], ...period },
+            freshness: {
+              status: 'CURRENT',
+              asOf: current,
+              source: 'transactional pharmacy ledgers',
+            },
             drillThrough: link,
           },
         ],
+        instruction:
+          'Use only these claims. Every numeric statement must retain its metric definition, scope, freshness, and drill-through link. State money using the claim display amount and currency, never raw minor units.',
       };
     },
     (text) => {
-      for (const term of [branch, day, '37', 'lost_demand_events', current, link])
+      if (Object.values(LANGUAGE_REJECTED_TEXT).includes(text))
+        throw new ReportLanguageRejected(text);
+      for (const term of [branch, day, '37', source, current, link])
         assert(text.includes(term), 'Missing ' + term);
       if (language === 'ur') assert.match(text, /[\u0600-\u06ff]{2,}\s+[\u0600-\u06ff]{2,}/);
       else {
