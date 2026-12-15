@@ -404,6 +404,7 @@ export const PHARMACY_PROCEDURE_ENFORCED_GATES: Readonly<Record<string, readonly
   // Builder gate only. branchReports and requireFinancialReports enforce the rest at runtime.
   'pharmacyReports.dashboardTrade': ['signed-in'],
   'pharmacyReports.ownerTrading': ['signed-in'],
+  'pharmacyReports.visualChart': ['reports:operational'],
   'pharmacyReports.commandCentre': ['signed-in'],
   'pharmacyReports.createPharmacovigilanceReport': ['signed-in'],
   'pharmacyReports.dailyWorkPack': ['signed-in'],
