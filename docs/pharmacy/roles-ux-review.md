@@ -1,6 +1,8 @@
 # Pharmacy staff roles: what confuses people and how to fix it
 
-Status: proposal. Nothing in the product has changed. Written on 8 December 2026 from the code on `develop` at `3c585f1`, a local run of the app with a seeded two-branch pharmacy, research on other products, and two independent redesigns. Section 1 explains the method, and what was and was not re-checked.
+**Research snapshot from 8 December 2026.** The study used `develop` at `3c585f1`, a seeded two-branch pharmacy, research on other products and two independent redesign proposals. The screenshots and counts describe that study. The recommendations, roadmap and decision table remain proposals for owner review. This document changes no product behavior.
+
+> **Finance correction, 15 December.** [#2413](https://github.com/RealDevFathom/devfathom-commercial/pull/2413) merged as `3821ed71b` and supersedes the Finance portion of D16. [The page check](../../src/lib/pharmacy/finance-access.ts) retains administrator entry and also admits a staff member with a usable session, matching tenant, the `pharmacy-finance` licence and `finance:read`. Data stays within [reachable active branches](../../src/lib/pharmacy/finance-branch-reach.ts). Transactions require `finance:manage`. The [Finance template](../../src/lib/vertical-catalog.ts) includes both grants. Explicit denials still apply. Financial reports and the ledger have their own checks.
 
 ## The short version
 
@@ -103,8 +105,8 @@ Legend: ✓ the role gives it · – it does not · **W** weighty (owner only, f
 | Check procedure checklists (Manager)                          |     | ✓                                         | ✓       | ✓                | ✓          | –                      | ✓       | –       | –           | –         | –       | –       |
 | Order and receive stock (Procurement)                         | W   | ✓                                         | ✓       | ✓                | –          | –                      | ✓       | –       | ✓           | –         | –       | –       |
 | Manage stock (Inventory)                                      | W   | ✓                                         | ✓       | ✓                | –          | –                      | ✓       | –       | –           | ✓         | –       | –       |
-| See accounts (Finance)                                        | W   | ✓                                         | ✓¹      | ✓²               | –          | –                      | –       | –       | –           | –         | ✓²      | –       |
-| Manage account transactions (Finance)                         | W   | ✓                                         | ✓¹      | ✓²               | –          | –                      | –       | –       | –           | –         | ✓²      | –       |
+| See accounts (Finance)                                        | W   | ✓                                         | ✓³      | ✓                | –          | –                      | –       | –       | –           | –         | ✓       | –       |
+| Manage account transactions (Finance)                         | W   | ✓                                         | ✓³      | ✓                | –          | –                      | –       | –       | –           | –         | ✓       | –       |
 | Use financial reports (Finance)                               | W   | ✓                                         | ✓       | ✓                | –          | –                      | –       | –       | –           | –         | ✓       | –       |
 | Use operational reports (Auditor)                             |     | ✓                                         | ✓       | ✓                | –          | –                      | ✓⁴      | –       | –           | –         | ✓       | ✓       |
 | Controlled medicines and safety (Owner)                       | W X | ✓                                         | ✓       | ✓                | –          | –                      | –       | –       | –           | –         | –       | –       |
@@ -112,7 +114,7 @@ Legend: ✓ the role gives it · – it does not · **W** weighty (owner only, f
 | All branches (Owner)                                          | W X | ✓³                                        | ✓³      | –                | –          | –                      | –       | –       | –           | –         | –       | –       |
 | **Ticks given**                                               |     | 17 (+2)                                   | 15 (+4) | 20               | 6          | 7                      | 9       | 4       | 2           | 2         | 4       | 1       |
 
-¹ Not on the role, but on for a holder at Admin level through a built-in fallback. ² On the role, but works only if the holder is at Admin level; on the person card it reads off below Admin. For the two accounts ticks, Role access says so in one line ("On a ready-made role, the two accounts ticks grant access only to workspace administrators."). ³ Through ownership, not the role. ⁴ Not ticked, but the Manager does it anyway through Manage their branches, so the screen shows the tick off while the person can do the work.
+¹ The December 8 table records the historical Admin fallback. ² The original Admin qualifier for suggesting catalogue changes does not apply to Finance. ³ The system Owner has an ownership fallback distinct from a role grant. ⁴ The Manager can perform this action through Manage their branches even when the individual tick is off.
 
 "Owner" and "Owner / Operator" are not offered in the invite. They can be given only from a person's page, through "Start from a ready-made role".
 
@@ -124,7 +126,7 @@ What an owner would not predict from the names:
 4. **Pharmacist cannot take payment; Cashier cannot sell prescription medicines.** With only these two roles, nobody can finish a bill that contains a prescription-only or restricted medicine (section 3.5).
 5. **Manager cannot use the till** (no Take payment), yet the returns screen tells the cashier to ask a manager (section 3.5). Its own tick, "Manage their branches (cash, refunds and approvals)", promises refunds it cannot make without the till. It also closes the day and reads reports with those ticks off.
 6. **Pharmacist and cashier has neither procedure tick**, although Pharmacist and Cashier each have Do procedure checklists.
-7. **Finance's two accounts ticks do nothing** at the Staff level that every invite except "Organization administrator" gives.
+7. **Finance staff can open accounts.** The two account permissions cover reading and managing transactions separately. The person must still have branch access. See the December 15 correction above.
 8. **The Auditor's only tick says it covers every branch**, but it reaches only the branches the person is assigned to.
 9. **7 of the 9 roles offered in the invite need the owner's approval code**; only Cashier and Auditor do not.
 
@@ -163,14 +165,14 @@ Counted from the sub-role catalogue in `src/lib/abac/pharmacy-sub-roles.ts`, whi
 
 The ticks screen shows only one of the five questions in section 2.1. The rest change the answer silently:
 
-- **The Admin level is an invisible master switch.** It opens about 100 back-office actions that no tick shows, and two Finance ticks do nothing without it. On the person page it appears only as a grey note.
+- **Admin access is easy to miss.** The study counted about 100 back-office actions outside the tick list. On the person page the level appeared only as a grey note. Finance now has its own access checks.
 - **The package switches whole areas off**, but the ticks stay on and show no sign of it.
 - **Owner switches change what a tick means.** With the pharmacist check at each sale switched off, anyone at the counter can sell prescription-only medicines that are not controlled, without Dispense prescriptions.
 - **A block looks the same as "off".** Unticking a role's tick that came from a wildcard quietly writes a "not allowed" rule; the only sign is a grey note.
 
 ![Role access with the Cashier role selected](roles-ux-review/02-role-access-cashier.png)
 
-_Role access, Cashier selected (1440 px). The line "On a ready-made role, the two accounts ticks grant access only to workspace administrators" is the only hint of the Admin layer. The red focus ring on the role picker reads as an error._
+_Role access, Cashier selected (1440 px), captured on December 8. The Finance hint shown here predates #2413. The red focus ring on the role picker reads as an error._
 
 ### 3.2 One word, many meanings
 
@@ -207,7 +209,7 @@ That role includes neither Dispense prescriptions nor Approve medicine catalog c
 - **Prescription bills.** The Pharmacist may sell the medicine but may not take payment. The Cashier may take payment but may not sell the medicine. Whoever takes payment must also be allowed to dispense, so with these two roles nobody can finish a bill that contains a prescription-only or restricted medicine. The till says to find someone with "Owner / Operator" or "Pharmacist and cashier", roles nobody holds by default; the invite does not even offer "Owner / Operator".
 - **Returns.** The cashier is told "Ask a manager or owner to record this return … Who can: Managers and the owner". A refund needs both "Manage their branches" and the till, and the ready-made Manager has no till permission. With the ready-made roles, only the owner can record a return.
 - **Refunds come in a bundle.** To let one cashier refund, the owner must give "Manage their branches", 24 lines that also let them reopen closed days, approve other people's discounts and khata over limit, and void other cashiers' bills.
-- **Role names promise work the role cannot open.** The Auditor has no audit log. Finance has no Finance page. The Manager has no counter or khata.
+- **Some role names promised work the role could not open in the study.** The Auditor lacked the audit log. The Manager lacked the counter and khata. The Finance finding was superseded by #2413.
 
 Who can finish each of these jobs in a shop that uses only the ready-made roles (verified against the server checks):
 
@@ -218,7 +220,7 @@ Who can finish each of these jobs in a shop that uses only the ready-made roles 
 | Sign off a prescription refill cycle                          | Only someone on "Owner / Operator" or "Pharmacist and cashier"                                | "Only a pharmacist can read and sign prescriptions for refill cycles."                    |
 | Close a shift a cashier forgot to close                       | The owner, from the till; the Manager is allowed by the server but has no screen for it       | "…a manager or owner can close anyone's there."                                           |
 | Read the audit log                                            | Only the owner (or another Admin)                                                             | Nothing: they are sent back to the Dashboard                                              |
-| Open the Finance page                                         | Only the owner (or another Admin), even for the Finance role                                  | "An organization administrator must perform financial postings and approve tax versions." |
+| Open the Finance page | Administrators and eligible staff with the Finance licence and read access | Check the grant and branch reach. Posting transactions requires separate management rights. |
 | Add someone to a branch                                       | Only the owner, or an Admin-level person the owner gave All branches                          | "Ask your owner or manager to assign you…"                                                |
 
 ![The return refusal a cashier sees](roles-ux-review/07-return-refusal.png)
@@ -347,7 +349,7 @@ Every screen that talks about a person draws the same card: the invite preview, 
 | EXTRAS           {Added for Bilal +}  Discounts without approval             |
 |                  Lock: Owner approval . Until 31 Dec . Why: Eid rush [Remove]|
 |                  [Add an extra]                                              |
-| BACK OFFICE      Off. Settings, Staff and Accounts stay with the owner.      |
+| BACK OFFICE      Off. Settings and staff stay with the owner.                |
 | ACCESS                                                              [Change] |
 +------------------------------------------------------------------------------+
 Last access change: 3 Dec, Usman Tariq added Discounts without approval for Bilal.
@@ -378,7 +380,7 @@ These are the only words the pharmacy screens use. Engine words (sub-role, overr
 | **Extra** / **Added for {name}** / **Removed for {name}** | A change for one person on top of their job. A removal always wins.                                                                                                             | Personal exception, override, direct exception, block                                        |
 | **Where they work** (row label **Works at**)              | The branches this person is listed at. Nobody works at a branch where they are not listed.                                                                                      | Branch assignments, scope, "their branches"                                                  |
 | **Every branch**                                          | Works at every branch, including new ones. The controlled register, pharmacovigilance and procedures still open only where the person is listed. Owner only, person only.       | All branches, all-branch access, work at every branch, organisation-wide (seven names today) |
-| **Back office access**                                    | On or Off. Opens Settings, Staff, Accounts, catalog drafts and day reopen. It does not add branches.                                                                            | Admin, Staff, Manager (as levels), System role, Access level, Workspace role                 |
+| **Back office access**                                    | On or Off. Opens Settings, Staff, catalog drafts and day reopen. It does not add branches.                                                                            | Admin, Staff, Manager (as levels), System role, Access level, Workspace role                 |
 | **Owner** (crown icon) / **Co-owner**                     | Full control of the pharmacy, including everyone's access / a second owner with the same powers                                                                                 | Organization administrator, workspace administrator, admin                                   |
 | **Approver**                                              | The person who says yes. Always shown by name.                                                                                                                                  | Supervisor, manager or owner, administrator                                                  |
 | **Approval code**                                         | The 6 digits under **DevFathom Approvals** in the authenticator app. When the owner chooses PINs instead, the field says **Approval PIN**. The label always names what to type. | Your PIN (when a code is wanted), fresh PIN, permanent PIN, staff PIN, manager PIN           |
@@ -401,7 +403,7 @@ The ready-made jobs get display names that match what they do. Keys in code and 
 | Cashier                                       | Cashier                      | Sells at the counter and closes their own cash shift.           |
 | Procurement                                   | **Buyer**                    | Orders and receives stock.                                      |
 | Inventory                                     | **Stock clerk**              | Keeps stock right at their branches.                            |
-| Finance                                       | **Accountant**               | Reports, and the accounts with back office access.              |
+| Finance                                       | **Accountant**               | Reports and branch-scoped accounts, subject to the relevant grants. |
 | Auditor                                       | Auditor                      | Reads operational reports.                                      |
 
 Each job also gets a short **Can / Cannot** card. Every "Cannot" line must be true today; for example, the Auditor card says "Cannot open the audit log", and the Branch manager card says "Cannot sell at the till, so cannot record returns there". Where a decision in section 6 would change a line, the card changes with it.
@@ -429,7 +431,7 @@ Rules that keep this safe without a data migration:
 
 1. **A level is read from the real rows, never assumed.** If someone's rows match no level (for example Take payment on but Handle customer orders off), the ability shows **Custom mix** and lists the old tick names. Nothing is rewritten until the owner picks a level.
 2. **Lowering a level below the job writes "Removed for {name}"**, exactly as unticking does today.
-3. **Some levels need back office access.** Without it, "Suggest changes" and both Accounts levels are shown as unavailable with the reason "Needs back office access", instead of reading on and opening nothing.
+3. **Separate back office access from Accounts.** Check the licence, branch reach and the read or manage permission for Accounts. Keep the catalogue suggestion rule separate.
 4. **Each ability shows one plain sentence.** The remaining detail sits behind "What this includes", at most five lines, with no repeated "(or PIN …)" asides: the approval method is said once, at the top.
 
 ### 4.5 Key screens
@@ -556,7 +558,7 @@ Effort: **S** up to 2 days, **M** 3 to 6 days, **L** more than 6 days, for one e
 | N8  | Correct the branch copy everywhere: back office access does not add branches; Every branch still needs a listing for the register, pharmacovigilance and procedures; "To add a branch, contact DevFathom support"; never send staff to a manager about branches.   | RM-03, RM-14, BR-01, BR-04, BR-06                                      | M      |
 | N9  | Move the invite onto the shared `Dialog`: job required and grouped with one-liners, department taken from the job, Bio and Skills hidden, the code field only when the job needs it.                                                                               | TS-13, TS-14, RM-A3                                                    | M      |
 | N10 | Show the person's job, not "EMPLOYEE", in Settings and the user menu.                                                                                                                                                                                              | SR-17                                                                  | S      |
-| N11 | Make every dead-end message true and name people where the server knows them: prescription bills, returns, refill cycles, the forgotten cash shift, the Finance page, the audit log (a card instead of a silent redirect).                                         | SR-01, SR-02, ADD-01, ADD-02, SR-04, SR-05, SR-08, AP-03, AP-06, AP-10 | M      |
+| N11 | Make every dead-end message true and name people where the server knows them: prescription bills, returns, refill cycles, the forgotten cash shift, the audit log (a card instead of a silent redirect).                                         | SR-01, SR-02, ADD-01, ADD-02, SR-04, SR-05, SR-08, AP-03, AP-06, AP-10 | M      |
 | N12 | A read-only "Gaps to fix" card on Staff and in the till's readiness panel: nobody here can finish a prescription bill, only the owner can record returns, an approver is not set up, someone has no branch.                                                        | SR-01, SR-02                                                           | M      |
 | N13 | An "Access history" link on each person: the audit log filtered by the person who was changed (the server already accepts this filter), with readable descriptions instead of "Set member sub role".                                                               | TS-15, LC-11                                                           | S      |
 | N14 | Display names and one-liners for the ready-made jobs (section 4.3); hide the "Owner" template while nobody holds it; show ready-made jobs read-only in Organization settings.                                                                                      | TS-12, RM-02, SR-05                                                    | S      |
@@ -600,7 +602,7 @@ Order: X1, X2, X4, X6 first, then the rest. If time is short, X13 to X16 move to
 | L2  | Branch managers propose hires and changes for the owner to approve, then staff their own branches                 | D17        |
 | L3  | Lockout kept on the approval app record, so approvers who use the app need no hidden PIN                          | —          |
 | L4  | One "approves alone" rule across all the flows that have their own today                                          | D6         |
-| L5  | Make job names true, one at a time: the Auditor reads the audit log, the Accountant opens Accounts                | D16        |
+| L5  | Review Auditor access to the audit log. The Finance proposal is superseded by #2413. | D16        |
 | L6  | Urdu and right-to-left, starting with the access and approval copy                                                | —          |
 | L7  | Owners add branches themselves, and are listed at each new branch automatically                                   | D19        |
 | L8  | One branch-reach rule for purchasing, the staff home and procedures setup                                         | D15        |
@@ -649,7 +651,7 @@ Everything in Now, and most of Next, changes screens and words only. These chang
 
 | #   | Decision                                          | What changes                                                                                                                                                                                                                        | Risk                                                                                                                     | Recommendation                                                                                 |
 | --- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
-| D16 | **Make job names true**                           | The Auditor reads the audit log; the Accountant opens Accounts read-only without back office access; the Pharmacist reads the controlled register. Each relaxes an Admin-only or exact-grant rule.                                  | The audit log shows everyone's actions; finance data is sensitive; the register holds patient details.                   | Decide one at a time. Honest Can / Cannot cards ship either way.                               |
+| D16 | **Finance superseded by #2413** | Licensed staff can already open Finance with read access at reachable branches. The Auditor and Pharmacist proposals remain separate owner decisions. | The audit log covers other people’s actions and the register contains patient details. | Review each remaining proposal independently. |
 | D17 | **Branch managers hire and staff their branches** | First, managers propose a hire or a change and the owner approves the exact proposal. Later, an owner-given ability to add and remove Cashiers at the branches they run, never themselves.                                          | A new route to granting access. It must never grant before approval.                                                     | Later, only if chain owners ask. Until then no screen sends staff to a manager about branches. |
 | D18 | **Staff see "Your access", not the staff list**   | People without back office access stop opening Staff and see their own access and the names of colleagues at their branches.                                                                                                        | Staff lose a contact directory.                                                                                          | Approve.                                                                                       |
 | D19 | **Owners add branches**                           | An owner-only "Add branch", modelled on the restaurant one, that also lists each active owner at the new branch as a system action, so the owner can open the register and procedures there. Today only DevFathom creates branches. | Billing and package limits; a branch without a licence profile must be obvious; branches are deactivated, never deleted. | Approve for Later.                                                                             |
@@ -710,7 +712,7 @@ Re-checked against the code. "Beside the ticks" says whether the owner can see t
 | 3. Pharmacy role         | One bundle of ticks per person (11 at sign-up)                                                                            | Role, Pharmacy role, Custom role, ready-made role                                                            | Team invite; "Start from a ready-made role"; Role access; Organization settings | In the header line                                                  |
 | 4. Role rules            | The ALLOW and DENY rules on a role, including wildcards                                                                   | Ticks; rule lines; Advanced permission rules                                                                 | Role access (edits ready-made roles); Organization settings (refuses to)        | As ticks; a block looks like "off"                                  |
 | 5. Personal exceptions   | An ALLOW or DENY for one person                                                                                           | Added / Removed for this person                                                                              | The person's "What they can do"                                                 | Yes                                                                 |
-| 6. Matching rules        | Deny wins; six actions need an exact grant; old aliases; the finance filter                                               | "A refusal always wins"; "Included with …"                                                                   | Nowhere                                                                         | Only in refusals                                                    |
+| 6. Matching rules        | Deny wins; six actions need an exact grant; old aliases; Finance permissions and branch reach                                               | "A refusal always wins"; "Included with …"                                                                   | Nowhere                                                                         | Only in refusals                                                    |
 | 7. Built-in fallbacks    | What an Admin gets without a tick                                                                                         | "Full", "access-only" and "role-only" administrator notes                                                    | The person's "What they can do"                                                 | As a note, out of date for non-owners                               |
 | 8. Who is the owner      | At least five definitions in code                                                                                         | the owner; Owner; Owner / Operator                                                                           | Nowhere explicit                                                                | Only "Owners already work at every branch. This cannot be changed." |
 | 9. Sub-roles             | 22 labels, one action each                                                                                                | Ticks                                                                                                        | Team dialogs                                                                    | Yes                                                                 |
