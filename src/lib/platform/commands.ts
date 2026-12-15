@@ -28,6 +28,11 @@ import type { DemoSeatIdentity } from '@/lib/platform/command-types';
 import { demoApproverEmail } from '@/lib/demo/approval';
 import { demoSharedDeploymentOrigin } from '@/lib/platform/activation-gates';
 import { emailSchema } from '@/lib/email-address';
+import {
+  lockPlatformOrganizationSeat,
+  occupiesSeat,
+  OrganizationSeatLimitError,
+} from '@/lib/organization-seat';
 import { organizationRolePermissionsSchema, replaceRolePermissions } from '@/lib/organization-role';
 import {
   AccessChangeError,
@@ -3301,8 +3306,19 @@ async function runCommand(
         before.organizationId,
         [userId],
         'platform.organization.user',
-        () =>
-          db.user.update({
+        async () => {
+          // The earlier profile read cannot establish whether this member still holds a seat.
+          if (data.status && occupiesSeat(data.status)) {
+            try {
+              await lockPlatformOrganizationSeat(db, before.organizationId, userId);
+            } catch (error) {
+              if (error instanceof OrganizationSeatLimitError) {
+                throw new PlatformSecurityError(error.message, 409);
+              }
+              throw error;
+            }
+          }
+          return db.user.update({
             where: { id: userId },
             data: {
               ...data,
@@ -3311,7 +3327,8 @@ async function runCommand(
                   ? { increment: 1 }
                   : undefined,
             },
-          })
+          });
+        }
       );
       return {
         targetType: 'User',
