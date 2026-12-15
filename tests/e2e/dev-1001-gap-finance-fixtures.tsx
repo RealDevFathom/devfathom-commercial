@@ -31,6 +31,7 @@ export const khataFixtureRouter = {
     branches: async () => branches,
     ledger: async () => ({
       truncated: false,
+      totals: { owedMinor: 125_000, owingCount: 1, overdueCount: 1 },
       accounts: [
         {
           id: 'fixture-household',
