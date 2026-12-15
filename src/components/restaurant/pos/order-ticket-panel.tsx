@@ -360,14 +360,15 @@ export function OrderTicketPanel({
               <div className="mt-5 grid gap-3 border-t border-border-subtle pt-5 md:grid-cols-2">
                 <div className="space-y-2 rounded-lg border border-border-subtle p-3">
                   <p className="text-sm font-semibold text-text-strong">Move table</p>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 gap-2">
                     <div>
                       <Label htmlFor="move-from">Current table</Label>
                       <StudioSelect
+                        wrapLabels
                         id="move-from"
                         value={fromTableId}
                         onChange={(event) => setFromTableId(event.target.value)}
-                        className="mt-1.5 h-11 w-full rounded-md border border-input bg-surface-card px-3 text-sm focus-visible:ring-3 focus-visible:ring-ring/50"
+                        className="mt-1.5 h-auto min-h-11 w-full rounded-md border border-input bg-surface-card px-3 text-sm focus-visible:ring-3 focus-visible:ring-ring/50"
                       >
                         <option value="">Choose table</option>
                         {activeTables.map((id) => (
@@ -380,10 +381,11 @@ export function OrderTicketPanel({
                     <div>
                       <Label htmlFor="move-to">Destination table</Label>
                       <StudioSelect
+                        wrapLabels
                         id="move-to"
                         value={toTableId}
                         onChange={(event) => setToTableId(event.target.value)}
-                        className="mt-1.5 h-11 w-full rounded-md border border-input bg-surface-card px-3 text-sm focus-visible:ring-3 focus-visible:ring-ring/50"
+                        className="mt-1.5 h-auto min-h-11 w-full rounded-md border border-input bg-surface-card px-3 text-sm focus-visible:ring-3 focus-visible:ring-ring/50"
                       >
                         <option value="">Choose available table</option>
                         {availableDestinations.map((table) => (
