@@ -93,6 +93,32 @@ describe('OrderTicketPanel', () => {
     }
   });
 
+  it('lets both move-table controls grow to show long table names', () => {
+    const names = ['Garden terrace by the courtyard', 'Upper dining room by the window'];
+    render(
+      <OrderTicketPanel
+        order={order}
+        tables={names.map((label, index) => ({
+          id: `table-${index + 1}`,
+          label,
+          occupied: index === 0,
+          activeOrderIds: index === 0 ? [order.id] : [],
+        }))}
+        actingOperatorId="staff-1"
+        pending={false}
+        {...handlers()}
+      />
+    );
+
+    for (const [index, name] of ['Current table', 'Destination table'].entries()) {
+      const trigger = screen.getByRole('combobox', { name });
+      const native = selectFieldControl(trigger);
+      fireEvent.change(native, { target: { value: `table-${index + 1}` } });
+      expect(trigger).toHaveTextContent(names[index]);
+      expect(trigger).toHaveClass('min-h-11', 'h-auto', 'whitespace-normal', 'wrap-anywhere');
+    }
+  });
+
   it('routes hold, fire, and whole-order send actions', () => {
     const actions = handlers();
     render(
