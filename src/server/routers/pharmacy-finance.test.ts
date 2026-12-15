@@ -68,6 +68,8 @@ function caller(
     db: withReach(
       {
         $transaction: mocks.transaction,
+        $queryRaw: async () => [],
+        financeJournalEntry: { findMany: async () => [], count: async () => 0 },
         pharmacyBranch: { findMany: mocks.branchFindMany, findFirst: mocks.branchFindFirst },
         pharmacyPharmacovigilanceReport: {
           findFirst: mocks.reportFindFirst,
@@ -772,7 +774,16 @@ it('reserves publishing a tax profile for administrators even at an assigned Fin
   });
 });
 
-describe('financialStatements permission order', () => {
+describe('financialStatements', () => {
+  it('explains the posting window and internal transfers without exposing account codes', async () => {
+    const { definition } = await caller().financialStatements({ ...input, page: 1 });
+    expect(definition).toContain('only posted entries for this branch');
+    expect(definition).toContain('include the start time and exclude the end time');
+    expect(definition).toContain('cash and bank movements within each entry');
+    expect(definition).toContain('internal transfers count as neither money in nor money out');
+    expect(definition).not.toMatch(/\b(CASH|BANK)\b|\[from,to\)/);
+  });
+
   it('denies missing finance:read before any branch lookup', async () => {
     mocks.can.mockImplementation(async (_subject, requested) => requested !== 'finance:read');
     await expect(caller().financialStatements({ ...input, page: 1 })).rejects.toMatchObject({
