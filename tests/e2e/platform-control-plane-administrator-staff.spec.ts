@@ -10,6 +10,7 @@ import {
   resetOrganization,
   withAdminDatabase,
 } from './fixtures/platform-control-plane';
+import { moduleDefinitionForKey } from '@/lib/module-catalog';
 import { RESTAURANT_JOB_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
 
 /**
@@ -279,8 +280,15 @@ test('the administrator SuperAdmin creates is provisioned a staff profile and is
   // so the enrollment scenario at the end of this test is the real one rather
   // than a permission failure dressed up as an empty branch.
   const posModuleId = await withAdminDatabase(async (db) => {
+    // A fresh control-plane fixture has only the package modules in its catalog.
+    const pos = moduleDefinitionForKey('restaurant-pos');
+    if (!pos) throw new Error('Restaurant POS is missing from the product catalog.');
     const row = await db.query<{ id: string }>(
-      `SELECT id FROM platform_modules WHERE key = 'restaurant-pos'`
+      `INSERT INTO platform_modules (id, key, name, category, band, vertical, "routePrefix", active, "createdAt", "updatedAt")
+       VALUES ('e2e_admin_staff_pos', $1, $2, $3, $4, $5, $6, true, now(), now())
+       ON CONFLICT (key) DO UPDATE SET active = true, "updatedAt" = now()
+       RETURNING id`,
+      [pos.key, pos.name, pos.category, pos.band, pos.vertical, pos.routePrefix]
     );
     return row.rows[0]!.id;
   });
