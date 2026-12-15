@@ -5,6 +5,7 @@ import { PORTAL_LINK_PATTERN } from '@/lib/pharmacy/customer-portal';
 import {
   portalSyntheticSender,
   portalWhatsAppReady,
+  readPortalWhatsAppConfig,
   reportPortalFailure,
 } from '@/lib/pharmacy/portal-delivery';
 import { portalSignInMessages } from '@/lib/pharmacy/portal-sign-in-messages';
@@ -28,7 +29,7 @@ async function joinMessage(request: Request, token: string) {
     )
       return portalSignInMessages.invalidLink;
     if (
-      !portalWhatsAppReady(organization.id) &&
+      !portalWhatsAppReady(organization.id, await readPortalWhatsAppConfig(organization.id)) &&
       !portalSyntheticSender(organization, requestHost(request))
     )
       return portalSignInMessages.setup;

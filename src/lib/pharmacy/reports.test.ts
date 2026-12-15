@@ -26,6 +26,12 @@ describe('PH-RPT metric contract', () => {
       const metric = PHARMACY_METRIC_CONTRACT.find(
         (item) => item.key === `expiryValueMinor${days}`
       );
+      expect(metric?.definition).toContain(
+        `active batches that expire in less than ${days} days from now`
+      );
+      expect(metric?.definition).toContain('excludes expired stock');
+      expect(metric?.definition).toContain('available units on hand by the recorded unit cost');
+      expect(metric?.definition).not.toMatch(/\b(?:AVAILABLE|ACTIVE|disposition)\b/);
       expect(metric?.drillThrough).toBe(`/pharmacy/inventory/expiry?within=${days}`);
     }
   );

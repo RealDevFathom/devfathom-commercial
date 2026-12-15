@@ -1,4 +1,5 @@
 import 'server-only';
+import { normalizeStoredLocale } from '@/lib/ai/reply-locale';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { generateGrowthRecommendations, type GrowthResult } from '@/lib/ai/growth-recommendations';
@@ -19,6 +20,8 @@ const summary = z.object({
 export type GrowthList =
   | {
       status: 'AVAILABLE';
+      locale?: 'en' | 'ur';
+      timeZone?: string;
       items: Array<{ id: string; status: string; createdAt: string }>;
       truncated: boolean;
     }
@@ -27,7 +30,11 @@ export async function listRestaurantGrowth(h: GrowthActor, raw: unknown): Promis
   const input = growthListInput.parse(raw);
   try {
     return await h.db.$transaction(async (tx) => {
-      await authorizeRestaurantGrowth({ ...h, db: tx as ScopedDb }, input.branchId, false);
+      const organization = await authorizeRestaurantGrowth(
+        { ...h, db: tx as ScopedDb },
+        input.branchId,
+        false
+      );
       await tx.$queryRawUnsafe(
         `SELECT set_config('app.current_branch_id',$1,true)`,
         input.branchId
@@ -44,6 +51,8 @@ export async function listRestaurantGrowth(h: GrowthActor, raw: unknown): Promis
         );
       return {
         status: 'AVAILABLE' as const,
+        locale: normalizeStoredLocale(organization.locale),
+        timeZone: organization.timezone ?? undefined,
         items: rows.slice(0, 20).map((row) => ({ ...row, createdAt: row.createdAt.toISOString() })),
         truncated: rows.length > 20,
       };
@@ -68,7 +77,7 @@ export async function generateRestaurantGrowth(h: GrowthActor, raw: unknown) {
       .digest('hex');
   return h.db.$transaction(async (tx) => {
     const actor = { ...h, db: tx as ScopedDb };
-    await authorizeRestaurantGrowth(actor, input.branchId, true);
+    const organization = await authorizeRestaurantGrowth(actor, input.branchId, true);
     if (!(await h.can('catering:read'))) throw new GrowthReviewError('DENIED');
     await tx.$queryRawUnsafe(`SELECT set_config('app.current_branch_id',$1,true)`, input.branchId);
     await tx.$queryRawUnsafe(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, id);
@@ -98,7 +107,11 @@ export async function generateRestaurantGrowth(h: GrowthActor, raw: unknown) {
       failureReason = 'SOURCE_UNAVAILABLE';
     }
     let result: GrowthResult | null = source
-      ? await generateGrowthRecommendations(source.input)
+      ? await generateGrowthRecommendations(source.input, {
+          organizationId: h.ctx.organizationId,
+          branchId: input.branchId,
+          locale: normalizeStoredLocale(organization.locale),
+        })
       : null;
     if (result?.status === 'READY') {
       await lockRestaurantGrowthSource(actor, request);
