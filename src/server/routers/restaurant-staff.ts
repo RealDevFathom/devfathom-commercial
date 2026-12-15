@@ -65,6 +65,8 @@ import {
   assertAuthorizedStaffProfile,
   assertOrganizationWide,
   assertStaffProfileExists,
+  assertStaffRelinkAllowed,
+  lockCredentialProfile,
   denyStaffBranchAccess,
   resolveStaffBranchAuthorization,
 } from '@/lib/restaurant/staff-branch-authorization';
@@ -197,16 +199,6 @@ async function assertMaySetLinkedCredential(
       ? await pinResetDenial(db, actor, target)
       : "Only the owner can change this person's PIN.";
   if (denial) throw new TRPCError({ code: 'FORBIDDEN', message: denial });
-}
-
-// Credential changes and account relinking take the same profile lock. In particular,
-// a terminal-only profile cannot acquire a login between its authorization and its write.
-async function lockCredentialProfile(db: ScopedDb, organizationId: string, staffProfileId: string) {
-  const [profile] = await db.$queryRaw<Array<{ userId: string | null; status: string }>>`
-    SELECT "userId", status FROM restaurant_staff_profiles
-    WHERE id = ${staffProfileId} AND "organizationId" = ${organizationId} FOR UPDATE`;
-  if (!profile) denyStaffBranchAccess();
-  return profile;
 }
 
 type CredentialChange =
@@ -860,23 +852,7 @@ export const restaurantStaffRouter = router({
           });
         const staff = await guarded(ctx, 'restaurantStaff.update', async (db) => {
           if (patch.userId !== undefined) {
-            const organizationId = workspaceOrganizationId(ctx);
-            const profile = await lockCredentialProfile(db, organizationId, id);
-            if (profile.userId !== patch.userId) {
-              // Pharmacy self-service and purchasing lock the member before saving a PIN.
-              if (profile.userId)
-                await db.$queryRaw`SELECT id FROM users WHERE id=${profile.userId} AND "organizationId"=${organizationId} FOR UPDATE`;
-              if (
-                await db.restaurantOperatorCredential.findFirst({
-                  where: { organizationId, staffProfileId: id, revokedAt: null },
-                  select: { id: true },
-                })
-              )
-                throw new TRPCError({
-                  code: 'FORBIDDEN',
-                  message: 'Reset the existing credentials before changing the linked account.',
-                });
-            }
+            await assertStaffRelinkAllowed(db, workspaceOrganizationId(ctx), id, patch.userId);
           }
           return updateStaffProfileWithinCommercialLimit(db, ctx.entitlements.limits, id, patch);
         });

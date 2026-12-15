@@ -33,6 +33,58 @@ export function denyStaffBranchAccess(): never {
   throw DENIED;
 }
 
+// Credential changes and account relinking take the same profile lock. In particular,
+// a terminal-only profile cannot acquire a login between its authorization and its write.
+export async function lockCredentialProfile(
+  db: ScopedDb,
+  organizationId: string,
+  staffProfileId: string
+) {
+  const [profile] = await db.$queryRaw<Array<{ userId: string | null; status: string }>>`
+    SELECT "userId", status FROM restaurant_staff_profiles
+    WHERE id = ${staffProfileId} AND "organizationId" = ${organizationId} FOR UPDATE`;
+  if (!profile) denyStaffBranchAccess();
+  return profile;
+}
+
+/** Run in the profile update transaction, after branch and member authorization. */
+export async function assertStaffRelinkAllowed(
+  db: ScopedDb,
+  organizationId: string,
+  staffProfileId: string,
+  nextUserId: string | null
+) {
+  const observed = await db.restaurantStaffProfile.findUnique({
+    where: { id: staffProfileId, organizationId },
+    select: { userId: true },
+  });
+  if (!observed) denyStaffBranchAccess();
+  if (observed.userId !== nextUserId) {
+    // saveOwnPin locks the member before its credential insert takes a profile key-share
+    // lock. Lock both ends in stable order before the profile, including the new FK target.
+    await db.$queryRaw`
+      SELECT id FROM users
+      WHERE "organizationId" = ${organizationId} AND id IN (${observed.userId}, ${nextUserId})
+      ORDER BY id FOR UPDATE`;
+  }
+  const profile = await lockCredentialProfile(db, organizationId, staffProfileId);
+  if (profile.userId !== observed.userId)
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'The linked account changed. Refresh the staff profile and try again.',
+    });
+  if (profile.userId === nextUserId) return;
+  const credential = await db.restaurantOperatorCredential.findFirst({
+    where: { organizationId, staffProfileId, revokedAt: null },
+    select: { id: true },
+  });
+  if (credential)
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Reset the existing credentials before changing the linked account.',
+    });
+}
+
 export type StaffBranchAuthorization = {
   actorStaffProfileId: string | null;
   actorBranchIds: string[];
