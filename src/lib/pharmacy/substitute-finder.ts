@@ -61,7 +61,6 @@ export async function findSubstituteProposals(
     medicineId: string;
     presentationId: string;
     quantityCanonicalUnits: number;
-    referencePriceMinor?: number;
     at?: Date;
   }
 ): Promise<SubstituteProposal[]> {
@@ -78,28 +77,23 @@ export async function findSubstituteProposals(
   // strength evidence nothing can be proposed as an exact equivalent.
   if (requested.strengths.length === 0) return [];
 
-  const historicalReference =
-    input.referencePriceMinor === undefined
-      ? await db.pharmacyInventoryLot.findFirst({
-          where: {
-            organizationId: scope.organizationId,
-            branchId: scope.branchId,
-            receivedAt: { not: null },
-            batch: { medicineId: input.medicineId },
-          },
-          select: { printedMrpMinor: true, unitsPerPack: true },
-          orderBy: { receivedAt: 'desc' },
-        })
-      : null;
-  const referencePriceMinor =
-    input.referencePriceMinor ??
-    (historicalReference
-      ? Math.floor(
-          (historicalReference.printedMrpMinor * input.quantityCanonicalUnits) /
-            historicalReference.unitsPerPack
-        )
-      : null);
-  if (referencePriceMinor === null) return [];
+  // Compare both prices for the same quantity, using the branch's latest
+  // received lot even when the requested medicine is now out of stock.
+  const historicalReference = await db.pharmacyInventoryLot.findFirst({
+    where: {
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+      receivedAt: { not: null },
+      batch: { medicineId: input.medicineId },
+    },
+    select: { printedMrpMinor: true, unitsPerPack: true },
+    orderBy: [{ receivedAt: 'desc' }, { id: 'asc' }],
+  });
+  if (!historicalReference || historicalReference.unitsPerPack <= 0) return [];
+  const referencePriceMinor = Math.floor(
+    (historicalReference.printedMrpMinor * input.quantityCanonicalUnits) /
+      historicalReference.unitsPerPack
+  );
 
   const lots: CandidateLot[] = await db.pharmacyInventoryLot.findMany({
     where: {

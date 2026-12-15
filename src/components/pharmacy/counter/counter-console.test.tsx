@@ -6312,6 +6312,16 @@ describe('DEV-618 counter composition', () => {
     const input = screen.getByLabelText('Quantity');
     fireEvent.change(input, { target: { value: '8' } });
     expect(input).toHaveAccessibleDescription(/Only 5 units on hand/);
+    expect(mocks.queryInputs).toHaveBeenCalledWith(
+      'substituteProposals',
+      {
+        branchId: 'branch-a',
+        medicineId: row.medicineId,
+        presentationId: row.presentationId,
+        quantityCanonicalUnits: 8,
+      },
+      { enabled: true }
+    );
     fireEvent.keyDown(screen.getByLabelText('Scan or search'), { key: 'F6' });
     expect(mocks.mutations.addLine).not.toHaveBeenCalled();
   });
