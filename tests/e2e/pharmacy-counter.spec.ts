@@ -48,6 +48,14 @@ test.beforeAll(async () => {
       "SELECT set_config('app.is_platform_admin', 'true', true), set_config('app.current_organization_id', $1, true)",
       [PHARMACY_E2E.organizationId]
     );
+    // The synthetic admin needs an explicit assignment to work at this counter.
+    await db.query(
+      `INSERT INTO pharmacy_branch_assignments
+         (id, "organizationId", "branchId", "userId", "updatedAt")
+       VALUES ('pba_pharmacy_counter_e2e_admin', $1, $2, $3, now())
+       ON CONFLICT ("organizationId", "branchId", "userId") DO NOTHING`,
+      [PHARMACY_E2E.organizationId, PHARMACY_E2E.branchId, PHARMACY_E2E.adminId]
+    );
     await db.query(`INSERT INTO pharmacy_jurisdiction_rule_sets
       (id,code,version,"effectiveFrom","licenceCategories","permittedSchedules","prescriptionOnlyClasses","prescriptionRetentionDays","controlledRegisterFlags","pharmacistCoverageRule","recordRetentionByClass")
       VALUES ('jurisdiction_pharmacy_counter_e2e','PHARMACY-COUNTER-E2E',1,'2026-09-01',
@@ -352,7 +360,8 @@ test('a11y — counter targets, names, skip destinations and full-page axe acros
   await pressControl(page.getByRole('button', { name: 'Shortcuts', exact: true }));
   await expectCounterTargets(page);
   await page.keyboard.press('Escape');
-  await pressControl(page.getByRole('button', { name: 'Open bills', exact: true }));
+  await pressControl(page.getByRole('button', { name: 'More', exact: true }));
+  await pressControl(page.getByRole('button', { name: /^Open bills(?: \(\d+\))?$/ }));
   await expectCounterTargets(page);
   await page.keyboard.press('Escape');
 });

@@ -225,7 +225,7 @@ test('pharmacist posts two controlled cash sales to one branch register', async 
         await expect(sheet.getByText(patientName, { exact: true })).toBeVisible();
         await sheet.getByLabel('Patient address').fill(address);
         await sheet.getByLabel('Prescription line').selectOption(lineId);
-        await sheet.getByLabel('Register serial written on the prescription').check();
+        await sheet.getByLabel('I wrote the register number on the prescription').check();
         await sheet
           .getByRole('combobox', { name: 'Approving pharmacist', exact: true })
           .selectOption({ label: witnessName });
