@@ -1,11 +1,14 @@
 # DevFathom: SuperAdmin and platform features, all verticals (technical)
 
-Refreshed on **10 Nov 2026 (PKT)** from repo `RealDevFathom/devfathom-commercial`, branch **develop at `1906b53076286b2e1438eb821969c0d50e5575c6`** (committed 7 Nov 2026, 02:43 PKT). The previous edition used `47518cbf` (1 Nov). The full code inventory (pages, API routes, procedures, models) and the list of 378 open PRs are in the appendices of the business-features file, `devfathom-all-features.md`.
+> **Scope of this edition.** The inventory records the November 2026 snapshot of `develop` at `1906b530`. The December corrections below were checked against `37c360d24`. Treat other status labels and pull request references as historical. Check the target release and its QA results before promising a feature to a customer.
+>
+> See the [plain guide](devfathom-superadmin-features-plain.md).
 
 **Status key**
 - **LIVE**: the code is on develop at `1906b530`. **LIVE does not mean QA passed it.** Known bugs are noted against the feature.
+- **IMPLEMENTED** means checked against the December source revision, without a claim of release or QA sign-off.
 - **NEW**: merged since `47518cbf`.
-- **OPEN PR #n**: in an unmerged open PR.
+- **OPEN PR #n**: awaiting review at the time of the November snapshot.
 - **KNOWN BUG**: a defect in live code, with the PR that fixes it if one exists.
 - **PLANNED**: only in plans or Linear, with no code.
 
@@ -16,7 +19,7 @@ Refreshed on **10 Nov 2026 (PKT)** from repo `RealDevFathom/devfathom-commercial
 - **Removed:** nothing.
 
 **Read first**
-- **SuperAdmin has no QA coverage.** **Cross-tenant isolation is untested** (QA has one tenant).
+- Review the automated platform and tenant isolation checks alongside the release evidence.
 - **Production:** AI is off unless `AI_PROVIDER` is set, and production defaults to disabled. Ask Fathom 503 (DEV-583) and the expiry-advisor SQL were fixed in code by #1238, but not re-tested.
 - Regulatory: the 2022 draft advertising rules and S.R.O. 1047(I)/2025 aren't verified, so this document doesn't cite them as settled.
 
@@ -27,7 +30,7 @@ The platform console is a separate app at `src/app/platform/(console)/*` with it
 
 **Every row in this section is vertical-agnostic.** The same console creates and runs agency, restaurant, pharmacy and hotel tenants. Only three commands are vertical-specific: `organization.restaurant.setup`, `organization.pharmacy.placeholder.apply/lock` and `organization.hotelproperty.*`.
 
-**Coverage warning: SuperAdmin has no QA coverage, and cross-tenant isolation has not been tested.** QA has a single tenant, so no one has tried reading tenant A's data from tenant B. Every row here is LIVE from code alone.
+**Verification.** Check the current platform and tenant isolation test results for the release you intend to use.
 
 ### 1.1 Operator access and roles
 | Feature | Status | What it does, step by step / who / options / limits | Evidence |
@@ -85,8 +88,8 @@ The platform console is a separate app at `src/app/platform/(console)/*` with it
 | Per-tenant module switches | LIVE | Turn a module on or off for one tenant, or reset it to the package default. The tenant sidebar and routers respect the switch (`isModuleGranted`). | `organization.module{,.reset}`; `OrganizationModule`; `sidebar.tsx` |
 | Per-tenant limit overrides | LIVE | Set or remove a limit (for example `pharmacy.branches.max` or `hotel.rooms.max`). If a limit is missing or invalid, it counts as 0, never as unlimited. | `organization.limit{,.remove}`; `OrganizationLimit` |
 | Camera brand presets | LIVE | A catalogue of camera vendor presets (RTSP paths and so on) used by restaurant and pharmacy cameras. | `catalog.camerapreset{,.remove}`; `PlatformCameraBrandPreset` |
-| AI credits / WhatsApp limit per tenant | PLANNED | No limit keys exist. | ask-fathom-plan.md |
-| AI provider switch in SuperAdmin | PLANNED (DEV-576) | | |
+| AI credits and WhatsApp allowances per tenant | PLANNED | Provider budgets and campaign frequency limits do not allocate per-customer credits. | See section on AI settings. |
+| AI provider switch in SuperAdmin | IMPLEMENTED | A SuperAdmin can choose automatic routing, force Anthropic, OpenAI or Amazon Bedrock, or disable AI. The selected provider needs working configuration. Platform spending limits apply by provider. | [setMode](../../src/server/routers/ai-settings.ts) |
 | Commercial: contracts | LIVE | (1) Create a contract for a tenant with its modules (`PlatformContractModule`). (2) Change its status. The contract's modules become the tenant's entitlements (test). | `commercial.contract.create/.status`; `commands.contract-entitlements.test.ts` |
 | Commercial: invoices and payments | LIVE | Raise a platform invoice, change its status, and record a payment by hand. There is no online gateway. | `commercial.invoice.*`, `commercial.payment.record` |
 | Commercial: renewals | LIVE | | `commercial.renewal.create/.status` |
@@ -138,14 +141,14 @@ The platform console is a separate app at `src/app/platform/(console)/*` with it
 ### 1.11 AI settings and spend (Ask Fathom and every AI feature) — NEW
 | Feature | Status | Detail | Evidence |
 |---|---|---|---|
-| AI mode switch | LIVE **NEW** | Auto (routed chain), Force Anthropic, Force OpenAI, Force Bedrock, or **Disabled**. Disabled also stops the weekly owner summary. Environment `AI_PROVIDER` must also be set for AI to run at all. | `ai-settings.get/setMode` (`platformReadProcedure`/`platformWriteProcedure`); enum `AISettingsMode`; `AISetting`; `src/components/platform/ai-settings-console.tsx` on `/platform/settings` |
-| Provider order and fallback | LIVE **NEW** | Default order Anthropic → OpenAI → Bedrock. Fallback can be turned off so only the first provider is tried. Failover happens on availability errors only. Azure is never in this list; it remains only as a legacy, explicit-only selector. Saad ordered Azure removed from all code on 10 Nov 2026; planned for the next Codex batch (DEV-755 / #1437). | `ai-settings.setProviderOrder/setFallbackEnabled`; `src/lib/ai/router.ts` `candidateChain` |
+| AI mode switch | IMPLEMENTED | A SuperAdmin can choose automatic routing, force Anthropic, OpenAI or Amazon Bedrock, or disable AI. The selected provider needs working configuration. Platform spending limits apply by provider. A forced provider excludes other providers from fallback. | [Router](../../src/lib/ai/router.ts) |
+| Provider order and fallback | IMPLEMENTED | Default order is Anthropic, OpenAI, then Bedrock. A SuperAdmin may change the order or disable fallback. The Azure selector was removed in `27b6b0be1`. | `ai-settings.setProviderOrder`, `setFallbackEnabled` and `candidateChain` |
 | Monthly spend caps per provider | LIVE **NEW** | Defaults: Anthropic $190, OpenAI $190, Bedrock $300 per Asia/Karachi calendar month. Enforcement compares unrounded amounts. | `ai-settings.setMonthlyCap`; `src/lib/ai/model-defaults.ts` `DEFAULT_MONTHLY_CAPS_USD`; `src/lib/ai/spend.ts` |
 | Per-tier model overrides | LIVE **NEW** | Pick the model for each tier (cheap, standard, deep) per provider; `reset` returns to the defaults. | `ai-settings.setTierModel/reset`; `DEFAULT_MODELS` |
 | Model price table | LIVE **NEW** | List prices per million tokens are built in; a SuperAdmin price row overrides them. | `ai-settings.listModelPrices/upsertModelPrice`; `AIModelPrice` |
 | Monthly AI spend report | LIVE **NEW** | Spend by provider for the current Karachi month, SUPER_ADMIN only. **Note:** the tRPC procedure is `publicProcedure`; the SUPER_ADMIN check is inside `readMonthlyAIUsage()`, which checks the platform session itself. CTO-checked 10 Nov: signed-out callers get no data back, but they see an error page instead of a proper "not allowed" response (Sev3). | `platformAIUsage.currentMonth` (`src/server/routers/platform-ai-usage.ts`); `src/lib/ai/usage.ts`; `src/components/platform/ai-usage-panel.tsx`; `AIProviderUsage` |
 | Cap alerts to SuperAdmins | LIVE **NEW** | Once per provider per month at 80% ("near cap") and once at 100% ("cap reached"), as console notifications. Alerts never fail an AI call. | `src/lib/ai/usage.ts` `maybeCreateAIBudgetAlert`; `AIBudgetAlertMonth`, `PlatformNotification` |
-| Per-pharmacy AI credits and WhatsApp allowances set from the console | PLANNED | Saad's decision. No per-organization credit or WhatsApp limit key exists yet. | |
+| Per-pharmacy AI credits and WhatsApp allowances | PLANNED | The platform mode selector controls routing. Per-tenant allowance management remains planned. | |
 
 ## Vertical setup rows moved from the business-feature files
 

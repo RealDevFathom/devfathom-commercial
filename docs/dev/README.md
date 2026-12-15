@@ -1,7 +1,7 @@
 # Developer handbook
 
 > **Audience:** engineers and coding agents working on DevFathom.
-> **Checked against:** `develop` at `1906b530` (7 Nov 2026). Refreshed 10 Nov 2026 (PKT).
+> December 15 source review at `37c360d24`. Confirm environment-specific settings and permissions with the owner.
 > **Replaces:** the drafts in PR #56 (`docs/dev-onboarding-architecture`, based on the old `main` at `16a2a370`).
 
 Start with the architecture overview, then set up your machine, then read the permissions guide before you touch any pharmacy code.
@@ -28,6 +28,6 @@ Start with the architecture overview, then set up your machine, then read the pe
 
 - Never push to `main`, `develop` or `staging` directly. Open a PR into `develop`.
 - Never deploy, and never merge to `staging` or `main`, without Saad's explicit go-ahead.
-- **Never deploy to Azure.** Azure files in the repo are deprecated. Saad ordered Azure removed from all code on 10 Nov 2026. The removal is planned for the next Codex batch and tracked as Linear [DEV-755](https://linear.app/devfathom/issue/DEV-755/remove-azure-from-the-codebase-entirely) and GitHub [#1437](https://github.com/RealDevFathom/devfathom-commercial/issues/1437). Don't add new Azure code in the meantime.
+- The Azure adapters and production promotion workflow were removed in `27b6b0be1` (DEV-755). The remaining `deploy-staging.yml` runs release checks only. Use the [AWS runbook](../deploy/aws.md) for staging.
 - Never put passwords, keys, tokens or login details in code, docs, PR bodies or screenshots.
 - If you aren't sure something is true, write `TODO(confirm)` instead of guessing.

@@ -1,6 +1,6 @@
 # Testing and CI
 
-> Checked against `develop` at `1906b530` on 10 Nov 2026 (PKT). Counts: 1178 Vitest test files (145 of them `*.db.test.ts`) and 40 Playwright specs under `tests/e2e`.
+> December 15 source review at `37c360d24`. Confirm environment-specific settings and permissions with the owner.
 
 ## Test types
 
@@ -23,18 +23,15 @@ Static checks: `bun run typecheck` (`tsc --noEmit`; give it memory with `NODE_OP
 
 ## CI (GitHub Actions)
 
-> **Status on 10 Nov 2026: GitHub Actions is off, by Saad's decision**, and all six registered workflows are disabled. None of the workflows below run.
->
-> **Before every merge**, the deterministic checks run on the AWS worker **on the exact final commit**: lint, typecheck, unit tests, build, Prisma generate and the Docker check. **Nothing merges until they all pass.** Run the same checks locally before you open a PR and paste the results into the PR body. develop currently fails its own unit tests at `1906b530`; Codex will fix it.
->
-> `main`'s protection is unchanged: it requires two `verify / …` checks (`verify / Lint, typecheck and formatting`, `verify / Tests, RLS, build and end-to-end`), but no workflow on `main` produces them (the names come from an old workflow that is no longer there), so a PR into `main` can never pass them and can only be merged by an admin, because admins are exempt from `main`'s protection. Nobody should change this unless Saad decides. `develop` is unprotected, by Saad's decision (10 Nov 2026).
+The repository defines four workflows. Confirm enablement and branch rules with the owner before relying on them. Workflow files alone cannot establish the live GitHub settings.
+
+Use the exact candidate commit for checks. Record any skipped database or browser suites and the reason. Verify required status checks and branch rules before merging. Escalate missing or obsolete requirements to the repository owner.
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `qa.yml` ("QA gate": WHA-1125 automated gate, WHA-1132 browser gate) — develop's own check workflow. Disabled. Still has Azure image names (DEV-755 will remove them) | Push to `develop` (and `restaurantv2`); PRs into `develop`, `staging`, `main`, `integration/**` **only when the PR has the `ci-ready` label**; manual | **Automated gate:** migrate deploy on fresh Postgres databases with non-superuser roles, Prisma generate, runtime grants, the full Vitest run plus reserved DB suites (reports, boundary, growth, catering, cohort, receipts), `test:rls`, lint and typecheck. **Browser gate:** clean build, provisioning, then the restaurant, catering, platform, agency and pharmacy counter (time-to-first-sale) lanes. Evidence is uploaded as artefacts. |
+| [qa.yml](../../.github/workflows/qa.yml) | Pushes to `develop` or `restaurantv2`, selected PR events with `ci-ready` targeting `integration/**`, `develop`, `staging` or `main`, and manual runs | Automated and browser jobs cover migrations, role grants, Vitest, RLS, lint, type checking, builds and selected Playwright suites. Check the job conditions and artifacts for the specific commit. |
 | `image-build.yml` | PRs with `ci-ready` | Builds the container image on native amd64. Pushes nothing. |
-| `deploy-develop.yml` | After a successful QA gate on a push to `develop`, or manual | Deploys `develop` to the develop environment. **Disabled, and must stay disabled**, because it starts after QA gate. Infrastructure details are CTO-owned. |
-| `deploy-staging.yml` | Manual only | Disabled. **Points only at the retired Azure staging. Don't run it.** |
-| `promote-production.yml` | Manual, with an image digest | Disabled. **Points only at Azure. Don't run it.** Production promotion is Saad's call. Azure removal: DEV-755 / #1437. |
+| [deploy-develop.yml](../../.github/workflows/deploy-develop.yml) | Completion of QA on `develop` or manual dispatch, subject to job conditions | Can change the AWS development environment. Confirm authorization before triggering it. |
+| [deploy-staging.yml](../../.github/workflows/deploy-staging.yml) | Manual | Release checks only. It has no deploy job. |
 
 Before you open a PR, run at least `typecheck`, `lint`, `format:check` and `test`, plus `test:rls` and the relevant DB and E2E suites for the area you changed.

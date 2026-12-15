@@ -1,6 +1,8 @@
 # Auth and permissions
 
-> Checked against `develop` at `1906b530`. Code: `src/lib/abac/`, `src/server/trpc.ts`, `src/lib/vertical-catalog.ts`, `src/lib/pharmacy/purchase-approval.ts`.
+> December 15 source review at `37c360d24`. Confirm environment-specific settings and permissions with the owner.
+>
+> **DRAFT – pending legal review.** A pharmacist or legal reviewer must confirm the guidance on DRAP rules and controlled medicines.
 
 ## 1. Two separate identity systems
 
@@ -8,9 +10,9 @@
 |---|---|---|
 | Model | `User` (belongs to one `Organization`) | `PlatformUser` (no tenant) |
 | Sign-in | next-auth on the tenant host (`/login`, `/api/auth/*`), optional SSO and SCIM | Separate login on the admin host (`/platform/login`), separate session (`PlatformSession`) |
-| Second factor | TOTP is opt-in per user (`two-factor` router) | MFA enrolment is required at first sign-in; recovery codes are in `PlatformRecoveryCode` |
+| Second factor | Tenant two-factor settings | Platform MFA defaults to required for SUPER_ADMIN, OPERATIONS and SUPPORT. Individual requirements also apply. See [platform authentication](../../src/lib/platform/auth.ts). |
 | Roles | Legacy `Role` enum (`ADMIN`, `EMPLOYEE`, `HR`) plus a tenant `OrganizationRole` with capability grants | `PlatformRole`: `SUPER_ADMIN`, `OPERATIONS`, `SALES`, `FINANCE`, `SUPPORT`, `AUDITOR` |
-| Getting into a tenant | n/a | Only through an audited `PlatformSupportSession`. TODO(confirm): time limits and whether the tenant must consent. |
+| Entering a tenant | An authorized tenant session | Use a time-limited, audited [support session](../admin-platform/identity-access.md). Clinical actions may refuse support sessions. |
 
 A platform session never works as a tenant session, and the reverse is also true.
 
@@ -24,8 +26,10 @@ A platform session never works as a tenant session, and the reverse is also true
   - `pharmacy:prescriptions`
   - `pharmacy:safety`
   - `pharmacy:catalogue-review`
+  - `pharmacy:discount`
+  - `pharmacy:all-branches`
 
-  An ALLOW for one of these must name it exactly; **neither `*` nor `pharmacy:*` grants them**. A tenant admin with `*` can't dispense or sign off safety work unless they're given the exact capability too.
+  Wildcard grants cannot confer these actions. A `pharmacy:dispense` rule also applies to `pharmacy:prescriptions`. The reverse does not hold. See [capability matching](../../src/lib/abac/capabilities.ts).
 - **Owner access.** `hasAllCapabilityAccess` is true only for the system `owner` role, or for an `ADMIN` with a live `*` grant. The legacy `role === 'ADMIN'` flag on its own no longer counts.
 - **Procedure builders** (`src/server/trpc.ts`): use `capabilityProcedure('ns:action')` for one capability, or `denyByDefaultProcedure` with `meta({ capabilities: [...] })`. A new procedure without a capability fails closed. **Don't add new `publicProcedure`s** for tenant or platform data. One exists today (`platformAIUsage.currentMonth`, which checks the SuperAdmin session itself; listed in [known issues](known-issues.md)).
 - **Module check.** Separately from capabilities, every tRPC path must map to a licensed module in `src/lib/module-catalog.ts`. When you add a router, add its module mapping.
@@ -34,22 +38,21 @@ A platform session never works as a tenant session, and the reverse is also true
 ## 3. Branch and property scope
 
 Capabilities say *what* a user may do; scope says *where*.
-
-- **Pharmacy:** active `PharmacyBranchAssignment` rows (helpers in `src/lib/pharmacy/branch-scope.ts`). Inventory, purchasing and transfers re-check the branch on every request. Owner and `*` admins are admitted to every branch. New tenants get a `MAIN` branch, and the bootstrap admin is assigned to it.
+- **Pharmacy.** [Branch admission](../../src/lib/pharmacy/branch-admission.ts) checks active assignments, owner authority or a qualifying personal all-branches grant. Check each procedure’s additional requirements, including support-session restrictions.
 - **Restaurant:** `src/server/restaurant-branch-scope.ts`. **Hotel:** `src/server/hotel-property-scope.ts`.
 
 ## 4. Pharmacy role templates
 
-`PHARMACY_ROLE_TEMPLATES` in `src/lib/vertical-catalog.ts` (around line 781). New pharmacy tenants also get `PHARMACY_SOP_TEMPLATE_GRANTS` (around line 874) so procedures work from day one.
+Use [PHARMACY_ROLE_TEMPLATES](../../src/lib/vertical-catalog.ts) to check the initial permissions. These examples describe selected grants. Personal overrides, branch access and licences also affect what a staff member can do.
 
 | Template | Grants (summary) |
 |---|---|
-| Owner | `pharmacy:*`, both report capabilities, plus the exact `pharmacy:safety` |
-| Owner / Operator (solo) | 12 exact grants, including `procurement-approve` |
+| Owner | Check owner authority separately from grants for clinical actions. |
+| Owner / Operator | Includes procurement approval. The solo approval path has additional checks. |
 | Pharmacist | `dispense`, `catalogue-review`, `close` |
-| Manager | `manage`, `orders`, `procurement`, `procurement-approve` |
-| Cashier | `counter`, `orders` |
-| Procurement / Inventory / Finance / Auditor | one grant each |
+| Manager | Check management, orders and procurement grants separately. |
+| Cashier | Counter, shift close and orders. Closing a drawer requires drawer manager access. |
+| Finance | Operational and financial reports plus Finance read and management grants. |
 
 Check the file for the exact lists; they change often.
 
@@ -59,14 +62,14 @@ These rules stop one person from both doing and approving the same regulated wor
 
 | Area | Rule | Where |
 |---|---|---|
-| **Dispense** | Prescription review, substitution and controlled-medicine supply need the exact `pharmacy:dispense` (or `pharmacy:prescriptions`) grant. A controlled-medicine sale needs a pharmacist's PIN and a prescription, or a recorded emergency-supply reason. Controlled register entries record a witness (`witnessedByUserId`). For a controlled purchase receipt, the witness must be the qualified person named on the receipt, checked by their PIN. TODO(confirm): whether the code refuses a witness who is the same person as the recorder. | `pharmacy-dispensing.ts`, `src/lib/pharmacy/controlled-register.ts`, `controlled-witnesses.test.ts`, `controlled-purchase-witness.test.ts` |
+| **Dispense** | Deciding a review and recording a substitution require `pharmacy:dispense`. Prescription record access alone grants neither action. The signer must qualify at the sale branch. The separate solo signing procedure checks eligibility and requires the pharmacist’s own PIN. Overriding a refusal also needs the safety permission. | [decideReview and recordSubstitution](../../src/server/routers/pharmacy-dispensing.ts) |
 | **Safety** | Batch state changes (quarantine, release), recalls, price-notice confirmation and side-effect (PV) reporting need the exact `pharmacy:safety` grant. A `*` admin without it is refused. | `pharmacy-safety.ts`, `pharmacy-inventory.ts` (`regulatory`), `pharmacy-medicine.ts` (`priceNotices`, `confirmPrices`) |
-| **Catalogue review** | Reference-connector proposals for the regulated catalogue are decided only with the exact `pharmacy:catalogue-review` grant (the Pharmacist template has it). | `pharmacy-medicine.ts` (`referenceConnectorProposals`, `decideReferenceConnectorProposal`) |
+| **Catalogue** | Editing requires catalogue authority. Review has separate eligibility checks. | [catalogueAccess](../../src/server/routers/pharmacy-medicine.ts) |
 | **Purchasing** | Requester ≠ approver. A receipt that bypasses an approved PO must be approved by someone other than the receiver. | `purchase-approval.ts`, `receiving.ts` |
 | **Solo-owner exception** | When the owner is the **only** active person at the branch, they may approve their own purchase or receiving bypass by re-entering their PIN. This is recorded with policy `PHARMACY_SOLO_OWNER_PIN`. An unqualified second staff member still counts as a person, so the exception switches off as soon as anyone else is active at the branch. | `soloOwnerApprovalAllowed()` in `purchase-approval.ts` |
-| **Refunds** | Refunds need counter receipt access (`requireCounterReceiptAccess`). **Manager/owner PIN approval for refunds is a decision, not built.** | `pharmacy-sales.ts` (`refundTender`, `returnLine`) |
+| **Refunds** | The server checks branch receipt access, refund authority and the initiating manager or owner’s own PIN. | [refundTender](../../src/server/routers/pharmacy-sales.ts) |
 
-**Known SoD gap:** `pharmacyDispensing.decideReview` records the decision without checking, in server code, that the decider is different from the person who queued the review (`requestedByUserId`). A database trigger (`pharmacy_review_no_self_approval`) does refuse it, so the self sign-off fails, but only as a database error. Nothing stops a review being decided twice. This is listed in [known issues](known-issues.md); check SoD in the server code, not only in the database.
+**Review signing.** Use the separate `selfSignReview` procedure for an eligible solo pharmacist. Support sessions cannot sign clinical decisions. Check the review state, the sale line and its branch before presenting actions.
 
 ## 6. Restaurant and hotel
 

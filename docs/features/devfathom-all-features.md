@@ -1,17 +1,22 @@
 # DevFathom: business features by vertical, SuperAdmin excluded (technical)
 
-Refreshed on **10 Nov 2026 (PKT)** from repo `RealDevFathom/devfathom-commercial`, branch **develop at `1906b53076286b2e1438eb821969c0d50e5575c6`** (committed 7 Nov 2026, 02:43 PKT; still the head when fetched on 10 Nov). The previous edition used `47518cbf` (1 Nov). Open PRs come from `gh pr list --state open --limit 2000`, which returned **378 open PRs** (Appendix E). The inventory was rebuilt from the code: 140 pages, 139 API routes, 80 router files with 1,094 procedures, 491 Prisma models and 271 enums (Appendices A-D).
+> **Scope of this edition.** The inventory records the November 2026 snapshot of `develop` at `1906b530`. The December corrections below were checked against `37c360d24`. Treat other status labels and pull request references as historical. Check the target release and its QA results before promising a feature to a customer.
+>
+> **DRAFT – pending legal review.** A pharmacist or legal reviewer must confirm the guidance on DRAP rules and controlled medicines.
+>
+> See also the [plain guide](devfathom-all-features-plain.md) and [SuperAdmin inventory](devfathom-superadmin-features.md).
 
 **Status key**
 - **LIVE**: the code is on develop at `1906b530`. **LIVE does not mean QA passed it.** Known bugs are noted against the feature.
+- **IMPLEMENTED** means checked against the December source revision, without a claim of release or QA sign-off.
 - **NEW**: merged since `47518cbf`.
-- **OPEN PR #n**: in an unmerged open PR.
+- **OPEN PR #n**: awaiting review at the time of the November snapshot.
 - **KNOWN BUG**: a defect in live code, with the PR that fixes it if one exists.
 - **DECISION, not built**: Saad decided it, but no code implements it yet.
 - **PLANNED**: only in plans or Linear, with no code.
 
 **What changed since `47518cbf` (25 commits on develop, 22 merged PRs)**
-- **Ask Fathom and AI:** a provider router replaces the Azure-only path (Anthropic → OpenAI → Bedrock, per-provider monthly caps, model prices, confirmed AI writes) (#1238). Saad ordered Azure removed from all code on 10 Nov 2026; planned for the next Codex batch (DEV-755 / #1437).; the tool-schema fix for "fails on every request" (#1364, DEV-721); the launcher stays hidden until availability is confirmed (#1373, DEV-512).
+- **Ask Fathom and AI.** The provider router supports Anthropic, OpenAI and Amazon Bedrock. The Azure adapters were removed in `27b6b0be1`.
 - **Pharmacy, new features:** procedures (SOPs) on the shared SOP engine with a new `/pharmacy/sop` page (#1418, #1430); an owner/admin switch for supplier compliance checks (#1421); receiving same-lot packs from a pack photo (#1419); live DVR camera view (#1415) and camera evidence stills (#1408, #1429), both hardware-untested; the hardware acceptance matrix doc (#1407); the counter redesign (#1240).
 - **Pharmacy, role gaps closed:** purchasing and supplier links (#994), the cash drawer (#1086), inventory branch access (#1120), pharmacovigilance (#247), patient read and export (#1279), batch safety re-checked at tender (#928), and the Cashier receipt gate (#1368).
 - **Restaurant:** voids, cancels and SOP verification take the actor from the session and need server-verified approvers (#684).
@@ -19,10 +24,9 @@ Refreshed on **10 Nov 2026 (PKT)** from repo `RealDevFathom/devfathom-commercial
 - **Removed:** nothing. No page, API route, router procedure or Prisma model was deleted.
 
 **Read first**
-- **Cross-tenant isolation is still untested** (QA has only one tenant). SuperAdmin features are in a separate file.
-- **Still open on develop (CTO-checked 10 Nov):** any signed-in user, including a cashier, can edit the medicine catalogue, including MRP and barcodes (Sev2; fix PR #995 has merge conflicts). Marketing is owner-only, so managers are locked out, against Saad's "manager or owner" rule; closing a drawer needs only the counter permission (fix PR #996, merge conflicts). Pharmacist review: a database trigger blocks the requester from deciding their own item, but `decideReview` doesn't check it in server code and an item can be decided twice (Sev3). Cashier dashboard layout save returns 403 (DEV-602). Saad's four 3 Nov screen problems are open PRs or unstarted (DEV-734 #1422, DEV-735 no PR, DEV-736 #1389, DEV-737 #1423).
+- Test coverage varies by route. Check the tenant isolation and authorization tests for any workflow you plan to deploy.
+- **December access checks.** The server checks catalogue editing and review separately. Closing a drawer requires drawer manager access at the branch. Marketing checks `admin:access`, the pharmacy CRM licence and branch reach. See [permissions](../dev/auth-and-permissions.md).
 - **Fixed in code, not re-tested by QA:** Ask Fathom 503 (DEV-583) and the expiry-advisor SQL (DEV-579/580/581) were folded into #1238; growth insights "unavailable" (DEV-591) had the same cause (no provider). Each still needs a QA pass on an environment where `AI_PROVIDER` is set. Production keeps AI disabled by default.
-- **Decisions, not built features:** refund approval by manager or owner PIN, and the narcotic flag for pharmacist review. Rechecked on `1906b530`: neither has code.
 - Every file path and router/procedure pair cited in sections 2-7 was re-checked against `1906b530`, and all exist.
 - Regulatory: the 2022 draft advertising rules and S.R.O. 1047(I)/2025 aren't verified, so this document doesn't cite them as settled.
 
@@ -56,7 +60,7 @@ These features belong to `agency-core`, and restaurant, pharmacy and hotel tenan
 |---|---|---|---|
 | Ask Fathom chat | LIVE. The 503 on every question (DEV-583) and the "tool input_schema has no object root" failure (DEV-721) are fixed in code (#1238, #1364); **not re-tested by QA** | `POST /api/assistant`. Each write tool checks the user's role itself. Relative dates resolve in PKT. Missing setup is told apart from a passing failure. | `src/app/api/assistant/route.ts`; `src/lib/ai/*`; `src/lib/ai/tool-input-schema.test.ts` |
 | Launcher shown only when available | LIVE **NEW** (#1373, DEV-512) | The top-bar Ask Fathom button appears only after availability is confirmed for this organization; otherwise the dashboard explains why. | `src/components/layout/topbar.tsx`; `src/lib/assistant-store.ts` |
-| AI provider routing | LIVE **NEW** (#1238, DEV-576) | **AI is off unless `AI_PROVIDER` is set**; production defaults to disabled. With `auto`, calls go Anthropic → OpenAI → Bedrock, failing over on availability errors only, with a circuit breaker. Azure remains only as a legacy, explicit-only selector and is never a default or fallback. Saad ordered Azure removed from all code on 10 Nov 2026; planned for the next Codex batch (DEV-755 / #1437). | `src/lib/ai/provider.ts`, `router.ts`, `model-defaults.ts` |
+| AI provider routing | IMPLEMENTED | A SuperAdmin can choose automatic routing, force Anthropic, OpenAI or Amazon Bedrock, or disable AI. The selected provider needs working configuration. Platform spending limits apply by provider. | See `src/server/routers/ai-settings.ts` and `src/lib/ai/router.ts`. |
 | Model tiers | LIVE **NEW** | Three tiers. Quick lookups (`cheap`) run on Sonnet unless `AF_HAIKU_LOOKUPS=true` (Haiku is off by default, matching Saad's decision); `standard` is Sonnet; `deep` is Opus, used only for the weekly owner summary or when the organization opts in to deep strategy. OpenAI and Bedrock have equivalent models per tier. | `src/lib/ai/tiers.ts`, `workload.ts`, `model-defaults.ts` `DEFAULT_MODELS` |
 | Weekly owner summary | LIVE (routing rule) **NEW** | Always the deep model, Anthropic only, never failed over; retried at +15 min, +1 h and +6 h. | `src/lib/ai/workload.ts` |
 | Per-provider monthly spend caps | LIVE **NEW** | Default caps per Asia/Karachi calendar month: Anthropic $190, OpenAI $190, Bedrock $300 (SuperAdmin can change them). SuperAdmins are alerted once at 80% and again at 100%. | `src/lib/ai/model-defaults.ts` `DEFAULT_MONTHLY_CAPS_USD`; `src/lib/ai/usage.ts` `NEAR_CAP_PERCENT`; `AIBudgetAlertMonth`, `PlatformNotification` |
@@ -257,12 +261,11 @@ These features belong to `agency-core`, and restaurant, pharmacy and hotel tenan
 
 ## 3. Pharmacy
 
-Status labels in this section already use current develop and current PR numbers. Router abbreviations: `ps` = pharmacy-sales, `pp` = pharmacy-purchasing, `pm` = pharmacy-medicine, `pi` = pharmacy-inventory, `app` = `src/app/(app)/pharmacy`.
+The technical rows below use the November inventory unless marked IMPLEMENTED. The December corrections cover access rules and fiscal behavior.
 
-**Role gaps, rechecked on `1906b530` (10 Nov 2026):**
-- **Closed since 2 Nov:** purchasing and supplier links (#994, deny-by-default with explicit capabilities), the cash drawer (#1086), inventory branch access (#1120), pharmacovigilance (#247), patient read and export (#1279). Day close was already closed on 2 Nov.
-- **Still open:** catalogue edits in `pharmacy-medicine` are open to any signed-in user (`createMedicine`, `createPackLevel`, `revisePackLevel`, `recordPrintedMrp`, `addBarcode`, `addAlias` are bare `protectedProcedure`; Sev2; fix PR #995, merge conflicts). Campaigns in `pharmacy-marketing` are owner-only (`owner()` requires session role `ADMIN` plus the `pharmacy-crm` module), so managers are locked out; `closeDrawer` needs only `pharmacy:counter`. Fix PR #996 (manager or owner; merge conflicts, no QA or Security verdict on its latest commit). Neither router changed since `47518cbf`.
-- **Decisions, not built features:** refund approval by manager or owner PIN, and the narcotic flag for pharmacist review. See the rows below.
+**Access checks on 15 December**
+- The server checks catalogue editing and review separately. Closing a drawer requires drawer manager access at the branch. Marketing checks `admin:access`, the pharmacy CRM licence and branch reach. See [permissions](../dev/auth-and-permissions.md).
+- Deciding a review and recording a substitution require `pharmacy:dispense`. Prescription record access alone grants neither action. The signer must qualify at the sale branch. The separate solo signing procedure checks eligibility and requires the pharmacist’s own PIN.
 
 ### 1. POS and sales
 
@@ -273,10 +276,10 @@ Status labels in this section already use current develop and current PR numbers
 | Custom keyboard shortcuts per cashier | LIVE | `ps` counterKeymap, counterSaveKeymap |
 | Receipt format and printing (browser print and print jobs) | LIVE | `ps` counterReceiptFormat, counterReceiptPrintJob; `src/app/api/pharmacy/print`; `src/lib/pharmacy/counter-browser-print.ts` |
 | Manual payment settings (bank or wallet details) and a payment sandbox | LIVE | `ps` manualPaymentSettings, saveManualPaymentSettings, sandboxPayment. The sandbox is removed in PR #1162 |
-| Cash drawer: open, cash in and out, close | LIVE. **Sev1 gap closed by #1086 (merged 6 Nov)** | `openDrawer`, `drawerMovement` and `closeDrawer` now call `requireCounterReceiptAccess(ctx, branchId, true)`, the same gate cash tender uses: deny-wins `can('pharmacy:counter')`, the counter family check, then an active assignment to this active branch (or the audited session-ADMIN exception, which still needs the counter grant). So closing a drawer needs only the counter permission today; manager-or-owner drawer close is still only in PR #996 (merge conflicts). Evidence: `ps` openDrawer, drawerMovement, closeDrawer, drawerStatus; `pharmacy-sales.drawer-auth.test.ts` |
-| Day close: preview, close and evidence | LIVE. **Code differs from notes: the gap is fixed on develop.** `closePreview`, `closeDay` and `dailyClose` call `requireCloseAccess` (ADMIN, or `can(...,'pharmacy:close')`); `dailyCloseEvidence` is `adminProcedure` | `app/counter/close`; `ps` closePreview, closeDay, dailyClose, dailyCloseEvidence. Fix: PR #996 (manager or owner only). #992 adds the `requireCloseAccess` check; #802 must not loosen it |
+| Cash drawer operations | IMPLEMENTED | `pharmacySales.closeDrawer` calls `requireDrawerManagerAccess` for the branch. Counter access alone is insufficient. |
+| Day close | IMPLEMENTED | Check `closeAccessDecision` in `pharmacy-sales.ts` for the close capability, manager assignments, denials and branch scope. |
 | Returns and refunds with receipt lookup | LIVE | `returnLine` and `refundTender` require counter receipt access (`requireCounterReceiptAccess`); a controlled-medicine return needs a witness PIN. There is **no manager or owner approval** step. Branch-scoped lookup: PR #997; counter capability and branch assignment on returns: PR #917. Evidence: `ps` lookupReceiptByNumber, returnLine, returnHistory, refundTender |
-| Refund approval by manager or owner PIN | **DECISION, not built** | Saad decided that only a manager or the owner can approve a refund, with their PIN. Rechecked on `1906b530`: refunds still need only counter access, no PIN-approval code exists, the `fix/refund-manager-approval` branch no longer exists on the remote, and no open PR implements it (#917 and #251 only add counter capability and branch checks). Document it as a decision until code lands. Evidence: Searched `src/` for refund PIN/approval code on 10 Nov 2026: none |
+| Refund approval | IMPLEMENTED | `pharmacySales.refundTender` checks branch receipt access, `actorMayRefund` and `authenticateRefundPin`. |
 | Offline counter (device enrolment, lease, replay, quota) | LIVE | `src/server/routers/pharmacy-offline.ts`; `src/app/api/pharmacy/counter/{establish,lease,replay,quota,snapshot}` |
 | Customer ordering and delivery (place, cancel, staff queue, runners, checkout) | LIVE | `src/server/routers/pharmacy-ordering.ts`; `app/orders` |
 | Lost-sale demand capture and restock interest (tell the customer when stock is back, opt-out) | LIVE | `ps` captureDemand, demandAggregate, addRestockInterest, captureSafeRestockArrival, optOutRestockInterest, restockRecoveryReport |
@@ -298,7 +301,7 @@ Status labels in this section already use current develop and current PR numbers
 | Refill reminders (capture) | LIVE | captureRefillReminder; `src/app/api/pharmacy/whatsapp/reminders` |
 | Counter patient panel | LIVE | counterPatients, counterPatientPanel |
 | Rx-only sale gate (a prescription reference is needed) | LIVE | `ps` tests `pharmacy-sales.rx-sale-gate.db.test.ts`, `rx-prescription-reference.db.test.ts` |
-| Pharmacist queue / dispensing | LIVE, **gaps found in code** | Read by hand on 2 Nov 2026; `pharmacy-dispensing.ts` is **unchanged** at `1906b530`, so these gaps still stand. `src/server/routers/pharmacy-dispensing.ts` (109 lines) has six procedures, all `capabilityProcedure('pharmacy:dispense')`: `returnVerificationQueue` (branch-checked queue of quarantined returns; verification never credits AVAILABLE stock), `reviewQueue`, `substitutionWorkspace`, `enqueueReview` (prescriptionLineId and saleLineId), `decideReview` (VERIFY / CLARIFY / REFUSE / OVERRIDE / COUNSEL / SIGN, optional reason, `signedAt` set on SIGN) and `recordSubstitution` (prescribed vs supplied presentation, equivalence basis, patient communication and jurisdiction rule ref, all required). Gaps: `decideReview` doesn't check in server code that the decider isn't the requester. A database trigger (`pharmacy_review_no_self_approval`, migration `20260902170000`) does refuse it, so self sign-off fails, but only as a database error (CTO-checked 10 Nov; Sev3). A reason is optional for REFUSE and OVERRIDE (the database requires one for OVERRIDE). The item's state isn't checked and decisions have no uniqueness rule, so an item can be decided twice. `reviewQueue` and `substitutionWorkspace` have no branch or status filter and no paging; they rely on tenant DB scoping only. UI: `components/pharmacy/dispensing/pharmacist-queue-console.tsx`, `substitution-console.tsx` |
+| Pharmacist queue and substitutions | IMPLEMENTED | Deciding a review and recording a substitution require `pharmacy:dispense`. Prescription record access alone grants neither action. The signer must qualify at the sale branch. The separate solo signing procedure checks eligibility and requires the pharmacist’s own PIN. See `pharmacy-dispensing.ts`. |
 | Medicine-name search in prescription capture | PR #1152 | |
 | Capability checks for patient and consent | PR #1006 | |
 | Patient denial test coverage | PR #1172, #1072 | |
@@ -309,7 +312,7 @@ Status labels in this section already use current develop and current PR numbers
 | Feature | Status | Evidence |
 |---|---|---|
 | Stock on hand, stock signals dashboard and digest | LIVE, **branch-gated since #1120** | `onHand`, `stockSignalDashboard`, `stockSignalDigest` and 15 other inventory procedures admit a caller only with an active assignment to an active branch, or as a verified active tenant ADMIN (Saad's "ADMIN = Owner" decision, inventory only). The pages show a "branch assignment required" panel otherwise. Evidence: `pi` onHand, stockSignalDashboard, stockSignalDigest (`admittedScopeFor`); `app/inventory`; `src/components/pharmacy/inventory/branch-assignment-required.tsx` |
-| Medicine catalogue: ingredients, medicines, pack levels, printed MRP, loose-unit price, barcodes, aliases, scan resolve | LIVE, **Sev2 gap** on edits: any signed-in user, including a cashier, can create medicines and pack levels, record printed MRP and add barcodes and aliases (bare `protectedProcedure`). Fix PR #995 (merge conflicts) | `pm` createIngredient, createMedicine, createPackLevel, revisePackLevel, recordPrintedMrp, addBarcode, addAlias; `app/medicines` |
+| Medicine catalogue, packs, prices and barcodes | IMPLEMENTED | `pharmacy-medicine.ts` separates catalogue editing from review and applies the relevant command permissions. |
 | Price notices, price confirmation, pack prices and overrides | LIVE | `pm` priceNotices, confirmPrices, setPackPrice, priceOverrides; `app/medicines/prices` |
 | Reference catalogue connector (proposals and decisions) | LIVE | `pm` configureReferenceConnector ... decideReferenceConnectorProposal |
 | Duplicate detection and catalogue review decisions | LIVE | `pm` duplicateGroups, recordReviewDecision, publishAssertions |
@@ -320,7 +323,7 @@ Status labels in this section already use current develop and current PR numbers
 | Expiry advice / expiry returns / work-pack expiry evidence | LIVE. The wrong-table/column SQL (DEV-579/580) and the missing org and branch filter (DEV-581) were folded into #1238 (merged 3 Nov), which adds `expiry-advisor.db.test.ts`; not re-tested by QA | Bounded owner expiry advice: PR #1156; clearer failures: PR #1150; distributor grouping and return claims: PR #1388. Evidence: `src/lib/pharmacy/expiry-advisor-operations.ts` |
 | Temperature zones / cold chain | LIVE | `pi` temperatureZoneStatuses |
 | DRAP recall actions and recall trace, recall write-off guard | LIVE | `pi` drapRecallActions, recallTrace; `src/lib/pharmacy/inventory-operations.ts`. A failing writeOff test is tracked as DEV-577 |
-| Catalogue edits go through review (separation of duties) | PR #995 | |
+| Review of catalogue changes | IMPLEMENTED | See `catalogueAccess` and the proposal and decision checks in `pharmacy-medicine.ts`. |
 | Inventory capability plus branch assignment | **LIVE (merged #1120, 6 Nov)** | See "Stock on hand". `pharmacy-inventory.branch-assignment.db.test.ts` |
 | Default catalogue for new pharmacies | PR #970 | Catalog data: 18,933 rows; DRAP reg. numbers and Rx, restricted and controlled flags are empty (`/workspace/research/catalog-filled-report.md`) |
 | Pack and barcode edits | PR #993 | |
@@ -368,14 +371,13 @@ Since #994 merged (6 Nov, `1906b5307`), every purchasing and staff supplier-link
 
 | Feature | Status | Evidence |
 |---|---|---|
-| Pharmacy role templates: Owner (`pharmacy:*`, both reports, exact `pharmacy:safety`), Owner/Operator (12 exact grants incl. `pharmacy:procurement-approve`), Pharmacist (dispense, catalogue-review, close), Manager (manage, orders, procurement, procurement-approve), Cashier (counter, orders), Procurement, Inventory, Finance, Auditor; new tenants also get `sop:*` grants per role | LIVE | `src/lib/vertical-catalog.ts:781` (base) and `:874` (`PHARMACY_SOP_TEMPLATE_GRANTS`). The bootstrap admin of a new pharmacy gets `*` plus exact `pharmacy:safety` and is assigned to the MAIN branch (#247). |
-| Separation-of-duties permissions `pharmacy:dispense`, `pharmacy:prescriptions`, `pharmacy:safety`, `pharmacy:catalogue-review` (exact grant only; `*` and `pharmacy:*` never match them) | LIVE | `src/lib/abac/capabilities.ts` `EXACT_GRANT_ONLY_ACTIONS`; `policies.ts`; `owner-access.ts` |
+| Pharmacy role templates | IMPLEMENTED | See `PHARMACY_ROLE_TEMPLATES` in `src/lib/vertical-catalog.ts` and the [permissions guide](../dev/auth-and-permissions.md). |
+| Exact grants | IMPLEMENTED | `pharmacy:dispense`, `pharmacy:prescriptions`, `pharmacy:safety`, `pharmacy:catalogue-review`, `pharmacy:discount` and `pharmacy:all-branches` are excluded from wildcard grants. Dispensing also covers prescription records. |
 | Org roles, custom roles, deny overrides (ABAC) | LIVE | `src/server/authz.ts`; `src/server/routers/organization-admin.ts` |
 | Branch assignments and branch scope | LIVE | `src/server/routers/pharmacy-branch-assignments.ts`; `src/lib/pharmacy/branch-scope.ts`; `app/settings/branches` |
 | Navigation by access | LIVE **NEW** (#994) | The sidebar asks the server which pharmacy areas the user can open, so hidden links match the server checks. Evidence: `src/server/routers/pharmacy-access.ts` navigation; `src/components/layout/sidebar.tsx` |
 | Team, invites, last-admin guard | LIVE | `src/server/routers/team.ts` |
 | Role-based dashboards | LIVE, bug: a cashier can't save a layout (403) and sees "Owner command centre" (DEV-602) | `src/app/(app)/dashboard/pharmacy-dashboard-content.tsx` |
-| Updated role templates (pharmacist sells, takes payment and opens the drawer; manager closes the day) | PR #992 | Security PASS at b3522d4 |
 | Deny-wins ABAC | LIVE on develop (per #1086 and #1120 bodies: "develop is already deny-wins"); PR #683 (Codex HIGH h1) is still open for its other changes | `src/lib/abac/index.ts` |
 | Device co-approval; device revoke needs `devices:revoke` | PR #685, #1064 | |
 | OTP login with email masking | PR #988 | |
@@ -407,7 +409,7 @@ Since #994 merged (6 Nov, `1906b5307`), every purchasing and staff supplier-link
 | DRAP recalls | LIVE | see Inventory |
 | Pharmacovigilance reports: create, transition, record submission, DRAP export | LIVE. **Gap closed by #247 (merged 6 Nov)** | Filing needs `pharmacy:safety` or `pharmacy:dispense`; transition, submission and DRAP export need exact `pharmacy:safety`; all check the `pharmacy-reports` licence and branch assignment. A solo owner can mark their own report READY only with no other active staff, a fresh PIN and an audit row. Migrations `20261101120000` and `20261106120000` backfill the grant and MAIN assignment for existing owners. PR #987 is still open. Evidence: `pharmacy-reports.ts` (`safety` = `capabilityProcedure('pharmacy:safety')`) |
 | Regulatory profile and onboarding gates | LIVE | `src/server/routers/pharmacy-onboarding.ts`; `app/regulatory` |
-| FBR Tier-1 | LIVE | `app/regulatory/fbr-tier-1`; pharmacy-onboarding-fbr-tier1 tests |
+| FBR Tier-1 self-check | IMPLEMENTED | The operator records answers and receives an assessment in `pharmacyOnboarding.recordFbrTier1Check`. The [fiscal adapter](../../src/lib/pharmacy/fiscal.ts) is off without configuration and supports sandbox submissions only. Live filing remains PLANNED (#1303). |
 | Cameras: gateway, retention, viewer grants, evidence, privacy | LIVE | `src/server/routers/pharmacy-cameras.ts`; `app/cameras`, `app/settings/cameras/privacy` |
 | Live DVR camera view through the shared gateway | LIVE code **NEW** (#1415, DEV-740), **hardware untested** | Configured mode registers an exact `https://host/` gateway and cameras by stream path; DVR credentials are rejected and cameras start disabled. `issueLiveViewGrant` issues 55-second grants; the stream proxy re-authorizes every manifest and segment request. Needs the pharmacy vertical, no support session, and branch access (session ADMIN or an active assignment). Evidence: `pharmacy-cameras` configuredConnectionDiagnostics, issueLiveViewGrant; `src/app/api/pharmacy/cameras/[cameraId]/stream/route.ts`; `src/components/pharmacy/cameras/pharmacy-configured-setup.tsx`; `industry-specific-docs/pharmacy/cameras/001-configured-gateway-live-view.md` |
 | Evidence stills from cameras (tender, refund, day close, cold-chain excursions) | LIVE code **NEW** (#1408, #1429, DEV-745), **hardware untested** | A small service beside MediaMTX reads one frame with ffmpeg and returns a PNG; it never touches recordings or the DVR and writes nothing to disk. It refuses to start unless the host `/proc` is mounted with `hidepid`. Evidence: `docker/camera-snapshot-gateway/*`; `src/lib/cameras/snapshot-transport.ts`, `evidence.ts`; `docs/pharmacy/camera-snapshot-evidence-DEV-745.md` |
@@ -443,7 +445,7 @@ Built in #1418 and #1430 (DEV-751) on the shared restaurant SOP engine. **Proced
 | Feature | Status | Evidence |
 |---|---|---|
 | WhatsApp webhook (incl. STOP) | LIVE | A replay regression test for STOP acknowledgements was added (#1154, test-only; production behaviour unchanged). Evidence: `src/app/api/pharmacy/whatsapp/webhook`; `src/lib/pharmacy/whatsapp/inbound.test.ts` |
-| Campaigns: templates, drafts, review, approve, preview, delivery history, sandbox, receipt attribution, AI assist | LIVE. **Owner-only today:** `owner()` requires session role `ADMIN` plus the `pharmacy-crm` module, so managers are locked out, against Saad's "manager or owner" rule. Fix: PR #996 (manager or owner; merge conflicts) | `src/server/routers/pharmacy-marketing.ts`; `app/marketing` |
+| Campaign templates, drafts, review and sandbox | IMPLEMENTED | `pharmacy-marketing.ts` checks `admin:access`, the CRM licence and branch reach. Changes to the organization-wide send policy require all-branch reach. Growth reports also require operational and financial report permissions. |
 | Basket analysis and growth suggestions (generate and review) | LIVE; the "UNAVAILABLE CONFIGURATION" state came from having no AI provider (DEV-591). #1238 adds the provider router; behaviour on a configured environment is not re-tested | pharmacy-marketing.ts; `src/lib/ai/growth-recommendations.ts` |
 | Consent re-checked before claimed sends | OPEN PR #1192 (the STOP replay test from #1154 merged on 6 Nov) | |
 | Back-in-stock WhatsApp (no drug name) | PR #782 | |
@@ -963,7 +965,7 @@ Caveats: card payments use a MOCK provider only; printing is simulated server-si
 | Growth list / read / review | LIVE | See and approve or reject AI suggestions. [src/server/routers/restaurant-growth.ts list/read/review; src/components/restaurant/growth/growth-review-panel.tsx] |
 | Growth sandbox | LIVE | A test run with customer consent checks before anything goes live. [src/lib/restaurant/growth-sandbox.ts] |
 | Growth screen | LIVE | Page for growth. [src/app/(app)/restaurant/growth/page.tsx] |
-| AI provider switch | LIVE | Shared with pharmacy: `AI_PROVIDER` unset or `disabled` switches AI off; `auto` routes Anthropic → OpenAI → Bedrock (#1238); `azure`, `groq`, `google` and `vertex` remain as legacy, explicit-only selectors. Saad ordered Azure removed from all code on 10 Nov 2026; planned for the next Codex batch (DEV-755 / #1437). [src/lib/ai/provider.ts (see the pharmacy list)] |
+| AI provider routing | IMPLEMENTED | A SuperAdmin can choose automatic routing, force Anthropic, OpenAI or Amazon Bedrock, or disable AI. The selected provider needs working configuration. Platform spending limits apply by provider. See `src/server/routers/ai-settings.ts` and `src/lib/ai/router.ts`. |
 | WhatsApp messaging for restaurant | PLANNED | No restaurant WhatsApp sender. The SOP escalation WhatsApp path is a stub. [src/lib/restaurant/sop-escalation.ts:21] |
 | Campaign engine & POS codes (G5) | OPEN PR | PR #7. [PR #7] |
 | Weekly AI campaign planner / voucher targeting (G6) | OPEN PR | PR #8. [PR #8] |
@@ -1716,422 +1718,14 @@ New since `47518cbf` (+11 models, +4 enums, none removed): `AIAssistantAction`, 
 - **AI\* (6)**: AIBudgetAlertMonth AISetting AIModelPrice AIProviderUsage AIUsage AIAssistantAction
 - **Shared / agency / other (117)**: JurisdictionRuleSet BranchRegulatoryProfile Ingredient Medicine MedicineStrengthComponent Presentation PackLevel MedicinePackMrp MedicineProvenance MedicineBarcode MedicineAlias MedicineReviewDecision MedicinePublicationBatch MedicinePublicationEntry UnfulfilledDemandEvent User Resignation Invitation PasswordResetToken ReviewCycle Review Client ClientContact Contract Project ProjectMember Board Column ColumnDefaultAssignee Label Task TaskBlocker TaskAssignee TaskLabel TaskChecklist TaskChecklistItem TaskComment TaskAttachment TimeEntry Invoice Payment Transaction RecurringExpense FinanceJournalEntry FinanceJournalLine Channel ChannelMember Message MessageEdit MessageAttachment MessageReaction MessageMention PinnedMessage SavedMessage LeaveRequest PerformanceNote Document ProjectFile Milestone Activity Notification AuditLog Meeting MeetingAttendee MeetingAttendanceLog MeetingOccurrence MeetingParticipant MeetingOccurrenceParticipant MeetingParticipantSession MeetingProviderEvent MeetingEntityLink ApiToken Note NoteRevision LeaveBalance Webhook WebhookDelivery TwoFactorRecoveryCode NoteMention NoteShare NoteLink Mailbox EmailMessage CustomerIdentifier CustomerInteraction CustomerTag CustomerTagAssignment CustomerConsent LoyaltyProgramVersion LoyaltyAccount LoyaltyPointsEntry InsightDailyRollup InsightLoyaltyLiability InsightItemMixRollup LabourCostFact PendingLoginIntent UserPermissionOverride TenantSsoTicket PatientConsent Prescription PrescriptionLine PrescriptionFill CateringMoneyEvidence GrowthInsight Camera CameraCredential CameraEvidence CameraGateway CameraStreamGrant WalletPass WalletPassRegistration WalletPassUpdate WalletTenantConfig WalletEnrollmentLink WalletEnrollmentAttempt RateLimitBucket OutboundEffect
 
-## Appendix E. All 378 open PRs, grouped by section (keyword-classified from the title and branch, so check borderline ones; fetched 10 Nov 2026)
+## Appendix E. Check current pull requests
 
+Use the [open pull request list](https://github.com/RealDevFathom/devfathom-commercial/pulls?q=is%3Apr+is%3Aopen) for the current queue. Filter by target branch and compare the change with the current source before starting similar work. A closed request may have been replaced, merged under another number, or declined.
 
-### 1-platform (14)
-- #22 `fix/sec-164-followups` → `integration/consolidation-20261019`: fix(security): #164 follow-ups — changePassword rate limit/audit, seat lock on all user paths, central PASSWORD_CHANGE_REQUIRED
-- #37 `fix/qa-362` (draft): Inventory write-off witnessId isn't validated as a real active tenant user (#362)
-- #133 `codex/fix-11`: fix(#11): [P2][Admin] Audit ledger shows raw actor IDs, cannot be searched by actor, and silently tr
-- #149 `codex/fix-169`: fix(#169): [Platform][sev4] JWT session cookie is reissued on every session read
-- #167 `codex/fix-511`: fix(#511): [sev3] organization.create can overwrite any CRM opportunity/account conversion without CR
-- #171 `codex/fix-592`: fix(#592): [sev3] Platform: tenant audit_logs is not append-only (UPDATE/DELETE allowed within tenant
-- #254 `codex/fix-335`: fix(#335): Comp button shown to operators without orders:complimentary
-- #864 `cloud/issue-314`: fix(#314): [QA][P2][Admin] Audit ledger shows raw actor IDs, cannot be searched by actor, and silently truncates at 500 rows
-- #1066 `codex/DEV-343-command-validation` (draft): DEV-343: Sanitize platform command validation errors
-- #1067 `codex/DEV-342-sanitize-prisma-errors` (draft): DEV-342: Sanitize Prisma errors on stale tenant writes
-- #1101 `codex/DEV-198-day-close-currency` (draft): DEV-198: Use tenant currency in day-close tender totals
-- #1174 `codex/dev-284-local-recovery-20261102` (draft): DEV-284: share dedicated provisioning validation
-- #1175 `codex/dev-327-local-recovery-20261102` (draft): DEV-327: Name the platform home logo link
-- #1223 `saad/nice-thompson-99m17p`: Fix the claude-labelled Linear QA batch (audit ledger, meetings, seed/env, auth contrast, operator reset, custody witness, docs)
+For a feature mentioned in this guide, check its [merged changes into develop](https://github.com/RealDevFathom/devfathom-commercial/pulls?q=is%3Apr+is%3Amerged+base%3Adevelop) and the release commit separately. This replaces the November list, whose branch names and merge states changed after publication.
 
-### 2-core (73)
-- #8 `improve/ai-growth-g6` → `improve/ai-growth-g1`: Growth G6: Weekly AI campaign planner
-- #9 `improve/ai-growth-g7` → `improve/ai-growth-g1`: Growth G7: Churn win-back automation
-- #11 `improve/ai-growth-g10` → `improve/ai-growth-g1`: Growth G10: Review requests and referrals
-- #23 `fix/migration-rls-218` → `integration/consolidation-20261019`: fix(db): repair migrations silently no-op under forced RLS (#218)
-- #26 `fix/qa-302` → `integration/consolidation-20261019`: Fix #302 (codex cloud)
-- #31 `fix/qa-340` → `integration/consolidation-20261019`: Fix #340 (codex cloud)
-- #32 `fix/qa-342` → `integration/consolidation-20261019`: Fix #342 (codex cloud)
-- #34 `fix/qa-345` → `integration/consolidation-20261019`: Fix #345 (codex cloud)
-- #36 `fix/qa-360` → `integration/consolidation-20261019`: team.invite seat check has no lock or recount, so concurrent invites can exceed the seat limit (#360)
-- #38 `fix/qa-363` → `integration/consolidation-20261019`: Stock count approval has no lock; different idempotency prefixes can apply the variance twice (#363)
-- #41 `fix/qa-361` → `integration/consolidation-20261019`: Resending an invite while an old-token accept is mid-hash lets the old request claim the new row (#361)
-- #49 `fix/qa-355` → `integration/consolidation-20261019`: Fix #355 (HOLD - do not merge)
-- #53 `r5/r5-245-caps` → `bots/post-hire-work`: r5: #245 canonical capability repair
-- #63 `port/consolidation-20261019`: port: consolidation-20261019 (from Mac archive)
-- #65 `feat/ai-wa-selfhosted-stub` → `integration/consolidation-20261019`: feat: DevFathom AI 6/22 wa-selfhosted-stub
-- #104 `codex/fix-257`: fix(#257): Show password toggle has tabindex -1
-- #105 `codex/fix-258`: fix(#258): Reminder quiet-hour skips counted as skippedNoConsent; weekly dedupe key uses UTC epoch we
-- #140 `codex/fix-639`: fix(#639): [sev2] AI routing: no seeded model prices and a provider-wide $3/$15 fallback make the Ant
-- #144 `codex/fix-4`: fix(#4): [P3][UI] Studio token migration is incomplete — duplicate :root scales, live legacy abys
-- #146 `codex/fix-7`: fix(#7): [P2][Admin] Documented local setup cannot work — seed and prisma.config read .env only, 
-- #154 `codex/fix-336`: fix(#336): [sev3] AI assistant inviteMember tool skips the seat-limit check, so the assistant can inv
-- #197 `codex/fix-529`: fix(#529): Refunds: Refunded partial tenders still count toward final settlement
-- #212 `codex/fix-567`: fix(#567): SOP verification: A verifier can invent the second identity for an SOP waiver
-- #253 `codex/fix-222`: fix(#222): Dark-theme info status pill nearly invisible on branch settings
-- #259 `codex/fix-539`: fix(#539): Tax quotation: Multi-quantity previews round tax differently from settlement
-- #261 `codex/fix-554`: fix(#554): SOP escalation: Configured escalation policies never receive production jobs
-- #274 `codex/fix-507`: fix(#507): `team.getRoster` bypasses an explicit `team:view` denial
-- #286 `recover/followup-rgap-jobs` (draft): recover: dead-letter exhausted stale jobs; idempotent dead-job requeue
-- #683 `sec/codex-h1`: fix(security): Codex scan HIGH h1
-- #685 `sec/codex-h4`: fix(security): Codex scan h4
-- #812 `cloud/issue-381`: fix(#381): Licence invalid 00:00–04:59 PKT on its start day; profile effective today shows as scheduled until 05:00
-- #853 `cloud/issue-568`: fix(#568): [QA][sev2] Daily close: Future dates can be closed before trading begins
-- #862 `cloud/issue-308`: fix(#308): [QA][P3][UI] Studio token migration is incomplete — duplicate :root scales, live legacy abyss/brass utilities, and controls that bypass the radius scale
-- #875 `cloud/issue-371`: fix(#371): No way to reverse a mistaken comp; recut locked after any tender
-- #882 `cloud/issue-383`: fix(#383): #282 pg_trgm grant migration grants nothing when the migrator doesn't own the extension
-- #886 `cloud/issue-429`: fix(#429): [QA][sev3] Resending an invite while an old-token accept is mid-hash lets the old request claim the new row
-- #902 `cloud/issue-551`: fix(#551): [QA][sev3] Persisted role grants bypass mandatory resignation-review resource constraints
-- #903 `cloud/issue-572`: fix(#572): [QA][sev3] Tax profiles: Preset effective dates start at UTC midnight instead of branch midnight
-- #963 `salvage/growth-g1-followup` (draft): chore: Growth G1 models follow-up (salvage; likely superseded)
-- #988 `inky/code-scanning-fixes`: security: fix code-scanning alerts #9, #6 and #7
-- #997 `fix/returns-lookup-scope`: fix(returns): scope receipt lookup to the cashier's branches
-- #999 `fix/owner-copy-sweep`: fix(ui): owner copy sweep, remove internal codes and jargon
-- #1000 `fix/team-members-zero`: fix(team): Team shows 0 members when users exist
-- #1002 `feat/reports-csv-export`: feat(reports): CSV export for reports, gated by reports:financial
-- #1004 `fix/dark-mode-tokens`: fix(ui): dark-mode theme tokens for borders, primary button edge, toggles, links and active tab
-- #1007 `fix/af-tool-choice-auto`: feat(ask-fathom): remove forced requestLeave tool_choice
-- #1052 `codex/linear-mention-dev-168-qa]-sev2]-printing-read-only-user` (draft): fix(printing): prevent read-only users from fabricating print jobs
-- #1060 `codex/linear-mention-dev-170-qa]-sev2]-shifts-cancelling-an-in` (draft): test: prevent cancelling shifts with active attendance
-- #1062 `codex/linear-mention-dev-169-qa]-sev2]-workforce-shift-swaps-c` (draft): fix(workforce): prevent shift swaps from transferring attendance
-- #1064 `codex/linear-mention-dev-177-qa]-sev2]-devices-device-revocati` (draft): fix(devices): enforce dedicated revoke capability
-- #1114 `codex/DEV-145-review-assertion-limit` (draft): DEV-145: Cover the review assertion limit
-- #1117 `codex/DEV-118-profit-loss-coverage` (draft): DEV-118: Expose profit and loss classification coverage
-- #1118 `codex/DEV-117-balance-sheet-coverage` (draft): DEV-117: Qualify balance sheet reconciliation coverage
-- #1157 `codex/dev-62-recover-20261102` (draft): DEV-62: Add report date controls and accurate import reference labels
-- #1158 `codex/dev-34-recover-20261102` (draft): DEV-34: Reserve space for two-line login errors
-- #1160 `codex/dev-98-recover-20261102` (draft): DEV-98: Configure emergency-supply caps by jurisdiction
-- #1166 `codex/dev-52-recover-20261102` (draft): DEV-52: Scope command search to licensed categories
-- #1176 `codex/dev-167-local-recovery-20261102` (draft): DEV-167: Guard activity transaction completion without outbox draining
-- #1177 `codex/dev-150-local-recovery-20261102` (draft): DEV-150: Verify bilingual order confirmation facts
-- #1179 `codex/dev-154-local-recovery-20261102` (draft): DEV-154: Isolate webhook test key (partial recovery)
-- #1183 `codex/dev-214-local-recovery-20261102` (draft): DEV-214: Record WHA-66 archive recovery decision
-- #1184 `codex/dev-213-local-recovery-20261102` (draft): DEV-213: Resolve archived white UI recovery
-- #1187 `codex/dev-178-local-recovery-20261102` (draft): DEV-178: Centralize administrator session cookie cleanup for enrollment
-- #1188 `codex/dev-230-local-recovery-20261102` (draft): DEV-230: record obsolete security archive disposition
-- #1189 `codex/dev-320-local-recovery-20261102` (draft): DEV-320: restore readable mobile settled receipts
-- #1190 `codex/dev-193-local-recovery-20261102` (draft): DEV-193: share admitted meeting provider identity contract
-- #1194 `codex/dev-272-local-recovery-20261102` (draft): DEV-272: restore constant API error logging format
-- #1363 `codex/dev-713-manual-tenders` (draft): DEV-713: Manual wallet tenders and adapter-only card payments
-- #1370 `codex/dev-6-inventory-banner` (draft): DEV-6: [Sev4] Inventory success banner is unreadable (dark text on dark green)
-- #1383 `codex/dev-628-writeoff-witness` (draft): DEV-628: [QA][Sev2] Inventory: write-off "co-authorising witness" is picked from a list and never confirms
-- #1413 `saad/clever-faraday-krx771`: DEV-739: Repair shared develop test failures (5 product fixes, stale tests aligned)
-- #1424 `codex/dev-732-explicit-return-choices` (draft): DEV-732: Require explicit return choices
-- #1425 `codex/dev-727-inventory-balance` (draft): Show inventory lot balances in recorded pack units
+## Appendix F. Limits of the evidence
 
-### 3-pharmacy (198)
-- #4 `improve/ai-growth-whatsapp` → `improve/ai-growth` (draft): WP-G3/G4: WhatsApp channel
-- #10 `improve/ai-growth-g9` → `improve/ai-growth-g1` (draft): feat(pharmacy): consent-gated G9 refill review flow (mock only; blocked G1 schema)
-- #12 `fix/qa-129-sindh-regulatory-profile` → `integration/consolidation-20261019`: fix(pharmacy): operable Sindh regulatory profile (QA-129)
-- #14 `fix/qa-132-saleable-medicine` → `integration/consolidation-20261019`: fix(pharmacy): make published medicine pack conversions saleable (#132)
-- #15 `fix/substitutes-branch-gate` → `integration/consolidation-20261019` (draft): fix(pharmacy): gate substitute proposals with counter receipt access
-- #16 `fix/procurement-toggle` → `integration/consolidation-20261019`: feat(pharmacy): per-staff Goods in (pharmacy:procurement) toggle
-- #17 `fix/pos-tax-no-profile-ui` → `integration/consolidation-20261019` (draft): WIP(pos): POS/counter UI refresh (split from #172)
-- #18 `fix/substitutes-branch-gate-misc` → `improve/ai-growth` (draft): fix(pharmacy): separate expiry bucketing and stock alerts
-- #19 `fix/sec-rx-gate` → `integration/consolidation-20261019`: fix(sec): server-side prescription gate for Rx/restricted medicines
-- #24 `fix/qa-udhar-postmerge` → `integration/consolidation-20261019` (draft): fix(khata): udhar post-merge sev2 fixes
-- #25 `improve/narcotics-provinces` → `integration/consolidation-20261019`: Controlled-drug register: provincial rules and retention
-- #29 `fix/qa-324` → `integration/consolidation-20261019`: fix(pharmacy): honor DENY on sale transition before admin short-cut (#324)
-- #30 `fix/sec-rx-selfoverride-cap` → `fix/sec-rx-gate`: sec(PR #195): cap pharmacist self-authorized Rx overrides, require co-signer beyond it
-- #33 `fix/qa-319-fefo` → `integration/consolidation-20261019`: Fix fefo-override tests after #319; canonical pharmacy:counter in test data; commands.vertical tests
-- #35 `fix/qa-346` → `integration/consolidation-20261019`: Pharmacy Goods-in: direct-purchase (skip-PO) approver is not validated (#346)
-- #39 `fix/qa-351` → `integration/consolidation-20261019`: Pharmacy counter: browser reload drops the open bill from the screen, sale stays OPEN in the DB (#351)
-- #40 `fix/qa-352` → `integration/consolidation-20261019`: Pharmacy counter: out-of-stock medicine shows 'pack hierarchy does not match the received lot' (#352)
-- #42 `fix/qa-364` → `integration/consolidation-20261019`: Command-centre pharmacist coverage ignores qualifiedPersonValidTo (#364)
-- #43 `fix/qa-358` → `integration/consolidation-20261019`: RTL: mobile drawer, counter search results and medication card don't adapt to Urdu/RTL (#358)
-- #44 `fix/qa-359` → `integration/consolidation-20261019`: a11y: pharmacy scrolling tables are not keyboard-reachable (#359)
-- #45 `fix/qa-pharmacy-admin-403` → `integration/consolidation-20261019`: Pharmacy Administrator: no 403 on pharmacy reports
-- #46 `fix/qa-tests` → `integration/consolidation-20261019` (draft): Test fixes: controlled-actor branch scope; #304 cleanup tests use the owner connection
-- #47 `fix/qa-357` (draft): Pharmacy stock transfer cannot be partly received and finished later (#357)
-- #48 `fix/qa-365` → `integration/consolidation-20261019`: a11y: price-notices <th> cells have no scope; counter stepper is 32px (#365)
-- #51 `r5/r5-345-licence` → `bots/post-hire-work`: r5: #345 pharmacy licence validity check
-- #54 `r5/r5-162-sindh` → `bots/post-hire-work`: r5: #162 Sindh pharmacy rules
-- #64 `feat/loyalty-7-wallet` → `integration/consolidation-20261019`: feat(pharmacy): loyalty wallet — earn, redeem, balances, settings
-- #66 `fix/followup-299` (draft): fix: pharmacy follow-up for #299 (revalidation required)
-- #68 `fix/607-sale-unit-mrp-20261024` (draft): fix(pharmacy): sale-unit MRP rounding on current main (#607, successor to #642)
-- #69 `fix/635-placeholder-binding-20261024` → `improve/pharmacy-regulatory-review-20261024` (draft): fix(pharmacy): #635 branch-bound profiles with launch placeholder compatibility
-- #71 `fix/pharmacy-313-main-20261024` → `improve/pharmacy-khata-review-20261024` (draft): fix(pharmacy): main-based #313 Khata approval successor to #645
-- #72 `fix/pharmacy-341-main-20261024` → `improve/pharmacy-rx-review-20261024` (draft): fix(pharmacy): #341 line Rx approvals reconciled with current-main #620
-- #73 `fix/624-exclusive-send-20261024` → `improve/pharmacy-624-send-review-20261024` (draft): fix(pharmacy): serialize WhatsApp send authority for #624
-- #74 `fix/129-sindh-jurisdiction-20261024` (draft): fix(pharmacy): carry #129 jurisdiction migration with fail-closed legal review
-- #75 `fix/305-controlled-reversal-20261024` → `improve/pharmacy-controlled-reversal-review-20261024` (draft): fix(pharmacy): reconcile controlled goods-in reversal (#305, not WHA-305)
-- #76 `codex/pharm-348` (draft): fix(pharmacy): [sev1] Pharmacy day close: 'Close and lock day' always fails with 500 (pharmacy_daily_clos (Fixes #348)
-- #77 `codex/pharm-522`: fix(pharmacy): [sev2] Pharmacy sale unit conversion (canonicalUnitsPerSaleUnit) is trusted from the clien (Fixes #522)
-- #79 `codex/pharm-579` (draft): fix(pharmacy): [sev2] Pharmacy controlled-item return can't be completed: panel never sends the required  (Fixes #579)
-- #81 `codex/pharm-581` (draft): fix(pharmacy): [sev2] Pharmacy receipt/lot unit cost drops PO freight, other charges and rebate (Fixes #581)
-- #82 `codex/pharm-595` (draft): fix(pharmacy): [sev2] Pharmacy: sales can be created/settled in an ONBOARDING org or a branch without an  (Fixes #595)
-- #83 `codex/pharm-596` (draft): fix(pharmacy): [sev2] Pharmacy regulatory form keeps the previous branch's premises address/city after a  (Fixes #596)
-- #85 `codex/pharm-605` (draft): fix(pharmacy): [sev2] Pharmacy day close accepts a future business date and locks that day before trading (Fixes #605)
-- #87 `codex/pharm-617` (draft): fix(pharmacy): [sev2] Pharmacy write-offs never post the finance journal (postWriteOffEntry has no caller (Fixes #617)
-- #89 `codex/pharm-619` (draft): fix(pharmacy): [sev2] Pharmacy supplier credit allocation has no lock: concurrent allocations over-alloca (Fixes #619)
-- #91 `codex/pharm-626` (draft): fix(pharmacy): [sev2] Pharmacy: manually quarantined stock can never be written off or released (quaranti (Fixes #626)
-- #92 `codex/pharm-627` (draft): fix(pharmacy): [sev2] Pharmacy day close/reconcile needs the literal ADMIN account role; no capability le (Fixes #627)
-- #93 `codex/pharm-629` (draft): fix(pharmacy): [sev2] Pharmacy recall workflow: one branch's acknowledgement lets closeRecall reactivate  (Fixes #629)
-- #98 `fix/pharm-679-integration-20261025` → `improve/pharmacy-accounts-review-20261025` (draft): feat(pharmacy): scoped fiscal exception evidence (#679)
-- #100 `fix/pharm-676-integration-20261025` → `improve/pharmacy-accounts-review-20261025` (draft): feat(pharmacy): bounded posted cash coverage KPI (#676)
-- #101 `fix/pharm-678-integration-20261025` → `improve/pharmacy-accounts-review-20261025` (draft): feat(pharmacy): pure bounded tax rule evidence comparison (#678)
-- #102 `fix/pharm-681-integration-20261025` → `improve/pharmacy-accounts-review-20261025` (draft): feat(pharmacy): bounded supplied bank-match diagnostics and evidence CSV (#681)
-- #103 `codex/fix-256`: fix(#256): No skip link on login and counter shell; login lacks main
-- #106 `codex/fix-266`: fix(#266): Growth opt-out confirmation English-only; pharmacy reply has Urdu line
-- #107 `codex/fix-293`: fix(#293): Goods-in access checkbox stays ticked after a refused or removed grant
-- #110 `codex/fix-347`: fix(#347): Sindh pending-legal-review state has no clear badge/banner in the controlled register or r
-- #111 `codex/fix-397`: fix(#397): [sev3] Pharmacy Urdu receipts use ASCII digits and ignore the locale for numbers
-- #113 `codex/fix-414`: fix(#414): [sev4] Pharmacy: consent error on linking a customer says 'before dispensing' when LOYALTY
-- #116 `codex/fix-482`: fix(#482): [sev2] Pharmacy counter: discount and FEFO-override approval is caller-supplied text, not 
-- #117 `codex/fix-484`: fix(#484): [sev2] Pharmacy Goods-in: receipt line can name a different medicine/pack than the PO line
-- #119 `codex/fix-490`: fix(#490): [sev2] Pharmacy offline stock quotas do not reserve stock against online movements
-- #120 `codex/fix-491`: fix(#491): [sev3] Pharmacy print API lets callers repeatedly generate unmarked receipt originals
-- #121 `codex/fix-520`: fix(pharmacy): [sev3] stock transfer dispatch uses a synthetic whole-pack arrangement, not the balance's real sealed/loose composition (#557)
-- #122 `codex/fix-523`: fix(#523): [sev3] Pharmacy counter: controlled-medicine return can't send a witness, and the UI shows
-- #123 `codex/fix-588`: fix(#588): [sev3] Pharmacy supplier-link submit/uploadDocument write no audit row
-- #124 `codex/fix-621`: fix(#621): [sev3] Pharmacy khata aging ignores DISHONOURED_CHEQUE, so bounced-cheque debt shows as 0 
-- #132 `codex/fix-692`: fix(#692): [planned] Narrow nontrade accrual journal voucher and account catalog (CEO-JVCORE-20261025
-- #152 `codex/fix-264`: fix(#264): Counter WhatsApp consent never shows state and save throws CustomerNotFound
-- #231 `codex/fix-489`: fix(#489): Pharmacy offline replay accepts sequence gaps and late lower commands
-- #237 `codex/fix-481`: fix(#481): Pharmacy offline replay is fail-open for recalls: snapshots carry no recall state and repl
-- #238 `codex/fix-519`: fix(#519): Pharmacy counter: quoted price uses the MRP rounding increment but posting ignores it, so 
-- #240 `codex/fix-238`: fix(#238): Counter offers Capture prescription, then upload is FORBIDDEN for cashier
-- #241 `codex/fix-488`: fix(#488): Prescription calendar validity shifts by device timezone and expires at UTC midnight
-- #242 `codex/fix-483`: fix(#483): Pharmacy sale line split across lots charges every unit at the highest lot's MRP
-- #243 `codex/fix-283`: fix(#283): Goods-in witness list offers every branch pharmacist, but posting only accepts the receipt
-- #246 `codex/fix-469`: fix(#469): Pharmacy procurement: createSupplier, setSupplierAuthorization, createPurchaseOrder and ap
-- #249 `codex/fix-515`: fix(#515): Pharmacy offline counter queue replays to /api/pharmacy/offline/commands, which doesn't ex
-- #250 `codex/fix-516`: fix(#516): Pharmacy offline counter: concurrent enqueues can reuse a receipt/sequence and the later w
-- #251 `codex/fix-521`: fix(#521): Pharmacy refunds (refundTender) and returns (returnLine) need no counter/cash capability o
-- #252 `codex/fix-614`: fix(#614): Pharmacy licence scans are readable by any signed-in tenant member via /api/files/<name>
-- #280 `recover/followup-517` (draft): recover: let ready pharmacy orders check out, cancel or expire past deadline
-- #696 `cloud/issue-669`: fix(#669): [Pharmacy Accounts][S3] Add posted cash-coverage KPI by recorded currency
-- #734 `codex/demo-operating-mode`: feat(pharmacy): SOLO/STAFFED operating mode + demo seed (stacked on #683)
-- #768 `cloud/issue-738`: fix(#738): [Pharmacy][Growth] Daily and weekly owner briefing (WhatsApp to owner + app) with lost-sales lines
-- #769 `cloud/issue-740`: fix(#740): [Pharmacy][Growth] Khata collection reminders with Raast payment link
-- #775 `cloud/issue-758`: fix(#758): [Pharmacy][Growth] Marketing frequency caps and quality auto-pause
-- #776 `cloud/issue-759`: fix(#759): [Pharmacy][Growth] WhatsApp campaign cost preview from current rate card
-- #779 `cloud/issue-766`: fix(#766): [Pharmacy][Growth] Staff scheduling suggestions by hourly footfall
-- #780 `cloud/issue-735`: fix(#735): [Pharmacy][Growth] Lost-sales capture: visit grouping, counter outcome chips, extended UnfulfilledDemandEvent and PKR loss math
-- #781 `cloud/issue-736`: fix(#736): [Pharmacy][Growth] Lost-demand procurement advice with draft PO or transfer (human approval)
-- #782 `cloud/issue-737`: fix(#737): [Pharmacy][Growth] Back-in-stock WhatsApp notice (no drug name) and recovered-PKR tracking
-- #783 `cloud/issue-739`: fix(#739): [Pharmacy][Growth] True profit per item with landed cost (bonus units, freight, tax)
-- #784 `cloud/issue-742`: fix(#742): [Pharmacy][Growth] Seasonal calendar and outbreak spike detection feeding forecasting
-- #785 `cloud/issue-743`: fix(#743): [Pharmacy][Growth] Chronic refill program and monthly pack subscription
-- #787 `cloud/issue-745`: fix(#745): [Pharmacy][Growth] Same-salt brand margin optimiser
-- #791 `cloud/issue-751`: fix(#751): [Pharmacy][Growth] Smart discounting below MRP with minimum-margin guard
-- #793 `cloud/issue-754`: fix(#754): [Pharmacy][Growth] Rx photo to draft cart with salt match, and delivery-radius profitability
-- #794 `cloud/issue-755`: fix(#755): [Pharmacy][Growth] WhatsApp compliance linter for templates and send-time variables
-- #795 `cloud/issue-756`: fix(#756): [Pharmacy][Growth] Voucher scoping to non-drug categories
-- #796 `cloud/issue-760`: fix(#760): [Pharmacy][Growth] WhatsApp strike and account-quality monitor
-- #797 `cloud/issue-761`: fix(#761): [Pharmacy][Growth] Neutral WhatsApp receipt with tokenized hosted receipt link
-- #798 `cloud/issue-762`: fix(#762): [Pharmacy][Growth] Customer PWA: receipts, refill request, order with Rx photo, khata pay, loyalty
-- #800 `cloud/issue-767`: fix(#767): [Pharmacy][Growth] Google Business Profile health and review reply drafts
-- #802 `cloud/issue-390`: fix(#390): [sev1] Pharmacy counter: Cashier template grants pharmacy:counter (colon) but receipt gate only accepts pharmacy.counter (dot)
-- #805 `cloud/issue-395`: fix(#395): [sev2] Goods-in reversal doesn't correct the controlled register, leaving it overstated
-- #811 `cloud/issue-380`: fix(#380): Khata cash collections never reach the cash drawer (+250 variance at close)
-- #814 `cloud/issue-385`: fix(#385): Khata reminders: language can't be set, no Urdu template, Meta provider unconfigured
-- #825 `cloud/issue-462`: fix(#462): [QA][sev3] Pharmacy sidebar isn't role-specific: Cashier sees Purchasing, Reports, Pharmacist queue, Day close
-- #826 `cloud/issue-518`: fix(#518): [QA][sev3] Pharmacovigilance: lifecycle transition is check-then-write and submission status can be regressed/overwritten
-- #827 `cloud/issue-527`: fix(#527): [QA][sev3] Pharmacy offline replay accepts sequence gaps and late lower commands
-- #855 `cloud/issue-577`: fix(#577): [QA][sev2] Purchasing: Branch-limited staff can read and change other branches' purchase orders
-- #913 `cloud/issue-444`: fix(#444): [QA][sev2] Pharmacy reports: supplier, ingredient and batch filters are accepted but ignored
-- #915 `cloud/issue-526`: fix(#526): [QA][sev2] Prescription calendar validity shifts by device timezone and expires at UTC midnight
-- #917 `cloud/issue-606`: fix(#606): [QA][sev2] Pharmacy return and refund writes skip counter capability and branch assignment (scopeFor only)
-- #922 `cloud/issue-650`: fix(#650): [QA][sev2] Pharmacy finance: GRN, inter-branch transfer, count adjustment and opening-stock journal adapters have no production caller
-- #929 `cloud/issue-660`: fix(#660): [QA][sev2] Pharmacy activation gate: regulatory profile isn't bound to an active branch or to the branch's province/premises
-- #934 `inky/issue-673`: feat(#673): [Pharmacy Accounts][S3] Add read-only canonical account-code normal-side reference
-- #940 `inky/issue-718`: feat(#718): [Pharmacy][P1] Non-drug retail items with promo eligibility
-- #941 `inky/issue-719`: feat(#719): [Pharmacy][P1] Shelf and price sticker printing for unbarcoded or loose stock
-- #942 `inky/issue-732`: feat(#732): [Pharmacy] Live cold-chain sensor push
-- #945 `inky/issue-708`: feat(#708): [Pharmacy][P0] Sindh cash-memo receipt mode (Drug rules r.18)
-- #946 `inky/issue-723`: feat(#723): [Pharmacy][P2] SMS fallback for utility messages
-- #947 `inky/issue-720`: feat(#720): [Pharmacy][P1] Licence and registration renewal reminders
-- #949 `inky/issue-716`: feat(#716): [Pharmacy][P0] Owner full data export ("no lock-in" button)
-- #950 `inky/issue-661`: feat(#661): [sev3] quarantinePart gated by pharmacy:inventory instead of pharmacy:safety
-- #951 `inky/issue-439`: feat(#439): [QA][sev3] Pharmacy Urdu receipts use ASCII digits and ignore the locale for numbers
-- #953 `inky/issue-728`: feat(#728): [Pharmacy] AI cash-close anomaly check
-- #954 `inky/issue-722`: feat(#722): [Pharmacy][P1] Split tender on one sale (cash + khata + wallet)
-- #955 `inky/issue-729`: feat(#729): [Pharmacy] Churn scoring
-- #956 `inky/issue-727`: feat(#727): [Pharmacy] Date-based pharmacy promotions
-- #959 `salvage/khata-overlimit-399` (draft): fix: Khata over-limit override approvable by owner/manager, re-checked in txn (salvage)
-- #960 `salvage/rx-gate-410` (draft): fix: Pharmacy counter Rx gate for prescription-only medicines (salvage)
-- #970 `inky/pharmacy-default-medicine-catalogue`: feat(pharmacy): default medicine catalogue for every new pharmacy (zero stock)
-- #982 `inky/issue-976`: feat(#976): Pharmacy inventory: Create location fails with generic "could not be completed"
-- #983 `inky/issue-977`: feat(#977): Pharmacy regulatory: only Punjab (provisional) offered; Sindh branch can't get an in-force profile
-- #984 `inky/issue-979`: feat(#979): Pharmacy: cashier over-exposure (suppliers, purchasing, nav)
-- #985 `inky/issue-978`: feat(#978): Pharmacy catalogue review: accept/reject/defer disabled for owner despite pharmacy:catalogue-review
-- #986 `inky/issue-980`: feat(#980): Pharmacy leakage: agency/HR features in pharmacy tenant
-- #987 `inky/pv-followup-247`: fix(pharmacy): restore pharmacist PV review/export and backfill owner branch access (follow-up to #247)
-- #992 `fix/qa-batch1-sehatcart`: fix(qa): cashier dashboard and permissions, login validation and accessibility (batches 1 and 2A)
-- #993 `fix/publish-creates-pack`: fix(pharmacy): publishing a medicine creates its pack size and barcode so stock can be imported (Sev1)
-- #995 `fix/catalogue-edit-review`: fix(pharmacy): catalogue edits go through review (Sev2)
-- #996 `fix/manager-only-campaigns-close`: fix(pharmacy): campaign approval/generation and day close/drawer need manager or owner (Sev2)
-- #998 `fix/counter-cashier-copy`: fix(counter): plain-language copy for cashiers and hide internal tools
-- #1001 `fix/reports-ops-screens`: fix(reports,ops): Reports filters, opening stock, Day close, Settings
-- #1003 `fix/counter-responsive`: fix(pharmacy): counter, prescriptions and inventory responsive layout (QA batch 5)
-- #1005 `fix/vertical-leak-404`: fix(pharmacy): vertical gating in Settings and branded 404 for unknown tenant (QA batch 5)
-- #1008 `codex/linear-mention-dev-139-qa]-sev3]-pharmacy-licence-scans-a` (draft): fix(files): restrict pharmacy licence evidence to admins
-- #1050 `codex/linear-mention-dev-40-sev3]-medicine-reference-non-sale` (draft): fix(pharmacy): derive medicine reference saleability copy
-- #1068 `codex/DEV-322-command-centre-khata` (draft): DEV-322: Preserve command-centre Khata branch context
-- #1072 `codex/DEV-321-counter-patient-entitlements` (draft): DEV-321: Lock counter patient entitlement regression
-- #1116 `codex/DEV-135-supplier-claim-journal` (draft): DEV-135: Preserve supplier-return claim journal posting
-- #1119 `codex/DEV-116-cash-flow-evidence` (draft): DEV-116: Show classification journal evidence in cash flow
-- #1148 `codex/dev-5-recover-20261102` (draft): DEV-5: Check goods-receipt branch before locking the purchase order
-- #1149 `codex/dev-54-recover-20261102` (draft): DEV-54: Match effective flat packs in opening-stock imports
-- #1150 `codex/dev-45-recover-20261102` (draft): DEV-45: Clarify expiry advice failures and exclude production sandbox
-- #1151 `codex/dev-38-recover-20261102` (draft): DEV-38: Restore purchasing returns access for procurement roles
-- #1152 `codex/dev-56-recover-20261102` (draft): DEV-56: Add medicine-name search to prescription capture
-- #1153 `codex/dev-61-recover-20261102` (draft): DEV-61: Add pharmacy report print and PDF action
-- #1156 `codex/dev-59-recover-20261102` (draft): DEV-59: Restore bounded owner expiry advice
-- #1161 `codex/dev-94-recover-20261102` (draft): DEV-94: Add pharmacy PostgreSQL backup and restore drill tooling
-- #1162 `codex/dev-41-recover-20261102` (draft): DEV-41: Restore direct Counter sign-out and remove payment sandbox
-- #1163 `codex/dev-97-recover-20261102` (draft): DEV-97: Gate counter settlement controls by capability
-- #1164 `codex/dev-108-recover-20261102` (draft): DEV-108: Clarify pharmacy access-denial guidance
-- #1165 `codex/dev-96-recover-20261102` (draft): DEV-96: enforce pharmacy record retention periods
-- #1172 `codex/dev-208-local-recovery-20261102` (draft): DEV-208: Harden counter patient denial coverage and refund fixtures
-- #1180 `codex/dev-164-local-recovery-20261102` (draft): DEV-164: Allow grants-only seed without pharmacy admin email
-- #1181 `codex/dev-222-local-recovery-20261102` (draft): DEV-222: Repair recovered pharmacy test fixtures
-- #1192 `codex/dev-314-local-recovery-20261102` (draft): DEV-314: Recheck consent before claimed WhatsApp sends
-- #1193 `codex/dev-200-local-recovery-20261102` (draft): DEV-200: share purchase-order eligibility validation when posting receipts
-- #1247 `codex/linear-mention-dev-607-qa]-sev2]-counter-unassigned-cash` (draft): [Draft] DEV-607: Enforce consistent counter branch admission
-- #1265 `codex/linear-mention-dev-612-qa]-sev3]-security-near-expiry-cs` (draft): [DEV-612] Harden near-expiry CSV against row and formula injection
-- #1362 `codex/dev-731-khata-repayment`: DEV-731: [Sev1] Counter: no way to record a khata repayment
-- #1365 `codex/dev-718-brand-first` (draft): DEV-718: Counter search: brand name not shown in results
-- #1366 `codex/dev-77-landed-profit` (draft): DEV-77: [Pharmacy][Growth] True profit per item with landed cost (bonus units, freight, tax)
-- #1367 `codex/dev-707-quantity-entry` (draft): DEV-707: [QA][Sev3] Counter: quantity box defaults to 1 and can't be cleared to type a new number
-- #1369 `codex/dev-719-keymap-selector` (draft): DEV-719: Counter: Shortcuts keymap select disabled, stuck on Legacy Speed
-- #1371 `codex/dev-720-retain-receipt` (draft): DEV-720: Counter: receipt auto-vanishes after payment
-- #1372 `codex/dev-499-tender-speed` (draft): DEV-499: [Pharmacy][UX][Sev2] Tender speed: prefill cash received, quick-cash buttons, provider buttons, hide CREDIT legacy
-- #1374 `codex/dev-518-label-contrast` (draft): DEV-518: [Pharmacy][UX][Sev4] Small orange section labels fail contrast (2.64:1, need 4.5:1)
-- #1375 `codex/dev-498-counter-layout` (draft): DEV-498: Align pharmacy counter shell with v2 handoff
-- #1376 `codex/dev-622-pharmacist-payments`: DEV-622: [QA][Sev1] Roles: default Pharmacist can't take payment and Cashier can't take payment for an Rx bill, so only the Owner can finish an Rx sale
-- #1377 `codex/dev-629-server-prescription` (draft): DEV-629: [QA][Sev2] Compliance: the server sells prescription-only medicines without a prescription (the check is browser-only)
-- #1378 `codex/dev-636-receipt-details` (draft): DEV-636: [QA][Sev3] Receipt: printed receipt shows developer text and lacks the pharmacy's address, licence number, time and cashier
-- #1379 `codex/dev-504-urdu-foundation` (draft): DEV-504: [Pharmacy][i18n][Sev2] App-wide Urdu/RTL foundation (next-intl, dir, Nastaliq font) starting with the counter
-- #1380 `codex/dev-511-settings-grid` (draft): DEV-511: [Pharmacy][UX][Sev4] Settings page is a narrow column with two thirds of the screen empty
-- #1381 `codex/dev-517-progressive-lines` (draft): DEV-517: [Pharmacy][UX][Sev4] Goods-in / purchase order line slots show every field (14 mobile screens of scrolling)
-- #1382 `codex/dev-575-counter-search`: DEV-575: Sev1 perf: counter scan and search very slow
-- #1384 `codex/dev-635-settled-change` (draft): DEV-635: [QA][Sev3] Counter: change due disappears the moment payment is recorded
-- #1385 `codex/dev-642-opening-cost-basis` (draft): DEV-642: [QA][Sev3] Opening stock import: template "Cost" is per tablet while MRP is per pack, with no plausibility check; dry-run valuation counts rejected rows
-- #1386 `codex/dev-670-report-medicine-picker` (draft): DEV-670: Report 'Find medicine' doesn't search as you type
-- #1388 `codex/dev-728-distributor-expiry` (draft): DEV-728: [Sev2] Expiry: near-expiry list grouped by distributor with "Draft return claim"
-- #1389 `codex/dev-736-account-labels` (draft): DEV-736: [Sev2] Trial balance shows raw account codes (SALES_CLEARING etc.)
-- #1409 `saad/laughing-mendel-vtudno` → `claude/pharmacy-thermal-printer-bridge-6y8j92` (draft): DEV-742: Pharmacy printer settings, thermal bridge integration and test print (stacked on #1412)
-- #1410 `saad/friendly-brahmagupta-y64wba` (draft): DEV-743: Pharmacy card-terminal integration boundary (provider-agnostic seam, mocked tests only)
-- #1412 `claude/pharmacy-thermal-printer-bridge-6y8j92` (draft): DEV-741: Pharmacy thermal receipt print queue and bridge delivery status
-- #1422 `codex/dev-734-goods-in-live-search` (draft): DEV-734: Add live search to goods in
-- #1423 `codex/dev-737-journal-read-projection` (draft): DEV-737: Enrich pharmacy journal read projection
-- #1428 `saad/eloquent-mendel-jhv0et` → `codex/demo-operating-mode`: fix(pharmacy): stock-count variance threshold from owner config only (stacked on #734)
+The inventories in appendices A–D describe `1906b530`. For newer code, inspect [router registration](../../src/server/routers/_app.ts), the [app routes](../../src/app/) and [Prisma schema](../../prisma/schema.prisma). Counts can change with every merge.
 
-### 4-restaurant (35)
-- #7 `improve/ai-growth-g5` → `improve/ai-growth-g1`: WP-G5: campaign engine and POS code redemption
-- #13 `fix/pos-tax-no-profile` → `integration/consolidation-20261019` (draft): fix(pos): fail closed when no tax profile is in effect
-- #20 `improve/fbr-integration` → `integration/consolidation-20261019`: FBR POS integration
-- #21 `fix/qa-restaurant-invites` → `integration/consolidation-20261019`: fix(restaurant): invite roles, tenant invite host, endMinutes 1440, role labels
-- #28 `fix/qa-271` → `integration/consolidation-20261019`: fix(restaurants): comp/void/settlement sev1-sev2 fixes (#271 #272 #273 #274 #275)
-- #141 `codex/fix-407`: fix(#407): [sev2] Restaurant /restaurant/staff can only link existing users; it can't invite a new wa
-- #194 `codex/fix-473`: fix(#473): Restaurant order idempotency replay ignores command type and payload; replay returns the n
-- #198 `codex/fix-534`: fix(#534): Terminal payments: Terminal approvals are validated against the pre-tax bill total
-- #213 `codex/fix-599`: fix(#599): Restaurant: menu publication created with default (empty) channels publishes but POS can't
-- #215 `codex/fix-610`: fix(#610): Restaurant: no seeded role grants floor:manage, so General/Branch Manager can't use Floor 
-- #223 `codex/fix-582`: fix(#582): Restaurant Reports/Insights net sales subtract refunded tax and service charge (regression
-- #262 `codex/fix-556`: fix(#556): Menu import: Approving a line imports variant prices the reviewer cannot see
-- #270 `codex/fix-622`: fix(#622): Restaurant: drawer can be opened on an already-closed business day (open skips the money-d
-- #846 `cloud/issue-447`: fix(#447): [QA][sev2] Restaurant /restaurant/staff can only link existing users; it can't invite a new waiter or manager
-- #854 `cloud/issue-570`: fix(#570): [QA][sev2] Daily close: Unbilled active orders can create unpayable bills after close
-- #857 `cloud/issue-638`: fix(#638): [QA][sev2] Restaurant: back-office order cancel needs orders:manage, which no non-Owner template grants (orders:void ignored)
-- #859 `cloud/issue-662`: fix(#662): [QA][sev2] AI routing: no seeded model prices and a provider-wide $3/$15 fallback make the Anthropic budget ledger wrong (feat/ai-restaurant-growth)
-- #872 `cloud/issue-367`: fix(#367): Order ticket shows live gross service, not the bill's service
-- #879 `cloud/issue-377`: fix(#377): [QA] Restaurant invites can't select general-manager, branch-manager, bar-barista or accountant roles
-- #896 `cloud/issue-463`: fix(#463): [QA][sev3] Restaurant Staff can't invite a new waiter/manager; 'Add staff member' only links existing org users
-- #961 `salvage/comp-permission-368` (draft): fix: Restaurant comp gated on orders:complimentary, add orders:comp (salvage)
-- #966 `salvage/restaurant-day-close` (draft): fix: Restaurant day close net sales with refunds (salvage; likely superseded)
-- #1051 `codex/linear-mention-dev-175-qa]-sev2]-menu-import-approving-a` (draft): fix(menu-import): require review of extracted variant prices
-- #1053 `codex/linear-mention-dev-149-qa]-sev2]-restaurant-menu-publica` (draft): fix(restaurant): resolve all-channel menus at POS
-- #1054 `codex/linear-mention-dev-179-qa]-sev2]-low-stock-rules-low-sto` (draft): fix(restaurant): enforce low-stock branch authorization
-- #1055 `codex/linear-mention-dev-157-qa]-sev2]-restaurant-refund-aware` (draft): fix(restaurant): keep close and rollup refund math aligned
-- #1056 `codex/linear-mention-dev-141-qa]-sev3]-restaurant-demo-seed-he` (draft): fix(restaurant): assign demo head chef to kitchen role
-- #1057 `codex/linear-mention-dev-156-qa]-sev2]-restaurant-sop-evidence` (draft): fix(restaurant): prevent SOP evidence attribution spoofing
-- #1058 `codex/linear-mention-dev-176-qa]-sev2]-offline-pos-modifier-re` (draft): fix(pos): gate offline replay on modifier price changes
-- #1059 `codex/linear-mention-dev-160-qa]-sev2]-restaurant-reports/insig` (draft): fix(restaurant): preserve componentized refund net sales
-- #1063 `codex/linear-mention-dev-174-qa]-sev2]-menu-import-reviewed-fo` (draft): fix(menu-import): reject foreign-currency relabelling at commit
-- #1065 `codex/linear-mention-dev-171-qa]-sev3]-catering-accepted-decim` (draft): fix(catering): report durable decimal scale validation errors
-- #1173 `codex/dev-186-local-recovery-20261102` (draft): DEV-186: Preserve frozen service charge across partial tender settlement
-- #1186 `codex/dev-172-local-recovery-20261102` (draft): DEV-172: Centralize recipe measurement validation
-- #1191 `codex/dev-194-local-recovery-20261102` (draft): DEV-194: recover terminal signature test secret follow-up
-
-### 5-agency (35)
-- #131 `codex/fix-691`: fix(#691): Native non-stock AP invoices, canonical settlements and bounded aging
-- #135 `codex/fix-408`: fix(#408): [sev3] Agency invoices: create form has no tax input (always sends tax 0) and discounts ar
-- #136 `codex/fix-409`: fix(#409): [sev3] Agency invoice list always shows $ even for PKR invoices
-- #137 `codex/fix-419`: fix(#419): [sev2] Agency invoice print/PDF shows DevFathom as the seller instead of the agency
-- #145 `codex/fix-6`: fix(#6): [P3][Auth] Show/hide password toggle is keyboard-unreachable (tabindex="-1") and below min
-- #156 `codex/fix-411`: fix(#411): [sev3] Agency meetings accept an end time before or equal to the start time
-- #157 `codex/fix-421`: fix(#421): [sev3] Agency projects: end date before start date is accepted (tRPC and REST)
-- #158 `codex/fix-422`: fix(#422): [sev3] Agency REST tasks: assignees don't have to be members of the task's project (PATCH 
-- #172 `codex/fix-594`: fix(#594): [sev3] Agency tasks: cross-project move silently unassigns ADMINs who aren't project membe
-- #173 `codex/fix-602`: fix(#602): [sev3] Agency project create is non-atomic: board failure leaves a partial project and ret
-- #180 `recover/followup-410-claude` (draft): recover: track task completedAt so team stats count moves into Done
-- #185 `codex/fix-76`: fix(#76): QA-PERF-A11Y: Keyboard focus is not visibly indicated on 17 screens
-- #225 `codex/fix-584`: fix(#584): Agency invoice 'Paid' status option always fails and silently rolls back (regression)
-- #227 `codex/fix-587`: fix(#587): Agency Finance overview counts posted recurring expenses twice
-- #272 `codex/fix-504`: fix(#504): Agency projects: addMember can demote the last lead
-- #273 `codex/fix-506`: fix(#506): Agency task labels can cross project/board authorization boundaries
-- #275 `codex/fix-508`: fix(#508): Future-dated approved resignations never execute scheduled offboarding
-- #277 `codex/fix-601`: fix(#601): Agency invoice print/PDF hard-codes DevFathom as the seller for every tenant
-- #838 `cloud/issue-435`: fix(#435): [QA][sev2] Agency team: team:setRole is never checked, so an ADMIN denied it can still grant or revoke roles
-- #841 `cloud/issue-440`: fix(#440): [QA][sev2] Agency invoices: Mark paid sets PAID without recording a payment, so the balance is wrong and payment entry is hidden
-- #842 `cloud/issue-441`: fix(#441): [QA][sev2] Agency invoices: invoice number comes from a non-atomic count+1 but is globally unique, so numbers collide
-- #850 `cloud/issue-458`: fix(#458): [QA][sev2] Agency invoice print/PDF shows DevFathom as the seller instead of the agency
-- #863 `cloud/issue-310`: fix(#310): [QA][P3][Auth] Show/hide password toggle is keyboard-unreachable (tabindex="-1") and below minimum target size on both login forms
-- #887 `cloud/issue-438`: fix(#438): [QA][sev3] Agency invoice status dropdown offers transitions the server rejects
-- #888 `cloud/issue-448`: fix(#448): [QA][sev3] Agency invoices: create form has no tax input (always sends tax 0) and discounts aren't supported anywhere
-- #890 `cloud/issue-450`: fix(#450): [QA][sev3] Agency /team/stats counts tasks as completed by updatedAt, so editing an old Done task looks like a new completion
-- #891 `cloud/issue-451`: fix(#451): [QA][sev3] Agency meetings accept an end time before or equal to the start time
-- #897 `cloud/issue-465`: fix(#465): [QA][sev3] Agency team invite reports success even when the invite email fails to send
-- #899 `cloud/issue-542`: fix(#542): [QA][sev3] Agency projects: addMember can demote the last lead
-- #900 `cloud/issue-543`: fix(#543): [QA][sev3] Agency projects: concurrent lead removals or demotions can leave zero leads
-- #906 `cloud/issue-640`: fix(#640): [QA][sev3] API docs advertise PATCH /api/v1/projects/{id} and /clients/{id}, but routes export only GET/DELETE
-- #962 `salvage/agency-projects-idor-456` (draft): fix: Agency REST projects verify clientId/memberIds belong to org (salvage)
-- #1155 `codex/dev-44-recover-20261102` (draft): DEV-44: Restore grouped owner navigation and dismissible onboarding
-- #1178 `codex/dev-166-local-recovery-20261102` (draft): DEV-166: Count invoice payments in Agency monthly revenue
-- #1182 `codex/dev-158-local-recovery-20261102` (draft): DEV-158: cover outstanding partial invoice balances
-
-### 6-hotel (2)
-- #964 `salvage/hotel-p1-p2` (draft): feat(hotel): reservations, front desk, folio ledger, housekeeping, rate plans (salvage)
-- #1006 `fix/sev3-authz-group`: fix(authz): capability checks for patient/consent, hotel setStatus, restaurant growth (Sev3)
-
-### 7-other/infra (21)
-- #56 `docs/dev-onboarding-architecture`: docs: developer onboarding, architecture, auth and roles, testing, contributing
-- #57 `docs/restaurant-guide`: docs: restaurant guide and glossary (PR 3)
-- #58 `docs/agency-guide`: docs: agency guide and glossary
-- #59 `docs/deploy-ops-security`: docs: AWS staging, runbook, environment variables and security overview
-- #96 `fix/pharm-675-integration-20261025` → `improve/pharmacy-accounts-review-20261025` (draft): [HOLD: repair/QA/Security/CI] feat(pharmacy): bounded journal evidence export (#675)
-- #97 `fix/pharm-677-integration-20261025` → `improve/pharmacy-accounts-review-20261025` (draft): [HOLD: repair/QA/Security/CI] feat(pharmacy): bounded cheque maturity evidence (#677)
-- #99 `fix/pharm-674-integration-20261025` → `improve/pharmacy-accounts-review-20261025` (draft): [HOLD: repair/QA/Security/CI] feat(pharmacy): exact account activity bridge (#674)
-- #304 `dependabot/bun/develop/typescript-7.0.2`: chore(deps-dev): bump typescript from 5.9.3 to 7.0.2
-- #305 `dependabot/bun/develop/eslint-10.11.0`: chore(deps-dev): bump eslint from 9.39.5 to 10.11.0
-- #1169 `dependabot/bun/develop/development-5a0671f224`: chore(deps-dev): bump shadcn from 4.22.0 to 4.22.2 in the development group across 1 directory
-- #1225 `saad/beautiful-thompson-7lnuy9`: docs: PR review handoff log (tracking only)
-- #1313 `dependabot/docker/develop/oven/bun-1.4.4-slim`: chore(deps): bump oven/bun from 1.4.3-slim to 1.4.4-slim
-- #1314 `dependabot/docker_compose/docker/livekit/develop/livekit/livekit-server-v1.13.11`: chore(deps): bump livekit/livekit-server from v1.13.10 to v1.13.11 in /docker/livekit
-- #1392 `saad/sweet-keller-o464f5` (draft): DEV-339: Lock Container Apps probe margins against the measured 35.92 s cold start
-- #1393 `saad/gifted-cori-9y0gps` (draft): DEV-341: Fail closed on unreviewed staging deployments
-- #1394 `dependabot/github_actions/develop/actions/setup-node-7`: ci(deps): bump actions/setup-node from 6 to 7
-- #1395 `dependabot/github_actions/develop/actions/github-script-9.0.0`: ci(deps): bump actions/github-script from 8.0.0 to 9.0.0
-- #1396 `dependabot/github_actions/develop/aws-actions/configure-aws-credentials-6.3.0`: ci(deps): bump aws-actions/configure-aws-credentials from 5.1.1 to 6.3.0
-- #1427 `codex/agents-assigned-cloud-runtime` (draft): docs: permit assigned Codex Cloud runtime and conditional memory activation
-- #1431 `dependabot/bun/develop/production-minor-182a2e35ce`: chore(deps): bump the production-minor group across 1 directory with 22 updates
-- #1432 `dependabot/bun/develop/production-patch-7df797a78f`: chore(deps): bump the production-patch group across 1 directory with 21 updates
-
-## Appendix F. Contradictions, gaps and what I couldn't verify
-1. **AI provider (updated 10 Nov):** #1238 replaced the Azure-only path with a routed chain Anthropic → OpenAI → Bedrock. Azure is still in the code as a legacy, explicit-only selector (`AI_PROVIDER=azure`) and the `@ai-sdk/azure` and `@azure/identity` packages are still dependencies. It is never a default or a fallback. Saad ordered Azure removed from all code on 10 Nov 2026; planned for the next Codex batch (DEV-755 / #1437). I did no Azure work.
-2. **#1150:** its title is about expiry advice and the sandbox, but Security's note describes it as payment test mode. Payment sandbox removal is #1162.
-3. **Opening-stock import:** QA says "planned", but the code is live (`pharmacy-owner-import.ts`).
-4. **Duplicate or superseded PRs:** #859 and #140 (model prices; #1238 now seeds prices and SuperAdmin can edit them, so both may be obsolete); #994 merged and folded in #246, so #246, PR J and #984 need checking; #802 is superseded by #1368 (DEV-295).
-5. **Margins:** the code gates them by `reports:financial` only, but the plan includes Manager (own branch).
-6. **Pharmacist template** has both dispense and catalogue-review, which raises a separation-of-duties question.
-7. **"Except enterprises" for Ask Fathom** is ambiguous.
-8. **No code or PR (rechecked 10 Nov):** refund approval by manager/owner PIN, the narcotic flag, per-pharmacy AI credits and WhatsApp limit keys. The per-provider monthly caps ($190/$190/$300) **are** now built (#1238).
-9. **Security:** #864 and #1165 failed review.
-10. **Support sessions (resolved by reading the code):** earlier notes said they aren't impersonation. The code shows they are: the operator acts as a tenant ADMIN user, with full admin read and write rights, audited and with the tenant's admins notified. See 1.8.
-11. **Outbound-effects and demo-restaurant crons** aren't in `vercel.json`; only `/api/platform/jobs/process` (every 5 minutes) is scheduled. I couldn't verify the external scheduler.
-12. **Old PR numbers:** the earlier restaurant, agency and hotel lists used a previous numbering. I remapped them from branch names (#214→#21, #320→#28, #186→#17, #200→#20, #117→#7, #118→#8, #119→#9, #125→#11, #603→#64). Old #115 (G1 growth models) has no exact current PR; the nearest is #963 ("likely superseded"). #1199 (Ask Fathom) doesn't resolve as a PR in this repo.
-13. **Not verified:** whether live third-party services are configured (LiveKit, Ably, wallet, SSO, mail); the QA status of any feature; cross-tenant isolation; the Appendix E section grouping, which is keyword-based.
-14. **Shared core:** rows in 2.x and the agency, restaurant and hotel tables come from earlier per-vertical drafts. I re-checked their paths and procedure names against develop, but I didn't re-read each row's behaviour line by line.
-14b. **Day close (2 Nov note, partly superseded):** section 3 and earlier notes listed day close as a live Sev1 gap. On develop, `closePreview`, `closeDay` and `dailyClose` already enforce `requireCloseAccess` (ADMIN or `pharmacy:close`). The cash drawer (`openDrawer`, `drawerMovement`, `closeDrawer`, `drawerStatus`) still has no role check. Purchasing (41 procedures), marketing (19) and supplier-links (5 of 8) are still bare `protectedProcedure` or `auditedProtectedProcedure` with no role named, which confirms that Sev1 is still open.
-15. **Pharmacist self-signing (corrected 10 Nov after the CTO's check):** the comment on the Owner/Operator role template says grants don't permit self-review or self-signing. A database trigger enforces it (the requester can't decide their own item), but `pharmacy-dispensing.decideReview` doesn't check it in server code, an item can be decided twice, and REFUSE accepts no reason. Sev3.
-16. **Plain-language "who can use it" lines** in sections 3–6 of the plain file were generated from the gate on each cited procedure (`capabilityProcedure`, `adminProcedure`, `protectedProcedure`, plus `require*`/`assert*`/`can()` calls inside the body), mapped to the ready-made role templates in `vertical-catalog.ts`. A role check inside a shared helper (for example `khataScope` or `branchScopeOrForbidden`) isn't always detected, so a row that says "the action itself names no role" may still have a helper-level check.
-17. **Updated 10 Nov: role gaps from item 14b.** The cash drawer (#1086) and purchasing and supplier links (#994) are now gated. Corrected after the CTO's check: catalogue edits are open to any signed-in user (Sev2, #995), and marketing is owner-only, not module-only (#996). `pharmacy-marketing.ts` and `pharmacy-medicine.ts` are unchanged since `47518cbf`.
-18. **#1240 merged with "[Draft]" in its title**, and it was marked ready for review 52 seconds before it merged, with no review and no checks. The counter redesign is on develop even though its PR was titled as a draft; its body says repository typecheck ran out of memory. QA should confirm the counter still behaves as before.
-19. **`platformAIUsage.currentMonth` is a `publicProcedure`.** `readMonthlyAIUsage()` checks the platform session itself and allows SUPER_ADMIN only. CTO-checked 10 Nov: signed-out callers get no data back, but they see an error page instead of a proper "not allowed" response. Sev3.
-20. **Deep-strategy opt-in has no screen.** `organization-admin.setDeepStrategyEnabled` exists but no page calls it.
-21. **Hardware:** live camera view, evidence stills and the acceptance matrix are code and docs only; no device has passed.
-22. **GitHub Actions is off, by Saad's decision (10 Nov 2026)** (`actions/permissions` returns `enabled: false`; all six workflows disabled). Before every merge, lint, typecheck, unit tests, build, Prisma generate and the Docker check run on the AWS worker on the exact final commit. develop fails its own unit tests at `1906b530` (Codex to fix).
+The December corrections cover pharmacy fiscal submissions, access to purchasing and clinical actions, and provider configuration. They establish what the code checks. Live credentials, third-party availability, hardware acceptance, legal approval and rollout to a particular business each need separate evidence.

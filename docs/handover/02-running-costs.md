@@ -2,9 +2,9 @@
 
 > **Repo copy, checked 10 Nov 2026 (PKT).** This file was scanned for secrets, account IDs, IP addresses and login details before committing. After the CTO's review (10 Nov 2026), server names and internal file paths were also removed. Otherwise the content is unchanged from the CTO's draft, including every **TO CONFIRM** item.
 
-**Audience:** investors and a new CTO.  
-**Written:** 2026-11-10 (Asia/Karachi).  
-**Money source of truth for AWS:** Cost Explorer `UnblendedCost`, excluding Credit/Refund/Tax/Upfront/Support record types, queried read-only on 2026-11-10.  
+**Audience:** investors and a new CTO.
+**Written:** 2026-11-10 (Asia/Karachi).
+**Money source of truth for AWS:** Cost Explorer `UnblendedCost`, excluding Credit/Refund/Tax/Upfront/Support record types, queried read-only on 2026-11-10.
 **Rule:** if a number was not measured, it is marked **ESTIMATE** or **TO CONFIRM**.
 
 ---
@@ -100,7 +100,7 @@ Production SuperAdmin Option A plan estimated **~USD 62–68/month** for a dedic
 | Linear | Issue tracker | Plan cost **TO CONFIRM** |
 | Email (Resend/Brevo/SES) | Prod still `capture` | Near USD 0 until live send; SES sandbox |
 | Codex / ChatGPT Pro / Claude seats | Builder tooling | Billed to Saad's seats — **not** customer COGS; amount **TO CONFIRM** |
-| Azure | Forbidden for Ask Fathom / new work | Should be **USD 0** going forward. Azure code removal tracked in DEV-755 / #1437 |
+| Azure | Application support removed in `27b6b0be1` | Confirm actual residual charges against current billing records. |
 
 ---
 
@@ -108,11 +108,11 @@ Production SuperAdmin Option A plan estimated **~USD 62–68/month** for a dedic
 
 Assumptions (explicit):
 
-1. One live pharmacy (Abbasi) on the **shared** production stack today.  
-2. Production + staging Singapore stacks stay always-on as today.  
-3. Develop EC2 stays always-on for engineering.  
-4. QA/agent Spot fleets are **excluded** from pharmacy COGS.  
-5. plansmithy costs are **excluded**.  
+1. One live pharmacy (Abbasi) on the **shared** production stack today.
+2. Production + staging Singapore stacks stay always-on as today.
+3. Develop EC2 stays always-on for engineering.
+4. QA/agent Spot fleets are **excluded** from pharmacy COGS.
+5. plansmithy costs are **excluded**.
 6. Ask Fathom and WhatsApp usage are **add-ons**.
 
 ### 3.1 Shared platform AWS (not per pharmacy)
@@ -139,8 +139,8 @@ Suggested default per-org cap in the plan: **~USD 15 / month** (product decision
 
 ### 3.3 WhatsApp per pharmacy
 
-- Default allowance: **5,000 messages / month** (decided).  
-- **USD cost: TO CONFIRM** from Meta pricing × actual template mix (utility refill vs marketing).  
+- Default allowance: **5,000 messages / month** (decided).
+- **USD cost: TO CONFIRM** from Meta pricing × actual template mix (utility refill vs marketing).
 - Campaigns must not promote drugs (server-side rule decided); that also caps marketing-template exposure.
 
 ### 3.4 Example all-in for one typical pharmacy (**ESTIMATE**)
@@ -158,21 +158,21 @@ This is **not** a pricing recommendation; it is a cost floor for diligence.
 
 ## 4. Cost hygiene actions (no changes made in this pass)
 
-1. Tag or separate accounts for **product** vs **QA/agent** vs **plansmithy** so CE is readable.  
-2. Stop or schedule QA Spot fleets when idle (Nov MTD shows why).  
-3. Confirm AWS credit expiry so net-zero months are not mistaken for zero burn.  
-4. Turn on AWS Budgets for: `ap-southeast-1` product, Bedrock, and account-wide anomaly detection.  
+1. Tag or separate accounts for **product** vs **QA/agent** vs **plansmithy** so CE is readable.
+2. Stop or schedule QA Spot fleets when idle (Nov MTD shows why).
+3. Confirm AWS credit expiry so net-zero months are not mistaken for zero burn.
+4. Turn on AWS Budgets for: `ap-southeast-1` product, Bedrock, and account-wide anomaly detection.
 5. Decide keep-or-retire develop `t4g.medium` vs future min-cost single-box plan (internal min-cost plan) — Saad decision still open in that plan.
 
 ---
 
 ## 5. TO CONFIRM (costs)
 
-1. AWS credit balance and expiry date.  
-2. Full November invoice once the month closes (strip QA regions).  
-3. Anthropic, OpenAI, Meta actual invoices / card statements.  
-4. Cloudflare / GitHub / Linear subscription amounts.  
-5. Exact us-east-1 split: develop EC2 vs plansmithy RDS dollars.  
-6. Whether staging can scale to DesiredCount 0 + stop RDS when idle.  
-7. Meta WhatsApp price per conversation category for Pakistan.  
+1. AWS credit balance and expiry date.
+2. Full November invoice once the month closes (strip QA regions).
+3. Anthropic, OpenAI, Meta actual invoices / card statements.
+4. Cloudflare / GitHub / Linear subscription amounts.
+5. Exact us-east-1 split: develop EC2 vs plansmithy RDS dollars.
+6. Whether staging can scale to DesiredCount 0 + stop RDS when idle.
+7. Meta WhatsApp price per conversation category for Pakistan.
 8. Builder-tool seat costs if investors ask for “total cash burn,” separate from COGS.

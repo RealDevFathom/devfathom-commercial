@@ -2,11 +2,11 @@
 
 > **Repo copy, sanitized 10 Nov 2026 (PKT).** Before this file was committed, identifiers were removed or replaced with placeholders: the AWS account ID, EC2 instance, volume and Elastic IP IDs, the public IP address, the load balancer DNS name, IAM user and role names, Secrets Manager secret names, snapshot names, contact email addresses and personal account names. **A second pass after the CTO's review (10 Nov 2026)** also removed CloudFormation stack names, database and server names, the production image digest, secret name prefixes, every note on where credentials are kept, and an operational MFA note. The CTO holds the unredacted working copy.
 >
-> **Facts corrected 10 Nov 2026 (PKT), after the CTO's review against develop `1906b530`:** `main` branch protection (confirmed, unchanged), GitHub Actions and branch protection on `develop` (both off by Saad's decision of 10 Nov 2026), the state of each workflow, the Bedrock region and profiles, and the Azure code that still exists.
+> **Historical inventory.** Infrastructure observations, costs, ownership and policy decisions below date to November 2026. The December 15 review checked source code at `37c360d24` only. Confirm current settings and obtain approval before changing any account or service.
 
-**Audience:** investors doing technical due diligence, and a new CTO taking over.  
-**Written:** 2026-11-10 (Asia/Karachi).  
-**Sources (read-only):** AWS account inventory + Cost Explorer; internal plan notes; repo `RealDevFathom/devfathom-commercial` (develop tip `1906b530`, 7 Nov 2026); GitHub repo settings read 10 Nov 2026.  
+**Audience:** investors doing technical due diligence, and a new CTO taking over.
+**Written:** 2026-11-10 (Asia/Karachi).
+**Sources (read-only):** AWS account inventory + Cost Explorer; internal plan notes; repo `RealDevFathom/devfathom-commercial` (develop tip `1906b530`, 7 Nov 2026); GitHub repo settings read 10 Nov 2026.
 **Hard rules reflected here:** no secret values or credential locations; Azure is not used for new product work; never touch the separate plansmithy product's server.
 
 ---
@@ -15,9 +15,9 @@
 
 DevFathom runs on **one AWS account**. Customer-facing production (the SuperAdmin console and Abbasi Pharmacie) lives in **Singapore** (`ap-southeast-1`) on containers behind a load balancer, with a small encrypted Postgres database. Day-to-day engineering work and demo sites run on a **separate small server in Virginia** (`us-east-1`) with Caddy for HTTPS. DNS for `devfathom.com` is in **Cloudflare**. Source code is in the private GitHub org **RealDevFathom**. Tickets are in **Linear** (team `DEV`). Passwords and API keys are **not** in this document; the CTO hands the credential inventory over in person.
 
-**Azure is not used for Ask Fathom or new deploys, but Azure code still exists in the repo** (an Azure AI provider, an Azure storage adapter, three Azure packages, and the staging and production deploy workflows, which point only at Azure). **Saad ordered Azure removed from all code on 10 Nov 2026.** The removal is planned for the next Codex batch and tracked as Linear [DEV-755](https://linear.app/devfathom/issue/DEV-755/remove-azure-from-the-codebase-entirely) and GitHub [#1437](https://github.com/RealDevFathom/devfathom-commercial/issues/1437).
+The Azure adapters and production promotion workflow were removed in `27b6b0be1` (DEV-755). The remaining `deploy-staging.yml` runs release checks only.
 
-**GitHub Actions is off, by Saad's decision (10 Nov 2026).** Instead, before every merge the deterministic checks run on the AWS worker on the exact final commit, and nothing merges until they all pass. Deploys are done by hand.
+The repository defines four workflows. Confirm enablement and branch rules with the owner before relying on them. Workflow files alone cannot establish the live GitHub settings.
 
 Live since **2026-10-23 (Asia/Karachi):** `admin.devfathom.com` and `abbasi-pharmacie.devfathom.com`.
 
@@ -82,7 +82,7 @@ Same pattern: ECS service Desired/Running 1, its own ALB, its own RDS (`db.t4g.m
 | Volume | Root EBS volume, **50 GB gp3**, **Encrypted: false** ← security gap |
 | Access pattern | SSM Session Manager; **no SSH keys in this doc** |
 | Edge | Caddy reverse proxy + Let's Encrypt |
-| Deploy | Manual over SSM today. The OIDC + S3 + SSM auto-deploy workflow (`deploy-develop.yml`) **is merged into develop but disabled** (see §2.5) |
+| Deploy | Confirm current configuration and approval with the CTO before changing this environment. |
 
 **Never operate on** the plansmithy server.
 
@@ -94,19 +94,18 @@ Route 53: public hosted zone `staging.devfathom.com` (NS delegated from Cloudfla
 
 Leftover: a staging DNS stack is still present in `me-central-1`; an older, empty me-central environment is noted in plans for cleanup when Saad agrees.
 
-### 2.5 CI/CD and branch protection — verified 2026-11-10
+### 2.5 Workflow definitions and approval boundaries
 
 | Item | State |
 |---|---|
-| GitHub Actions | **Off, by Saad's decision (10 Nov 2026).** All six registered workflows are disabled (`qa`, `image-build`, `deploy-develop`, `deploy-staging`, `promote-production`, and `Pharmacy application tests`) |
-| How code is checked before merge | Before every merge, the deterministic checks run on the AWS worker **on the exact final commit**: lint, typecheck, unit tests, build, Prisma generate and the Docker check. **Nothing merges until they all pass.** develop currently fails its own unit tests at `1906b530`; Codex will fix it |
-| `qa.yml` ("QA gate") | develop's own check workflow, with the **WHA-1125 automated gate** and **WHA-1132 browser gate** jobs. Disabled. It still contains Azure image names, which DEV-755 will remove |
-| `deploy-develop.yml` | **Merged into develop but disabled.** It is set to start after QA gate passes (OIDC + S3 + SSM deploy to the develop server), so it **must stay disabled** |
-| `deploy-staging.yml` | Disabled. Manual-dispatch only, and it **points only at Azure** (retired Azure staging). Not usable for the AWS staging stack |
-| `promote-production.yml` | Disabled. Manual-dispatch only, and it **points only at Azure**. Not usable for AWS production |
-| Real AWS deploys | Done by hand (CodeBuild image + ECS update for Singapore; SSM for develop), only with Saad's go-ahead for production |
-| `main` | **Protection unchanged.** It requires two `verify / …` status checks (`verify / Lint, typecheck and formatting` and `verify / Tests, RLS, build and end-to-end`), but no workflow on `main` produces them (the names come from an old workflow that is no longer there), so a PR into `main` can never pass them and can only be merged by an admin, because admins are exempt from `main`'s protection. Nobody should change this unless Saad decides (CTO-confirmed 10 Nov 2026, 06:08 PKT). `main` currently has four workflow files: `deploy-staging.yml`, `image-build.yml`, `promote-production.yml` and `qa.yml` |
-| `develop` | **Unprotected, by Saad's decision (10 Nov 2026).** The pre-merge checks above are what hold the line |
+| GitHub Actions | The repository defines four workflows. Confirm enablement and branch rules with the owner before relying on them. Workflow files alone cannot establish the live GitHub settings. |
+| Candidate checks | Confirm the results for the exact commit before merge. See [testing and CI](../dev/testing-and-ci.md). |
+| `qa.yml` and `image-build.yml` | Automated and browser gates, and a separate image build. Check trigger and label conditions. |
+| `deploy-develop.yml` | Targets the development environment after qualifying QA runs or manual dispatch. Confirm current authorization before triggering it. |
+| `deploy-staging.yml` | Manual release checks only. The workflow has no deployment job. |
+| AWS deployments | Confirm owner authorization, target and migration plan with the CTO. See [staging](../deploy/aws.md). |
+| `main` | Historical protection included two legacy verify checks. Confirm current required checks with the owner. Escalate missing checks before promotion. |
+| `develop` | Normal work goes through reviewed PRs. The owner must authorize any change to protections. |
 
 ---
 
@@ -116,7 +115,7 @@ Leftover: a staging DNS stack is still present in `me-central-1`; an older, empt
 |---|---|---|---|
 | **AWS** | All product infra | Saad authorizes `aws login` / IAM access. Two automation IAM users have long-lived access keys | Remove/rotate both automation users' access keys on CTO change; review the product IAM roles; prefer SSO/`aws login` for humans; transfer root/account ownership **TO CONFIRM** (billing contact, MFA devices) |
 | **Cloudflare** | DNS for `devfathom.com` (and tenant CNAMEs/A records); optional proxy | **TO CONFIRM** (Saad) | Transfer Cloudflare account ownership; rotate any API tokens (scope **TO CONFIRM**); document zone settings (SSL Full/strict if proxied) |
-| **GitHub org `RealDevFathom`** | Canonical private repo `devfathom-commercial` (default branch `develop`) | **TO CONFIRM** org owners | Transfer org ownership; revoke stale personal access tokens; **never commit tokens**. Actions is off and `develop` is unprotected, both by Saad's decision (10 Nov 2026); `main`'s protection is unchanged (two required `verify / …` checks that no workflow on `main` produces, so only an admin can merge into `main`). See §2.5 |
+| **GitHub org `RealDevFathom`** | Canonical private repo `devfathom-commercial` (default branch `develop`) | **TO CONFIRM** org owners | Transfer org ownership; revoke stale personal access tokens; **never commit tokens**. Confirm workflow and branch protection settings with the owner. See §2.5. |
 | **Linear** | Issue tracking — workspace team **DevFathom** (`DEV`) | Connected to this bot's Linear connector | Transfer workspace admin; rotate bot OAuth |
 | **Anthropic (Claude)** | Ask Fathom first provider (budget cap $190/mo across pharmacies) | **TO CONFIRM** | Rotate the key in the provider console and in AWS; update spend alerts. Production wiring is still `AiProvider=disabled` |
 | **OpenAI** | Ask Fathom second provider (budget cap $190/mo) | **TO CONFIRM** | Same as above |
@@ -125,7 +124,7 @@ Leftover: a staging DNS stack is still present in `me-central-1`; an older, empt
 | **Email (Resend / Brevo / SMTP / SES)** | App email | Production is in **capture** mode (no live send). SES in-region exists but **ProductionAccessEnabled=false** (sandbox) | Decide production sender; move off capture; rotate provider keys |
 | **Payment processors (cards / JazzCash / Easypaisa)** | **TO CONFIRM** — pharmacy POS today is oriented around counter cash / Khata; no live card-processor wiring verified in this pass | n/a | Confirm whether any merchant accounts exist outside the app |
 | **Sentry / other APM** | **TO CONFIRM** if any | | |
-| **Azure** | Not used for Ask Fathom or new deploys. **Azure code still exists on develop:** the Azure AI provider (`src/lib/ai/provider.ts`), the Azure storage adapter (`src/lib/storage.ts`), three packages (`@ai-sdk/azure`, `@azure/identity`, `@azure/storage-blob`), and the staging and production deploy workflows, which point only at Azure. Old migration archives exist in S3 | Must not be used | Do not grant new Azure access for this product. **Saad ordered Azure removed from all code on 10 Nov 2026.** The removal is planned for the next Codex batch and tracked as Linear [DEV-755](https://linear.app/devfathom/issue/DEV-755/remove-azure-from-the-codebase-entirely) and GitHub [#1437](https://github.com/RealDevFathom/devfathom-commercial/issues/1437). |
+| **Azure** | Removed from the application and release workflows by DEV-755. | — | Confirm any historical account costs with the CTO. |
 
 ---
 
@@ -152,7 +151,16 @@ Same pattern as production, plus staging-only entries for: the seed password, a 
 
 None of these may ever go into git, chat or plan files.
 
-**Rotate on handover:** every app secret (new values + app restart/migrate as needed), every third-party API key, every human password, every MFA enrolment, every IAM access key on the two automation IAM users.
+**Credential handover.** Inventory operator accounts, API tokens, session-signing secrets, database credentials and encryption keys separately. Have the account owner authorize any changes. For replaceable credentials, coordinate updates to consumers, verify access and revoke obsolete credentials. Re-enrol MFA and secure recovery codes through the approved channel. Keep secret values out of the evidence.
+
+### 4.4 Key migration
+
+**Keep existing encryption keys available until a separately approved migration and recovery test succeed.** A simple replacement can strand encrypted data. The [platform secret reader](../../src/lib/secret-crypto.ts) and [camera credential reader](../../src/lib/restaurant/camera-credentials.ts) each need the correct key for existing ciphertext.
+
+1. Inventory data encrypted with `PLATFORM_ENCRYPTION_KEY`, `CAMERA_CREDENTIAL_KEY` and any other data-protection keys, including mail tokens and backups. Include signing and offline verification dependencies when a key has more than one use.
+2. Agree on a migration and rollback plan with the CTO and security owner. Protect the old keys and test restoration with a backup before changing production.
+3. Rehearse decryption with the existing key, re-encryption with the replacement, verification of every affected record and rollback in an isolated environment. Coordinate writes and all readers during cutover.
+4. After explicit production approval, migrate the data and verify reads and recovery before retiring a key. Retain controlled access for any backup or retained record that still needs the previous key. Stop and escalate if any dependency remains unverified.
 
 ---
 
@@ -183,14 +191,14 @@ None of these may ever go into git, chat or plan files.
 
 See also the consolidated list in the running-costs and security docs. Infrastructure-specific:
 
-1. Cloudflare account login owner and whether DNS is proxied vs DNS-only per hostname.  
-2. GitHub org owner list.  
-3. develop fails its own unit tests at `1906b530`; Codex will fix it.  
-4. AWS root email, billing alerts, and credit expiry.  
-5. Whether production has been promoted past the Abbasi launch image.  
-6. Develop host: Postgres local vs remote; disk encryption should be turned on for new volumes.  
-7. Owner of the small `ap-east-1` VPN instance and whether to terminate it.  
-8. Cleanup approval for leftover me-central resources.  
-9. Meta Tech Provider / WABA production status.  
-10. Production email sender choice when leaving `capture` mode.  
-11. Azure code removal (DEV-755 / #1437). Until it lands, the staging and production deploy workflows can't deploy to AWS.
+1. Cloudflare account login owner and whether DNS is proxied vs DNS-only per hostname.
+2. GitHub org owner list.
+3. develop fails its own unit tests at `1906b530`; Codex will fix it.
+3. Check QA evidence for the exact release candidate.
+5. Whether production has been promoted past the Abbasi launch image.
+6. Develop host: Postgres local vs remote; disk encryption should be turned on for new volumes.
+7. Owner of the small `ap-east-1` VPN instance and whether to terminate it.
+8. Cleanup approval for leftover me-central resources.
+9. Meta Tech Provider / WABA production status.
+10. Production email sender choice when leaving `capture` mode.
+11. Confirm the owner-approved production release procedure. This inventory provides no deployment authority.

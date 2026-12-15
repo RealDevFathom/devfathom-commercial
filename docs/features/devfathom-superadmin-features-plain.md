@@ -1,14 +1,16 @@
 # DevFathom admin console (SuperAdmin): every feature, in plain words
 
-Last updated 10 November 2026 (PKT). This covers the current development version of DevFathom (develop, as of 7 November 2026, code version `1906b530`). The previous edition covered 1 November. DevFathom serves four kinds of business: **agencies** (studios and firms), **restaurants**, **pharmacies** and **hotels**. All four are run from one DevFathom admin console.
+> **How to use this guide.** The examples describe the November 2026 development version. We checked the corrections below against the December 15 source code (`37c360d24`). Ask the release team which features have passed testing and are enabled for your business.
+>
+> See the [technical edition](devfathom-superadmin-features.md).
 
 **What the labels mean**
-- **Available now**: built and in the current development version. **This doesn't mean testing has finished.**
+- **Available now**: present in the November development snapshot. **This doesn't mean testing has finished.**
 - **New**: added since the 1 November edition.
-- **Built, waiting to be merged**: built and waiting for review (an open pull request).
+- **Built, waiting to be merged**: awaiting review when the inventory was compiled. Check the current pull request before planning work.
 - **Planned, not built yet**: agreed, but not built yet.
 
-**Please note:** the DevFathom admin console hasn't been tested by our QA team yet, and no one has yet checked that one business can never see another business's data. Our examples use businesses in Lahore and across Punjab.
+The examples use businesses in Lahore and across Punjab.
 
 **What's new since 1 November:** AI settings and AI spending in the console, and new pharmacies are now set up so the owner can report side effects from the first day.
 
@@ -52,11 +54,11 @@ For any single customer we can switch a feature on or off, or raise or lower a l
 
 **Setting up each kind of business (Available now).** There are one-click starting setups for restaurants (first branch and brand) and for pharmacies, plus tools to switch hotel properties off and on and to register CCTV cameras for a customer.
 
-**AI on/off and AI provider order (Available now, new).** In the console settings, a SuperAdmin chooses how DevFathom's AI runs. "Auto" tries Claude first, then OpenAI, then Amazon Bedrock if one is down. The SuperAdmin can also force one provider, or switch AI off completely for every customer. They can turn off falling back to the next provider, choose which model is used for quick, standard and deep work, and reset everything to the defaults. Azure is never used by default. Saad ordered Azure removed from all code on 10 Nov 2026; this is planned for the next Codex batch (DEV-755 / #1437). AI also has to be switched on in the server settings before it runs at all. *Example:* Anthropic has an outage on a Friday evening. With fallback on, Ask Fathom at a Lahore pharmacy keeps answering through OpenAI, and nobody at the counter notices.
+**Choosing the AI service (available).** A SuperAdmin can choose automatic routing, force Anthropic, OpenAI or Amazon Bedrock, or disable AI. The selected provider needs working configuration. Platform spending limits apply by provider.
 
 **Monthly AI spending limits and alerts (Available now, new).** Each AI provider has a monthly spending limit, counted in Pakistan time: Claude $190, OpenAI $190 and Amazon Bedrock $300 by default, and a SuperAdmin can change them. A spending panel shows this month's spend for each provider, and only SuperAdmins can see it. Someone who isn't signed in gets no figures at all, but they see a general error page instead of a clear "you're not allowed" message; that's a small fix still to do. SuperAdmins get one alert at 80% and another at 100%. The console also keeps a price list for each model, which a SuperAdmin can correct. *Example:* on 24 November, OpenAI spending reaches $152. Our SuperAdmin gets a "near cap" alert and decides whether to raise the limit before the month ends.
 
-**Planned:** AI-assistant allowances and WhatsApp message allowances per customer, set from the console, and a switch for choosing which AI service is used.
+**Planned allowances.** Giving each customer its own AI credits or WhatsApp message allowance from the console is still planned.
 
 ---
 
@@ -70,4 +72,3 @@ For any single customer we can switch a feature on or off, or raise or lower a l
 **Hotel org created with first property (Available now).** When our team signs up a new hotel customer, the system creates their first property and its manager. It also adds the standard meal plans automatically, so the customer doesn't start from a blank screen. How it works: When SuperAdmin creates a hotel org, it gets a first property, a manager assignment and default meal plans. Who uses it: staff of the business with access to this screen (the code behind this row is a page or shared setting, not a single permission check). Limits: no extra limits beyond the permission check were found in the code for this row. *Example:* A new Lahore hotel account starts with its first property.
 
 **Hotel org template and staging seed (Built, waiting to be merged).** A ready-made hotel setup for new customers, and sample data for demos and testing. This isn't available yet. Work on it was started but is paused and hasn't been reviewed or added to the product. How it works: SuperAdmin hotel template and demo data with hotel roles. Work exists only on a local, unreviewed branch and hotel building is paused (Saad, 22 Oct 15:28 PKT). Nothing is on develop or in an open PR. [/workspace/plan/hotel-build-plan.md M8 fix/hotel-template-seed]. Who uses it: nobody yet, because this is not on the main code line. Limits: it does not work in the live product until the change is merged and released. *Example:* A hotel account template and test data for staging.
-

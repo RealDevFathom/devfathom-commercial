@@ -18,8 +18,8 @@ This is the starting point for all DevFathom documentation. Find the row that de
 - **[product/pharmacy-guide.md](product/pharmacy-guide.md)**: a feature-by-feature guide for pharmacy owners and counter staff, including who is allowed to do what.
 - **[product/glossary.md](product/glossary.md)**: short meanings of the words you will see in the app and in these guides.
 - **[dev/README.md](dev/README.md)**: the developer handbook (architecture, repo map, setup, data model, auth and permissions, branching, migrations and seeds, testing and CI, known issues).
-- **[features/](features/)**: full feature lists for the business app and the SuperAdmin console, with status and code evidence (PRs #1433 and #1434).
-- **[handover/](handover/)**: CTO-owned infrastructure and access, running costs and security summary (PR #1436).
+- Compare the [business guide](features/devfathom-all-features-plain.md) with its [technical edition](features/devfathom-all-features.md), and the [SuperAdmin guide](features/devfathom-superadmin-features-plain.md) with its [technical edition](features/devfathom-superadmin-features.md). Check the snapshot date before relying on feature status.
+- The [CTO handover](handover/README.md) covers infrastructure, access, running costs and security.
 
 ## Coming next
 
@@ -27,9 +27,9 @@ These guides are planned but not written yet:
 
 - **Restaurant guide**: for restaurant owners, managers and cashiers. Older restaurant notes already live in `product/` and will be brought together into this guide.
 - **Agency guide**: for agency owners and staff.
-- **Deploy, operations and security guides**: for the technical team and security reviewers.
+- **Operations and security guides** await CTO approval.
 
-Hotel features are **not** covered by these docs. They are not part of the current product.
+The historical feature inventories include hotel work. Confirm product availability with the owner before making commitments.
 
 ## Older documents
 
