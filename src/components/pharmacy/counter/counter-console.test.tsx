@@ -9625,7 +9625,7 @@ describe('DEV-977B Counter v2 phase 2A: one-step add, quantity and unit on the b
         refetch: mocks.refetch,
       };
       view.rerender(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
-      fireEvent.click(screen.getByRole('button', { name: 'Start next bill' }));
+      startNextBillFromRail();
       expect(startingUnit).toHaveAttribute('aria-checked', 'true');
     }
   );
