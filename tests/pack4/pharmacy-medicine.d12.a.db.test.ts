@@ -476,6 +476,32 @@ describe.skipIf(!databaseUrl)('D12 pharmacy medicine in PostgreSQL', () => {
       });
     }));
 
+  it('publishes whole-pack-only changes in either direction only after review', () =>
+    isolated(async (tx, f) => {
+      const medicineId = f.id('medicine');
+      const published = () => as(tx, f.editor, calls(f).get);
+      expect(await published()).toMatchObject({ id: medicineId, wholePackOnly: false });
+      for (const wholePackOnly of [true, false]) {
+        const edit = await as(tx, f.editor, (api) =>
+          api.proposeCatalogueEdit({ medicineId, changes: { wholePackOnly } })
+        );
+        const queue = await as(tx, f.reviewer, calls(f).catalogueEdits);
+        expect(queue.find((row) => row.id === edit.id)).toMatchObject({
+          medicineId,
+          status: 'PENDING',
+          ownEdit: false,
+          stale: false,
+          changes: { wholePackOnly },
+        });
+        expect(await published()).toMatchObject({ wholePackOnly: !wholePackOnly });
+        const decision = await as(tx, f.reviewer, (api) =>
+          api.decideCatalogueEdit({ editId: edit.id, decision: 'APPROVE' })
+        );
+        expect(decision).toMatchObject({ id: edit.id, status: 'APPROVED' });
+        expect(await published()).toMatchObject({ id: medicineId, wholePackOnly });
+      }
+    }));
+
   it('does not create a duplicate draft when the same registration is saved twice', () =>
     isolated(async (tx, f) => {
       await as(tx, f.editor, calls(f).addMedicineDraft);

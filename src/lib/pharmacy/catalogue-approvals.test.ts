@@ -163,6 +163,33 @@ describe('DEV-766 durable catalogue approvals', () => {
     });
     expect(f.raw.medicine.updateMany).not.toHaveBeenCalled();
   });
+  it.each([true, false])(
+    'stages an explicit whole-pack setting of %s without a rename',
+    async (wholePackOnly) => {
+      const f = fixture();
+      await submitCatalogueEdit(f.db, scope, 'medicine', { wholePackOnly });
+      expect(f.raw.pharmacyCatalogueEdit.create).toHaveBeenCalledWith({
+        data: {
+          medicineId: 'medicine',
+          editorId: scope.actorId,
+          changes: { wholePackOnly },
+          expectedUpdatedAt: timestamp,
+        },
+      });
+      expect(f.raw.medicine.updateMany).not.toHaveBeenCalled();
+    }
+  );
+  it.each(['false', 'true', 1, null])(
+    'refuses a non-boolean whole-pack setting of %s',
+    async (wholePackOnly) => {
+      const f = fixture();
+      await expect(
+        submitCatalogueEdit(f.db, scope, 'medicine', { wholePackOnly })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(f.raw.pharmacyCatalogueEdit.create).not.toHaveBeenCalled();
+      expect(f.raw.medicine.updateMany).not.toHaveBeenCalled();
+    }
+  );
   it('applies an edit and records an audit atomically for a different reviewer', async () => {
     const f = fixture();
     await expect(

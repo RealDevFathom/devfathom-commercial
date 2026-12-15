@@ -19,6 +19,7 @@ const nullableText = (max: number) => z.string().trim().max(max).nullable().opti
 export const catalogueChanges = z
   .object({
     productName: z.string().trim().min(1).max(300).optional(),
+    wholePackOnly: z.boolean().optional(),
     brandName: nullableText(300),
     manufacturer: nullableText(300),
     marketingAuthorizationHolder: nullableText(300),
