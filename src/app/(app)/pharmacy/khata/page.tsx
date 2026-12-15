@@ -290,7 +290,7 @@ export default async function KhataPage({
                           <>
                             <Link
                               className={linkClass}
-                              href={`/pharmacy/counter?${new URLSearchParams({ branchId })}`}
+                              href={`/pharmacy/counter?${new URLSearchParams({ branchId, khataAccountId: a.id })}`}
                               aria-label={`Collect payment from ${a.displayName} at the counter`}
                             >
                               Collect payment

@@ -1981,13 +1981,21 @@ export const pharmacySalesRouter = router({
   // K4 (DEV-731): the counter's khata repayment picker. Not tied to a sale: the
   // customer walks in to pay down the account, so any active account of the branch.
   khataPaymentAccounts: protectedProcedure
-    .input(z.object({ branchId, query: z.string().trim().max(100).default('') }).strict())
+    .input(
+      z
+        .object({
+          branchId,
+          query: z.string().trim().max(100).default(''),
+          familyAccountId: z.string().trim().min(1).max(128).optional(),
+        })
+        .strict()
+    )
     .query(async ({ ctx, input }) => {
       const scope = await khataScope(ctx, input.branchId, 'read');
       return ctx.db.$transaction(async (tx) => {
         const db = txDb(tx);
         await bindKhataBranch(db, scope);
-        return searchKhataRepaymentAccounts(db, scope, input.query);
+        return searchKhataRepaymentAccounts(db, scope, input.query, input.familyAccountId);
       });
     }),
   // K4 (DEV-731): receive a khata repayment at the counter. Counter (write) access only;

@@ -23,6 +23,7 @@ import { trpc } from '@/lib/trpc';
 
 type Props = {
   branchId: string;
+  initialFamilyAccountId?: string;
   organizationId: string;
   accountId: string;
   deviceId: () => string;
@@ -88,7 +89,7 @@ const selectClass =
 
 /** K4 (DEV-731): receive money against a khata account, outside any bill. */
 export function CounterKhataPaymentPanel(props: Props) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(Boolean(props.initialFamilyAccountId));
   const session = useKhataPaymentSession();
   return (
     <>
@@ -127,13 +128,14 @@ export function KhataPaymentForm({
   accountId,
   deviceId,
   businessDate,
+  initialFamilyAccountId,
   session: parentSession,
 }: Props & { session?: KhataPaymentSession }) {
   const localSession = useKhataPaymentSession();
   const { attemptRef, slip, setSlip, pending, setPending } = parentSession ?? localSession;
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query.trim());
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialFamilyAccountId ?? null);
   const [amount, setAmount] = useState('');
   const [tender, setTender] = useState<Tender>('CASH');
   const [payerReference, setPayerReference] = useState('');
@@ -145,6 +147,10 @@ export function KhataPaymentForm({
   const accounts = trpc.pharmacySales.khataPaymentAccounts.useQuery({
     branchId,
     query: deferredQuery,
+    // A family reached from the ledger may be outside the default 20 results.
+    ...(!deferredQuery && initialFamilyAccountId && selectedId === initialFamilyAccountId
+      ? { familyAccountId: initialFamilyAccountId }
+      : {}),
   });
   const drawer = trpc.pharmacySales.drawerStatus.useQuery({ branchId, deviceId: deviceId() });
   const record = trpc.pharmacySales.recordKhataPayment.useMutation();

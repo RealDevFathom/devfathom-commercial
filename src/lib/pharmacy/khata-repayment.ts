@@ -89,7 +89,8 @@ function repaymentIdentity(scope: FamilyKhataScope, idempotencyKey: string) {
 export async function searchKhataRepaymentAccounts(
   db: ScopedDb,
   scope: FamilyKhataScope,
-  query: string
+  query: string,
+  familyAccountId?: string
 ) {
   const term = query.trim();
   const accounts = await db.pharmacyFamilyAccount.findMany({
@@ -97,6 +98,7 @@ export async function searchKhataRepaymentAccounts(
       organizationId: scope.organizationId,
       branchId: scope.branchId,
       active: true,
+      ...(familyAccountId ? { id: familyAccountId } : {}),
       ...(term
         ? {
             OR: [
