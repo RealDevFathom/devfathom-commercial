@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -42,12 +42,11 @@ vi.mock('@/lib/trpc', () => ({
   },
 }));
 
-import { NotificationBell } from './topbar';
+import { NotificationBell, WorkspaceBrandLink } from './topbar';
 
 beforeEach(() => {
   vi.clearAllMocks();
-  // An Agency package licenses `hr`, which is the module `team.getNotifications`
-  // gates on. Pharmacy packages do not — that is WHA-1207.
+  // Shell notifications remain available with or without an HR entitlement.
   mocks.enabledModules = ['hr'];
   mocks.teamQuery.mockReturnValue({ data: [] });
   mocks.restaurantQuery.mockReturnValue({ data: { items: [] } });
@@ -58,6 +57,24 @@ beforeEach(() => {
 });
 
 describe('NotificationBell vertical routing', () => {
+  // DEV-1005: the pharmacy counter (a touch screen) asks for the 44px target; every other
+  // bar keeps the compact 36px bell.
+  it.each(['AGENCY', 'RESTAURANT'] as const)(
+    'keeps the %s bell compact unless a touch target is asked for',
+    (vertical) => {
+      mocks.vertical = vertical;
+      mocks.teamQuery.mockReturnValue({ data: [] });
+      mocks.restaurantQuery.mockReturnValue({ data: { items: [] } });
+      const view = render(<NotificationBell />);
+      expect(screen.getByRole('button', { name: 'Notifications' })).toHaveClass('h-9', 'w-9');
+      expect(screen.getByRole('button', { name: 'Notifications' })).not.toHaveClass('size-11');
+      view.unmount();
+      render(<NotificationBell touchTarget />);
+      expect(screen.getByRole('button', { name: 'Notifications' })).toHaveClass('size-11');
+      expect(screen.getByRole('button', { name: 'Notifications' })).not.toHaveClass('h-9');
+    }
+  );
+
   it('uses only Agency team notification procedures for an Agency tenant', () => {
     mocks.vertical = 'AGENCY';
     const markRead = vi.fn();
@@ -89,6 +106,64 @@ describe('NotificationBell vertical routing', () => {
     expect(mocks.restaurantMarkRead).not.toHaveBeenCalled();
     expect(mocks.restaurantMarkAllRead).not.toHaveBeenCalled();
   });
+
+  it('offers a notification’s internal link and marks it read when selected', () => {
+    mocks.vertical = 'AGENCY';
+    const markRead = vi.fn();
+    mocks.teamMarkRead.mockReturnValue({ mutate: markRead });
+    mocks.teamQuery.mockReturnValue({
+      data: [
+        {
+          id: 'linked',
+          title: 'Open your work',
+          message: 'A new update is ready.',
+          type: 'test_update',
+          entityType: 'Link',
+          entityId: '/tasks?view=mine',
+          createdAt: new Date(),
+          isRead: false,
+        },
+      ],
+    });
+
+    render(<NotificationBell />);
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications, 1 unread' }));
+    const link = screen.getByRole('link', { name: /Open your work/ });
+    expect(link).toHaveAttribute('href', '/tasks?view=mine');
+    // The destination is asserted above; jsdom cannot perform the navigation.
+    link.addEventListener('click', (event) => event.preventDefault(), { once: true });
+    fireEvent.click(link);
+    expect(markRead).toHaveBeenCalledExactlyOnceWith({ id: 'linked' });
+    expect(screen.queryByRole('link', { name: /Open your work/ })).not.toBeInTheDocument();
+  });
+
+  it.each(['https://example.test/updates', '//example.test/updates', '/\\example.test/updates'])(
+    'keeps unsupported destinations as mark-read buttons (%s)',
+    async (entityId) => {
+      mocks.vertical = 'AGENCY';
+      mocks.teamQuery.mockReturnValue({
+        data: [
+          {
+            id: 'unlinked',
+            title: 'Read an update',
+            message: 'A new update is ready.',
+            entityType: 'Link',
+            entityId,
+            createdAt: new Date(),
+            isRead: false,
+          },
+        ],
+      });
+
+      render(<NotificationBell />);
+      fireEvent.click(screen.getByRole('button', { name: 'Notifications, 1 unread' }));
+      // The popover positions itself first, so it becomes visible a moment after opening.
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: /Read an update/ })).toBeVisible()
+      );
+      expect(screen.queryByRole('link', { name: /Read an update/ })).not.toBeInTheDocument();
+    }
+  );
 
   it('uses only Restaurant procedures and maps body into the existing bell UI', () => {
     mocks.vertical = 'RESTAURANT';
@@ -173,15 +248,12 @@ describe('Restaurant notification bell when the poll is denied', () => {
 });
 
 /**
- * WHA-1207 — every non-Restaurant vertical falls through to the shared team
- * bell, and `team.getNotifications` gates on the `hr` module (PROCEDURE_MODULES).
- * A pharmacy package does not license `hr`, so on every page load the bell used
- * to fire a call the server answers 403 and then render a bare empty bell.
- *
- * UX rule 17: a 403 is definitive. Don't issue it, and say what happened plus
- * the next step instead of an empty inbox that silently never fills.
+ * WHA-305 — every non-Restaurant vertical uses the shared team bell. Its
+ * personal notification procedures are available without HR; keep client
+ * polling and read actions aligned with the server's exact-path exception.
+ * A server-side denial must still override any cached notification data.
  */
-describe('Team notification bell when the package does not license notifications', () => {
+describe('Team notification bell without an HR entitlement', () => {
   beforeEach(() => {
     mocks.vertical = 'PHARMACY';
     // A pharmacy package: pharmacy modules, no `hr`.
@@ -189,40 +261,42 @@ describe('Team notification bell when the package does not license notifications
     mocks.teamQuery.mockReturnValue({ data: undefined, error: null });
   });
 
-  it('never issues the denied query on an unlicensed workspace', () => {
+  it('polls for personal notifications when HR is absent', () => {
     render(<NotificationBell />);
 
     expect(mocks.teamQuery).toHaveBeenCalledOnce();
-    // `enabled: false` is what keeps this off the wire entirely — not even the
-    // single attempt `retryQuery` would otherwise allow.
-    expect(mocks.teamQuery).toHaveBeenCalledWith(undefined, { enabled: false });
+    expect(mocks.teamQuery).toHaveBeenCalledWith(undefined, { enabled: true });
     // The Restaurant bell must stay untouched: this is the shared fallback path.
     expect(mocks.restaurantQuery).not.toHaveBeenCalled();
   });
 
-  it('shows one quiet state naming the cause and the next step', () => {
+  it('shows the ordinary empty inbox when HR is absent', () => {
     render(<NotificationBell />);
     fireEvent.click(screen.getByRole('button', { name: 'Notifications' }));
 
+    expect(screen.getByText('No notifications')).toBeInTheDocument();
     expect(
-      screen.getByText('Notifications are not part of this workspace’s plan')
-    ).toBeInTheDocument();
+      screen.queryByText('Notifications are not part of this workspace’s plan')
+    ).not.toBeInTheDocument();
     expect(
-      screen.getByText('Ask your platform administrator to enable the HR module.')
-    ).toBeInTheDocument();
-    expect(screen.queryByText('No notifications')).not.toBeInTheDocument();
+      screen.queryByText('Ask your platform administrator to enable the HR module.')
+    ).not.toBeInTheDocument();
     // Nothing to act on: no unread badge, no "Mark all read".
     expect(screen.queryByRole('button', { name: 'Mark all read' })).not.toBeInTheDocument();
   });
 
-  it('still polls and renders normally when the package does license `hr`', () => {
-    mocks.enabledModules = ['pharmacy-core', 'hr'];
+  it.each([false, true])('renders and marks notifications read with HR enabled=%s', (hasHr) => {
+    if (hasHr) mocks.enabledModules.push('hr');
+    const markRead = vi.fn();
+    const markAllRead = vi.fn();
+    mocks.teamMarkRead.mockReturnValue({ mutate: markRead });
+    mocks.teamMarkAllRead.mockReturnValue({ mutate: markAllRead });
     mocks.teamQuery.mockReturnValue({
       data: [
         {
           id: 'team-1',
-          title: 'Licensed update',
-          message: 'Body of a licensed notification',
+          title: 'Personal update',
+          message: 'Body of a personal notification',
           createdAt: new Date(),
           isRead: false,
         },
@@ -234,16 +308,29 @@ describe('Team notification bell when the package does not license notifications
     fireEvent.click(screen.getByRole('button', { name: 'Notifications, 1 unread' }));
 
     expect(mocks.teamQuery).toHaveBeenCalledWith(undefined, { enabled: true });
-    expect(screen.getByText('Body of a licensed notification')).toBeInTheDocument();
+    expect(screen.getByText('Body of a personal notification')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Personal update'));
+    fireEvent.click(screen.getByRole('button', { name: 'Mark all read' }));
+    expect(markRead).toHaveBeenCalledExactlyOnceWith({ id: 'team-1' });
+    expect(markAllRead).toHaveBeenCalledExactlyOnceWith();
+    expect(mocks.restaurantQuery).not.toHaveBeenCalled();
     expect(
       screen.queryByText('Notifications are not part of this workspace’s plan')
     ).not.toBeInTheDocument();
   });
 
-  it('honours a server denial even if the resolved entitlements claim the licence', () => {
-    mocks.enabledModules = ['pharmacy-core', 'hr'];
+  it.each([false, true])('honours a server denial with HR enabled=%s', (hasHr) => {
+    if (hasHr) mocks.enabledModules.push('hr');
     mocks.teamQuery.mockReturnValue({
-      data: undefined,
+      data: [
+        {
+          id: 'cached-1',
+          title: 'Cached notification',
+          message: 'Cached body',
+          createdAt: new Date(),
+          isRead: false,
+        },
+      ],
       error: { data: { code: 'FORBIDDEN' } },
     });
 
@@ -254,9 +341,12 @@ describe('Team notification bell when the package does not license notifications
       screen.getByText('Notifications are not part of this workspace’s plan')
     ).toBeInTheDocument();
     expect(screen.queryByText('No notifications')).not.toBeInTheDocument();
+    expect(screen.queryByText('Cached notification')).not.toBeInTheDocument();
+    expect(screen.queryByText('Cached body')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Mark all read' })).not.toBeInTheDocument();
   });
 
-  it('does not mistake a non-authorization failure for an unlicensed package', () => {
+  it('does not mistake a non-authorization failure for a permission denial', () => {
     mocks.enabledModules = ['pharmacy-core', 'hr'];
     mocks.teamQuery.mockReturnValue({
       data: undefined,
@@ -270,5 +360,74 @@ describe('Team notification bell when the package does not license notifications
     expect(
       screen.queryByText('Notifications are not part of this workspace’s plan')
     ).not.toBeInTheDocument();
+  });
+});
+
+/** DEV QA pack 12 (12.01): the bell panel closes like every other popover. */
+describe('Notifications panel behaves like a popover', () => {
+  beforeEach(() => {
+    mocks.vertical = 'PHARMACY';
+    mocks.enabledModules = ['pharmacy-core', 'hr'];
+    mocks.teamQuery.mockReturnValue({ data: [], error: null });
+  });
+
+  it('closes on Escape and returns focus to the bell', async () => {
+    render(<NotificationBell />);
+    const bell = screen.getByRole('button', { name: 'Notifications' });
+    fireEvent.click(bell);
+    expect(screen.getByText('No notifications')).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    });
+    await waitFor(() => expect(screen.queryByText('No notifications')).not.toBeInTheDocument());
+    await waitFor(() => expect(bell).toHaveFocus());
+  });
+
+  it('closes on a press outside the panel', async () => {
+    render(
+      <div>
+        <button type="button">Elsewhere</button>
+        <NotificationBell />
+      </div>
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications' }));
+    expect(screen.getByText('No notifications')).toBeInTheDocument();
+    const outside = screen.getByRole('button', { name: 'Elsewhere' });
+    await act(async () => {
+      fireEvent.pointerDown(outside);
+      fireEvent.mouseDown(outside);
+      fireEvent.pointerUp(outside);
+      fireEvent.mouseUp(outside);
+      fireEvent.click(outside);
+    });
+    await waitFor(() => expect(screen.queryByText('No notifications')).not.toBeInTheDocument());
+  });
+
+  it('is 44px in the pharmacy workspace by default and stays compact elsewhere', () => {
+    const view = render(<NotificationBell />);
+    expect(screen.getByRole('button', { name: 'Notifications' })).toHaveClass('size-11');
+    view.unmount();
+    mocks.vertical = 'HOSPITALITY';
+    render(<NotificationBell />);
+    expect(screen.getByRole('button', { name: 'Notifications' })).toHaveClass('h-9', 'w-9');
+  });
+});
+
+describe('Workspace label under the logo (QA pack 12)', () => {
+  it.each([
+    ['PHARMACY', 'Pharmacy workspace'],
+    ['AGENCY', 'Company workspace'],
+    ['RESTAURANT', 'Company workspace'],
+    ['HOSPITALITY', 'Company workspace'],
+  ])('is vertical-aware: %s shows %s', (vertical, label) => {
+    mocks.vertical = vertical;
+    render(<WorkspaceBrandLink />);
+    expect(screen.getByText(label)).toBeInTheDocument();
+  });
+
+  it('lets a screen set its own label', () => {
+    mocks.vertical = 'PHARMACY';
+    render(<WorkspaceBrandLink subtitle="Counter" />);
+    expect(screen.getByText('Counter')).toBeInTheDocument();
   });
 });

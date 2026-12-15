@@ -1,10 +1,11 @@
-import { render, screen, cleanup } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 const mocks = vi.hoisted(() => ({ repeatPurchasing: vi.fn(), branches: vi.fn() }));
-vi.mock('@/server/trpc', () => ({ createTRPCContext: vi.fn().mockResolvedValue({}) }));
+const ctx = vi.hoisted(() => ({ organization: { timezone: 'UTC' } as { timezone: string } }));
+vi.mock('@/server/trpc', () => ({ createTRPCContext: vi.fn(async () => ctx) }));
 vi.mock('@/server/routers/pharmacy-reports', () => ({
   pharmacyReportsRouter: { createCaller: () => mocks },
 }));
@@ -21,7 +22,10 @@ beforeEach(() => {
   mocks.repeatPurchasing.mockResolvedValue(empty);
   mocks.branches.mockResolvedValue({ branches: [{ id: 'b1', name: 'Main' }] });
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  ctx.organization.timezone = 'UTC';
+});
 describe('repeat purchasing page', () => {
   it('shows unavailable denominators, anonymous coverage and observation limits', async () => {
     render(await Page({ searchParams: Promise.resolve({}) }));
@@ -49,11 +53,82 @@ describe('repeat purchasing page', () => {
       asOf: query.asOf,
       branchId: 'b1',
     });
-    expect(screen.getByLabelText('As-of cutoff (ISO UTC)')).toHaveValue(query.asOf);
+    expect(screen.getByLabelText('As-of cutoff (UTC)')).toHaveValue('2026-05-01T00:00');
     expect(screen.getByRole('button', { name: 'Apply cohort window' })).toHaveAttribute(
       'type',
       'submit'
     );
+  });
+  it('takes the cutoff from a date-time picker and shows it in words, never raw ISO', async () => {
+    render(
+      await Page({
+        searchParams: Promise.resolve({
+          asOf: '2026-05-01T09:30',
+          from: '2026-01-01',
+          to: '2026-01-31',
+        }),
+      })
+    );
+    expect(mocks.repeatPurchasing).toHaveBeenCalledWith({
+      from: '2026-01-01',
+      to: '2026-01-31',
+      asOf: '2026-05-01T09:30:00Z',
+    });
+    const cutoff = screen.getByLabelText('As-of cutoff (UTC)');
+    expect(cutoff).toHaveAttribute('type', 'datetime-local');
+    expect(cutoff).toHaveValue('2026-05-01T09:30');
+    expect(screen.getByText(/Frozen cutoff: 1 May 2026, 12:00 AM UTC\./)).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/);
+  });
+  it('reads the picked cutoff and shows times in the organization time zone', async () => {
+    ctx.organization.timezone = 'Asia/Karachi';
+    mocks.repeatPurchasing.mockResolvedValue({
+      ...empty,
+      asOf: '2026-05-01T04:30:00.000Z',
+      earliestObservedAt: '2026-01-01T19:30:00.000Z',
+    });
+    render(
+      await Page({
+        searchParams: Promise.resolve({
+          asOf: '2026-05-01T09:30',
+          from: '2026-01-01',
+          to: '2026-01-31',
+        }),
+      })
+    );
+    expect(mocks.repeatPurchasing).toHaveBeenCalledWith({
+      from: '2026-01-01',
+      to: '2026-01-31',
+      asOf: '2026-05-01T04:30:00Z',
+    });
+    expect(screen.getByLabelText('As-of cutoff (PKT)')).toHaveValue('2026-05-01T09:30');
+    expect(screen.getByText(/Frozen cutoff: 1 May 2026, 9:30 AM PKT\./)).toBeInTheDocument();
+    expect(screen.getByText(/2 Jan 2026, 12:30 AM PKT/)).toBeInTheDocument();
+  });
+  it.each([
+    ['2026-10-25T00:30:00Z', '2026-10-25T01:30', '2026-10-25T00:30:00Z'],
+    ['2026-10-25T01:30:42.123Z', '2026-10-25T01:30', '2026-10-25T01:30:42.123Z'],
+    ['2026-10-25T02:30:00Z', '2026-10-25T02:30', '2026-10-25T00:30:00Z'],
+  ])('resubmits a London cutoff of %s displayed as %s', async (original, displayed, expected) => {
+    ctx.organization.timezone = 'Europe/London';
+    const from = '2026-08-01';
+    const to = '2026-08-31';
+    render(await Page({ searchParams: Promise.resolve({ from, to, asOf: original }) }));
+    const cutoff = screen.getByLabelText<HTMLInputElement>('As-of cutoff (Europe/London)');
+    expect(cutoff).toHaveValue(displayed);
+    const form = cutoff.form!;
+    const picked = '2026-10-25T01:30';
+    if (displayed !== picked) fireEvent.change(cutoff, { target: { value: picked } });
+    const submitted = new FormData(form);
+    expect(submitted.get('asOf')).toBe(picked);
+    const query: Record<string, string> = {};
+    submitted.forEach((value, key) => {
+      if (typeof value === 'string') query[key] = value;
+    });
+    cleanup();
+    mocks.repeatPurchasing.mockClear();
+    render(await Page({ searchParams: Promise.resolve(query) }));
+    expect(mocks.repeatPurchasing).toHaveBeenCalledExactlyOnceWith({ from, to, asOf: expected });
   });
   it('shows loaded eligible, repeated and immature counts', async () => {
     mocks.repeatPurchasing.mockResolvedValue({
@@ -71,7 +146,7 @@ describe('repeat purchasing page', () => {
       mocks.repeatPurchasing.mockRejectedValue(new TRPCError({ code }));
       render(await Page({ searchParams: Promise.resolve({}) }));
       expect(screen.getByRole('alert')).toBeInTheDocument();
-      expect(screen.getByRole('option', { name: 'Main' })).toBeInTheDocument();
+      expect(screen.getByRole('option', { hidden: true, name: 'Main' })).toBeInTheDocument();
       expect(screen.queryByText('Identity coverage')).not.toBeInTheDocument();
     }
   );
@@ -95,10 +170,12 @@ describe('repeat purchasing page', () => {
     expect(alert).not.toHaveTextContent(/10,000 receipts|1,000 details|timeout|timed out/i);
     expect(html).not.toContain(message);
     expect(screen.getByLabelText('Enrollment from (UTC)')).toHaveValue(query.from);
-    expect(screen.getByLabelText('Enrollment through (UTC)')).toHaveValue(query.to);
-    expect(screen.getByLabelText('As-of cutoff (ISO UTC)')).toHaveValue(query.asOf);
+    const endDate = screen.getByLabelText('To (included)');
+    expect(endDate).toHaveValue(query.to);
+    expect(endDate).toHaveAccessibleDescription(/Enrollment dates use UTC/);
+    expect(screen.getByLabelText('As-of cutoff (UTC)')).toHaveValue('2026-05-01T00:00');
     expect(screen.getByLabelText('Selected authorized branches')).toHaveValue(query.branch);
-    expect(screen.getByRole('option', { name: 'Main' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { hidden: true, name: 'Main' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Apply cohort window' })).toBeEnabled();
     expect(screen.queryByText('Identity coverage')).not.toBeInTheDocument();
     expect(screen.queryByText('Fully elapsed follow-up')).not.toBeInTheDocument();
@@ -111,8 +188,9 @@ describe('repeat purchasing page', () => {
     expect(screen.queryByText('Identity coverage')).not.toBeInTheDocument();
   });
   it('provides meaningful loading state without animated dependency', () => {
-    render(<Loading />);
-    expect(screen.getByRole('main')).toHaveAttribute('aria-busy', 'true');
+    const { container } = render(<Loading />);
+    expect(screen.queryByRole('main')).not.toBeInTheDocument();
+    expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
     expect(screen.getByRole('status')).toHaveTextContent('Checking complete follow-up');
   });
 });

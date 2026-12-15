@@ -11,15 +11,19 @@ export default function SsoCompletePage() {
 
   useEffect(() => {
     let active = true;
-    void signIn('enterprise', { redirect: false }).then((result) => {
-      if (!active) return;
-      if (result?.error) {
-        setError('The enterprise sign-in ticket is invalid or expired. Start again.');
-        return;
-      }
-      router.replace('/dashboard');
-      router.refresh();
-    });
+    void signIn('enterprise', { redirect: false })
+      .then((result) => {
+        if (!active) return;
+        if (!result || result.error) {
+          setError('The enterprise sign-in ticket is invalid or expired. Start again.');
+          return;
+        }
+        router.replace('/dashboard?landing=1');
+        router.refresh();
+      })
+      .catch(() => {
+        if (active) setError('The enterprise sign-in ticket is invalid or expired. Start again.');
+      });
     return () => {
       active = false;
     };
@@ -35,7 +39,7 @@ export default function SsoCompletePage() {
             <p className="mt-3 text-sm leading-6 text-text-muted">{error}</p>
             <a
               href="/login"
-              className="mt-6 inline-flex h-10 items-center bg-abyss-900 px-4 text-xs font-semibold text-paper-white"
+              className="mt-6 inline-flex h-10 items-center rounded-control bg-primary px-4 text-xs font-semibold text-primary-foreground"
             >
               Return to sign in
             </a>

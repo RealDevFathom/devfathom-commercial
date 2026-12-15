@@ -15,7 +15,7 @@ import { enrollDevice } from '@/lib/restaurant/devices';
 import { closeDrawerSession, openDrawerSession } from '@/lib/restaurant/drawer-sessions';
 import { addItem, advanceItem, closeOrder, openOrder, sendOrder } from '@/lib/restaurant/orders';
 import { refundTender } from '@/lib/restaurant/refunds';
-import { publishTaxProfile } from '@/lib/restaurant/tax-publication';
+import { initializeDemoTaxProfile } from '@/lib/restaurant/tax-publication';
 import { applyTender, type ApplyTenderResult } from '@/lib/restaurant/tenders';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { buildEffectiveMenu } from '@/server/routers/restaurant-menus';
@@ -255,7 +255,7 @@ export async function seedDemoRestaurantHistory(
         })
       )
       .digest('hex');
-    const publishedTax = await publishTaxProfile(db as unknown as Prisma.TransactionClient, {
+    const publishedTax = await initializeDemoTaxProfile(db, {
       organizationId: seed.identity.organizationId,
       branchId,
       effectiveFrom: taxEffectiveFrom,
@@ -270,7 +270,6 @@ export async function seedDemoRestaurantHistory(
         note: 'Fictional restaurant demo data; not tax or legal guidance.',
       },
       ...taxProfileMetadata,
-      replaceOpenProfile: false,
     });
     if (publishedTax.kind !== 'created' && publishedTax.kind !== 'replay') {
       throw new Error(`Synthetic demo tax profile publication is occupied for ${branch.name}.`);
@@ -348,6 +347,15 @@ export async function seedDemoRestaurantHistory(
   const customerById = new Map(
     seed.loyalty.customers.map((customer) => [customer.id, customer] as const)
   );
+  // The operator has access across branches, but the server assigned to an
+  // order must have that branch as their primary workplace.
+  const serverForBranch = (branchId: string): string => {
+    const manager = seed.workforce.staff.find(
+      (staff) => staff.branchId === branchId && staff.role === 'BRANCH_MANAGER'
+    );
+    if (!manager) throw new Error(`Missing demo manager for branch ${branchId}.`);
+    return requiredId(operations.staff, manager.id, 'branch manager');
+  };
   const actualTenderByDescriptor = new Map<string, ActualTender>();
   const deliveryAddressByCustomer = new Map<string, string>();
   let historicalOrdinal = 0;
@@ -410,7 +418,7 @@ export async function seedDemoRestaurantHistory(
           ? [requiredId(catalog.table, order.tableId, 'restaurant table')]
           : [],
         coverCount: order.channel === 'DINE_IN' ? 2 : null,
-        serverStaffProfileId: operations.managerStaffProfileId,
+        serverStaffProfileId: serverForBranch(order.branchId),
         actor: {
           staffProfileId: operations.managerStaffProfileId,
           deviceId: posDeviceId,
@@ -624,17 +632,25 @@ export async function seedDemoRestaurantHistory(
           status: 'DELIVERED',
           now: minusMinutes(completedAt, 1),
         });
+        // A delivery can only close after hand-off. For other channels the
+        // final tender already closed the payment-pending order atomically.
+        await closeOrder(db, {
+          orderId: opened.orderId,
+          now: completedAt,
+          actor: {
+            staffProfileId: operations.managerStaffProfileId,
+            deviceId: posDeviceId,
+            idempotencyKey: operationKey(seed, 'order-close', historicalOrdinal),
+          },
+        });
       }
-
-      await closeOrder(db, {
-        orderId: opened.orderId,
-        now: completedAt,
-        actor: {
-          staffProfileId: operations.managerStaffProfileId,
-          deviceId: posDeviceId,
-          idempotencyKey: operationKey(seed, 'order-close', historicalOrdinal),
-        },
+      const settledOrder = await db.restaurantOrder.findUniqueOrThrow({
+        where: { id: opened.orderId },
+        select: { status: true },
       });
+      if (settledOrder.status !== 'CLOSED') {
+        throw new Error('Historical demo order did not close after settlement.');
+      }
 
       const refundDescriptor = refundsByOrder.get(order.id);
       if (refundDescriptor) {
@@ -737,7 +753,7 @@ export async function seedDemoRestaurantHistory(
       publicationId: requiredId(ids.publication, live.branchId, 'publication'),
       tableIds: live.tableId ? [requiredId(catalog.table, live.tableId, 'restaurant table')] : [],
       coverCount: 2,
-      serverStaffProfileId: operations.managerStaffProfileId,
+      serverStaffProfileId: serverForBranch(live.branchId),
       actor: {
         staffProfileId: operations.managerStaffProfileId,
         deviceId: posDeviceId,

@@ -15,10 +15,10 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
  * conflict (never a silent double-default). The "at least one" half is maintained
  * by defaulting a branch's FIRST station automatically.
  *
- * A routing rule targets exactly one of a product or a category (the DB CHECK
+ * A routing rule targets exactly one of a product, category or course (the DB CHECK
  * enforces the XOR; this layer rejects it earlier as a friendly error) and
  * carries a `priority`; resolution precedence lives in the pure
- * `station-routing.ts` (product > category > default, priority breaking ties).
+ * `station-routing.ts` (product > category > course > default, priority breaking ties).
  * Referenced station/product/category rows are validated in scope so a
  * cross-tenant reference is rejected here before the composite tenant foreign
  * keys would reject it (C1).
@@ -57,6 +57,10 @@ function isUniqueViolation(err: unknown): boolean {
   return err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002';
 }
 
+function isRecordNotFound(err: unknown): boolean {
+  return err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025';
+}
+
 async function assertBranchInScope(db: ScopedDb, branchId: string): Promise<void> {
   const branch = await db.restaurantBranch.findUnique({
     where: { id: branchId },
@@ -70,10 +74,10 @@ async function assertBranchInScope(db: ScopedDb, branchId: string): Promise<void
 async function requireStation(
   db: ScopedDb,
   id: string
-): Promise<{ id: string; branchId: string; isDefault: boolean }> {
+): Promise<{ id: string; branchId: string; isDefault: boolean; active: boolean }> {
   const station = await db.restaurantKitchenStation.findUnique({
     where: { id },
-    select: { id: true, branchId: true, isDefault: true },
+    select: { id: true, branchId: true, isDefault: true, active: true },
   });
   if (!station) {
     throw new StationError('Station not found.', 'STATION_NOT_FOUND');
@@ -83,7 +87,7 @@ async function requireStation(
 
 async function branchHasDefault(db: ScopedDb, branchId: string): Promise<boolean> {
   const existing = await db.restaurantKitchenStation.findFirst({
-    where: { branchId, isDefault: true },
+    where: { branchId, isDefault: true, active: true },
     select: { id: true },
   });
   return existing !== null;
@@ -94,17 +98,14 @@ async function branchHasDefault(db: ScopedDb, branchId: string): Promise<boolean
 export type CreateStationInput = {
   branchId: string;
   name: string;
-  /** Force this station to be the branch default. When omitted, a branch's first
-   * station becomes the default automatically and later ones do not. */
+  /** Force promotion. A branch without an active default always gets one. */
   isDefault?: boolean;
 };
 
 export async function createStation(db: ScopedDb, input: CreateStationInput) {
   const name = requireName(input.name, 'station name');
   await assertBranchInScope(db, input.branchId);
-  const makeDefault =
-    input.isDefault === true ||
-    (input.isDefault === undefined && !(await branchHasDefault(db, input.branchId)));
+  const makeDefault = input.isDefault === true || !(await branchHasDefault(db, input.branchId));
 
   if (!makeDefault) {
     return db.restaurantKitchenStation.create({
@@ -156,7 +157,22 @@ export async function updateStation(db: ScopedDb, id: string, patch: UpdateStati
     }
     data.active = patch.active;
   }
-  return db.restaurantKitchenStation.update({ where: { id }, data });
+  try {
+    // Recheck at write time: another request may have promoted this station
+    // since requireStation read it. The predicate is evaluated under the row lock.
+    return await db.restaurantKitchenStation.update({
+      where: { id, ...(patch.active === false ? { isDefault: false } : {}) },
+      data,
+    });
+  } catch (err) {
+    if (patch.active === false && isRecordNotFound(err)) {
+      throw new StationError(
+        'The station changed concurrently; reload before deactivating it.',
+        'INVALID'
+      );
+    }
+    throw err;
+  }
 }
 
 /**
@@ -167,6 +183,12 @@ export async function updateStation(db: ScopedDb, id: string, patch: UpdateStati
  */
 export async function setDefaultStation(db: ScopedDb, id: string) {
   const station = await requireStation(db, id);
+  if (!station.active) {
+    throw new StationError(
+      'Reactivate this station before making it the branch default.',
+      'INVALID'
+    );
+  }
   if (station.isDefault) return db.restaurantKitchenStation.findUniqueOrThrow({ where: { id } });
   try {
     return await db.$transaction(async (tx) => {
@@ -174,9 +196,20 @@ export async function setDefaultStation(db: ScopedDb, id: string) {
         where: { branchId: station.branchId, isDefault: true, id: { not: id } },
         data: { isDefault: false },
       });
-      return tx.restaurantKitchenStation.update({ where: { id }, data: { isDefault: true } });
+      // A concurrent deactivation must reject the promotion and roll back the
+      // incumbent's demotion in this transaction.
+      return tx.restaurantKitchenStation.update({
+        where: { id, active: true },
+        data: { isDefault: true },
+      });
     });
   } catch (err) {
+    if (isRecordNotFound(err)) {
+      throw new StationError(
+        'The station changed concurrently; reload before making it the branch default.',
+        'INVALID'
+      );
+    }
     if (isUniqueViolation(err)) {
       throw new StationError(
         'Another default station was set for this branch concurrently; retry.',
@@ -192,7 +225,13 @@ export async function setDefaultStation(db: ScopedDb, id: string) {
  * is `Restrict`); deactivate it instead. Routing rules cascade away.
  */
 export async function deleteStation(db: ScopedDb, id: string) {
-  await requireStation(db, id);
+  const station = await requireStation(db, id);
+  if (station.isDefault) {
+    throw new StationError(
+      'Reassign the branch default before deleting this station.',
+      'DEFAULT_CONFLICT'
+    );
+  }
   const tickets = await db.restaurantKitchenTicket.count({ where: { stationId: id } });
   if (tickets > 0) {
     throw new StationError(
@@ -200,7 +239,17 @@ export async function deleteStation(db: ScopedDb, id: string) {
       'STATION_REFERENCED'
     );
   }
-  return db.restaurantKitchenStation.delete({ where: { id } });
+  try {
+    return await db.restaurantKitchenStation.delete({ where: { id, isDefault: false } });
+  } catch (error) {
+    if (isRecordNotFound(error)) {
+      throw new StationError(
+        'Reassign the branch default before deleting this station.',
+        'DEFAULT_CONFLICT'
+      );
+    }
+    throw error;
+  }
 }
 
 // ── Routing rules ────────────────────────────────────────────────────────────
@@ -209,18 +258,21 @@ export type CreateRoutingRuleInput = {
   stationId: string;
   productId?: string | null;
   categoryId?: string | null;
+  course?: number | null;
   priority?: number;
 };
 
-/** Validate the product-XOR-category target and that the referenced row is in scope. */
+/** Validate the product/category/course XOR target and referenced rows in scope. */
 async function assertRoutingTarget(
   db: ScopedDb,
   productId: string | null,
-  categoryId: string | null
+  categoryId: string | null,
+  course: number | null
 ): Promise<void> {
-  if ((productId === null) === (categoryId === null)) {
+  const targets = [productId !== null, categoryId !== null, course !== null].filter(Boolean).length;
+  if (targets !== 1 || (course !== null && (!Number.isInteger(course) || course < 1))) {
     throw new StationError(
-      'A routing rule must target exactly one of a product or a category.',
+      'A routing rule must target exactly one product, category, or positive course number.',
       'RULE_TARGET_INVALID'
     );
   }
@@ -243,9 +295,16 @@ export async function createRoutingRule(db: ScopedDb, input: CreateRoutingRuleIn
   await requireStation(db, input.stationId);
   const productId = input.productId ?? null;
   const categoryId = input.categoryId ?? null;
-  await assertRoutingTarget(db, productId, categoryId);
+  const course = input.course ?? null;
+  await assertRoutingTarget(db, productId, categoryId, course);
   return db.restaurantStationRoutingRule.create({
-    data: { stationId: input.stationId, productId, categoryId, priority: input.priority ?? 0 },
+    data: {
+      stationId: input.stationId,
+      productId,
+      categoryId,
+      course,
+      priority: input.priority ?? 0,
+    },
   });
 }
 
@@ -292,6 +351,7 @@ export type RoutingRuleView = {
   productName: string | null;
   categoryId: string | null;
   categoryName: string | null;
+  course: number | null;
 };
 
 export type StationView = {
@@ -329,6 +389,7 @@ export async function listStations(db: ScopedDb, input: ListStationsInput): Prom
           priority: true,
           productId: true,
           categoryId: true,
+          course: true,
           product: { select: { name: true } },
           category: { select: { name: true } },
         },
@@ -349,6 +410,7 @@ export async function listStations(db: ScopedDb, input: ListStationsInput): Prom
       productName: rule.product?.name ?? null,
       categoryId: rule.categoryId,
       categoryName: rule.category?.name ?? null,
+      course: rule.course,
     })),
   }));
 }

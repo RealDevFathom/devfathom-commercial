@@ -1,6 +1,9 @@
+import { PharmacySupplierReturnError } from './supplier-returns';
 import { Prisma } from '@/generated/prisma/client';
+import { z } from 'zod';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { can } from '@/lib/abac';
+import { lockControlledRegister } from './stock-lock-order';
 
 /** Running balance after applying a signed delta. Null when the result is not a safe non-negative integer. */
 export function registerBalanceAfter(previous: number, delta: number): number | null {
@@ -10,26 +13,54 @@ export function registerBalanceAfter(previous: number, delta: number): number | 
   return next;
 }
 
-/**
- * Emergency supply with no prescription on file.
- * Ten canonical units, and not again for the same patient and medicine inside 72 hours
- * or while the missing-prescription follow-up is still open.
- */
-export const EMERGENCY_NO_RX_MAX_UNITS = 10;
-export const EMERGENCY_NO_RX_WINDOW_MS = 72 * 60 * 60 * 1000;
+/** Conservative legacy policy, not a statement of provincial law. */
+export const DEFAULT_EMERGENCY_SUPPLY_POLICY = {
+  maxUnits: 10,
+  repeatWindowHours: 72,
+  source: 'DEFAULT_POLICY' as const,
+};
+
+const emergencySupplyFlagsSchema = z.object({
+  values: z.object({
+    emergencySupply: z.object({
+      maxUnits: z.number().int().positive().refine(Number.isSafeInteger),
+      // Keep the resulting lookback within JavaScript's representable date range.
+      repeatWindowHours: z.number().int().positive().max(2_400_000_000),
+      source: z.enum(['DEFAULT_POLICY', 'JURISDICTION_RULE_SET']).optional(),
+    }),
+  }),
+});
+
+export function resolveEmergencySupplyPolicy(
+  ruleSet: { id: string; controlledRegisterFlags: unknown } | null
+) {
+  const parsed = emergencySupplyFlagsSchema.safeParse(ruleSet?.controlledRegisterFlags);
+  const policy = parsed.success
+    ? {
+        ...parsed.data.values.emergencySupply,
+        source: parsed.data.values.emergencySupply.source ?? 'JURISDICTION_RULE_SET',
+      }
+    : DEFAULT_EMERGENCY_SUPPLY_POLICY;
+  return {
+    ...policy,
+    ruleSetId: ruleSet?.id ?? null,
+    repeatWindowMs: policy.repeatWindowHours * 60 * 60 * 1000,
+  };
+}
 
 /** Null when the supply is allowed. Otherwise the sentence the counter shows. */
 export function emergencyNoRxDecision(input: {
   units: number;
   recentSupplies: number;
   openFollowUp: boolean;
+  policy: ReturnType<typeof resolveEmergencySupplyPolicy>;
 }): string | null {
   if (
     !Number.isSafeInteger(input.units) ||
     input.units < 1 ||
-    input.units > EMERGENCY_NO_RX_MAX_UNITS
+    input.units > input.policy.maxUnits
   ) {
-    return `An emergency supply without a prescription is limited to ${EMERGENCY_NO_RX_MAX_UNITS} units. File the prescription before dispensing more.`;
+    return `An emergency supply without a prescription is limited to ${input.policy.maxUnits} units. File the prescription before dispensing more.`;
   }
   if (input.recentSupplies > 0 || input.openFollowUp) {
     return 'This patient already has an emergency supply of this medicine. File the missing prescription before another supply.';
@@ -59,11 +90,15 @@ export function derivedCorrectionDelta(
   return delta;
 }
 
-async function lockRegister(db: ScopedDb, organizationId: string, branchId: string) {
-  await db.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${organizationId + ':' + branchId}, 0))`;
+/** The branch register lock; see the global stock lock order in stock-lock-order.ts. */
+export async function lockRegister(db: ScopedDb, organizationId: string, branchId: string) {
+  await lockControlledRegister(db, organizationId, branchId);
 }
 
-/** On-hand units that can still be sold. Quarantine is not part of the register balance. */
+/** Reconciliation retains the old balance for unwitnessed historical dispatches.
+ * The stock projection moves units between two non-quarantine buckets. Each
+ * witnessed outgoing entry removes its units exactly once from this total.
+ */
 export async function sellableOnHand(
   db: ScopedDb,
   scope: { organizationId: string; branchId: string; inventoryLotId: string }
@@ -77,7 +112,16 @@ export async function sellableOnHand(
     },
     _sum: { onHandUnits: true },
   });
-  return balance._sum.onHandUnits ?? 0;
+  const outgoing = await db.pharmacyControlledRegisterEntry.aggregate({
+    where: {
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+      inventoryLotId: scope.inventoryLotId,
+      entryKind: 'RETURN_TO_SUPPLIER',
+    },
+    _sum: { quantityCanonicalUnits: true },
+  });
+  return (balance._sum.onHandUnits ?? 0) - (outgoing._sum.quantityCanonicalUnits ?? 0);
 }
 
 async function runningFromLot(
@@ -136,12 +180,13 @@ type SaleRegisterInput = {
   organizationId: string;
   branchId: string;
   movementIds: readonly string[];
-  patientId: string;
-  patientAddress: string;
+  /** Null only on an entry written while the owner had the pharmacist check off (DEV-911). */
+  patientId: string | null;
+  patientAddress: string | null;
   medicineId: string;
   manufacturer: string | null;
   prescriberId: string | null;
-  prescriberName: string;
+  prescriberName: string | null;
   prescriberRegNo: string | null;
   prescriptionId: string | null;
   prescriptionLineId: string | null;
@@ -197,6 +242,8 @@ export async function appendControlledSaleEntries(db: ScopedDb, input: SaleRegis
       manufacturer: input.manufacturer,
       inventoryLotId: lot.id,
       stockMovementId: movement.id,
+      // DEV-853: NULL when the lot's batch was never recorded (never a label);
+      // the register trigger matches it against the lot's own NULL batch.
       batchNumber: lot.batch.batchNumber,
       quantityCanonicalUnits,
       balanceDelta,
@@ -224,7 +271,7 @@ export async function appendControlledPurchaseEntries(
       manufacturer: string | null;
       inventoryLotId: string;
       stockMovementId: string;
-      batchNumber: string;
+      batchNumber: string | null;
       quantityCanonicalUnits: number;
       counterpartyName: string;
     }[];
@@ -268,6 +315,186 @@ export async function appendControlledPurchaseEntries(
   }
 }
 
+/** Append a movement-backed reversal independently of any manual correction. */
+export async function appendControlledPurchaseReversals(
+  db: ScopedDb,
+  input: {
+    organizationId: string;
+    branchId: string;
+    recordedByUserId: string;
+    reason: string;
+    reversedMovementIds: readonly string[];
+    witness?: import('./controlled-restoration-authorization').ControlledRestorationWitness;
+  }
+) {
+  if (input.reversedMovementIds.length === 0) return;
+  const purchases = await db.pharmacyControlledRegisterEntry.findMany({
+    where: {
+      organizationId: input.organizationId,
+      branchId: input.branchId,
+      entryKind: 'PURCHASE',
+      stockMovementId: { in: [...input.reversedMovementIds] },
+    },
+    orderBy: { serial: 'asc' },
+  });
+  if (purchases.length === 0) return;
+  if (!input.witness) throw new Error('Fresh controlled reversal witness is required');
+  await lockRegister(db, input.organizationId, input.branchId);
+  for (const purchase of purchases) {
+    if (!purchase.medicineId) throw new Error('STOCK');
+    const movement = await db.pharmacyStockMovement.findFirst({
+      where: {
+        organizationId: input.organizationId,
+        branchId: input.branchId,
+        inventoryLotId: purchase.inventoryLotId,
+        kind: 'ADJUSTMENT',
+        reversesMovementId: purchase.stockMovementId,
+      },
+    });
+    if (!movement || movement.quantityUnits !== -purchase.quantityCanonicalUnits) {
+      throw new Error('STOCK');
+    }
+    const balanceDelta = movement.quantityUnits;
+    const runningBalance = await runningFromLot(
+      db,
+      {
+        organizationId: input.organizationId,
+        branchId: input.branchId,
+        medicineId: purchase.medicineId,
+        inventoryLotId: purchase.inventoryLotId,
+      },
+      balanceDelta
+    );
+    const sellable = await sellableOnHand(db, {
+      organizationId: input.organizationId,
+      branchId: input.branchId,
+      inventoryLotId: purchase.inventoryLotId,
+    });
+    if (runningBalance !== sellable) throw new Error('STOCK');
+    await createRegisterRow(db, {
+      organizationId: input.organizationId,
+      branchId: input.branchId,
+      serial: await nextSerial(db, input.organizationId, input.branchId),
+      entryKind: 'CORRECTION',
+      medicineId: purchase.medicineId,
+      manufacturer: purchase.manufacturer,
+      inventoryLotId: purchase.inventoryLotId,
+      batchNumber: purchase.batchNumber,
+      counterpartyName: purchase.counterpartyName,
+      correctsEntryId: purchase.id,
+      restorationMovementId: movement.id,
+      quantityCanonicalUnits: 0,
+      balanceDelta,
+      runningBalance,
+      recordedByUserId: input.recordedByUserId,
+      witnessedByUserId: input.witness.witnessedByUserId,
+      signatureRef: input.witness.signatureRef,
+      correctionReason: input.reason,
+    });
+  }
+}
+
+// Depending on the adapter path, PostgreSQL's check_violation is structured
+// or embedded in Prisma's database-error diagnostic.
+function isRegisterCheckViolation(error: unknown): boolean {
+  const driver = error as {
+    code?: string;
+    cause?: { originalCode?: string };
+    meta?: { code?: string; driverAdapterError?: { cause?: { originalCode?: string } } };
+  } | null;
+  return (
+    driver?.code === '23514' ||
+    driver?.cause?.originalCode === '23514' ||
+    driver?.meta?.code === '23514' ||
+    driver?.meta?.driverAdapterError?.cause?.originalCode === '23514' ||
+    (error instanceof Error && /Database error\. Code: `23514`/.test(error.message))
+  );
+}
+
+/** The return document and its stock movement are written in the caller's transaction. */
+export async function appendControlledSupplierReturn(
+  db: ScopedDb,
+  scope: { organizationId: string; branchId: string; actorId: string },
+  input: {
+    supplierId: string;
+    supplierName: string;
+    lineId: string;
+    inventoryLotId: string;
+    movementId: string;
+    lateDispatchAt?: Date;
+    approvalReason?: string;
+    quantity: number;
+    witness: import('./controlled-restoration-authorization').ControlledRestorationWitness;
+  }
+) {
+  const { organizationId, branchId } = scope;
+  // A lot can contain several lines of the same invoice. Never guess which
+  // original register entry a physical return belongs to.
+  const sources = await db.$queryRaw<
+    { id: string; medicineId: string; manufacturer: string | null; batchNumber: string | null }[]
+  >`
+    SELECT p.id, p."medicineId", p.manufacturer, p."batchNumber"
+    FROM pharmacy_controlled_register_entries p
+    JOIN pharmacy_stock_movements m ON m."organizationId" = p."organizationId" AND m.id = p."stockMovementId"
+    JOIN pharmacy_goods_receipt_lines l ON l."organizationId" = p."organizationId"
+      AND l."inventoryLotId" = p."inventoryLotId" AND m."idempotencyKey" = 'pharmacy-receipt:' || l.id || ':accepted'
+    JOIN pharmacy_goods_receipts r ON r."organizationId" = l."organizationId" AND r.id = l."goodsReceiptId"
+    WHERE p."organizationId" = ${organizationId} AND p."branchId" = ${branchId}
+      AND (${input.lateDispatchAt ?? null}::timestamp IS NULL OR m."occurredAt" <= ${input.lateDispatchAt ?? null}::timestamp)
+      AND p."inventoryLotId" = ${input.inventoryLotId} AND p."entryKind" = 'PURCHASE'
+      AND r.status = 'POSTED' AND r."supplierId" = ${input.supplierId}
+      AND p."quantityCanonicalUnits" - COALESCE((SELECT sum(sent."quantityCanonicalUnits")
+        FROM pharmacy_controlled_register_entries sent WHERE sent."organizationId" = p."organizationId"
+        AND sent."sourcePurchaseEntryId" = p.id), 0) >= ${input.quantity}
+    LIMIT 2`;
+  if (sources.length !== 1) {
+    throw new PharmacySupplierReturnError('PURCHASE_UNCLEAR');
+  }
+  const purchase = sources[0]!;
+  const lot = {
+    organizationId,
+    branchId,
+    medicineId: purchase.medicineId,
+    inventoryLotId: input.inventoryLotId,
+  };
+  const balanceDelta = -input.quantity;
+  const runningBalance = await runningFromLot(db, lot, balanceDelta);
+  if (runningBalance !== (await sellableOnHand(db, lot)) - input.quantity) {
+    throw new PharmacySupplierReturnError('REGISTER_DISAGREES');
+  }
+  try {
+    await createRegisterRow(db, {
+      ...lot,
+      serial: await nextSerial(db, organizationId, branchId),
+      entryKind: 'RETURN_TO_SUPPLIER',
+      sourcePurchaseEntryId: purchase.id,
+      supplierReturnLineId: input.lineId,
+      lateDispatchAt: input.lateDispatchAt,
+      stockMovementId: input.movementId,
+      manufacturer: purchase.manufacturer,
+      batchNumber: purchase.batchNumber,
+      counterpartyName: input.supplierName,
+      quantityCanonicalUnits: input.quantity,
+      balanceDelta,
+      runningBalance,
+      recordedByUserId: scope.actorId,
+      witnessedByUserId: input.lateDispatchAt ? null : input.witness.witnessedByUserId,
+      supplierReturnReason: input.approvalReason?.trim(),
+      signatureRef: input.witness.signatureRef,
+    });
+  } catch (error) {
+    if (
+      isRegisterCheckViolation(error) ||
+      (error instanceof Prisma.PrismaClientKnownRequestError &&
+        ['P2003', 'P2004', 'P2010'].includes(error.code))
+    )
+      throw new PharmacySupplierReturnError('REGISTER_REFUSED');
+    if (error instanceof Error && error.message === 'CONFLICT')
+      throw new PharmacySupplierReturnError('REGISTER_REFUSED');
+    throw error;
+  }
+}
+
 export async function earlierRegisterEntry(
   db: ScopedDb,
   scope: { organizationId: string; branchId: string },
@@ -306,7 +533,10 @@ export async function appendControlledCorrection(db: ScopedDb, input: Correction
     },
   });
   if (!original) throw new Error('NOT_FOUND');
-  if (original.entryKind === 'CORRECTION' || !original.medicineId) {
+  if (
+    (original.entryKind !== 'PURCHASE' && original.entryKind !== 'SALE') ||
+    !original.medicineId
+  ) {
     throw new Error('ALREADY_CORRECTED');
   }
   const existing = await db.pharmacyControlledRegisterEntry.findFirst({
@@ -482,15 +712,27 @@ export async function assignedRegisterBranchIds(
 export async function listControlledPinWitnesses(
   db: ScopedDb,
   organizationId: string,
-  actorId: string
+  actorId: string,
+  qualifiedPersonUserId?: string
 ) {
   const staff = await db.restaurantStaffProfile.findMany({
     where: {
       organizationId,
       user: { organizationId, status: 'ACTIVE' },
       status: 'ACTIVE',
-      userId: { not: actorId },
-      credentials: { some: { type: 'PIN', revokedAt: null, deviceId: null } },
+      userId: qualifiedPersonUserId ?? { not: actorId },
+      credentials: {
+        some: {
+          type: 'PIN',
+          revokedAt: null,
+          deviceId: null,
+          // A named qualified person whose PIN is locked out cannot witness yet;
+          // offering them only leads to a rejection the picker could have avoided (#283).
+          ...(qualifiedPersonUserId
+            ? { OR: [{ lockedUntil: null }, { lockedUntil: { lte: new Date() } }] }
+            : {}),
+        },
+      },
     },
     include: {
       user: {

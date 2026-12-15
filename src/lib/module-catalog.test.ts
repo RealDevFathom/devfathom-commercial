@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  ACCOUNT_PROCEDURES,
+  alternativeModulesForProcedure,
   MODULE_CATALOG,
   PROCEDURE_MODULES,
   ROUTE_MODULES,
@@ -13,6 +15,7 @@ import {
   moduleForPath,
   moduleForProcedure,
   sopDepthDenialMessage,
+  supportsRestaurantPrintSettings,
   verticalForModuleKey,
   type EntitlementSnapshot,
   type SopDepthCapability,
@@ -24,6 +27,19 @@ import {
   RESTAURANT_PACKAGES,
 } from './vertical-catalog';
 
+describe('restaurant print settings vertical boundary', () => {
+  it.each([
+    ['RESTAURANT', true],
+    ['PHARMACY', false],
+    ['HOSPITALITY', false],
+    ['AGENCY', false],
+    [undefined, false],
+    [null, false],
+  ] as const)('allows vertical %s: %s', (vertical, allowed) => {
+    expect(supportsRestaurantPrintSettings(vertical)).toBe(allowed);
+  });
+});
+
 describe('module catalog routing', () => {
   it('uses the invitation entitlement for Team while retaining HR on details and stats', () => {
     expect(moduleForPath('/team')).toBe(moduleForProcedure('team.inviteMember'));
@@ -34,6 +50,9 @@ describe('module catalog routing', () => {
     ['projects.list', 'projects'],
     ['trelloImport.preview', 'projects'],
     ['team.updateRole', 'hr'],
+    ['team.getNotifications', null],
+    ['team.markNotificationRead', null],
+    ['team.markAllNotificationsRead', null],
     ['finance.summary', 'finance'],
     ['apiTokens.create', 'api'],
     ['restaurantStaff.issueCredential', 'restaurant-core'],
@@ -64,9 +83,33 @@ describe('module catalog routing', () => {
     ['restaurantDashboard.getPreferences', 'restaurant-core'],
     ['restaurantGrowth.read', 'restaurant-core'],
     ['restaurantGrowth.review', 'restaurant-core'],
+    ['pharmacyPrescriptions.counterPatients', 'pharmacy-counter'],
+    ['pharmacyPrescriptions.counterPatientPanel', 'pharmacy-counter'],
     ['unknown.list', null],
   ])('maps tRPC procedure %s to %s', (procedure, expected) => {
     expect(moduleForProcedure(procedure)).toBe(expected);
+  });
+
+  it('allows dispensing to license the counter patient prescription procedures', () => {
+    expect(alternativeModulesForProcedure('pharmacyPrescriptions.counterPatients')).toEqual([
+      'pharmacy-dispensing',
+    ]);
+    expect(alternativeModulesForProcedure('pharmacyPrescriptions.counterPatientPanel')).toEqual([
+      'pharmacy-dispensing',
+    ]);
+    expect(alternativeModulesForProcedure('pharmacyPrescriptions.workspace')).toEqual([]);
+    expect(alternativeModulesForProcedure('unknown.list')).toEqual([]);
+    expect(alternativeModulesForProcedure('toString')).toEqual([]);
+    expect(moduleForProcedure('toString')).toBeNull();
+  });
+
+  it('keeps the notification exception exact while the rest of team remains HR-gated', () => {
+    expect(moduleForProcedure('team.getNotifications')).toBeNull();
+    expect(moduleForProcedure('team.markNotificationRead')).toBeNull();
+    expect(moduleForProcedure('team.markAllNotificationsRead')).toBeNull();
+    expect(ACCOUNT_PROCEDURES.has('team.getNotifications')).toBe(false);
+    expect(moduleForProcedure('team.getNotifications.future')).toBe('hr');
+    expect(moduleForProcedure('team.deleteNotification')).toBe('hr');
   });
 
   it('pins every restaurant procedure namespace to its licensed module', () => {
@@ -135,6 +178,7 @@ describe('module catalog routing', () => {
   it.each([
     ['/pharmacy/reports', 'pharmacy-reports'],
     ['/pharmacy/reports/repeat-purchasing', 'pharmacy-reports'],
+    ['/pharmacy/accounts/balance-sheet', 'pharmacy-reports'],
     ['/pharmacy/finance', 'pharmacy-finance'],
     ['/pharmacy/inventory', 'pharmacy-inventory'],
     ['/pharmacy/purchasing', 'pharmacy-procurement'],
@@ -144,6 +188,8 @@ describe('module catalog routing', () => {
     ['/pharmacy/purchasing/suppliers', 'pharmacy-procurement'],
     ['/pharmacy/medicines', 'pharmacy-core'],
     ['/pharmacy/orders', 'pharmacy-counter'],
+    ['/pharmacy/sop', 'pharmacy-safety'],
+    ['/pharmacy/sop/occurrences', 'pharmacy-safety'],
   ])('resolves Pharmacy route %s to its existing licensed module %s', (route, module) => {
     for (const vertical of ['PHARMACY', 'RESTAURANT', 'AGENCY', undefined] as const) {
       expect(moduleForPath(route, vertical)).toBe(module);
@@ -162,6 +208,16 @@ describe('module catalog routing', () => {
     expect(moduleForPath(route)).toBeNull();
   });
 
+  it('licenses pharmacy SOPs as Pharmacy Safety, never as Restaurant SOP (DEV-751)', () => {
+    for (const procedure of ['pharmacySop.board', 'pharmacySop.submit', 'pharmacySop.verify']) {
+      expect(moduleForProcedure(procedure)).toBe('pharmacy-safety');
+    }
+    expect(moduleForPath('/pharmacy/sop')).toBe(moduleForProcedure('pharmacySop.board'));
+    expect(moduleForProcedure('restaurantSopExecution.start')).toBe('restaurant-sop');
+    expect(moduleForPath('/pharmacy/sop-archive')).toBeNull();
+    expect(isModuleGranted('pharmacy-safety', ['restaurant-sop'])).toBe(false);
+  });
+
   it('keeps purchasing returns under the existing purchasing procedure license', () => {
     expect(moduleForPath('/pharmacy/purchasing/returns')).toBe(
       moduleForProcedure('pharmacyPurchasing.workspace')
@@ -171,6 +227,7 @@ describe('module catalog routing', () => {
 
   it.each([
     ['/pharmacy/reports', 'pharmacy-reports'],
+    ['/pharmacy/accounts/balance-sheet', 'pharmacy-reports'],
     ['/pharmacy/finance', 'pharmacy-finance'],
     ['/pharmacy/inventory', 'pharmacy-inventory'],
     ['/pharmacy/purchasing/returns', 'pharmacy-procurement'],
@@ -480,5 +537,29 @@ describe('SOP depth denial messages', () => {
       evaluateSopDepth(entry, 'sop.verification')
     );
     expect(message).toMatch(/sop\.evidenceRetentionDays of at least 365 \(granted 90\)/);
+  });
+});
+
+describe('DEV-913 pharmacy audit log is part of the pharmacy core', () => {
+  it('grants the audit module to every pharmacy workspace whatever its plan', async () => {
+    const { isModuleGranted, isVerticalBaselineModule } = await import('./module-catalog');
+    expect(isVerticalBaselineModule('PHARMACY', 'audit')).toBe(true);
+    expect(isModuleGranted('audit', [], 'PHARMACY')).toBe(true);
+  });
+
+  it.each(['AGENCY', 'RESTAURANT', 'HOSPITALITY', null, undefined] as const)(
+    'still sells it separately to %s',
+    async (vertical) => {
+      const { isModuleGranted, isVerticalBaselineModule } = await import('./module-catalog');
+      expect(isVerticalBaselineModule(vertical, 'audit')).toBe(false);
+      expect(isModuleGranted('audit', [], vertical)).toBe(false);
+      expect(isModuleGranted('audit', ['audit'], vertical)).toBe(true);
+    }
+  );
+
+  it('widens nothing else for a pharmacy', async () => {
+    const { isModuleGranted } = await import('./module-catalog');
+    for (const key of ['hr', 'notes', 'webhooks', 'pharmacy-finance', 'pharmacy-reports'])
+      expect(isModuleGranted(key, [], 'PHARMACY')).toBe(false);
   });
 });

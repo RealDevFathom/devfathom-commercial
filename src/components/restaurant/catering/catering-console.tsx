@@ -1,5 +1,7 @@
 'use client';
 
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { inferRouterOutputs } from '@trpc/server';
 import { Printer, Plus } from 'lucide-react';
@@ -153,7 +155,7 @@ function DeliveryForm({
           />
         </Field>
         <Field label="Driver">
-          <select
+          <StudioSelect
             name="driverStaffId"
             aria-label="Driver"
             className={inputClass}
@@ -165,7 +167,7 @@ function DeliveryForm({
                 {person.displayName}
               </option>
             ))}
-          </select>
+          </StudioSelect>
         </Field>
         <Field label="Dispatched">
           <Input
@@ -242,7 +244,6 @@ export function CateringConsole({ currency }: { currency: string | null }) {
     { orderId: selectedId },
     { enabled: enabled && Boolean(selectedId) }
   );
-  const products = trpc.restaurantCatalog.listProducts.useQuery({ status: 'ACTIVE' }, { enabled });
   const recipes = trpc.restaurantCatalog.listRecipes.useQuery(undefined, {
     enabled,
   });
@@ -436,13 +437,11 @@ export function CateringConsole({ currency }: { currency: string | null }) {
     const orderId = formOrderId(form);
     if (!orderId) return;
     const data = new FormData(form);
-    const source = value(data, 'source');
-    const [kind, id] = source.split(':');
+    const recipeId = value(data, 'source');
     addLine.mutate(
       {
         orderId,
-        productId: kind === 'product' ? id : null,
-        recipeId: kind === 'recipe' ? id : null,
+        recipeId,
         description: value(data, 'description'),
         portions: value(data, 'portions'),
         unitPrice: value(data, 'unitPrice'),
@@ -596,7 +595,7 @@ export function CateringConsole({ currency }: { currency: string | null }) {
             />
           </Field>
           <Field label="Status">
-            <select
+            <StudioSelect
               aria-label="Filter by status"
               className={inputClass}
               value={status}
@@ -606,7 +605,7 @@ export function CateringConsole({ currency }: { currency: string | null }) {
               {statuses.map((item) => (
                 <option key={item}>{item}</option>
               ))}
-            </select>
+            </StudioSelect>
           </Field>
           <Field label="Event date from">
             <Input
@@ -881,7 +880,7 @@ export function CateringConsole({ currency }: { currency: string | null }) {
                       />
                     </Field>
                     <Field label="Fulfillment">
-                      <select
+                      <StudioSelect
                         className={inputClass}
                         required
                         name="fulfillmentMode"
@@ -890,10 +889,10 @@ export function CateringConsole({ currency }: { currency: string | null }) {
                         <option value="">Choose fulfillment</option>
                         <option value="PICKUP">Pickup</option>
                         <option value="DELIVERY">Delivery</option>
-                      </select>
+                      </StudioSelect>
                     </Field>
                     <Field label="Stock location">
-                      <select
+                      <StudioSelect
                         className={inputClass}
                         required
                         name="stockLocationId"
@@ -905,7 +904,7 @@ export function CateringConsole({ currency }: { currency: string | null }) {
                             {location.name}
                           </option>
                         ))}
-                      </select>
+                      </StudioSelect>
                     </Field>
                     <Button className="min-h-11" type="submit">
                       Save booking
@@ -1152,19 +1151,14 @@ export function CateringConsole({ currency }: { currency: string | null }) {
                       disabled={actionsDisabled || !editable}
                       className="grid min-w-0 gap-3 sm:grid-cols-2"
                     >
-                      <Field label="Product or recipe">
-                        <select
+                      <Field label="Recipe">
+                        <StudioSelect
                           required
                           name="source"
-                          aria-label="Product or recipe"
+                          aria-label="Recipe"
                           className={inputClass}
                         >
-                          <option value="">Select an item</option>
-                          {products.data?.map((item) => (
-                            <option key={item.id} value={`product:${item.id}`}>
-                              {item.name}
-                            </option>
-                          ))}
+                          <option value="">Select a recipe</option>
                           {recipes.data
                             ?.filter((item) => item.activeVersionId)
                             .map((item) => {
@@ -1174,7 +1168,7 @@ export function CateringConsole({ currency }: { currency: string | null }) {
                               return (
                                 <option
                                   key={item.id}
-                                  value={`recipe:${item.id}`}
+                                  value={item.id}
                                   disabled={Boolean(cost?.error)}
                                 >
                                   {item.name} ·{' '}
@@ -1184,7 +1178,7 @@ export function CateringConsole({ currency }: { currency: string | null }) {
                                 </option>
                               );
                             })}
-                        </select>
+                        </StudioSelect>
                       </Field>
                       <Field label="Description">
                         <Input className="min-h-11" required name="description" />
@@ -1246,9 +1240,7 @@ export function CateringConsole({ currency }: { currency: string | null }) {
                         </div>
                       ))
                     ) : (
-                      <p className="text-sm text-text-muted">
-                        No items yet. Add products or active recipes.
-                      </p>
+                      <p className="text-sm text-text-muted">No items yet. Add an active recipe.</p>
                     )}
                   </div>
                 </SectionCard>
@@ -1265,11 +1257,16 @@ export function CateringConsole({ currency }: { currency: string | null }) {
                       className="grid min-w-0 gap-3 sm:grid-cols-2"
                     >
                       <Field label="Cost type">
-                        <select required name="kind" aria-label="Cost type" className={inputClass}>
+                        <StudioSelect
+                          required
+                          name="kind"
+                          aria-label="Cost type"
+                          className={inputClass}
+                        >
                           {['LABOUR', 'TRANSPORT', 'RENTAL', 'OTHER'].map((item) => (
                             <option key={item}>{item}</option>
                           ))}
-                        </select>
+                        </StudioSelect>
                       </Field>
                       <Field label="Label">
                         <Input className="min-h-11" required name="label" />
@@ -1442,7 +1439,7 @@ export function CateringConsole({ currency }: { currency: string | null }) {
                         value={money(costs.data.grossMargin, costCurrency)}
                         delta={
                           'marginPercent' in costs.data && costs.data.marginPercent
-                            ? `${costs.data.marginPercent}%`
+                            ? `${Number(costs.data.marginPercent).toFixed(1)}%`
                             : '—'
                         }
                         deltaDirection={costs.data.grossMargin?.startsWith('-') ? 'down' : 'up'}
@@ -1489,7 +1486,7 @@ export function CateringConsole({ currency }: { currency: string | null }) {
                 />
               </Field>
               <Field label="Customer">
-                <select
+                <StudioSelect
                   name="customerId"
                   aria-label="Customer"
                   className={inputClass}
@@ -1502,7 +1499,7 @@ export function CateringConsole({ currency }: { currency: string | null }) {
                       {item.displayName}
                     </option>
                   ))}
-                </select>
+                </StudioSelect>
               </Field>
               <Field label="Event name">
                 <Input
@@ -1551,7 +1548,7 @@ export function CateringConsole({ currency }: { currency: string | null }) {
                 />
               </Field>
               <Field label="Saved delivery address">
-                <select
+                <StudioSelect
                   name="deliveryAddressId"
                   aria-label="Saved delivery address"
                   className={inputClass}
@@ -1564,7 +1561,7 @@ export function CateringConsole({ currency }: { currency: string | null }) {
                       {item.label} · {item.addressLine1}
                     </option>
                   ))}
-                </select>
+                </StudioSelect>
               </Field>
               <Field label="Quoted total">
                 <Input

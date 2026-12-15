@@ -4,11 +4,12 @@ import { z } from 'zod';
 import { publicProcedure, router } from '@/server/trpc';
 import { assertPlatformCapability, requirePlatformSession } from '@/lib/platform/auth';
 import { withPlatformDb } from '@/lib/tenancy/scoped-db';
+import { ALL_VERTICALS } from '@/lib/vertical-catalog';
 import type { Prisma } from '@/generated/prisma/client';
 
 export const healthFilters = z
   .object({
-    vertical: z.enum(['AGENCY', 'PHARMACY', 'RESTAURANT']).optional(),
+    vertical: z.enum(ALL_VERTICALS).optional(),
     organizationId: z.string().min(3).max(128).optional(),
     page: z.number().int().min(1).max(100000).default(1),
   })
@@ -148,7 +149,9 @@ export async function readPlatformHealth(raw: z.input<typeof healthFilters> = {}
       db.camera.findMany({
         where: visible,
         select: {
-          organizationId: true, enabled: true, lastSeenAt: true,
+          organizationId: true,
+          enabled: true,
+          lastSeenAt: true,
           gateway: { select: { status: true, revokedAt: true } },
         },
       }),

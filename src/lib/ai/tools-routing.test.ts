@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import * as pharmacyReports from '@/lib/ai/tools/pharmacy-reports';
 import { assistantToolChoice, buildAssistantTools, type AssistantContext } from '@/lib/ai/tools';
 import { assistantSystemPrompt } from '@/lib/ai/prompt';
 import { can } from '@/lib/abac';
@@ -15,13 +17,13 @@ vi.mock('@/lib/abac', async (importOriginal) => ({
   can: vi.fn().mockResolvedValue(false),
 }));
 
-const ctx: AssistantContext = {
+const ctx = {
   organizationId: 'org_test',
   userId: 'user_test',
   role: 'EMPLOYEE',
   vertical: 'AGENCY',
   enabledModules: MODULE_CATALOG.map(({ key }) => key),
-};
+} satisfies AssistantContext;
 const adminCtx: AssistantContext = { ...ctx, role: 'ADMIN' };
 
 describe('assistant tool routing', () => {
@@ -55,6 +57,12 @@ describe('assistant tool routing', () => {
         'getOverview',
         'globalSearch',
         'getTeamMember',
+        'searchNotes',
+        'getNote',
+        'createNote',
+        'updateNote',
+        'deleteNote',
+        'setNoteShares',
       ])
         expect(tools).not.toHaveProperty(name);
       expect(tools).toHaveProperty('requestLeave');
@@ -90,6 +98,36 @@ describe('assistant tool routing', () => {
     );
   });
 
+  const noteToolNames = [
+    'searchNotes',
+    'getNote',
+    'createNote',
+    'updateNote',
+    'deleteNote',
+    'setNoteShares',
+  ];
+
+  it.each<[string, string, string[]]>([
+    ['full-set routing', '', noteToolNames],
+    ['client-aware Notes routing', 'find the Acme note', noteToolNames],
+    ['core-tool routing', 'show my tasks', ['searchNotes']],
+  ])('requires every Notes dependency through %s', (_route, hint, expectedNoteTools) => {
+    const noteDependencies = ['notes', 'projects', 'clients'];
+
+    for (const missingModule of noteDependencies) {
+      const tools = buildAssistantTools(
+        { ...ctx, enabledModules: ctx.enabledModules.filter((module) => module !== missingModule) },
+        { hint }
+      );
+      for (const name of noteToolNames) expect(tools).not.toHaveProperty(name);
+    }
+
+    const entitledTools = buildAssistantTools(ctx, { hint });
+    expect(Object.keys(entitledTools).filter((name) => noteToolNames.includes(name))).toEqual(
+      expectedNoteTools
+    );
+  });
+
   it('retains execute authorization on pharmacy reports', async () => {
     const tools = buildAssistantTools({
       ...ctx,
@@ -98,7 +136,7 @@ describe('assistant tool routing', () => {
     });
     const result = await tools.askPharmacyReports.execute!(
       { metricKeys: ['unsupported'] },
-      { toolCallId: 'test', messages: [] }
+      { toolCallId: 'test', messages: [], context: {} }
     );
     expect(result).toMatchObject({ kind: 'refusal' });
   });
@@ -115,7 +153,7 @@ describe('assistant tool routing', () => {
     });
     const result = await tools.askPharmacyReports.execute!(
       { metricKeys: ['unsupported'] },
-      { toolCallId: 'test', messages: [] }
+      { toolCallId: 'test', messages: [], context: {} }
     );
     expect(result).toEqual({ error: 'This action is currently unavailable. Please try again.' });
     expect(log.mock.calls).toEqual([['ASSISTANT_TOOL_EXECUTION_FAILED']]);
@@ -138,6 +176,7 @@ describe('assistant tool routing', () => {
     expect(Object.keys(tools).sort()).toEqual([
       'askPharmacyBusinessInsights',
       'askPharmacyFinanceInsights',
+      'askPharmacyOwnerQuestion',
       'askPharmacyReports',
     ]);
     expect(buildAssistantTools(adminCtx, { hint })).not.toHaveProperty(
@@ -184,7 +223,7 @@ describe('assistant tool routing', () => {
   );
 
   it('retains role and permission denials in both real report executions', async () => {
-    const options = { toolCallId: 'test', messages: [] };
+    const options = { toolCallId: 'test', messages: [], context: {} };
     const pharmacy = buildAssistantTools(
       { ...ctx, vertical: 'PHARMACY', enabledModules: ['pharmacy-reports'] },
       { hint: 'margin retention' }
@@ -239,16 +278,132 @@ describe('assistant tool routing', () => {
 });
 
 describe('composed Pharmacy selection guards', () => {
-  it.each(['ADMIN', 'EMPLOYEE'] as const)('restricts finance and explicit work-pack selection for %s', (role) => {
-    const subject: AssistantContext = {...ctx, role, vertical:'PHARMACY'};
-    for (const hint of ['', 'pharmacy', 'finance']) {
-      const tools=buildAssistantTools(subject,{hint});
-      expect(tools).not.toHaveProperty('askPharmacyWorkPacks');
-      expect('askPharmacyFinanceInsights' in tools).toBe(role==='ADMIN');
+  it('applies the chosen language to the selected tool descriptions without changing access', () => {
+    const subject: AssistantContext = { ...adminCtx, vertical: 'PHARMACY' };
+    for (const [hint, name] of [
+      ['finance', 'askPharmacyFinanceInsights'],
+      ['work packs', 'askPharmacyWorkPacks'],
+    ]) {
+      const urdu = buildAssistantTools(subject, { hint, locale: 'ur' });
+      const english = buildAssistantTools(subject, { hint, locale: 'en' });
+      expect(Object.keys(urdu)).toEqual(Object.keys(english));
+      expect(urdu[name].description).toContain('in Urdu script');
+      expect(english[name].description).toContain('in Latin script');
     }
-    for(const hint of ['work packs','supplier credit follow-up']) {
-      expect(buildAssistantTools(subject,{hint})).toHaveProperty('askPharmacyWorkPacks');
+  });
+
+  it.each(['ur', 'en'] as const)(
+    'keeps provider tools intact and descriptions lazy for %s',
+    (locale) => {
+      const inputSchema = z.object({});
+      const outputSchema = z.string();
+      const metadata = { source: 'fixture' };
+      const description = vi.fn(() => 'Report.');
+      const builder = vi.spyOn(pharmacyReports, 'buildPharmacyReportTools').mockReturnValueOnce({
+        providerReport: {
+          type: 'provider',
+          id: 'fixture.report',
+          isProviderExecuted: true,
+          args: { limit: 1 },
+          supportsDeferredResults: true,
+          metadata,
+          inputSchema,
+          outputSchema,
+        },
+        localReport: {
+          type: 'dynamic',
+          description,
+          metadata,
+          inputSchema,
+          outputSchema,
+          needsApproval: true,
+        },
+      });
+      try {
+        const tools = buildAssistantTools({ ...adminCtx, vertical: 'PHARMACY' }, { locale });
+        expect(tools.providerReport).not.toHaveProperty('description');
+        expect(tools.providerReport).toMatchObject({
+          id: 'fixture.report',
+          args: { limit: 1 },
+          supportsDeferredResults: true,
+          metadata,
+        });
+        expect(tools.localReport.inputSchema).toBe(inputSchema);
+        expect(tools.localReport.metadata).toBe(metadata);
+        expect(tools.localReport.needsApproval).toBe(true);
+        expect(description).not.toHaveBeenCalled();
+        const describeReport = tools.localReport.description;
+        if (typeof describeReport !== 'function')
+          throw new Error('Expected a lazy tool description');
+        const options = { context: { branch: 'fixture' } };
+        expect(describeReport(options)).toContain(
+          locale === 'ur'
+            ? 'Report. Summarize results in Urdu script'
+            : 'Report. Summarize results in Latin script'
+        );
+        expect(description).toHaveBeenCalledWith(options);
+      } finally {
+        builder.mockRestore();
+      }
     }
-    expect(buildAssistantTools({...subject,enabledModules:[]},{hint:'work packs'})).not.toHaveProperty('askPharmacyWorkPacks');
+  );
+
+  it.each(['ADMIN', 'EMPLOYEE'] as const)(
+    'restricts finance and explicit work-pack selection for %s',
+    (role) => {
+      const subject: AssistantContext = { ...ctx, role, vertical: 'PHARMACY' };
+      for (const hint of ['', 'pharmacy', 'finance']) {
+        const tools = buildAssistantTools(subject, { hint });
+        expect(tools).not.toHaveProperty('askPharmacyWorkPacks');
+        expect('askPharmacyFinanceInsights' in tools).toBe(role === 'ADMIN');
+        expect('askPharmacyOwnerQuestion' in tools).toBe(role === 'ADMIN');
+      }
+      for (const hint of ['work packs', 'supplier credit follow-up']) {
+        expect(buildAssistantTools(subject, { hint })).toHaveProperty('askPharmacyWorkPacks');
+      }
+      expect(
+        buildAssistantTools({ ...subject, enabledModules: [] }, { hint: 'work packs' })
+      ).not.toHaveProperty('askPharmacyWorkPacks');
+    }
+  );
+});
+
+describe('Pharmacy cash-close check selection (#728)', () => {
+  it.each([
+    'any anomaly in yesterday’s cash close?',
+    'why was the drawer short',
+    'too many refunds and voids today',
+  ])('offers the owner the read-only check for %j', (hint) => {
+    const tools = buildAssistantTools({ ...adminCtx, vertical: 'PHARMACY' }, { hint });
+    expect(tools).toHaveProperty('askPharmacyCashCloseCheck');
+  });
+
+  it('keeps it from staff, other verticals, unrelated hints and the full set', () => {
+    const hint = 'check the cash close';
+    expect(buildAssistantTools({ ...ctx, vertical: 'PHARMACY' }, { hint })).not.toHaveProperty(
+      'askPharmacyCashCloseCheck'
+    );
+    for (const vertical of ['AGENCY', 'RESTAURANT'] as const)
+      expect(buildAssistantTools({ ...adminCtx, vertical }, { hint })).not.toHaveProperty(
+        'askPharmacyCashCloseCheck'
+      );
+    for (const other of ['show pharmacy sales and margin', ''])
+      expect(
+        buildAssistantTools({ ...adminCtx, vertical: 'PHARMACY' }, { hint: other })
+      ).not.toHaveProperty('askPharmacyCashCloseCheck');
+    expect(
+      buildAssistantTools(
+        { ...adminCtx, vertical: 'PHARMACY', enabledModules: ['pharmacy-counter'] },
+        { hint }
+      )
+    ).not.toHaveProperty('askPharmacyCashCloseCheck');
+  });
+
+  it('guides the model only when the check is exposed', () => {
+    const prompt = assistantSystemPrompt({ vertical: 'PHARMACY' }, ['askPharmacyCashCloseCheck']);
+    expect(prompt).toContain('never proof of theft or misconduct');
+    expect(assistantSystemPrompt({ vertical: 'PHARMACY' }, [])).not.toContain(
+      'askPharmacyCashCloseCheck'
+    );
   });
 });

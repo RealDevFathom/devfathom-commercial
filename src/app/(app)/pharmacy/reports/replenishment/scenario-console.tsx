@@ -1,6 +1,8 @@
 'use client';
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -16,20 +18,27 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
+import { ReportDetails } from '@/components/pharmacy/report-details';
+import { pharmacyBusinessDayRange } from '@/lib/pharmacy/business-day';
+import { workspaceInstantFromInput, workspaceZoneLabel } from '@/lib/timezone';
+import { amountInputError, amountInputToMinor, amountInputUnit } from '@/lib/money-input';
 import { demandDateAfter, demandDateMs, demandInstantMs } from '@/lib/pharmacy/demand-evidence';
 import type {
   PharmacyReplenishmentReport,
   PharmacyReplenishmentReportInput,
 } from '@/lib/pharmacy/replenishment-report';
 import { trpc } from '@/lib/trpc';
+import { SeasonalCalendarPanel } from './seasonal-calendar-panel';
 
 type Props = {
   organizationId: string;
-  branches: { id: string; name: string }[];
+  branches: { id: string; name: string; businessDayEndsAtHistory?: unknown }[];
   financial: boolean;
   initialBranchId: string;
   invalidInitialBranch: boolean;
   today: string;
+  /** The organisation's IANA zone: assumed arrival and expiry are typed on its clock. */
+  timeZone?: string | null;
 };
 type Medicine = { id: string; productName: string };
 type State = 'idle' | 'loading' | 'ready' | 'error' | 'denied' | 'stale';
@@ -39,13 +48,29 @@ const numericFields = [
   ['dailyDemandUnits', 'Assumed daily demand (units)', false, 0],
   ['currentQuantityUnits', 'Current policy order (units)', false, 0],
   ['proposedQuantityUnits', 'Proposed policy order (units)', false, 0],
+  ['currentUnitPriceMinor', 'Current selling price per unit', false, 0],
+  ['proposedUnitPriceMinor', 'What-if selling price per unit', false, 0],
+  ['salesGoalMinor', 'Sales goal', true, 0],
+  ['marginGoalMinor', 'Margin goal', true, 0],
   ['packSize', 'Order pack size (units)', false, 1],
   ['minimumOrderUnits', 'Minimum order (units)', false, 0],
-  ['unitCostMinor', 'Unit cost (integer minor units)', true, 0],
-  ['budgetMinor', 'Order budget (integer minor units)', true, 0],
+  ['unitCostMinor', 'Cost per unit', true, 0],
+  ['budgetMinor', 'Order budget', true, 0],
   ['storageLimitUnits', 'Net additional storage capacity (units)', true, 0],
 ] as const;
 type NumericKey = (typeof numericFields)[number][0];
+/**
+ * Money the owner types as an amount with up to two decimals ("125.50"); the
+ * report still receives the integer minor units it always has.
+ */
+const moneyKeys = new Set<NumericKey>([
+  'currentUnitPriceMinor',
+  'proposedUnitPriceMinor',
+  'salesGoalMinor',
+  'marginGoalMinor',
+  'unitCostMinor',
+  'budgetMinor',
+]);
 type Draft = Record<NumericKey, string> & {
   historyStartDate: string;
   originDate: string;
@@ -78,6 +103,15 @@ export function ScenarioConsole(props: Props) {
   );
 }
 
+/**
+ * The first day a scenario may start on: the shop's tomorrow, or, west of UTC late in the
+ * shop's day, the day after, once the planning model's UTC midnight for tomorrow has passed.
+ */
+function firstPlanningDay(today: string): string {
+  const tomorrow = demandDateAfter(today, 1);
+  return demandDateMs(tomorrow) > Date.now() ? tomorrow : demandDateAfter(today, 2);
+}
+
 function ScenarioWorkspace({
   organizationId,
   branches,
@@ -85,6 +119,7 @@ function ScenarioWorkspace({
   initialBranchId,
   invalidInitialBranch,
   today,
+  timeZone,
 }: Props) {
   const utils = trpc.useUtils();
   const reportVersion = useRef(0);
@@ -101,6 +136,15 @@ function ScenarioWorkspace({
   const [medicines, setMedicines] = useState<Medicine[]>([]);
   const [medicineId, setMedicineId] = useState('');
   const [searchState, setSearchState] = useState<State>('idle');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [activeMedicine, setActiveMedicine] = useState(-1);
+  const [searchRetry, setSearchRetry] = useState(0);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const searchId = useId();
+  const resultsId = `${searchId}-medicines`;
+  const searchStatusId = `${searchId}-status`;
+  const listOpen = searchOpen && searchState === 'ready' && medicines.length > 0 && !medicineId;
+  const activeOption = listOpen ? medicines[activeMedicine] : undefined;
   const [state, setState] = useState<State>('idle');
   const [manual, setManual] = useState(false);
   const [report, setReport] = useState<PharmacyReplenishmentReport | null>(null);
@@ -110,13 +154,17 @@ function ScenarioWorkspace({
     originDate: today,
     horizonDays: '7',
     method: 'RECENT_MEAN',
-    planningOrigin: demandDateAfter(today, 1),
+    planningOrigin: firstPlanningDay(today),
     currency: '',
     arrivalAt: '',
     expiresAt: '',
     dailyDemandUnits: '',
     currentQuantityUnits: '',
     proposedQuantityUnits: '',
+    currentUnitPriceMinor: '',
+    proposedUnitPriceMinor: '',
+    salesGoalMinor: '',
+    marginGoalMinor: '',
     packSize: '',
     minimumOrderUnits: '',
     unitCostMinor: '',
@@ -134,26 +182,49 @@ function ScenarioWorkspace({
     edited();
     setDraft((previous) => ({ ...previous, [key]: value }));
   }
-  async function findMedicines(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!branchId || !search.trim() || search.trim().length > 200) return;
+  function chooseMedicine(medicine: Medicine) {
     edited();
-    setMedicineId('');
-    setMedicines([]);
-    const version = ++searchVersion.current;
-    setSearchState('loading');
-    try {
-      const result = await utils.client.pharmacyMedicine.search.query({
-        query: search.trim(),
-        limit: 25,
-      });
-      if (version !== searchVersion.current) return;
-      setMedicines(result.map(({ id, productName }) => ({ id, productName })));
-      setSearchState('ready');
-    } catch (error) {
-      if (version === searchVersion.current) setSearchState(denied(error) ? 'denied' : 'error');
-    }
+    searchVersion.current++;
+    setMedicineId(medicine.id);
+    setSearch(medicine.productName);
+    setSearchState('idle');
+    setSearchOpen(false);
+    setActiveMedicine(-1);
+    searchInput.current?.focus();
   }
+  useEffect(() => {
+    const query = search.trim();
+    if (!branchId || !query || query.length > 200 || medicineId) return;
+
+    const version = ++searchVersion.current;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(async () => {
+      try {
+        const result = await utils.client.pharmacyMedicine.search.query(
+          { query, limit: 25 },
+          { signal: controller.signal }
+        );
+        if (controller.signal.aborted || version !== searchVersion.current) return;
+        setMedicines(result.map(({ id, productName }) => ({ id, productName })));
+        setActiveMedicine(-1);
+        setSearchState('ready');
+      } catch (error) {
+        if (!controller.signal.aborted && version === searchVersion.current)
+          setSearchState(denied(error) ? 'denied' : 'error');
+      }
+    }, 300);
+
+    return () => {
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [branchId, medicineId, search, searchRetry, utils.client.pharmacyMedicine.search]);
+  useEffect(() => {
+    if (listOpen && activeMedicine >= 0)
+      document
+        .getElementById(`${resultsId}-${activeMedicine}`)
+        ?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeMedicine, listOpen, resultsId]);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -178,11 +249,23 @@ function ScenarioWorkspace({
       }
       return number;
     };
+    const money = (key: NumericKey, optional: boolean) => {
+      const parsed = amountInputToMinor(draft[key]);
+      if (parsed.status === 'OK') return parsed.minor;
+      if (parsed.status === 'EMPTY') {
+        if (optional) return null;
+        invalid[key] = 'Enter an amount, for example 125.50.';
+      } else {
+        invalid[key] =
+          amountInputError(parsed.reason) + (optional ? ' Or leave blank for unknown.' : '');
+      }
+      return NaN;
+    };
     const date = (key: keyof Draft) => {
       try {
         return demandDateMs(draft[key]);
       } catch {
-        invalid[key] = 'Enter a valid UTC calendar date.';
+        invalid[key] = 'Choose a valid date.';
         return NaN;
       }
     };
@@ -195,7 +278,14 @@ function ScenarioWorkspace({
     const days = (origin - start) / 86_400_000;
     if (days < 1 || days > 90)
       invalid.historyStartDate = 'Use 1 to 90 history days before the exclusive end.';
-    if (origin > Date.now()) invalid.originDate = 'History must end no later than today (UTC).';
+    // Today is the shop's day: a day has begun once it starts on the organisation's clock,
+    // the same check the server makes.
+    // DEV-958A: the chosen branch's business day, which ends at its "day ends at" hour.
+    const dayEnd = branches.find((branch) => branch.id === branchId)?.businessDayEndsAtHistory;
+    const dayStart = (day: string) =>
+      pharmacyBusinessDayRange(day, day, { timeZone, dayEnd }).from.getTime();
+    if (Number.isFinite(origin) && dayStart(draft.originDate) > Date.now())
+      invalid.originDate = 'History must end no later than today.';
     const horizonDays = integer('horizonDays', 1, 366)!;
     const input: PharmacyReplenishmentReportInput = {
       branchId,
@@ -207,11 +297,19 @@ function ScenarioWorkspace({
     };
     if (manual && canPlan) {
       const planningOrigin = date('planningOrigin');
-      if (planningOrigin <= Date.now() || planningOrigin > Date.now() + 31 * 86_400_000)
-        invalid.planningOrigin = 'Use a future UTC day within 31 days.';
+      // As the server: the day must not have begun on the shop's clock or at the planning
+      // model's UTC midnight.
+      const planningStart = Number.isFinite(planningOrigin) ? dayStart(draft.planningOrigin) : NaN;
+      if (
+        Math.min(planningStart, planningOrigin) <= Date.now() ||
+        planningStart > Date.now() + 31 * 86_400_000
+      )
+        invalid.planningOrigin = 'Choose a future day within the next 31 days.';
       const values = {} as Record<NumericKey, number | null>;
       for (const [key, , optional, minimum] of numericFields)
-        values[key] = integer(key, minimum, Number.MAX_SAFE_INTEGER, optional);
+        values[key] = moneyKeys.has(key)
+          ? money(key, optional)
+          : integer(key, minimum, Number.MAX_SAFE_INTEGER, optional);
       if (!Number.isSafeInteger(values.dailyDemandUnits! * horizonDays))
         invalid.dailyDemandUnits = 'Demand across the horizon must be a safe whole-number total.';
       if (!/^[A-Z]{3}$/.test(draft.currency))
@@ -219,13 +317,13 @@ function ScenarioWorkspace({
       const instant = (key: 'arrivalAt' | 'expiresAt') => {
         if (!draft[key].trim()) return null;
         try {
-          const ms = demandInstantMs(draft[key].trim());
+          // A date-and-time picker value has no zone: read it on the organisation's clock.
+          const ms = demandInstantMs(workspaceInstantFromInput(draft[key].trim(), timeZone));
           if (key === 'arrivalAt' && ms < planningOrigin)
             invalid[key] = 'Arrival must be on or after the planning origin.';
           return new Date(ms).toISOString();
         } catch {
-          invalid[key] =
-            'Use an ISO instant with timezone, for example 2026-09-16T12:00:00Z, or leave blank for unknown.';
+          invalid[key] = 'Choose a date and time, or leave blank for unknown.';
           return null;
         }
       };
@@ -235,6 +333,14 @@ function ScenarioWorkspace({
         currentQuantityUnits: values.currentQuantityUnits!,
         proposedQuantityUnits: values.proposedQuantityUnits!,
         currency: draft.currency,
+        goals: {
+          salesMinor: values.salesGoalMinor,
+          marginMinor: values.marginGoalMinor,
+        },
+        pricing: {
+          currentUnitPriceMinor: values.currentUnitPriceMinor!,
+          proposedUnitPriceMinor: values.proposedUnitPriceMinor!,
+        },
         orderTerms: {
           packSize: values.packSize!,
           minimumOrderUnits: values.minimumOrderUnits!,
@@ -251,7 +357,9 @@ function ScenarioWorkspace({
     setErrors(invalid);
     if (Object.keys(invalid).length) {
       setState('idle');
-      const control = form.elements.namedItem(Object.keys(invalid)[0]);
+      const firstInvalid = Object.keys(invalid)[0];
+      const control =
+        firstInvalid === 'medicineId' ? searchInput.current : form.elements.namedItem(firstInvalid);
       if (control instanceof HTMLElement) control.focus();
       return;
     }
@@ -292,7 +400,7 @@ function ScenarioWorkspace({
       <Input
         id={`replenishment-${key}`}
         name={key}
-        type={type}
+        type={type === 'decimal' ? 'text' : type}
         value={draft[key]}
         onChange={(event) => change(key, event.target.value)}
         className="mt-1 min-h-11"
@@ -300,6 +408,7 @@ function ScenarioWorkspace({
         min={min}
         max={max}
         step={type === 'number' ? 1 : undefined}
+        inputMode={type === 'decimal' ? 'decimal' : undefined}
         aria-invalid={Boolean(errors[key])}
         aria-describedby={
           errors[key]
@@ -335,7 +444,7 @@ function ScenarioWorkspace({
         )}
         <label className="block text-sm text-text-body">
           Branch
-          <select
+          <StudioSelect
             name="branchId"
             form="replenishment-report-form"
             value={branchId}
@@ -348,7 +457,9 @@ function ScenarioWorkspace({
               setBranchId(event.target.value);
               setMedicineId('');
               setMedicines([]);
-              setSearchState('idle');
+              setActiveMedicine(-1);
+              setSearchOpen(false);
+              setSearchState(event.target.value && search.trim() ? 'loading' : 'idle');
             }}
           >
             <option value="">Select an authorized branch</option>
@@ -357,74 +468,138 @@ function ScenarioWorkspace({
                 {branch.name}
               </option>
             ))}
-          </select>
+          </StudioSelect>
         </label>
         {errors.branchId && (
           <p id="replenishment-branch-error" className="text-sm text-destructive">
             {errors.branchId}
           </p>
         )}
-        <form onSubmit={findMedicines} className="mt-4 flex flex-wrap items-end gap-3">
-          <label className="min-w-0 flex-1 text-sm text-text-body">
+        <div
+          className="relative mt-4"
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setSearchOpen(false);
+          }}
+        >
+          <label className="block text-sm text-text-body">
             Find medicine
             <Input
               className="mt-1 min-h-11"
+              name="medicineSearch"
+              ref={searchInput}
               value={search}
-              required
               maxLength={200}
               disabled={!branchId}
+              role="combobox"
+              aria-autocomplete="list"
+              aria-controls={listOpen ? resultsId : undefined}
+              aria-expanded={listOpen}
+              aria-activedescendant={activeOption ? `${resultsId}-${activeMedicine}` : undefined}
+              aria-busy={searchState === 'loading'}
+              autoComplete="off"
+              aria-invalid={Boolean(errors.medicineId)}
+              aria-describedby={`${searchStatusId}${errors.medicineId ? ' replenishment-medicine-error' : ''}`}
+              placeholder="Start typing a medicine name"
+              onFocus={() => {
+                if (!medicineId) setSearchOpen(true);
+              }}
+              onKeyDown={(event) => {
+                if (
+                  event.nativeEvent.isComposing ||
+                  event.ctrlKey ||
+                  event.metaKey ||
+                  event.altKey ||
+                  event.shiftKey
+                )
+                  return;
+                if (event.key === 'Escape' || event.key === 'Tab') {
+                  if (event.key === 'Escape') event.preventDefault();
+                  setSearchOpen(false);
+                  setActiveMedicine(-1);
+                } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                  event.preventDefault();
+                  if (medicineId) return;
+                  setSearchOpen(true);
+                  if (medicines.length)
+                    setActiveMedicine((index) =>
+                      event.key === 'ArrowDown'
+                        ? (index + 1) % medicines.length
+                        : index <= 0
+                          ? medicines.length - 1
+                          : index - 1
+                    );
+                } else if ((event.key === 'Home' || event.key === 'End') && listOpen) {
+                  event.preventDefault();
+                  setActiveMedicine(event.key === 'Home' ? 0 : medicines.length - 1);
+                } else if (event.key === 'Enter') {
+                  event.preventDefault();
+                  if (activeOption) chooseMedicine(activeOption);
+                  else if (
+                    !medicineId &&
+                    search.trim() &&
+                    search.trim().length <= 200 &&
+                    (searchState === 'error' || searchState === 'denied' || searchState === 'idle')
+                  ) {
+                    setSearchOpen(true);
+                    setSearchState('loading');
+                    setSearchRetry((retry) => retry + 1);
+                  }
+                }
+              }}
               onChange={(event) => {
                 edited();
                 searchVersion.current++;
                 setSearch(event.target.value);
                 setMedicineId('');
                 setMedicines([]);
-                setSearchState('idle');
+                setActiveMedicine(-1);
+                setSearchOpen(true);
+                setSearchState(
+                  event.target.value.trim() && event.target.value.trim().length <= 200
+                    ? 'loading'
+                    : 'idle'
+                );
               }}
             />
           </label>
-          <Button
-            type="submit"
-            variant="outline"
-            className="min-h-11"
-            disabled={!branchId || !search.trim() || searchState === 'loading'}
-          >
-            Search medicines
-          </Button>
-        </form>
-        <div className="mt-3 text-sm text-text-muted" role="status">
+          {listOpen && (
+            <div
+              id={resultsId}
+              role="listbox"
+              aria-label="Medicine results"
+              className="absolute z-10 mt-1 max-h-64 w-full overflow-x-hidden overflow-y-auto rounded-md border border-border-default bg-surface-raised p-1 shadow-sm"
+            >
+              {medicines.map((medicine, index) => (
+                <button
+                  key={medicine.id}
+                  id={`${resultsId}-${index}`}
+                  type="button"
+                  role="option"
+                  tabIndex={-1}
+                  aria-selected={activeMedicine === index}
+                  className={`block min-h-11 w-full min-w-0 rounded-sm px-3 py-2 text-left text-sm whitespace-normal break-words text-text-strong hover:bg-surface-sunken focus-visible:outline-2 focus-visible:outline-ring ${activeMedicine === index ? 'bg-surface-sunken' : ''}`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onMouseEnter={() => setActiveMedicine(index)}
+                  onClick={() => chooseMedicine(medicine)}
+                >
+                  {medicine.productName}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <div id={searchStatusId} className="mt-3 text-sm text-text-muted" role="status">
           {searchState === 'loading' && 'Searching permitted medicines…'}
           {searchState === 'ready' &&
             (medicines.length
-              ? `${medicines.length} matches (maximum 25). Refine the search if needed.`
+              ? `${medicines.length} matches (maximum 25). Use arrow keys then Enter to select, or choose a result.`
               : 'No matching medicines. Try another name or alias.')}
-          {searchState === 'error' && 'Medicine search unavailable. Retry the search.'}
+          {searchState === 'error' &&
+            'Medicine search unavailable. Press Enter in the search box to retry.'}
           {searchState === 'denied' &&
             'Medicine search access denied. Ask your workspace administrator to check access.'}
+          {medicineId && `Selected ${search}.`}
         </div>
-        <label className="mt-4 block text-sm text-text-body">
-          Medicine
-          <select
-            name="medicineId"
-            form="replenishment-report-form"
-            value={medicineId}
-            className={selectClass}
-            disabled={!medicines.length}
-            aria-invalid={Boolean(errors.medicineId)}
-            aria-describedby={errors.medicineId ? 'replenishment-medicine-error' : undefined}
-            onChange={(event) => {
-              edited();
-              setMedicineId(event.target.value);
-            }}
-          >
-            <option value="">Search and select a medicine</option>
-            {medicines.map((medicine) => (
-              <option key={medicine.id} value={medicine.id}>
-                {medicine.productName}
-              </option>
-            ))}
-          </select>
-        </label>
         {errors.medicineId && (
           <p id="replenishment-medicine-error" className="text-sm text-destructive">
             {errors.medicineId}
@@ -434,26 +609,32 @@ function ScenarioWorkspace({
       <form id="replenishment-report-form" onSubmit={submit} noValidate className="space-y-6">
         <SectionCard title="Observation window" titleLevel={2}>
           <div className="grid gap-4 md:grid-cols-2">
-            {field('historyStartDate', 'History start (UTC)', 'date')}
-            {field('originDate', 'History end / forecast origin (exclusive, UTC)', 'date')}
+            {field('historyStartDate', 'History start', 'date')}
+            {field('originDate', 'Forecast from (history ends the day before)', 'date')}
             {field('horizonDays', 'Planning / forecast horizon (days)', 'number', false, 1, 366)}
             <label className="text-sm text-text-body">
               Forecast method
-              <select
+              <StudioSelect
                 name="method"
                 value={draft.method}
                 className={selectClass}
                 onChange={(event) => change('method', event.target.value)}
               >
-                <option value="RECENT_MEAN">Recent mean</option>
-                <option value="WEEKLY_SEASONAL_NAIVE">Weekly seasonal naive</option>
-              </select>
+                <option value="RECENT_MEAN">Based on recent days</option>
+                <option value="WEEKLY_SEASONAL_NAIVE">Based on the same weekday last week</option>
+              </StudioSelect>
             </label>
           </div>
           <p className="mt-4 text-sm text-text-muted">
-            Use 1–90 history days and a 1–366 day horizon. Sales use business dates; demand coverage
-            uses UTC days. Current reads cannot reconstruct historical versions.
+            Use 1–90 history days and a 1–366 day horizon.
           </p>
+          <ReportDetails>
+            <p>
+              Sales use business dates; demand coverage and the history use your organisation&apos;s
+              days ({workspaceZoneLabel(timeZone)}). The planning scenario model counts its days
+              midnight to midnight UTC. Current reads cannot reconstruct historical versions.
+            </p>
+          </ReportDetails>
         </SectionCard>
         <SectionCard title="Manual planning assumptions" titleLevel={2}>
           {!canPlan ? (
@@ -479,25 +660,50 @@ function ScenarioWorkspace({
                 Include a user-supplied scenario
               </label>
               <p className="mt-2 text-sm text-text-muted">
-                USER_SUPPLIED_ASSUMPTIONS: enter a constant daily demand and hypothetical order
-                terms. Current policy means the order quantity you enter, not on-hand stock. These
-                inputs are not observed demand or a forecast guarantee.
+                Your settings: enter a constant daily demand and hypothetical order terms. Current
+                policy means the order quantity you enter, not on-hand stock. These inputs are not
+                observed demand or a forecast guarantee. Sales and margin goals and prices are
+                configurable assumptions, never recorded facts.
               </p>
               {manual && (
                 <div className="mt-4 space-y-4">
                   <p id="replenishment-unknown-help" className="text-sm text-text-muted">
                     Leave optional cost, budget, capacity, arrival and expiry blank when unknown. An
-                    explicit 0 is a supplied assumption. Money uses integer minor units in your
-                    supplied currency. Arrival and expiry require an explicit timezone.
+                    explicit 0 is a supplied assumption. Enter money in the scenario currency with
+                    up to 2 decimals, for example 125.50. Arrival and expiry are on your
+                    organisation&apos;s clock ({workspaceZoneLabel(timeZone)}).
                   </p>
                   <div className="grid gap-4 md:grid-cols-2">
-                    {field('planningOrigin', 'Scenario origin (future UTC day)', 'date')}
+                    {field('planningOrigin', 'Scenario starts on (a future day)', 'date')}
                     {field('currency', 'Scenario currency (three-letter code)')}
                     {numericFields.map(([key, label, optional, min]) =>
-                      field(key, label + (optional ? ' (optional)' : ''), 'number', optional, min)
+                      moneyKeys.has(key)
+                        ? field(
+                            key,
+                            `${label} (${amountInputUnit(draft.currency)}${optional ? ', optional' : ''})`,
+                            'decimal',
+                            optional
+                          )
+                        : field(
+                            key,
+                            label + (optional ? ' (optional)' : ''),
+                            'number',
+                            optional,
+                            min
+                          )
                     )}
-                    {field('arrivalAt', 'Assumed arrival (ISO instant, optional)', 'text', true)}
-                    {field('expiresAt', 'Assumed expiry (ISO instant, optional)', 'text', true)}
+                    {field(
+                      'arrivalAt',
+                      'Assumed arrival (date and time, optional)',
+                      'datetime-local',
+                      true
+                    )}
+                    {field(
+                      'expiresAt',
+                      'Assumed expiry (date and time, optional)',
+                      'datetime-local',
+                      true
+                    )}
                   </div>
                 </div>
               )}
@@ -543,26 +749,36 @@ function ScenarioWorkspace({
         <ReportEvidence
           report={report}
           financial={financial}
+          timeZone={timeZone}
           branchName={branches.find((branch) => branch.id === branchId)?.name ?? branchId}
           medicineName={
             medicines.find((medicine) => medicine.id === medicineId)?.productName ?? medicineId
           }
         />
       )}
+      {branchId && <SeasonalCalendarPanel key={branchId} branchId={branchId} today={today} />}
     </div>
   );
 }
+
+const SOURCE_LABELS: Record<string, string> = {
+  OBSERVED_TRANSACTIONS: 'Recorded sales',
+  MANUAL_SCENARIO: 'Your settings',
+  SYNTHETIC_FIXTURE: 'Sample data',
+};
 
 function ReportEvidence({
   report,
   financial,
   branchName,
   medicineName,
+  timeZone,
 }: {
   report: PharmacyReplenishmentReport;
   financial: boolean;
   branchName: string;
   medicineName: string;
+  timeZone?: string | null;
 }) {
   const { demand, supply, supplyCoverage } = report.observations;
   const decision =
@@ -580,8 +796,9 @@ function ReportEvidence({
           {demand.period.endDateExclusive} (exclusive).
         </p>
         <p className="mt-2 break-words text-sm text-text-muted">
-          Demand provenance: {demand.provenance.kind} · {demand.provenance.reference}. Read at:{' '}
-          {demand.provenance.readAt}. Sources: {demand.provenance.sources.join(', ')}.
+          Demand provenance: {SOURCE_LABELS[demand.provenance.kind] ?? demand.provenance.kind} ·{' '}
+          {demand.provenance.reference}. Read at: {demand.provenance.readAt}. Sources:{' '}
+          {demand.provenance.sources.join(', ')}.
         </p>
         <div className="mt-5 grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
           <Stat
@@ -591,7 +808,7 @@ function ReportEvidence({
           <Stat
             label="Observed demand days"
             value={demand.coverage.observedDemandDays}
-            sub={`Of ${demand.coverage.requestedDays} requested UTC days`}
+            sub={`Of ${demand.coverage.requestedDays} requested days`}
           />
           <Stat label="Unknown demand days" value={demand.coverage.unknownDays} />
           <Stat label="Stockout-censored days" value={demand.coverage.censoredDays} />
@@ -603,18 +820,32 @@ function ReportEvidence({
         <p className="mt-2 text-sm text-text-muted">
           Qualifying lines: {demand.coverage.qualifyingLineCount}; excluded lines:{' '}
           {demand.coverage.excludedLineCount}. Business-date consumption days:{' '}
-          {demand.coverage.businessConsumptionDays}; UTC consumption days:{' '}
-          {demand.coverage.utcConsumptionDays}.
+          {demand.coverage.businessConsumptionDays}.
         </p>
+        <ReportDetails>
+          <p>
+            Consumption days counted by completion time, midnight to midnight on your
+            organisation&apos;s clock ({workspaceZoneLabel(timeZone)}):{' '}
+            {demand.coverage.completionDayConsumptionDays}.
+          </p>
+        </ReportDetails>
         <details className="mt-4">
           <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">
-            Daily UTC evidence
+            Day by day
           </summary>
           {demand.days.length ? (
-            <Table>
+            <Table
+              containerProps={{
+                role: 'region',
+                'aria-label': 'Day-by-day demand',
+                tabIndex: 0,
+                className:
+                  'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+              }}
+            >
               <TableHeader>
                 <TableRow>
-                  <TableHead>UTC day</TableHead>
+                  <TableHead>Day</TableHead>
                   <TableHead>Demand state</TableHead>
                   <TableHead className="text-right">Recorded consumption units</TableHead>
                 </TableRow>
@@ -675,14 +906,27 @@ function ReportEvidence({
         {report.forecast.result && (
           <>
             <p className="mt-3 text-sm text-text-muted">
-              {report.forecast.result.label} · {report.forecast.result.source.kind}. Period:{' '}
-              {report.forecast.result.period.startDate} to{' '}
+              {report.forecast.result.label === 'CONDITIONAL_SCENARIO'
+                ? 'What-if scenario'
+                : report.forecast.result.label}{' '}
+              ·{' '}
+              {SOURCE_LABELS[report.forecast.result.source.kind] ??
+                report.forecast.result.source.kind}
+              . Period: {report.forecast.result.period.startDate} to{' '}
               {report.forecast.result.period.endDateExclusive} (exclusive).
             </p>
-            <Table>
+            <Table
+              containerProps={{
+                role: 'region',
+                'aria-label': 'Demand forecast',
+                tabIndex: 0,
+                className:
+                  'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+              }}
+            >
               <TableHeader>
                 <TableRow>
-                  <TableHead>UTC day</TableHead>
+                  <TableHead>Day</TableHead>
                   <TableHead className="text-right">Conditional units</TableHead>
                 </TableRow>
               </TableHeader>
@@ -720,8 +964,11 @@ function ReportEvidence({
           tone="neutral"
         />
         <p className="mt-3 text-sm text-text-muted">
-          Basis: {report.planning.basis}. Read-only comparison; no order, reservation or approval is
-          created.
+          Based on:{' '}
+          {report.planning.basis === 'USER_SUPPLIED_ASSUMPTIONS'
+            ? 'Your settings'
+            : report.planning.basis}
+          . Read-only comparison; no order, reservation or approval is created.
         </p>
         {(!financial || !report.permissions.financial || report.planning.status === 'REDACTED') && (
           <p className="mt-2 text-sm text-text-muted">
@@ -808,6 +1055,59 @@ function ReportEvidence({
                 </article>
               ))}
             </div>
+            {report.planning.goalComparison && (
+              <div className="mt-5">
+                <h3 className="font-semibold text-text-strong">Sales and margin goal what-if</h3>
+                <p className="mt-2 text-sm text-text-muted">
+                  {report.planning.goalComparison.label.replaceAll('_', ' ')}.{' '}
+                  {report.planning.goalComparison.definition}
+                </p>
+                <Table
+                  containerProps={{
+                    role: 'region',
+                    'aria-label': 'Sales and margin goal what-if',
+                    tabIndex: 0,
+                    className:
+                      'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+                  }}
+                >
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Policy</TableHead>
+                      <TableHead className="text-right">Unit price</TableHead>
+                      <TableHead className="text-right">Sales estimate</TableHead>
+                      <TableHead className="text-right">Margin estimate</TableHead>
+                      <TableHead>Goal result</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {report.planning.goalComparison.scenarios.map((estimate) => (
+                      <TableRow key={estimate.policy}>
+                        <TableCell>{estimate.policy.replaceAll('_', ' ')}</TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {decision.money.currency}{' '}
+                          {formatMinor(estimate.assumptions.unitPriceMinor)}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {estimate.salesMinor === null
+                            ? 'Unknown'
+                            : `${decision.money.currency} ${formatMinor(estimate.salesMinor)}`}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {estimate.marginMinor === null
+                            ? 'Unknown'
+                            : `${decision.money.currency} ${formatMinor(estimate.marginMinor)}`}
+                        </TableCell>
+                        <TableCell>
+                          Sales: {goalResult(estimate.goals.salesMet)}; margin:{' '}
+                          {goalResult(estimate.goals.marginMet)}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
             {[...decision.assumptions, ...decision.unknowns].map((reason, index) => (
               <p key={index} className="mt-2 text-sm text-text-muted">
                 {reason}
@@ -827,4 +1127,8 @@ function ReportEvidence({
       </SectionCard>
     </div>
   );
+}
+
+function goalResult(value: boolean | null) {
+  return value === null ? 'not evaluated' : value ? 'met' : 'not met';
 }

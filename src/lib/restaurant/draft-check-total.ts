@@ -35,16 +35,21 @@ export type DraftCheckBreakdown = {
   total: string;
 };
 
-/** Tax, service, and the amount due. A stored or client total is not an input. */
-export function quoteDraftCheckBreakdown(input: DraftCheckTotalInput): DraftCheckBreakdown {
-  const at = input.at ?? new Date();
-  const fallback = input.profiles ? null : zeroTax(at);
-  const lines = input.lines.map((line) => ({
-    id: line.id,
-    unitPrice: line.unitPrice,
-    quantity: line.quantity,
-    modifierTotal: formatMoney(sum(line.modifierDeltas ?? [])),
-  }));
+function prepareDraft(
+  input: Pick<DraftCheckTotalInput, 'lines' | 'serviceChargeRate' | 'serviceCharge'>
+) {
+  const lines = input.lines.map((line) => {
+    if (!Number.isInteger(line.quantity) || line.quantity <= 0) {
+      throw new RangeError(`Invalid quantity for ${line.id}`);
+    }
+    const modifierTotal = formatMoney(sum(line.modifierDeltas ?? []));
+    return {
+      id: line.id,
+      unitPrice: line.unitPrice,
+      quantity: line.quantity,
+      modifierTotal,
+    };
+  });
   const basis = sum(
     lines.map((line) => multiply(add(line.unitPrice, line.modifierTotal), line.quantity))
   );
@@ -52,48 +57,44 @@ export function quoteDraftCheckBreakdown(input: DraftCheckTotalInput): DraftChec
     input.serviceChargeRate != null
       ? formatMoney(roundMoney(multiply(basis, input.serviceChargeRate)))
       : (input.serviceCharge ?? '0.00');
+  return { lines, serviceAmount };
+}
+
+/** Service is non-taxable. Keep it readable without manufacturing a tax quote. */
+export function quoteDraftServiceCharge(
+  lines: readonly DraftCheckLine[],
+  serviceChargeRate: string
+) {
+  return prepareDraft({ lines, serviceChargeRate }).serviceAmount;
+}
+
+/** Tax, service, and the amount due. A stored or client total is not an input. */
+export function quoteDraftCheckBreakdown(input: DraftCheckTotalInput): DraftCheckBreakdown {
+  const { lines, serviceAmount } = prepareDraft(input);
+  // Settlement rounds per physical unit. Drafts use one CASH rule without
+  // per-unit reductions, so quote each unit once and multiply the rounded
+  // amounts below. Work and allocation must not grow with the quantity.
   const quote = quoteTaxSettlement({
-    lines,
-    profiles: input.profiles ?? fallback!.profiles,
-    rules: input.rules ?? fallback!.rules,
-    at,
+    lines: lines.map((line) => ({ ...line, quantity: 1 })),
+    profiles: input.profiles ?? [],
+    rules: input.rules ?? [],
+    at: input.at ?? new Date(),
     proposedTenderType: 'CASH',
     serviceCharge: { amount: serviceAmount, taxable: false },
   });
+  const tax = sum(quote.lines.map((line, index) => multiply(line.tax, lines[index]!.quantity)));
+  const merchandisePayable = sum(
+    quote.lines.map((line, index) => multiply(line.gross, lines[index]!.quantity))
+  );
   return {
-    tax: formatMoney(quote.tax.toString()),
+    tax: formatMoney(tax),
     serviceCharge: formatMoney(quote.serviceChargePayable.toString()),
-    total: formatMoney(add(quote.grandTotal.toString(), input.deliveryFee ?? '0.00')),
+    total: formatMoney(
+      sum([merchandisePayable, quote.serviceChargePayable, input.deliveryFee ?? '0.00'])
+    ),
   };
 }
 
 export function quoteDraftCheckTotal(input: DraftCheckTotalInput): string {
   return quoteDraftCheckBreakdown(input).total;
-}
-
-function zeroTax(at: Date): { profiles: TaxProfile[]; rules: TaxRule[] } {
-  const effectiveFrom = new Date(at.getTime() - 86_400_000);
-  const effectiveTo = new Date(at.getTime() + 86_400_000);
-  const profile: TaxProfile = {
-    id: 'draft-zero-tax',
-    effectiveFrom,
-    effectiveTo,
-    status: 'PUBLISHED',
-    approvalReference: 'DRAFT-ZERO',
-    approvedAt: effectiveFrom,
-  };
-  const rules = (['CASH', 'CARD', 'OTHER'] as const).map((category): TaxRule => ({
-    id: `draft-zero-${category}`,
-    profileVersionId: profile.id,
-    paymentCategory: category,
-    priceMode: 'EXCLUSIVE',
-    rate: '0',
-    effectiveFrom,
-    effectiveTo,
-    status: 'PUBLISHED',
-    approvalReference: 'DRAFT-ZERO',
-    approvedAt: effectiveFrom,
-    sourceExpiresAt: effectiveTo,
-  }));
-  return { profiles: [profile], rules };
 }

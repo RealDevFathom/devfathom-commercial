@@ -43,6 +43,7 @@ function makeDb() {
     restaurantSopOccurrence: model(),
     restaurantSopOccurrenceStep: model(),
     restaurantSopEvidence: model(),
+    pharmacySopEvidenceCapture: model(),
   };
   db.$transaction = vi.fn(async (fn: (tx: unknown) => unknown) => fn(db));
   return db as Record<string, Delegate> & { $transaction: ReturnType<typeof vi.fn> };
@@ -60,15 +61,57 @@ beforeEach(() => {
   db = makeDb();
 });
 
+/** A proof row exactly as a server capture route writes it. */
+function capturedProof(id: string, mimeType: string) {
+  return {
+    id,
+    contentHash: 'c'.repeat(64),
+    mimeType,
+    sizeBytes: 2_048,
+    storageRef: `/api/files/sop-${id}.jpg`,
+    serverCaptured: true,
+  };
+}
+
+/** Caller-asserted metadata: a proof MIME label with no stored, hashed content. */
+function claimedProof(id: string, mimeType: string) {
+  return {
+    id,
+    contentHash: 'd'.repeat(64),
+    mimeType,
+    sizeBytes: 0,
+    storageRef: null,
+    serverCaptured: false,
+  };
+}
+
 // ── startOccurrence ────────────────────────────────────────────────────────────
 
 describe('startOccurrence', () => {
-  it('transitions SCHEDULED → IN_PROGRESS', async () => {
+  it('fails closed when an occurrence lacks owner columns', async () => {
     db.restaurantSopOccurrence.findUnique.mockResolvedValue({ id: OCC_ID, status: 'SCHEDULED' });
+    await expect(
+      startOccurrence(db as unknown as ScopedDb, {
+        occurrenceId: OCC_ID,
+        actorStaffProfileId: 'staff_1',
+      })
+    ).rejects.toMatchObject({ reason: 'NOT_OWNER' });
+    expect(db.restaurantSopOccurrence.update).not.toHaveBeenCalled();
+  });
+
+  it('transitions SCHEDULED → IN_PROGRESS', async () => {
+    db.restaurantSopOccurrence.findUnique.mockResolvedValue({
+      id: OCC_ID,
+      assignedStaffProfileId: 'staff_1',
+      poolJobRoleId: null,
+      claimedByStaffProfileId: null,
+      status: 'SCHEDULED',
+    });
     db.restaurantSopOccurrence.update.mockResolvedValue({ id: OCC_ID, startedAt: NOW });
 
     const result = await startOccurrence(db as unknown as ScopedDb, {
       occurrenceId: OCC_ID,
+      actorStaffProfileId: 'staff_1',
       now: NOW,
     });
 
@@ -82,11 +125,18 @@ describe('startOccurrence', () => {
   });
 
   it('transitions REJECTED → IN_PROGRESS (rework path)', async () => {
-    db.restaurantSopOccurrence.findUnique.mockResolvedValue({ id: OCC_ID, status: 'REJECTED' });
+    db.restaurantSopOccurrence.findUnique.mockResolvedValue({
+      id: OCC_ID,
+      assignedStaffProfileId: 'staff_1',
+      poolJobRoleId: null,
+      claimedByStaffProfileId: null,
+      status: 'REJECTED',
+    });
     db.restaurantSopOccurrence.update.mockResolvedValue({ id: OCC_ID, startedAt: NOW });
 
     const result = await startOccurrence(db as unknown as ScopedDb, {
       occurrenceId: OCC_ID,
+      actorStaffProfileId: 'staff_1',
       now: NOW,
     });
     expect(result.status).toBe('IN_PROGRESS');
@@ -96,27 +146,48 @@ describe('startOccurrence', () => {
     db.restaurantSopOccurrence.findUnique.mockResolvedValue(null);
 
     await expect(
-      startOccurrence(db as unknown as ScopedDb, { occurrenceId: OCC_ID })
+      startOccurrence(db as unknown as ScopedDb, {
+        occurrenceId: OCC_ID,
+        actorStaffProfileId: 'staff_1',
+      })
     ).rejects.toMatchObject({
       reason: 'NOT_FOUND',
     });
   });
 
   it('throws INVALID_STATE when occurrence is already IN_PROGRESS', async () => {
-    db.restaurantSopOccurrence.findUnique.mockResolvedValue({ id: OCC_ID, status: 'IN_PROGRESS' });
+    db.restaurantSopOccurrence.findUnique.mockResolvedValue({
+      id: OCC_ID,
+      assignedStaffProfileId: 'staff_1',
+      poolJobRoleId: null,
+      claimedByStaffProfileId: null,
+      status: 'IN_PROGRESS',
+    });
 
     await expect(
-      startOccurrence(db as unknown as ScopedDb, { occurrenceId: OCC_ID })
+      startOccurrence(db as unknown as ScopedDb, {
+        occurrenceId: OCC_ID,
+        actorStaffProfileId: 'staff_1',
+      })
     ).rejects.toMatchObject({
       reason: 'INVALID_STATE',
     });
   });
 
   it('throws INVALID_STATE when occurrence is SUBMITTED', async () => {
-    db.restaurantSopOccurrence.findUnique.mockResolvedValue({ id: OCC_ID, status: 'SUBMITTED' });
+    db.restaurantSopOccurrence.findUnique.mockResolvedValue({
+      id: OCC_ID,
+      assignedStaffProfileId: 'staff_1',
+      poolJobRoleId: null,
+      claimedByStaffProfileId: null,
+      status: 'SUBMITTED',
+    });
 
     await expect(
-      startOccurrence(db as unknown as ScopedDb, { occurrenceId: OCC_ID })
+      startOccurrence(db as unknown as ScopedDb, {
+        occurrenceId: OCC_ID,
+        actorStaffProfileId: 'staff_1',
+      })
     ).rejects.toMatchObject({
       reason: 'INVALID_STATE',
     });
@@ -157,8 +228,8 @@ describe('completeStep', () => {
       completedAt: null,
       templateStep: { requiresPhoto: true, requiresSignature: true },
       evidence: [
-        { mimeType: 'image/jpeg' },
-        { mimeType: 'application/vnd.devfathom.signature+json' },
+        capturedProof('ev_photo', 'image/jpeg'),
+        capturedProof('ev_signature', 'application/vnd.devfathom.signature+json'),
       ],
     });
     db.restaurantSopOccurrenceStep.update.mockResolvedValue({ id: STEP_ID, completedAt: NOW });
@@ -170,6 +241,105 @@ describe('completeStep', () => {
         actorStaffProfileId: 'staff_1',
       })
     ).resolves.toMatchObject({ completed: true });
+  });
+
+  describe('DEV-837: only server-captured proof satisfies a requirement', () => {
+    function primeStep(evidence: unknown[]) {
+      db.restaurantSopOccurrence.findUnique.mockResolvedValue({
+        id: OCC_ID,
+        status: 'IN_PROGRESS',
+        assignedStaffProfileId: 'staff_1',
+        poolJobRoleId: null,
+        claimedByStaffProfileId: null,
+      });
+      db.restaurantSopOccurrenceStep.findUnique.mockResolvedValue({
+        id: STEP_ID,
+        completed: false,
+        completedAt: null,
+        templateStep: { requiresPhoto: true, requiresSignature: true, requiresNote: false },
+        evidence,
+      });
+      db.restaurantSopOccurrenceStep.update.mockResolvedValue({ id: STEP_ID, completedAt: NOW });
+    }
+    const complete = () =>
+      completeStep(db as unknown as ScopedDb, {
+        occurrenceId: OCC_ID,
+        templateStepId: TMPL_STEP_ID,
+        actorStaffProfileId: 'staff_1',
+      });
+
+    it.each([
+      [
+        'zero-byte metadata-only claims',
+        [
+          claimedProof('ev_p', 'image/jpeg; evidence=photo'),
+          claimedProof('ev_s', 'image/png; evidence=signature'),
+        ],
+      ],
+      [
+        'claims naming a stored file but not captured by the server',
+        [
+          {
+            ...claimedProof('ev_p', 'image/jpeg; evidence=photo'),
+            sizeBytes: 10,
+            storageRef: '/api/files/logo.png',
+          },
+          {
+            ...claimedProof('ev_s', 'application/vnd.devfathom.signature+json'),
+            sizeBytes: 10,
+            storageRef: '/api/files/logo.png',
+          },
+        ],
+      ],
+      [
+        'server-flagged rows with no stored content',
+        [
+          { ...capturedProof('ev_p', 'image/jpeg; evidence=photo'), sizeBytes: 0 },
+          { ...capturedProof('ev_s', 'image/png; evidence=signature'), storageRef: null },
+        ],
+      ],
+    ])('keeps the step blocked for %s', async (_label, evidence) => {
+      primeStep(evidence);
+      await expect(complete()).rejects.toMatchObject({ reason: 'PROOF_REQUIRED' });
+      expect(db.restaurantSopOccurrenceStep.update).not.toHaveBeenCalled();
+    });
+
+    it('accepts server-captured photo and signature proof', async () => {
+      primeStep([
+        capturedProof('ev_p', 'image/jpeg; evidence=photo'),
+        capturedProof('ev_s', 'image/png; evidence=signature'),
+      ]);
+      await expect(complete()).resolves.toMatchObject({ completed: true });
+      expect(db.pharmacySopEvidenceCapture.findMany).not.toHaveBeenCalled();
+    });
+
+    it('accepts pharmacy proof only when its capture receipt matches the row', async () => {
+      const photo = {
+        ...capturedProof('ev_p', 'image/jpeg; evidence=photo'),
+        serverCaptured: false,
+      };
+      const signature = {
+        ...capturedProof('ev_s', 'image/png; evidence=signature'),
+        serverCaptured: false,
+      };
+      primeStep([photo, signature]);
+      db.pharmacySopEvidenceCapture.findMany.mockResolvedValue([
+        { evidenceId: 'ev_p', occurrenceId: OCC_ID, contentHash: photo.contentHash },
+        // A receipt whose digest does not match its row proves nothing.
+        { evidenceId: 'ev_s', occurrenceId: OCC_ID, contentHash: 'e'.repeat(64) },
+      ]);
+      await expect(complete()).rejects.toMatchObject({ reason: 'PROOF_REQUIRED' });
+      expect(db.pharmacySopEvidenceCapture.findMany).toHaveBeenCalledWith({
+        where: { occurrenceId: OCC_ID, evidenceId: { in: ['ev_p', 'ev_s'] } },
+        select: { evidenceId: true, occurrenceId: true, contentHash: true },
+      });
+
+      db.pharmacySopEvidenceCapture.findMany.mockResolvedValue([
+        { evidenceId: 'ev_p', occurrenceId: OCC_ID, contentHash: photo.contentHash },
+        { evidenceId: 'ev_s', occurrenceId: OCC_ID, contentHash: signature.contentHash },
+      ]);
+      await expect(complete()).resolves.toMatchObject({ completed: true });
+    });
   });
 
   it('allows only the direct assignee or role-pool claimant to complete work', async () => {
@@ -191,8 +361,41 @@ describe('completeStep', () => {
     expect(db.restaurantSopOccurrenceStep.findUnique).not.toHaveBeenCalled();
   });
 
+  it('requires a non-blank note when the published step requires one', async () => {
+    db.restaurantSopOccurrence.findUnique.mockResolvedValue({
+      id: OCC_ID,
+      assignedStaffProfileId: 'staff_1',
+      poolJobRoleId: null,
+      claimedByStaffProfileId: null,
+      status: 'IN_PROGRESS',
+    });
+    db.restaurantSopOccurrenceStep.findUnique.mockResolvedValue({
+      id: STEP_ID,
+      completed: false,
+      completedAt: null,
+      templateStep: { requiresPhoto: false, requiresSignature: false, requiresNote: true },
+      evidence: [],
+    });
+
+    await expect(
+      completeStep(db as unknown as ScopedDb, {
+        occurrenceId: OCC_ID,
+        templateStepId: TMPL_STEP_ID,
+        actorStaffProfileId: 'staff_1',
+        note: '   ',
+      })
+    ).rejects.toMatchObject({ reason: 'PROOF_REQUIRED' });
+    expect(db.restaurantSopOccurrenceStep.update).not.toHaveBeenCalled();
+  });
+
   it('marks a step completed on an IN_PROGRESS occurrence', async () => {
-    db.restaurantSopOccurrence.findUnique.mockResolvedValue({ id: OCC_ID, status: 'IN_PROGRESS' });
+    db.restaurantSopOccurrence.findUnique.mockResolvedValue({
+      id: OCC_ID,
+      assignedStaffProfileId: 'staff_1',
+      poolJobRoleId: null,
+      claimedByStaffProfileId: null,
+      status: 'IN_PROGRESS',
+    });
     db.restaurantSopOccurrenceStep.findUnique.mockResolvedValue({
       id: STEP_ID,
       completed: false,
@@ -202,6 +405,7 @@ describe('completeStep', () => {
 
     const result = await completeStep(db as unknown as ScopedDb, {
       occurrenceId: OCC_ID,
+      actorStaffProfileId: 'staff_1',
       templateStepId: TMPL_STEP_ID,
       now: NOW,
     });
@@ -211,7 +415,13 @@ describe('completeStep', () => {
   });
 
   it('is idempotent — returns existing completedAt when already done', async () => {
-    db.restaurantSopOccurrence.findUnique.mockResolvedValue({ id: OCC_ID, status: 'IN_PROGRESS' });
+    db.restaurantSopOccurrence.findUnique.mockResolvedValue({
+      id: OCC_ID,
+      assignedStaffProfileId: 'staff_1',
+      poolJobRoleId: null,
+      claimedByStaffProfileId: null,
+      status: 'IN_PROGRESS',
+    });
     db.restaurantSopOccurrenceStep.findUnique.mockResolvedValue({
       id: STEP_ID,
       completed: true,
@@ -220,6 +430,7 @@ describe('completeStep', () => {
 
     const result = await completeStep(db as unknown as ScopedDb, {
       occurrenceId: OCC_ID,
+      actorStaffProfileId: 'staff_1',
       templateStepId: TMPL_STEP_ID,
     });
 
@@ -228,23 +439,37 @@ describe('completeStep', () => {
   });
 
   it('throws INVALID_STATE when occurrence is not IN_PROGRESS', async () => {
-    db.restaurantSopOccurrence.findUnique.mockResolvedValue({ id: OCC_ID, status: 'SUBMITTED' });
+    db.restaurantSopOccurrence.findUnique.mockResolvedValue({
+      id: OCC_ID,
+      assignedStaffProfileId: 'staff_1',
+      poolJobRoleId: null,
+      claimedByStaffProfileId: null,
+      status: 'SUBMITTED',
+    });
 
     await expect(
       completeStep(db as unknown as ScopedDb, {
         occurrenceId: OCC_ID,
+        actorStaffProfileId: 'staff_1',
         templateStepId: TMPL_STEP_ID,
       })
     ).rejects.toMatchObject({ reason: 'INVALID_STATE' });
   });
 
   it('throws STEP_NOT_FOUND when step is not on the occurrence', async () => {
-    db.restaurantSopOccurrence.findUnique.mockResolvedValue({ id: OCC_ID, status: 'IN_PROGRESS' });
+    db.restaurantSopOccurrence.findUnique.mockResolvedValue({
+      id: OCC_ID,
+      assignedStaffProfileId: 'staff_1',
+      poolJobRoleId: null,
+      claimedByStaffProfileId: null,
+      status: 'IN_PROGRESS',
+    });
     db.restaurantSopOccurrenceStep.findUnique.mockResolvedValue(null);
 
     await expect(
       completeStep(db as unknown as ScopedDb, {
         occurrenceId: OCC_ID,
+        actorStaffProfileId: 'staff_1',
         templateStepId: TMPL_STEP_ID,
       })
     ).rejects.toMatchObject({ reason: 'STEP_NOT_FOUND' });
@@ -259,7 +484,13 @@ describe('attachEvidence', () => {
   const expectedHash = createHash('sha256').update(contentBytes).digest('hex');
 
   it('computes sha256 from contentBytes and creates evidence', async () => {
-    db.restaurantSopOccurrence.findUnique.mockResolvedValue({ id: OCC_ID, status: 'IN_PROGRESS' });
+    db.restaurantSopOccurrence.findUnique.mockResolvedValue({
+      id: OCC_ID,
+      assignedStaffProfileId: 'staff_1',
+      poolJobRoleId: null,
+      claimedByStaffProfileId: null,
+      status: 'IN_PROGRESS',
+    });
     db.restaurantSopEvidence.findFirst.mockResolvedValue({
       id: 'ev_1',
       contentHash: expectedHash,
@@ -268,6 +499,7 @@ describe('attachEvidence', () => {
 
     const result = await attachEvidence(db as unknown as ScopedDb, {
       occurrenceId: OCC_ID,
+      uploaderStaffProfileId: 'staff_1',
       contentBytes,
       mimeType: 'image/jpeg',
       sizeBytes: contentBytes.length,
@@ -284,7 +516,13 @@ describe('attachEvidence', () => {
   });
 
   it('accepts a pre-computed contentHashHex', async () => {
-    db.restaurantSopOccurrence.findUnique.mockResolvedValue({ id: OCC_ID, status: 'IN_PROGRESS' });
+    db.restaurantSopOccurrence.findUnique.mockResolvedValue({
+      id: OCC_ID,
+      assignedStaffProfileId: 'staff_1',
+      poolJobRoleId: null,
+      claimedByStaffProfileId: null,
+      status: 'IN_PROGRESS',
+    });
     db.restaurantSopEvidence.findFirst.mockResolvedValue({
       id: 'ev_1',
       contentHash: expectedHash,
@@ -293,6 +531,7 @@ describe('attachEvidence', () => {
 
     const result = await attachEvidence(db as unknown as ScopedDb, {
       occurrenceId: OCC_ID,
+      uploaderStaffProfileId: 'staff_1',
       contentHashHex: expectedHash,
       mimeType: 'image/jpeg',
       sizeBytes: 100,
@@ -301,8 +540,14 @@ describe('attachEvidence', () => {
     expect(result.contentHash).toBe(expectedHash);
   });
 
-  it('returns the frozen winner when an identical nullable-attribution retry loses', async () => {
-    db.restaurantSopOccurrence.findUnique.mockResolvedValue({ id: OCC_ID, status: 'IN_PROGRESS' });
+  it('returns the frozen winner when an identical authenticated-attribution retry loses', async () => {
+    db.restaurantSopOccurrence.findUnique.mockResolvedValue({
+      id: OCC_ID,
+      assignedStaffProfileId: 'staff_1',
+      poolJobRoleId: null,
+      claimedByStaffProfileId: null,
+      status: 'IN_PROGRESS',
+    });
     db.restaurantSopEvidence.createMany.mockResolvedValue({ count: 0 });
     db.restaurantSopEvidence.findFirst.mockResolvedValue({
       id: 'ev_original',
@@ -313,7 +558,7 @@ describe('attachEvidence', () => {
     const result = await attachEvidence(db as unknown as ScopedDb, {
       occurrenceId: OCC_ID,
       occurrenceStepId: null,
-      uploaderStaffProfileId: null,
+      uploaderStaffProfileId: 'staff_1',
       contentHashHex: expectedHash,
       mimeType: 'image/jpeg; evidence=photo',
       sizeBytes: 100,
@@ -328,10 +573,94 @@ describe('attachEvidence', () => {
     });
   });
 
+  describe('DEV-837: server-capture provenance', () => {
+    beforeEach(() => {
+      db.restaurantSopOccurrence.findUnique.mockResolvedValue({
+        id: OCC_ID,
+        assignedStaffProfileId: 'staff_1',
+        poolJobRoleId: null,
+        claimedByStaffProfileId: null,
+        status: 'IN_PROGRESS',
+      });
+    });
+    const base = {
+      occurrenceId: OCC_ID,
+      uploaderStaffProfileId: 'staff_1',
+      contentHashHex: expectedHash,
+      mimeType: 'image/jpeg; evidence=photo',
+    };
+
+    it('stores caller-asserted metadata as not server-captured', async () => {
+      db.restaurantSopEvidence.findFirst.mockResolvedValue({
+        id: 'ev_1',
+        contentHash: expectedHash,
+        createdAt: NOW,
+        serverCaptured: false,
+      });
+      await attachEvidence(db as unknown as ScopedDb, {
+        ...base,
+        sizeBytes: 0,
+        storageRef: '/api/files/company-logo.png',
+      });
+      expect(db.restaurantSopEvidence.createMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ serverCaptured: false }) })
+      );
+    });
+
+    it('marks a capture route row as server-captured', async () => {
+      db.restaurantSopEvidence.findFirst.mockResolvedValue({
+        id: 'ev_1',
+        contentHash: expectedHash,
+        createdAt: NOW,
+        serverCaptured: true,
+      });
+      await expect(
+        attachEvidence(db as unknown as ScopedDb, {
+          ...base,
+          sizeBytes: 100,
+          storageRef: '/api/files/sop-x.jpg',
+          serverCaptured: true,
+        })
+      ).resolves.toMatchObject({ evidenceId: 'ev_1', created: true });
+      expect(db.restaurantSopEvidence.createMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ serverCaptured: true }) })
+      );
+    });
+
+    it.each([
+      ['zero bytes', { sizeBytes: 0, storageRef: '/api/files/sop-x.jpg' }],
+      ['no stored file', { sizeBytes: 100, storageRef: null }],
+    ])('refuses a server capture with %s before writing', async (_label, extra) => {
+      await expect(
+        attachEvidence(db as unknown as ScopedDb, { ...base, ...extra, serverCaptured: true })
+      ).rejects.toMatchObject({ reason: 'INVALID' });
+      expect(db.restaurantSopEvidence.createMany).not.toHaveBeenCalled();
+    });
+
+    it('does not let a capture reuse an earlier caller-asserted row', async () => {
+      db.restaurantSopEvidence.createMany.mockResolvedValue({ count: 0 });
+      db.restaurantSopEvidence.findFirst.mockResolvedValue({
+        id: 'ev_claimed',
+        contentHash: expectedHash,
+        createdAt: NOW,
+        serverCaptured: false,
+      });
+      await expect(
+        attachEvidence(db as unknown as ScopedDb, {
+          ...base,
+          sizeBytes: 100,
+          storageRef: '/api/files/sop-x.jpg',
+          serverCaptured: true,
+        })
+      ).rejects.toMatchObject({ reason: 'INVALID' });
+    });
+  });
+
   it('throws INVALID when neither contentBytes nor contentHashHex is provided', async () => {
     await expect(
       attachEvidence(db as unknown as ScopedDb, {
         occurrenceId: OCC_ID,
+        uploaderStaffProfileId: 'staff_1',
         mimeType: 'image/jpeg',
         sizeBytes: 0,
       })
@@ -342,6 +671,7 @@ describe('attachEvidence', () => {
     await expect(
       attachEvidence(db as unknown as ScopedDb, {
         occurrenceId: OCC_ID,
+        uploaderStaffProfileId: 'staff_1',
         contentHashHex: expectedHash,
         mimeType: 'image/jpeg',
         sizeBytes: -1,
@@ -350,11 +680,18 @@ describe('attachEvidence', () => {
   });
 
   it('throws INVALID_STATE when occurrence is VERIFIED', async () => {
-    db.restaurantSopOccurrence.findUnique.mockResolvedValue({ id: OCC_ID, status: 'VERIFIED' });
+    db.restaurantSopOccurrence.findUnique.mockResolvedValue({
+      id: OCC_ID,
+      assignedStaffProfileId: 'staff_1',
+      poolJobRoleId: null,
+      claimedByStaffProfileId: null,
+      status: 'VERIFIED',
+    });
 
     await expect(
       attachEvidence(db as unknown as ScopedDb, {
         occurrenceId: OCC_ID,
+        uploaderStaffProfileId: 'staff_1',
         contentHashHex: expectedHash,
         mimeType: 'image/jpeg',
         sizeBytes: 0,
@@ -536,13 +873,18 @@ describe('submitOccurrence', () => {
   it('transitions IN_PROGRESS → SUBMITTED when within window', async () => {
     db.restaurantSopOccurrence.findUnique.mockResolvedValue({
       id: OCC_ID,
+      assignedStaffProfileId: 'staff_1',
+      poolJobRoleId: null,
+      claimedByStaffProfileId: null,
       status: 'IN_PROGRESS',
       windowEndsAt: WINDOW_FUTURE,
+      steps: [],
     });
     db.restaurantSopOccurrence.update.mockResolvedValue({ id: OCC_ID, submittedAt: NOW });
 
     const result = await submitOccurrence(db as unknown as ScopedDb, {
       occurrenceId: OCC_ID,
+      actorStaffProfileId: 'staff_1',
       now: NOW,
     });
     expect(result.status).toBe('SUBMITTED');
@@ -551,13 +893,18 @@ describe('submitOccurrence', () => {
   it('transitions IN_PROGRESS → LATE when window has closed', async () => {
     db.restaurantSopOccurrence.findUnique.mockResolvedValue({
       id: OCC_ID,
+      assignedStaffProfileId: 'staff_1',
+      poolJobRoleId: null,
+      claimedByStaffProfileId: null,
       status: 'IN_PROGRESS',
       windowEndsAt: WINDOW_PAST,
+      steps: [],
     });
     db.restaurantSopOccurrence.update.mockResolvedValue({ id: OCC_ID, submittedAt: NOW });
 
     const result = await submitOccurrence(db as unknown as ScopedDb, {
       occurrenceId: OCC_ID,
+      actorStaffProfileId: 'staff_1',
       now: NOW,
     });
     expect(result.status).toBe('LATE');
@@ -569,12 +916,120 @@ describe('submitOccurrence', () => {
   it('throws INVALID_STATE when occurrence is not IN_PROGRESS', async () => {
     db.restaurantSopOccurrence.findUnique.mockResolvedValue({
       id: OCC_ID,
+      assignedStaffProfileId: 'staff_1',
+      poolJobRoleId: null,
+      claimedByStaffProfileId: null,
       status: 'SUBMITTED',
       windowEndsAt: WINDOW_FUTURE,
     });
 
     await expect(
-      submitOccurrence(db as unknown as ScopedDb, { occurrenceId: OCC_ID })
+      submitOccurrence(db as unknown as ScopedDb, {
+        occurrenceId: OCC_ID,
+        actorStaffProfileId: 'staff_1',
+      })
     ).rejects.toMatchObject({ reason: 'INVALID_STATE' });
+  });
+
+  it('refuses submission while any checklist step is incomplete', async () => {
+    db.restaurantSopOccurrence.findUnique.mockResolvedValue({
+      id: OCC_ID,
+      assignedStaffProfileId: 'staff_1',
+      poolJobRoleId: null,
+      claimedByStaffProfileId: null,
+      status: 'IN_PROGRESS',
+      windowEndsAt: WINDOW_FUTURE,
+      steps: [
+        {
+          completed: false,
+          note: null,
+          templateStep: { requiresPhoto: false, requiresSignature: false, requiresNote: false },
+          evidence: [],
+        },
+      ],
+    });
+
+    await expect(
+      submitOccurrence(db as unknown as ScopedDb, {
+        occurrenceId: OCC_ID,
+        actorStaffProfileId: 'staff_1',
+      })
+    ).rejects.toMatchObject({ reason: 'PROOF_REQUIRED' });
+    expect(db.restaurantSopOccurrence.update).not.toHaveBeenCalled();
+  });
+
+  it('revalidates published note and evidence requirements at submission', async () => {
+    db.restaurantSopOccurrence.findUnique.mockResolvedValue({
+      id: OCC_ID,
+      assignedStaffProfileId: 'staff_1',
+      poolJobRoleId: null,
+      claimedByStaffProfileId: null,
+      status: 'IN_PROGRESS',
+      windowEndsAt: WINDOW_FUTURE,
+      steps: [
+        {
+          completed: true,
+          note: 'done',
+          templateStep: { requiresPhoto: true, requiresSignature: false, requiresNote: true },
+          evidence: [],
+        },
+      ],
+    });
+
+    await expect(
+      submitOccurrence(db as unknown as ScopedDb, {
+        occurrenceId: OCC_ID,
+        actorStaffProfileId: 'staff_1',
+      })
+    ).rejects.toMatchObject({ reason: 'PROOF_REQUIRED' });
+    expect(db.restaurantSopOccurrence.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'zero-byte metadata-only photo and signature claims',
+      [
+        claimedProof('ev_p', 'image/jpeg; evidence=photo'),
+        claimedProof('ev_s', 'image/png; evidence=signature'),
+      ],
+      false,
+    ],
+    [
+      'server-captured photo and signature proof',
+      [
+        capturedProof('ev_p', 'image/jpeg; evidence=photo'),
+        capturedProof('ev_s', 'image/png; evidence=signature'),
+      ],
+      true,
+    ],
+  ])('DEV-837: submission with %s', async (_label, evidence, accepted) => {
+    db.restaurantSopOccurrence.findUnique.mockResolvedValue({
+      id: OCC_ID,
+      assignedStaffProfileId: 'staff_1',
+      poolJobRoleId: null,
+      claimedByStaffProfileId: null,
+      status: 'IN_PROGRESS',
+      windowEndsAt: WINDOW_FUTURE,
+      steps: [
+        {
+          completed: true,
+          note: null,
+          templateStep: { requiresPhoto: true, requiresSignature: true, requiresNote: false },
+          evidence,
+        },
+      ],
+    });
+    db.restaurantSopOccurrence.update.mockResolvedValue({ id: OCC_ID, submittedAt: NOW });
+    const submit = submitOccurrence(db as unknown as ScopedDb, {
+      occurrenceId: OCC_ID,
+      actorStaffProfileId: 'staff_1',
+      now: NOW,
+    });
+    if (accepted) {
+      await expect(submit).resolves.toMatchObject({ status: 'SUBMITTED' });
+    } else {
+      await expect(submit).rejects.toMatchObject({ reason: 'PROOF_REQUIRED' });
+      expect(db.restaurantSopOccurrence.update).not.toHaveBeenCalled();
+    }
   });
 });

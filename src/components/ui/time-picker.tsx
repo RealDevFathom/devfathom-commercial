@@ -56,6 +56,8 @@ interface TimePickerProps {
   placeholder?: string;
   id?: string;
   'aria-label'?: string;
+  invalid?: boolean;
+  'aria-describedby'?: string;
   disabled?: boolean;
 }
 
@@ -67,6 +69,8 @@ export function TimePicker({
   id,
   disabled,
   'aria-label': ariaLabel,
+  invalid,
+  'aria-describedby': describedBy,
 }: TimePickerProps) {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -91,9 +95,7 @@ export function TimePicker({
     setCoords({
       left: r.left,
       width: r.width,
-      ...(placeAbove
-        ? { bottom: window.innerHeight - r.top + 4 }
-        : { top: r.bottom + 4 }),
+      ...(placeAbove ? { bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }),
     });
   }, []);
 
@@ -179,6 +181,8 @@ export function TimePicker({
         type="button"
         disabled={disabled}
         aria-label={ariaLabel}
+        data-invalid={invalid || undefined}
+        aria-describedby={describedBy}
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => !disabled && (open ? setOpen(false) : openMenu())}
@@ -200,6 +204,7 @@ export function TimePicker({
           <div
             ref={listRef}
             role="listbox"
+            aria-label={ariaLabel}
             tabIndex={-1}
             style={{
               position: 'fixed',
@@ -224,7 +229,7 @@ export function TimePicker({
                   onClick={() => commit(opt)}
                   onMouseEnter={() => setActiveIndex(i)}
                   className={cn(
-                    'flex w-full items-center justify-between rounded-lg px-3 py-1.5 text-sm transition-colors',
+                    'flex min-h-11 w-full items-center justify-between rounded-lg px-3 py-1.5 text-sm transition-colors',
                     isActive ? 'bg-secondary' : 'bg-transparent',
                     isSelected ? 'font-semibold text-primary' : 'text-foreground'
                   )}

@@ -1,13 +1,15 @@
 # Staging runbook
 
-> Day-to-day operations for **AWS staging** (`ap-southeast-1`). There is no production yet.
+> **Draft for CTO review.** This guide records an earlier repository snapshot. It does not verify live settings or authorize changes. The infrastructure hold remains in effect. See the [CTO handover](../handover/README.md) for the scope of the later review.
+
+> This runbook covers AWS staging only.
 > Exact commands are in [`docs/deploy/aws.md`](../deploy/aws.md). Steps marked `TODO(confirm)` are unverified; ask the CTO or Inky before running them.
 
 **Audience:** ops and engineers with staging access.
 **Related:** [AWS staging](aws-staging.md) · [Environment variables](environment-variables.md) · [Security overview](security-overview.md)
 
 **Never:**
-- deploy to Azure, or start `.github/workflows/deploy-staging.yml` (Azure-only, DEPRECATED);
+- deploy to Azure or run release workflows during the hold.
 - put logins, passwords, hostnames, account IDs or ARNs in docs, PRs or chat;
 - run `db:push` (it is deliberately disabled; see section 3).
 

@@ -30,15 +30,13 @@ beforeEach(() => {
     run({
       organization: { groupBy: mocks.groupBy, findMany: vi.fn().mockResolvedValue([]) },
       platformContract: {
-        aggregate: vi.fn().mockResolvedValue({ _sum: { value: 0 }, _count: { _all: 0 } }),
+        groupBy: vi.fn().mockResolvedValue([]),
         findMany: vi.fn().mockResolvedValue([]),
       },
       platformOpportunity: {
         aggregate: vi.fn().mockResolvedValue({ _sum: { estimatedValue: 0 }, _count: 0 }),
       },
-      platformInvoice: {
-        aggregate: vi.fn().mockResolvedValue({ _sum: { total: 0 }, _count: { _all: 0 } }),
-      },
+      $queryRaw: vi.fn().mockResolvedValue([]),
       platformJob: { groupBy: vi.fn().mockResolvedValue([]) },
     })
   );
@@ -90,6 +88,19 @@ describe('PlatformOverviewPage vertical lifecycle counts', () => {
       'tabindex',
       '0'
     );
+  });
+
+  it('accounts for a hotel in both the active metric and its vertical row', async () => {
+    mocks.groupBy.mockResolvedValue([
+      { vertical: 'AGENCY', status: 'ACTIVE', _count: { _all: 1 } },
+      { vertical: 'HOSPITALITY', status: 'ACTIVE', _count: { _all: 1 } },
+    ]);
+    render(await PlatformOverviewPage());
+
+    const activeMetric = screen.getByText('Active organizations').closest('article')!;
+    expect(within(activeMetric).getByText('2')).toBeInTheDocument();
+    expect(rowCounts('Hospitality')).toEqual(['1', '0', '0', '1', '0', '0', '0', '0', '0']);
+    expect(rowCounts('Agency')).toEqual(['1', '0', '0', '1', '0', '0', '0', '0', '0']);
   });
 
   it('shows zero for absent verticals and lifecycle states', async () => {

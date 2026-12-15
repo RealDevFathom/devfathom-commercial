@@ -4,6 +4,7 @@ import { withApiAuth } from '@/lib/api-auth';
 import { canAccessProject } from '@/lib/authz';
 import { logActivity } from '@/server/activity';
 import { readJson } from '@/lib/api-json';
+import { eligibleColumnDefaultAssigneeIds } from '@/lib/projects/task-rules';
 
 // GET /api/v1/tasks?columnId=&assigneeId=&priority=
 export const GET = withApiAuth('tasks:read', async (ctx, request) => {
@@ -79,7 +80,6 @@ export const POST = withApiAuth('tasks:write', async (ctx, request) => {
     where: { id: input.columnId },
     include: {
       board: { select: { project: { select: { id: true, name: true } } } },
-      defaultAssignees: { select: { userId: true } },
     },
   });
   if (!column) return NextResponse.json({ error: 'Column not found' }, { status: 404 });
@@ -89,18 +89,36 @@ export const POST = withApiAuth('tasks:write', async (ctx, request) => {
     return NextResponse.json({ error: 'You do not have access to that project.' }, { status: 403 });
   }
 
-  // REST-07: validate referenced FKs exist BEFORE the create, so a bad assignee/
-  // label id is a clean 400 instead of a raw Prisma FK violation (500).
-  if (input.assigneeIds.length > 0) {
-    const found = await ctx.db.user.count({ where: { id: { in: input.assigneeIds } } });
-    if (found !== new Set(input.assigneeIds).size) {
-      return NextResponse.json({ error: 'One or more assigneeIds do not exist.' }, { status: 400 });
+  // REST-07: validate referenced FKs before create. Task assignees are more
+  // narrowly scoped than tenant users: every assignee must belong to the
+  // project that owns the selected column.
+  const uniqueAssigneeIds = [...new Set(input.assigneeIds)];
+  if (uniqueAssigneeIds.length > 0) {
+    const memberCount = await ctx.db.projectMember.count({
+      where: {
+        projectId: column.board.project.id,
+        userId: { in: uniqueAssigneeIds },
+      },
+    });
+    if (memberCount !== uniqueAssigneeIds.length) {
+      return NextResponse.json(
+        { error: 'All assignees must be members of the project.' },
+        { status: 400 }
+      );
     }
   }
-  if (input.labelIds.length > 0) {
-    const found = await ctx.db.label.count({ where: { id: { in: input.labelIds } } });
-    if (found !== new Set(input.labelIds).size) {
-      return NextResponse.json({ error: 'One or more labelIds do not exist.' }, { status: 400 });
+  const uniqueLabelIds = [...new Set(input.labelIds)];
+  if (uniqueLabelIds.length > 0) {
+    // The column's project has been authorized; only its exact board's labels
+    // may be attached, including when another board is in the same project.
+    const found = await ctx.db.label.count({
+      where: { id: { in: uniqueLabelIds }, boardId: column.boardId },
+    });
+    if (found !== uniqueLabelIds.length) {
+      return NextResponse.json(
+        { error: 'All labels must belong to the task board.' },
+        { status: 400 }
+      );
     }
   }
 
@@ -109,10 +127,15 @@ export const POST = withApiAuth('tasks:write', async (ctx, request) => {
     where: { columnId: input.columnId },
   });
 
-  // Merge explicit assignees with the column's default owners (deduped)
-  const mergedAssignees = [
-    ...new Set([...input.assigneeIds, ...column.defaultAssignees.map((d) => d.userId)]),
-  ];
+  // Merge explicit assignees with the column's default owners (deduped).
+  // DEV-1055: only defaults who may still work on the project (administrators or
+  // current members), the same shared filter the router and the assistant apply.
+  const columnDefaults = await eligibleColumnDefaultAssigneeIds(
+    ctx.db,
+    column.id,
+    column.board.project.id
+  );
+  const mergedAssignees = [...new Set([...uniqueAssigneeIds, ...columnDefaults])];
 
   const task = await ctx.db.task.create({
     data: {
@@ -128,8 +151,8 @@ export const POST = withApiAuth('tasks:write', async (ctx, request) => {
           ? { create: mergedAssignees.map((id) => ({ userId: id })) }
           : undefined,
       labels:
-        input.labelIds.length > 0
-          ? { create: input.labelIds.map((id) => ({ labelId: id })) }
+        uniqueLabelIds.length > 0
+          ? { create: uniqueLabelIds.map((id) => ({ labelId: id })) }
           : undefined,
     },
     include: {

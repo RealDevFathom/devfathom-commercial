@@ -1,6 +1,10 @@
 import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
-import { signInRedirectPath, workspaceRedirectForPasswordChange } from '@/lib/auth/session-state';
+import {
+  signInRedirectPath,
+  workspaceRedirectForApprovalAuthenticator,
+  workspaceRedirectForPasswordChange,
+} from '@/lib/auth/session-state';
 import { AppShell } from '@/components/layout/app-shell';
 import { TenantSessionBoundary } from '@/components/tenant-session-boundary';
 import {
@@ -42,44 +46,59 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   }
   const passwordChange = workspaceRedirectForPasswordChange(actor.session.user.mustChangePassword);
   if (passwordChange) redirect(passwordChange);
-  const { entitlements, brand } = await withTenantDb(actor.organization.id, async (db) => {
-    const [entitlementSnapshot, organization] = await Promise.all([
-      resolveOrganizationEntitlements(actor.organization.id, db),
-      db.organization.findUnique({
-        where: { id: actor.organization.id },
-        select: {
-          id: true,
-          displayName: true,
-          brand: {
-            select: {
-              logoUrl: true,
-              markUrl: true,
-              faviconUrl: true,
-              primaryColor: true,
-              accentColor: true,
+  // DEV-961: a member who can approve must set up their approval authenticator first.
+  const authenticatorSetup = workspaceRedirectForApprovalAuthenticator(
+    actor.session.user.approvalAuthenticatorSetupRequired
+  );
+  if (authenticatorSetup) redirect(authenticatorSetup);
+  const { entitlements, brand, pharmacyPlaceholder, pharmacyOnboarding } = await withTenantDb(
+    actor.organization.id,
+    async (db) => {
+      const [entitlementSnapshot, organization, placeholderProfile] = await Promise.all([
+        resolveOrganizationEntitlements(actor.organization.id, db),
+        db.organization.findUnique({
+          where: { id: actor.organization.id },
+          select: {
+            id: true,
+            displayName: true,
+            status: true,
+            brand: {
+              select: {
+                logoUrl: true,
+                markUrl: true,
+                faviconUrl: true,
+                primaryColor: true,
+                accentColor: true,
+              },
             },
           },
+        }),
+        db.branchRegulatoryProfile.findFirst({
+          where: { organizationId: actor.organization.id, isPlaceholder: true, effectiveTo: null },
+          select: { id: true },
+        }),
+      ]);
+      return {
+        entitlements: { ...entitlementSnapshot, timeZone: actor.organization.timezone },
+        brand: {
+          // WHA-276: the chrome is only allowed to display an identity it can
+          // attribute to a tenant, so the brand carries the organization it was
+          // resolved for. `resolveTenantActor` has already proven this equals the
+          // session's organizationId (host and session must agree, and the shared
+          // host resolves by the session's own id).
+          organizationId: actor.organization.id,
+          displayName: organization?.displayName ?? actor.organization.displayName,
+          logoUrl: organization?.brand?.logoUrl ?? null,
+          markUrl: organization?.brand?.markUrl ?? null,
+          faviconUrl: organization?.brand?.faviconUrl ?? null,
+          primaryColor: organization?.brand?.primaryColor ?? null,
+          accentColor: organization?.brand?.accentColor ?? null,
         },
-      }),
-    ]);
-    return {
-      entitlements: entitlementSnapshot,
-      brand: {
-        // WHA-276: the chrome is only allowed to display an identity it can
-        // attribute to a tenant, so the brand carries the organization it was
-        // resolved for. `resolveTenantActor` has already proven this equals the
-        // session's organizationId (host and session must agree, and the shared
-        // host resolves by the session's own id).
-        organizationId: actor.organization.id,
-        displayName: organization?.displayName ?? actor.organization.displayName,
-        logoUrl: organization?.brand?.logoUrl ?? null,
-        markUrl: organization?.brand?.markUrl ?? null,
-        faviconUrl: organization?.brand?.faviconUrl ?? null,
-        primaryColor: organization?.brand?.primaryColor ?? null,
-        accentColor: organization?.brand?.accentColor ?? null,
-      },
-    };
-  });
+        pharmacyPlaceholder: Boolean(placeholderProfile),
+        pharmacyOnboarding: organization?.status === 'ONBOARDING',
+      };
+    }
+  );
   assertWorkspaceIdentity(actor.session.user.organizationId, brand.organizationId);
   return (
     <TenantSessionBoundary
@@ -87,7 +106,11 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       entitlements={entitlements}
       realtimeEnabled={Boolean(process.env.ABLY_API_KEY)}
     >
-      <AppShell brand={brand}>
+      <AppShell
+        brand={brand}
+        pharmacyPlaceholder={pharmacyPlaceholder}
+        pharmacyOnboarding={pharmacyOnboarding}
+      >
         {actor.organization.isDemo ? (
           <DemoToolbar seatName={actor.organization.displayName} />
         ) : null}

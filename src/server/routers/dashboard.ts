@@ -1,10 +1,8 @@
+import { workspaceMonthRange, workspaceTimezone } from '@/lib/timezone';
 import { z } from 'zod';
+import { resolveNoteAccess } from './notes';
 import { router, protectedProcedure, adminProcedure } from '../trpc';
-import {
-  fromCurrencyGroups,
-  currenciesPresent,
-  type CurrencyAmount,
-} from '@/lib/finance/currency';
+import { fromCurrencyGroups, currenciesPresent, type CurrencyAmount } from '@/lib/finance/currency';
 
 // IMP-DASH-02: stable keys for the dashboard widgets a user may hide. The Next
 // Meeting banner, KPI cards, and admin Revenue chart are intentionally NOT
@@ -51,7 +49,8 @@ export const dashboardRouter = router({
         select: { preferences: true },
       });
       const base =
-        existing?.preferences && typeof existing.preferences === 'object' &&
+        existing?.preferences &&
+        typeof existing.preferences === 'object' &&
         !Array.isArray(existing.preferences)
           ? (existing.preferences as Record<string, unknown>)
           : {};
@@ -85,7 +84,8 @@ export const dashboardRouter = router({
         select: { preferences: true },
       });
       const base =
-        existing?.preferences && typeof existing.preferences === 'object' &&
+        existing?.preferences &&
+        typeof existing.preferences === 'object' &&
         !Array.isArray(existing.preferences)
           ? (existing.preferences as Record<string, unknown>)
           : {};
@@ -147,7 +147,7 @@ export const dashboardRouter = router({
 
     if (isAdmin) {
       const now = new Date();
-      const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+      const startOfMonth = workspaceMonthRange(ctx.organization?.timezone, now).from;
 
       const [incomeResult, expenseResult, outstandingResult] = await Promise.all([
         ctx.db.transaction.groupBy({
@@ -189,22 +189,8 @@ export const dashboardRouter = router({
     const userId = ctx.session.user.id;
     const userSelect = { id: true, name: true, avatar: true, title: true } as const;
 
-    if (isAdmin) {
-      return ctx.db.activity.findMany({
-        take: 20,
-        orderBy: { createdAt: 'desc' },
-        include: { user: { select: userSelect } },
-      });
-    }
-
-    // DASH-01: the feed must be scoped to what the viewer can actually see —
-    // previously it filtered ONLY finance event types, so SHARED-note titles and
-    // cross-team project/task names were broadcast to every employee.
-    //
-    // Drop finance/CRM types outright, then keep an item only if: the viewer
-    // performed it, OR it is a Note they can access, OR a Project/Task in a
-    // project they belong to. Everything else (others' meetings, DMs, HR, User)
-    // is dropped.
+    // Every note activity follows the current note read policy, including old
+    // messages recorded while the note was shared and the viewer's own actions.
     const financeTypes = [
       'invoice_created',
       'invoice_sent',
@@ -218,23 +204,33 @@ export const dashboardRouter = router({
     ];
 
     const recent = await ctx.db.activity.findMany({
-      where: { type: { notIn: financeTypes } },
+      where: isAdmin ? {} : { type: { notIn: financeTypes } },
       take: 80,
       orderBy: { createdAt: 'desc' },
       include: { user: { select: userSelect } },
     });
 
-    const [memberProjects, accessibleNotes] = await Promise.all([
-      ctx.db.projectMember.findMany({ where: { userId }, select: { projectId: true } }),
-      ctx.db.note.findMany({
-        where: {
-          OR: [{ authorId: userId }, { visibility: 'TEAM' }, { shares: { some: { userId } } }],
-        },
-        select: { id: true },
-      }),
-    ]);
+    const recentNoteIds = recent.flatMap((entry) =>
+      entry.entityType === 'Note' && entry.entityId ? [entry.entityId] : []
+    );
+    const accessibleNotes = recentNoteIds.length
+      ? await ctx.db.note.findMany({
+          where: { id: { in: recentNoteIds }, ...(await resolveNoteAccess(ctx)).where },
+          select: { id: true },
+        })
+      : [];
+    const noteIds = new Set(accessibleNotes.map((note) => note.id));
+    const visibleActivity = recent.filter(
+      (entry) =>
+        entry.entityType !== 'Note' || (entry.entityId !== null && noteIds.has(entry.entityId))
+    );
+    if (isAdmin) return visibleActivity.slice(0, 20);
+
+    const memberProjects = await ctx.db.projectMember.findMany({
+      where: { userId },
+      select: { projectId: true },
+    });
     const projectIds = new Set(memberProjects.map((m) => m.projectId));
-    const noteIds = new Set(accessibleNotes.map((n) => n.id));
 
     // Resolve each Task activity to its parent project so we can membership-check.
     const taskIds = recent
@@ -249,12 +245,12 @@ export const dashboardRouter = router({
       for (const t of tasks) taskProject.set(t.id, t.column.board.projectId);
     }
 
-    return recent
+    return visibleActivity
       .filter((a) => {
         if (a.userId === userId) return true; // the viewer's own action
         switch (a.entityType) {
           case 'Note':
-            return a.entityId ? noteIds.has(a.entityId) : false;
+            return true;
           case 'Project':
             return a.entityId ? projectIds.has(a.entityId) : false;
           case 'Task':
@@ -321,12 +317,20 @@ export const dashboardRouter = router({
   }),
 
   getMyTasks: protectedProcedure.query(async ({ ctx }) => {
+    const isAdmin = ctx.session.user.role === 'ADMIN';
     const userId = ctx.session.user.id;
 
     return ctx.db.task.findMany({
       where: {
         assignees: { some: { userId } },
-        column: { name: { not: 'Done' } },
+        column: {
+          name: { not: 'Done' },
+          // Assignee rows can outlive a cross-project move performed by an old
+          // client or integration. Do not let that stale relationship disclose
+          // the destination project through the dashboard. Organization admins
+          // retain their existing all-project capability.
+          ...(isAdmin ? {} : { board: { project: { members: { some: { userId } } } } }),
+        },
       },
       include: {
         column: {
@@ -351,31 +355,30 @@ export const dashboardRouter = router({
   getRevenueChart: adminProcedure.query(async ({ ctx }) => {
     const months = 6;
 
-    // FIN-03: anchor each month at day 1 — `new Date(); setMonth(m - i)` on the
-    // 29th–31st overflows into the wrong month. And extend endOfMonth to the
-    // final millisecond, otherwise `lte: endOfMonth` (at 00:00 on the last day)
-    // drops every transaction on the month's final day.
     const now = new Date();
-    const monthRanges = [];
-    for (let i = months - 1; i >= 0; i--) {
-      const startOfMonth = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const endOfMonth = new Date(now.getFullYear(), now.getMonth() - i + 1, 0, 23, 59, 59, 999);
-      monthRanges.push({ startOfMonth, endOfMonth });
-    }
+    const zone = workspaceTimezone(ctx.organization?.timezone);
+    const monthRanges = Array.from({ length: months }, (_, i) =>
+      workspaceMonthRange(zone, now, i + 1 - months)
+    );
+    const label = new Intl.DateTimeFormat('en-US', {
+      timeZone: zone,
+      month: 'short',
+      year: 'numeric',
+    });
 
     // FIN-02: group each month by currency so the chart never blends USD + PKR.
     // The client renders one currency series at a time (USD-first by default).
     const results = await Promise.all(
-      monthRanges.flatMap(({ startOfMonth, endOfMonth }) => [
+      monthRanges.flatMap(({ from, to }) => [
         ctx.db.transaction.groupBy({
           by: ['currency'],
           _sum: { amount: true },
-          where: { type: 'INCOME', date: { gte: startOfMonth, lte: endOfMonth } },
+          where: { type: 'INCOME', date: { gte: from, lt: to } },
         }),
         ctx.db.transaction.groupBy({
           by: ['currency'],
           _sum: { amount: true },
-          where: { type: 'EXPENSE', date: { gte: startOfMonth, lte: endOfMonth } },
+          where: { type: 'EXPENSE', date: { gte: from, lt: to } },
         }),
       ])
     );
@@ -396,11 +399,11 @@ export const dashboardRouter = router({
       Array<{ month: string; income: number; expense: number; profit: number }>
     > = {};
     for (const currency of currencies) {
-      byCurrency[currency] = monthRanges.map(({ startOfMonth }, idx) => {
+      byCurrency[currency] = monthRanges.map(({ from }, idx) => {
         const income = amountFor(results[idx * 2], currency);
         const expense = amountFor(results[idx * 2 + 1], currency);
         return {
-          month: startOfMonth.toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
+          month: label.format(from),
           income,
           expense,
           profit: income - expense,

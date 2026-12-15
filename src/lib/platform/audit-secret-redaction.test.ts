@@ -187,10 +187,10 @@ describeIfDatabase('platform audit redaction, against PostgreSQL', () => {
     );
     expect(Object.values(stored)).not.toContain(issued.token);
 
-    const revoked = (await run('organization.scim.revoke', { id: issued.id, reason: 'Verify revocation remains redacted' })) as Record<
-      string,
-      unknown
-    >;
+    const revoked = (await run('organization.scim.revoke', {
+      id: issued.id,
+      reason: 'Verify revocation remains redacted',
+    })) as Record<string, unknown>;
     expect(Object.keys(revoked)).not.toContain('token');
     expect(JSON.stringify(revoked)).not.toContain(issued.token);
     expect(await occurrences(issued.token)).toBe(0);
@@ -238,6 +238,38 @@ describeIfDatabase('platform audit redaction, against PostgreSQL', () => {
     );
   });
 
+  it('requires a replacement value for a destroyed sensitive setting and verifies re-entry', async () => {
+    const marker = { encrypted: '[REDACTED]' };
+    const setting = { key: SETTING_SENSITIVE, category: 'integrations', sensitive: true };
+    const damaged = await deps.withPlatformDb((db) =>
+      db.platformSetting.upsert({
+        where: { key: setting.key },
+        update: { value: marker },
+        create: { ...setting, value: marker },
+      })
+    );
+    for (const value of [{}, marker, '[REDACTED]']) {
+      await expect(run('setting.upsert', { ...setting, value })).rejects.toThrow(/re-enter/i);
+    }
+    const replacement = { apiKey: 'synthetic-replacement-value' };
+    await expect(
+      run('setting.upsert', { ...setting, sensitive: false, value: replacement })
+    ).rejects.toThrow(/sensitive/i);
+    const read = () =>
+      deps.withPlatformDb((db) =>
+        db.platformSetting.findUniqueOrThrow({ where: { id: damaged.id } })
+      );
+    expect((await read()).value).toEqual(marker);
+    const saved = await run('setting.upsert', { ...setting, value: replacement });
+    expect(saved).toMatchObject({ id: damaged.id, sensitive: true, value: '[REDACTED]' });
+    const { encrypted } = (await read()).value as { encrypted: string };
+    expect(JSON.parse(deps.decryptSecret(encrypted))).toEqual(replacement);
+    const audit = await latestAudit('setting.upsert', damaged.id);
+    expect(audit).toMatchObject({ success: true, actorPlatformUserId: OPERATOR });
+    expect(await occurrences(replacement.apiKey)).toBe(0);
+    expect(await occurrences(encrypted)).toBe(0);
+  });
+
   it('keeps ordinary, non-sensitive audit content intact', async () => {
     await run('organization.update', { id: ORGANIZATION, displayName: 'Audit Redaction Renamed' });
 
@@ -279,7 +311,11 @@ describeIfDatabase('platform audit redaction, against PostgreSQL', () => {
 
     // Failed after the credential was generated: the organization does not exist.
     await expect(
-      run('organization.scim.token', { organizationId: id('missing_org'), name: 'Orphan', reason: 'Verify failed issuance is sanitized' })
+      run('organization.scim.token', {
+        organizationId: id('missing_org'),
+        name: 'Orphan',
+        reason: 'Verify failed issuance is sanitized',
+      })
     ).rejects.toThrow();
 
     const failures = await deps.withPlatformDb((db) =>

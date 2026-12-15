@@ -23,6 +23,7 @@ const h = vi.hoisted(() => ({
   queryOptions: vi.fn(),
   queryInput: vi.fn(),
 }));
+const MENU_IMPORT = '/restaurant/menu-import';
 vi.mock('next-auth/react', () => ({ useSession: () => ({ data: h.session }) }));
 vi.mock('next/navigation', () => ({ usePathname: () => '/hotel/settings/property' }));
 vi.mock('@/components/preferences-provider', () => ({
@@ -44,6 +45,14 @@ vi.mock('@/lib/trpc', () => ({
     },
     pharmacySafety: {
       access: { useQuery: () => ({ data: { allowed: false } }) },
+    },
+    pharmacyAccess: {
+      navigation: { useQuery: () => ({ data: undefined }) },
+    },
+    pharmacySop: {
+      access: {
+        useQuery: () => ({ data: { canComplete: false, canVerify: false, canManage: false } }),
+      },
     },
   },
 }));
@@ -85,6 +94,7 @@ const priorHrefs = [
   '/restaurant/integrations/cameras',
   '/restaurant/catalog',
   '/restaurant/menus',
+  MENU_IMPORT,
   '/restaurant/promotions',
   '/restaurant/notifications',
   '/restaurant/loyalty',
@@ -93,20 +103,26 @@ const priorHrefs = [
   '/pharmacy',
   '/pharmacy/medicines',
   '/pharmacy/counter',
+  '/pharmacy/orders',
   '/pharmacy/counter/close',
   '/pharmacy/inventory',
   '/pharmacy/purchasing',
   '/pharmacy/finance',
   '/pharmacy/reports',
   '/pharmacy/cameras',
+  '/pharmacy/khata',
   '/pharmacy/loyalty',
   '/pharmacy/marketing',
   '/pharmacy/prescriptions',
   '/pharmacy/pharmacist-queue',
   '/pharmacy/substitution',
   '/pharmacy/controlled-register',
+  '/pharmacy/sop',
   '/pharmacy/regulatory',
   '/pharmacy/settings/branches',
+  '/pharmacy/settings/pin',
+  '/pharmacy/settings/printers',
+  '/pharmacy/settings/counters',
   '/reviews',
   '/team/stats',
   '/hr',
@@ -159,11 +175,21 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 describe('Hotel navigation composition', () => {
-  it('retains every accepted link and adds exactly the six hospitality routes', () => {
-    expect(priorHrefs).toHaveLength(57);
-    expect(navigation).toHaveLength(63);
+  it('retains Menu import and every accepted link alongside the six hospitality routes', () => {
+    expect(priorHrefs).toHaveLength(64);
+    expect(navigation).toHaveLength(70);
+    expect(navigation).toHaveLength(priorHrefs.length + hospitalityHrefs.length);
     const hrefs = navigation.map((n) => n.href);
+    expect(new Set(hrefs).size).toBe(70);
+    expect(new Set(hrefs)).toEqual(new Set([...priorHrefs, ...hospitalityHrefs]));
     expect(hrefs).toEqual(expect.arrayContaining(priorHrefs));
+    expect(navigation.find((n) => n.href === MENU_IMPORT)).toMatchObject({
+      group: 'Restaurant',
+      module: 'restaurant-menu',
+    });
+    expect(
+      visibleNavigation(everyHotelModule, 'ADMIN', EVERY_RAIL_CAPABILITY).map((n) => n.href)
+    ).not.toContain(MENU_IMPORT);
     expect(navigation.filter((n) => n.group === 'Hospitality').map((n) => n.href)).toEqual(
       hospitalityHrefs
     );
@@ -172,6 +198,26 @@ describe('Hotel navigation composition', () => {
     for (const href of [ROOMS, MEAL_PLANS, SPACES, GUEST_MESSAGES])
       expect(moduleForPath(href)).toBe('hotel-core');
     expect(moduleForPath('/hotel/future')).toBeNull();
+  });
+  it('keeps restaurant menu import hidden from fully entitled hospitality administrators', () => {
+    const visibleHrefs = visibleNavigation(
+      {
+        ...everyHotelModule,
+        enabledModules: [...everyHotelModule.enabledModules, 'restaurant-menu'],
+      },
+      'ADMIN',
+      EVERY_RAIL_CAPABILITY
+    ).map((item) => item.href);
+
+    expect(visibleHrefs).not.toContain(MENU_IMPORT);
+  });
+  it('keeps restaurant menu import visible to entitled restaurant administrators', () => {
+    const visibleHrefs = visibleNavigation(
+      { vertical: 'RESTAURANT', enabledModules: ['restaurant-menu'] },
+      'ADMIN'
+    ).map((item) => item.href);
+
+    expect(visibleHrefs.filter((href) => href === MENU_IMPORT)).toHaveLength(1);
   });
   it('licenses each entry on its module and opens it on the capability its page checks', () => {
     const entry = (href: string) => navigation.find((n) => n.href === href)!;

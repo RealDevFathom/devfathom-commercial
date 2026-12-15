@@ -1,5 +1,7 @@
 'use client';
 
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
 import { memo, useState, useMemo } from 'react';
 import Link from 'next/link';
 import {
@@ -142,11 +144,7 @@ export function ProjectsContent() {
               <Upload className="h-4 w-4" />
               Import from Trello
             </Button>
-            <Button
-              size="lg"
-              className="h-10 px-4"
-              onClick={() => setShowCreateModal(true)}
-            >
+            <Button size="lg" className="h-10 px-4" onClick={() => setShowCreateModal(true)}>
               <Plus className="h-4 w-4" />
               New Project
             </Button>
@@ -214,7 +212,7 @@ export function ProjectsContent() {
         <div className="flex items-center gap-2">
           <div className="relative">
             <ArrowUpDown className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-            <select
+            <StudioSelect
               value={sort}
               onChange={(e) => setSort(e.target.value as SortKey)}
               aria-label="Sort projects"
@@ -224,7 +222,7 @@ export function ProjectsContent() {
               <option value="name">Name</option>
               <option value="progress">Progress</option>
               <option value="deadline">Deadline</option>
-            </select>
+            </StudioSelect>
           </div>
           <button
             onClick={() => setGrouped((g) => !g)}
@@ -274,9 +272,7 @@ export function ProjectsContent() {
       {isLoading ? (
         <SkeletonGrid view={view} />
       ) : filtered.length === 0 ? (
-        <EmptyState
-          hasQuery={Boolean(search || statusFilter !== 'ALL' || typeFilter !== 'ALL')}
-        />
+        <EmptyState hasQuery={Boolean(search || statusFilter !== 'ALL' || typeFilter !== 'ALL')} />
       ) : grouped ? (
         <div className="space-y-8">
           {groups.map((g) => (
@@ -425,7 +421,7 @@ function CreateProjectModal({ onClose }: { onClose: () => void }) {
               </div>
               <div>
                 <label className="block text-sm font-medium text-foreground mb-1.5">Status</label>
-                <select
+                <StudioSelect
                   value={status}
                   onChange={(e) => setStatus(e.target.value as typeof status)}
                   className="w-full rounded-xl border border-border bg-card px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
@@ -433,7 +429,7 @@ function CreateProjectModal({ onClose }: { onClose: () => void }) {
                   <option value="ACTIVE">Active</option>
                   <option value="IN_DEVELOPMENT">In Development</option>
                   <option value="ON_HOLD">On Hold</option>
-                </select>
+                </StudioSelect>
               </div>
             </div>
 
@@ -441,7 +437,7 @@ function CreateProjectModal({ onClose }: { onClose: () => void }) {
             {type === 'CLIENT' && (
               <div>
                 <label className="block text-sm font-medium text-foreground mb-1.5">Client</label>
-                <select
+                <StudioSelect
                   value={clientId}
                   onChange={(e) => setClientId(e.target.value)}
                   className="w-full rounded-xl border border-border bg-card px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
@@ -452,7 +448,7 @@ function CreateProjectModal({ onClose }: { onClose: () => void }) {
                       {c.name}
                     </option>
                   ))}
-                </select>
+                </StudioSelect>
               </div>
             )}
 
@@ -592,7 +588,7 @@ function CreateProjectModal({ onClose }: { onClose: () => void }) {
             <button
               onClick={handleSubmit}
               disabled={!name.trim() || createProject.isPending}
-              className="flex items-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-sm font-semibold text-white transition-all hover:bg-[#0C2E2C] active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none"
+              className="flex items-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground transition-all hover:bg-primary-hover active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none"
             >
               {createProject.isPending ? (
                 <>
@@ -841,7 +837,7 @@ type ProjectData = {
    ============================================ */
 function StatChip({ label, value, dot }: { label: string; value: number; dot?: string }) {
   return (
-    <div className="inline-flex min-h-8 items-center gap-1.5 rounded-[3px] border border-border-default bg-card px-2.5 py-1">
+    <div className="inline-flex min-h-8 items-center gap-1.5 rounded-control border border-border-default bg-card px-2.5 py-1">
       {dot && <span className={cn('h-1.5 w-1.5 rounded-full', dot)} />}
       <span className="text-sm font-semibold text-foreground tabular-nums">{value}</span>
       <span className="text-xs text-muted-foreground">{label}</span>

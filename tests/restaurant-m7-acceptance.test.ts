@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { TRPCContext } from '@/server/trpc';
+import { hashOperatorCredential } from '@/lib/restaurant/operator-credentials';
 import { seedDepartments } from '@/lib/test-support/departments';
 
 const mocks = vi.hoisted(() => ({
@@ -245,6 +246,7 @@ beforeAll(async () => {
     });
     await seedDepartments(tx, [orgId], ['QUALITY']);
   });
+  const managerCredentialHash = await hashOperatorCredential('PIN', '4821');
   await deps.withTenantDb(orgId, async (tx) => {
     await tx.restaurantBranch.create({
       data: { id: ids.branch, name: 'New York Branch', timezone: 'America/New_York' },
@@ -277,9 +279,24 @@ beforeAll(async () => {
     });
   });
 
+  await deps.withTenantDb(orgId, async (tx) => {
+    await tx.restaurantOperatorCredential.create({
+      data: { staffProfileId: ids.manager, type: 'PIN', credentialHash: managerCredentialHash },
+    });
+    await tx.restaurantStaffCapabilityGrant.create({
+      data: {
+        staffProfileId: ids.manager,
+        branchId: ids.branch,
+        capability: 'sop:verify',
+        effect: 'ALLOW',
+      },
+    });
+  });
+
   const context = {
     db: scopedDb.createTenantDb(orgId),
     entitlements: {
+      organizationId: orgId,
       // WHA-264 gates SOP depth on the module set AND limit values. This battery
       // exercises co-authorized waivers and escalation chains, so the fixture
       // org is entitled to the depths those paths require.
@@ -343,7 +360,12 @@ describeIfDatabase('WHA-88 M7 independent acceptance (real PostgreSQL + API)', (
         );
         if (!job) return claimed;
         await deps.withTenantDb(orgId, (tx) =>
-          deps.scheduler.complete(tx, job.id, { workerId, now: T0 })
+          deps.scheduler.complete(tx, job.id, {
+            workerId,
+            attempt: job.attempts,
+            claimToken: job.claimToken,
+            now: T0,
+          })
         );
         claimed += 1;
       }
@@ -405,6 +427,8 @@ describeIfDatabase('WHA-88 M7 independent acceptance (real PostgreSQL + API)', (
         await deps.withTenantDb(orgId, (tx) =>
           deps.scheduler.fail(tx, dead.job.id, new Error('induced failure'), {
             workerId,
+            attempt: claimed!.attempts,
+            claimToken: claimed!.claimToken,
             now: attemptAt,
           })
         )
@@ -439,6 +463,8 @@ describeIfDatabase('WHA-88 M7 independent acceptance (real PostgreSQL + API)', (
     await deps.withTenantDb(orgId, (tx) =>
       deps.scheduler.complete(tx, requeued.jobId, {
         workerId: `requeue_worker_${suffix}`,
+        attempt: requeuedClaim!.attempts,
+        claimToken: requeuedClaim!.claimToken,
         now: new Date('2099-01-01T00:00:00.000Z'),
       })
     );
@@ -569,39 +595,100 @@ describeIfDatabase('WHA-88 M7 independent acceptance (real PostgreSQL + API)', (
     });
   }, 60_000);
 
-  it('deduplicates webhooks and records explicit STUB signature states', async () => {
+  it('deduplicates verified webhooks and enforces provider and pending-work limits per tenant', async () => {
     const input = {
       source: 'wha88-provider',
       externalEventId: `signed_${suffix}`,
       eventType: 'restaurant.acceptance',
       payload: { accepted: true },
-      signature: 'stub-signature',
+      verificationStatus: 'VERIFIED' as const,
     };
-    const first = await deps.withTenantDb(orgId, (tx) =>
-      deps.webhookInbox.recordInboundWebhook(tx, input, T0)
-    );
+    await deps.withTenantDb(orgId, async (tx) => {
+      const device = await tx.restaurantRegisteredDevice.create({
+        data: {
+          branchId: ids.branch,
+          name: 'Webhook fixture',
+          deviceSecretHash: randomBytes(32).toString('hex'),
+        },
+      });
+      await tx.restaurantTerminalProviderConfig.create({
+        data: {
+          source: input.source,
+          mode: 'WEBHOOK',
+          branchId: ids.branch,
+          deviceId: device.id,
+          externalTerminalId: 'acceptance',
+        },
+      });
+    });
+    for (const mode of ['DISABLED', 'SIMULATION'] as const) {
+      await deps.withTenantDb(orgId, async (tx) => {
+        await tx.restaurantTerminalProviderConfig.updateMany({
+          where: { source: input.source },
+          data: { mode },
+        });
+      });
+      await expect(
+        deps.webhookInbox.recordInboundWebhook(deps.createTenantDb(orgId), input, T0)
+      ).rejects.toMatchObject({ status: 404 });
+    }
+    await deps.withTenantDb(orgId, async (tx) => {
+      expect(await tx.restaurantWebhookInbox.count({ where: { source: input.source } })).toBe(0);
+      expect(await tx.restaurantJob.count({ where: { type: 'webhook.process' } })).toBe(0);
+      await tx.restaurantTerminalProviderConfig.updateMany({
+        where: { source: input.source },
+        data: { mode: 'WEBHOOK' },
+      });
+    });
+    const first = await deps.withTenantDb(orgId, async (tx) => {
+      const admitted = await deps.webhookInbox.recordInboundWebhook(tx, input, T0);
+      await deps.withTenantDb(orgId, async (other) => {
+        const locks = await other.$queryRaw<{ acquired: boolean }[]>`
+          SELECT pg_try_advisory_xact_lock(hashtextextended('restaurant:webhook:' || ${orgId}, 0)) AS acquired
+        `;
+        expect(locks).toEqual([{ acquired: false }]);
+        const providers = await other.$queryRaw<{ id: string }[]>`
+          SELECT id FROM restaurant_terminal_provider_configs WHERE source = ${input.source}
+          FOR UPDATE SKIP LOCKED
+        `;
+        expect(providers).toHaveLength(0);
+      });
+      return admitted;
+    });
+    await deps.withTenantDb(orgId, async (tx) => {
+      const providers = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM restaurant_terminal_provider_configs WHERE source = ${input.source}
+        FOR UPDATE NOWAIT
+      `;
+      expect(providers).toHaveLength(1);
+    });
     const duplicate = await deps.withTenantDb(orgId, (tx) =>
       deps.webhookInbox.recordInboundWebhook(tx, input, T0)
     );
-    const unsigned = await deps.withTenantDb(orgId, (tx) =>
-      deps.webhookInbox.recordInboundWebhook(
-        tx,
-        {
-          ...input,
-          externalEventId: `unsigned_${suffix}`,
-          signature: null,
-        },
-        T0
+    const unsignedStatus = deps.webhookInbox.verifyWebhookSignatureStub({
+      source: input.source,
+      signature: null,
+    });
+    await expect(
+      deps.withTenantDb(orgId, (tx) =>
+        deps.webhookInbox.recordInboundWebhook(
+          tx,
+          { ...input, externalEventId: `unsigned_${suffix}`, verificationStatus: unsignedStatus },
+          T0
+        )
       )
-    );
+    ).rejects.toMatchObject({ status: 401 });
     expect(first).toMatchObject({ deduplicated: false, inbox: { verificationStatus: 'VERIFIED' } });
     expect(duplicate).toMatchObject({
       deduplicated: true,
       enqueuedJobId: null,
       inbox: { id: first.inbox.id },
     });
-    expect(unsigned.inbox.verificationStatus).toBe('PENDING');
+    expect(unsignedStatus).toBe('UNVERIFIED');
     const counts = await deps.withTenantDb(orgId, async (tx) => ({
+      unsignedRows: await tx.restaurantWebhookInbox.count({
+        where: { externalEventId: `unsigned_${suffix}` },
+      }),
       signedRows: await tx.restaurantWebhookInbox.count({
         where: { source: input.source, externalEventId: input.externalEventId },
       }),
@@ -609,7 +696,68 @@ describeIfDatabase('WHA-88 M7 independent acceptance (real PostgreSQL + API)', (
         where: { idempotencyKey: `webhook.process:${first.inbox.id}` },
       }),
     }));
-    expect(counts).toEqual({ signedRows: 1, signedJobs: 1 });
+    expect(counts).toEqual({ signedRows: 1, signedJobs: 1, unsignedRows: 0 });
+    // Two separate tenant transactions compete for the final slot. Duplicate
+    // acknowledgements must remain available even when the backlog is full.
+    const pendingWhere = {
+      type: deps.webhookInbox.WEBHOOK_PROCESS_JOB_TYPE,
+      status: { in: ['QUEUED', 'RUNNING'] as ('QUEUED' | 'RUNNING')[] },
+    };
+    const limit = deps.webhookInbox.MAX_PENDING_WEBHOOK_JOBS;
+    await deps.withTenantDb(orgId, async (tx) => {
+      const pending = await tx.restaurantJob.count({ where: pendingWhere });
+      await tx.restaurantJob.createMany({
+        data: Array.from({ length: limit - pending - 1 }, () => ({
+          type: pendingWhere.type,
+          scheduledAt: new Date('2099-01-01'),
+          nextAttemptAt: new Date('2099-01-01'),
+        })),
+      });
+    });
+    const db = deps.createTenantDb(orgId);
+    const admissions = await Promise.allSettled(
+      ['race_a', 'race_b'].map((externalEventId) =>
+        deps.webhookInbox.recordInboundWebhook(db, { ...input, externalEventId }, T0)
+      )
+    );
+    expect(admissions.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
+    expect(admissions).toContainEqual({
+      status: 'rejected',
+      reason: expect.objectContaining({ status: 429 }),
+    });
+    expect(await db.restaurantJob.count({ where: pendingWhere })).toBe(limit);
+    expect(await db.restaurantWebhookInbox.count({ where: { source: input.source } })).toBe(2);
+    expect((await deps.webhookInbox.recordInboundWebhook(db, input, T0)).deduplicated).toBe(true);
+    // A second configured provider and a signed payment share the same business cap.
+    const provider = await db.restaurantTerminalProviderConfig.findFirstOrThrow({
+      where: { source: input.source },
+      select: { branchId: true, deviceId: true, externalTerminalId: true },
+    });
+    const secondSource = 'wha88-other-provider';
+    await db.restaurantTerminalProviderConfig.create({
+      data: { ...provider, source: secondSource, mode: 'WEBHOOK' },
+    });
+    await expect(
+      deps.webhookInbox.recordInboundWebhook(
+        db,
+        {
+          ...input,
+          source: secondSource,
+          externalEventId: 'other-provider-payment',
+          eventType: 'terminal.payment',
+          payload: {
+            terminalId: provider.externalTerminalId,
+            status: 'approved',
+            reference: 'fixture',
+            amount: '1.00',
+            staffProfileId: ids.operator,
+            providerReference: 'fixture',
+          },
+        },
+        T0
+      )
+    ).rejects.toMatchObject({ status: 429 });
+    expect(await db.restaurantWebhookInbox.count({ where: { source: secondSource } })).toBe(0);
   });
 
   it('freezes published templates, pins generated versions, and resolves both DST edges', async () => {
@@ -769,6 +917,10 @@ describeIfDatabase('WHA-88 M7 independent acceptance (real PostgreSQL + API)', (
 
     const detail = await api.execution.getOccurrence({ id: occurrence.id });
     expect(detail.status).toBe('VERIFIED');
+    expect(detail.verifications.map((row) => row.actorStaffProfileId)).toEqual([
+      ids.operator,
+      ids.operator,
+    ]);
     expect(detail.evidence.map((row) => row.contentHash)).toEqual(['1'.repeat(64), '2'.repeat(64)]);
   }, 60_000);
 
@@ -780,6 +932,8 @@ describeIfDatabase('WHA-88 M7 independent acceptance (real PostgreSQL + API)', (
         occurrenceId: occurrence.id,
         actorStaffProfileId: ids.operator,
         approvingStaffProfileId: ids.manager,
+        approvingType: 'PIN',
+        approvingSecret: '4821',
         reason: 'Caller lacks manager verification permission',
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
@@ -789,7 +943,23 @@ describeIfDatabase('WHA-88 M7 independent acceptance (real PostgreSQL + API)', (
         occurrenceId: occurrence.id,
         actorStaffProfileId: ids.operator,
         approvingStaffProfileId: ids.operator,
+        approvingType: 'PIN',
+        approvingSecret: '4821',
         reason: 'Self approval is forbidden',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(api.execution.getOccurrence({ id: occurrence.id })).resolves.toMatchObject({
+      status: 'MISSED',
+    });
+
+    await expect(
+      api.execution.waive({
+        occurrenceId: occurrence.id,
+        actorStaffProfileId: 'forged-actor',
+        approvingStaffProfileId: ids.manager,
+        approvingType: 'PIN',
+        approvingSecret: '4822',
+        reason: 'Wrong credential must not approve',
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(api.execution.getOccurrence({ id: occurrence.id })).resolves.toMatchObject({
@@ -800,6 +970,8 @@ describeIfDatabase('WHA-88 M7 independent acceptance (real PostgreSQL + API)', (
       occurrenceId: occurrence.id,
       actorStaffProfileId: ids.operator,
       approvingStaffProfileId: ids.manager,
+      approvingType: 'PIN',
+      approvingSecret: '4821',
       reason: 'Manager-approved operational waiver',
     });
     const persisted = await deps.withTenantDb(orgId, async (tx) => {

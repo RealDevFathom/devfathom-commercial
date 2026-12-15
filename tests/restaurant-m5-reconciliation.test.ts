@@ -13,7 +13,10 @@ import { ensurePlatformModule, seedDepartments } from '@/lib/test-support/depart
 import { ensureRestaurantTaxProfile } from '@/lib/test-support/restaurant-tax-profile';
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
-if (TEST_DATABASE_URL) process.env.DATABASE_URL = TEST_DATABASE_URL;
+if (TEST_DATABASE_URL) {
+  process.env.DATABASE_URL = TEST_DATABASE_URL;
+  process.env.AUTH_SECRET ??= randomBytes(32).toString('hex');
+}
 process.env.PLATFORM_ENCRYPTION_KEY ??= randomBytes(32).toString('base64');
 
 const describeIfDatabase = TEST_DATABASE_URL ? describe : describe.skip;
@@ -21,7 +24,7 @@ const D = (value: string | Prisma.Decimal) => new Prisma.Decimal(value);
 const sum = (values: readonly Prisma.Decimal[]) =>
   values.reduce((total, value) => total.plus(value), D('0'));
 const eqMoney = (actual: unknown, expected: string | Prisma.Decimal) =>
-  expect(D(String(actual)).equals(expected)).toBe(true);
+  expect(D(String(actual)).toString()).toBe(D(expected).toString());
 
 type RouteModule = {
   GET?: (request: Request) => Promise<Response>;
@@ -59,6 +62,9 @@ let registerB: Device;
 const key = (label: string) => `${label}_${suffix}_${randomBytes(3).toString('hex')}`;
 const utcDate = (date: string) => new Date(`${date}T00:00:00.000Z`);
 
+/** Terminal order commands require the composer proof issued at unlock. */
+const composerProofs = new Map<string, string>();
+
 async function call(
   route: RouteModule,
   options: {
@@ -74,6 +80,8 @@ async function call(
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (options.secret) headers.authorization = `Bearer ${options.secret}`;
   if (options.session) headers['x-terminal-session'] = options.session;
+  const composerProof = options.session ? composerProofs.get(options.session) : undefined;
+  if (composerProof) headers['x-pos-composer-proof'] = composerProof;
   if (options.key) headers['idempotency-key'] = options.key;
   const url = new URL('https://tenant.test/api/restaurant/probe');
   for (const [name, value] of Object.entries(options.query ?? {})) {
@@ -103,6 +111,8 @@ async function unlock(device: Device): Promise<string> {
     body: { staffProfileId: ids.operator, type: 'PIN', secret: PIN },
   });
   expect(unlocked.status).toBe(200);
+  expect(unlocked.json.composerProof).toEqual(expect.any(String));
+  composerProofs.set(session, unlocked.json.composerProof as string);
   return session;
 }
 
@@ -156,6 +166,7 @@ beforeAll(async () => {
     import('@/app/api/restaurant/cash/day/close/route'),
     import('@/app/api/restaurant/terminal/establish/route'),
     import('@/app/api/restaurant/terminal/unlock/route'),
+    import('@/app/api/restaurant/orders/close/route'),
   ]);
   const [
     bill,
@@ -167,13 +178,23 @@ beforeAll(async () => {
     dayClose,
     establish,
     unlockRoute,
+    orderClose,
   ] = routeModules as RouteModule[];
   deps = {
     withTenantDb: scopedDb.withTenantDb,
     withPlatformDb: scopedDb.withPlatformDb,
     enrollDevice: devices.enrollDevice,
     hashOperatorCredential: credentials.hashOperatorCredential,
-    routes: { bill, tender, refund, drawerOpen, drawerMovement, drawerClose, dayClose },
+    routes: {
+      bill,
+      tender,
+      refund,
+      drawerOpen,
+      drawerMovement,
+      drawerClose,
+      dayClose,
+      orderClose,
+    },
     terminal: { establish, unlock: unlockRoute },
   };
 
@@ -187,6 +208,8 @@ beforeAll(async () => {
         legalName: 'WHA-62 Reconciliation Test',
         displayName: 'WHA-62 Reconciliation',
         status: 'ACTIVE',
+        // Exercise the supported PIN approval mode (#2240) in this money-flow fixture.
+        requireApprovalAuthenticator: false,
       },
     });
     await seedDepartments(tx, [orgId], ['LEADERSHIP']);
@@ -377,6 +400,25 @@ describeIfDatabase('WHA-62 M5 reconciliation headline battery (real REST + DB)',
     expect(refunded.status).toBe(200);
     eqMoney(refunded.json.amount, '4.00');
 
+    // Day close refuses active orders; finish each paid order as the terminal does.
+    for (const [device, session, orderId] of [
+      [registerA, sessionA, orderIds[0]!],
+      [registerB, sessionB, orderIds[1]!],
+      [registerB, sessionB, orderIds[2]!],
+    ] as const) {
+      const closedOrder = await call(deps.routes.orderClose, {
+        secret: device.secret,
+        session,
+        key: key('order_close'),
+        body: { orderId },
+      });
+      expect(closedOrder.status, JSON.stringify(closedOrder.json)).toBe(200);
+    }
+    const orderStatuses = await deps.withTenantDb(orgId, (tx) =>
+      tx.restaurantOrder.findMany({ where: { id: { in: orderIds } }, select: { status: true } })
+    );
+    expect(orderStatuses.map((order) => order.status)).toEqual(['CLOSED', 'CLOSED', 'CLOSED']);
+
     for (const [kind, amount] of [
       ['PAID_IN', '3.00'],
       ['PAID_OUT', '1.25'],
@@ -439,8 +481,10 @@ describeIfDatabase('WHA-62 M5 reconciliation headline battery (real REST + DB)',
           subtotal: true,
           taxTotal: true,
           serviceChargeTotal: true,
+          deliveryFeeTotal: true,
           compTotal: true,
           discountTotal: true,
+          roundingAdjustment: true,
           grandTotal: true,
         },
       }),
@@ -450,7 +494,12 @@ describeIfDatabase('WHA-62 M5 reconciliation headline battery (real REST + DB)',
       }),
       refunds: await tx.restaurantRefund.findMany({
         where: { businessDate: utcDate(businessDate), bill: { branchId: ids.branch } },
-        select: { amount: true },
+        select: {
+          amount: true,
+          taxRefundAmount: true,
+          serviceChargeRefundAmount: true,
+          deliveryFeeRefundAmount: true,
+        },
       }),
       drawers: await tx.restaurantDrawerSession.findMany({
         where: { branchId: ids.branch, businessDate: utcDate(businessDate) },
@@ -520,22 +569,48 @@ describeIfDatabase('WHA-62 M5 reconciliation headline battery (real REST + DB)',
 
     const settledBills = raw.bills.filter((bill) => bill.status === 'SETTLED');
     const voidBills = raw.bills.filter((bill) => bill.status === 'VOID');
+    for (const bill of settledBills) {
+      eqMoney(
+        bill.subtotal
+          .plus(bill.taxTotal)
+          .plus(bill.serviceChargeTotal)
+          .plus(bill.deliveryFeeTotal)
+          .minus(bill.compTotal)
+          .minus(bill.discountTotal)
+          .plus(bill.roundingAdjustment),
+        bill.grandTotal
+      );
+    }
     const expected = {
       grossSales: sum(settledBills.map((bill) => bill.subtotal)),
       compTotal: sum(settledBills.map((bill) => bill.compTotal)),
       discountTotal: sum(settledBills.map((bill) => bill.discountTotal)),
-      taxTotal: sum(settledBills.map((bill) => bill.taxTotal)),
-      serviceChargeTotal: sum(settledBills.map((bill) => bill.serviceChargeTotal)),
+      taxTotal: sum(settledBills.map((bill) => bill.taxTotal)).minus(
+        sum(raw.refunds.map((refund) => refund.taxRefundAmount))
+      ),
+      serviceChargeTotal: sum(settledBills.map((bill) => bill.serviceChargeTotal)).minus(
+        sum(raw.refunds.map((refund) => refund.serviceChargeRefundAmount))
+      ),
       tipTotal: sum(raw.tenders.map((tenderRow) => tenderRow.tipAmount)),
-      refundTotal: sum(raw.refunds.map((refundRow) => refundRow.amount)),
+      refundTotal: sum(
+        raw.refunds.map((refundRow) => refundRow.amount.minus(refundRow.deliveryFeeRefundAmount))
+      ),
       voidTotal: sum(voidBills.map((bill) => bill.grandTotal)),
       cashExpected: movementFold,
       cashCounted: sum(raw.drawers.map((drawer) => D(drawer.countedCash ?? '0'))),
     };
+    const refundedSales = sum(
+      raw.refunds.map((refundRow) =>
+        refundRow.amount
+          .minus(refundRow.taxRefundAmount)
+          .minus(refundRow.serviceChargeRefundAmount)
+          .minus(refundRow.deliveryFeeRefundAmount)
+      )
+    );
     const netSales = expected.grossSales
       .minus(expected.compTotal)
       .minus(expected.discountTotal)
-      .minus(expected.refundTotal);
+      .minus(refundedSales);
     const cashVariance = expected.cashCounted.minus(expected.cashExpected);
     expect(raw.close).not.toBeNull();
     eqMoney(raw.close!.grossSales, expected.grossSales);

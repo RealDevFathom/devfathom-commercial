@@ -1,34 +1,46 @@
 'use client';
 
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
+import { InvoiceAdjustments } from '@/components/finance/invoice-adjustments';
+import { invoiceTotals, invoiceTotalsError } from '@/lib/finance/invoice-totals';
+import { moneyLabel } from '@/lib/finance/currency';
+import { MAX_MONEY, multiplyMoney } from '@/lib/finance/money';
+
+import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { FileText, Plus, ChevronDown, X, Loader2 } from 'lucide-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Card, CardContent } from '@/components/ui/card';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Skeleton } from '@/components/ui/skeleton';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
-import { moneyLabel } from '@/lib/finance/currency';
+import { allowedInvoiceStatuses, type InvoiceStatusValue } from '@/lib/finance/invoice-status';
+import { invoiceTotalLabel, type InvoiceTotal } from '@/lib/finance/invoice-display';
 import { format } from 'date-fns';
-
-type InvoiceStatus = 'DRAFT' | 'SENT' | 'PAID' | 'OVERDUE' | 'CANCELLED';
-
-const INVOICE_STATUSES: InvoiceStatus[] = ['DRAFT', 'SENT', 'PAID', 'OVERDUE', 'CANCELLED'];
 
 const statusConfig: Record<string, { bg: string; label: string }> = {
   DRAFT: { bg: 'bg-muted text-muted-foreground', label: 'Draft' },
-  SENT: { bg: 'bg-blue-500/10 text-blue-500', label: 'Sent' },
-  PAID: { bg: 'bg-emerald-500/10 text-emerald-500', label: 'Paid' },
-  OVERDUE: { bg: 'bg-red-500/10 text-red-500', label: 'Overdue' },
+  SENT: { bg: 'bg-muted text-foreground', label: 'Sent' },
+  PAID: { bg: 'bg-success/10 text-success', label: 'Paid' },
+  OVERDUE: { bg: 'bg-destructive/10 text-destructive', label: 'Overdue' },
   CANCELLED: { bg: 'bg-muted text-muted-foreground line-through', label: 'Cancelled' },
 };
 
-type InvoiceRowData = {
+// Share the desktop tracks so every virtual row aligns with the headings.
+const invoiceColumns =
+  'md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)_minmax(0,2fr)_minmax(9rem,1fr)_minmax(6rem,2fr)_minmax(6rem,2fr)]';
+const mobileLabel = 'mb-1 block text-[11px] font-medium text-muted-foreground md:hidden';
+
+type InvoiceRowData = InvoiceTotal & {
   id: string;
   invoiceNumber: string;
-  status: string;
-  currency: string;
-  total: unknown;
+  status: InvoiceStatusValue;
   dueDate: Date | string;
   client: { name: string };
   project: { name: string } | null;
@@ -38,6 +50,7 @@ export function InvoicesTab() {
   const utils = trpc.useUtils();
   const { data: invoices, isLoading } = trpc.finance.getInvoices.useQuery();
   const [showCreate, setShowCreate] = useState(false);
+  const newInvoiceButton = useRef<HTMLButtonElement>(null);
 
   const { mutate: mutateStatus } = trpc.finance.updateInvoiceStatus.useMutation({
     // Optimistically patch the list cache instead of refetching every invoice.
@@ -60,7 +73,7 @@ export function InvoicesTab() {
   });
 
   const handleUpdateStatus = useCallback(
-    (id: string, status: InvoiceStatus) => mutateStatus({ id, status }),
+    (id: string, status: InvoiceStatusValue) => mutateStatus({ id, status }),
     [mutateStatus]
   );
 
@@ -103,15 +116,23 @@ export function InvoicesTab() {
       <div className="flex items-center justify-between">
         <p className="text-sm text-muted-foreground">{invoices?.length ?? 0} invoices</p>
         <button
+          ref={newInvoiceButton}
           onClick={() => setShowCreate(true)}
-          className="flex items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-white transition-all hover:bg-[#0C2E2C] active:scale-[0.98]"
+          className="flex items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground transition-all hover:bg-primary-hover active:scale-[0.98]"
         >
           <Plus className="h-3.5 w-3.5" />
           New Invoice
         </button>
       </div>
 
-      {showCreate && <CreateInvoiceForm onClose={() => setShowCreate(false)} />}
+      {showCreate && (
+        <CreateInvoiceForm
+          onClose={() => {
+            setShowCreate(false);
+            newInvoiceButton.current?.focus();
+          }}
+        />
+      )}
 
       <Card className="border-border/60">
         <CardContent className="p-0">
@@ -127,19 +148,37 @@ export function InvoicesTab() {
               <p className="mt-3 text-sm text-muted-foreground">No invoices yet</p>
             </div>
           ) : (
-            <div className="divide-y divide-border/60">
-              {/* Header */}
-              <div className="grid grid-cols-12 gap-4 px-6 py-3 text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
-                <div className="col-span-2">Invoice</div>
-                <div className="col-span-3">Client</div>
-                <div className="col-span-2">Project</div>
-                <div className="col-span-1 text-right">Amount</div>
-                <div className="col-span-2 text-center">Status</div>
-                <div className="col-span-2 text-right">Due Date</div>
+            <div
+              role="table"
+              aria-label="Invoices"
+              aria-rowcount={invoices.length + 1}
+              className="divide-y divide-border/60"
+            >
+              <div
+                role="row"
+                aria-rowindex={1}
+                className={cn(
+                  'sr-only gap-3 text-[11px] font-medium uppercase tracking-wider text-muted-foreground md:not-sr-only md:grid md:px-6 md:py-3',
+                  invoiceColumns
+                )}
+              >
+                <div role="columnheader">Invoice</div>
+                <div role="columnheader">Client</div>
+                <div role="columnheader">Project</div>
+                <div role="columnheader" className="text-right">
+                  Amount
+                </div>
+                <div role="columnheader" className="text-center">
+                  Status
+                </div>
+                <div role="columnheader" className="text-right">
+                  Due Date
+                </div>
               </div>
               {/* Virtualized rows */}
               <div
                 ref={listRef}
+                role="rowgroup"
                 className="relative"
                 style={{ height: `${rowVirtualizer.getTotalSize()}px` }}
               >
@@ -148,12 +187,17 @@ export function InvoicesTab() {
                   return (
                     <div
                       key={inv.id}
+                      role="presentation"
                       data-index={vi.index}
                       ref={rowVirtualizer.measureElement}
                       className="absolute left-0 top-0 w-full"
                       style={{ transform: `translateY(${vi.start - scrollMargin}px)` }}
                     >
-                      <InvoiceRow inv={inv} onUpdateStatus={handleUpdateStatus} />
+                      <InvoiceRow
+                        inv={inv}
+                        rowIndex={vi.index + 2}
+                        onUpdateStatus={handleUpdateStatus}
+                      />
                     </div>
                   );
                 })}
@@ -166,124 +210,95 @@ export function InvoicesTab() {
   );
 }
 
-/* ============================================
-   Invoice Row (memoized; owns its own status-menu open state)
-   ============================================ */
 const InvoiceRow = memo(function InvoiceRow({
   inv,
+  rowIndex,
   onUpdateStatus,
 }: {
   inv: InvoiceRowData;
-  onUpdateStatus: (id: string, status: InvoiceStatus) => void;
+  rowIndex: number;
+  onUpdateStatus: (id: string, status: InvoiceStatusValue) => void;
 }) {
-  const [menuOpen, setMenuOpen] = useState(false);
-  const btnRef = useRef<HTMLButtonElement>(null);
-  const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
   const config = statusConfig[inv.status] || statusConfig.DRAFT;
 
-  // Anchor the menu to the button's viewport rect and render it in a portal, so it
-  // escapes the virtualizer's per-row transform stacking contexts (which otherwise
-  // let sibling rows paint over it) and the Card's `overflow-hidden`.
-  const openMenu = useCallback(() => {
-    const rect = btnRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const MENU_HEIGHT = 160; // ~5 status rows
-    const below = rect.bottom + 4;
-    const openUp = below + MENU_HEIGHT > window.innerHeight;
-    setMenuPos({
-      top: openUp ? rect.top - MENU_HEIGHT - 4 : below,
-      left: rect.left + rect.width / 2,
-    });
-    setMenuOpen(true);
-  }, []);
-
-  // The menu is viewport-fixed, so dismiss it when the page scrolls or resizes
-  // rather than letting it detach from the button.
-  useEffect(() => {
-    if (!menuOpen) return;
-    const close = () => setMenuOpen(false);
-    window.addEventListener('scroll', close, true);
-    window.addEventListener('resize', close);
-    return () => {
-      window.removeEventListener('scroll', close, true);
-      window.removeEventListener('resize', close);
-    };
-  }, [menuOpen]);
-
   return (
-    <div className="grid grid-cols-12 gap-4 items-center px-6 py-3.5 border-b border-border/60 bg-card hover:bg-secondary/30 transition-colors">
-      <div className="col-span-2">
-        <p className="text-sm font-semibold text-foreground font-mono">{inv.invoiceNumber}</p>
-      </div>
-      <div className="col-span-3">
-        <p className="text-sm text-foreground truncate">{inv.client.name}</p>
-      </div>
-      <div className="col-span-2">
-        <p className="text-sm text-muted-foreground truncate">{inv.project?.name || '—'}</p>
-      </div>
-      <div className="col-span-1 text-right">
-        <p className="text-sm font-semibold text-foreground tabular-nums">
-          {moneyLabel(Number(inv.total), inv.currency)}
+    <div
+      role="row"
+      aria-rowindex={rowIndex}
+      className={cn(
+        'grid grid-cols-[minmax(0,1fr)_minmax(6rem,0.65fr)] items-center gap-3 border-b border-border/60 bg-card px-4 py-3.5 transition-colors hover:bg-secondary/30 md:px-6',
+        invoiceColumns
+      )}
+    >
+      <div role="cell" className="min-w-0">
+        <p className="font-mono text-sm font-semibold text-foreground wrap-anywhere">
+          {inv.invoiceNumber}
         </p>
       </div>
-      <div className="col-span-2 flex justify-center">
-        <button
-          ref={btnRef}
-          onClick={() => (menuOpen ? setMenuOpen(false) : openMenu())}
-          className={cn(
-            'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium',
-            config.bg
-          )}
-        >
-          {config.label}
-          <ChevronDown className="h-3 w-3" />
-        </button>
-        {menuOpen &&
-          menuPos &&
-          createPortal(
-            <>
-              <div className="fixed inset-0 z-[60]" onClick={() => setMenuOpen(false)} />
-              <div
-                className="fixed z-[61] w-32 -translate-x-1/2 rounded-xl border border-border bg-card py-1 shadow-xl shadow-black/10"
-                style={{ top: menuPos.top, left: menuPos.left }}
-              >
-                {INVOICE_STATUSES.map((s) => (
-                  <button
-                    key={s}
-                    onClick={() => {
-                      onUpdateStatus(inv.id, s);
-                      setMenuOpen(false);
-                    }}
-                    className={cn(
-                      'flex w-full items-center gap-2 px-3 py-1.5 text-xs transition-colors hover:bg-secondary',
-                      inv.status === s && 'bg-secondary font-medium'
-                    )}
-                  >
-                    <div
-                      className={cn(
-                        'h-1.5 w-1.5 rounded-full',
-                        s === 'PAID'
-                          ? 'bg-emerald-500'
-                          : s === 'OVERDUE'
-                            ? 'bg-red-500'
-                            : s === 'SENT'
-                              ? 'bg-blue-500'
-                              : 'bg-muted-foreground'
-                      )}
-                    />
-                    {statusConfig[s].label}
-                  </button>
-                ))}
-              </div>
-            </>,
-            document.body
-          )}
+      <div role="cell" className="min-w-0">
+        <p className="truncate text-sm text-foreground">{inv.client.name}</p>
       </div>
-      <div className="col-span-2 text-right">
+      <div role="cell" className="col-span-2 min-w-0 md:col-span-1">
+        <p className="truncate text-sm text-muted-foreground">{inv.project?.name || '—'}</p>
+      </div>
+      <div role="cell" className="col-start-1 min-w-0 md:col-start-auto md:text-right">
+        <span aria-hidden className={mobileLabel}>
+          Amount
+        </span>
+        <p className="text-sm font-semibold text-foreground tabular-nums wrap-anywhere">
+          {invoiceTotalLabel(inv)}
+        </p>
+      </div>
+      <div role="cell" className="self-center md:text-center">
+        <span aria-hidden className={mobileLabel}>
+          Status
+        </span>
+        <DropdownMenu modal={false}>
+          <DropdownMenuTrigger
+            aria-label={`Status for ${inv.invoiceNumber}: ${config.label}`}
+            className={cn(
+              'inline-flex min-h-8 items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              config.bg
+            )}
+          >
+            {config.label}
+            <ChevronDown aria-hidden className="h-3 w-3 shrink-0" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="center" className="w-32">
+            {allowedInvoiceStatuses(inv.status).map((status) => (
+              <DropdownMenuItem
+                key={status}
+                onClick={() => onUpdateStatus(inv.id, status)}
+                className={cn(
+                  'gap-2 px-2 py-1.5 text-xs',
+                  inv.status === status && 'bg-secondary font-medium'
+                )}
+              >
+                <span
+                  aria-hidden
+                  className={cn(
+                    'h-1.5 w-1.5 shrink-0 rounded-full',
+                    status === 'PAID'
+                      ? 'bg-success'
+                      : status === 'OVERDUE'
+                        ? 'bg-destructive'
+                        : 'bg-muted-foreground'
+                  )}
+                />
+                {statusConfig[status].label}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+      <div role="cell" className="col-start-1 min-w-0 md:col-start-auto md:text-right">
+        <span aria-hidden className={mobileLabel}>
+          Due date
+        </span>
         <p
           className={cn(
             'text-sm tabular-nums',
-            inv.status === 'OVERDUE' ? 'text-red-500 font-medium' : 'text-muted-foreground'
+            inv.status === 'OVERDUE' ? 'font-medium text-destructive' : 'text-muted-foreground'
           )}
         >
           {format(new Date(inv.dueDate), 'MMM d, yyyy')}
@@ -296,7 +311,8 @@ const InvoiceRow = memo(function InvoiceRow({
 /* ============================================
    Create Invoice Form
    ============================================ */
-function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
+export function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
+  const fieldId = useId();
   const utils = trpc.useUtils();
   const { data: clients } = trpc.clients.getAll.useQuery();
   const { data: projects } = trpc.projects.getAll.useQuery();
@@ -312,6 +328,8 @@ function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
   const [projectId, setProjectId] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [notes, setNotes] = useState('');
+  const [tax, setTax] = useState('0');
+  const [discount, setDiscount] = useState('0');
   const [items, setItems] = useState([{ description: '', quantity: 1, rate: 0 }]);
 
   const addItem = () => setItems([...items, { description: '', quantity: 1, rate: 0 }]);
@@ -322,17 +340,33 @@ function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
     setItems(updated);
   };
 
-  const subtotal = items.reduce((sum, item) => sum + item.quantity * item.rate, 0);
-  const total = subtotal;
+  const amounts = items.map((item) => multiplyMoney(item.quantity, item.rate));
+  const totals = invoiceTotals(amounts, Number(tax), Number(discount));
+  const { subtotal, total } = totals;
+  const adjustmentError =
+    Number(tax) < 0 ||
+    Number(discount) < 0 ||
+    Number(tax) > MAX_MONEY ||
+    Number(discount) > MAX_MONEY
+      ? 'Tax and discount must be between 0 and 9,999,999,999.99'
+      : invoiceTotalsError(totals);
 
   const handleSubmit = () => {
-    if (!clientId || !dueDate || items.some((i) => !i.description)) return;
+    if (
+      !clientId ||
+      !dueDate ||
+      items.length === 0 ||
+      items.some((i) => !i.description) ||
+      adjustmentError
+    )
+      return;
     createInvoice.mutate({
       clientId,
       projectId: projectId || undefined,
-      items: items.map((i) => ({ ...i, amount: i.quantity * i.rate })),
+      items: items.map((item, index) => ({ ...item, amount: amounts[index] })),
       subtotal,
-      tax: 0,
+      tax: totals.tax,
+      discount: totals.discount,
       total,
       dueDate: new Date(dueDate),
       notes: notes || undefined,
@@ -344,15 +378,25 @@ function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
       <CardContent className="p-5 space-y-4">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold text-foreground">New Invoice</h3>
-          <button onClick={onClose} className="text-muted-foreground hover:text-foreground">
+          <button
+            onClick={onClose}
+            aria-label="Close new invoice form"
+            className="text-muted-foreground hover:text-foreground"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Client *</label>
-            <select
+            <label
+              htmlFor={`${fieldId}-client`}
+              className="block text-xs font-medium text-foreground mb-1"
+            >
+              Client *
+            </label>
+            <StudioSelect
+              id={`${fieldId}-client`}
               value={clientId}
               onChange={(e) => setClientId(e.target.value)}
               className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -363,11 +407,17 @@ function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
                   {c.name}
                 </option>
               ))}
-            </select>
+            </StudioSelect>
           </div>
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Project</label>
-            <select
+            <label
+              htmlFor={`${fieldId}-project`}
+              className="block text-xs font-medium text-foreground mb-1"
+            >
+              Project
+            </label>
+            <StudioSelect
+              id={`${fieldId}-project`}
               value={projectId}
               onChange={(e) => setProjectId(e.target.value)}
               className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -378,11 +428,17 @@ function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
                   {p.name}
                 </option>
               ))}
-            </select>
+            </StudioSelect>
           </div>
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Due Date *</label>
+            <label
+              htmlFor={`${fieldId}-due-date`}
+              className="block text-xs font-medium text-foreground mb-1"
+            >
+              Due Date *
+            </label>
             <input
+              id={`${fieldId}-due-date`}
               type="date"
               value={dueDate}
               onChange={(e) => setDueDate(e.target.value)}
@@ -401,14 +457,14 @@ function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
                   value={item.description}
                   onChange={(e) => updateItem(i, 'description', e.target.value)}
                   placeholder="Description"
-                  className="col-span-5 rounded-lg border border-border bg-background px-3 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                  className="col-span-12 sm:col-span-5 rounded-lg border border-border bg-background px-3 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
                 />
                 <input
                   type="number"
                   value={item.quantity}
                   onChange={(e) => updateItem(i, 'quantity', parseInt(e.target.value) || 0)}
                   placeholder="Qty"
-                  className="col-span-2 rounded-lg border border-border bg-background px-3 py-1.5 text-sm text-foreground text-center focus:border-primary focus:outline-none"
+                  className="col-span-3 sm:col-span-2 rounded-lg border border-border bg-background px-3 py-1.5 text-sm text-foreground text-center focus:border-primary focus:outline-none"
                 />
                 <input
                   type="number"
@@ -416,14 +472,21 @@ function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
                   value={item.rate || ''}
                   onChange={(e) => updateItem(i, 'rate', parseFloat(e.target.value) || 0)}
                   placeholder="Rate"
-                  className="col-span-2 rounded-lg border border-border bg-background px-3 py-1.5 text-sm text-foreground text-right focus:border-primary focus:outline-none"
+                  className="col-span-4 sm:col-span-2 rounded-lg border border-border bg-background px-3 py-1.5 text-sm text-foreground text-right focus:border-primary focus:outline-none"
                 />
-                <span className="col-span-2 text-sm font-medium text-foreground text-right tabular-nums">
-                  ${(item.quantity * item.rate).toLocaleString()}
+                <span className="col-span-3 sm:col-span-2 text-sm font-medium text-foreground text-right tabular-nums">
+                  {moneyLabel(amounts[i], 'USD')}
                 </span>
                 <button
                   onClick={() => removeItem(i)}
-                  className="col-span-1 flex justify-center text-muted-foreground hover:text-red-500"
+                  disabled={items.length === 1}
+                  aria-label="Remove line item"
+                  title={
+                    items.length === 1
+                      ? 'An invoice needs at least one line item'
+                      : 'Remove line item'
+                  }
+                  className="col-span-2 sm:col-span-1 flex justify-center text-muted-foreground hover:text-red-500 disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:text-muted-foreground"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -438,20 +501,40 @@ function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
           </button>
         </div>
 
+        <InvoiceAdjustments
+          tax={tax}
+          discount={discount}
+          currency="USD"
+          onTaxChange={setTax}
+          onDiscountChange={setDiscount}
+          error={adjustmentError}
+        />
+
         {/* Total */}
         <div className="flex justify-end border-t border-border/60 pt-3">
           <div className="text-right">
+            <p className="text-xs text-muted-foreground">Subtotal: {moneyLabel(subtotal, 'USD')}</p>
+            <p className="text-xs text-muted-foreground">
+              Discount: {moneyLabel(-totals.discount, 'USD')}
+            </p>
+            <p className="text-xs text-muted-foreground">Tax: {moneyLabel(totals.tax, 'USD')}</p>
             <p className="text-xs text-muted-foreground">Total</p>
             <p className="font-display text-xl font-bold text-foreground">
-              ${total.toLocaleString()}
+              {moneyLabel(total, 'USD')}
             </p>
           </div>
         </div>
 
         {/* Notes */}
         <div>
-          <label className="block text-xs font-medium text-foreground mb-1">Notes</label>
+          <label
+            htmlFor={`${fieldId}-notes`}
+            className="block text-xs font-medium text-foreground mb-1"
+          >
+            Notes
+          </label>
           <input
+            id={`${fieldId}-notes`}
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
             placeholder="Payment terms, notes..."
@@ -459,6 +542,11 @@ function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
           />
         </div>
 
+        {createInvoice.error && (
+          <p role="alert" className="text-xs text-destructive">
+            {createInvoice.error.message}
+          </p>
+        )}
         <div className="flex justify-end gap-2">
           <button
             onClick={onClose}
@@ -468,8 +556,14 @@ function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
           </button>
           <button
             onClick={handleSubmit}
-            disabled={!clientId || !dueDate || createInvoice.isPending}
-            className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-[#0C2E2C] disabled:opacity-40 transition-colors"
+            disabled={
+              !clientId ||
+              !dueDate ||
+              items.length === 0 ||
+              !!adjustmentError ||
+              createInvoice.isPending
+            }
+            className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-40 transition-colors"
           >
             {createInvoice.isPending ? (
               <>

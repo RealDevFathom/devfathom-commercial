@@ -1,11 +1,14 @@
 'use client';
 
-import { useState } from 'react';
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
+import { useRef, useState } from 'react';
 import { useSession } from 'next-auth/react';
 import { signOutEverything } from '@/lib/auth/sign-out';
 import { toast } from 'sonner';
 import { useTheme } from '@/components/theme-provider';
 import Link from 'next/link';
+import { SectionCard } from '@/components/ui/section-card';
 import {
   User,
   Lock,
@@ -35,23 +38,27 @@ import { Switch } from '@/components/ui/switch';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import {
   Dialog,
+  DialogTrigger,
   DialogContent,
   DialogHeader,
   DialogTitle,
   DialogDescription,
   DialogFooter,
 } from '@/components/ui/dialog';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
 import { trpc } from '@/lib/trpc';
+import { ApprovalAuthenticatorSection } from './approval-authenticator-section';
 import { PrintRoutingSection } from '@/components/restaurant/print-routing-section';
 export { PrintRoutingSection };
 import { useEntitlements } from '@/components/entitlements-provider';
-import type { EntitlementView } from '@/lib/module-catalog';
+import { supportsRestaurantPrintSettings, type EntitlementView } from '@/lib/module-catalog';
+import { walletModuleForVertical } from '@/lib/vertical-catalog';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@/server/routers/_app';
 import { cn } from '@/lib/utils';
+import { AuthenticatorQr } from '@/components/ui/authenticator-qr';
 import {
   usePreferences,
   type Density,
@@ -96,90 +103,148 @@ function disabledModuleMessage(module: EntitlementModule, key: 'api' | 'webhooks
     : 'Webhooks are currently unavailable for this organization. Contact your administrator for assistance.';
 }
 
-export function SettingsContent() {
+/** Print routing configures restaurant KOT/KDS/receipt printers; other verticals never see it. */
+export function RestaurantPrintRoutingSection() {
+  const { vertical } = useEntitlements();
+  return supportsRestaurantPrintSettings(vertical) ? <PrintRoutingSection /> : null;
+}
+
+/**
+ * Every notification category (tasks, meetings, time off, invoices, projects,
+ * clients, resignations, notes, chat mentions) belongs to a workspace module a
+ * pharmacy package never licenses, so pharmacy members do not see the matrix.
+ */
+export function WorkspaceNotificationsSection() {
+  const { vertical } = useEntitlements();
+  return vertical === 'PHARMACY' ? null : <NotificationsSection />;
+}
+
+export function SettingsContent({
+  providerRefundSettings,
+}: { providerRefundSettings?: React.ReactNode } = {}) {
   const { data: session } = useSession();
+  const walletEntitlements = useEntitlements();
+  const walletModule = walletModuleForVertical(walletEntitlements.vertical);
   const isAdmin = session?.user?.role === 'ADMIN';
 
   return (
-    <div className="max-w-2xl space-y-6">
+    <div className="w-full max-w-[1400px]">
       <PageHeader
         eyebrow="WORKSPACE"
         heading="Settings"
         description="Manage your profile, security, and preferences."
       />
 
-      {/* Profile */}
-      <ProfileSection />
+      <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-2">
+        <SectionCard title="Your PIN" titleLevel={2}>
+          <Link
+            href="/settings/pin"
+            className="inline-flex min-h-11 items-center underline underline-offset-4"
+          >
+            Manage your approval PIN
+          </Link>
+        </SectionCard>
+        {isAdmin &&
+          walletModule &&
+          walletEntitlements.modules.some((m) => m.key === walletModule && m.enabled) && (
+            <SectionCard title="Wallet loyalty card">
+              <Link
+                className={buttonVariants({ variant: 'outline', className: 'min-h-11' })}
+                href="/settings/wallet"
+              >
+                Manage card and branch posters
+              </Link>
+            </SectionCard>
+          )}
+        {providerRefundSettings}
+        {/* Profile */}
+        <ProfileSection />
 
-      {/* Password */}
-      <PasswordSection />
+        {/* Password */}
+        <PasswordSection />
 
-      {/* Two-factor authentication (IMP-AUTH-02) */}
-      <TwoFactorSection />
+        {/* Two-factor authentication (IMP-AUTH-02) */}
+        <TwoFactorSection />
 
-      {/* Recent sign-ins (IMP-AUTH-03 — visibility half) */}
-      <RecentSignInsSection />
+        {/* Authenticator for manager and owner approvals (DEV-879) */}
+        <ApprovalAuthenticatorSection />
 
-      {/* Notification preferences (IMP-AUTH-04) */}
-      <NotificationsSection />
+        {/* Recent sign-ins (IMP-AUTH-03 — visibility half) */}
+        <RecentSignInsSection />
 
-      {/* Appearance */}
-      <AppearanceSection />
+        {/* Notification preferences (IMP-AUTH-04; workspace categories, not pharmacy) */}
+        <WorkspaceNotificationsSection />
 
-      {/* API Tokens (admin only) */}
-      {isAdmin && <ApiTokensSection />}
+        {/* Appearance */}
+        <AppearanceSection />
 
-      {/* Outbound webhooks (admin only, IMP-REST-03) */}
-      {isAdmin && <WebhooksSection />}
+        {/* API Tokens (admin only) */}
+        {isAdmin && <ApiTokensSection />}
 
-      {/* Branch routing for authenticated print bridges. */}
-      {isAdmin && <PrintRoutingSection />}
+        {/* Outbound webhooks (admin only, IMP-REST-03) */}
+        {isAdmin && <WebhooksSection />}
 
-      <Link
-        href="/settings/receipts"
-        className="inline-flex min-h-11 items-center text-sm underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        Receipt designer and layout settings
-      </Link>
+        {/* Branch routing for authenticated print bridges (restaurant vertical only). */}
+        {isAdmin && <RestaurantPrintRoutingSection />}
 
-      {/* Account info */}
-      <Card className="border-border/60">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-[15px] font-semibold text-foreground">Account</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
-            <div>
-              <p className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider mb-1">
-                Email
-              </p>
-              <p className="text-foreground font-mono text-xs">{session?.user?.email}</p>
+        <ReceiptDesignerLink />
+
+        {/* Account info */}
+        <Card className="border-border/60">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-[15px] font-semibold text-foreground">Account</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
+              <div>
+                <p className="mb-1 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
+                  Email
+                </p>
+                <p className="break-all font-mono text-xs text-foreground">
+                  {session?.user?.email}
+                </p>
+              </div>
+              <div>
+                <p className="mb-1 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
+                  Role
+                </p>
+                <p className="text-foreground">{session?.user?.role}</p>
+              </div>
+              <div>
+                <p className="mb-1 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
+                  Department
+                </p>
+                <p className="text-foreground">{session?.user?.department}</p>
+              </div>
+              <div>
+                <p className="mb-1 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
+                  Title
+                </p>
+                <p className="text-foreground">{session?.user?.title}</p>
+              </div>
             </div>
-            <div>
-              <p className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider mb-1">
-                Role
-              </p>
-              <p className="text-foreground">{session?.user?.role}</p>
-            </div>
-            <div>
-              <p className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider mb-1">
-                Department
-              </p>
-              <p className="text-foreground">{session?.user?.department}</p>
-            </div>
-            <div>
-              <p className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider mb-1">
-                Title
-              </p>
-              <p className="text-foreground">{session?.user?.title}</p>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
+          </CardContent>
+        </Card>
 
-      {/* Leave the company */}
-      <ResignationSection />
+        {/* Leave the company */}
+        <ResignationSection />
+      </div>
+
+      <SecurityDangerZone />
     </div>
+  );
+}
+
+// The receipt designer edits restaurant branch layouts; fail closed for every other vertical.
+export function ReceiptDesignerLink() {
+  if (!supportsRestaurantPrintSettings(useEntitlements().vertical)) return null;
+  return (
+    <Link
+      href="/settings/receipts"
+      className="inline-flex min-h-11 items-center text-sm underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      Receipt designer and layout settings
+    </Link>
   );
 }
 
@@ -258,6 +323,7 @@ function PreferenceRow({
 }
 
 function AppearanceSection() {
+  const { vertical } = useEntitlements();
   const { theme, setTheme } = useTheme();
   const { density, type, accent, layout, icons, setPreference } = usePreferences();
   // Best-effort, non-blocking mirror to the user record so prefs follow the
@@ -339,23 +405,25 @@ function AppearanceSection() {
           />
         </PreferenceRow>
 
-        <PreferenceRow
-          label="Navigation layout"
-          description="A left side rail or a top navigation bar."
-        >
-          <SegmentedControl<Layout>
-            aria-label="Navigation layout"
-            value={layout}
-            options={[
-              { value: 'rail', label: 'Side rail' },
-              { value: 'top', label: 'Top nav' },
-            ]}
-            onChange={(v) => {
-              setPreference('layout', v);
-              persist.mutate({ layout: v });
-            }}
-          />
-        </PreferenceRow>
+        {vertical !== 'PHARMACY' && (
+          <PreferenceRow
+            label="Navigation layout"
+            description="A left side rail or a top navigation bar."
+          >
+            <SegmentedControl<Layout>
+              aria-label="Navigation layout"
+              value={layout}
+              options={[
+                { value: 'rail', label: 'Side rail' },
+                { value: 'top', label: 'Top nav' },
+              ]}
+              onChange={(v) => {
+                setPreference('layout', v);
+                persist.mutate({ layout: v });
+              }}
+            />
+          </PreferenceRow>
+        )}
 
         <PreferenceRow label="Nav icons" description="Numbered indices or architectural icons.">
           <SegmentedControl<Icons>
@@ -617,7 +685,7 @@ export function ProfileSection() {
               <button
                 onClick={handleSave}
                 disabled={updateProfile.isPending}
-                className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-[#0C2E2C] disabled:opacity-40 transition-colors"
+                className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-40 transition-colors"
               >
                 {updateProfile.isPending ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -634,6 +702,16 @@ export function ProfileSection() {
   );
 }
 
+function passwordChangeReason(current: string, newPw: string, confirm: string) {
+  if (!current) return 'Enter your current password.';
+  if (!newPw) return 'Enter a new password.';
+  if (!passwordMeetsPolicy(newPw))
+    return 'Password does not meet all the requirements. Check the list above.';
+  if (!confirm) return 'Enter the new password again to confirm it.';
+  if (newPw !== confirm) return 'Passwords do not match';
+  return null;
+}
+
 function PasswordSection() {
   const changePassword = trpc.team.changePassword.useMutation({
     onSuccess: () => {
@@ -647,29 +725,20 @@ function PasswordSection() {
     onError: (err) => setError(err.message),
   });
 
-  // IMP-AUTH-03: revoke every other session, then sign this device out too.
-  const signOutEverywhere = trpc.team.signOutEverywhere.useMutation({
-    onSuccess: () => void signOutEverything(),
-  });
-
   const [current, setCurrent] = useState('');
   const [newPw, setNewPw] = useState('');
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
 
+  const reason = changePassword.isPending
+    ? 'Changing password…'
+    : passwordChangeReason(current, newPw, confirm);
+
   const handleSubmit = () => {
+    // The confirmation field also submits on Enter, even when the button is disabled.
+    if (reason) return;
     setError('');
-    if (newPw !== confirm) {
-      setError('Passwords do not match');
-      return;
-    }
-    // IMP-AUTH-05: enforce the SHARED policy client-side (matches the server +
-    // the invite flow), not just a length check, so the two can't drift.
-    if (!passwordMeetsPolicy(newPw)) {
-      setError('Password does not meet all the requirements below.');
-      return;
-    }
     changePassword.mutate({ currentPassword: current, newPassword: newPw });
   };
 
@@ -695,10 +764,15 @@ function PasswordSection() {
         )}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">
+            <label
+              htmlFor="current-password"
+              className="block text-xs font-medium text-foreground mb-1"
+            >
               Current Password
             </label>
             <input
+              id="current-password"
+              autoComplete="current-password"
               type="password"
               value={current}
               onChange={(e) => setCurrent(e.target.value)}
@@ -706,8 +780,16 @@ function PasswordSection() {
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">New Password</label>
+            <label
+              htmlFor="new-password"
+              className="block text-xs font-medium text-foreground mb-1"
+            >
+              New Password
+            </label>
             <input
+              id="new-password"
+              autoComplete="new-password"
+              aria-describedby="password-requirements"
               type="password"
               value={newPw}
               onChange={(e) => setNewPw(e.target.value)}
@@ -715,8 +797,15 @@ function PasswordSection() {
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Confirm</label>
+            <label
+              htmlFor="confirm-password"
+              className="block text-xs font-medium text-foreground mb-1"
+            >
+              Confirm
+            </label>
             <input
+              id="confirm-password"
+              autoComplete="new-password"
               type="password"
               value={confirm}
               onChange={(e) => setConfirm(e.target.value)}
@@ -727,31 +816,41 @@ function PasswordSection() {
             />
           </div>
         </div>
-        {/* IMP-AUTH-05: live password-policy checklist (shared passwordRules). */}
-        {newPw.length > 0 && (
-          <ul className="grid grid-cols-2 gap-x-4 gap-y-1">
-            {passwordRules.map((rule) => {
-              const ok = rule.test(newPw);
-              return (
-                <li
-                  key={rule.id}
-                  className={cn(
-                    'flex items-center gap-1.5 text-[11px]',
-                    ok ? 'text-emerald-500' : 'text-muted-foreground'
-                  )}
-                >
-                  <Check className={cn('h-3 w-3', ok ? 'opacity-100' : 'opacity-30')} />
-                  {rule.label}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-        <div className="flex justify-end">
+        <ul id="password-requirements" className="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-2">
+          {passwordRules.map((rule) => {
+            const ok = rule.test(newPw);
+            return (
+              <li
+                key={rule.id}
+                className={cn(
+                  'flex items-center gap-1.5 text-xs',
+                  ok ? 'text-success' : 'text-muted-foreground'
+                )}
+              >
+                {ok ? (
+                  <Check aria-hidden="true" className="h-3 w-3" />
+                ) : (
+                  <span aria-hidden="true" className="h-3 w-3">
+                    •
+                  </span>
+                )}
+                <span className="sr-only">{ok ? 'Met: ' : 'Required: '}</span>
+                <span>{rule.label}</span>
+              </li>
+            );
+          })}
+        </ul>
+        <div className="flex flex-wrap items-center justify-end gap-3">
+          {reason && (
+            <p id="change-password-reason" className="text-sm text-text-muted" role="status">
+              {reason}
+            </p>
+          )}
           <button
             onClick={handleSubmit}
-            disabled={!current || !newPw || !confirm || changePassword.isPending}
-            className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-[#0C2E2C] disabled:opacity-40 transition-colors"
+            disabled={Boolean(reason)}
+            aria-describedby={reason ? 'change-password-reason' : undefined}
+            className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-40 transition-colors"
           >
             {changePassword.isPending ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -761,24 +860,89 @@ function PasswordSection() {
             Change Password
           </button>
         </div>
+      </CardContent>
+    </Card>
+  );
+}
 
-        {/* IMP-AUTH-03: cross-device session kill switch. */}
-        <div className="flex items-center justify-between border-t border-border/60 pt-4">
-          <div>
-            <p className="text-xs font-medium text-foreground">Sign out everywhere</p>
-            <p className="text-[11px] text-muted-foreground">
-              Revoke all sessions on every device. Use this if you suspect your account is
-              compromised.
-            </p>
-          </div>
-          <button
-            onClick={() => signOutEverywhere.mutate()}
-            disabled={signOutEverywhere.isPending}
-            className="shrink-0 rounded-xl border border-border px-3.5 py-2 text-xs font-semibold text-foreground transition-colors hover:bg-red-500/10 hover:text-red-500 disabled:opacity-50"
-          >
-            {signOutEverywhere.isPending ? 'Signing out…' : 'Sign out everywhere'}
-          </button>
+function SecurityDangerZone() {
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState('');
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const signOutEverywhere = trpc.team.signOutEverywhere.useMutation({
+    onSuccess: () => void signOutEverything(),
+    onError: (err) => setError(err.message),
+  });
+
+  return (
+    <Card
+      role="region"
+      aria-labelledby="security-danger-title"
+      className="mt-8 border-destructive/40"
+    >
+      <CardHeader>
+        <CardTitle>
+          <h2 id="security-danger-title" className="text-base font-semibold text-destructive">
+            Danger zone
+          </h2>
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col items-start gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="space-y-1">
+          <p className="text-sm font-medium text-foreground">Sign out everywhere</p>
+          <p className="text-sm text-muted-foreground">
+            Sign out of your account on every device, including this one. Use this if you think
+            someone else has access to your account.
+          </p>
         </div>
+        <Dialog
+          open={open}
+          onOpenChange={(nextOpen) => {
+            if (signOutEverywhere.isPending) return;
+            setOpen(nextOpen);
+            setError('');
+          }}
+        >
+          <DialogTrigger render={<Button variant="destructive" size="touch" />}>
+            Sign out everywhere
+          </DialogTrigger>
+          <DialogContent initialFocus={cancelRef} showCloseButton={!signOutEverywhere.isPending}>
+            <DialogHeader>
+              <DialogTitle>Sign out everywhere?</DialogTitle>
+              <DialogDescription>
+                You will be signed out on all devices, including this device. Save any unfinished
+                work first. You will need to sign in again to continue.
+              </DialogDescription>
+            </DialogHeader>
+            {error && (
+              <p role="alert" className="text-sm text-destructive">
+                {error}
+              </p>
+            )}
+            <DialogFooter>
+              <Button
+                ref={cancelRef}
+                variant="outline"
+                size="touch"
+                disabled={signOutEverywhere.isPending}
+                onClick={() => setOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="destructive"
+                size="touch"
+                disabled={signOutEverywhere.isPending}
+                onClick={() => {
+                  setError('');
+                  signOutEverywhere.mutate();
+                }}
+              >
+                {signOutEverywhere.isPending ? 'Signing out…' : 'Sign out everywhere'}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       </CardContent>
     </Card>
   );
@@ -788,7 +952,7 @@ function PasswordSection() {
    Recent sign-ins (IMP-AUTH-03 — visibility half)
    Surfaces the caller's own successful LOGIN rows from the audit trail.
    Auth is stateless JWT, so individual sessions can't be enumerated or
-   revoked one-by-one — "Sign out everywhere" (Password section) is the only
+   revoked one-by-one — "Sign out everywhere" (Danger zone) is the only
    kill switch. This card is the matching visibility view.
    ============================================================ */
 
@@ -797,7 +961,8 @@ function PasswordSection() {
 // specific brands are checked first. Falls back to a trimmed raw UA so a row
 // never renders blank.
 function parseUserAgent(ua: string | null): string {
-  if (!ua) return 'Unknown device';
+  ua = ua?.trim() ?? '';
+  if (!ua) return 'Successful sign-in';
   const browser = /Edg\//.test(ua)
     ? 'Edge'
     : /OPR\/|Opera/.test(ua)
@@ -841,7 +1006,7 @@ function RecentSignInsSection() {
         <p className="text-xs text-muted-foreground mt-1">
           Your latest successful sign-ins. Individual sessions can&apos;t be listed or revoked
           one-by-one — use <span className="font-medium text-foreground">Sign out everywhere</span>{' '}
-          in the Password section to revoke them all.
+          in the Danger zone below to sign out on all devices.
         </p>
       </CardHeader>
       <CardContent>
@@ -860,9 +1025,9 @@ function RecentSignInsSection() {
                   <p className="truncate text-sm font-medium text-foreground">
                     {parseUserAgent(s.userAgent)}
                   </p>
-                  <p className="text-[11px] font-mono text-muted-foreground">
-                    {s.ip ?? 'Unknown IP'}
-                  </p>
+                  {s.ip?.trim() && (
+                    <p className="text-[11px] font-mono text-muted-foreground">{s.ip.trim()}</p>
+                  )}
                 </div>
                 <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground/80">
                   {formatDeliveryTime(s.createdAt)}
@@ -975,6 +1140,7 @@ function NotificationsSection() {
                   <Switch
                     size="sm"
                     checked={isOn(s.key, 'inApp')}
+                    aria-label={`${s.label} in-app notifications`}
                     onCheckedChange={(v) => toggle(s.key, 'inApp', v)}
                   />
                 </div>
@@ -982,6 +1148,7 @@ function NotificationsSection() {
                   <Switch
                     size="sm"
                     checked={isOn(s.key, 'email')}
+                    aria-label={`${s.label} email notifications`}
                     onCheckedChange={(v) => toggle(s.key, 'email', v)}
                   />
                 </div>
@@ -998,6 +1165,7 @@ function TwoFactorSection() {
   const utils = trpc.useUtils();
   const status = trpc.twoFactor.getStatus.useQuery();
   const [enrolling, setEnrolling] = useState<{ secret: string; otpauthUri: string } | null>(null);
+  const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [disableOpen, setDisableOpen] = useState(false);
@@ -1016,6 +1184,7 @@ function TwoFactorSection() {
       setRecoveryCodes(d.recoveryCodes);
       setEnrolling(null);
       setCode('');
+      setPassword('');
       setError('');
       utils.twoFactor.getStatus.invalidate();
     },
@@ -1025,6 +1194,7 @@ function TwoFactorSection() {
     onSuccess: () => {
       setDisableOpen(false);
       setDisableCode('');
+      setPassword('');
       setError('');
       utils.twoFactor.getStatus.invalidate();
     },
@@ -1032,140 +1202,258 @@ function TwoFactorSection() {
   });
 
   const enabled = status.data?.enabled;
+  const pending = begin.isPending || confirm.isPending || disable.isPending;
+  const showPassword = !recoveryCodes && (!enabled || disableOpen);
+  const validDisableCode = /^\d{6}$|^[a-f0-9]{5}-[a-f0-9]{5}$/i.test(disableCode.trim());
+  const validCode = (value: string) => /^\d{6}$/.test(value);
+
+  function cancel() {
+    setEnrolling(null);
+    setDisableOpen(false);
+    setPassword('');
+    setCode('');
+    setDisableCode('');
+    setError('');
+  }
 
   return (
     <Card className="border-border/60">
       <CardHeader className="pb-3">
         <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
-          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-emerald-500/10">
-            <Lock className="h-3.5 w-3.5 text-emerald-500" />
+          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-success/10">
+            <Lock className="h-3.5 w-3.5 text-success" />
           </div>
           Two-Factor Authentication
         </CardTitle>
         <p className="text-xs text-muted-foreground mt-1">
-          Require a time-based code from an authenticator app at sign-in.
+          Add an extra sign-in check: enter a code from an app on your phone along with your
+          password. This is for signing in; approving refunds and discounts uses a separate
+          authenticator.
         </p>
       </CardHeader>
-      <CardContent className="space-y-4">
-        {error && (
-          <p className="text-sm text-red-500 rounded-lg bg-red-500/10 px-3 py-2">{error}</p>
-        )}
+      <CardContent>
+        {status.isLoading ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            Loading two-factor settings…
+          </p>
+        ) : status.isError ? (
+          <p role="alert" className="text-sm text-destructive">
+            Could not load two-factor settings. Refresh to try again.
+          </p>
+        ) : (
+          <form
+            className="space-y-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (pending || !password || !showPassword) return;
+              if (enabled && validDisableCode) disable.mutate({ password, token: disableCode });
+              else if (enrolling && validCode(code)) confirm.mutate({ password, token: code });
+              else if (!enabled && !enrolling) begin.mutate({ password });
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && !pending) cancel();
+            }}
+          >
+            {error && (
+              <p
+                id="two-factor-error"
+                role="alert"
+                className="text-sm text-destructive rounded-control bg-destructive/10 px-3 py-2"
+              >
+                {error}
+              </p>
+            )}
 
-        {/* One-time recovery codes after enabling — shown once. */}
-        {recoveryCodes && (
-          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 space-y-2">
-            <p className="text-sm font-semibold text-foreground">Save your recovery codes</p>
-            <p className="text-xs text-muted-foreground">
-              Each code works once if you lose your authenticator. They won&apos;t be shown again.
-            </p>
-            <div className="grid grid-cols-2 gap-1.5 font-mono text-xs">
-              {recoveryCodes.map((c) => (
-                <code
-                  key={c}
-                  className="rounded bg-background border border-border px-2 py-1 text-foreground"
+            {showPassword && (
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="two-factor-password"
+                  className="text-sm font-medium text-foreground"
                 >
-                  {c}
-                </code>
-              ))}
-            </div>
-            <button
-              onClick={() => setRecoveryCodes(null)}
-              className="mt-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0C2E2C]"
-            >
-              I&apos;ve saved them
-            </button>
-          </div>
-        )}
-
-        {enabled && !recoveryCodes ? (
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-sm text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
-              <Check className="h-4 w-4" /> Two-factor authentication is on.
-            </p>
-            {disableOpen ? (
-              <div className="flex items-center gap-2">
-                <input
-                  value={disableCode}
-                  onChange={(e) => setDisableCode(e.target.value)}
-                  placeholder="Code"
-                  className="w-32 rounded-lg border border-border bg-background px-2.5 py-1.5 text-sm text-foreground focus:border-primary focus:outline-none"
+                  Account password
+                </label>
+                <Input
+                  id="two-factor-password"
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                  value={password}
+                  disabled={pending}
+                  aria-invalid={!!error}
+                  aria-describedby={error ? 'two-factor-error' : undefined}
+                  onChange={(event) => setPassword(event.target.value)}
+                  className="min-h-11 rounded-control"
                 />
-                <button
-                  onClick={() => disable.mutate({ token: disableCode })}
-                  disabled={!disableCode || disable.isPending}
-                  className="rounded-lg bg-red-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-600 disabled:opacity-50"
+              </div>
+            )}
+
+            {/* One-time recovery codes after enabling — shown once. */}
+            {recoveryCodes && (
+              <div className="rounded-xl border border-warning/30 bg-warning/10 p-4 space-y-2">
+                <p className="text-sm font-semibold text-foreground">Save your recovery codes</p>
+                <p className="text-xs text-muted-foreground">
+                  Keep them somewhere safe. Each code lets you sign in once if you lose access to
+                  the app on your phone. They won&apos;t be shown again.
+                </p>
+                <div className="grid grid-cols-2 gap-1.5 font-mono text-xs">
+                  {recoveryCodes.map((c) => (
+                    <code
+                      key={c}
+                      className="rounded bg-background border border-border px-2 py-1 text-foreground"
+                    >
+                      {c}
+                    </code>
+                  ))}
+                </div>
+                <Button
+                  type="button"
+                  onClick={() => setRecoveryCodes(null)}
+                  className="mt-1 min-h-11"
                 >
-                  Disable
-                </button>
-                <button
-                  onClick={() => setDisableOpen(false)}
-                  className="text-xs text-muted-foreground hover:text-foreground"
+                  I&apos;ve saved them
+                </Button>
+              </div>
+            )}
+
+            {enabled && !recoveryCodes ? (
+              <div className="space-y-3">
+                <p className="text-sm text-success flex items-center gap-1.5">
+                  <Check className="h-4 w-4" /> Two-factor authentication is on.
+                </p>
+                {disableOpen ? (
+                  <>
+                    <label
+                      htmlFor="two-factor-disable-code"
+                      className="block text-sm font-medium text-foreground"
+                    >
+                      Authenticator or recovery code
+                    </label>
+                    <Input
+                      id="two-factor-disable-code"
+                      autoCapitalize="none"
+                      autoComplete="one-time-code"
+                      required
+                      maxLength={20}
+                      value={disableCode}
+                      onChange={(e) => setDisableCode(e.target.value)}
+                      disabled={pending}
+                      aria-invalid={!!error}
+                      aria-describedby={error ? 'two-factor-error' : undefined}
+                      className="w-32 min-h-11 rounded-control"
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="submit"
+                        variant="destructive"
+                        disabled={!password || !validDisableCode || pending}
+                        className="min-h-11"
+                      >
+                        {disable.isPending ? 'Disabling…' : 'Disable'}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        disabled={pending}
+                        onClick={cancel}
+                        className="min-h-11"
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  </>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11"
+                    onClick={() => setDisableOpen(true)}
+                  >
+                    Disable
+                  </Button>
+                )}
+              </div>
+            ) : enrolling ? (
+              <div className="space-y-3">
+                <ol
+                  aria-label="Set up two-factor authentication"
+                  className="list-decimal space-y-2 pl-5 text-sm text-muted-foreground"
                 >
-                  Cancel
-                </button>
+                  <li>
+                    Open an authenticator app on your phone, such as Google Authenticator or
+                    Microsoft Authenticator.
+                  </li>
+                  <li>
+                    Add an account by scanning the QR code below. If you cannot scan it, add the
+                    account using a setup key instead: give it a name you recognize, enter the key
+                    below, and choose &quot;Time based&quot; if asked.
+                  </li>
+                  <li>
+                    Enter the 6-digit code shown in the app below, then select &quot;Verify &amp;
+                    enable&quot;.
+                  </li>
+                </ol>
+                <AuthenticatorQr uri={enrolling.otpauthUri} />
+                <div>
+                  <p className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider mb-1">
+                    Setup key
+                  </p>
+                  <code className="block break-all rounded-lg bg-background border border-border px-3 py-2 text-xs font-mono text-foreground">
+                    {enrolling.secret}
+                  </code>
+                </div>
+                <details className="text-xs text-muted-foreground">
+                  <summary className="cursor-pointer">Advanced setup link</summary>
+                  <code className="mt-1 block break-all rounded-lg bg-background border border-border px-3 py-2 font-mono text-foreground">
+                    {enrolling.otpauthUri}
+                  </code>
+                </details>
+                <label
+                  htmlFor="two-factor-setup-code"
+                  className="block text-xs font-medium text-foreground"
+                >
+                  6-digit code from your app
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    id="two-factor-setup-code"
+                    maxLength={6}
+                    required
+                    disabled={pending}
+                    aria-invalid={!!error}
+                    aria-describedby={error ? 'two-factor-error' : undefined}
+                    autoComplete="one-time-code"
+                    value={code}
+                    onChange={(e) => setCode(e.target.value)}
+                    placeholder="123456"
+                    inputMode="numeric"
+                    className="w-32 min-h-11 rounded-control"
+                  />
+                  <Button
+                    type="submit"
+                    disabled={!password || !validCode(code) || pending}
+                    className="min-h-11"
+                  >
+                    {confirm.isPending ? 'Verifying…' : 'Verify & enable'}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    disabled={pending}
+                    onClick={cancel}
+                    className="min-h-11"
+                  >
+                    Cancel
+                  </Button>
+                </div>
               </div>
             ) : (
-              <button
-                onClick={() => setDisableOpen(true)}
-                className="shrink-0 rounded-xl border border-border px-3.5 py-2 text-xs font-semibold text-foreground transition-colors hover:bg-red-500/10 hover:text-red-500"
-              >
-                Disable
-              </button>
+              !recoveryCodes && (
+                <Button type="submit" disabled={!password || pending} className="min-h-11">
+                  {begin.isPending ? 'Starting…' : 'Enable two-factor authentication'}
+                </Button>
+              )
             )}
-          </div>
-        ) : enrolling ? (
-          <div className="space-y-3">
-            <p className="text-xs text-muted-foreground">
-              Add this account to your authenticator app — scan the URI or enter the key manually —
-              then enter the 6-digit code to confirm.
-            </p>
-            <div>
-              <p className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider mb-1">
-                Setup key
-              </p>
-              <code className="block break-all rounded-lg bg-background border border-border px-3 py-2 text-xs font-mono text-foreground">
-                {enrolling.secret}
-              </code>
-            </div>
-            <details className="text-xs text-muted-foreground">
-              <summary className="cursor-pointer">otpauth:// URI</summary>
-              <code className="mt-1 block break-all rounded-lg bg-background border border-border px-3 py-2 font-mono text-foreground">
-                {enrolling.otpauthUri}
-              </code>
-            </details>
-            <div className="flex items-center gap-2">
-              <input
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                placeholder="123456"
-                inputMode="numeric"
-                className="w-32 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
-              />
-              <button
-                onClick={() => confirm.mutate({ token: code })}
-                disabled={code.length < 6 || confirm.isPending}
-                className="rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-white hover:bg-[#0C2E2C] disabled:opacity-50"
-              >
-                {confirm.isPending ? 'Verifying…' : 'Verify & enable'}
-              </button>
-              <button
-                onClick={() => setEnrolling(null)}
-                className="text-xs text-muted-foreground hover:text-foreground"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        ) : (
-          !recoveryCodes && (
-            <button
-              onClick={() => begin.mutate()}
-              disabled={begin.isPending}
-              className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-[#0C2E2C] disabled:opacity-50"
-            >
-              {begin.isPending ? 'Starting…' : 'Enable two-factor authentication'}
-            </button>
-          )
+          </form>
         )}
       </CardContent>
     </Card>
@@ -1352,7 +1640,7 @@ export function ApiTokensSection() {
               </code>
               <button
                 onClick={handleCopy}
-                className="flex h-9 items-center gap-1 rounded-lg bg-primary px-3 text-xs font-semibold text-white hover:bg-[#0C2E2C] transition-colors"
+                className="flex h-9 items-center gap-1 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground hover:bg-primary-hover transition-colors"
               >
                 {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                 {copied ? 'Copied' : 'Copy'}
@@ -1491,7 +1779,7 @@ export function ApiTokensSection() {
                 >
                   Token acts as
                 </label>
-                <select
+                <StudioSelect
                   id="api-token-user"
                   value={boundUserId}
                   onChange={(e) => setBoundUserId(e.target.value)}
@@ -1506,7 +1794,7 @@ export function ApiTokensSection() {
                         {u.role === 'ADMIN' ? ' (admin)' : ''}
                       </option>
                     ))}
-                </select>
+                </StudioSelect>
               </div>
             </div>
             <p className="text-[11px] text-muted-foreground -mt-1">
@@ -1593,7 +1881,7 @@ export function ApiTokensSection() {
                   }
                 }}
                 disabled={!name.trim() || selectedScopes.length === 0 || createToken.isPending}
-                className="flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#0C2E2C] disabled:opacity-40 transition-colors"
+                className="flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-[11px] font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-40 transition-colors"
               >
                 {createToken.isPending ? (
                   <Loader2 className="h-3 w-3 animate-spin" />
@@ -1799,7 +2087,7 @@ export function WebhooksSection() {
               </code>
               <button
                 onClick={handleCopy}
-                className="flex h-9 items-center gap-1 rounded-lg bg-primary px-3 text-xs font-semibold text-white hover:bg-[#0C2E2C] transition-colors"
+                className="flex h-9 items-center gap-1 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground hover:bg-primary-hover transition-colors"
               >
                 {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                 {copied ? 'Copied' : 'Copy'}
@@ -1889,7 +2177,7 @@ export function WebhooksSection() {
                       <span
                         className={cn(
                           'flex h-4 w-4 items-center justify-center rounded border',
-                          on ? 'border-primary bg-primary text-white' : 'border-border'
+                          on ? 'border-primary bg-primary text-primary-foreground' : 'border-border'
                         )}
                       >
                         {on && <Check className="h-3 w-3" />}
@@ -1920,7 +2208,7 @@ export function WebhooksSection() {
               <button
                 onClick={handleCreate}
                 disabled={!url.trim() || selectedEvents.length === 0 || createWebhook.isPending}
-                className="flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#0C2E2C] disabled:opacity-40 transition-colors"
+                className="flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-[11px] font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-40 transition-colors"
               >
                 {createWebhook.isPending ? (
                   <Loader2 className="h-3 w-3 animate-spin" />

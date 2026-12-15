@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { withApiAuth } from '@/lib/api-auth';
+import { withApiAuth, canIncludeAdminResource } from '@/lib/api-auth';
 import { readJson } from '@/lib/api-json';
 import { logActivity } from '@/server/activity';
 import {
+  INVOICE_STATUS_VALUES,
   invoiceStatusTransitionError,
   invoiceStatusUpdate,
   type InvoiceStatusValue,
@@ -14,19 +15,39 @@ export const GET = withApiAuth(
   async (authCtx, _request, ctx: { params: Promise<{ id: string }> }) => {
     const { id } = await ctx.params;
     const invoice = await authCtx.db.invoice.findUnique({
-      where: { id },
+      where: { id, organizationId: authCtx.organizationId },
       include: {
-        client: { include: { contacts: true } },
+        client: canIncludeAdminResource(authCtx, 'clients:read')
+          ? { include: { contacts: true } }
+          : { select: { id: true, name: true } },
         project: { select: { id: true, name: true } },
       },
     });
     if (!invoice) return NextResponse.json({ error: 'Invoice not found' }, { status: 404 });
-    return NextResponse.json({ data: invoice });
+
+    // Only the authenticated agency's invoice identity belongs on this response.
+    const agency = await authCtx.db.organization.findUnique({
+      where: { id: authCtx.organizationId, vertical: 'AGENCY' },
+      select: { legalName: true, displayName: true, invoiceAddress: true, taxId: true },
+    });
+    const name = agency?.legalName.trim() || agency?.displayName.trim();
+    const issuer =
+      agency && name
+        ? {
+            name,
+            address: agency.invoiceAddress?.trim() || null,
+            taxId: agency.taxId?.trim() || null,
+          }
+        : null;
+    return NextResponse.json({ data: { ...invoice, issuer } });
   }
 );
 
 const updateSchema = z.object({
-  status: z.enum(['DRAFT', 'SENT', 'PAID', 'OVERDUE', 'CANCELLED']).optional(),
+  // Parse the same status domain enforced by the shared transition machine below.
+  // Keeping one canonical list prevents this REST surface from accepting a new
+  // status before its transition rules (and the other API surfaces) are ready.
+  status: z.enum(INVOICE_STATUS_VALUES).optional(),
 });
 
 export const PATCH = withApiAuth(

@@ -2,6 +2,8 @@
 import type { Prisma } from '@/generated/prisma/client';
 import { naturalKey, MIGRATION_TARGET_KEYS } from './mapping-targets';
 import type { ExceptionBucket } from './profiler';
+import { isLegacyControlledRow, legacyClassValue } from './legacy-class';
+import { batchNumberLabel, EXPIRY_NOT_RECORDED } from '../unrecorded-batch';
 
 export const SOURCE_REFERENCE_COLUMNS = [
   'Name',
@@ -20,7 +22,8 @@ export const SOURCE_REFERENCE_COLUMNS = [
 ] as const;
 
 export function exceptionWorkflow(bucket: ExceptionBucket) {
-  if (bucket === 'MISSING_BATCH' || bucket === 'MISSING_EXPIRY') return 'Opening stock';
+  if (bucket === 'MISSING_BATCH' || bucket === 'MISSING_EXPIRY' || bucket === 'EXPIRED_STOCK')
+    return 'Opening stock';
   if (bucket === 'MISSING_MRP') return 'Verified price';
   if (bucket === 'UNIT_AMBIGUOUS') return 'Pack / unit review';
   if (bucket === 'DUPLICATE_PRODUCT') return 'Identity review';
@@ -33,7 +36,11 @@ export type ReviewRow = {
   rowNumber: number;
   productName: string | null;
   packLabel: string | null;
+  packFactor?: bigint | null;
   quantityCanonical: bigint | null;
+  /** DEV-927: absent or null means the old system did not record it. */
+  batchNumber?: string | null;
+  expiryDate?: Date | null;
   rawPayload: Prisma.JsonValue;
   exceptions: { bucket: ExceptionBucket; status: string; severity: string }[];
 };
@@ -41,7 +48,11 @@ export type ReviewRow = {
 export function stagedReference(
   row: ReviewRow,
   source: { id: string; contentHash: string },
-  batchId: string
+  batchId: string,
+  /** The batch's recorded mapping choice; null means a legacy batch that recorded none. */
+  batchQuantityUnit: string | null = null,
+  /** Header of the quantity column chosen in the mapping; null for legacy batches. */
+  batchQuantityColumn: string | null = null
 ) {
   const raw =
     row.rawPayload && typeof row.rawPayload === 'object' && !Array.isArray(row.rawPayload)
@@ -54,7 +65,44 @@ export function stagedReference(
   ) as Record<(typeof SOURCE_REFERENCE_COLUMNS)[number], string | null>;
   const sourceHash = cell('__source_sha256');
   const sourceRow = cell('__source_row');
+  // Only the batch is authoritative; row JSON (an uploaded column) never records a choice.
+  const quantityUnit =
+    batchQuantityUnit === 'PACKS' || batchQuantityUnit === 'UNITS' ? batchQuantityUnit : null;
+  const suppliedQuantity = (batchQuantityColumn ? cell(batchQuantityColumn) : null)?.trim() ?? '';
+  const canonical = row.quantityCanonical;
+  const packFactor = row.packFactor;
+  const quantityReview = {
+    unit: quantityUnit,
+    choiceLabel:
+      quantityUnit === 'PACKS'
+        ? 'Packs'
+        : quantityUnit === 'UNITS'
+          ? 'Units'
+          : 'not recorded (staged as raw count)',
+    // Packs are only claimed when the mapping says so and the factor is known.
+    packs:
+      quantityUnit === 'PACKS' && canonical !== null && packFactor
+        ? (canonical / packFactor).toString()
+        : null,
+    units: canonical?.toString() ?? null,
+    unitsPerPack: packFactor?.toString() ?? null,
+    label:
+      canonical === null
+        ? suppliedQuantity && quantityUnit
+          ? quantityUnit === 'PACKS'
+            ? `Unresolved: "${suppliedQuantity}" packs (no countable pack factor)`
+            : `Unresolved: "${suppliedQuantity}" units (not a whole count)`
+          : suppliedQuantity
+            ? `Unresolved: "${suppliedQuantity}" (choose packs or units)`
+            : null
+        : quantityUnit === null
+          ? `${canonical} (staged as raw count)`
+          : quantityUnit === 'PACKS' && packFactor
+            ? `${canonical / packFactor} packs × ${packFactor} = ${canonical} units`
+            : `${canonical} units`,
+  };
   const flags = cell('__review_flags')?.split(';').filter(Boolean) ?? [];
+  const legacyClass = legacyClassValue(raw)?.trim() || null;
   const lineage =
     sourceHash === null
       ? 'Unrecorded source checksum'
@@ -82,6 +130,18 @@ export function stagedReference(
       ? naturalKey(MIGRATION_TARGET_KEYS.PRODUCT, row.productName)
       : null,
     canonicalQuantity: row.quantityCanonical?.toString() ?? null,
+    /**
+     * DEV-927: information, never an exception. A batch or expiry the old system
+     * did not record reads "Batch not recorded" / "Expiry not recorded".
+     */
+    batchLabel: batchNumberLabel(row.batchNumber),
+    expiryLabel: row.expiryDate ? row.expiryDate.toISOString().slice(0, 10) : EXPIRY_NOT_RECORDED,
+    batchNotRecorded: !row.batchNumber?.trim(),
+    expiryNotRecorded: !row.expiryDate,
+    legacyClass,
+    /** DEV-854: a NARCOTICS-class row is imported as a controlled medicine, with no review hold. */
+    controlled: isLegacyControlledRow(raw),
+    quantityReview,
     status: 'Staged — unverified' as const,
     catalogueStatus: 'Identity / pack review required' as const,
     draftStatus: 'No linked draft established' as const,

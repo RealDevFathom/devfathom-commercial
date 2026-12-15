@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto';
 import { describe, it, expect, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
+vi.mock('./regulatory', async (original) => ({
+  ...(await original<typeof import('./regulatory')>()),
+  assertStoredPharmacyMayOperate: vi.fn(async () => undefined),
+}));
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { applyPharmacyTender, openPharmacyDrawer, requirePharmacyDayOpen } from './settlement';
 import { closePharmacyDay, readPharmacyClose } from './day-close';
@@ -28,8 +32,8 @@ function fixture() {
           openedByActorId: 'owner',
           countedCashMinor: null,
           movements: [
-            { kind: 'OPENING_FLOAT', amountMinor: 10000 },
-            { kind: 'CASH_SALE', amountMinor: 2500 },
+            { kind: 'OPENING_FLOAT', amountMinor: 10000, actorId: 'owner' },
+            { kind: 'CASH_SALE', amountMinor: 2500, actorId: 'owner' },
           ],
         },
       ]),
@@ -43,12 +47,33 @@ function fixture() {
         ]),
     },
     pharmacyRefund: { findMany: vi.fn().mockResolvedValue([]) },
+    pharmacyTender: { findMany: vi.fn().mockResolvedValue([]) },
     // The workspace's zone, which the close screen formats every time in.
     organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'America/Chicago' }) },
   };
   return { db, scoped: db as unknown as ScopedDb };
 }
 describe('day close boundaries', () => {
+  it('changes the preview hash when a manual partial tender arrives on an open bill', async () => {
+    const { db, scoped } = fixture();
+    const before = await readPharmacyClose(scoped, scope, date);
+    db.pharmacyTender.findMany.mockResolvedValue([
+      { id: 'manual-1', type: 'RAAST', amountMinor: 100 },
+    ]);
+    const after = await readPharmacyClose(scoped, scope, date);
+    expect(after.totals.sourceHash).not.toBe(before.totals.sourceHash);
+    expect(after.tenderTotals).toEqual([
+      { type: 'RAAST', amountMinor: 100, refundMinor: 0, netMinor: 100 },
+    ]);
+    await expect(
+      closePharmacyDay(scoped, scope, {
+        businessDate: date,
+        sourceHash: before.totals.sourceHash,
+        counts: [{ drawerSessionId: 'drawer', countedCashMinor: 12500 }],
+        varianceNote: '',
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
   it('computes expected cash including float and sales within the tenant/branch/date', async () => {
     const { db, scoped } = fixture();
     const p = await readPharmacyClose(scoped, scope, date);
@@ -190,5 +215,31 @@ describe('day close boundaries', () => {
     expect(db.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
       db.pharmacyDailyClose.findFirst.mock.invocationCallOrder[0]
     );
+  });
+});
+
+describe('day close open bills (DEV-623)', () => {
+  it('counts every unpaid OPEN and HELD bill in the branch, whatever its date', async () => {
+    const { db, scoped } = fixture();
+    db.pharmacySale.findMany.mockImplementation(async (args: { where: { status: unknown } }) =>
+      args.where.status === 'COMPLETED'
+        ? [{ id: 'sale', lines: [{ quantity: 1, unitPriceMinor: 2500, discountMinor: 0 }] }]
+        : [{ status: 'OPEN' }, { status: 'OPEN' }, { status: 'HELD' }]
+    );
+
+    const preview = await readPharmacyClose(scoped, scope, date);
+
+    expect(preview.openBills).toEqual({ open: 2, held: 1 });
+    expect(db.pharmacySale.findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org',
+        branchId: 'branch',
+        status: { in: ['OPEN', 'HELD'] },
+        lines: { some: {} },
+      },
+      select: { status: true },
+    });
+    // Unpaid bills are reported, never counted as sales.
+    expect(preview.totals).toMatchObject({ grossSalesMinor: 2500 });
   });
 });

@@ -1,3 +1,9 @@
+import {
+  recurringIntervalLabel,
+  recurringBillingDay,
+  recurringInterval,
+  rollForwardDueDate,
+} from '@/lib/finance/recurring-expense';
 /**
  * FINANCE tools for the DevFathom assistant — invoices, transactions, recurring
  * expenses and financial summaries.
@@ -13,24 +19,27 @@
  * `needsApproval: true`. Optional params are `.nullish()` (NOT `.optional()`):
  * Groq/gpt-oss send `null` for omitted optionals and 400 on a bare `.optional()`.
  */
+import {
+  workspaceDateRange,
+  workspaceMonthRange,
+  workspaceToday,
+  workspaceTimezone,
+} from '@/lib/timezone';
 import { tool } from 'ai';
 import { z } from 'zod';
 import { Prisma } from '@/generated/prisma/client';
 import type { AssistantHelpers, ToolSet } from '@/lib/ai/context';
 import { fromCurrencyGroups, diffByCurrency } from '@/lib/finance/currency';
+import { createWithNextInvoiceNumber } from '@/lib/finance/invoice-number';
 import {
   invoiceStatusTransitionError,
   invoiceStatusUpdate,
   PAID_STATUS_ERROR,
 } from '@/lib/finance/invoice-status';
-
-// Money columns are Decimal(12,2) — Postgres caps a value at 9,999,999,999.99.
-// Bound amounts here so an oversized input is a clean validation error, not a
-// raw DB 500. Mirrors src/server/routers/finance.ts.
-const MAX_MONEY = 9_999_999_999.99;
-const MONEY_MAX_MESSAGE = 'Amount must be 9,999,999,999.99 or less';
-const positiveMoney = () => z.number().positive().max(MAX_MONEY, MONEY_MAX_MESSAGE);
-const nonNegativeMoney = () => z.number().nonnegative().max(MAX_MONEY, MONEY_MAX_MESSAGE);
+import { positiveMoney, nonNegativeMoney, storedMoney } from '@/lib/finance/money-input';
+import { invoiceTotals, invoiceTotalsError } from '@/lib/finance/invoice-totals';
+import { isPersistableMoney, multiplyMoney } from '@/lib/finance/money';
+import { paymentLedgerDeleteError, paymentLedgerUpdateError } from '@/lib/finance/payment-ledger';
 
 const EXPENSE_CATEGORIES = [
   'SALARIES',
@@ -45,25 +54,6 @@ const EXPENSE_CATEGORIES = [
   'MISCELLANEOUS',
 ] as const;
 
-// A recurring expense's stored nextDueDate doesn't advance on its own, so once a
-// due date passes it goes stale. Roll it forward by its interval until it lands
-// today or later, so we always surface the genuine *next* occurrence. Computed
-// on read — we never mutate the row. Mirrors src/server/routers/finance.ts.
-const INTERVAL_MONTHS: Record<string, number> = { monthly: 1, quarterly: 3, yearly: 12 };
-
-function rollForwardDueDate(due: Date, interval: string, now: Date): Date {
-  const stepMonths = INTERVAL_MONTHS[interval.toLowerCase()] ?? 1;
-  const next = new Date(due);
-  const anchorDay = next.getDate();
-  for (let i = 0; next < now && i < 600; i++) {
-    next.setDate(anchorDay);
-    next.setMonth(next.getMonth() + stepMonths);
-  }
-  return next;
-}
-
-const round2 = (n: number) => Math.round(n * 100) / 100;
-
 /** Display label for a money amount, e.g. "$1,200" / "Rs 50,000". */
 const moneyLabel = (amount: number, currency: string) =>
   currency === 'PKR' ? `Rs ${amount.toLocaleString()}` : `$${amount.toLocaleString()}`;
@@ -72,12 +62,32 @@ const moneyLabel = (amount: number, currency: string) =>
  * Build the FINANCE tool set. Returns an EMPTY set for non-admins so the model
  * receives no finance tools at all; admins get the full read + write surface.
  */
+/** Interpret date-only tool inputs on the workspace clock. Timestamp inputs keep their instant. */
+function financeInputInstant(
+  value: string,
+  zone: string,
+  boundary: 'start' | 'inclusive-end' = 'start'
+) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return new Date(value);
+  const { from, to } = workspaceDateRange(value, value, zone);
+  return boundary === 'start' ? from : new Date(to.getTime() - 1);
+}
+
 export function buildFinanceTools(h: AssistantHelpers): ToolSet {
   const { db } = h;
   const tools: ToolSet = {};
   if (!h.isAdmin) return tools; // finance is admin-only — no tools for non-admins.
 
   const now = () => h.now();
+  const organizationZone = async () =>
+    workspaceTimezone(
+      (
+        await db.organization.findUnique({
+          where: { id: h.ctx.organizationId },
+          select: { timezone: true },
+        })
+      )?.timezone
+    );
   const FINANCE_RESTRICTED = 'Finance data is restricted to administrators.';
 
   // Resolve a free-text client name to one client (or candidates to ask about).
@@ -104,10 +114,11 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
     execute: async ({ startDate, endDate }) => {
       if (!h.isAdmin) return { error: FINANCE_RESTRICTED };
       const today = now();
+      const zone = await organizationZone();
       const start = startDate
-        ? new Date(startDate)
-        : new Date(today.getFullYear(), today.getMonth(), 1);
-      const end = endDate ? new Date(endDate) : today;
+        ? financeInputInstant(startDate, zone)
+        : workspaceMonthRange(zone, today).from;
+      const end = endDate ? financeInputInstant(endDate, zone, 'inclusive-end') : today;
 
       // FIN-02: group by currency — never report a USD + PKR sum as one number.
       const [incomeG, expenseG, paidG, outstandingG] = await Promise.all([
@@ -180,22 +191,23 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
 
       // FIN-02: per-month figures are grouped by currency (USD + PKR are never
       // summed together). Each month carries a per-currency breakdown.
+      const zone = await organizationZone();
+      const january = workspaceToday(zone, today).slice(0, 4) + '-01-01';
       const monthRanges: Date[] = [];
       const groupPromises = [];
       for (let i = span - 1; i >= 0; i--) {
-        const date = new Date(today.getFullYear(), today.getMonth() - i, 1);
-        const endOfMonth = new Date(date.getFullYear(), date.getMonth() + 1, 0, 23, 59, 59);
+        const { from: date, to } = workspaceMonthRange(zone, today, -i);
         monthRanges.push(date);
         groupPromises.push(
           db.transaction.groupBy({
             by: ['currency'],
             _sum: { amount: true },
-            where: { type: 'INCOME', date: { gte: date, lte: endOfMonth } },
+            where: { type: 'INCOME', date: { gte: date, lt: to } },
           }),
           db.transaction.groupBy({
             by: ['currency'],
             _sum: { amount: true },
-            where: { type: 'EXPENSE', date: { gte: date, lte: endOfMonth } },
+            where: { type: 'EXPENSE', date: { gte: date, lt: to } },
           })
         );
       }
@@ -206,7 +218,11 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
         const income = fromCurrencyGroups(groups[idx * 2], 'amount');
         const expense = fromCurrencyGroups(groups[idx * 2 + 1], 'amount');
         return {
-          period: date.toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
+          period: date.toLocaleDateString('en-US', {
+            month: 'short',
+            year: 'numeric',
+            timeZone: zone,
+          }),
           incomeByCurrency: income,
           expenseByCurrency: expense,
           profitByCurrency: diffByCurrency(income, expense),
@@ -216,7 +232,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
       const categoryGroups = await db.transaction.groupBy({
         by: ['category', 'currency'],
         _sum: { amount: true },
-        where: { type: 'EXPENSE', date: { gte: new Date(today.getFullYear(), 0, 1) } },
+        where: { type: 'EXPENSE', date: { gte: workspaceDateRange(january, january, zone).from } },
         orderBy: { _sum: { amount: 'desc' } },
       });
 
@@ -285,7 +301,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
 
   tools.getInvoice = tool({
     description:
-      'Full detail for ONE invoice: client + primary contact, project, line items, subtotal/tax/total, status and key dates. Identify it by its invoice number (e.g. "INV-2026-001") or by client name. Use for "show invoice <number>", "what is on <client>\'s invoice", "the line items on that invoice". ADMIN ONLY.',
+      'Full detail for ONE invoice: client + primary contact, project, line items, subtotal/discount/tax/total, status and key dates. Identify it by its invoice number (e.g. "INV-2026-001") or by client name. Use for "show invoice <number>", "what is on <client>\'s invoice", "the line items on that invoice". ADMIN ONLY.',
     inputSchema: z.object({
       invoiceNumber: z.string().nullish().describe('Invoice number, e.g. "INV-2026-001"'),
       clientName: z
@@ -360,6 +376,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
         currency: invoice.currency,
         subtotal: Number(invoice.subtotal),
         tax: Number(invoice.tax),
+        discount: Number(invoice.discount),
         total: Number(invoice.total),
         dueDate: invoice.dueDate,
         sentAt: invoice.sentAt,
@@ -393,9 +410,10 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
       if (type) where.type = type;
       if (category) where.category = category;
       if (startDate || endDate) {
+        const zone = await organizationZone();
         where.date = {
-          ...(startDate ? { gte: new Date(startDate) } : {}),
-          ...(endDate ? { lte: new Date(endDate) } : {}),
+          ...(startDate ? { gte: financeInputInstant(startDate, zone) } : {}),
+          ...(endDate ? { lte: financeInputInstant(endDate, zone, 'inclusive-end') } : {}),
         };
       }
       const transactions = await db.transaction.findMany({
@@ -428,12 +446,20 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
     execute: async () => {
       if (!h.isAdmin) return { error: FINANCE_RESTRICTED };
       const expenses = await db.recurringExpense.findMany({ where: { active: true } });
-      const today = now();
-      today.setHours(0, 0, 0, 0);
+      const zone = await organizationZone();
+      const day = workspaceToday(zone, now());
+      const today = workspaceDateRange(day, day, zone).from;
       return expenses
         .map((exp) => ({
           ...exp,
-          nextDueDate: rollForwardDueDate(exp.nextDueDate, exp.interval, today),
+          intervalLabel: recurringIntervalLabel(exp.interval),
+          nextDueDate: rollForwardDueDate(
+            exp.nextDueDate,
+            exp.interval,
+            today,
+            zone,
+            exp.billingDay
+          ),
         }))
         .sort((a, b) => a.nextDueDate.getTime() - b.nextDueDate.getTime())
         .map((exp) => ({
@@ -443,6 +469,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
           currency: exp.currency,
           category: exp.category,
           interval: exp.interval,
+          intervalLabel: exp.intervalLabel,
           nextDueDate: exp.nextDueDate,
           vendorName: exp.vendorName,
         }));
@@ -453,7 +480,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
 
   tools.createInvoice = tool({
     description:
-      'Create a DRAFT invoice for a client. Give the client name, the line items as [{ description, quantity, unitPrice }] (totals are computed for you), an optional tax amount, currency and due date. Use for "invoice <client> for ...", "draft an invoice". ADMIN ONLY.',
+      'Create a DRAFT invoice for a client. Give the client name, the line items as [{ description, quantity, unitPrice }] (totals are computed for you), optional tax and fixed discount amounts, currency and due date. Use for "invoice <client> for ...", "draft an invoice". ADMIN ONLY.',
     inputSchema: z.object({
       clientName: z.string().describe('Client to bill (fuzzy name match)'),
       projectName: z.string().nullish().describe('Optional project to attach the invoice to'),
@@ -468,12 +495,26 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
         .min(1)
         .describe('Line items; each amount = quantity × unitPrice'),
       tax: nonNegativeMoney().nullish().describe('Tax amount to add to the subtotal (default 0)'),
+      discount: nonNegativeMoney()
+        .nullish()
+        .describe(
+          'Fixed discount deducted from subtotal before adding tax (default 0; at most subtotal)'
+        ),
       currency: z.enum(['USD', 'PKR']).nullish().describe('Default USD'),
       dueDate: z.string().describe('ISO date the invoice is due'),
       notes: z.string().nullish(),
     }),
     needsApproval: true,
-    execute: async ({ clientName, projectName, items, tax, currency, dueDate, notes }) => {
+    execute: async ({
+      clientName,
+      projectName,
+      items,
+      tax,
+      discount,
+      currency,
+      dueDate,
+      notes,
+    }) => {
       if (!h.isAdmin) return { error: FINANCE_RESTRICTED };
 
       const rc = await resolveClient(clientName);
@@ -496,37 +537,43 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
         description: it.description,
         quantity: it.quantity,
         rate: it.unitPrice,
-        amount: round2(it.quantity * it.unitPrice),
+        amount: multiplyMoney(it.quantity, it.unitPrice),
       }));
-      const subtotal = round2(lineItems.reduce((s, it) => s + it.amount, 0));
-      const taxAmount = round2(tax ?? 0);
-      const total = round2(subtotal + taxAmount);
+      const totals = invoiceTotals(
+        lineItems.map((it) => it.amount),
+        tax ?? 0,
+        discount ?? 0
+      );
+      const totalsError = invoiceTotalsError(totals);
+      if (totalsError) return { error: totalsError };
+      if (lineItems.some((it) => !isPersistableMoney(it.amount))) {
+        return { error: 'Derived invoice amount exceeds the allowed range' };
+      }
+      const { subtotal, tax: taxAmount, discount: discountAmount, total } = totals;
       const invCurrency = currency ?? 'USD';
 
-      // Invoice number: INV-<year>-<sequence>. Mirrors the tRPC mutation.
-      // FIN-09: per-year sequence so it resets to -001 each January.
-      const invYear = new Date().getFullYear();
-      const count = await db.invoice.count({
-        where: { invoiceNumber: { startsWith: `INV-${invYear}-` } },
-      });
-      const invoiceNumber = `INV-${invYear}-${String(count + 1).padStart(3, '0')}`;
-
-      const invoice = await db.invoice.create({
-        data: {
-          invoiceNumber,
-          clientId: rc.value.id,
-          projectId,
-          items: lineItems,
-          subtotal,
-          tax: taxAmount,
-          total,
-          currency: invCurrency,
-          status: 'DRAFT',
-          dueDate: new Date(dueDate),
-          notes: notes ?? null,
-        },
-        include: { client: { select: { name: true } } },
-      });
+      // Same per-organization, per-year INV sequence as the tRPC mutation. The
+      // assistant's per-operation tenant client opens one transaction here so
+      // the number is allocated under the lock the insert commits with.
+      const invoice = await createWithNextInvoiceNumber(db, (tx, invoiceNumber) =>
+        tx.invoice.create({
+          data: {
+            invoiceNumber,
+            clientId: rc.value.id,
+            projectId,
+            items: lineItems,
+            subtotal,
+            tax: taxAmount,
+            discount: discountAmount,
+            total,
+            currency: invCurrency,
+            status: 'DRAFT',
+            dueDate: new Date(dueDate),
+            notes: notes ?? null,
+          },
+          include: { client: { select: { name: true } } },
+        })
+      );
 
       h.activity({
         type: 'invoice_created',
@@ -558,6 +605,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
         project: resolvedProject ?? null,
         subtotal,
         tax: taxAmount,
+        discount: discountAmount,
         total,
         currency: invCurrency,
         status: invoice.status,
@@ -656,7 +704,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
       'Record a financial transaction — income or an expense. Give the type, amount, a description and (for expenses) a category; optionally tie it to a project or client and set the date. Use for "log a $200 hosting expense", "record income from <client>". ADMIN ONLY.',
     inputSchema: z.object({
       type: z.enum(['INCOME', 'EXPENSE']),
-      amount: positiveMoney(),
+      amount: storedMoney(),
       description: z.string().min(1),
       category: z.enum(EXPENSE_CATEGORIES).nullish().describe('Expense category (for EXPENSE)'),
       currency: z.enum(['USD', 'PKR']).nullish().describe('Default USD'),
@@ -743,7 +791,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
     inputSchema: z.object({
       id: z.string().describe('Transaction id from listTransactions'),
       type: z.enum(['INCOME', 'EXPENSE']).nullish(),
-      amount: positiveMoney().nullish(),
+      amount: storedMoney().nullish(),
       description: z.string().min(1).nullish(),
       category: z.enum(EXPENSE_CATEGORIES).nullish(),
       projectName: z.string().nullish(),
@@ -756,9 +804,23 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
 
       const existing = await db.transaction.findUnique({
         where: { id },
-        select: { id: true, description: true },
+        select: {
+          id: true,
+          description: true,
+          paymentId: true,
+          type: true,
+          amount: true,
+          date: true,
+        },
       });
       if (!existing) return { error: 'That transaction was not found.' };
+      // DEV-166: a payment-posted INCOME row only changes through its payment.
+      const lockedError = paymentLedgerUpdateError(existing, {
+        type,
+        amount,
+        date: date != null ? new Date(date) : undefined,
+      });
+      if (lockedError) return { error: lockedError };
 
       const data: Prisma.TransactionUpdateInput = {};
       if (type != null) data.type = type;
@@ -825,9 +887,18 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
       if (!h.isAdmin) return { error: FINANCE_RESTRICTED };
       const existing = await db.transaction.findUnique({
         where: { id },
-        select: { id: true, type: true, amount: true, currency: true, description: true },
+        select: {
+          id: true,
+          type: true,
+          amount: true,
+          currency: true,
+          description: true,
+          paymentId: true,
+        },
       });
       if (!existing) return { error: 'That transaction was not found.' };
+      const lockedError = paymentLedgerDeleteError(existing);
+      if (lockedError) return { error: lockedError };
 
       await db.transaction.delete({ where: { id } });
 
@@ -853,9 +924,9 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
       'Add a recurring expense / subscription (e.g. hosting, SaaS, salaries) — name, amount, category, billing interval and the next due date. Use for "add a $50/mo subscription for ...", "track our AWS bill". ADMIN ONLY.',
     inputSchema: z.object({
       name: z.string().min(1),
-      amount: positiveMoney(),
+      amount: storedMoney(),
       category: z.enum(EXPENSE_CATEGORIES),
-      interval: z.enum(['monthly', 'quarterly', 'yearly']),
+      interval: recurringInterval,
       nextDueDate: z.string().describe('ISO date of the next charge'),
       currency: z.enum(['USD', 'PKR']).nullish().describe('Default USD'),
       vendorName: z.string().nullish(),
@@ -863,6 +934,8 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
     needsApproval: true,
     execute: async ({ name, amount, category, interval, nextDueDate, currency, vendorName }) => {
       if (!h.isAdmin) return { error: FINANCE_RESTRICTED };
+      const zone = await organizationZone();
+      const due = financeInputInstant(nextDueDate, zone);
       const expense = await db.recurringExpense.create({
         data: {
           name,
@@ -870,7 +943,8 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
           currency: currency ?? 'USD',
           category,
           interval,
-          nextDueDate: new Date(nextDueDate),
+          nextDueDate: due,
+          billingDay: recurringBillingDay(due, zone),
           vendorName: vendorName ?? null,
         },
       });

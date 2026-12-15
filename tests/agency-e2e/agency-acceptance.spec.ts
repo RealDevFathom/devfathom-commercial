@@ -1,23 +1,11 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 
 import { AGENCY_E2E } from './agency-fixture';
+import { signIn } from './sign-in';
 
 test.describe.configure({ mode: 'serial' });
 
 if (process.env.AGENCY_E2E !== '1') throw new Error('AGENCY_E2E=1 is required.');
-
-async function signIn(page: Page) {
-  await page.goto('/login');
-  await page.getByLabel('Email').fill(process.env.AGENCY_E2E_ADMIN_EMAIL!);
-  await page
-    .getByRole('textbox', { name: 'Password' })
-    .fill(process.env.AGENCY_E2E_ADMIN_PASSWORD!);
-  await page.getByRole('button', { name: /sign in/i }).click();
-  await expect(page.getByText('Choose a workspace', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: /Northstar Agency E2E/i }).click();
-  await expect(page).toHaveURL(/\/dashboard(?:\?|$)/);
-  await expect(page.getByText('Northstar Agency E2E', { exact: true })).toBeVisible();
-}
 
 test('onboarding selection and dashboard navigation retain the Agency tenant', async ({ page }) => {
   await signIn(page);
@@ -26,6 +14,7 @@ test('onboarding selection and dashboard navigation retain the Agency tenant', a
   // anchor on the section heading the way the other route assertions do.
   await expect(page.getByRole('heading', { name: 'Active Projects' })).toBeVisible();
   for (const route of [
+    '/dashboard',
     '/clients',
     '/projects',
     '/team',
@@ -35,6 +24,23 @@ test('onboarding selection and dashboard navigation retain the Agency tenant', a
     '/settings',
   ]) {
     await expect(page.locator(`a[href="${route}"]`).first()).toBeVisible();
+  }
+});
+
+test('selecting the alternate workspace keeps its own lists after reload', async ({ page }) => {
+  const alternate = 'Alternate Agency E2E';
+  await signIn(page, alternate);
+  for (const [path, empty, otherTenantRecord] of [
+    ['/clients', 'No clients yet', 'Atlas Labs E2E'],
+    ['/projects', 'No projects yet', 'Atlas Launch E2E'],
+  ] as const) {
+    await page.goto(path);
+    const main = page.getByRole('main');
+    await expect(main.getByText(empty, { exact: true })).toBeVisible();
+    await page.reload();
+    await expect(page.getByText(alternate, { exact: true })).toBeVisible();
+    await expect(main.getByText(empty, { exact: true })).toBeVisible();
+    await expect(main.getByText(otherTenantRecord, { exact: true })).toHaveCount(0);
   }
 });
 
@@ -62,7 +68,9 @@ test('team and custom roles are visible to the Agency administrator', async ({ p
   await signIn(page);
   await page.goto('/team');
   await expect(page.getByRole('heading', { name: 'Team' })).toBeVisible();
-  await expect(page.getByText('Agency Gate Admin')).toBeVisible();
+  await expect(
+    page.getByRole('main').getByText('Agency Gate Admin', { exact: true })
+  ).toBeVisible();
   await page.getByPlaceholder('Search by name or role...').fill('Agency Administrator');
   await expect(
     page.getByRole('main').getByText('Agency Administrator', { exact: true })
@@ -79,6 +87,43 @@ test('meetings expose only the owned scheduled meeting', async ({ page }) => {
   await page.goto('/meetings');
   await expect(page.getByRole('heading', { name: 'Meetings' })).toBeVisible();
   await expect(page.getByText('Atlas launch review E2E', { exact: true })).toBeVisible();
+});
+
+test('Notes is licensed and a created note persists', async ({ page }) => {
+  await signIn(page);
+  await expect(page.locator('a[href="/notes"]').first()).toBeVisible();
+  await page.goto('/notes');
+  await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
+
+  const title = `Agency acceptance note ${Date.now()}`;
+  await page.getByRole('button', { name: 'New Note' }).click();
+  await expect(page).toHaveURL(/\/notes\/[^/?]+(?:\?|$)/);
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await page.getByPlaceholder('Untitled').fill(title);
+  await page.locator('.ProseMirror').fill('Persisted by the Agency A7 acceptance flow.');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Edit' })).toBeVisible();
+  await expect(page.getByPlaceholder('Untitled')).toBeVisible();
+  await expect(page.getByPlaceholder('Untitled')).toHaveValue(title);
+
+  const notePath = new URL(page.url()).pathname;
+  await page.reload();
+  await expect(page.getByPlaceholder('Untitled')).toBeVisible();
+  await expect(page.getByPlaceholder('Untitled')).toHaveValue(title);
+  await expect(page.locator('.ProseMirror')).toContainText(
+    'Persisted by the Agency A7 acceptance flow.'
+  );
+
+  await page.goto('/notes');
+  const savedNote = page.locator(`a[href="${notePath}"]`);
+  await expect(savedNote).toContainText(title);
+  await savedNote.click();
+  await expect(page).toHaveURL((url) => url.pathname === notePath);
+  await expect(page.getByPlaceholder('Untitled')).toBeVisible();
+  await expect(page.getByPlaceholder('Untitled')).toHaveValue(title);
+  await expect(page.locator('.ProseMirror')).toContainText(
+    'Persisted by the Agency A7 acceptance flow.'
+  );
 });
 
 test('finance exposes the owned transaction and invoice surface', async ({ page }) => {

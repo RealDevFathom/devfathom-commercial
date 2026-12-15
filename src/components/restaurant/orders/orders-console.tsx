@@ -1,5 +1,7 @@
 'use client';
 
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
 import { browserUuid } from '@/lib/browser-uuid';
 
 import { useState, type FormEvent, type ReactNode } from 'react';
@@ -130,6 +132,7 @@ export function OrdersConsole() {
   const [selectedOrderId, setSelectedOrderId] = useState('');
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelError, setCancelError] = useState('');
+  const [cancelApproverId, setCancelApproverId] = useState('');
 
   const normalizedBranchId = branchId.trim();
   const listEnabled = posEnabled && normalizedBranchId.length > 0;
@@ -152,6 +155,11 @@ export function OrdersConsole() {
   const orderQuery = trpc.restaurantOrders.getOrder.useQuery(
     { orderId: selectedOrderId },
     { enabled: listEnabled && selectedOrderId.length > 0 }
+  );
+  // Match cancelOrder: served and voided items are already resolved, so only
+  // active items that reached preparation require a disposition.
+  const requiresWastageDisposition = orderQuery.data?.items.some(
+    ({ status }) => status === 'FIRING' || status === 'PREPARED' || status === 'REMAKE_REQUESTED'
   );
 
   const cancel = trpc.restaurantOrders.cancel.useMutation({
@@ -197,14 +205,32 @@ export function OrdersConsole() {
     const form = event.currentTarget;
     const data = new FormData(form);
     const wastageDisposition = text(data, 'wastageDisposition') as Disposition | '';
+    if (requiresWastageDisposition && !wastageDisposition) {
+      setCancelError('Choose a wastage disposition before confirming cancellation.');
+      return;
+    }
+    const approvingStaffProfileId = text(data, 'approvingStaffProfileId') || null;
+    const approvingType: 'PIN' | 'BADGE' =
+      text(data, 'approvingType') === 'BADGE' ? 'BADGE' : 'PIN';
     setCancelError('');
+    // The acting staff member is the signed-in user's own staff profile, resolved
+    // on the server. A named approver must prove who they are with their own PIN
+    // or badge; an approver id alone is refused.
     cancel.mutate({
       orderId: selectedOrderId,
       reason: text(data, 'reason'),
       ...(wastageDisposition ? { wastageDisposition } : {}),
-      approvingStaffProfileId: text(data, 'approvingStaffProfileId') || null,
+      approvingStaffProfileId,
+      ...(approvingStaffProfileId
+        ? {
+            approvingCredential: {
+              type: approvingType,
+              // Secrets are sent verbatim; never trim a PIN or badge value.
+              secret: String(data.get('approvingSecret') ?? ''),
+            },
+          }
+        : {}),
       actor: {
-        staffProfileId: text(data, 'staffProfileId'),
         deviceId: text(data, 'deviceId'),
         idempotencyKey: browserUuid(),
       },
@@ -257,7 +283,7 @@ export function OrdersConsole() {
                 />
               </Field>
               <Field label="Status">
-                <select
+                <StudioSelect
                   aria-label="Status"
                   value={status}
                   className={selectClass}
@@ -271,10 +297,10 @@ export function OrdersConsole() {
                       {value.replaceAll('_', ' ')}
                     </option>
                   ))}
-                </select>
+                </StudioSelect>
               </Field>
               <Field label="Channel">
-                <select
+                <StudioSelect
                   aria-label="Channel"
                   value={channel}
                   className={selectClass}
@@ -286,10 +312,10 @@ export function OrdersConsole() {
                       {value.replaceAll('_', ' ')}
                     </option>
                   ))}
-                </select>
+                </StudioSelect>
               </Field>
               <Field label="Page size">
-                <select
+                <StudioSelect
                   aria-label="Page size"
                   value={limit}
                   className={selectClass}
@@ -303,7 +329,7 @@ export function OrdersConsole() {
                       {value}
                     </option>
                   ))}
-                </select>
+                </StudioSelect>
               </Field>
             </div>
           </SectionCard>
@@ -442,6 +468,7 @@ export function OrdersConsole() {
                   onClose={() => setSelectedOrderId('')}
                   onCancel={() => {
                     setCancelError('');
+                    setCancelApproverId('');
                     setCancelOpen(true);
                   }}
                 />
@@ -457,7 +484,10 @@ export function OrdersConsole() {
           if (!cancel.isPending) setCancelOpen(open);
         }}
       >
-        <DialogContent showCloseButton={false} className="sm:max-w-lg">
+        <DialogContent
+          showCloseButton={false}
+          className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
+        >
           <form className="space-y-4" onSubmit={submitCancellation}>
             <DialogHeader>
               <DialogTitle>
@@ -466,6 +496,9 @@ export function OrdersConsole() {
               <DialogDescription>
                 This is destructive and appends an attributed cancellation event. It cannot reopen
                 the order.
+                {requiresWastageDisposition
+                  ? ' Choose a wastage disposition for the prepared items before confirming.'
+                  : ''}
               </DialogDescription>
             </DialogHeader>
             {terminalOrder ? (
@@ -473,17 +506,10 @@ export function OrdersConsole() {
                 This order is already terminal and cannot be cancelled.
               </p>
             ) : null}
+            <p className="text-sm text-text-muted">
+              The cancellation is recorded as your own signed-in staff profile.
+            </p>
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Acting staff member">
-                <RestaurantStaffSelect
-                  name="staffProfileId"
-                  required
-                  staff={staffQuery.data ?? []}
-                  loading={staffQuery.isLoading}
-                  error={Boolean(staffQuery.error)}
-                  label="Acting staff member"
-                />
-              </Field>
               <Field label="Device">
                 <RestaurantDeviceSelect
                   devices={devicesQuery.data ?? []}
@@ -499,12 +525,19 @@ export function OrdersConsole() {
             </Field>
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Wastage disposition">
-                <select name="wastageDisposition" className={selectClass} defaultValue="">
-                  <option value="">Not specified</option>
+                <StudioSelect
+                  name="wastageDisposition"
+                  className={selectClass}
+                  defaultValue=""
+                  required={requiresWastageDisposition}
+                >
+                  <option value="">
+                    {requiresWastageDisposition ? 'Choose a disposition' : 'Not specified'}
+                  </option>
                   <option value="WASTE">Waste</option>
                   <option value="RESTOCK">Restock</option>
                   <option value="NONE">None</option>
-                </select>
+                </StudioSelect>
               </Field>
               <Field label="Approving staff member (optional)">
                 <RestaurantStaffSelect
@@ -515,9 +548,30 @@ export function OrdersConsole() {
                   allowEmpty
                   emptyLabel="No additional approval"
                   label="Approving staff member"
+                  value={cancelApproverId}
+                  onChange={setCancelApproverId}
                 />
               </Field>
             </div>
+            {cancelApproverId ? (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Approving credential type">
+                  <StudioSelect name="approvingType" defaultValue="PIN" className={selectClass}>
+                    <option value="PIN">PIN</option>
+                    <option value="BADGE">Badge</option>
+                  </StudioSelect>
+                </Field>
+                <Field label="Approving PIN or badge secret">
+                  <Input
+                    name="approvingSecret"
+                    type="password"
+                    required
+                    autoComplete="new-password"
+                    className="h-11"
+                  />
+                </Field>
+              </div>
+            ) : null}
             <p className="text-xs text-text-muted">
               A fresh device-scoped idempotency key is generated in this browser when submitted.
             </p>

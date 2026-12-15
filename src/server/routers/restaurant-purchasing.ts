@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 
 import { Prisma } from '@/generated/prisma/client';
+import { StockLedgerError } from '@/lib/restaurant/inventory-ledger';
+import { can, subjectFromSession } from '@/lib/abac';
 import { router, capabilityProcedure, type TRPCContext } from '../trpc';
 import { annotateAudit } from '../audit';
 import { resolveRestaurantActor } from '../restaurant-actor';
@@ -50,8 +52,30 @@ const writeProcedure = capabilityProcedure('purchasing:create');
 const approveProcedure = capabilityProcedure('purchasing:approve');
 
 const ID = z.string().min(1);
-/** A quantity or cost accepted as a decimal string (preferred) or a number. */
-const DECIMAL = z.union([z.string().min(1), z.number()]);
+/**
+ * A DECIMAL(18,6) quantity or cost, accepted as a plain decimal string
+ * (preferred) or a finite number: at most 12 integer digits and 6 decimal
+ * places, no sign, exponent, NaN or ±Infinity (PostgreSQL numeric stores NaN
+ * past a `>= 0` CHECK, which would poison derived stock balances).
+ */
+const DECIMAL_18_6_TEXT = /^\d{1,12}(?:\.\d{1,6})?$/;
+const decimal18_6 = (domain: 'positive' | 'nonnegative') =>
+  z
+    .union([z.string(), z.number().finite()])
+    .transform((value) => (typeof value === 'number' ? String(value) : value))
+    .pipe(
+      z
+        .string()
+        .regex(
+          DECIMAL_18_6_TEXT,
+          'Expected a non-negative decimal with at most 12 integer digits and 6 decimal places.'
+        )
+        .refine((value) => domain === 'nonnegative' || /[1-9]/.test(value), {
+          message: 'Expected a positive decimal.',
+        })
+    );
+const DECIMAL = decimal18_6('nonnegative');
+const POSITIVE_DECIMAL = decimal18_6('positive');
 const DATE_ONLY = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected a "YYYY-MM-DD" date.');
 const PO_STATUS = z.enum([
   'DRAFT',
@@ -98,7 +122,7 @@ const RECEIVE_LINE_INPUT = z
 const RETURN_LINE_INPUT = z
   .object({
     stockItemId: ID,
-    quantity: DECIMAL,
+    quantity: POSITIVE_DECIMAL,
     unitId: ID.optional(),
     unitCost: DECIMAL.optional(),
     batchId: ID.optional(),
@@ -112,6 +136,66 @@ async function requirePurchaseOrderScope(ctx: TRPCContext, purchaseOrderId: stri
   });
   if (!order) throw new TRPCError({ code: 'NOT_FOUND', message: 'Purchase order not found.' });
   return order;
+}
+
+async function requireResourceBranchAccess(
+  ctx: TRPCContext,
+  branchId: string,
+  resource: 'Purchase order' | 'Purchase receipt',
+  options: { allowInactiveBranches?: boolean } = {}
+) {
+  try {
+    return await resolveRestaurantActor(ctx, [branchId], options);
+  } catch (error) {
+    // Resource ids must not disclose records in a branch the caller cannot access.
+    if (error instanceof TRPCError && error.code === 'FORBIDDEN') {
+      throw new TRPCError({ code: 'NOT_FOUND', message: `${resource} not found.` });
+    }
+    throw error;
+  }
+}
+
+async function requirePurchaseOrderAccess(
+  ctx: TRPCContext,
+  purchaseOrderId: string,
+  options: { allowInactiveBranches?: boolean } = {}
+) {
+  const order = await requirePurchaseOrderScope(ctx, purchaseOrderId);
+  const actor = await requireResourceBranchAccess(ctx, order.branchId, 'Purchase order', options);
+  return { ...order, actor };
+}
+
+async function requireReceiptAccess(ctx: TRPCContext, receiptId: string): Promise<void> {
+  const receipt = await ctx.db.restaurantPurchaseReceipt.findUnique({
+    where: { id: receiptId },
+    select: { branchId: true },
+  });
+  if (!receipt) throw new TRPCError({ code: 'NOT_FOUND', message: 'Purchase receipt not found.' });
+  await requireResourceBranchAccess(ctx, receipt.branchId, 'Purchase receipt', {
+    allowInactiveBranches: true,
+  });
+}
+
+async function requirePurchaseOrderListAccess(ctx: TRPCContext, branchId?: string): Promise<void> {
+  if (branchId) {
+    await resolveRestaurantActor(ctx, [branchId], { allowInactiveBranches: true });
+    return;
+  }
+
+  await resolveRestaurantActor(ctx, []);
+  const user = ctx.session!.user;
+  const canReadAllBranches = await can(
+    subjectFromSession(user),
+    'restaurant:configure',
+    undefined,
+    { db: ctx.db, source: 'TRPC', ip: ctx.requestMeta.ip }
+  );
+  if (!canReadAllBranches) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Listing purchase orders across all branches requires restaurant:configure.',
+    });
+  }
 }
 
 async function requireLocationInBranch(
@@ -212,6 +296,7 @@ export const restaurantPurchasingRouter = router({
         .strict()
     )
     .query(async ({ ctx, input }) => {
+      await requirePurchaseOrderListAccess(ctx, input.branchId);
       const result = await listPurchaseOrders(ctx.db, input);
       return { orders: result.orders.map(serializeOrderSummary), nextCursor: result.nextCursor };
     }),
@@ -219,14 +304,20 @@ export const restaurantPurchasingRouter = router({
   getPurchaseOrder: readProcedure
     .input(z.object({ purchaseOrderId: ID }).strict())
     .query(({ ctx, input }) =>
-      run(async () => serializePurchaseOrder(await getPurchaseOrder(ctx.db, input.purchaseOrderId)))
+      run(async () => {
+        await requirePurchaseOrderAccess(ctx, input.purchaseOrderId, {
+          allowInactiveBranches: true,
+        });
+        return serializePurchaseOrder(await getPurchaseOrder(ctx.db, input.purchaseOrderId));
+      })
     ),
 
-  getReceipt: readProcedure
-    .input(z.object({ receiptId: ID }).strict())
-    .query(({ ctx, input }) =>
-      run(async () => serializeReceipt(await getPurchaseReceipt(ctx.db, input.receiptId)))
-    ),
+  getReceipt: readProcedure.input(z.object({ receiptId: ID }).strict()).query(({ ctx, input }) =>
+    run(async () => {
+      await requireReceiptAccess(ctx, input.receiptId);
+      return serializeReceipt(await getPurchaseReceipt(ctx.db, input.receiptId));
+    })
+  ),
 
   // ── Purchase orders — creation & line editing (DRAFT) ────────────────────────────
   createPurchaseOrder: writeProcedure
@@ -264,17 +355,18 @@ export const restaurantPurchasingRouter = router({
 
   addPurchaseOrderLine: writeProcedure
     .input(z.object({ purchaseOrderId: ID, line: PO_LINE_INPUT }).strict())
-    .mutation(({ ctx, input }) => {
-      annotateAudit(ctx, {
-        targetType: 'RestaurantPurchaseOrder',
-        targetId: input.purchaseOrderId,
-      });
-      return run(async () =>
-        serializePurchaseOrder(
+    .mutation(({ ctx, input }) =>
+      run(async () => {
+        await requirePurchaseOrderAccess(ctx, input.purchaseOrderId);
+        annotateAudit(ctx, {
+          targetType: 'RestaurantPurchaseOrder',
+          targetId: input.purchaseOrderId,
+        });
+        return serializePurchaseOrder(
           await addPurchaseOrderLine(ctx.db, input.purchaseOrderId, input.line)
-        )
-      );
-    }),
+        );
+      })
+    ),
 
   updatePurchaseOrderLine: writeProcedure
     .input(
@@ -290,47 +382,49 @@ export const restaurantPurchasingRouter = router({
     )
     .mutation(({ ctx, input }) => {
       const { purchaseOrderId, lineId, ...patch } = input;
-      annotateAudit(ctx, { targetType: 'RestaurantPurchaseOrder', targetId: purchaseOrderId });
-      return run(async () =>
-        serializePurchaseOrder(
+      return run(async () => {
+        await requirePurchaseOrderAccess(ctx, purchaseOrderId);
+        annotateAudit(ctx, { targetType: 'RestaurantPurchaseOrder', targetId: purchaseOrderId });
+        return serializePurchaseOrder(
           await updatePurchaseOrderLine(ctx.db, purchaseOrderId, lineId, patch)
-        )
-      );
+        );
+      });
     }),
 
   removePurchaseOrderLine: writeProcedure
     .input(z.object({ purchaseOrderId: ID, lineId: ID }).strict())
-    .mutation(({ ctx, input }) => {
-      annotateAudit(ctx, {
-        targetType: 'RestaurantPurchaseOrder',
-        targetId: input.purchaseOrderId,
-      });
-      return run(async () =>
-        serializePurchaseOrder(
+    .mutation(({ ctx, input }) =>
+      run(async () => {
+        await requirePurchaseOrderAccess(ctx, input.purchaseOrderId);
+        annotateAudit(ctx, {
+          targetType: 'RestaurantPurchaseOrder',
+          targetId: input.purchaseOrderId,
+        });
+        return serializePurchaseOrder(
           await removePurchaseOrderLine(ctx.db, input.purchaseOrderId, input.lineId)
-        )
-      );
-    }),
+        );
+      })
+    ),
 
   // ── Purchase orders — lifecycle transitions ──────────────────────────────────────
   submitPurchaseOrder: writeProcedure
     .input(z.object({ purchaseOrderId: ID }).strict())
-    .mutation(({ ctx, input }) => {
-      annotateAudit(ctx, {
-        targetType: 'RestaurantPurchaseOrder',
-        targetId: input.purchaseOrderId,
-      });
-      return run(async () =>
-        serializePurchaseOrder(await submitPurchaseOrder(ctx.db, input.purchaseOrderId))
-      );
-    }),
+    .mutation(({ ctx, input }) =>
+      run(async () => {
+        await requirePurchaseOrderAccess(ctx, input.purchaseOrderId);
+        annotateAudit(ctx, {
+          targetType: 'RestaurantPurchaseOrder',
+          targetId: input.purchaseOrderId,
+        });
+        return serializePurchaseOrder(await submitPurchaseOrder(ctx.db, input.purchaseOrderId));
+      })
+    ),
 
   approvePurchaseOrder: approveProcedure
     .input(z.object({ purchaseOrderId: ID }).strict())
     .mutation(({ ctx, input }) =>
       run(async () => {
-        const scope = await requirePurchaseOrderScope(ctx, input.purchaseOrderId);
-        const actor = await resolveRestaurantActor(ctx, [scope.branchId]);
+        const { actor } = await requirePurchaseOrderAccess(ctx, input.purchaseOrderId);
         const order = await approvePurchaseOrder(ctx.db, input.purchaseOrderId, {
           approvedByStaffProfileId: actor.staffProfileId,
         });
@@ -345,27 +439,33 @@ export const restaurantPurchasingRouter = router({
 
   cancelPurchaseOrder: writeProcedure
     .input(z.object({ purchaseOrderId: ID }).strict())
-    .mutation(({ ctx, input }) => {
-      annotateAudit(ctx, {
-        targetType: 'RestaurantPurchaseOrder',
-        targetId: input.purchaseOrderId,
-      });
-      return run(async () =>
-        serializePurchaseOrder(await cancelPurchaseOrder(ctx.db, input.purchaseOrderId))
-      );
-    }),
+    .mutation(({ ctx, input }) =>
+      run(async () => {
+        await requirePurchaseOrderAccess(ctx, input.purchaseOrderId, {
+          allowInactiveBranches: true,
+        });
+        annotateAudit(ctx, {
+          targetType: 'RestaurantPurchaseOrder',
+          targetId: input.purchaseOrderId,
+        });
+        return serializePurchaseOrder(await cancelPurchaseOrder(ctx.db, input.purchaseOrderId));
+      })
+    ),
 
   closePurchaseOrder: writeProcedure
     .input(z.object({ purchaseOrderId: ID }).strict())
-    .mutation(({ ctx, input }) => {
-      annotateAudit(ctx, {
-        targetType: 'RestaurantPurchaseOrder',
-        targetId: input.purchaseOrderId,
-      });
-      return run(async () =>
-        serializePurchaseOrder(await closePurchaseOrder(ctx.db, input.purchaseOrderId))
-      );
-    }),
+    .mutation(({ ctx, input }) =>
+      run(async () => {
+        await requirePurchaseOrderAccess(ctx, input.purchaseOrderId, {
+          allowInactiveBranches: true,
+        });
+        annotateAudit(ctx, {
+          targetType: 'RestaurantPurchaseOrder',
+          targetId: input.purchaseOrderId,
+        });
+        return serializePurchaseOrder(await closePurchaseOrder(ctx.db, input.purchaseOrderId));
+      })
+    ),
 
   // ── Receiving & returns ──────────────────────────────────────────────────────────
   receivePurchaseOrder: writeProcedure
@@ -376,15 +476,15 @@ export const restaurantPurchasingRouter = router({
           locationId: ID.optional(),
           reference: z.string().max(200).optional(),
           receivedAt: z.date().optional(),
-          idempotencyKey: ID.optional(),
+          idempotencyKey: ID,
           lines: z.array(RECEIVE_LINE_INPUT).min(1),
         })
         .strict()
     )
     .mutation(({ ctx, input }) =>
       run(async () => {
-        const scope = await requirePurchaseOrderScope(ctx, input.purchaseOrderId);
-        const actor = await resolveRestaurantActor(ctx, [scope.branchId]);
+        const scope = await requirePurchaseOrderAccess(ctx, input.purchaseOrderId);
+        const { actor } = scope;
         const locationId = input.locationId ?? scope.locationId;
         if (locationId) await requireLocationInBranch(ctx, locationId, scope.branchId);
         const result = await receivePurchaseOrder(ctx.db, {
@@ -423,7 +523,7 @@ export const restaurantPurchasingRouter = router({
           locationId: ID,
           reference: z.string().max(200).optional(),
           occurredAt: z.date().optional(),
-          idempotencyKey: ID.optional(),
+          idempotencyKey: ID,
           lines: z.array(RETURN_LINE_INPUT).min(1),
         })
         .strict()
@@ -468,7 +568,13 @@ async function run<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (err) {
+    if (err instanceof StockLedgerError) {
+      throw new TRPCError({ code: 'BAD_REQUEST', message: err.message });
+    }
     if (err instanceof PurchasingError) {
+      if (err.reason === 'IDEMPOTENCY_CONFLICT') {
+        throw new TRPCError({ code: 'CONFLICT', message: err.message });
+      }
       throw new TRPCError({
         code: err.reason === 'NOT_FOUND' ? 'NOT_FOUND' : 'BAD_REQUEST',
         message: err.message,

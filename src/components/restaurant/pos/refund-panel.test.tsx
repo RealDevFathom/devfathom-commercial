@@ -1,3 +1,4 @@
+import { selectFieldControl } from '@/lib/testing/select-field';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -31,21 +32,37 @@ function mockRequest(
 async function open(request: TerminalRequest = mockRequest(async () => ({ tenders: [tender] }))) {
   render(<RefundPanel request={request} operators={managers} actingOperatorId="actor" />);
   fireEvent.click(screen.getByRole('button', { name: 'Refund' }));
-  await screen.findByRole('option', { name: /R-0042/ });
+  await screen.findByRole('option', { hidden: true, name: /R-0042/ });
   return request;
 }
 
 describe('RefundPanel', () => {
-  it('uses human labels, excludes self-approval, validates over-refunds, and previews explicitly', async () => {
+  it('defaults both balances, uses human labels, excludes self-approval, validates over-refunds, and previews explicitly', async () => {
     await open();
     expect(screen.queryByText('tender-hidden')).not.toBeInTheDocument();
-    expect(screen.queryByRole('option', { name: /Amina/ })).not.toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('Settled receipt'), {
-      target: { value: tender.tenderId },
-    });
+    expect(screen.queryByRole('option', { hidden: true, name: /Amina/ })).not.toBeInTheDocument();
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Settled receipt', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      {
+        target: { value: tender.tenderId },
+      }
+    );
+    expect(screen.getByLabelText('Refund amount')).toHaveValue('20.00');
+    expect(screen.getByLabelText('Tip refund')).toHaveValue('2.00');
     fireEvent.change(screen.getByLabelText('Refund amount'), { target: { value: '20.01' } });
     fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Guest complaint' } });
-    fireEvent.change(screen.getByLabelText('Approving manager'), { target: { value: 'manager' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Approving manager', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'manager' } }
+    );
     fireEvent.change(screen.getByLabelText('Manager PIN'), { target: { value: '1234' } });
     fireEvent.click(screen.getByRole('button', { name: 'Review refund' }));
     expect(screen.getByRole('alert')).toHaveTextContent('remaining refundable balance');
@@ -53,6 +70,100 @@ describe('RefundPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Review refund' }));
     expect(screen.getByRole('heading', { name: 'Confirm destructive refund' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'Confirm refund' })).toBeVisible();
+  });
+
+  it('allows a tip-only refund when the principal is exhausted', async () => {
+    const tipOnly = { ...tender, refundedAmount: '24.00', remainingAmount: '0.00' };
+    const request = mockRequest(async (_path, options) =>
+      options?.method === 'POST'
+        ? {
+            amount: '0.00',
+            tipRefundAmount: '2.00',
+            businessDate: '2026-08-30',
+            paymentStatus: 'REFUNDED',
+            taxRefundAmount: '0.00',
+            serviceChargeRefundAmount: '0.00',
+            replayed: false,
+          }
+        : { tenders: [tipOnly] }
+    );
+    await open(request);
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Settled receipt', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      {
+        target: { value: tipOnly.tenderId },
+      }
+    );
+    expect(screen.getByLabelText('Refund amount')).toHaveValue('0.00');
+    expect(screen.getByLabelText('Tip refund')).toHaveValue('2.00');
+    fireEvent.change(screen.getByLabelText('Reason'), {
+      target: { value: 'Return remaining tip' },
+    });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Approving manager', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'manager' } }
+    );
+    fireEvent.change(screen.getByLabelText('Manager PIN'), { target: { value: '1234' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Review refund' }));
+    expect(screen.getByRole('heading', { name: 'Confirm destructive refund' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm refund' }));
+    await screen.findByText('refund recorded');
+    const submission = vi
+      .mocked(request)
+      .mock.calls.find(([, options]) => options?.method === 'POST');
+    expect(submission?.[1]?.body).toEqual({
+      originalTenderId: tipOnly.tenderId,
+      amount: '0.00',
+      tipRefundAmount: '2.00',
+      reason: 'Return remaining tip',
+      approving: { staffProfileId: 'manager', type: 'PIN', secret: '1234' },
+    });
+  });
+
+  it('rejects a refund when both principal and tip are zero', async () => {
+    const request = await open();
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Settled receipt', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      {
+        target: { value: tender.tenderId },
+      }
+    );
+    fireEvent.change(screen.getByLabelText('Refund amount'), { target: { value: '0.00' } });
+    fireEvent.change(screen.getByLabelText('Tip refund'), { target: { value: '0.00' } });
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'No value selected' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Approving manager', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'manager' } }
+    );
+    fireEvent.change(screen.getByLabelText('Manager PIN'), { target: { value: '1234' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Review refund' }));
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Enter a principal or tip amount to refund.'
+    );
+    expect(
+      screen.queryByRole('heading', { name: 'Confirm destructive refund' })
+    ).not.toBeInTheDocument();
+    expect(vi.mocked(request).mock.calls.some(([, options]) => options?.method === 'POST')).toBe(
+      false
+    );
   });
 
   it('submits one terminal refund and renders the durable server-authored tax receipt', async () => {
@@ -70,12 +181,26 @@ describe('RefundPanel', () => {
         : { tenders: [tender] }
     );
     await open(request);
-    fireEvent.change(screen.getByLabelText('Settled receipt'), {
-      target: { value: tender.tenderId },
-    });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Settled receipt', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      {
+        target: { value: tender.tenderId },
+      }
+    );
     fireEvent.change(screen.getByLabelText('Refund amount'), { target: { value: '10.00' } });
     fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Guest complaint' } });
-    fireEvent.change(screen.getByLabelText('Approving manager'), { target: { value: 'manager' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Approving manager', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'manager' } }
+    );
     fireEvent.change(screen.getByLabelText('Manager PIN'), { target: { value: '1234' } });
     fireEvent.click(screen.getByRole('button', { name: 'Review refund' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm refund' }));
@@ -123,14 +248,29 @@ describe('RefundPanel', () => {
       />
     );
     fireEvent.click(screen.getByRole('button', { name: 'Refund' }));
-    await screen.findByRole('option', { name: /R-0042/ });
+    await screen.findByRole('option', { hidden: true, name: /R-0042/ });
     expect(screen.queryByLabelText('Manager PIN')).not.toBeInTheDocument();
     expect(screen.getByText(/approval is ready with the designated manager/i)).toBeVisible();
-    expect(screen.getByLabelText('Demo approving manager')).toHaveValue('manager');
-    expect(screen.queryByRole('option', { name: /Aaron Manager/ })).not.toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('Settled receipt'), {
-      target: { value: tender.tenderId },
-    });
+    expect(
+      selectFieldControl(
+        screen.getByLabelText('Demo approving manager', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      )
+    ).toHaveValue('manager');
+    expect(
+      screen.queryByRole('option', { hidden: true, name: /Aaron Manager/ })
+    ).not.toBeInTheDocument();
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Settled receipt', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      {
+        target: { value: tender.tenderId },
+      }
+    );
     fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Demo walkthrough' } });
     fireEvent.click(screen.getByRole('button', { name: 'Review refund' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm refund' }));
@@ -141,6 +281,7 @@ describe('RefundPanel', () => {
     expect(submission?.[1]?.body).toEqual({
       originalTenderId: tender.tenderId,
       amount: '20.00',
+      tipRefundAmount: '2.00',
       reason: 'Demo walkthrough',
       approving: { staffProfileId: 'manager', type: 'DEMO' },
     });
@@ -163,10 +304,16 @@ describe('RefundPanel', () => {
       }));
       render(<RefundPanel request={request} operators={managers} actingOperatorId="actor" demo />);
       fireEvent.click(screen.getByRole('button', { name: 'Refund' }));
-      await screen.findByRole('option', { name: /R-0042/ });
+      await screen.findByRole('option', { hidden: true, name: /R-0042/ });
 
       expect(screen.getByRole('alert')).toHaveTextContent('Demo access expired');
-      expect(screen.getByLabelText('Demo approving manager')).toHaveValue('');
+      expect(
+        selectFieldControl(
+          screen.getByLabelText('Demo approving manager', {
+            selector: ':not([data-select-field-native][aria-hidden="true"])',
+          })
+        )
+      ).toHaveValue('');
       expect(screen.getByRole('button', { name: 'Review refund' })).toBeDisabled();
       expect(vi.mocked(request).mock.calls.some(([, options]) => options?.method === 'POST')).toBe(
         false
@@ -199,14 +346,78 @@ describe('RefundPanel', () => {
         : { tenders: [tender] }
     );
     await open(request);
-    fireEvent.change(screen.getByLabelText('Settled receipt'), {
-      target: { value: tender.tenderId },
-    });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Settled receipt', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      {
+        target: { value: tender.tenderId },
+      }
+    );
     fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Duplicate charge' } });
-    fireEvent.change(screen.getByLabelText('Approving manager'), { target: { value: 'manager' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Approving manager', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'manager' } }
+    );
     fireEvent.change(screen.getByLabelText('Manager PIN'), { target: { value: '1234' } });
     fireEvent.click(screen.getByRole('button', { name: 'Review refund' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm refund' }));
     expect(await screen.findByText('receipt replayed')).toBeVisible();
   });
+});
+
+it('submits the optional MANUAL machine reference with the refund and its retry intent', async () => {
+  const request = mockRequest(async (_path, options) =>
+    options?.method === 'POST'
+      ? {
+          amount: '20.00',
+          tipRefundAmount: '2.00',
+          businessDate: '2026-08-30',
+          paymentStatus: 'REFUNDED',
+          taxRefundAmount: '0.00',
+          serviceChargeRefundAmount: '0.00',
+          replayed: false,
+        }
+      : { tenders: [{ ...tender, paymentProvider: 'MANUAL' }] }
+  );
+  await open(request);
+  fireEvent.change(
+    selectFieldControl(
+      screen.getByLabelText('Settled receipt', {
+        selector: ':not([data-select-field-native][aria-hidden="true"])',
+      })
+    ),
+    {
+      target: { value: tender.tenderId },
+    }
+  );
+  const reference = screen.getByLabelText('Card machine refund reference (optional)');
+  expect(reference).toHaveAttribute('maxlength', '40');
+  fireEvent.change(reference, { target: { value: '  BANK-REFUND-123  ' } });
+  fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Returned meal' } });
+  fireEvent.change(
+    selectFieldControl(
+      screen.getByLabelText('Approving manager', {
+        selector: ':not([data-select-field-native][aria-hidden="true"])',
+      })
+    ),
+    { target: { value: 'manager' } }
+  );
+  fireEvent.change(screen.getByLabelText('Manager PIN'), { target: { value: '1234' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Review refund' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm refund' }));
+  await screen.findByText('refund recorded');
+  const options = vi
+    .mocked(request)
+    .mock.calls.find(([, options]) => options?.method === 'POST')?.[1];
+  expect(options?.body).toMatchObject({ cardMachineRefundReference: 'BANK-REFUND-123' });
+  expect(options?.intent).toContain('BANK-REFUND-123');
+  // A later partial refund of the same tender must not silently reuse the reference.
+  expect(screen.getByLabelText('Card machine refund reference (optional)')).toHaveValue('');
 });

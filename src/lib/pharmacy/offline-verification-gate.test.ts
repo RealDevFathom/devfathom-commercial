@@ -39,6 +39,7 @@ const SNAPSHOT_KINDS: PharmacyOfflineSnapshotKind[] = [
   'CUSTOMER_CREDIT',
 ];
 const verifier: SnapshotVerifier = { verify: () => true };
+const replaySigner = () => ({ command: 'command-signature', receipt: 'receipt-signature' });
 
 function runtime(driver: TerminalStorageDriver, deviceId = SCOPE.deviceId) {
   return new PharmacyCounterRuntime({ ...SCOPE, deviceId }, driver, verifier, PUBLIC_KEY);
@@ -67,6 +68,7 @@ async function readyCounter(
         recallVersion: 0,
         licenceVersion: 1,
         ruleVersion: 1,
+        recalledBatchIds: [],
       },
       signingKeyId: 'test-key',
     };
@@ -74,7 +76,8 @@ async function readyCounter(
       await counter.installSnapshot({
         envelope,
         signature: 'valid',
-        payload: { kind },
+        // Offline cash selling forced ON in the signed RULES (it is off in the product).
+        payload: kind === 'RULES' ? { kind, offlineCashSelling: true } : { kind },
         payloadHash: HASH,
         nowMs: Date.now(),
       })
@@ -103,7 +106,10 @@ function sale(deviceId = SCOPE.deviceId, clientOriginAt = new Date().toISOString
   return {
     deviceId,
     action: 'CASH_OTC_SALE' as const,
-    payload: { lines: [{ inventoryLotId: 'last_lot', units: 1 }] },
+    payload: {
+      leasedReceipt: { leaseId: `lease_${deviceId}` },
+      lines: [{ inventoryLotId: 'last_lot', units: 1 }],
+    },
     clientOriginAt,
     bucket: { inventoryLotId: 'last_lot', stockLocationId: 'dispensary' },
     requestedUnits: 1,
@@ -144,14 +150,21 @@ describe('PH-OFF OFF-05 — offline verification gate', () => {
     const backing = createMemoryDriver();
     await readyCounter(backing);
     let failNextWrite = true;
+    function requirePower() {
+      if (failNextWrite) {
+        failNextWrite = false;
+        throw new Error('power lost during atomic write');
+      }
+    }
     const interrupted: TerminalStorageDriver = {
       read: (key) => backing.read(key),
-      write: (key, value) => {
-        if (failNextWrite) {
-          failNextWrite = false;
-          return Promise.reject(new Error('power lost during atomic write'));
-        }
+      write: async (key, value) => {
+        requirePower();
         return backing.write(key, value);
+      },
+      writeIfRevision: async (key, value, expected) => {
+        requirePower();
+        return backing.writeIfRevision(key, value, expected);
       },
       remove: (key) => backing.remove(key),
       close: () => backing.close(),
@@ -187,7 +200,7 @@ describe('PH-OFF OFF-05 — offline verification gate', () => {
     const accepted = await counter.enqueue(sale(), matrix());
     if (!accepted.ok) throw new Error(accepted.reason);
     const crash = new Promise<never>(() => undefined);
-    void counter.replay(() => crash);
+    void counter.replay(() => crash, replaySigner);
     await vi.waitFor(() => expect(counter.snapshot().queue?.commands[0]?.status).toBe('IN_FLIGHT'));
 
     const restarted = runtime(driver);
@@ -197,7 +210,7 @@ describe('PH-OFF OFF-05 — offline verification gate', () => {
       await restarted.replay(async (request) => {
         requests.push(request);
         return { status: 201, serverRef: 'sale_1' };
-      })
+      }, replaySigner)
     ).toMatchObject({ state: 'IDLE' });
     expect(requests[0]?.headers['Idempotency-Key']).toBe(accepted.command.commandId);
   });
@@ -217,8 +230,8 @@ describe('PH-OFF OFF-05 — offline verification gate', () => {
       return { status: 200, serverRef };
     };
 
-    expect(await counter.replay(server)).toMatchObject({ state: 'PAUSED' });
-    expect(await counter.replay(server)).toMatchObject({ state: 'IDLE' });
+    expect(await counter.replay(server, replaySigner)).toMatchObject({ state: 'PAUSED' });
+    expect(await counter.replay(server, replaySigner)).toMatchObject({ state: 'IDLE' });
     expect(new Set(seen).size).toBe(1);
     expect(effects.size).toBe(1);
   });
@@ -248,9 +261,9 @@ describe('PH-OFF OFF-05 — offline verification gate', () => {
     const origins: unknown[] = [];
 
     await counter.replay(async (request) => {
-      origins.push(request.body.clientOriginAt);
+      origins.push((request.body.leasedReceipt as { originalSaleAt: string }).originalSaleAt);
       return { status: 201 };
-    });
+    }, replaySigner);
     expect(origins).toEqual(['2099-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z']);
   });
 

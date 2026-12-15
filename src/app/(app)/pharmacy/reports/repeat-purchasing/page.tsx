@@ -1,3 +1,5 @@
+import { operationalReportsHref } from '@/lib/pharmacy/operational-reports-href';
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { TRPCError } from '@trpc/server';
@@ -7,6 +9,13 @@ import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { Stat } from '@/components/ui/stat';
 import { REPEAT_DEFINITION, REPEAT_LIMITS } from '@/lib/pharmacy/repeat-purchasing';
+import {
+  formatWorkspaceDateTime,
+  workspaceInstantFromInput,
+  workspaceMinuteInput,
+  workspaceZoneLabel,
+} from '@/lib/timezone';
+import { pharmacyCalendarDayOffset } from '@/lib/pharmacy/business-day';
 import { pharmacyReportsRouter } from '@/server/routers/pharmacy-reports';
 import { createTRPCContext } from '@/server/trpc';
 
@@ -21,11 +30,17 @@ export default async function RepeatPurchasingPage({
 }) {
   const query = await searchParams;
   const now = new Date();
-  const asOf = scalar(query.asOf) ?? now.toISOString();
-  const from =
-    scalar(query.from) ?? new Date(now.getTime() - 179 * 86_400_000).toISOString().slice(0, 10);
-  const to =
-    scalar(query.to) ?? new Date(now.getTime() - 90 * 86_400_000).toISOString().slice(0, 10);
+  const ctx = await createTRPCContext();
+  const timeZone = ctx.organization?.timezone;
+  const zone = workspaceZoneLabel(timeZone);
+  const rawAsOf = scalar(query.asOf);
+  // The picker displays only a wall-clock minute. Carry the cutoff separately
+  // so submitting the same minute preserves even the later fall-back instant.
+  const asOf = rawAsOf
+    ? workspaceInstantFromInput(rawAsOf, timeZone, scalar(query.originalAsOf))
+    : `${now.toISOString().slice(0, 16)}:00Z`;
+  const from = scalar(query.from) ?? pharmacyCalendarDayOffset(timeZone, -179, now);
+  const to = scalar(query.to) ?? pharmacyCalendarDayOffset(timeZone, -90, now);
   const branchId = scalar(query.branch);
   let branches: { id: string; name: string }[] = [];
   let result: Awaited<
@@ -33,7 +48,7 @@ export default async function RepeatPurchasingPage({
   > | null = null;
   let error: string | null = null;
   try {
-    const caller = pharmacyReportsRouter.createCaller(await createTRPCContext());
+    const caller = pharmacyReportsRouter.createCaller(ctx);
     branches = (await caller.branches()).branches;
     result = await caller.repeatPurchasing({ from, to, asOf, ...(branchId ? { branchId } : {}) });
   } catch (cause) {
@@ -42,11 +57,11 @@ export default async function RepeatPurchasingPage({
       cause instanceof TRPCError && cause.code === 'FORBIDDEN'
         ? 'Owner financial-report access, an enabled pharmacy reports module and an authorized active branch are required. Contact your workspace administrator.'
         : cause instanceof TRPCError && cause.code === 'BAD_REQUEST'
-          ? 'Check the enrollment dates (maximum 90 days) and nonfuture ISO UTC cutoff, then apply again.'
+          ? 'Check the enrollment dates (maximum 90 days) and a cutoff that is not in the future, then apply again.'
           : 'Report unavailable. The complete report could not be generated. Retry or select a single branch using the filters; no partial rates are shown.';
   }
   return (
-    <main className="min-w-0 space-y-6">
+    <div className="min-w-0 space-y-6">
       <PageHeader
         eyebrow="Pharmacy reports"
         heading="Repeat purchasing"
@@ -54,33 +69,42 @@ export default async function RepeatPurchasingPage({
       />
       <Link
         className="text-sm underline focus-visible:outline-2 focus-visible:outline-ring"
-        href="/pharmacy/reports"
+        href={operationalReportsHref(query)}
       >
         Back to reports
       </Link>
       <SectionCard title="Enrollment and observation" titleLevel={2}>
         <form className="grid gap-4 md:grid-cols-2" action="/pharmacy/reports/repeat-purchasing">
+          <input type="hidden" name="originalAsOf" value={asOf} />
           <label className="text-sm text-text-body">
-            Enrollment from (UTC)
+            Enrollment from ({zone})
             <Input className="mt-1 min-h-11" type="date" name="from" defaultValue={from} required />
           </label>
           <label className="text-sm text-text-body">
-            Enrollment through (UTC)
-            <Input className="mt-1 min-h-11" type="date" name="to" defaultValue={to} required />
-          </label>
-          <label className="text-sm text-text-body">
-            As-of cutoff (ISO UTC)
+            To (included)
             <Input
               className="mt-1 min-h-11"
+              type="date"
+              name="to"
+              defaultValue={to}
+              aria-describedby="repeat-window-help"
+              required
+            />
+          </label>
+          <label className="text-sm text-text-body">
+            As-of cutoff ({zone})
+            <Input
+              className="mt-1 min-h-11"
+              type="datetime-local"
               name="asOf"
-              defaultValue={asOf}
+              defaultValue={workspaceMinuteInput(asOf, timeZone)}
               required
               aria-describedby="repeat-window-help"
             />
           </label>
           <label className="text-sm text-text-body">
             Selected authorized branches
-            <select
+            <StudioSelect
               name="branch"
               defaultValue={branchId ?? ''}
               className="mt-1 min-h-11 w-full rounded-md border border-input bg-surface-raised px-2.5 text-sm focus-visible:outline-2 focus-visible:outline-ring"
@@ -94,12 +118,12 @@ export default async function RepeatPurchasingPage({
                   {b.name}
                 </option>
               ))}
-            </select>
+            </StudioSelect>
           </label>
           <p id="repeat-window-help" className="text-sm text-text-muted md:col-span-2">
-            Up to 90 inclusive enrollment days. Cutoff stays fixed when filters change. Today is
-            included only through that instant. Item and supplier filters do not apply to person
-            cohorts.
+            Enrollment dates use {zone}. Up to 90 inclusive enrollment days. Cutoff stays fixed when
+            filters change. Today is included only through that instant. Item and supplier filters
+            do not apply to person cohorts.
           </p>
           <Button type="submit" className="min-h-11">
             Apply cohort window
@@ -118,7 +142,7 @@ export default async function RepeatPurchasingPage({
           <SectionCard title="Identity coverage" titleLevel={2}>
             <p className="mb-4 text-sm text-text-muted">
               Completed original receipts in enrollment window, before purchase exclusions. Frozen
-              cutoff: {result.asOf}.
+              cutoff: {formatWorkspaceDateTime(result.asOf, timeZone)}.
             </p>
             <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
               <Stat
@@ -159,7 +183,10 @@ export default async function RepeatPurchasingPage({
               Across all selected data through cutoff: {result.missingTimestamp} completed originals
               missing completion timestamps; {result.missingReceipt} timestamped originals missing
               receipt numbers. Earliest available completion:{' '}
-              {result.earliestObservedAt ?? 'Unavailable'}. This is not a verified data-start date.
+              {result.earliestObservedAt
+                ? formatWorkspaceDateTime(result.earliestObservedAt, timeZone)
+                : 'Unavailable'}
+              . This is not a verified data-start date.
             </p>
           </SectionCard>
         </>
@@ -168,6 +195,6 @@ export default async function RepeatPurchasingPage({
         <p className="text-sm text-text-body">{REPEAT_DEFINITION}</p>
         <p className="mt-3 text-sm text-text-muted">{REPEAT_LIMITS}</p>
       </SectionCard>
-    </main>
+    </div>
   );
 }

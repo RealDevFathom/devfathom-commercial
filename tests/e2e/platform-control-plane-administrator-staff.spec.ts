@@ -1,13 +1,17 @@
+import { chooseSelectField, selectFieldNative } from './fixtures/select-field';
 import { expect, test } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
 
 import {
   controlPlaneEnvironmentAvailable,
   ensureControlPlaneCatalog,
   loginPlatformRequest,
+  signInProvisionedTenant,
   platformMutationHeaders,
-  resetOrganization,
   withAdminDatabase,
 } from './fixtures/platform-control-plane';
+import { completeRestaurantApprovalSetup } from './fixtures/restaurant-approval-setup';
+import { moduleDefinitionForKey } from '@/lib/module-catalog';
 import { RESTAURANT_JOB_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
 
 /**
@@ -23,15 +27,19 @@ import { RESTAURANT_JOB_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
  * depends on nor disturbs the other file's fixture whichever order they run in.
  */
 test.describe.configure({ mode: 'serial' });
+// The approval setup screen contains a key and recovery codes.
+test.use({ trace: 'off', video: 'off', screenshot: 'off' });
 test.skip(
   !controlPlaneEnvironmentAvailable(),
   'Requires a fresh test/e2e PostgreSQL database, restricted DATABASE_URL, admin setup URL, and seeded platform admin email/password.'
 );
 
+// Lifecycle events are append-only. Each run gets its own organization and shared-login identity.
+const suffix = randomUUID().replaceAll('-', '');
 const tenant = {
-  slug: 'e2e-restaurant-admin-staff',
+  slug: `e2e-restaurant-admin-staff-${suffix}`,
   displayName: 'E2E Administrator Staff Diner',
-  email: 'admin-staff-owner@e2e.invalid',
+  email: `admin-staff-owner-${suffix}@e2e.invalid`,
   password: 'Local-only-admin-staff-42!',
   branchName: 'Clifton Flagship',
 } as const;
@@ -39,8 +47,16 @@ const tenant = {
 const sharedBaseUrl = process.env.PLAYWRIGHT_SHARED_BASE_URL;
 
 test.beforeAll(async () => {
+  const runtime = new URL(process.env.DATABASE_URL!);
+  const admin = new URL(process.env.PLAYWRIGHT_DATABASE_ADMIN_URL!);
+  if (
+    !['localhost', '127.0.0.1', '[::1]'].includes(runtime.hostname) ||
+    runtime.host !== admin.host ||
+    !/^http:\/\/www\.localhost:\d+$/.test(sharedBaseUrl ?? '')
+  ) {
+    throw new Error('Administrator enrollment requires the local shared host and database.');
+  }
   await ensureControlPlaneCatalog();
-  await resetOrganization(tenant.slug);
 });
 
 type StaffRow = {
@@ -277,8 +293,15 @@ test('the administrator SuperAdmin creates is provisioned a staff profile and is
   // so the enrollment scenario at the end of this test is the real one rather
   // than a permission failure dressed up as an empty branch.
   const posModuleId = await withAdminDatabase(async (db) => {
+    // A fresh control-plane fixture has only the package modules in its catalog.
+    const pos = moduleDefinitionForKey('restaurant-pos');
+    if (!pos) throw new Error('Restaurant POS is missing from the product catalog.');
     const row = await db.query<{ id: string }>(
-      `SELECT id FROM platform_modules WHERE key = 'restaurant-pos'`
+      `INSERT INTO platform_modules (id, key, name, category, band, vertical, "routePrefix", active, "createdAt", "updatedAt")
+       VALUES ('e2e_admin_staff_pos', $1, $2, $3, $4, $5, $6, true, now(), now())
+       ON CONFLICT (key) DO UPDATE SET active = true, "updatedAt" = now()
+       RETURNING id`,
+      [pos.key, pos.name, pos.category, pos.band, pos.vertical, pos.routePrefix]
     );
     return row.rows[0]!.id;
   });
@@ -329,11 +352,17 @@ test('the administrator SuperAdmin creates is provisioned a staff profile and is
     }
   });
 
-  await page.goto(`${sharedBaseUrl}/login`);
-  await page.getByLabel('Email').fill(tenant.email);
-  await page.locator('input[name="password"]').fill(tenant.password);
-  await page.getByRole('button', { name: 'Sign in' }).click();
-  await expect(page).toHaveURL(/\/dashboard(?:\?|$)/);
+  const password = await signInProvisionedTenant(
+    page,
+    sharedBaseUrl!,
+    tenant,
+    /\/approval-authenticator-setup(?:\?|$)/
+  );
+  await completeRestaurantApprovalSetup(page, sharedBaseUrl!, password);
+  // Completing enrollment opens the dashboard without the sign-in landing redirect.
+  await expect(page).toHaveURL(`${sharedBaseUrl}/dashboard`);
+  await page.getByRole('main').getByRole('link', { name: 'Orders', exact: true }).click();
+  await expect(page).toHaveURL(`${sharedBaseUrl}/restaurant/orders`);
 
   // The topbar bell is what issues the poll. Poll the responses the listener
   // above already collected rather than `waitForResponse`: the query fires on
@@ -364,19 +393,26 @@ test('the administrator SuperAdmin creates is provisioned a staff profile and is
   await expect(enrollDialog.getByText('KDS station')).toHaveCount(0);
 
   // `RestaurantBranchSelect` decorates the option text ("Clifton Flagship ·
-  // MAIN (default)"), and `selectOption({ label })` is an EXACT match — so the
+  // MAIN (default)"), and label selection is an EXACT match — so the
   // value is read off the option rather than guessing at the presentation.
-  const branchSelect = enrollDialog.getByLabel('Branch');
-  const branchValue = await branchSelect
+  const branchSelect = enrollDialog.getByRole('combobox', { name: 'Branch', exact: true });
+  const branchValue = await (
+    await selectFieldNative(branchSelect)
+  )
     .locator('option', { hasText: tenant.branchName })
     .getAttribute('value');
   expect(branchValue, 'the default branch must be offered to the administrator').toBeTruthy();
-  await branchSelect.selectOption(branchValue!);
-  await enrollDialog.getByLabel('Device kind').selectOption('KDS');
+  await chooseSelectField(branchSelect, branchValue!);
+  await chooseSelectField(
+    enrollDialog.getByRole('combobox', { name: 'Device kind', exact: true }),
+    'KDS'
+  );
 
-  const stationSelect = enrollDialog.getByLabel('KDS station');
+  const stationSelect = enrollDialog.getByRole('combobox', { name: 'KDS station', exact: true });
   await expect(stationSelect).toBeVisible();
-  await expect(stationSelect.locator('option', { hasText: 'Kitchen' })).toHaveCount(1);
+  await expect(
+    (await selectFieldNative(stationSelect)).locator('option', { hasText: 'Kitchen' })
+  ).toHaveCount(1);
   // The empty-state copy must NOT be here: activation left a real station.
   await expect(enrollDialog.getByRole('button', { name: 'Create station' })).toHaveCount(0);
 
@@ -389,7 +425,7 @@ test('the administrator SuperAdmin creates is provisioned a staff profile and is
     'Choose the KDS station this display shows tickets for.'
   );
 
-  await stationSelect.selectOption({ label: 'Kitchen' });
+  await chooseSelectField(stationSelect, { label: 'Kitchen' });
   await expect(enrollDialog.getByRole('alert')).toHaveCount(0);
   await enrollDialog.getByRole('button', { name: 'Enroll this browser' }).click();
 

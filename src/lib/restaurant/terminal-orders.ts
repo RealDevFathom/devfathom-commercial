@@ -1,4 +1,5 @@
 import 'server-only';
+import { recordOwnerPinReauthentication } from './owner-reauthentication';
 
 import { createHash } from 'node:crypto';
 
@@ -10,9 +11,15 @@ import { readJson } from '@/lib/api-json';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { loadBranchCommercialTerms } from './branch-commercial-terms';
+import { evaluateOrderSettlement } from './bills';
 import { reviveCommercialTerms } from './commercial-terms';
 import { CoAuthorizationError } from './co-authorization';
-import { quoteDraftCheckBreakdown } from './draft-check-total';
+import {
+  quoteDraftCheckBreakdown,
+  quoteDraftServiceCharge,
+  type DraftCheckBreakdown,
+} from './draft-check-total';
+import { TaxConfigurationError } from './tax-calculator';
 import { operatorHasCapability } from './checkout-routes';
 import { KitchenTicketError } from './kitchen-tickets';
 import { DELIVERY_CHANNEL_UNAVAILABLE_MESSAGE, orderChannelSchema } from './order-channels';
@@ -26,6 +33,7 @@ import {
 } from './menu-availability';
 import { OrderCommandError, type CommandActor } from './orders';
 import { OrderPricingError } from './order-pricing';
+import { verifyPosComposerProof } from './pos-composer-proof';
 import { OrderInvariantError, OrderTransitionError } from './order-state-machine';
 import { pickEntry, resolveEffectiveEntries, type ResolvedPriceList } from './price-lists';
 import {
@@ -262,6 +270,7 @@ export async function authenticateApprover(
     type: approving.type,
     secret: approving.secret,
     now,
+    approval: { action: 'restaurant.terminal.orderApproval', approverRight: 'coauth:approve' },
   });
   if (!auth.ok) {
     if (auth.reason === 'LOCKED') {
@@ -274,6 +283,9 @@ export async function authenticateApprover(
       };
     }
     return { ok: false, response: json({ error: 'Invalid approving credential.' }, 401) };
+  }
+  if (approving.type === 'PIN') {
+    await recordOwnerPinReauthentication(db, auth.staffProfileId, branchId);
   }
   return { ok: true, staffProfileId: auth.staffProfileId };
 }
@@ -291,7 +303,8 @@ export async function authenticateApprover(
 export function terminalCommandRoute<S extends z.ZodTypeAny>(
   schema: S,
   run: (args: { ctx: TerminalContext; data: z.infer<S>; actor: CommandActor }) => Promise<unknown>,
-  successStatus = 200
+  successStatus = 200,
+  options: { composerProof?: 'REQUIRED' | 'POS_ONLY' } = {}
 ) {
   const parseBody = async (request: Request) => {
     const parsedJson = await readJson(request);
@@ -313,6 +326,24 @@ export function terminalCommandRoute<S extends z.ZodTypeAny>(
 
       const parsed = await parseBody(request);
       if (!parsed.ok) return parsed.response;
+
+      const requiresComposerProof =
+        options.composerProof !== 'POS_ONLY' || ctx.device.kind === 'POS';
+      if (requiresComposerProof) {
+        const composerProof = request.headers.get('x-pos-composer-proof');
+        if (
+          !composerProof ||
+          !verifyPosComposerProof(composerProof, {
+            organizationId: ctx.organizationId,
+            branchId: ctx.device.branchId,
+            deviceId: ctx.device.id,
+            sessionId: ctx.session.id,
+            staffProfileId: operator.staffProfileId,
+          })
+        ) {
+          return json({ error: 'Missing or invalid POS composer proof.' }, 403);
+        }
+      }
 
       const data = parsed.data as unknown;
       const capabilityError = await requireOrderTakingCapability(
@@ -364,7 +395,8 @@ export function orderErrorResponse(err: unknown): NextResponse | null {
       err.reason === 'NOT_CLOSABLE' ||
       err.reason === 'NOTHING_TO_SEND' ||
       err.reason === 'NOTHING_TO_FIRE' ||
-      err.reason === 'PRINT_ROUTE_NOT_FOUND';
+      err.reason === 'PRINT_ROUTE_NOT_FOUND' ||
+      err.reason === 'IDEMPOTENCY_CONFLICT';
     const notFound = err.reason.endsWith('_NOT_FOUND') && err.reason !== 'PRINT_ROUTE_NOT_FOUND';
     const status = notFound ? 404 : conflict ? 409 : 400;
     return json({ error: err.message }, status);
@@ -399,7 +431,7 @@ type PricedItem = {
   modifiers: { priceDelta: Prisma.Decimal }[];
 };
 
-/** Derived subtotal over non-voided items (there is no stored total, C3). */
+/** Derived subtotal over the supplied priced items (there is no stored total, C3). */
 function deriveSubtotal(items: readonly PricedItem[]): Prisma.Decimal {
   return items.reduce((sum, item) => {
     const modifiers = item.modifiers.reduce(
@@ -412,7 +444,7 @@ function deriveSubtotal(items: readonly PricedItem[]): Prisma.Decimal {
 
 /** Order statuses that are still "open on the floor" — everything but the two
  * terminal states. The terminal's open-orders list shows exactly these. */
-const OPEN_ORDER_STATUSES = [
+export const OPEN_ORDER_STATUSES = [
   'DRAFT',
   'OPEN',
   'SENT',
@@ -441,7 +473,9 @@ export async function listOpenOrdersForBranch(db: ScopedDb, branchId: string) {
       serverStaffProfileId: true,
       openedAt: true,
       items: {
-        where: { status: { not: 'VOIDED' } },
+        // List totals and counts describe purchased units, not kitchen remake
+        // workload. Remakes remain visible in the order-detail history below.
+        where: { status: { not: 'VOIDED' }, remakeOfItemId: null },
         select: { unitPrice: true, quantity: true, modifiers: { select: { priceDelta: true } } },
       },
       orderTables: { where: { active: true }, select: { tableId: true } },
@@ -534,34 +568,69 @@ export async function getOrderForBranch(db: ScopedDb, orderId: string, branchId:
       },
       bills: {
         where: { status: { not: 'VOID' } },
-        select: { serviceChargeTotal: true },
+        select: {
+          serviceChargeTotal: true,
+          splitKind: true,
+          lines: { select: { orderItemId: true } },
+        },
       },
-      deliveryFulfillment: { select: { deliveryFeeSnapshot: true } },
+      deliveryFulfillment: { select: { deliveryFeeSnapshot: true, status: true } },
     },
   });
   if (!order) return null;
 
-  const activeItems = order.items.filter((i) => i.status !== 'VOIDED');
+  // Remakes remain part of the operational item history, but are not a new
+  // purchase and therefore must not contribute to guest-facing totals.
+  const purchasedItems = order.items.filter(
+    (item) => item.status !== 'VOIDED' && item.remakeOfItemId === null
+  );
   const at = new Date();
   const terms = reviveCommercialTerms(await loadBranchCommercialTerms(db, order.branchId, at));
-  const quoted = quoteDraftCheckBreakdown({
-    at,
-    lines: activeItems.map((item) => ({
-      id: item.id,
-      unitPrice: item.unitPrice.toString(),
-      quantity: item.quantity,
-      modifierDeltas: item.modifiers.map((modifier) => modifier.priceDelta.toString()),
-    })),
-    serviceChargeRate: order.channel === 'DINE_IN' ? (terms.serviceChargeRate ?? '0') : '0',
-    deliveryFee: (
-      order.deliveryFulfillment?.deliveryFeeSnapshot ?? new Prisma.Decimal(0)
-    ).toString(),
-    ...(terms.profiles.length > 0 ? { profiles: terms.profiles, rules: terms.rules } : {}),
+  // Each live bill freezes service on its own payable (post-comp) basis at its
+  // pinned rate. Items not yet on a live bill still carry the live quoted
+  // service, so a partly cut order shows billed service plus unbilled service.
+  // Fractional bills each cover the whole order, mirroring settlement.
+  const billedItemIds = new Set(
+    order.bills.flatMap((bill) => bill.lines.map((l) => l.orderItemId))
+  );
+  const fractional =
+    order.bills.length > 0 && order.bills.every((bill) => bill.splitKind === 'FRACTIONAL');
+  const unbilledItems = fractional
+    ? []
+    : purchasedItems.filter((item) => !billedItemIds.has(item.id));
+  const toDraftLine = (item: (typeof purchasedItems)[number]) => ({
+    id: item.id,
+    unitPrice: item.unitPrice.toString(),
+    quantity: item.quantity,
+    modifierDeltas: item.modifiers.map((modifier) => modifier.priceDelta.toString()),
   });
+  const serviceChargeRate = order.channel === 'DINE_IN' ? (terms.serviceChargeRate ?? '0') : '0';
+  const deliveryFee = money(
+    order.deliveryFulfillment?.deliveryFeeSnapshot ?? new Prisma.Decimal(0)
+  );
+  let quoted: DraftCheckBreakdown | null = null;
+  try {
+    quoted = quoteDraftCheckBreakdown({
+      at,
+      lines: purchasedItems.map(toDraftLine),
+      serviceChargeRate,
+      deliveryFee,
+      profiles: terms.profiles,
+      rules: terms.rules,
+    });
+  } catch (error) {
+    // An unavailable tax estimate must not prevent the terminal reading an existing order.
+    if (!(error instanceof TaxConfigurationError)) throw error;
+  }
   const billedServiceCharge = order.bills.reduce(
     (total, bill) => total.plus(bill.serviceChargeTotal),
     new Prisma.Decimal(0)
   );
+  const unbilledServiceCharge =
+    order.bills.length === 0 && quoted
+      ? quoted.serviceCharge
+      : quoteDraftServiceCharge(unbilledItems.map(toDraftLine), serviceChargeRate);
+  const settlement = order.deliveryFulfillment ? await evaluateOrderSettlement(db, order.id) : null;
   return {
     id: order.id,
     branchId: order.branchId,
@@ -569,6 +638,8 @@ export async function getOrderForBranch(db: ScopedDb, orderId: string, branchId:
     businessDate: order.businessDate.toISOString().slice(0, 10),
     status: order.status,
     channel: order.channel,
+    deliveryStatus: order.deliveryFulfillment?.status ?? null,
+    settled: settlement?.settled ?? false,
     coverCount: order.coverCount,
     sectionId: order.sectionId,
     serverStaffProfileId: order.serverStaffProfileId,
@@ -610,10 +681,13 @@ export async function getOrderForBranch(db: ScopedDb, orderId: string, branchId:
       items: ticket.items,
     })),
     totals: {
-      subtotal: money(deriveSubtotal(activeItems)),
-      tax: quoted.tax,
-      serviceCharge: order.bills.length > 0 ? money(billedServiceCharge) : quoted.serviceCharge,
-      deliveryFee: money(order.deliveryFulfillment?.deliveryFeeSnapshot ?? new Prisma.Decimal(0)),
+      subtotal: money(deriveSubtotal(purchasedItems)),
+      tax: quoted?.tax ?? null,
+      serviceCharge:
+        order.bills.length > 0
+          ? money(billedServiceCharge.plus(unbilledServiceCharge))
+          : unbilledServiceCharge,
+      deliveryFee,
     },
   };
 }
@@ -678,7 +752,9 @@ export async function resolveTerminalEffectiveMenu(
         where: {
           branchId: input.branchId,
           status: 'PUBLISHED',
-          channels: { has: input.channel },
+          // An empty channel set means "every operational channel" (see
+          // `channelPublished`), so it must resolve for any requested channel.
+          OR: [{ channels: { has: input.channel } }, { channels: { isEmpty: true } }],
         },
         orderBy: [{ publishedAt: 'desc' }, { createdAt: 'desc' }],
         select: publicationSelect,

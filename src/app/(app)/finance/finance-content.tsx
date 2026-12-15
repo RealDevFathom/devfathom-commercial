@@ -1,6 +1,9 @@
 'use client';
 
-import { memo, useCallback, useMemo, useState } from 'react';
+import { browserUuid } from '@/lib/browser-uuid';
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
+import { memo, useCallback, useId, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import {
   DollarSign,
@@ -21,13 +24,16 @@ import {
   Wallet,
 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
+import { StatusPill } from '@/components/ui/status-pill';
 import { Skeleton } from '@/components/ui/skeleton';
 import { PageHeader } from '@/components/ui/page-header';
 import { Stat } from '@/components/ui/stat';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
-import { format } from 'date-fns';
+import { financeCsvCell } from './finance-csv';
+import { useWorkspaceTimeZone } from '@/components/entitlements-provider';
+import { workspaceDateRange, workspaceToday, formatWorkspaceDate } from '@/lib/timezone';
 import { moneyListLabel, baseEquivalentLabel, moneyLabel } from '@/lib/finance/currency';
 import { InvoicesTab } from './invoices-tab';
 import { InvoiceManagePanel } from '@/components/finance/invoice-manage-panel';
@@ -118,6 +124,21 @@ export function FinanceContent() {
         )
       )}
 
+      {!!summary.data?.unsupported.length && (
+        <Card>
+          <CardContent className="space-y-2 p-4">
+            <StatusPill status="Interval not supported" tone="warning" />
+            <p className="text-sm text-text-body">Excluded from expense projections</p>
+            <ul className="list-disc pl-5 text-sm text-foreground">
+              {summary.data.unsupported.map((charge) => (
+                <li key={charge.id}>
+                  {charge.name} ({charge.interval})
+                </li>
+              ))}
+            </ul>
+          </CardContent>
+        </Card>
+      )}
       {/* Tabs */}
       <Tabs defaultValue="transactions" className="space-y-5">
         <TabsList>
@@ -191,6 +212,9 @@ type TransactionData = {
   category: string | null;
   description: string;
   date: Date;
+  // DEV-166: set when an invoice payment posted this income; it changes only
+  // through that payment, so the row offers no edit or delete.
+  paymentId?: string | null;
   project: { id: string; name: string } | null;
   client: { id: string; name: string } | null;
 };
@@ -204,6 +228,8 @@ function TransactionsTab({
 }) {
   const utils = trpc.useUtils();
   const [showAdd, setShowAdd] = useState(false);
+  const addTransactionTrigger = useRef<HTMLButtonElement>(null);
+  const timeZone = useWorkspaceTimeZone();
   const [filter, setFilter] = useState<'ALL' | 'INCOME' | 'EXPENSE'>('ALL');
 
   const invalidateFinance = useCallback(() => {
@@ -218,10 +244,18 @@ function TransactionsTab({
 
   // IMP-FIN-06: export the currently-filtered transactions to CSV.
   const exportCsv = useCallback(() => {
-    const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const header = ['Date', 'Type', 'Amount', 'Currency', 'Category', 'Description', 'Project', 'Client'];
+    const header = [
+      'Date',
+      'Type',
+      'Amount',
+      'Currency',
+      'Category',
+      'Description',
+      'Project',
+      'Client',
+    ];
     const rows = filtered.map((t) => [
-      format(new Date(t.date), 'yyyy-MM-dd'),
+      workspaceToday(timeZone, new Date(t.date)),
       t.type,
       Number(t.amount),
       t.currency,
@@ -230,14 +264,14 @@ function TransactionsTab({
       t.project?.name ?? '',
       t.client?.name ?? '',
     ]);
-    const csv = [header, ...rows].map((r) => r.map(esc).join(',')).join('\r\n');
+    const csv = [header, ...rows].map((r) => r.map(financeCsvCell).join(',')).join('\r\n');
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
     const a = document.createElement('a');
     a.href = url;
-    a.download = `transactions-${format(new Date(), 'yyyy-MM-dd')}.csv`;
+    a.download = `transactions-${workspaceToday(timeZone)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-  }, [filtered]);
+  }, [filtered, timeZone]);
 
   return (
     <div className="space-y-4">
@@ -269,8 +303,9 @@ function TransactionsTab({
             Export CSV
           </button>
           <button
+            ref={addTransactionTrigger}
             onClick={() => setShowAdd(true)}
-            className="flex items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-white transition-all hover:bg-[#0C2E2C] active:scale-[0.98]"
+            className="flex items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground transition-all hover:bg-primary-hover active:scale-[0.98]"
           >
             <Plus className="h-3.5 w-3.5" />
             Add Transaction
@@ -278,7 +313,15 @@ function TransactionsTab({
         </div>
       </div>
 
-      {showAdd && <AddTransactionForm onClose={() => setShowAdd(false)} />}
+      {showAdd && (
+        <AddTransactionForm
+          onDismiss={() => {
+            setShowAdd(false);
+            addTransactionTrigger.current?.focus();
+          }}
+          onSaved={() => setShowAdd(false)}
+        />
+      )}
 
       <Card className="border-border/60">
         <CardContent className="p-0">
@@ -316,7 +359,9 @@ const TransactionRow = memo(function TransactionRow({
   t: TransactionData;
   onInvalidate: () => void;
 }) {
+  const dateId = useId();
   const [isEditing, setIsEditing] = useState(false);
+  const timeZone = useWorkspaceTimeZone();
   const [eDesc, setEDesc] = useState('');
   const [eAmount, setEAmount] = useState('');
   const [eDate, setEDate] = useState('');
@@ -355,7 +400,11 @@ const TransactionRow = memo(function TransactionRow({
             />
           </div>
           <div>
+            <label htmlFor={dateId} className="sr-only">
+              Date
+            </label>
             <input
+              id={dateId}
               type="date"
               value={eDate}
               onChange={(e) => setEDate(e.target.value)}
@@ -365,7 +414,8 @@ const TransactionRow = memo(function TransactionRow({
         </div>
         {t.type === 'EXPENSE' && (
           <div className="mt-2">
-            <select
+            <StudioSelect
+              aria-label="Category"
               value={eCategory}
               onChange={(e) => setECategory(e.target.value)}
               className="rounded-lg border border-border bg-background px-2 py-1 text-xs text-foreground focus:border-primary focus:outline-none"
@@ -376,7 +426,7 @@ const TransactionRow = memo(function TransactionRow({
                   {v}
                 </option>
               ))}
-            </select>
+            </StudioSelect>
           </div>
         )}
         <div className="flex justify-end gap-2 mt-2">
@@ -393,13 +443,16 @@ const TransactionRow = memo(function TransactionRow({
                   id: t.id,
                   description: eDesc.trim(),
                   amount: parseFloat(eAmount),
-                  date: new Date(eDate),
+                  date:
+                    eDate === workspaceToday(timeZone, new Date(t.date))
+                      ? new Date(t.date)
+                      : workspaceDateRange(eDate, eDate, timeZone).from,
                   category: t.type === 'EXPENSE' && eCategory ? (eCategory as 'SALARIES') : null,
                 });
               }
             }}
             disabled={!eDesc.trim() || !eAmount || updateTransaction.isPending}
-            className="flex items-center gap-1 rounded-lg bg-primary px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#0C2E2C] disabled:opacity-40 transition-colors"
+            className="flex items-center gap-1 rounded-lg bg-primary px-3 py-1 text-[11px] font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-40 transition-colors"
           >
             {updateTransaction.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : null} Save
           </button>
@@ -428,10 +481,11 @@ const TransactionRow = memo(function TransactionRow({
           {t.category ? categoryLabels[t.category] || t.category : ''}
           {t.project ? ` · ${t.project.name}` : ''}
           {t.client ? ` · ${t.client.name}` : ''}
+          {t.paymentId ? ' · Invoice payment' : ''}
         </p>
       </div>
       <span className="text-xs text-muted-foreground shrink-0 hidden sm:block">
-        {format(new Date(t.date), 'MMM d, yyyy')}
+        {formatWorkspaceDate(t.date, timeZone)}
       </span>
       <span
         className={cn(
@@ -441,25 +495,30 @@ const TransactionRow = memo(function TransactionRow({
       >
         {t.type === 'INCOME' ? '+' : '-'}${Number(t.amount).toLocaleString()}
       </span>
-      <button
-        onClick={() => {
-          setEDesc(t.description);
-          setEAmount(String(Number(t.amount)));
-          setEDate(format(new Date(t.date), 'yyyy-MM-dd'));
-          setECategory(t.category || '');
-          setIsEditing(true);
-        }}
-        className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground/0 group-hover:text-muted-foreground hover:!bg-secondary hover:!text-foreground transition-all shrink-0"
-        title="Edit"
-      >
-        <Pencil className="h-3.5 w-3.5" />
-      </button>
-      <button
-        onClick={() => deleteTransaction.mutate({ id: t.id })}
-        className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground/0 group-hover:text-muted-foreground hover:!text-red-500 hover:!bg-red-500/10 transition-all shrink-0"
-      >
-        <Trash2 className="h-3.5 w-3.5" />
-      </button>
+      {!t.paymentId && (
+        <>
+          <button
+            onClick={() => {
+              setEDesc(t.description);
+              setEAmount(String(Number(t.amount)));
+              setEDate(workspaceToday(timeZone, new Date(t.date)));
+              setECategory(t.category || '');
+              setIsEditing(true);
+            }}
+            className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground/0 group-hover:text-muted-foreground hover:!bg-secondary hover:!text-foreground transition-all shrink-0"
+            title="Edit"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+          </button>
+          <button
+            aria-label={`Delete transaction: ${t.description}`}
+            onClick={() => deleteTransaction.mutate({ id: t.id })}
+            className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground/0 group-hover:text-muted-foreground focus-visible:text-destructive hover:!text-red-500 hover:!bg-red-500/10 transition-all shrink-0"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </>
+      )}
     </div>
   );
 });
@@ -471,7 +530,15 @@ const MAX_MONEY = 9_999_999_999.99;
 /* ============================================
    Add Transaction Form
    ============================================ */
-function AddTransactionForm({ onClose }: { onClose: () => void }) {
+function AddTransactionForm({
+  onDismiss,
+  onSaved,
+}: {
+  onDismiss: () => void;
+  onSaved: () => void;
+}) {
+  const fieldId = useId();
+  const timeZone = useWorkspaceTimeZone();
   const utils = trpc.useUtils();
   const { data: projects } = trpc.projects.getAll.useQuery();
   const { data: clients } = trpc.clients.getAll.useQuery();
@@ -480,7 +547,7 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
     onSuccess: () => {
       utils.finance.getTransactions.invalidate();
       utils.finance.getFinancialSummary.invalidate();
-      onClose();
+      onSaved();
     },
   });
 
@@ -490,7 +557,7 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
   const [category, setCategory] = useState('');
   const [projectId, setProjectId] = useState('');
   const [clientId, setClientId] = useState('');
-  const [date, setDate] = useState(format(new Date(), 'yyyy-MM-dd'));
+  const [date, setDate] = useState(workspaceToday(timeZone));
 
   // Mirrors the Decimal(12,2) ceiling enforced server-side so we flag oversized
   // amounts inline instead of letting the request fail at the DB layer.
@@ -506,7 +573,7 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
       category: type === 'EXPENSE' && category ? (category as 'SALARIES') : undefined,
       projectId: projectId || undefined,
       clientId: clientId || undefined,
-      date: new Date(date),
+      date: workspaceDateRange(date, date, timeZone).from,
     });
   };
 
@@ -515,7 +582,11 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
       <CardContent className="p-5 space-y-4">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold text-foreground">New Transaction</h3>
-          <button onClick={onClose} className="text-muted-foreground hover:text-foreground">
+          <button
+            aria-label="Close new transaction"
+            onClick={onDismiss}
+            className="text-muted-foreground hover:text-foreground"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -525,13 +596,15 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
           {(['INCOME', 'EXPENSE'] as const).map((t) => (
             <button
               key={t}
+              type="button"
+              aria-pressed={type === t}
               onClick={() => setType(t)}
               className={cn(
-                'flex-1 py-2 text-xs font-medium transition-colors',
+                'flex-1 py-2 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring',
                 type === t
                   ? t === 'INCOME'
-                    ? 'bg-emerald-500 text-white'
-                    : 'bg-red-500 text-white'
+                    ? 'bg-success/10 font-semibold text-success'
+                    : 'bg-destructive/10 font-semibold text-destructive'
                   : 'bg-card text-muted-foreground hover:text-foreground'
               )}
             >
@@ -542,8 +615,14 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Amount *</label>
+            <label
+              htmlFor={`${fieldId}-amount`}
+              className="block text-xs font-medium text-foreground mb-1"
+            >
+              Amount *
+            </label>
             <input
+              id={`${fieldId}-amount`}
               type="number"
               step="0.01"
               min="0"
@@ -563,8 +642,14 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
             )}
           </div>
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Date</label>
+            <label
+              htmlFor={`${fieldId}-date`}
+              className="block text-xs font-medium text-foreground mb-1"
+            >
+              Date
+            </label>
             <input
+              id={`${fieldId}-date`}
               type="date"
               value={date}
               onChange={(e) => setDate(e.target.value)}
@@ -574,8 +659,14 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-foreground mb-1">Description *</label>
+          <label
+            htmlFor={`${fieldId}-description`}
+            className="block text-xs font-medium text-foreground mb-1"
+          >
+            Description *
+          </label>
           <input
+            id={`${fieldId}-description`}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="Payment for..."
@@ -586,8 +677,14 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {type === 'EXPENSE' && (
             <div>
-              <label className="block text-xs font-medium text-foreground mb-1">Category</label>
-              <select
+              <label
+                htmlFor={`${fieldId}-category`}
+                className="block text-xs font-medium text-foreground mb-1"
+              >
+                Category
+              </label>
+              <StudioSelect
+                id={`${fieldId}-category`}
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
                 className="w-full rounded-xl border border-border bg-background px-2 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -598,12 +695,18 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
                     {v}
                   </option>
                 ))}
-              </select>
+              </StudioSelect>
             </div>
           )}
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Project</label>
-            <select
+            <label
+              htmlFor={`${fieldId}-project`}
+              className="block text-xs font-medium text-foreground mb-1"
+            >
+              Project
+            </label>
+            <StudioSelect
+              id={`${fieldId}-project`}
               value={projectId}
               onChange={(e) => setProjectId(e.target.value)}
               className="w-full rounded-xl border border-border bg-background px-2 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -614,11 +717,17 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
                   {p.name}
                 </option>
               ))}
-            </select>
+            </StudioSelect>
           </div>
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Client</label>
-            <select
+            <label
+              htmlFor={`${fieldId}-client`}
+              className="block text-xs font-medium text-foreground mb-1"
+            >
+              Client
+            </label>
+            <StudioSelect
+              id={`${fieldId}-client`}
               value={clientId}
               onChange={(e) => setClientId(e.target.value)}
               className="w-full rounded-xl border border-border bg-background px-2 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -629,7 +738,7 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
                   {c.name}
                 </option>
               ))}
-            </select>
+            </StudioSelect>
           </div>
         </div>
 
@@ -639,7 +748,7 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
 
         <div className="flex justify-end gap-2 pt-1">
           <button
-            onClick={onClose}
+            onClick={onDismiss}
             className="rounded-xl px-4 py-2 text-xs font-medium text-muted-foreground hover:text-foreground"
           >
             Cancel
@@ -649,7 +758,7 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
             disabled={
               !amount || !description.trim() || amountTooLarge || createTransaction.isPending
             }
-            className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-[#0C2E2C] disabled:opacity-40 transition-colors"
+            className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-40 transition-colors"
           >
             {createTransaction.isPending ? (
               <>
@@ -670,17 +779,23 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
    Recurring Expenses Tab
    ============================================ */
 function RecurringTab() {
+  const fieldId = useId();
+  const timeZone = useWorkspaceTimeZone();
   const utils = trpc.useUtils();
   // Query lives here so it only fires when the Recurring tab mounts.
   const { data, isLoading } = trpc.finance.getRecurringExpenses.useQuery();
   const [showAdd, setShowAdd] = useState(false);
 
   const deleteRecurring = trpc.finance.deleteRecurringExpense.useMutation({
-    onSuccess: () => utils.finance.getRecurringExpenses.invalidate(),
+    onSuccess: () => {
+      utils.finance.getRecurringExpenses.invalidate();
+      utils.finance.getFinancialSummary.invalidate();
+    },
   });
   const createRecurring = trpc.finance.createRecurringExpense.useMutation({
     onSuccess: () => {
       utils.finance.getRecurringExpenses.invalidate();
+      utils.finance.getFinancialSummary.invalidate();
       setShowAdd(false);
     },
   });
@@ -695,7 +810,9 @@ function RecurringTab() {
       setPostResult(
         r.posted > 0
           ? `Posted ${r.posted} transaction${r.posted === 1 ? '' : 's'} from due cycles.`
-          : 'Nothing due — all subscriptions are up to date.'
+          : r.unsupported.length
+            ? null
+            : 'Nothing due — all subscriptions are up to date.'
       );
     },
   });
@@ -715,7 +832,7 @@ function RecurringTab() {
       amount: parseFloat(amount),
       category: category as 'SUBSCRIPTIONS',
       interval,
-      nextDueDate: new Date(nextDueDate),
+      nextDueDate: workspaceDateRange(nextDueDate, nextDueDate, timeZone).from,
       vendorName: vendorName.trim() || undefined,
     });
   };
@@ -735,7 +852,7 @@ function RecurringTab() {
           </button>
           <button
             onClick={() => setShowAdd(true)}
-            className="flex items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-white transition-all hover:bg-[#0C2E2C] active:scale-[0.98]"
+            className="flex items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground transition-all hover:bg-primary-hover active:scale-[0.98]"
           >
             <Plus className="h-3.5 w-3.5" /> Add Recurring
           </button>
@@ -743,11 +860,30 @@ function RecurringTab() {
       </div>
 
       {postResult && (
-        <p className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-600 dark:text-emerald-400">
+        <p
+          role="status"
+          className="rounded-lg border border-border-subtle bg-card px-3 py-2 text-xs text-success"
+        >
           {postResult}
         </p>
       )}
 
+      {!!postDue.data?.unsupported.length && (
+        <Card role="status">
+          <CardContent className="space-y-2 p-4 text-sm text-foreground">
+            <p>
+              {postDue.data.unsupported.length} charge
+              {postDue.data.unsupported.length === 1 ? '' : 's'} not posted: their billing interval
+              is not monthly, quarterly or yearly. Delete and add them again with one of those.
+            </p>
+            <ul className="list-disc pl-5">
+              {postDue.data.unsupported.map((charge) => (
+                <li key={charge.id}>{charge.name}</li>
+              ))}
+            </ul>
+          </CardContent>
+        </Card>
+      )}
       {/* IMP-FIN-03: budget vs. actuals rollup for budgeted projects. */}
       {budgetQ.data && budgetQ.data.length > 0 && (
         <Card className="border-border/60">
@@ -764,13 +900,24 @@ function RecurringTab() {
                         b.overBudget ? 'text-red-500 font-semibold' : 'text-muted-foreground'
                       )}
                     >
-                      {b.totalSpent.toLocaleString()} / {b.budget.toLocaleString()} ({b.pct}%)
+                      {/* Spend stays per currency; currencies are never added (N9.4). */}
+                      {b.spent.length > 0
+                        ? b.spent
+                            .map((s) => `${moneyLabel(s.amount, s.currency)} (${s.pct}%)`)
+                            .join(' · ')
+                        : '0 (0%)'}{' '}
+                      of {b.budget.toLocaleString()}
                     </span>
                   </div>
                   <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-secondary">
                     <div
-                      className={cn('h-full rounded-full', b.overBudget ? 'bg-red-500' : 'bg-primary')}
-                      style={{ width: `${Math.min(100, b.pct)}%` }}
+                      className={cn(
+                        'h-full rounded-full',
+                        b.overBudget ? 'bg-red-500' : 'bg-primary'
+                      )}
+                      style={{
+                        width: `${Math.min(100, b.pct ?? Math.max(0, ...b.spent.map((s) => s.pct)))}%`,
+                      }}
                     />
                   </div>
                 </div>
@@ -786,6 +933,7 @@ function RecurringTab() {
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-foreground">New Recurring Expense</h3>
               <button
+                aria-label="Close new recurring expense"
                 onClick={() => setShowAdd(false)}
                 className="text-muted-foreground hover:text-foreground"
               >
@@ -794,8 +942,14 @@ function RecurringTab() {
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Name *</label>
+                <label
+                  htmlFor={`${fieldId}-name`}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Name *
+                </label>
                 <input
+                  id={`${fieldId}-name`}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="e.g. AWS Cloud Services"
@@ -803,8 +957,14 @@ function RecurringTab() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Vendor</label>
+                <label
+                  htmlFor={`${fieldId}-vendor`}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Vendor
+                </label>
                 <input
+                  id={`${fieldId}-vendor`}
                   value={vendorName}
                   onChange={(e) => setVendorName(e.target.value)}
                   placeholder="e.g. Amazon"
@@ -814,8 +974,14 @@ function RecurringTab() {
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Amount *</label>
+                <label
+                  htmlFor={`${fieldId}-amount`}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Amount *
+                </label>
                 <input
+                  id={`${fieldId}-amount`}
                   type="number"
                   step="0.01"
                   value={amount}
@@ -825,8 +991,14 @@ function RecurringTab() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Category</label>
-                <select
+                <label
+                  htmlFor={`${fieldId}-category`}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Category
+                </label>
+                <StudioSelect
+                  id={`${fieldId}-category`}
                   value={category}
                   onChange={(e) => setCategory(e.target.value)}
                   className="w-full rounded-xl border border-border bg-background px-2 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -836,11 +1008,17 @@ function RecurringTab() {
                       {v}
                     </option>
                   ))}
-                </select>
+                </StudioSelect>
               </div>
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Interval</label>
-                <select
+                <label
+                  htmlFor={`${fieldId}-interval`}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Interval
+                </label>
+                <StudioSelect
+                  id={`${fieldId}-interval`}
                   value={interval}
                   onChange={(e) => setInterval(e.target.value)}
                   className="w-full rounded-xl border border-border bg-background px-2 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -848,11 +1026,17 @@ function RecurringTab() {
                   <option value="monthly">Monthly</option>
                   <option value="quarterly">Quarterly</option>
                   <option value="yearly">Yearly</option>
-                </select>
+                </StudioSelect>
               </div>
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Next Due *</label>
+                <label
+                  htmlFor={`${fieldId}-next-due`}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Next Due *
+                </label>
                 <input
+                  id={`${fieldId}-next-due`}
                   type="date"
                   value={nextDueDate}
                   onChange={(e) => setNextDueDate(e.target.value)}
@@ -870,7 +1054,7 @@ function RecurringTab() {
               <button
                 onClick={handleCreate}
                 disabled={!name.trim() || !amount || !nextDueDate || createRecurring.isPending}
-                className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-[#0C2E2C] disabled:opacity-40 transition-colors"
+                className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-40 transition-colors"
               >
                 {createRecurring.isPending ? (
                   <>
@@ -909,7 +1093,12 @@ function RecurringTab() {
                       <p className="text-sm font-medium text-foreground">{exp.name}</p>
                       <p className="text-xs text-muted-foreground">
                         {exp.vendorName ? `${exp.vendorName} · ` : ''}
-                        {exp.interval} &middot; {categoryLabels[exp.category] || exp.category}
+                        {exp.intervalLabel === 'Interval not supported' ? (
+                          <StatusPill status={exp.intervalLabel} tone="warning" />
+                        ) : (
+                          exp.intervalLabel
+                        )}{' '}
+                        &middot; {categoryLabels[exp.category] || exp.category}
                       </p>
                     </div>
                   </div>
@@ -919,7 +1108,7 @@ function RecurringTab() {
                         ${Number(exp.amount).toLocaleString()}
                       </p>
                       <p className="text-xs text-muted-foreground">
-                        Next: {format(new Date(exp.nextDueDate), 'MMM d')}
+                        Next: {formatWorkspaceDate(exp.nextDueDate, timeZone)}
                       </p>
                     </div>
                     <button
@@ -990,6 +1179,11 @@ function InvoicePaymentsPanel() {
     utils.finance.getFinancialSummary.invalidate();
   }, [utils]);
 
+  const invalidatePayment = useCallback(() => {
+    invalidate();
+    utils.finance.getTransactions.invalidate();
+  }, [invalidate, utils]);
+
   const [overdueMsg, setOverdueMsg] = useState<string | null>(null);
   const markOverdue = trpc.finance.markOverdueInvoices.useMutation({
     onSuccess: (r) => {
@@ -1038,7 +1232,7 @@ function InvoicePaymentsPanel() {
         </div>
 
         {overdueMsg && (
-          <p className="border-b border-border/60 bg-amber-500/10 px-6 py-2.5 text-xs text-amber-600 dark:text-amber-400">
+          <p className="border-b border-border/60 bg-warning/10 px-6 py-2.5 text-xs text-warning">
             {overdueMsg}
           </p>
         )}
@@ -1060,7 +1254,7 @@ function InvoicePaymentsPanel() {
         ) : (
           <div className="divide-y divide-border/60">
             {payable.map((inv) => (
-              <InvoicePaymentRow key={inv.id} inv={inv} onInvalidate={invalidate} />
+              <InvoicePaymentRow key={inv.id} inv={inv} onInvalidate={invalidatePayment} />
             ))}
           </div>
         )}
@@ -1102,10 +1296,10 @@ const InvoicePaymentRow = memo(function InvoicePaymentRow({
           className={cn(
             'inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium',
             isOverdue
-              ? 'bg-red-500/10 text-red-500'
+              ? 'bg-destructive/10 text-destructive'
               : isPaid
-                ? 'bg-emerald-500/10 text-emerald-500'
-                : 'bg-blue-500/10 text-blue-500'
+                ? 'bg-success/10 text-success'
+                : 'bg-muted text-foreground'
           )}
         >
           {isOverdue && <AlertTriangle className="h-3 w-3" />}
@@ -1118,7 +1312,7 @@ const InvoicePaymentRow = memo(function InvoicePaymentRow({
           <p
             className={cn(
               'text-sm font-semibold tabular-nums',
-              fullyPaid ? 'text-emerald-500' : isOverdue ? 'text-red-500' : 'text-foreground'
+              fullyPaid ? 'text-success' : isOverdue ? 'text-destructive' : 'text-foreground'
             )}
           >
             {fullyPaid ? 'Paid in full' : `${moneyLabel(inv.balance, inv.currency)} due`}
@@ -1182,9 +1376,9 @@ function PaymentStat({
         className={cn(
           'mt-0.5 text-sm font-semibold tabular-nums',
           tone === 'emerald'
-            ? 'text-emerald-500'
+            ? 'text-success'
             : tone === 'red'
-              ? 'text-red-500'
+              ? 'text-destructive'
               : 'text-foreground'
         )}
       >
@@ -1195,11 +1389,12 @@ function PaymentStat({
 }
 
 function PaymentLine({ p, onInvalidate }: { p: PaymentItem; onInvalidate: () => void }) {
+  const timeZone = useWorkspaceTimeZone();
   const deletePayment = trpc.finance.deletePayment.useMutation({ onSuccess: onInvalidate });
   return (
     <div className="group flex items-center gap-3 rounded-lg border border-border/60 bg-background px-3 py-2">
-      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10">
-        <ArrowDownLeft className="h-3.5 w-3.5 text-emerald-500" />
+      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-success/10">
+        <ArrowDownLeft className="h-3.5 w-3.5 text-success" />
       </div>
       <div className="min-w-0 flex-1">
         <p className="text-sm font-medium text-foreground tabular-nums">
@@ -1211,12 +1406,12 @@ function PaymentLine({ p, onInvalidate }: { p: PaymentItem; onInvalidate: () => 
         {p.note && <p className="truncate text-xs text-muted-foreground">{p.note}</p>}
       </div>
       <span className="shrink-0 text-xs text-muted-foreground">
-        {format(new Date(p.paidAt), 'MMM d, yyyy')}
+        {formatWorkspaceDate(p.paidAt, timeZone)}
       </span>
       <button
         onClick={() => deletePayment.mutate({ id: p.id })}
         disabled={deletePayment.isPending}
-        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/0 transition-all hover:!bg-red-500/10 hover:!text-red-500 group-hover:text-muted-foreground disabled:opacity-50"
+        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
         title="Delete payment"
       >
         {deletePayment.isPending ? (
@@ -1243,7 +1438,17 @@ function AddPaymentForm({
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState('');
   const [note, setNote] = useState('');
-  const [paidAt, setPaidAt] = useState(format(new Date(), 'yyyy-MM-dd'));
+  const fieldId = useId();
+  const timeZone = useWorkspaceTimeZone();
+  const [paidAt, setPaidAt] = useState(() => workspaceToday(timeZone));
+  // One key per payment attempt: resending an unchanged form (a retry after a lost
+  // response, a double click) reuses it so the server records the payment once.
+  // Any edit, or a recorded payment, starts a new attempt.
+  const [idempotencyKey, setIdempotencyKey] = useState(() => browserUuid());
+  const edit = (setter: (value: string) => void) => (value: string) => {
+    setter(value);
+    setIdempotencyKey(browserUuid());
+  };
 
   const addPayment = trpc.finance.addPayment.useMutation({
     onSuccess: () => {
@@ -1251,11 +1456,13 @@ function AddPaymentForm({
       setAmount('');
       setMethod('');
       setNote('');
+      setIdempotencyKey(browserUuid());
     },
   });
 
   const amountNum = parseFloat(amount);
-  const amountValid = amount !== '' && amountNum > 0 && amountNum <= MAX_MONEY;
+  const wholeCents = /^\d+(\.\d{1,2})?$/.test(amount.trim());
+  const amountValid = amount !== '' && wholeCents && amountNum > 0 && amountNum <= MAX_MONEY;
   // Flag overpayment client-side using the same half-cent tolerance the server uses.
   const overpay = amountValid && amountNum > balance + PAYMENT_EPSILON;
 
@@ -1266,7 +1473,8 @@ function AddPaymentForm({
       amount: amountNum,
       method: method.trim() || undefined,
       note: note.trim() || undefined,
-      paidAt: paidAt ? new Date(paidAt) : undefined,
+      paidAt: paidAt ? workspaceDateRange(paidAt, paidAt, timeZone).from : undefined,
+      idempotencyKey,
     });
   };
 
@@ -1278,40 +1486,56 @@ function AddPaymentForm({
       </div>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <div>
-          <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
+          <label
+            htmlFor={`${fieldId}-amount`}
+            className="mb-1 block text-[11px] font-medium text-muted-foreground"
+          >
             Amount ({currency}) *
           </label>
           <input
+            id={`${fieldId}-amount`}
             type="number"
             step="0.01"
             min="0"
             max={MAX_MONEY}
             value={amount}
-            onChange={(e) => setAmount(e.target.value)}
+            onChange={(e) => edit(setAmount)(e.target.value)}
             placeholder="0.00"
             className={cn(
               'w-full rounded-lg border bg-background px-2.5 py-1.5 text-right text-sm text-foreground focus:outline-none focus:ring-2',
               overpay
-                ? 'border-red-500 focus:border-red-500 focus:ring-red-500/20'
+                ? 'border-destructive focus:border-destructive focus:ring-destructive/20'
                 : 'border-border focus:border-primary focus:ring-primary/20'
             )}
           />
         </div>
         <div>
-          <label className="mb-1 block text-[11px] font-medium text-muted-foreground">Method</label>
+          <label
+            htmlFor={`${fieldId}-method`}
+            className="mb-1 block text-[11px] font-medium text-muted-foreground"
+          >
+            Method
+          </label>
           <input
+            id={`${fieldId}-method`}
             value={method}
-            onChange={(e) => setMethod(e.target.value)}
+            onChange={(e) => edit(setMethod)(e.target.value)}
             placeholder="Bank transfer"
             className="w-full rounded-lg border border-border bg-background px-2.5 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
           />
         </div>
         <div>
-          <label className="mb-1 block text-[11px] font-medium text-muted-foreground">Date</label>
+          <label
+            htmlFor={`${fieldId}-date`}
+            className="mb-1 block text-[11px] font-medium text-muted-foreground"
+          >
+            Date
+          </label>
           <input
+            id={`${fieldId}-date`}
             type="date"
             value={paidAt}
-            onChange={(e) => setPaidAt(e.target.value)}
+            onChange={(e) => edit(setPaidAt)(e.target.value)}
             className="w-full rounded-lg border border-border bg-background px-2 py-1.5 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
           />
         </div>
@@ -1319,7 +1543,7 @@ function AddPaymentForm({
           <button
             onClick={submit}
             disabled={!amountValid || overpay || addPayment.isPending}
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#0C2E2C] disabled:opacity-40"
+            className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary-hover disabled:opacity-40"
           >
             {addPayment.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
             Add
@@ -1329,18 +1553,21 @@ function AddPaymentForm({
       <div className="mt-2">
         <input
           value={note}
-          onChange={(e) => setNote(e.target.value)}
+          onChange={(e) => edit(setNote)(e.target.value)}
           placeholder="Note (optional)"
           className="w-full rounded-lg border border-border bg-background px-2.5 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
         />
       </div>
+      {amount !== '' && !wholeCents && (
+        <p className="mt-1.5 text-xs text-destructive">Enter the amount in whole cents.</p>
+      )}
       {overpay && (
-        <p className="mt-1.5 text-xs text-red-500">
+        <p className="mt-1.5 text-xs text-destructive">
           Amount exceeds the {moneyLabel(balance, currency)} balance.
         </p>
       )}
       {addPayment.error && (
-        <p className="mt-1.5 text-xs text-red-500">{addPayment.error.message}</p>
+        <p className="mt-1.5 text-xs text-destructive">{addPayment.error.message}</p>
       )}
     </div>
   );

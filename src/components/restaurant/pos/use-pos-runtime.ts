@@ -32,7 +32,12 @@ import type { OperatorSwitch } from './operator-switch';
 import type { Input } from '@/components/ui/input';
 import type { StatusPill } from '@/components/ui/status-pill';
 import type { RefundPanel } from './refund-panel';
-import type { OrderTicketPanel, OrderDetail, VoidItemInput } from './order-ticket-panel';
+import {
+  canCloseDeliveredOrder,
+  type OrderTicketPanel,
+  type OrderDetail,
+  type VoidItemInput,
+} from './order-ticket-panel';
 import { type OrderChannel } from '@/lib/restaurant/order-channels';
 import {
   createIndexedDbDriver,
@@ -40,7 +45,13 @@ import {
   isPosStoreSupported,
   type PosCatalogSnapshot,
 } from '@/lib/restaurant/pos-client-store';
-import { countQueuedCommands, type PosQueueSnapshot } from '@/lib/restaurant/pos-command-queue';
+import {
+  composerProofNeedsRenewal,
+  countQueuedCommands,
+  type PosDraftReview,
+  type PosQueueSnapshot,
+  type PosQuotedModifier,
+} from '@/lib/restaurant/pos-command-queue';
 import { PosOfflineRuntime } from '@/lib/restaurant/pos-offline-runtime';
 import {
   type BranchCommercialTerms,
@@ -58,7 +69,13 @@ type OpenOrder = {
   itemCount: number;
   subtotal: string;
 };
-type LocalDraftLine = AddMenuItemInput & { lineId: string; name: string; quotedUnitPrice: string };
+type LocalDraftLine = AddMenuItemInput & {
+  lineId: string;
+  name: string;
+  quotedUnitPrice: string;
+  /** The modifier deltas shown when the line was added; reviewed again before replay. */
+  quotedModifiers: PosQuotedModifier[];
+};
 type DeliveryCustomer = {
   customerId: string;
   displayName: string | null;
@@ -166,6 +183,7 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
   const [draftLines, setDraftLines] = useState<LocalDraftLine[]>([]);
   const [checkoutOrderId, setCheckoutOrderId] = useState<string | null>(null);
   const stateEpoch = useRef(0);
+  const closeInFlight = useRef(false);
   const deliveryCustomerBoundary = useRef<DeliveryCustomer | null>(null);
   const offlineRuntime = useRef<PosOfflineRuntime | null>(null);
   const [queue, setQueue] = useState<PosQueueSnapshot | null>(null);
@@ -265,11 +283,37 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
     setQueue(offlineRuntime.current?.snapshot().queue ?? null);
   }, []);
 
+  // Read by replay notices only; a directory refresh must not re-trigger replay.
+  const operatorsRef = useRef(operators);
+  useEffect(() => {
+    operatorsRef.current = operators;
+  }, [operators]);
+
   const replayQueue = useCallback(
     async (activeRuntime: Runtime) => {
       const local = offlineRuntime.current;
       if (!local || !navigator.onLine || activeRuntime.state !== 'UNLOCKED') return;
-      const result = await local.replay(async (queued) => {
+      const staffProfileId = activeRuntime.operator?.staffProfileId;
+      if (!staffProfileId || !activeRuntime.composerProof) return;
+      await local.renewComposerProof(
+        staffProfileId,
+        async (originalProof) => {
+          const response = await fetch('/api/restaurant/terminal/renew-composer-proof', {
+            method: 'POST',
+            cache: 'no-store',
+            credentials: 'include',
+            headers: { ...authHeaders(activeRuntime, true), 'Content-Type': 'application/json' },
+            body: JSON.stringify({ originalProof }),
+          });
+          if (!response.ok) return null;
+          const body = (await response.json().catch(() => null)) as {
+            composerProof?: unknown;
+          } | null;
+          return typeof body?.composerProof === 'string' ? body.composerProof : null;
+        },
+        (proof) => composerProofNeedsRenewal(proof, activeRuntime.sessionId, Date.now())
+      );
+      const result = await local.replay(staffProfileId, async (queued) => {
         try {
           const response = await fetch(queued.path, {
             method: queued.method,
@@ -306,6 +350,18 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
           message: 'Queued orders are paused. Reauthenticate to resume replay.',
         });
       }
+      if (result.state === 'REFUSED' && result.waitingComposers?.length) {
+        const names = result.waitingComposers.map(
+          (composer) =>
+            operatorsRef.current.find((operator) => operator.staffProfileId === composer)
+              ?.displayName ??
+            (composer ? 'another operator' : 'an unverified composer')
+        );
+        setNotice({
+          tone: 'warning',
+          message: `Queued orders from ${[...new Set(names)].join(', ')} wait for that operator to sign in on this terminal before they send.`,
+        });
+      }
       if (result.discarded) {
         setDiscardedCount(result.discarded.drafts);
         setRevoked(true);
@@ -333,13 +389,26 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
       const epoch = stateEpoch.current;
       if (standalone) setPending('menu');
       try {
-        const data = await request<EffectiveMenu>(effectiveMenuPath(nextChannel), {
-          headers: authHeaders(activeRuntime),
+        let data: EffectiveMenu | undefined;
+        const catalog = await offlineRuntime.current?.fetchLiveCatalog(nextChannel, async () => {
+          data = await request<EffectiveMenu>(effectiveMenuPath(nextChannel), {
+            headers: authHeaders(activeRuntime),
+          });
+          if (epoch !== stateEpoch.current) throw new Error('The terminal session changed.');
+          return data;
         });
         if (epoch !== stateEpoch.current) return;
-        setDraftMenu(data);
-        await offlineRuntime.current?.cacheCatalog(data, new Date().toISOString());
         syncQueue();
+        if (!catalog || !data) {
+          const latest = offlineRuntime.current?.snapshot().catalog;
+          setDraftMenu(latest?.channel === nextChannel ? cachedMenu(latest) : null);
+          setNotice({
+            tone: 'warning',
+            message: 'The menu changed while loading. Refresh it before composing another order.',
+          });
+          return;
+        }
+        setDraftMenu(data);
         setNotice({ tone: 'success', message: `${data.menu.name} loaded.` });
       } catch (error) {
         if (epoch !== stateEpoch.current) return;
@@ -648,8 +717,12 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
       }
       const local = offlineRuntime.current;
       if (!local) throw new Error('Local POS storage is unavailable.');
+      if (!runtime.operator || !runtime.composerProof)
+        throw new Error('Reauthenticate before saving offline work.');
       const enqueued = await local.enqueue({
         deviceId: runtime.deviceId,
+        composerStaffProfileId: runtime.operator.staffProfileId,
+        composerProof: runtime.composerProof,
         catalogVersion: draftMenu.version ?? '',
         clientOriginAt: new Date().toISOString(),
         open: body,
@@ -660,6 +733,7 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
           seatNumber: line.seatNumber,
           modifierOptionIds: line.modifierOptionIds,
           quotedUnitPrice: line.quotedUnitPrice,
+          quotedModifiers: line.quotedModifiers,
         })),
       });
       if (!enqueued.ok) throw new Error(enqueued.message);
@@ -687,7 +761,19 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
 
   async function closeForPayment() {
     const activeOrder = order;
-    if (!activeOrder || pending) return;
+    if (!activeOrder || pending || closeInFlight.current) return;
+    const finalizingDeliveredOrder = canCloseDeliveredOrder(activeOrder);
+    if (finalizingDeliveredOrder) {
+      closeInFlight.current = true;
+      try {
+        if (await mutate('close', { orderId: activeOrder.id }, 'Order closed.', false)) {
+          startFreshDraft();
+        }
+      } finally {
+        closeInFlight.current = false;
+      }
+      return;
+    }
     if (activeOrder.status === 'PAYMENT_PENDING') {
       setCheckoutOrderId(activeOrder.id);
       return;
@@ -823,6 +909,7 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
           id: operator.staffProfileId,
           displayName: operator.displayName,
           role: operator.role,
+          canSelfApprove: operator.canSelfApprove,
         }))
         .filter((operator) =>
           operators.some((source) => source.staffProfileId === operator.id && source.canApprove)
@@ -839,6 +926,7 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
           id: operator.staffProfileId,
           displayName: operator.displayName,
           role: operator.role,
+          canSelfApprove: operator.canSelfApprove,
         })),
       disabled: busy || !online,
     } satisfies ComponentProps<typeof RefundPanel>,
@@ -850,15 +938,44 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
         // attempt so the stable idempotency key is actually retried.
         return replayQueue(runtime);
       })) satisfies MouseEventHandler<HTMLButtonElement>,
-    sendReviewedOrder: (draft: (typeof reviewDrafts)[number]) =>
+    sendReviewedOrder: (draftId: string, displayedReview: PosDraftReview | null) =>
       (async () => {
-        await offlineRuntime.current?.resolveReview(draft.draftId, 'REPLAY');
-        syncQueue();
-        await replayQueue(runtime);
+        if (busy) return;
+        setPending('review');
+        try {
+          const result = await offlineRuntime.current?.resolveReview(
+            draftId,
+            'REPLAY',
+            displayedReview
+          );
+          syncQueue();
+          if (result === 'CATALOG_REQUIRED') {
+            await offlineRuntime.current?.restoreReviewCatalog(draftId, (channel, publicationId) =>
+              request<EffectiveMenu>(effectiveMenuPath(channel, publicationId), {
+                headers: authHeaders(runtime),
+              })
+            );
+          }
+          syncQueue();
+          if (result !== 'APPLIED') {
+            setNotice({
+              tone: 'warning',
+              message:
+                'This order changed. Nothing was sent. Review the updated item and prices before sending deliberately again.',
+            });
+            return;
+          }
+          setNotice(null);
+          await replayQueue(runtime);
+        } catch (error) {
+          handleError(error);
+        } finally {
+          setPending(null);
+        }
       }) satisfies MouseEventHandler<HTMLButtonElement>,
     discardReviewedOrder: (draft: (typeof reviewDrafts)[number]) =>
       (async () => {
-        await offlineRuntime.current?.resolveReview(draft.draftId, 'DISCARD');
+        await offlineRuntime.current?.resolveReview(draft.draftId, 'DISCARD', draft.review);
         syncQueue();
       }) satisfies MouseEventHandler<HTMLButtonElement>,
     openOrder: openOrder,
@@ -989,6 +1106,10 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
             .find((candidate) => candidate.id === input.menuItemId);
           if (!item?.price) return;
           const quotedUnitPrice = item.price;
+          const quotedModifiers = (item.modifierGroups ?? [])
+            .flatMap((group) => group.options)
+            .filter((option) => input.modifierOptionIds.includes(option.id))
+            .map((option) => ({ optionId: option.id, priceDelta: option.priceDelta }));
           setDraftLines((current) => [
             ...current,
             {
@@ -996,6 +1117,7 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
               lineId: browserUuid(),
               name: item.displayName ?? item.product.name,
               quotedUnitPrice,
+              quotedModifiers,
             },
           ]);
           setNotice({
@@ -1014,6 +1136,7 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
         id: operator.staffProfileId,
         displayName: operator.displayName,
         role: operator.role,
+        canSelfApprove: operator.canSelfApprove,
       })),
       pending: busy || !online,
       tables: layout?.floors.flatMap((floor) =>
@@ -1064,6 +1187,7 @@ export function usePosRuntime({ demo = false }: { demo?: boolean }) {
           id: operator.staffProfileId,
           displayName: operator.displayName,
           role: operator.role,
+          canSelfApprove: operator.canSelfApprove,
         })),
       onClose: ({ settled }) => {
         setCheckoutOrderId(null);

@@ -103,13 +103,17 @@ describe('pharmacy navigation', () => {
     ['/pharmacy/finance', 'pharmacy-finance'],
     ['/pharmacy/reports', 'pharmacy-reports'],
   ] as const;
+  /** What a manager holding procurement and operational reports is granted (#979, DEV-240). */
+  const operatingCapabilities = ['pharmacy:manage', 'pharmacy:procurement', 'reports:operational'];
 
   it.each(operations)(
     'shows %s only with its own license, independently of Chat',
     (route, module) => {
       const granted = visibleNavigation(
         { vertical: 'PHARMACY', enabledModules: [module] },
-        'ADMIN'
+        'ADMIN',
+        [],
+        operatingCapabilities
       ).map((item) => item.href);
       expect(granted).toContain(route);
       expect(granted).not.toContain('/chat');
@@ -126,7 +130,9 @@ describe('pharmacy navigation', () => {
             ...operations.map(([, key]) => key).filter((key) => key !== module),
           ],
         },
-        'ADMIN'
+        'ADMIN',
+        [],
+        operatingCapabilities
       ).map((item) => item.href);
       expect(denied).not.toContain(route);
       expect(denied).toContain('/chat');
@@ -141,7 +147,9 @@ describe('pharmacy navigation', () => {
           vertical: 'PHARMACY',
           enabledModules: ['pharmacy-core', ...operations.map(([, module]) => module)],
         },
-        role
+        role,
+        [],
+        operatingCapabilities
       ).map((item) => item.href);
       expect(visible).toEqual(
         expect.arrayContaining(['/pharmacy/inventory', '/pharmacy/purchasing', '/pharmacy/reports'])
@@ -151,6 +159,7 @@ describe('pharmacy navigation', () => {
         '/pharmacy/medicines',
         '/pharmacy/regulatory',
         '/pharmacy/settings/branches',
+        '/pharmacy/settings/printers',
         '/pharmacy/finance',
       ]) {
         expect(visible).not.toContain(adminRoute);
@@ -216,13 +225,165 @@ describe('pharmacy navigation', () => {
     ).toBe(true);
   });
 
+  describe('cashier exposure (#979)', () => {
+    const everyPharmacyModule = {
+      vertical: 'PHARMACY' as const,
+      enabledModules: [
+        'pharmacy-core',
+        'pharmacy-counter',
+        'pharmacy-dispensing',
+        'pharmacy-safety',
+        ...operations.map(([, module]) => module),
+      ],
+    };
+    const withHr = {
+      ...everyPharmacyModule,
+      enabledModules: [...everyPharmacyModule.enabledModules, 'hr'],
+    };
+    const hrefs = (role: string, held: string[] = [], entitlements = everyPharmacyModule) =>
+      visibleNavigation(entitlements, role, [], held).map((item) => item.href);
+    const capabilityGated = [
+      ['/pharmacy/counter', 'pharmacy:counter'],
+      ['/pharmacy/purchasing', 'pharmacy:procurement'],
+      ['/pharmacy/reports', 'reports:operational'],
+      ['/pharmacy/prescriptions', 'pharmacy:prescriptions'],
+      ['/pharmacy/pharmacist-queue', 'pharmacy:dispense'],
+      ['/pharmacy/substitution', 'pharmacy:dispense'],
+    ] as const;
+
+    it('offers a cashier the counter but none of the surfaces their role cannot open', () => {
+      const visible = hrefs('EMPLOYEE', ['pharmacy:counter']);
+      expect(visible).toContain('/pharmacy/counter');
+      for (const hidden of [
+        '/pharmacy/counter/close',
+        '/pharmacy/inventory',
+        '/pharmacy/reports',
+        '/pharmacy/prescriptions',
+        '/pharmacy/pharmacist-queue',
+        '/pharmacy/substitution',
+        '/pharmacy/purchasing',
+        '/team',
+      ]) {
+        expect(visible).not.toContain(hidden);
+      }
+    });
+
+    it.each(capabilityGated)('shows %s once the user holds %s', (route, capability) => {
+      expect(hrefs('EMPLOYEE')).not.toContain(route);
+      expect(hrefs('EMPLOYEE', [capability])).toContain(route);
+    });
+
+    it.each(capabilityGated)('keeps %s from an administrator the engine refuses', (route) => {
+      expect(hrefs('ADMIN')).not.toContain(route);
+    });
+
+    it.each(['pharmacy:inventory', 'pharmacy:manage', 'pharmacy:safety'])(
+      'shows Inventory to a member holding %s, and always to administrators (DEV-240)',
+      (capability) => {
+        expect(hrefs('EMPLOYEE', ['pharmacy:counter', 'pharmacy:close'])).not.toContain(
+          '/pharmacy/inventory'
+        );
+        expect(hrefs('EMPLOYEE', [capability])).toContain('/pharmacy/inventory');
+        expect(hrefs('ADMIN')).toContain('/pharmacy/inventory');
+      }
+    );
+
+    it('shows Substitution to a Pharmacy Safety holder without dispensing (DEV-35)', () => {
+      const visible = hrefs('EMPLOYEE', ['pharmacy:safety']);
+      expect(visible).toContain('/pharmacy/substitution');
+      expect(visible).not.toContain('/pharmacy/pharmacist-queue');
+      expect(hrefs('EMPLOYEE', ['reports:operational'])).not.toContain('/pharmacy/substitution');
+    });
+
+    it('keeps the administrator-only day close for administrators', () => {
+      expect(hrefs('ADMIN')).toContain('/pharmacy/counter/close');
+    });
+
+    it('offers day close to a member granted pharmacy:close, such as a Pharmacist (DEV-127)', () => {
+      expect(hrefs('EMPLOYEE', ['pharmacy:dispense', 'pharmacy:catalogue-review'])).not.toContain(
+        '/pharmacy/counter/close'
+      );
+      expect(
+        hrefs('EMPLOYEE', ['pharmacy:dispense', 'pharmacy:catalogue-review', 'pharmacy:close'])
+      ).toContain('/pharmacy/counter/close');
+    });
+
+    it('keeps day close behind its module even for a pharmacy:close holder (DEV-127)', () => {
+      const withoutCounter = {
+        ...everyPharmacyModule,
+        enabledModules: everyPharmacyModule.enabledModules.filter(
+          (module) => module !== 'pharmacy-counter'
+        ),
+      };
+      expect(hrefs('EMPLOYEE', ['pharmacy:close'], withoutCounter)).not.toContain(
+        '/pharmacy/counter/close'
+      );
+    });
+
+    it('shows Team to administrators, and to members only with the HR directory', () => {
+      expect(hrefs('ADMIN')).toContain('/team');
+      expect(hrefs('EMPLOYEE')).not.toContain('/team');
+      expect(hrefs('EMPLOYEE', [], withHr)).toContain('/team');
+    });
+
+    it('leaves Team as it was for members of other products', () => {
+      for (const vertical of ['AGENCY', 'RESTAURANT'] as const) {
+        expect(
+          visibleNavigation({ vertical, enabledModules: [] }, 'EMPLOYEE').map((item) => item.href)
+        ).toContain('/team');
+      }
+    });
+  });
+
+  it('shows Procedures only with Pharmacy Safety and an SOP capability', () => {
+    const entry = navigation.find((item) => item.href === '/pharmacy/sop');
+    expect(entry).toMatchObject({
+      label: 'Procedures',
+      group: 'Pharmacy',
+      module: 'pharmacy-safety',
+      pharmacyCapabilities: ['pharmacy:sop'],
+    });
+    const entitled = {
+      vertical: 'PHARMACY' as const,
+      enabledModules: ['pharmacy-core', 'pharmacy-safety'],
+    };
+    const shows = (...args: Parameters<typeof visibleNavigation>) =>
+      visibleNavigation(...args).some((item) => item.href === '/pharmacy/sop');
+
+    expect(shows(entitled, 'ADMIN')).toBe(false);
+    expect(shows(entitled, 'EMPLOYEE', [], ['pharmacy:safety'])).toBe(false);
+    expect(shows(entitled, 'EMPLOYEE', [], ['pharmacy:sop'])).toBe(true);
+    // The capability opens nothing without the module, nor in another vertical.
+    expect(
+      shows(
+        { vertical: 'PHARMACY', enabledModules: ['pharmacy-core'] },
+        'ADMIN',
+        [],
+        ['pharmacy:sop']
+      )
+    ).toBe(false);
+    expect(
+      shows(
+        {
+          vertical: 'RESTAURANT',
+          enabledModules: ['restaurant-core', 'restaurant-sop', 'pharmacy-safety'],
+        },
+        'ADMIN',
+        [],
+        ['pharmacy:sop']
+      )
+    ).toBe(false);
+  });
+
   it('shows pharmacy routes to a Pharmacy admin with core and counter modules', () => {
     const visible = visibleNavigation(
       {
         vertical: 'PHARMACY',
         enabledModules: ['pharmacy-core', 'pharmacy-counter'],
       },
-      'ADMIN'
+      'ADMIN',
+      [],
+      ['pharmacy:counter']
     ).map((item) => item.href);
 
     expect(visible).toEqual(expect.arrayContaining(pharmacyRoutes));
@@ -274,4 +435,44 @@ describe('hospitality navigation', () => {
       expect(visible.filter((item) => item.group === 'Hospitality')).toEqual([]);
     }
   );
+});
+
+describe('DEV-913 pharmacy audit log navigation', () => {
+  const pharmacy = { vertical: 'PHARMACY' as const, enabledModules: ['pharmacy-core'] };
+
+  it('gives every pharmacy administrator the audit log, with no audit module on the plan', () => {
+    const audit = visibleNavigation(pharmacy, 'ADMIN').find((item) => item.href === '/audit-logs');
+    expect(audit?.label).toBe('Audit log: who did what');
+  });
+
+  it.each(['EMPLOYEE', 'HR', undefined])('hides it from a %s member', (role) => {
+    expect(
+      visibleNavigation(pharmacy, role, [], ['pharmacy:counter', 'pharmacy:dispense']).some(
+        (item) => item.href === '/audit-logs'
+      )
+    ).toBe(false);
+  });
+
+  it('puts it in its own entry of the pharmacy bar, outside the Reports menu', async () => {
+    const { groupPharmacyNavigation } = await import('./sidebar');
+    const sections = groupPharmacyNavigation(
+      visibleNavigation(
+        { ...pharmacy, enabledModules: ['pharmacy-core', 'pharmacy-reports'] },
+        'ADMIN'
+      )
+    );
+    const own = sections.find((section) => section.items.some((i) => i.href === '/audit-logs'));
+    expect(own?.label).toBe('Audit log: who did what');
+    expect(own?.items.map((item) => item.href)).toEqual(['/audit-logs']);
+    expect(own?.items[0]?.label).toBe(own?.label);
+  });
+
+  it('does not widen the audit log for other verticals', () => {
+    for (const vertical of ['AGENCY', 'RESTAURANT', 'HOSPITALITY'] as const) {
+      const visible = visibleNavigation({ vertical, enabledModules: [] }, 'ADMIN');
+      expect(visible.some((item) => item.href === '/audit-logs')).toBe(false);
+    }
+    const licensed = visibleNavigation({ vertical: 'AGENCY', enabledModules: ['audit'] }, 'ADMIN');
+    expect(licensed.find((item) => item.href === '/audit-logs')?.label).toBe('Audit Log');
+  });
 });

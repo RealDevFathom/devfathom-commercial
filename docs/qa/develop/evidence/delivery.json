@@ -1,0 +1,55 @@
+{
+  "settlements": [
+    {
+      "orderNumber": 1,
+      "orderStatus": "CANCELLED",
+      "deliveryStatus": null,
+      "paymentMode": null,
+      "deliveryFeeSnapshot": null,
+      "billStatus": null,
+      "grandTotal": null,
+      "tender": null,
+      "amount": null
+    },
+    {
+      "orderNumber": 2,
+      "orderStatus": "CLOSED",
+      "deliveryStatus": "DELIVERED",
+      "paymentMode": "COD",
+      "deliveryFeeSnapshot": "3.50",
+      "billStatus": "SETTLED",
+      "grandTotal": "17.50",
+      "tender": "CASH",
+      "amount": "17.50"
+    },
+    {
+      "orderNumber": 3,
+      "orderStatus": "CLOSED",
+      "deliveryStatus": "DELIVERED",
+      "paymentMode": "PREPAID",
+      "deliveryFeeSnapshot": "9.75",
+      "billStatus": "SETTLED",
+      "grandTotal": "23.75",
+      "tender": "CARD",
+      "amount": "23.75"
+    }
+  ],
+  "closes": [
+    {
+      "businessDate": "2026-12-13",
+      "grossSales": "28.00",
+      "deliveryFeeSales": "13.25",
+      "deliveryFeeRefunds": "0.00",
+      "cashExpected": "117.50",
+      "cashCounted": "117.50",
+      "cashVariance": "0.00"
+    }
+  ],
+  "rollups": [
+    {
+      "businessDate": "2026-12-13",
+      "deliveryFeeSales": "13.25",
+      "deliveryFeeRefunds": "0.00"
+    }
+  ]
+}

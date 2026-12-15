@@ -8,7 +8,7 @@ import { compare } from 'bcryptjs';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { ipFromHeaders, recordAuthAudit } from '@/server/audit';
-import { clearRateLimit, rateLimit } from '@/lib/rate-limit';
+import { clearRateLimit, rateLimit, refundRateLimit } from '@/lib/rate-limit';
 import { verifyTotp, hashRecoveryCode } from '@/lib/totp';
 import {
   isTenantLifecycleAccessible,
@@ -17,10 +17,23 @@ import {
 } from '@/lib/tenancy/host';
 import { withTenantDb, withPlatformDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 import { parseCookie } from '@/lib/platform/security';
-import { SSO_TICKET_COOKIE } from '@/lib/sso';
+import { SSO_TICKET_COOKIE } from '@/lib/sso-ticket-cookie';
 import { liveDemoAccessExpiry, type SessionInvalidReason } from '@/lib/auth/session-state';
 import { DUMMY_PASSWORD_HASH, SIGNIN_ALLOWED_STATUSES } from '@/lib/auth/constants';
+import { SESSION_UPDATE_AGE_SECONDS } from '@/lib/auth/session-cookie-throttle';
 import { consumeLoginIntent, LOGIN_INTENT_COOKIE, peekLoginIntent } from '@/lib/auth/login-intent';
+import {
+  LOGIN_INTENT_RATE_WINDOW_MS,
+  LOGIN_SELECT_RATE_LIMIT,
+  LOGIN_SELECT_RATE_WINDOW_MS,
+  loginIntentRateLimitKey,
+  loginSelectRateLimitKey,
+  tenantLoginIpKey,
+  tenantLoginAccountKey,
+  TENANT_LOGIN_ACCOUNT_LIMIT,
+  TENANT_LOGIN_IP_LIMIT,
+  TENANT_LOGIN_WINDOW_MS,
+} from '@/lib/auth/login-rate-limits';
 import { emailSchema } from '@/lib/email-address';
 import { requestHost } from '@/lib/tenancy/host';
 import { isSharedHost } from '@/lib/tenancy/host-routing';
@@ -62,6 +75,15 @@ class SsoRequiredError extends CredentialsSignin {
   code = 'sso_required';
 }
 
+// DEV-640: a tripped login limiter is not a wrong password. The limiter runs
+// before any lookup or bcrypt compare and trips the same way for an address that
+// does not exist, so the code reveals nothing about the account — the same
+// reasoning as the shared host's 429 (src/app/api/login/route.ts). Without it a
+// throttled user is told their correct password is wrong.
+class RateLimitedError extends CredentialsSignin {
+  code = 'rate_limited';
+}
+
 // IMP-AUTH-02: thrown ONLY after the password is verified correct, so 2FA state is
 // never an enumeration oracle. '2fa_required' → the login form reveals the code
 // field; '2fa_invalid' → the entered code was wrong.
@@ -73,7 +95,58 @@ class TwoFactorInvalidError extends CredentialsSignin {
 }
 
 // How long a JWT's cached role/status is trusted before being re-read from the DB.
+// Revocation (tokenVersion) is checked on every read regardless (#1252).
 const REVALIDATE_AFTER_MS = 60_000;
+
+/**
+ * DEV-961: whether the member holds an approver right of the shared approval path, decided
+ * by the same permission engine the approval routes use. Refreshed at sign-in and with the
+ * role at every revalidation. Fails closed (true) when it cannot be decided, so an approver
+ * is never let through on a database error; the next revalidation corrects it.
+ */
+async function approvalApproverOf(
+  tenantDb: ScopedDb,
+  organizationId: string,
+  userId: string
+): Promise<boolean> {
+  try {
+    const { holdsAnyApprovalRight } = await import('@/lib/approval-authenticator-gate');
+    return await holdsAnyApprovalRight(tenantDb, { organizationId, userId });
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * DEV-961: the live part of the approval-authenticator gate, read on every request for an
+ * approver: the organization still requires an authenticator and the member has none
+ * enrolled. A missing value (an unreadable row) counts as required.
+ */
+function approvalAuthenticatorSetupRequiredOf(
+  approver: boolean,
+  row: {
+    organization?: { requireApprovalAuthenticator?: boolean | null } | null;
+    approvalAuthenticators?: readonly unknown[] | null;
+  }
+): boolean {
+  if (!approver) return false;
+  const required = row.organization?.requireApprovalAuthenticator !== false;
+  return required && (row.approvalAuthenticators?.length ?? 0) === 0;
+}
+
+const APPROVAL_AUTHENTICATOR_GATE_SELECT = {
+  organization: { select: { requireApprovalAuthenticator: true } },
+  approvalAuthenticators: {
+    where: { enabledAt: { not: null } },
+    select: { id: true },
+    take: 1,
+  },
+} as const;
+
+// #1252: the cookie's expiry slides on every re-issue, so a session kept busy
+// (a shared counter PC, or a copied cookie replayed periodically) would never
+// end. This caps a session at this age from sign-in, however active it is.
+const SESSION_MAX_AGE_SECONDS = 60 * 60 * 8; // 8 hours
 
 /**
  * IMP-AUTH-02: second factor. Enforced AFTER the password is proven correct (so
@@ -180,11 +253,13 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         // REST-04: throttle login attempts BEFORE the bcrypt compare — per IP
         // (broad) and per account — so an unthrottled flood can neither brute-
         // force a password nor burn CPU on prefix-matching bcrypt compares.
-        const ipRateLimitKey = `login:ip:${ip ?? 'unknown'}`;
-        const accountRateLimitKey = `login:acct:${email}`;
-        const ipGate = await rateLimit(ipRateLimitKey, 30, 5 * 60_000);
-        const acctGate = await rateLimit(accountRateLimitKey, 10, 5 * 60_000);
-        if (!ipGate.ok || !acctGate.ok) {
+        const ipRateLimitKey = tenantLoginIpKey(ip);
+        const ipGate = await rateLimit(
+          ipRateLimitKey,
+          TENANT_LOGIN_IP_LIMIT,
+          TENANT_LOGIN_WINDOW_MS
+        );
+        if (!ipGate.ok) {
           recordAuthAudit({
             type: 'LOGIN_FAILED',
             email,
@@ -192,10 +267,33 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
             userAgent,
             reason: 'Rate limited',
           });
-          return null;
+          throw new RateLimitedError();
         }
 
         const organization = await resolveOrganizationForRequest(request);
+
+        // DEV-640: the account budget belongs to the account this host can sign
+        // in to — the address within THIS organization — not to the bare email.
+        // A bare-email bucket was shared with every other tenant and with the
+        // shared-host login, so failures anywhere locked the user out here.
+        const accountRateLimitKey = tenantLoginAccountKey(organization?.id, email);
+        const acctGate = await rateLimit(
+          accountRateLimitKey,
+          TENANT_LOGIN_ACCOUNT_LIMIT,
+          TENANT_LOGIN_WINDOW_MS
+        );
+        if (!acctGate.ok) {
+          recordAuthAudit({
+            type: 'LOGIN_FAILED',
+            organizationId: organization?.id ?? null,
+            email,
+            ip,
+            userAgent,
+            reason: 'Rate limited',
+          });
+          throw new RateLimitedError();
+        }
+
         if (!organization) {
           await compare(password, DUMMY_PASSWORD_HASH);
           recordAuthAudit({
@@ -338,8 +436,8 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           // proven. Clearing on a correct password alone would hand an attacker
           // who already holds that password an unlimited budget for grinding
           // TOTP codes. Every failing path above returns or throws before this
-          // line, so a failure still consumes its unit, the limits are unchanged
-          // and a throttled response stays byte-identical to a wrong password.
+          // line, so a failure still consumes its unit and the limits are
+          // unchanged.
           await clearRateLimit(ipRateLimitKey);
           await clearRateLimit(accountRateLimitKey);
 
@@ -411,8 +509,15 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
 
         // D18: selection is rate limited independently of the credential check,
         // so a valid intent cannot be used to grind organization ids.
-        const selectionGate = await rateLimit(`login:select:${ip ?? 'unknown'}`, 30, 5 * 60_000);
+        const selectionGate = await rateLimit(
+          loginSelectRateLimitKey(ip),
+          LOGIN_SELECT_RATE_LIMIT,
+          LOGIN_SELECT_RATE_WINDOW_MS
+        );
         if (!selectionGate.ok) return null;
+        // The window this selection was charged in, by the store's clock, so a
+        // refund can never reach a later window.
+        const selectionSpentAt = selectionGate.windowStartedAt ?? new Date();
 
         const rawIntent = parseCookie(request.headers.get('cookie'), LOGIN_INTENT_COOKIE);
         const intent = await peekLoginIntent(rawIntent, host);
@@ -524,7 +629,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
             : await withPlatformDb((db) =>
                 db.pendingLoginIntent.findUnique({
                   where: { id: consumed.id },
-                  select: { createdAt: true },
+                  select: { createdAt: true, ip: true },
                 })
               );
 
@@ -537,6 +642,27 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           // `intent.email` is the same normalized address /api/login keyed on.
           await clearRateLimit(`login:ip:${ip ?? 'unknown'}`);
           await clearRateLimit(`login:acct:${intent.email}`);
+          // DEV-932: the per-address intent and selection budgets are shared by
+          // everyone behind one connection, so they are NOT cleared — that would
+          // let anyone with one working account wipe the address's failures. This
+          // verified sign-in refunds only the one unit it spent in each, so 30
+          // staff can sign in from one address while failed guesses from it keep
+          // counting towards the same 20. The unit was spent at the address the
+          // intent was minted from, so only that address gets it back, and only
+          // while the window it was spent in (the one open when the intent row
+          // was written) is still the current one.
+          if (passwordIntent && passwordIntent.ip === (ip ?? null)) {
+            await refundRateLimit(
+              loginIntentRateLimitKey(ip),
+              LOGIN_INTENT_RATE_WINDOW_MS,
+              passwordIntent.createdAt
+            );
+          }
+          await refundRateLimit(
+            loginSelectRateLimitKey(ip),
+            LOGIN_SELECT_RATE_WINDOW_MS,
+            selectionSpentAt
+          );
 
           await tenantDb.user.update({
             where: { id: user.id },
@@ -664,7 +790,37 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         token.sessionInvalidReason = null;
         // Never infer password entry from session refresh or non-password sign-in.
         token.passwordAuthenticatedAt = user.passwordAuthenticatedAt;
+        token.signedInAt = Date.now();
+        // DEV-961: set only here, at a real sign-in, and never backfilled, so it can prove a
+        // fresh sign-in where no password exists to re-enter (single sign-on).
+        token.signInVerifiedAt = token.signedInAt;
         token.lastValidatedAt = Date.now();
+        // DEV-961: decide at sign-in whether this member must set up an approval
+        // authenticator before the account works. Fails closed to the set-up screen.
+        try {
+          const gate = await withTenantDb(token.organizationId as string, async (tenantDb) => {
+            const approver = await approvalApproverOf(
+              tenantDb,
+              token.organizationId as string,
+              token.id as string
+            );
+            const row = approver
+              ? await tenantDb.user.findUnique({
+                  where: { id: token.id as string },
+                  select: APPROVAL_AUTHENTICATOR_GATE_SELECT,
+                })
+              : null;
+            return {
+              approver,
+              setupRequired: approvalAuthenticatorSetupRequiredOf(approver, row ?? {}),
+            };
+          });
+          token.approvalApprover = gate?.approver ?? true;
+          token.approvalAuthenticatorSetupRequired = gate?.setupRequired ?? true;
+        } catch {
+          token.approvalApprover = true;
+          token.approvalAuthenticatorSetupRequired = true;
+        }
         return token;
       }
 
@@ -690,12 +846,67 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         return token;
       }
 
+      // #1252: absolute lifetime. Tokens issued before this claim existed start
+      // their clock at the first read (or their password sign-in, if recorded),
+      // so they too end within SESSION_MAX_AGE_SECONDS. Permanent: it returns
+      // before the revalidation below could clear the claim.
+      if (!(typeof token.signedInAt === 'number' && Number.isFinite(token.signedInAt))) {
+        token.signedInAt =
+          typeof token.passwordAuthenticatedAt === 'number' &&
+          Number.isFinite(token.passwordAuthenticatedAt)
+            ? token.passwordAuthenticatedAt
+            : Date.now();
+      }
+      if (Date.now() - token.signedInAt >= SESSION_MAX_AGE_SECONDS * 1000) {
+        token.sessionRevoked = true;
+        token.sessionInvalidReason = 'EXPIRED';
+        return token;
+      }
+
       const lastValidated = typeof token.lastValidatedAt === 'number' ? token.lastValidatedAt : 0;
       const stale = Date.now() - lastValidated > REVALIDATE_AFTER_MS;
-      if (token.id && token.organizationId && stale) {
+      if (token.id && token.organizationId && !stale && !token.sessionRevoked) {
+        // #1252: between full revalidations, still check the revocation counter
+        // on every read, so a token copied before sign-out (or "sign out
+        // everywhere", a password change, a lay-off) stops working at once
+        // rather than up to REVALIDATE_AFTER_MS later. Claims are left untouched
+        // on success, so the session cookie is not re-issued for this check.
         try {
-          const fresh = await withTenantDb(token.organizationId as string, (tenantDb) =>
+          // DEV-961: for an approver the same read carries the live set-up gate, so
+          // enrolling (or a reset, or the owner's switch) takes effect on the next request.
+          const approver = token.approvalApprover === true;
+          const current = await withTenantDb(token.organizationId as string, (tenantDb) =>
             tenantDb.user.findUnique({
+              where: { id: token.id as string },
+              select: approver
+                ? { tokenVersion: true, ...APPROVAL_AUTHENTICATOR_GATE_SELECT }
+                : { tokenVersion: true },
+            })
+          );
+          if (!current) {
+            token.sessionRevoked = true;
+            token.sessionInvalidReason = 'DELETED';
+          } else if (current.tokenVersion !== ((token.tokenVersion as number) ?? 0)) {
+            token.sessionRevoked = true;
+            token.sessionInvalidReason = 'REVOKED';
+          } else if (approver) {
+            const setupRequired = approvalAuthenticatorSetupRequiredOf(
+              true,
+              current as Parameters<typeof approvalAuthenticatorSetupRequiredOf>[1]
+            );
+            if (token.approvalAuthenticatorSetupRequired !== setupRequired)
+              token.approvalAuthenticatorSetupRequired = setupRequired;
+          }
+        } catch {
+          // Fail closed, as below. lastValidatedAt is left alone so the next
+          // full revalidation can clear a transient failure.
+          token.sessionRevoked = true;
+          token.sessionInvalidReason = 'REVALIDATION_FAILED';
+        }
+      } else if (token.id && token.organizationId && stale) {
+        try {
+          const fresh = await withTenantDb(token.organizationId as string, async (tenantDb) => {
+            const row = await tenantDb.user.findUnique({
               where: { id: token.id as string },
               select: {
                 role: true,
@@ -704,10 +915,29 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
                 title: true,
                 tokenVersion: true,
                 mustChangePassword: true,
-                organization: { select: { slug: true, status: true, isDemo: true } },
+                organization: {
+                  select: {
+                    slug: true,
+                    status: true,
+                    isDemo: true,
+                    requireApprovalAuthenticator: true,
+                  },
+                },
+                approvalAuthenticators: APPROVAL_AUTHENTICATOR_GATE_SELECT.approvalAuthenticators,
               },
-            })
-          );
+            });
+            // DEV-961: re-derive the approver right with the role.
+            return row
+              ? {
+                  ...row,
+                  approvalApprover: await approvalApproverOf(
+                    tenantDb,
+                    token.organizationId as string,
+                    token.id as string
+                  ),
+                }
+              : row;
+          });
           if (!fresh) {
             token.sessionRevoked = true;
             token.sessionInvalidReason = 'DELETED';
@@ -727,6 +957,11 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           } else {
             token.role = fresh.role;
             token.mustChangePassword = fresh.mustChangePassword === true;
+            token.approvalApprover = fresh.approvalApprover;
+            token.approvalAuthenticatorSetupRequired = approvalAuthenticatorSetupRequiredOf(
+              fresh.approvalApprover,
+              fresh
+            );
             token.status = fresh.status;
             token.department = fresh.department;
             token.title = fresh.title;
@@ -762,6 +997,9 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         session.user.title = token.title as string;
         session.user.status = token.status as string;
         session.user.mustChangePassword = token.mustChangePassword === true;
+        session.user.approvalApprover = token.approvalApprover === true;
+        session.user.approvalAuthenticatorSetupRequired =
+          token.approvalAuthenticatorSetupRequired === true;
         // #16: every consumer of the session must be able to see that the
         // session itself was invalidated, independently of account status.
         session.user.sessionRevoked = Boolean(token.sessionRevoked);
@@ -770,6 +1008,14 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           typeof token.passwordAuthenticatedAt === 'number' &&
           Number.isFinite(token.passwordAuthenticatedAt)
             ? token.passwordAuthenticatedAt
+            : undefined;
+        // DEV-961: when this session signed in (server-issued), so a member with no password
+        // (single sign-on) can prove a fresh sign-in when setting up an approval authenticator.
+        session.user.signedInAt =
+          !token.sessionRevoked &&
+          typeof token.signInVerifiedAt === 'number' &&
+          Number.isFinite(token.signInVerifiedAt)
+            ? token.signInVerifiedAt
             : undefined;
         session.user.sessionInvalidReason =
           (token.sessionInvalidReason as SessionInvalidReason | null) ?? null;
@@ -793,6 +1039,21 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           userId: token.id as string,
           role: typeof token.role === 'string' ? token.role : null,
         });
+        // #1252: clearing the cookie alone leaves a copied token valid. Bump the
+        // revocation counter so the next read rejects every token issued
+        // before this sign-out. Guarded on the
+        // token's own snapshot so an already-revoked token cannot end a newer
+        // session. Auth.js still clears the cookie if this write throws.
+        if (typeof token.organizationId === 'string') {
+          const userId = token.id as string;
+          const tokenVersion = typeof token.tokenVersion === 'number' ? token.tokenVersion : 0;
+          await withTenantDb(token.organizationId, (tenantDb) =>
+            tenantDb.user.updateMany({
+              where: { id: userId, tokenVersion },
+              data: { tokenVersion: { increment: 1 } },
+            })
+          );
+        }
       }
     },
   },
@@ -801,10 +1062,13 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
   },
   session: {
     strategy: 'jwt',
-    // Shorter lifetime bounds how long a stolen token is useful; combined with
-    // the per-request revalidation above, effective revocation is ~1 minute.
-    maxAge: 60 * 60 * 8, // 8 hours
-    updateAge: 60 * 60, // Database sessions only; Auth.js refreshes JWT cookies on every read.
+    // Shorter lifetime bounds how long a stolen token is useful. Revocation is
+    // checked on every read, and SESSION_MAX_AGE_SECONDS caps the session from
+    // sign-in even though this expiry slides.
+    maxAge: SESSION_MAX_AGE_SECONDS,
+    // Auth.js ignores this for JWT sessions; the session route enforces it via
+    // withoutRedundantSessionCookie so unchanged cookies are not re-issued.
+    updateAge: SESSION_UPDATE_AGE_SECONDS,
   },
   secret: process.env.AUTH_SECRET,
 });

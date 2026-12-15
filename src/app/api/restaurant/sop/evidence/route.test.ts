@@ -1,8 +1,12 @@
+// @vitest-environment node
+import { multipartUpload } from '../../../../../../tests/fixtures/multipart-upload';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MAX_ATTACHMENT_BYTES } from '@/lib/chat/contract';
 
 const mocks = vi.hoisted(() => ({
+  acquireSlot: vi.fn(),
+  resolveTenantActor: vi.fn(),
   attachEvidence: vi.fn(),
   can: vi.fn(),
   createTRPCContext: vi.fn(),
@@ -10,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   putUpload: vi.fn(),
 }));
 
+vi.mock('@/lib/uploads/large-upload-slot', () => ({ acquireLargeUploadSlot: mocks.acquireSlot }));
+vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: mocks.resolveTenantActor }));
 vi.mock('@/lib/abac', () => ({
   can: mocks.can,
   subjectFromSession: () => ({ id: 'user-1' }),
@@ -24,6 +30,19 @@ vi.mock('@/server/trpc', () => ({ createTRPCContext: mocks.createTRPCContext }))
 
 import { POST } from './route';
 import { StorageUnavailableError } from '@/lib/storage';
+import { packageByKey } from '@/lib/vertical-catalog';
+
+/** Entitlements as resolved for an organization holding exactly one package. */
+function entitlementsFor(packageKey: string) {
+  const pkg = packageByKey(packageKey);
+  if (!pkg) throw new Error(`Unknown package ${packageKey}`);
+  return {
+    organizationId: 'org-1',
+    enabledModules: [...pkg.moduleKeys],
+    limits: { ...pkg.defaultLimits } as Record<string, number>,
+  };
+}
+const PROOF_ENTITLED = entitlementsFor('restaurant-enterprise');
 
 function request(overrides?: {
   type?: string;
@@ -40,7 +59,7 @@ function request(overrides?: {
   form.set('occurrenceId', 'occurrence-1');
   form.set('occurrenceStepId', 'step-1');
   form.set('evidencePurpose', 'photo');
-  form.set('uploaderStaffProfileId', 'staff-1');
+  form.set('uploaderStaffProfileId', 'forged-victim');
   form.set('file', new File(['proof'], 'proof.jpg', { type: overrides?.type ?? 'image/jpeg' }));
   if (overrides && 'file' in overrides) {
     const get = form.get.bind(form);
@@ -55,18 +74,31 @@ function request(overrides?: {
     headers.set('x-forwarded-proto', 'https');
   }
   if (overrides?.fetchSite) headers.set('sec-fetch-site', overrides.fetchSite);
-  return {
-    formData: async () => form,
+  if (overrides && 'file' in overrides)
+    vi.spyOn(Response.prototype, 'formData').mockResolvedValueOnce(form);
+  return new Request(overrides?.url ?? 'https://devfathom.test/api/restaurant/sop/evidence', {
+    method: 'POST',
     headers,
-    url: overrides?.url ?? 'https://devfathom.test/api/restaurant/sop/evidence',
-  } as Request;
+    body: form,
+  });
 }
 
 beforeEach(() => {
+  mocks.acquireSlot.mockResolvedValue(async () => {});
   vi.clearAllMocks();
   mocks.can.mockResolvedValue(true);
+  mocks.resolveTenantActor.mockResolvedValue({
+    session: { user: { id: 'user-1' } },
+    organization: { id: 'org-1' },
+  });
   mocks.createTRPCContext.mockResolvedValue({
-    db: {},
+    db: {
+      restaurantStaffProfile: { findMany: vi.fn().mockResolvedValue([{ id: 'staff-1' }]) },
+      restaurantSopOccurrence: {
+        findUnique: vi.fn().mockResolvedValue({ branchId: 'branch-1' }),
+      },
+    },
+    entitlements: PROOF_ENTITLED,
     organization: { id: 'org-1' },
     session: { user: { id: 'user-1' } },
   });
@@ -97,6 +129,56 @@ describe('POST SOP evidence', () => {
     );
   }
 
+  it.each([{ profiles: [] }, { profiles: [{ id: 'one' }, { id: 'two' }] }])(
+    'refuses proof without a unique active session staff profile: %j',
+    async ({ profiles }) => {
+      warnings();
+      mocks.createTRPCContext.mockResolvedValue({
+        db: {
+          restaurantStaffProfile: { findMany: vi.fn().mockResolvedValue(profiles) },
+          // No branch context to choose between several profiles.
+          restaurantSopOccurrence: { findUnique: vi.fn().mockResolvedValue(null) },
+        },
+        entitlements: PROOF_ENTITLED,
+        organization: { id: 'org-1' },
+        session: { user: { id: 'user-1' } },
+      });
+      const response = await POST(request());
+      expect(response.headers.get('location')).toContain('kind=error');
+      expect(mocks.putUpload).not.toHaveBeenCalled();
+      expect(mocks.attachEvidence).not.toHaveBeenCalled();
+    }
+  );
+
+  it("attributes a multi-branch employee's proof to their profile at the occurrence branch", async () => {
+    const findMany = vi.fn().mockResolvedValue([
+      { id: 'staff-elsewhere', primaryBranchId: 'branch-2', jobRoles: [] },
+      { id: 'staff-here', primaryBranchId: 'branch-1', jobRoles: [] },
+    ]);
+    mocks.createTRPCContext.mockResolvedValue({
+      db: {
+        restaurantStaffProfile: { findMany },
+        restaurantSopOccurrence: {
+          findUnique: vi.fn().mockResolvedValue({ branchId: 'branch-1' }),
+        },
+      },
+      entitlements: PROOF_ENTITLED,
+      organization: { id: 'org-1' },
+      session: { user: { id: 'user-1' } },
+    });
+    const response = await POST(request());
+    expect(response.headers.get('location')).toContain('Proof+captured');
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { userId: 'user-1', organizationId: 'org-1', status: 'ACTIVE' },
+      })
+    );
+    expect(mocks.attachEvidence).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.objectContaining({ uploaderStaffProfileId: 'staff-here' })
+    );
+  });
+
   it('hashes and stores accepted proof with tenant, staff, and purpose attribution', async () => {
     const warn = warnings();
     const response = await POST(
@@ -119,7 +201,7 @@ describe('POST SOP evidence', () => {
       'image/jpeg'
     );
     expect(mocks.attachEvidence).toHaveBeenCalledWith(
-      {},
+      expect.any(Object),
       expect.objectContaining({
         occurrenceId: 'occurrence-1',
         occurrenceStepId: 'step-1',
@@ -128,6 +210,25 @@ describe('POST SOP evidence', () => {
       })
     );
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('rejects upload when the session has no linked active staff even with a supplied uploader', async () => {
+    warnings();
+    mocks.createTRPCContext.mockResolvedValue({
+      db: {
+        restaurantStaffProfile: { findMany: vi.fn().mockResolvedValue([]) },
+        restaurantSopOccurrence: {
+          findUnique: vi.fn().mockResolvedValue({ branchId: 'branch-1' }),
+        },
+      },
+      entitlements: PROOF_ENTITLED,
+      organization: { id: 'org-1' },
+      session: { user: { id: 'user-1' } },
+    });
+    const response = await POST(request());
+    expect(response.headers.get('location')).toContain('kind=error');
+    expect(mocks.putUpload).not.toHaveBeenCalled();
+    expect(mocks.attachEvidence).not.toHaveBeenCalled();
   });
 
   it('accepts a genuine parsed multipart file from a different File realm', async () => {
@@ -224,6 +325,42 @@ describe('POST SOP evidence', () => {
     expect(response.status).toBe(303);
     expect(response.headers.get('location')).toContain('Proof+capture+failed');
     expect(mocks.putUpload).not.toHaveBeenCalled();
+  });
+
+  it('DEV-837: refuses proof on a plan without evidence capture before storage', async () => {
+    const warn = warnings();
+    const execution = entitlementsFor('restaurant-essentials');
+    mocks.createTRPCContext.mockResolvedValue({
+      db: {
+        restaurantStaffProfile: { findMany: vi.fn().mockResolvedValue([{ id: 'staff-1' }]) },
+        restaurantSopOccurrence: {
+          findUnique: vi.fn().mockResolvedValue({ branchId: 'branch-1' }),
+        },
+      },
+      entitlements: execution,
+      organization: { id: 'org-1' },
+      session: { user: { id: 'user-1' } },
+    });
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toContain('Proof+capture+failed');
+    expect(mocks.putUpload).not.toHaveBeenCalled();
+    expect(mocks.attachEvidence).not.toHaveBeenCalled();
+    expect(mocks.deleteUpload).not.toHaveBeenCalled();
+    expectWarningAt(warn, 'authorization');
+  });
+
+  it('DEV-837: marks proof stored by this route as server-captured', async () => {
+    await POST(request());
+    expect(mocks.attachEvidence).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.objectContaining({
+        serverCaptured: true,
+        storageRef: expect.stringMatching(/^\/api\/files\/sop-.+\.jpg$/),
+      })
+    );
   });
 
   it('preserves authorization and redacts internal failures', async () => {
@@ -345,4 +482,48 @@ it('failed cleanup after attach failure is visible and sanitized', async () => {
   expect(response.headers.get('location')).toContain('cleanup+is+incomplete');
   expect(JSON.stringify(warn.mock.calls)).not.toContain('private');
   expect(mocks.deleteUpload).toHaveBeenCalledOnce();
+});
+
+it.each([24, 25])('accepts a %i MB multipart file with its full byte count', async (size) => {
+  const response = await POST(multipartUpload('/api/restaurant/sop/evidence', size));
+  expect(response.status).toBe(303);
+  expect(mocks.putUpload).toHaveBeenCalledOnce();
+  expect(mocks.putUpload.mock.calls[0]![2].byteLength).toBe(size * 1024 * 1024);
+  expect(response.headers.get('Content-Security-Policy')).toContain("'nonce-");
+});
+
+it('refuses a 26 MB multipart file with a plain size message before storage', async () => {
+  const response = await POST(multipartUpload('/api/restaurant/sop/evidence', 26));
+  expect(response.status).toBe(413);
+  expect(await response.text()).toContain('Choose a file of 25 MB or smaller.');
+  expect(mocks.putUpload).not.toHaveBeenCalled();
+});
+
+it('returns 401 without reading the request stream when the session is missing', async () => {
+  mocks.resolveTenantActor.mockResolvedValueOnce(null);
+  const pull = vi.fn((controller: ReadableStreamDefaultController<Uint8Array>) =>
+    controller.close()
+  );
+  const body = new ReadableStream<Uint8Array>({ pull }, { highWaterMark: 0 });
+  const req = new Request('https://devfathom.test/api/restaurant/sop/evidence', {
+    method: 'POST',
+    headers: { origin: 'https://devfathom.test' },
+    body,
+    duplex: 'half',
+  } as RequestInit);
+  const response = await POST(req);
+  expect(response.status).toBe(401);
+  expect(pull).not.toHaveBeenCalled();
+  expect(req.bodyUsed).toBe(false);
+  expect(mocks.acquireSlot).not.toHaveBeenCalled();
+  expect(mocks.putUpload).not.toHaveBeenCalled();
+});
+
+it('refuses a large upload for the signed-in user when both slots are occupied', async () => {
+  mocks.acquireSlot.mockResolvedValueOnce(null);
+  const response = await POST(multipartUpload('/api/restaurant/sop/evidence', 9));
+  expect(response.status).toBe(429);
+  expect(await response.text()).toContain('Wait for one to finish');
+  expect(mocks.acquireSlot).toHaveBeenCalledExactlyOnceWith('user-1', 'org-1');
+  expect(mocks.putUpload).not.toHaveBeenCalled();
 });

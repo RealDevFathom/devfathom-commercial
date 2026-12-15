@@ -19,8 +19,12 @@ vi.mock('@/lib/tenancy/scoped-db', () => {
   const db = {
     // The real query also excludes captures that already have a log row; the
     // fake returns every capture so the dedupe-key claim is what is exercised.
-    $queryRaw: async (query: { sql: string }) =>
-      query.sql.includes('FOR UPDATE') ? [{ id: 'patient-1' }] : store.captures,
+    $queryRaw: async (query: { sql: string; values: unknown[] }) => {
+      if (!query.sql.includes('FOR UPDATE')) return store.captures;
+      if (query.sql.includes('pharmacy_customers'))
+        return store.customers.filter((customer) => customer.id === query.values[1]);
+      return [{ id: query.values[1] }];
+    },
     organization: {
       findUnique: async () => ({
         vertical: 'PHARMACY',
@@ -30,14 +34,22 @@ vi.mock('@/lib/tenancy/scoped-db', () => {
     },
     pharmacyBranch: { findFirst: async () => ({ id: 'branch-1' }) },
     pharmacyCustomer: {
-      findFirst: async ({ where }: { where: { patientId: string } }) =>
-        store.customers.find((customer) => customer.patientId === where.patientId) ?? null,
+      findFirst: async ({ where }: { where: { id?: string; patientId?: string } }) =>
+        store.customers.find((customer) =>
+          where.id ? customer.id === where.id : customer.patientId === where.patientId
+        ) ?? null,
     },
     patientConsent: {
       findFirst: async ({ where }: { where: { patientId: string } }) =>
         store.consents.find((consent) => consent.patientId === where.patientId) ?? null,
     },
     pharmacyMessageLog: {
+      updateMany: async (args: never) =>
+        (store as { denyAuthority?: boolean }).denyAuthority
+          ? { count: 0 }
+          : (
+              await import('../../../../tests/support/whatsapp-message-log-store')
+            ).applySendAuthorityUpdate(store.logs, args),
       count: async () => store.logs.length,
       createManyAndReturn: async ({ data }: { data: Array<Omit<LogRow, 'id'>> }) => {
         const row = data[0]!;
@@ -65,7 +77,11 @@ vi.mock('@/lib/tenancy/scoped-db', () => {
 });
 
 import { MockWhatsAppProvider, readWhatsAppConfig } from './provider';
-import { planRefillReminder, processDueWhatsAppRefillReminders } from './refill-reminders';
+import {
+  planRefillReminder,
+  processDueSubscriptionRefillReminders,
+  processDueWhatsAppRefillReminders,
+} from './refill-reminders';
 
 const DISPENSED_AT = new Date('2026-09-01T09:00:00.000Z');
 // 30 tablets, once daily: runs out 2026-10-01T09:00Z; 3-day lead opens 2026-09-28T09:00Z.
@@ -163,6 +179,7 @@ describe('processDueWhatsAppRefillReminders', () => {
         to: '923001234567',
         template: 'refillReminder',
         templateName: 'refill_due_v1',
+        language: 'en',
         parameters: ['2026-10-01'],
       },
     ]);
@@ -198,8 +215,23 @@ describe('processDueWhatsAppRefillReminders', () => {
     expect(store.logs).toEqual([]);
   });
 
+  it('counts a reminder another attempt already holds as a duplicate: no send, no failure', async () => {
+    store.captures = [capture('capture-1')];
+    store.customers = [customer('patient-1', true)];
+    store.consents = [{ patientId: 'patient-1', granted: true, revokedAt: null }];
+    const provider = new MockWhatsAppProvider(config);
+    (store as { denyAuthority?: boolean }).denyAuthority = true;
+    try {
+      const result = await processDueWhatsAppRefillReminders({ now: NOW, config, provider });
+      expect(result).toMatchObject({ duplicate: 1, sent: 0, prepared: 0, unknown: 0, failed: 0 });
+      expect(provider.calls).toEqual([]);
+    } finally {
+      (store as { denyAuthority?: boolean }).denyAuthority = false;
+    }
+  });
+
   it('reads the send window in UTC for a stored zone Intl refuses, instead of failing the run', async () => {
-    // NOW is 08:00 UTC, inside the 08:00-22:00 window in UTC.
+    // 09:00 UTC is inside the shared 09:00-22:00 send window in UTC.
     store.timezone = 'PKT';
     store.captures = [capture('capture-1')];
     store.customers = [customer('patient-1', true)];
@@ -207,9 +239,44 @@ describe('processDueWhatsAppRefillReminders', () => {
     const provider = new MockWhatsAppProvider(config);
 
     await expect(
-      processDueWhatsAppRefillReminders({ now: NOW, config, provider })
+      processDueWhatsAppRefillReminders({
+        now: new Date('2026-09-29T09:00:00Z'),
+        config,
+        provider,
+      })
     ).resolves.toMatchObject({ scanned: 1, prepared: 1, failed: 0 });
     expect(provider.calls).toHaveLength(1);
+  });
+
+  it('counts a reminder held back by quiet hours apart from missing consent', async () => {
+    store.captures = [capture('capture-1')];
+    store.customers = [customer('patient-1', true)];
+    store.consents = [{ patientId: 'patient-1', granted: true, revokedAt: null }];
+    const provider = new MockWhatsAppProvider(config);
+
+    // 18:00 UTC is 23:00 in Asia/Karachi, inside the 22:00-09:00 quiet window.
+    const result = await processDueWhatsAppRefillReminders({
+      now: new Date('2026-09-29T18:00:00.000Z'),
+      config,
+      provider,
+    });
+
+    expect(result).toMatchObject({ scanned: 1, skippedQuietHours: 1, skippedNoConsent: 0 });
+    expect(provider.calls).toEqual([]);
+    expect(store.logs).toEqual([]);
+  });
+
+  it.each([
+    ['08:30 PKT', '2026-09-29T03:30:00Z', 0],
+    ['09:00 PKT', '2026-09-29T04:00:00Z', 1],
+    ['22:00 PKT', '2026-09-29T17:00:00Z', 0],
+  ])('shares the khata 22:00-09:00 quiet hours at %s', async (_label, at, sends) => {
+    store.captures = [capture('capture-1')];
+    store.customers = [customer('patient-1', true)];
+    store.consents = [{ patientId: 'patient-1', granted: true, revokedAt: null }];
+    const provider = new MockWhatsAppProvider(config);
+    await processDueWhatsAppRefillReminders({ now: new Date(at), config, provider });
+    expect(provider.calls).toHaveLength(sends);
   });
 
   it('does nothing until the reminder template name is configured', async () => {
@@ -223,4 +290,81 @@ describe('processDueWhatsAppRefillReminders', () => {
     expect(result).toMatchObject({ configured: false, scanned: 0 });
     expect(provider.calls).toEqual([]);
   });
+});
+
+describe('processDueSubscriptionRefillReminders (DEV-73)', () => {
+  function cycle(dueAt = '2026-10-01T09:00:00.000Z') {
+    return {
+      id: 'cycle-1',
+      organizationId: 'org_a',
+      branchId: 'branch-1',
+      patientId: 'patient-1',
+      dueAt: new Date(dueAt),
+      reminderLeadDays: 3,
+    };
+  }
+
+  it('sends the neutral utility template once per cycle, naming only the due date', async () => {
+    store.captures = [cycle()];
+    store.customers = [customer('patient-1', true)];
+    store.consents = [{ patientId: 'patient-1', granted: true, revokedAt: null }];
+    const provider = new MockWhatsAppProvider(config);
+
+    const first = await processDueSubscriptionRefillReminders({ now: NOW, config, provider });
+    const second = await processDueSubscriptionRefillReminders({ now: NOW, config, provider });
+
+    expect(first).toMatchObject({ scanned: 1, prepared: 1, failed: 0 });
+    expect(second).toMatchObject({ scanned: 1, prepared: 0, sent: 0 });
+    expect(provider.calls).toEqual([
+      {
+        kind: 'template',
+        to: '923001234567',
+        template: 'refillReminder',
+        templateName: 'refill_due_v1',
+        language: 'en',
+        parameters: ['2026-10-01'],
+      },
+    ]);
+    expect(store.logs).toHaveLength(1);
+    expect(store.logs[0]).toMatchObject({
+      kind: 'REFILL_REMINDER',
+      dedupeKey: 'refill-subscription:cycle-1',
+      refillCaptureId: null,
+      dueDate: '2026-10-01',
+    });
+    expect(JSON.stringify([provider.calls, store.logs])).not.toMatch(/panadol|tablet|mg\b/i);
+  });
+
+  it('waits for the subscription lead window and skips customers without consent', async () => {
+    store.captures = [cycle('2026-10-10T09:00:00.000Z')];
+    store.customers = [customer('patient-1', true)];
+    store.consents = [{ patientId: 'patient-1', granted: true, revokedAt: null }];
+    const provider = new MockWhatsAppProvider(config);
+    await expect(
+      processDueSubscriptionRefillReminders({ now: NOW, config, provider })
+    ).resolves.toMatchObject({ scanned: 1, notDue: 1 });
+
+    store.captures = [cycle()];
+    store.consents = [];
+    await expect(
+      processDueSubscriptionRefillReminders({ now: NOW, config, provider })
+    ).resolves.toMatchObject({ scanned: 1, skippedNoConsent: 1 });
+    expect(provider.calls).toEqual([]);
+  });
+});
+
+it('keeps the capture identity and shows the local run-out day at 00:30', () => {
+  const plan = planRefillReminder(
+    {
+      patientId: 'p',
+      medicineId: 'm',
+      dispensedAt: new Date('2026-11-01T00:30:00+05:00'),
+      quantityDispensed: 1,
+      directions: 'one tablet once daily',
+    },
+    NOW,
+    3,
+    'Asia/Karachi'
+  );
+  expect(plan).toMatchObject({ dueDate: '2026-11-02', dedupeKey: 'refill:p:m:2026-11-01' });
 });

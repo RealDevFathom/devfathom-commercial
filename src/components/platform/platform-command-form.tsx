@@ -1,5 +1,7 @@
 'use client';
 
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
 import { useId, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { ChevronDown, LoaderCircle, Play, Save } from 'lucide-react';
@@ -39,6 +41,8 @@ export type CommandField = {
   help?: string;
   checkboxText?: string;
   minLength?: number;
+  maxLength?: number;
+  pattern?: string;
   min?: number;
   max?: number;
   step?: number;
@@ -79,21 +83,26 @@ function SearchableSelectField({
             type="button"
             disabled={field.disabled}
             data-field-name={field.name}
+            data-invalid={fieldError ? '' : undefined}
             aria-label={field.label}
-            aria-invalid={Boolean(fieldError)}
             aria-describedby={fieldError ? errorId : undefined}
             className="flex h-11 w-full items-center justify-between gap-2 rounded-lg border border-border-default bg-card px-3 text-left text-sm outline-none transition hover:bg-surface-sunken focus-visible:border-accent-brand focus-visible:ring-2 focus-visible:ring-accent-brand/15 disabled:cursor-not-allowed disabled:opacity-50"
-          />
+          >
+            <span className={cn('truncate', !selected && 'text-text-muted')}>
+              {selected?.label ?? 'Choose a timezone'}
+            </span>
+            <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-text-muted" />
+          </button>
         }
-      >
-        <span className={cn('truncate', !selected && 'text-text-muted')}>
-          {selected?.label ?? 'Choose a timezone'}
-        </span>
-        <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-text-muted" />
-      </PopoverTrigger>
+      />
       <PopoverContent align="start" className="w-(--anchor-width) min-w-72 p-0">
         <Command value={value}>
-          <CommandInput placeholder="Search city or IANA timezone…" autoFocus />
+          <CommandInput
+            placeholder="Search city or IANA timezone…"
+            aria-invalid={Boolean(fieldError)}
+            aria-describedby={fieldError ? errorId : undefined}
+            autoFocus
+          />
           <CommandList>
             <CommandEmpty>No matching timezone.</CommandEmpty>
             {[...groups.entries()].map(([region, regionOptions]) => (
@@ -200,6 +209,7 @@ export function PlatformCommandForm({
     const requiresReason =
       [
         'organization.user.password',
+        'organization.user.approvalauthenticator.reset',
         'organization.scim.token',
         'organization.scim.revoke',
         'organization.transition',
@@ -211,10 +221,11 @@ export function PlatformCommandForm({
     if (!requiresReason) return configuredFields;
     const reason: CommandField = {
       name: 'reason',
-      label: 'Reason (required)',
+      label: 'Operator reason',
       type: 'textarea',
       required: true,
       minLength: 10,
+      maxLength: 500,
       help: 'Explain why this change is needed (at least 10 characters).',
     };
     return configuredFields.some((field) => field.name === 'reason')
@@ -257,25 +268,47 @@ export function PlatformCommandForm({
     setFieldErrors({});
     setRevealed('');
     const clientFieldErrors: Record<string, string> = {};
+    const formData = new FormData(form);
     for (const field of fields) {
-      if (field.minLength) {
-        const value = String(new FormData(form).get(field.name) ?? '').trim();
-        if (value.length < field.minLength) {
-          clientFieldErrors[field.name] = `Enter at least ${field.minLength} characters.`;
-        }
+      if (field.disabled || field.type === 'hidden') continue;
+      const raw = String(formData.get(field.name) ?? '');
+      // Empty optional controls are omitted by payloadFromForm. Length limits
+      // must not turn "leave unchanged" passwords or profile fields into errors.
+      if (!raw && !field.required) continue;
+      const value =
+        field.type === 'password' && ['password', 'adminPassword'].includes(field.name)
+          ? raw
+          : raw.trim();
+      if (field.minLength && value.length < field.minLength) {
+        clientFieldErrors[field.name] =
+          `${field.label} must be at least ${field.minLength} characters.`;
+      }
+      if (field.maxLength && value.length > field.maxLength) {
+        clientFieldErrors[field.name] =
+          `${field.label} must be at most ${field.maxLength} characters.`;
+      }
+      const control = form.elements.namedItem(field.name);
+      if (
+        field.pattern &&
+        control instanceof HTMLInputElement &&
+        control.validity.patternMismatch
+      ) {
+        clientFieldErrors[field.name] = `${field.label} has an invalid format.`;
       }
       if (field.format !== 'time24') continue;
-      const value = String(new FormData(form).get(field.name) ?? '');
       if (value && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)) {
         clientFieldErrors[field.name] = 'Use 24-hour time, e.g. 09:30';
       }
     }
     if (Object.keys(clientFieldErrors).length) {
       setFieldErrors(clientFieldErrors);
-      setError(`${Object.keys(clientFieldErrors).length} field needs attention`);
+      const count = Object.keys(clientFieldErrors).length;
+      setError(`${count} ${count === 1 ? 'field needs' : 'fields need'} attention`);
       const firstInvalid = Object.keys(clientFieldErrors)[0]!;
-      (form.querySelector(`[data-field-name="${firstInvalid}"]`) as HTMLElement | null)?.focus() ??
-        (form.elements.namedItem(firstInvalid) as HTMLElement | null)?.focus();
+      const invalidControl =
+        (form.querySelector(`[data-field-name="${firstInvalid}"]`) as HTMLElement | null) ??
+        (form.elements.namedItem(firstInvalid) as HTMLElement | null);
+      invalidControl?.focus();
       return;
     }
     if (confirm && !window.confirm(confirm)) return;
@@ -290,14 +323,17 @@ export function PlatformCommandForm({
       const body = (await response.json()) as {
         error?: string;
         data?: { id?: string; [key: string]: unknown };
-        details?: Array<{ message?: string; path?: Array<PropertyKey> }>;
         fieldErrors?: Record<string, string>;
       };
       if (!response.ok) {
         const mapped = Object.fromEntries(
           Object.entries(body.fieldErrors ?? {}).map(([path, message]) => [
-            fields.find((field) => path === field.name || path.endsWith(`.${field.name}`))?.name ??
-              path,
+            fields.find(
+              (field) =>
+                path === field.name ||
+                path.startsWith(`${field.name}.`) ||
+                path.endsWith(`.${field.name}`)
+            )?.name ?? path,
             message,
           ])
         );
@@ -309,11 +345,12 @@ export function PlatformCommandForm({
           const count = Object.keys(visibleErrors).length;
           setError(`${count} ${count === 1 ? 'field needs' : 'fields need'} attention`);
           const firstInvalid = Object.keys(visibleErrors)[0]!;
-          (
-            form.querySelector(`[data-field-name="${firstInvalid}"]`) as HTMLElement | null
-          )?.focus() ?? (form.elements.namedItem(firstInvalid) as HTMLElement | null)?.focus();
+          const invalidControl =
+            (form.querySelector(`[data-field-name="${firstInvalid}"]`) as HTMLElement | null) ??
+            (form.elements.namedItem(firstInvalid) as HTMLElement | null);
+          invalidControl?.focus();
         } else {
-          setError(body.error ?? body.details?.[0]?.message ?? 'The command failed.');
+          setError(body.error ?? 'The command failed.');
         }
         return;
       }
@@ -362,8 +399,8 @@ export function PlatformCommandForm({
           }
           const wide = field.type === 'textarea' || field.type === 'json';
           const fieldError = fieldErrors[field.name];
-          const errorId = `${field.name}-error`;
           const fieldId = `${fieldIdPrefix}-${field.name}`;
+          const errorId = `${fieldId}-error`;
           return (
             <div key={field.name} className={cn('block', wide && 'sm:col-span-2')}>
               <label
@@ -378,11 +415,16 @@ export function PlatformCommandForm({
                   name={field.name}
                   required={field.required}
                   minLength={field.minLength}
+                  maxLength={field.maxLength}
                   disabled={field.disabled}
                   defaultValue={
                     field.defaultValue !== null && typeof field.defaultValue === 'object'
                       ? JSON.stringify(field.defaultValue, null, 2)
-                      : String(field.defaultFrom?.values[selectValues[field.defaultFrom.field] ?? ''] ?? field.defaultValue ?? '')
+                      : String(
+                          field.defaultFrom?.values[selectValues[field.defaultFrom.field] ?? ''] ??
+                            field.defaultValue ??
+                            ''
+                        )
                   }
                   placeholder={field.placeholder}
                   rows={field.type === 'json' ? 6 : 3}
@@ -400,7 +442,7 @@ export function PlatformCommandForm({
                   errorId={errorId}
                 />
               ) : field.type === 'select' ? (
-                <select
+                <StudioSelect
                   id={fieldId}
                   name={field.name}
                   required={field.required}
@@ -417,7 +459,7 @@ export function PlatformCommandForm({
                       {option.label}
                     </option>
                   ))}
-                </select>
+                </StudioSelect>
               ) : field.type === 'checkbox' ? (
                 <span className="flex h-11 items-center gap-2 rounded-lg border border-border-default bg-card px-3 text-xs">
                   <input
@@ -445,15 +487,22 @@ export function PlatformCommandForm({
                   defaultValue={
                     typeof field.defaultValue === 'boolean'
                       ? undefined
-                      : String(field.defaultFrom?.values[selectValues[field.defaultFrom.field] ?? ''] ?? field.defaultValue ?? '')
+                      : String(
+                          field.defaultFrom?.values[selectValues[field.defaultFrom.field] ?? ''] ??
+                            field.defaultValue ??
+                            ''
+                        )
                   }
                   placeholder={field.format === 'time24' ? 'HH:MM' : field.placeholder}
                   min={field.min}
-                  max={field.defaultFrom?.values[selectValues[field.defaultFrom.field] ?? ''] ?? field.max}
+                  max={
+                    field.defaultFrom?.values[selectValues[field.defaultFrom.field] ?? ''] ??
+                    field.max
+                  }
                   step={field.step}
                   inputMode={field.format === 'time24' ? 'numeric' : undefined}
-                  maxLength={field.format === 'time24' ? 5 : undefined}
-                  pattern={field.format === 'time24' ? '[0-2][0-9]:[0-5][0-9]' : undefined}
+                  maxLength={field.format === 'time24' ? 5 : field.maxLength}
+                  pattern={field.format === 'time24' ? '[0-2][0-9]:[0-5][0-9]' : field.pattern}
                   aria-invalid={Boolean(fieldError)}
                   aria-describedby={fieldError ? errorId : undefined}
                   onInput={
@@ -470,7 +519,7 @@ export function PlatformCommandForm({
                 />
               )}
               {field.help ? (
-                <span className="mt-1.5 block text-[10px] leading-4 text-text-faint">
+                <span className="mt-1.5 block text-[10px] leading-4 text-text-muted">
                   {field.help}
                 </span>
               ) : null}
@@ -490,7 +539,7 @@ export function PlatformCommandForm({
       {error ? (
         <p
           role="alert"
-          className="mx-5 mb-4 rounded-[3px] border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          className="mx-5 mb-4 rounded-control border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
         >
           {error}
         </p>
@@ -504,7 +553,7 @@ export function PlatformCommandForm({
           <button
             type="button"
             onClick={() => void navigator.clipboard.writeText(revealed)}
-            className="mt-3 min-h-9 rounded-[3px] border border-warning/40 px-3 text-[10px] font-semibold transition hover:bg-warning/10"
+            className="mt-3 min-h-9 rounded-control border border-warning/40 px-3 text-[10px] font-semibold transition hover:bg-warning/10"
           >
             Copy secret
           </button>
@@ -519,7 +568,7 @@ export function PlatformCommandForm({
         <button
           type="submit"
           disabled={pending}
-          className="inline-flex h-10 items-center gap-2 rounded-[3px] bg-primary px-4 text-xs font-semibold text-primary-foreground shadow-[0_8px_18px_-13px_rgba(17,17,16,0.72)] transition-all hover:-translate-y-px hover:bg-primary-hover disabled:cursor-wait disabled:opacity-60"
+          className="inline-flex h-10 items-center gap-2 rounded-control bg-primary px-4 text-xs font-semibold text-primary-foreground shadow-control-ink transition-all hover:-translate-y-px hover:bg-primary-hover disabled:cursor-wait disabled:opacity-60"
         >
           {pending ? (
             <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -581,7 +630,7 @@ export function PlatformCommandButton({
       onClick={run}
       disabled={pending}
       className={cn(
-        'inline-flex min-h-10 items-center gap-2 rounded-[3px] border px-3 text-xs font-semibold transition disabled:cursor-wait disabled:opacity-60',
+        'inline-flex min-h-10 items-center gap-2 rounded-control border px-3 text-xs font-semibold transition disabled:cursor-wait disabled:opacity-60',
         tone === 'danger' &&
           'border-destructive/25 bg-destructive/10 text-destructive hover:bg-destructive/20',
         tone === 'quiet' && 'border-border-default bg-card text-text-body hover:bg-muted',

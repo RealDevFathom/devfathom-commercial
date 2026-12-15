@@ -19,7 +19,11 @@
  * operator who scrolls past repeats is an operator who stops reading.
  */
 
+import { duplicateSaltGroups, type DuplicateSaltGroup } from './duplicate-salt';
 import type { BlockReason } from './inventory';
+import { daysUntilExpiry, isNearExpiry, NEAR_EXPIRY_WINDOW_DAYS } from './near-expiry-alerts';
+import { prescriptionIsCurrent } from './prescription-calendar';
+import { PHARMACIST_CHECK_OFF_NOTE } from './pharmacist-check';
 
 export const COUNTER_ALERT_SEVERITIES = ['SAFETY_BLOCK', 'CLINICAL_ADVICE', 'COMMERCIAL'] as const;
 export type CounterAlertSeverity = (typeof COUNTER_ALERT_SEVERITIES)[number];
@@ -34,6 +38,15 @@ export type CounterAlert = {
   saleLineRef: string | null;
   /** What the operator must do. Null when the alert is purely informational. */
   remedy: string | null;
+  /**
+   * #724: present only on alerts the operator may acknowledge (never on a
+   * SAFETY_BLOCK). Acknowledging records an audit entry; it never gates sale.
+   */
+  acknowledgement?: {
+    kind: 'DUPLICATE_ACTIVE_INGREDIENT';
+    ingredientKey: string;
+    medicines: DuplicateSaltGroup['medicines'];
+  };
 };
 
 const SEVERITY_RANK: Record<CounterAlertSeverity, number> = {
@@ -65,6 +78,11 @@ export type CounterAlertMedicine = {
   highAlert: boolean;
   lasa: boolean;
   coldChain: boolean;
+  /**
+   * #724: active salts from the ingredient graph (the substitute-finder data).
+   * Optional so callers without ingredient data keep their behaviour.
+   */
+  activeIngredients?: readonly { ingredientId: string; name: string }[];
 };
 
 export type CounterAlertLine = {
@@ -73,11 +91,15 @@ export type CounterAlertLine = {
   medicine: CounterAlertMedicine;
   /** Blocked lots FEFO refused for this line (INV-03). */
   blocked: readonly BlockReason[];
+  /** The last pack scan for this specific bill line did not match. */
+  packCheckBlocked?: boolean;
   /** A verified prescription covering this line, when one has been attached. */
   prescription: {
     id: string;
     verified: boolean;
-    expiresAt: Date;
+    /** UTC-midnight calendar-date carriers; validUntil is inclusive. */
+    validFrom: Date;
+    validUntil: Date;
     remainingAuthorizedUnits: number;
   } | null;
   /**
@@ -95,11 +117,17 @@ export type CounterAlertLine = {
 
 export type CounterAlertContext = {
   at: Date;
+  /** Organization calendar timezone; missing or invalid zones fall back to UTC. */
+  timeZone?: string | null;
   /** Days before expiry at which the counter starts warning commercially. */
   nearExpiryDays?: number;
+  /**
+   * DEV-911: the owner switched the pharmacist check at each sale off. A prescription-only or
+   * controlled line then carries a plain note instead of the prescription block; the server
+   * makes the same decision from the stored setting. Absent means on.
+   */
+  pharmacistCheckOff?: boolean;
 };
-
-const DAY_MS = 86_400_000;
 
 function push(alerts: CounterAlert[], alert: CounterAlert): void {
   alerts.push(alert);
@@ -113,10 +141,26 @@ function push(alerts: CounterAlert[], alert: CounterAlert): void {
  * because an alert that fires whether or not the operator did the right thing
  * teaches the operator to dismiss it.
  */
-function alertsForLine(line: CounterAlertLine, context: CounterAlertContext): CounterAlert[] {
+function alertsForLine(
+  line: CounterAlertLine,
+  context: CounterAlertContext,
+  lineNumber: number
+): CounterAlert[] {
   const alerts: CounterAlert[] = [];
   const { medicine } = line;
   const name = medicine.displayName;
+
+  if (line.packCheckBlocked) {
+    push(alerts, {
+      key: `pack-mismatch:${line.ref}`,
+      severity: 'SAFETY_BLOCK',
+      code: 'PACK_MISMATCH',
+      message: `The scanned pack does not match ${name} on bill line ${lineNumber}.`,
+      saleLineRef: line.ref,
+      remedy:
+        'Set the pack aside and tell the pharmacist. Open More, then Pack check to scan a matching pack.',
+    });
+  }
 
   for (const reason of line.blocked) {
     push(alerts, {
@@ -130,7 +174,16 @@ function alertsForLine(line: CounterAlertLine, context: CounterAlertContext): Co
   }
 
   const needsPrescription = medicine.rx || medicine.controlled || medicine.restricted;
-  if (needsPrescription) {
+  if (needsPrescription && context.pharmacistCheckOff === true) {
+    push(alerts, {
+      key: `pharmacist-check-off:${line.ref}`,
+      severity: 'CLINICAL_ADVICE',
+      code: 'PHARMACIST_CHECK_SWITCHED_OFF',
+      message: `${name}: ${PHARMACIST_CHECK_OFF_NOTE}.`,
+      saleLineRef: line.ref,
+      remedy: null,
+    });
+  } else if (needsPrescription) {
     const prescription = line.prescription;
     if (!prescription && medicine.controlled && line.emergencySupply) {
       push(alerts, {
@@ -161,7 +214,14 @@ function alertsForLine(line: CounterAlertLine, context: CounterAlertContext): Co
           remedy: 'A pharmacist must verify this prescription; a cashier cannot self-approve it.',
         });
       }
-      if (prescription.expiresAt.getTime() <= context.at.getTime()) {
+      if (
+        !prescriptionIsCurrent(
+          prescription.validFrom,
+          prescription.validUntil,
+          context.at,
+          context.timeZone
+        )
+      ) {
         push(alerts, {
           key: `rx-expired:${prescription.id}`,
           severity: 'SAFETY_BLOCK',
@@ -228,12 +288,10 @@ function alertsForLine(line: CounterAlertLine, context: CounterAlertContext): Co
     });
   }
 
-  const nearExpiryDays = context.nearExpiryDays ?? 90;
+  const nearExpiryDays = context.nearExpiryDays ?? NEAR_EXPIRY_WINDOW_DAYS;
   if (line.nearestSafeExpiry) {
-    const remainingDays = Math.floor(
-      (line.nearestSafeExpiry.getTime() - context.at.getTime()) / DAY_MS
-    );
-    if (remainingDays >= 0 && remainingDays <= nearExpiryDays) {
+    const remainingDays = daysUntilExpiry(line.nearestSafeExpiry, context.at, context.timeZone);
+    if (isNearExpiry(line.nearestSafeExpiry, context.at, context.timeZone, nearExpiryDays)) {
       push(alerts, {
         key: `near-expiry:${medicine.medicineId}`,
         severity: 'COMMERCIAL',
@@ -249,6 +307,37 @@ function alertsForLine(line: CounterAlertLine, context: CounterAlertContext): Co
 }
 
 /**
+ * #724 Phase 1: two different medicines on one bill sharing an active salt.
+ *
+ * CLINICAL_ADVICE by design: the warning is read and acknowledged, never a
+ * block, so `hasBlockingAlert` is unaffected. Points at the first line that
+ * carries the salt.
+ */
+function duplicateSaltAlerts(lines: readonly CounterAlertLine[]): CounterAlert[] {
+  return duplicateSaltGroups(
+    lines.map((line) => ({
+      ref: line.ref,
+      medicineId: line.medicine.medicineId,
+      displayName: line.medicine.displayName,
+      activeIngredients: line.medicine.activeIngredients ?? [],
+    }))
+  ).map((group) => ({
+    // A group always holds at least two medicines (duplicateSaltGroups filters).
+    key: `duplicate-salt:${group.ingredientKey}`,
+    severity: 'CLINICAL_ADVICE',
+    code: 'DUPLICATE_ACTIVE_INGREDIENT',
+    message: `${group.medicines.map((medicine) => medicine.displayName).join(', ')} ${group.medicines.length === 2 ? 'both' : 'all'} contain ${group.ingredientName}. Check the patient is not double-dosing.`,
+    saleLineRef: group.medicines[0]?.ref ?? null,
+    remedy: 'Confirm each is intended, then acknowledge. The sale is not blocked.',
+    acknowledgement: {
+      kind: 'DUPLICATE_ACTIVE_INGREDIENT',
+      ingredientKey: group.ingredientKey,
+      medicines: group.medicines,
+    },
+  }));
+}
+
+/**
  * Every alert the cart raises, deduplicated and ordered severity-first.
  *
  * Dedup keeps the FIRST occurrence, so the retained alert still points at a
@@ -259,10 +348,13 @@ export function counterAlertsFor(
   context: CounterAlertContext
 ): CounterAlert[] {
   const byKey = new Map<string, CounterAlert>();
-  for (const line of lines) {
-    for (const alert of alertsForLine(line, context)) {
+  for (const [index, line] of lines.entries()) {
+    for (const alert of alertsForLine(line, context, index + 1)) {
       if (!byKey.has(alert.key)) byKey.set(alert.key, alert);
     }
+  }
+  for (const alert of duplicateSaltAlerts(lines)) {
+    if (!byKey.has(alert.key)) byKey.set(alert.key, alert);
   }
   return [...byKey.values()].sort(
     (left, right) =>

@@ -1,7 +1,11 @@
 import { performance } from 'node:perf_hooks';
 
 type Options = { orders: number; concurrency: number; timeoutMs: number };
-type Headers = { authorization: string; 'x-terminal-session': string };
+type Headers = {
+  authorization: string;
+  'x-terminal-session': string;
+  'x-pos-composer-proof': string;
+};
 type CommandResult = { replayed: boolean };
 type OrderResult = {
   orderId: string;
@@ -21,6 +25,8 @@ type Queue = {
 };
 
 const MENU_ITEM_ID = 'menu_item_restaurant_e2e_burger';
+/** The seeded item's Heat group is mandatory (min 1, max 1). */
+const HEAT_MODIFIER_OPTION_ID = 'modifier_option_restaurant_e2e_spicy';
 const PUBLICATION_ID = 'menu_publication_restaurant_e2e';
 const FIXTURE = {
   operatorId: 'staff_restaurant_e2e_operator',
@@ -97,16 +103,24 @@ async function establishTerminal(
     201
   );
   const headers = { authorization, 'x-terminal-session': established.sessionToken };
-  await requestJson(baseUrl, '/api/restaurant/terminal/unlock', signal, {
-    method: 'POST',
-    headers: { ...headers, 'content-type': 'application/json' },
-    body: JSON.stringify({
-      staffProfileId: FIXTURE.operatorId,
-      type: 'PIN',
-      secret: FIXTURE.operatorPin,
-    }),
-  });
-  return headers;
+  const unlocked = await requestJson<{ composerProof: string }>(
+    baseUrl,
+    '/api/restaurant/terminal/unlock',
+    signal,
+    {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        staffProfileId: FIXTURE.operatorId,
+        type: 'PIN',
+        secret: FIXTURE.operatorPin,
+      }),
+    }
+  );
+  if (typeof unlocked.composerProof !== 'string') {
+    throw new Error('/api/restaurant/terminal/unlock returned no composer proof.');
+  }
+  return { ...headers, 'x-pos-composer-proof': unlocked.composerProof };
 }
 
 async function command<T extends CommandResult>(
@@ -153,7 +167,11 @@ async function runOrder(
 
   const itemIds: string[] = [];
   for (let itemIndex = 0; itemIndex < 2; itemIndex++) {
-    const body = { orderId: opened.orderId, menuItemId: MENU_ITEM_ID };
+    const body = {
+      orderId: opened.orderId,
+      menuItemId: MENU_ITEM_ID,
+      modifierOptionIds: [HEAT_MODIFIER_OPTION_ID],
+    };
     const added = await command<CommandResult & { itemId: string }>(
       baseUrl,
       signal,

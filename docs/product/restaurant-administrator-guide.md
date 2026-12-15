@@ -325,13 +325,28 @@ total cost`; margin % is `margin ÷ quoted total × 100` and is unavailable with
 - **Delivery panel:** Record the scheduled time, named driver, optional dispatch/delivery times,
   vehicle, and notes. These fields do not move the order lifecycle automatically; use the explicit
   status action.
-- **Stock at READY and cancellation:** Moving IN_PRODUCTION → READY posts negative
-  `RECIPE_CONSUMPTION` movements for stock-linked requirements to the branch's earliest-created
-  active stock location. If there is no active location, no linked stock item, or no recipe
-  requirement, nothing is posted for that part. The consumption command is idempotent. Cancelling
-  from READY or DELIVERED reverses the posted catering movements once as positive `SALE_REVERSAL`
-  movements. Cancelling before READY has no consumption to reverse; CLOSED orders cannot be
+- **Stock at READY and cancellation:** Confirmation requires the booking (start/end, pickup or
+  delivery, and an active **stock location** in the branch). Moving IN_PRODUCTION → READY posts negative
+  `RECIPE_CONSUMPTION` movements for stock-linked requirements to that selected stock location. If
+  there is no linked stock item or no recipe requirement, nothing is posted for that part. The
+  consumption command is idempotent. **Cancelling does not reverse stock automatically.** A
+  cancellation only changes the status and appends the event; any consumption already posted at
+  READY stays posted. Cancelling before READY has no consumption to reverse; CLOSED orders cannot be
   cancelled.
+- **Cancelled-order physical disposition:** After cancelling an order that consumed stock, classify
+  each consumed quantity against its original consumption movement, with a reason. Choose
+  `UNUSED_RETURN` when the goods are physically unused and back on the shelf: this posts a positive
+  `SALE_REVERSAL` movement to the original location and batch (the location must still be active).
+  Choose `WASTE` or `NO_RETURN` when the goods were spoiled, used, or not recoverable: the
+  classification is recorded but no stock is restored. Each disposition quantity must be positive,
+  and the total classified for one movement cannot exceed the original consumption. Replaying the
+  same idempotency key is safe; changing its payload is rejected. Orders that carry a historical
+  automatic reversal must be reconciled before a disposition can be recorded.
+- **Financial refund is separate:** Dispositions only move stock. Returning a catering deposit or
+  other payment is a separate catering money-evidence entry of kind REFUND, which names the
+  original receipt. The operator needs `catering:manage` and `payments:refund`, plus `cash:adjust`
+  for a cash refund; this flow does not use the bill-refund PIN approval. Recording an unused return does not refund money, and refunding money does not
+  restore stock.
 - **Common failure/recovery:** Resolve a missing active recipe version or exact unit conversion in
   Catalog before preparing or costing the event. Review quote, lines, portions, recipe costs,
   extras, production quantities, delivery assignment, and status before each transition; a skipped
@@ -342,8 +357,8 @@ total cost`; margin % is `margin ÷ quoted total × 100` and is unavailable with
 of PKR 260 per portion, PKR 6,000 labour, and PKR 3,200 transport. The quote is PKR 60,000;
 ingredient cost is `80 × 260 = PKR 20,800`, total cost is PKR 30,000, margin is PKR 30,000, and
 margin is 50%. If the active recipe needs 180 g chicken per portion, the production sheet groups it
-as 14,400 g; READY posts −14,400 g to the branch's earliest-created active stock location when
-chicken is stock-linked.
+as 14,400 g; READY posts −14,400 g to the order's selected stock location when chicken is
+stock-linked.
 
 ### 13. Execute SOPs and evidence
 
@@ -437,7 +452,7 @@ chicken is stock-linked.
 cost and 2 kg wastage has no recorded cost. The current weighted average is PKR 200/kg, so the
 report values the losses at PKR 660 and an estimated PKR 400: 5 kg and PKR 1,060 total, with one
 estimated movement. If opening stock was 20 kg, a 10 kg receipt and these 5 kg losses produce 10 kg
-inflow, 5 kg outflow, −5 kg net movement, and 25 kg closing quantity.
+inflow, 5 kg outflow, +5 kg net movement (10 − 5), and 25 kg closing quantity (20 + 5).
 
 #### Food-cost report
 
@@ -527,6 +542,25 @@ their scheduled times, Delivered on time is `2 ÷ 3 × 100 = 66.67%`.
   correction until detail/history confirms whether the first attempt posted.
 - **Browser validation:** Finance denial before protected ledger reads is browser-proven on
   `f2c59457`; authorized finance reconciliation remains pending.
+
+### 18. Recover background operations
+
+- **Navigate:** Restaurant → Operations. The operator route is not shipped yet; until it is, do not
+  substitute database access or ask an operator to type a job ID. Escalate to an authorized service
+  administrator who can use the tenant-scoped operations contract.
+- **Required:** The `restaurant-sop` module and `reports:operational` capability. Queue, execution,
+  dead-letter, outbox, and webhook-inbox views remain restricted to the current organization.
+- **Inspect first:** Match the failed job to its execution attempts and review its redacted error.
+  Check outbox/inbox state to determine whether an external effect already occurred. Never copy raw
+  provider payloads or secrets into support notes.
+- **Retry decision:** Requeue only a `DEAD` job, only after establishing that repeating its handler is
+  safe. The explicit action retains the dead row, returns the same successor if the request is
+  replayed, and records the old/new job relationship in the audit trail. Do not retry `RUNNING`,
+  `QUEUED`, `SUCCEEDED`, or permanently `FAILED` work.
+- **Expected result:** A new queued successor appears; the original stays `DEAD` as evidence. Refresh
+  before repeating an uncertain request, then follow the successor and its execution history.
+- **Escalate:** Escalate an unexplained crash loop, a delivery whose external outcome is uncertain,
+  missing authorization, or any workflow that exposes only an internal ID.
 
 ## Recovery checklist
 

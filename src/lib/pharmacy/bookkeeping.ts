@@ -1,3 +1,12 @@
+import {
+  outflowPolicy,
+  type OutflowPosting,
+  identifyOutflowSupplier,
+  isPaymentOutflow,
+  outflowKinds,
+} from './accounts/outflow-policy';
+import { authorizeSupplierPayment } from './accounts/supplier-payment-approval';
+import { pharmacyCalendarDayRange } from './business-day';
 import type {
   Currency,
   PharmacyAllocationSourceKind,
@@ -11,6 +20,10 @@ import {
   type JournalLineInput,
 } from '@/lib/finance/journal';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { Prisma } from '@/generated/prisma/client';
+import { lockPharmacyLedgerScope } from './ledger-lock';
+import { countOpenProviderRefundAttemptsInPeriod } from './provider-refund-open';
+export { lockPharmacyLedgerScope, pharmacyLedgerLockKey } from './ledger-lock';
 
 export type BookkeepingScope = { organizationId: string; branchId: string; actorId: string };
 
@@ -49,6 +62,11 @@ export class PharmacyBookkeepingError extends Error {
       | 'MISSING_REASON'
       | 'RECONCILIATION_MISMATCH'
       | 'INVALID_CHEQUE'
+      | 'COUNTER_KHATA_RECEIPT'
+      | 'NATIVE_AP_SETTLEMENT'
+      | 'IDEMPOTENCY_CONFLICT'
+      // DEV-1073: a refund to the payment company is not settled inside the period.
+      | 'PROVIDER_REFUND_OPEN'
   ) {
     super(reason);
     this.name = 'PharmacyBookkeepingError';
@@ -60,7 +78,7 @@ function positiveMinor(value: number) {
     throw new PharmacyBookkeepingError('INVALID_AMOUNT');
 }
 
-async function assertPeriodOpen(db: ScopedDb, scope: BookkeepingScope, at: Date) {
+export async function assertPeriodOpen(db: ScopedDb, scope: BookkeepingScope, at: Date) {
   const closed = await db.pharmacyAccountingPeriod.findFirst({
     where: {
       organizationId: scope.organizationId,
@@ -109,12 +127,89 @@ export function bookkeepingJournalLines(input: PostBookkeepingInput): JournalLin
   }
 }
 
+/**
+ * DEV-103: a supplier payment made against a native AP invoice is a canonical
+ * SUPPLIER_PAYMENT transaction whose idempotency key carries this prefix. Only
+ * the AP settlement commands may create or reverse it, so its native link and
+ * the ledger can never disagree.
+ */
+export const NATIVE_AP_PAYMENT_KEY_PREFIX = 'ap-invoice-payment:';
+
+export function isNativeApSettlementTransaction(transaction: { idempotencyKey: string }) {
+  return transaction.idempotencyKey.startsWith(NATIVE_AP_PAYMENT_KEY_PREFIX);
+}
+
+/** Internal capability passed only by the native AP settlement commands. */
+export type NativeApSettlementCapability = {
+  nativeApSettlement?: true;
+  approvedPosting?: OutflowPosting;
+};
+
+/**
+ * DEV-877: an operational caller that already serializes on its own row lock
+ * (khata repayment, under the family account) posts with the SHARED ledger lock
+ * like every other operational posting. It reaches this call holding drawer and
+ * customer locks, so an exclusive wait here could deadlock with a counter tender.
+ */
+export type OperationalPostingOption = { sharedLedgerLock?: true };
+
+type StoredPosting = {
+  reference: string;
+  kind: string;
+  amountMinor: number;
+  currency: string;
+  occurredAt: Date;
+  counterpartyName: string | null;
+  memo: string | null;
+  bankReference: string | null;
+  chequeNumber: string | null;
+  chequeDueAt: Date | null;
+  chequeStatus: string;
+  allocations: {
+    sourceKind: string;
+    sourceId: string;
+    sourceReference: string;
+    amountMinor: number;
+  }[];
+};
+
+function samePostingPayload(stored: StoredPosting, input: PostBookkeepingInput) {
+  const allocationKey = (a: {
+    sourceKind: string;
+    sourceId: string;
+    sourceReference: string;
+    amountMinor: number;
+  }) => `${a.sourceKind}\u0000${a.sourceId}\u0000${a.sourceReference}\u0000${a.amountMinor}`;
+  const left = stored.allocations.map(allocationKey).sort();
+  const right = (input.allocations ?? []).map(allocationKey).sort();
+  return (
+    stored.reference === input.reference &&
+    stored.kind === input.kind &&
+    stored.amountMinor === input.amountMinor &&
+    stored.currency === (input.currency ?? 'PKR') &&
+    stored.occurredAt.getTime() === input.occurredAt.getTime() &&
+    stored.counterpartyName === (input.counterpartyName ?? null) &&
+    stored.memo === (input.memo ?? null) &&
+    stored.bankReference === (input.bankReference ?? null) &&
+    stored.chequeNumber === (input.chequeNumber ?? null) &&
+    (stored.chequeDueAt?.getTime() ?? null) === (input.chequeDueAt?.getTime() ?? null) &&
+    stored.chequeStatus === (input.kind === 'CHEQUE' ? (input.chequeStatus ?? 'PDC') : 'NONE') &&
+    left.length === right.length &&
+    left.every((value, index) => value === right[index])
+  );
+}
+
 export async function postBookkeepingTransaction(
   db: ScopedDb,
   scope: BookkeepingScope,
-  input: PostBookkeepingInput
+  input: PostBookkeepingInput,
+  options: NativeApSettlementCapability &
+    OperationalPostingOption & { saveOutflowDraft?: true } = {}
 ) {
+  if (isNativeApSettlementTransaction(input) && !options.nativeApSettlement)
+    throw new PharmacyBookkeepingError('NATIVE_AP_SETTLEMENT');
   positiveMinor(input.amountMinor);
+  await lockPharmacyLedgerScope(db, scope, options.sharedLedgerLock ? 'shared' : 'exclusive');
   await assertPeriodOpen(db, scope, input.occurredAt);
   if (input.kind === 'CHEQUE' && !input.chequeNumber?.trim())
     throw new PharmacyBookkeepingError('INVALID_CHEQUE');
@@ -128,11 +223,38 @@ export async function postBookkeepingTransaction(
   }
   if (allocated > input.amountMinor) throw new PharmacyBookkeepingError('INVALID_ALLOCATION');
 
+  const funding = input.fundingAccount ?? (input.kind === 'PETTY_CASH' ? 'CASH' : 'BANK');
+  // The key is unique per organisation. Return only a same-branch replay
+  // for an identical posting, without exposing a record from another branch.
   const replay = await db.pharmacyBookkeepingTransaction.findFirst({
     where: { organizationId: scope.organizationId, idempotencyKey: input.idempotencyKey },
     include: { allocations: true },
   });
-  if (replay) return replay;
+  if (replay) {
+    if (
+      replay.branchId !== scope.branchId ||
+      !samePostingPayload(replay, input) ||
+      (options.saveOutflowDraft &&
+        (replay.createdByUserId !== scope.actorId || replay.supplierDraftFunding !== funding))
+    )
+      throw new PharmacyBookkeepingError('IDEMPOTENCY_CONFLICT');
+
+    // A draft stores its funding explicitly. For direct postings, compare the
+    // journal legs since their funding account is not stored on the transaction.
+    if (replay.journalEntryId && !options.saveOutflowDraft) {
+      const storedLines = await db.financeJournalLine.findMany({
+        where: { organizationId: scope.organizationId, entryId: replay.journalEntryId },
+        select: { accountCode: true, side: true, amountMinor: true },
+      });
+      const legKey = (l: { accountCode: string; side: string; amountMinor: number }) =>
+        `${l.accountCode}\u0000${l.side}\u0000${l.amountMinor}`;
+      const stored = storedLines.map(legKey).sort();
+      const requested = bookkeepingJournalLines(input).map(legKey).sort();
+      if (stored.length !== requested.length || stored.some((v, i) => v !== requested[i]))
+        throw new PharmacyBookkeepingError('IDEMPOTENCY_CONFLICT');
+    }
+    return replay;
+  }
 
   const transaction = await db.pharmacyBookkeepingTransaction.create({
     data: {
@@ -145,11 +267,17 @@ export async function postBookkeepingTransaction(
       occurredAt: input.occurredAt,
       idempotencyKey: input.idempotencyKey,
       counterpartyName: input.counterpartyName,
+      outflowSupplierId: options.approvedPosting
+        ? options.approvedPosting.supplierId
+        : isPaymentOutflow(input.kind)
+          ? await identifyOutflowSupplier(db, scope.organizationId, input.counterpartyName)
+          : null,
       memo: input.memo,
       bankReference: input.bankReference,
       chequeNumber: input.chequeNumber,
       chequeDueAt: input.chequeDueAt,
       chequeStatus: input.kind === 'CHEQUE' ? (input.chequeStatus ?? 'PDC') : 'NONE',
+      ...(options.saveOutflowDraft ? { supplierDraftFunding: funding } : {}),
       createdByUserId: scope.actorId,
       allocations: {
         create: allocations,
@@ -157,9 +285,39 @@ export async function postBookkeepingTransaction(
     },
     include: { allocations: true },
   });
+  if (options.saveOutflowDraft) {
+    if (input.kind !== 'EXPENSE' && input.kind !== 'PETTY_CASH') return transaction;
+    const policy = await outflowPolicy(db, scope, {
+      ...transaction,
+      recordedBy: transaction.createdByUserId,
+    });
+    if (
+      !policy.withinAllowance ||
+      policy.aboveLimit ||
+      transaction.currency !== policy.currency.trim().toUpperCase()
+    )
+      return transaction;
+    return postRecordedTransaction(db, scope, input, transaction.id, policy.postedAt);
+  }
+  return postRecordedTransaction(
+    db,
+    scope,
+    input,
+    transaction.id,
+    options.approvedPosting?.postedAt
+  );
+}
+
+async function postRecordedTransaction(
+  db: ScopedDb,
+  scope: BookkeepingScope,
+  input: PostBookkeepingInput,
+  transactionId: string,
+  postedAt = new Date()
+) {
   const entry = await postJournalEntry(db, scope, {
     sourceKind: 'PHARMACY_BOOKKEEPING_TRANSACTION',
-    sourceId: transaction.id,
+    sourceId: transactionId,
     description: `${input.kind.replaceAll('_', ' ').toLowerCase()} ${input.reference}`,
     occurredAt: input.occurredAt,
     idempotencyKey: `bookkeeping:${input.idempotencyKey}`,
@@ -168,18 +326,93 @@ export async function postBookkeepingTransaction(
     lines: bookkeepingJournalLines(input).map((line) => ({ ...line, branchId: scope.branchId })),
   });
   return db.pharmacyBookkeepingTransaction.update({
-    where: { id: transaction.id },
-    data: { status: 'POSTED', postedAt: new Date(), journalEntryId: entry.id },
+    where: { id: transactionId },
+    data: { status: 'POSTED', postedAt, journalEntryId: entry.id },
     include: { allocations: true },
   });
+}
+
+export async function postSupplierPaymentDraft(
+  db: ScopedDb,
+  scope: BookkeepingScope,
+  draftId: string,
+  approval: { pin?: string; approverEmail?: string }
+) {
+  await lockPharmacyLedgerScope(db, scope);
+  const draft = await db.pharmacyBookkeepingTransaction.findFirst({
+    where: {
+      id: draftId,
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+      kind: { in: [...outflowKinds] },
+    },
+    include: { allocations: true },
+  });
+  if (
+    !draft ||
+    (draft.supplierDraftFunding !== 'BANK' && draft.supplierDraftFunding !== 'CASH') ||
+    isNativeApSettlementTransaction(draft)
+  )
+    throw new PharmacyBookkeepingError('NOT_FOUND');
+  if (draft.status === 'POSTED' && draft.journalEntryId) {
+    const posted = await db.financeJournalEntry.findFirst({
+      where: {
+        id: draft.journalEntryId,
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+        actorId: scope.actorId,
+      },
+      select: { id: true },
+    });
+    if (!posted) throw new PharmacyBookkeepingError('INVALID_STATE');
+    return draft;
+  }
+  if (draft.status !== 'PENDING' || draft.journalEntryId)
+    throw new PharmacyBookkeepingError('INVALID_STATE');
+  await assertPeriodOpen(db, scope, draft.occurredAt);
+  const posting = await authorizeSupplierPayment(
+    db,
+    scope,
+    {
+      currency: draft.currency,
+      counterpartyName: draft.counterpartyName,
+      outflowSupplierId: draft.outflowSupplierId,
+      kind: draft.kind,
+      recordedBy: draft.createdByUserId,
+      amountMinor: draft.amountMinor,
+      reference: draft.reference,
+      action: 'pharmacyFinance.postSupplierPaymentDraft',
+    },
+    approval
+  );
+  return postRecordedTransaction(
+    db,
+    scope,
+    { ...draft, fundingAccount: draft.supplierDraftFunding },
+    draft.id,
+    posting.postedAt
+  );
+}
+
+/**
+ * DEV-731: a counter khata repayment also settled the khata ledger and (for cash) paid
+ * into a drawer. A journal-only reversal would leave both claiming the money arrived,
+ * so these receipts are refused here and the finance workspace does not offer it.
+ */
+export const KHATA_REPAYMENT_KEY_PREFIX = 'khata-repayment:';
+
+export function isCounterKhataRepayment(transaction: { idempotencyKey: string }) {
+  return transaction.idempotencyKey.startsWith(KHATA_REPAYMENT_KEY_PREFIX);
 }
 
 export async function reverseBookkeepingTransaction(
   db: ScopedDb,
   scope: BookkeepingScope,
-  input: { transactionId: string; at: Date; reason: string; idempotencyKey: string }
+  input: { transactionId: string; at: Date; reason: string; idempotencyKey: string },
+  options: NativeApSettlementCapability = {}
 ) {
   if (!input.reason.trim()) throw new PharmacyBookkeepingError('MISSING_REASON');
+  await lockPharmacyLedgerScope(db, scope);
   await assertPeriodOpen(db, scope, input.at);
   const transaction = await db.pharmacyBookkeepingTransaction.findFirst({
     where: {
@@ -190,8 +423,14 @@ export async function reverseBookkeepingTransaction(
     include: { bankMatches: { where: { reversedAt: null } } },
   });
   if (!transaction?.journalEntryId) throw new PharmacyBookkeepingError('NOT_FOUND');
+  // DEV-103: the native AP interlock runs before the status/replay shortcut, so
+  // a generic reverse can neither reverse nor appear to replay an AP payment.
+  if (isNativeApSettlementTransaction(transaction) && !options.nativeApSettlement)
+    throw new PharmacyBookkeepingError('NATIVE_AP_SETTLEMENT');
   if (transaction.status === 'REVERSED') return transaction;
   if (transaction.status !== 'POSTED') throw new PharmacyBookkeepingError('INVALID_STATE');
+  if (isCounterKhataRepayment(transaction))
+    throw new PharmacyBookkeepingError('COUNTER_KHATA_RECEIPT');
   const reversal = await reverseJournalEntry(db, scope, {
     entryId: transaction.journalEntryId,
     reason: input.reason,
@@ -230,15 +469,48 @@ export async function reverseBookkeepingTransaction(
 export async function closeAccountingPeriod(
   db: ScopedDb,
   scope: BookkeepingScope,
-  input: { startsAt: Date; endsAt: Date }
+  input: { startsAt: Date | string; endsAt: Date | string },
+  timeZone?: string | null
 ) {
-  if (input.startsAt >= input.endsAt) throw new PharmacyBookkeepingError('INVALID_STATE');
+  const start = (value: string | Date) =>
+    typeof value === 'string' ? pharmacyCalendarDayRange(value, value, timeZone).from : value;
+  let startsAt = start(input.startsAt);
+  let endsAt = start(input.endsAt);
+  await lockPharmacyLedgerScope(db, scope);
+  if (typeof input.startsAt === 'string') {
+    const previous = await db.pharmacyAccountingPeriod.findFirst({
+      where: {
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+        status: 'CLOSED',
+        endsAt: new Date(input.startsAt),
+      },
+      select: { endsAt: true },
+    });
+    if (previous) startsAt = previous.endsAt;
+  }
+  if (typeof input.endsAt === 'string') {
+    const following = await db.pharmacyAccountingPeriod.findFirst({
+      where: {
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+        status: 'CLOSED',
+        startsAt: new Date(input.endsAt),
+      },
+      select: { startsAt: true },
+    });
+    if (following) endsAt = following.startsAt;
+  }
+  if (startsAt >= endsAt) throw new PharmacyBookkeepingError('INVALID_STATE');
+  // DEV-1073: a refund to the payment company that is not settled would book into a closed period.
+  if ((await countOpenProviderRefundAttemptsInPeriod(db, scope, { startsAt, endsAt })) > 0)
+    throw new PharmacyBookkeepingError('PROVIDER_REFUND_OPEN');
   return db.pharmacyAccountingPeriod.create({
     data: {
       organizationId: scope.organizationId,
       branchId: scope.branchId,
-      startsAt: input.startsAt,
-      endsAt: input.endsAt,
+      startsAt,
+      endsAt,
       status: 'CLOSED',
       closedAt: new Date(),
       closedByUserId: scope.actorId,
@@ -252,6 +524,7 @@ export async function reopenAccountingPeriod(
   input: { periodId: string; reason: string }
 ) {
   if (!input.reason.trim()) throw new PharmacyBookkeepingError('MISSING_REASON');
+  await lockPharmacyLedgerScope(db, scope);
   const period = await db.pharmacyAccountingPeriod.findFirst({
     where: { organizationId: scope.organizationId, branchId: scope.branchId, id: input.periodId },
   });
@@ -274,6 +547,14 @@ export async function reconcileBankLine(
   input: { statementLineId: string; transactionId: string; amountMinor: number }
 ) {
   positiveMinor(input.amountMinor);
+  // Share the statement-line lock with POS settlement matching so neither
+  // target can consume the same remaining statement amount concurrently.
+  await db.$queryRaw(Prisma.sql`SELECT id FROM pharmacy_bank_statement_lines
+    WHERE id=${input.statementLineId} AND "organizationId"=${scope.organizationId}
+      AND "branchId"=${scope.branchId} FOR UPDATE`);
+  await db.$queryRaw(Prisma.sql`SELECT id FROM pharmacy_bookkeeping_transactions
+    WHERE id=${input.transactionId} AND "organizationId"=${scope.organizationId}
+      AND "branchId"=${scope.branchId} FOR UPDATE`);
   const [line, transaction] = await Promise.all([
     db.pharmacyBankStatementLine.findFirst({
       where: {
@@ -322,6 +603,72 @@ export async function reconcileBankLine(
   return match;
 }
 
+/** Match already-posted POS receipts; matching creates no new journal entry. */
+export async function reconcileSettlementBankLine(
+  db: ScopedDb,
+  scope: BookkeepingScope,
+  input: { statementLineId: string; settlementBatchId: string; amountMinor: number }
+) {
+  positiveMinor(input.amountMinor);
+  await db.$queryRaw(Prisma.sql`SELECT id FROM pharmacy_bank_statement_lines
+    WHERE id=${input.statementLineId} AND "organizationId"=${scope.organizationId}
+      AND "branchId"=${scope.branchId} FOR UPDATE`);
+  await db.$queryRaw(Prisma.sql`SELECT id FROM pharmacy_settlement_batches
+    WHERE id=${input.settlementBatchId} AND "organizationId"=${scope.organizationId}
+      AND "branchId"=${scope.branchId} FOR UPDATE`);
+  const [line, batch] = await Promise.all([
+    db.pharmacyBankStatementLine.findFirst({
+      where: {
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+        id: input.statementLineId,
+      },
+      include: { matches: { where: { reversedAt: null } } },
+    }),
+    db.pharmacySettlementBatch.findFirst({
+      where: {
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+        id: input.settlementBatchId,
+      },
+      include: { bankMatches: { where: { reversedAt: null } } },
+    }),
+  ]);
+  if (!line || !batch) throw new PharmacyBookkeepingError('NOT_FOUND');
+  const lineMatched = line.matches.reduce((sum, match) => sum + match.amountMinor, 0);
+  const batchMatched = batch.bankMatches.reduce((sum, match) => sum + match.amountMinor, 0);
+  if (
+    line.amountMinor <= 0 ||
+    lineMatched + input.amountMinor > line.amountMinor ||
+    batchMatched + input.amountMinor > batch.expectedMinor
+  )
+    throw new PharmacyBookkeepingError('RECONCILIATION_MISMATCH');
+  const match = await db.pharmacyBankReconciliation.create({
+    data: {
+      organizationId: scope.organizationId,
+      statementLineId: line.id,
+      settlementBatchId: batch.id,
+      amountMinor: input.amountMinor,
+      matchedByUserId: scope.actorId,
+    },
+  });
+  if (lineMatched + input.amountMinor === line.amountMinor)
+    await db.pharmacyBankStatementLine.update({
+      where: { id: line.id },
+      data: { status: 'MATCHED' },
+    });
+  const settledMinor = batchMatched + input.amountMinor;
+  await db.pharmacySettlementBatch.update({
+    where: { id: batch.id },
+    data: {
+      settledMinor,
+      settledAt: settledMinor === batch.expectedMinor ? new Date() : null,
+      bankReference: line.statementRef,
+    },
+  });
+  return match;
+}
+
 export async function createSettlementBatch(
   db: ScopedDb,
   scope: BookkeepingScope,
@@ -354,9 +701,12 @@ export async function createSettlementBatch(
       businessDate: input.businessDate,
       expectedMinor,
       createdByUserId: scope.actorId,
+      // Each member row inherits organizationId from this batch: it is part of the
+      // composite (organizationId, settlementBatchId) relation, so Prisma rejects it
+      // here. The (organizationId, tenderId) foreign key still pins each tender to
+      // the batch's tenant.
       tenders: {
         create: tenders.map((tender) => ({
-          organizationId: scope.organizationId,
           tenderId: tender.id,
           amountMinor: tender.amountMinor,
         })),

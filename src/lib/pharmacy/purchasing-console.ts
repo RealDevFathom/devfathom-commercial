@@ -1,3 +1,10 @@
+import { can, subjectFromSession } from '@/lib/abac';
+import {
+  actorCanApprovePurchase,
+  procurementBranchIds,
+  procurementGrantedForUser,
+} from './procurement-access';
+import { soloOwnerApprovalAllowed } from './purchase-approval';
 /**
  * PH-PUR read models — PRD §6.3 PUR-01..PUR-06 as the purchasing consoles need
  * to show them.
@@ -20,16 +27,37 @@
  */
 
 import { z } from 'zod';
-import { can, subjectFromSession } from '@/lib/abac';
 import { parseGs1DataMatrix, type Gs1Warning } from './gs1-datamatrix';
 import { normalizeMedicineText } from './medicine';
 import { packConversions, type PackLevelNode } from './pack-conversion';
-import { assertSupplierEligible, PharmacyPurchasingError } from './purchasing';
-import { creditPosition } from './supplier-returns';
+import { untrackedEligibility } from './untracked-receipt';
+import { packConversionLabel } from './pack-conversion-label';
+import {
+  assertSupplierEligible,
+  PharmacyPurchasingError,
+  supplierLicenceStatus,
+  type SupplierCompliancePolicy,
+  type SupplierLicenceEvidence,
+  type SupplierLicenceStatus,
+} from './purchasing';
+import { readSupplierCompliancePolicy, supersededLicenceIds } from './supplier-compliance-policy';
+import { creditPosition, returnWindowDaysLeft } from './supplier-returns';
+import { goodsReceiptMovementKeys } from './goods-receipt-keys';
+export { receivedAgainstOrder } from './received-against-order';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 export type OrganizationScope = { organizationId: string };
 export type BranchScope = OrganizationScope & { branchId: string };
+type PurchasingOrderScope = OrganizationScope & { branchIds: string[]; includeUnscoped: boolean };
+
+function orderBranchFilter(scope: PurchasingOrderScope) {
+  return {
+    OR: [
+      { branchId: { in: scope.branchIds } },
+      ...(scope.includeUnscoped ? [{ branchId: null }] : []),
+    ],
+  };
+}
 
 /**
  * PUR-01 — why a supplier may or may not be ordered from *right now*, in the
@@ -49,6 +77,8 @@ export type SupplierLicenceView = {
   expiresAt: Date;
   evidenceUri: string | null;
   verified: boolean;
+  /** Who filed it (PUR-01); null for filings made before the filer was recorded. */
+  recordedByUserId: string | null;
   superseded: boolean;
   /** Negative once the licence has lapsed, so the console can say by how long. */
   daysToExpiry: number;
@@ -69,6 +99,13 @@ export type SupplierSummary = {
   /** The licence the eligibility decision rests on, or the latest filing if none qualifies. */
   governingLicence: SupplierLicenceView | null;
   licences: SupplierLicenceView[];
+  /**
+   * DEV-753: the policy status, kept apart from the evidence above. `checked: false`
+   * means the owner has the supplier licence and trade-authorization checks off, so
+   * `eligibility` is orderable without anything about this supplier being verified.
+   * `licenceStatus` is what the licence evidence on file says either way.
+   */
+  compliance: { checked: boolean; policyVersion: number; licenceStatus: SupplierLicenceStatus };
 };
 
 const DAY_MS = 86_400_000;
@@ -79,11 +116,12 @@ export function daysBetween(from: Date, to: Date): number {
 
 function eligibility(
   supplier: { authorized: boolean },
-  licences: readonly { expiresAt: Date; verified: boolean }[],
-  at: Date
+  licences: readonly SupplierLicenceEvidence[],
+  at: Date,
+  policy: SupplierCompliancePolicy
 ): SupplierEligibility {
   try {
-    assertSupplierEligible({ authorized: supplier.authorized, licences, at });
+    assertSupplierEligible({ authorized: supplier.authorized, licences, at, policy });
     return { orderable: true, reason: null };
   } catch (error) {
     if (error instanceof PharmacyPurchasingError) {
@@ -105,6 +143,7 @@ type LicenceRow = {
   expiresAt: Date;
   evidenceUri: string | null;
   verifiedAt: Date | null;
+  recordedByUserId: string | null;
   supersedesId: string | null;
 };
 
@@ -126,6 +165,7 @@ function licenceViews(rows: readonly LicenceRow[], at: Date): SupplierLicenceVie
       expiresAt: row.expiresAt,
       evidenceUri: row.evidenceUri,
       verified: row.verifiedAt !== null,
+      recordedByUserId: row.recordedByUserId,
       superseded: superseded.has(row.id),
       daysToExpiry: daysBetween(at, row.expiresAt),
     }))
@@ -146,18 +186,29 @@ function summarizeSupplier(
     creditLimitMinor: number;
     licences: LicenceRow[];
   },
-  at: Date
+  at: Date,
+  policy: SupplierCompliancePolicy,
+  supersededIds: ReadonlySet<string>,
+  timeZone: string | null = null
 ): SupplierSummary {
-  const licences = licenceViews(supplier.licences, at);
-  // `assertSupplierEligible` counts every verified, unexpired filing, including
-  // a superseded one; mirroring that here rather than pre-filtering keeps the
-  // badge and the refusal the same decision.
+  // DEV-466: supersession is read across the whole register, as the write gates read it,
+  // so a filing superseded from anywhere is marked here too.
+  const licences = licenceViews(supplier.licences, at).map((licence) =>
+    supersededIds.has(licence.id) ? { ...licence, superseded: true } : licence
+  );
+  // The same evidence and the same policy `assertSupplierEligible` decides on at every
+  // write, so the badge and the refusal stay one decision.
   const evidence = licences.map((licence) => ({
+    issuedAt: licence.issuedAt,
+    timeZone,
     expiresAt: licence.expiresAt,
     verified: licence.verified,
+    superseded: licence.superseded,
   }));
   const governing =
-    licences.find((licence) => licence.verified && licence.daysToExpiry >= 0) ??
+    licences.find(
+      (licence) => licence.verified && !licence.superseded && licence.daysToExpiry >= 0
+    ) ??
     licences[0] ??
     null;
   return {
@@ -171,9 +222,14 @@ function summarizeSupplier(
     contactPhone: supplier.contactPhone,
     paymentTermsDays: supplier.paymentTermsDays,
     creditLimitMinor: supplier.creditLimitMinor,
-    eligibility: eligibility(supplier, evidence, at),
+    eligibility: eligibility(supplier, evidence, at, policy),
     governingLicence: governing,
     licences,
+    compliance: {
+      checked: policy.checksEnabled !== false,
+      policyVersion: policy.version,
+      licenceStatus: supplierLicenceStatus(evidence, at),
+    },
   };
 }
 
@@ -191,7 +247,18 @@ export async function listSuppliers(
     include: { licences: true },
     orderBy: [{ name: 'asc' }, { id: 'asc' }],
   });
-  return suppliers.map((supplier) => summarizeSupplier(supplier, at));
+  const [policy, organization, supersededIds] = await Promise.all([
+    readSupplierCompliancePolicy(db, scope.organizationId),
+    db.organization.findUnique({ where: { id: scope.organizationId }, select: { timezone: true } }),
+    supersededLicenceIds(
+      db,
+      scope.organizationId,
+      suppliers.flatMap((supplier) => supplier.licences.map((licence) => licence.id))
+    ),
+  ]);
+  return suppliers.map((supplier) =>
+    summarizeSupplier(supplier, at, policy, supersededIds, organization?.timezone ?? null)
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -222,6 +289,8 @@ export type PackOption = {
   canonicalUnitsPerPack: number;
   /** "1 CARTON = 5 STRIPs = 50 units", ready to print beside the quantity field. */
   conversionLabel: string;
+  /** UR1: this pack is below box level inside a larger pack, so it may be received untracked. */
+  untrackedEligible: boolean;
 };
 
 export type MedicineOption = {
@@ -241,29 +310,55 @@ export type PurchasingWorkspace = {
   medicines: MedicineOption[];
   suppliers: SupplierSummary[];
   approvers: ApproverOption[];
+  procurementApprovers: (ApproverOption & {
+    branchIds: string[];
+    soloBranchIds?: string[];
+    soloOrganizationWide?: boolean;
+  })[];
 };
 
-function conversionLabel(
-  level: string,
-  chain: readonly { level: string; unitsPerParent: number }[],
-  units: number
-) {
-  if (chain.length <= 1) return `1 ${level} = ${units} units`;
-  const steps: string[] = [];
-  let running = 1;
-  for (const step of chain.slice(1)) {
-    running *= chain[steps.length]!.unitsPerParent;
-    steps.push(`${running} ${step.level}${running === 1 ? '' : 's'}`);
-  }
-  return `1 ${level} = ${steps.join(' = ')} = ${units} units`;
+/**
+ * True while the approval code the server would check is locked out after wrong
+ * attempts. The server reads the lowest-id live code and refuses it until the lock
+ * ends, so such a person cannot approve right now and is left out of the list.
+ */
+function approvalCodeLockedAt(
+  user: {
+    restaurantStaffProfiles?: { credentials: { id: string; lockedUntil: Date | null }[] }[];
+  },
+  at: Date
+): boolean {
+  const first = (user.restaurantStaffProfiles ?? [])
+    .flatMap((profile) => profile.credentials)
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
+  return Boolean(first?.lockedUntil && first.lockedUntil.getTime() > at.getTime());
+}
+
+/**
+ * The people the goods-receiving page offers as "Approved by" for one branch: the
+ * same people the server accepts. The workspace list already holds only active
+ * staff with both purchasing rights and a usable approval code, with the branches
+ * each may work at. Here that is narrowed to the chosen branch and the receiver is
+ * left out, unless the receiver is the sole owner the server lets approve alone.
+ */
+export function approversForReceivingBranch(
+  people: PurchasingWorkspace['procurementApprovers'],
+  branchId: string,
+  receiverId: string
+): PurchasingWorkspace['procurementApprovers'] {
+  return people.filter(
+    (person) =>
+      person.branchIds.includes(branchId) &&
+      (person.id !== receiverId || Boolean(person.soloBranchIds?.includes(branchId)))
+  );
 }
 
 /**
  * Everything the four consoles need to render a picker, in one round trip.
  *
- * `actorId` is excluded from the approver list on purpose: PUR-05 refuses a
- * bypass the receiver approved for themselves, and offering an option the
- * server will reject is UX rule 12's dead-end form.
+ * Clinical witnesses exclude the receiver. Procurement approvers include the
+ * owner only when eligible for the solo exception; mutations still require
+ * PIN reauthentication and authoritative scope checks.
  */
 export async function purchasingWorkspace(
   db: ScopedDb,
@@ -311,6 +406,7 @@ export async function purchasingWorkspace(
                 parentPackLevelId: true,
                 effectiveFrom: true,
                 effectiveTo: true,
+                versionGroupId: true,
               },
             },
           },
@@ -321,37 +417,118 @@ export async function purchasingWorkspace(
     db.user.findMany({
       where: {
         organizationId: scope.organizationId,
-        status: { not: 'INACTIVE' },
-        ...(scope.actorId ? { id: { not: scope.actorId } } : {}),
+        status: 'ACTIVE',
+        restaurantStaffProfiles: {
+          some: {
+            status: 'ACTIVE',
+            organizationId: scope.organizationId,
+            credentials: {
+              some: {
+                organizationId: scope.organizationId,
+                type: 'PIN',
+                revokedAt: null,
+                deviceId: null,
+              },
+            },
+          },
+        },
       },
       orderBy: [{ name: 'asc' }, { id: 'asc' }],
       select: {
         id: true,
         name: true,
         email: true,
+        role: true,
+        status: true,
         organizationRole: {
-          select: { permissions: { select: { capability: true, effect: true } } },
+          select: {
+            key: true,
+            isSystem: true,
+            permissions: { select: { capability: true, effect: true } },
+          },
         },
         permissionOverrides: {
           where: { OR: [{ expiresAt: null }, { expiresAt: { gt: at } }] },
           select: { capability: true, effect: true },
+        },
+        // Only read to leave out a locked approval code; never sent to the browser.
+        restaurantStaffProfiles: {
+          where: { status: 'ACTIVE', organizationId: scope.organizationId },
+          select: {
+            credentials: {
+              where: {
+                organizationId: scope.organizationId,
+                type: 'PIN',
+                revokedAt: null,
+                deviceId: null,
+              },
+              orderBy: { id: 'asc' },
+              take: 1,
+              select: { id: true, lockedUntil: true },
+            },
+          },
         },
       },
     }),
   ]);
 
   const eligibleApprovers = [];
+  const procurementApprovers: PurchasingWorkspace['procurementApprovers'] = [];
   for (const user of approvers) {
-    if (await can(subjectFromSession(user), 'pharmacy:dispense', undefined, { db, now: at })) {
+    // Clinical witnesses and procurement approvers are different capabilities.
+    // Retain the existing clinical projection for controlled receipt callers.
+    if (
+      user.id !== scope.actorId &&
+      // Keep the clinical subject identical to its historical (ID-only) shape.
+      (await can(subjectFromSession({ id: user.id }), 'pharmacy:dispense', undefined, {
+        db,
+        now: at,
+      }))
+    )
       eligibleApprovers.push(user);
+    if (
+      !approvalCodeLockedAt(user, at) &&
+      procurementGrantedForUser(user) &&
+      (await actorCanApprovePurchase(db, user.id, at))
+    ) {
+      const person = {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        branchIds: await procurementBranchIds(db, scope.organizationId, user.id),
+      };
+      if (user.id !== scope.actorId) {
+        procurementApprovers.push(person);
+      } else {
+        const soloOrganizationWide = await soloOwnerApprovalAllowed(
+          db,
+          scope.organizationId,
+          user.id
+        );
+        // Nobody else active in the tenant means nobody else at any branch.
+        const soloBranchIds = soloOrganizationWide
+          ? branches.map((branch) => branch.id)
+          : (
+              await Promise.all(
+                branches.map(async (branch) =>
+                  (await soloOwnerApprovalAllowed(db, scope.organizationId, user.id, branch.id))
+                    ? branch.id
+                    : null
+                )
+              )
+            ).filter((branchId): branchId is string => branchId !== null);
+        if (soloOrganizationWide || soloBranchIds.length) {
+          procurementApprovers.push({ ...person, soloOrganizationWide, soloBranchIds });
+        }
+      }
     }
   }
   return {
     branches,
     stockLocations,
     suppliers,
-    approvers: eligibleApprovers
-      .map(({ id, name, email }) => ({ id, name, email })),
+    approvers: eligibleApprovers.map(({ id, name, email }) => ({ id, name, email })),
+    procurementApprovers,
     medicines: medicines.map((medicine) => ({
       id: medicine.id,
       productName: medicine.productName,
@@ -364,11 +541,16 @@ export async function purchasingWorkspace(
           level: conversion.level,
           presentation: presentation.presentation,
           canonicalUnitsPerPack: conversion.canonicalUnitsPerPack,
-          conversionLabel: conversionLabel(
+          conversionLabel: packConversionLabel(
             conversion.level,
             conversion.chain,
             conversion.canonicalUnitsPerPack
           ),
+          untrackedEligible: untrackedEligibility(
+            presentation.packLevels as PackLevelNode[],
+            conversion.packLevelId,
+            at
+          ).eligible,
         }))
       ),
     })),
@@ -379,9 +561,9 @@ export async function purchasingWorkspace(
 // PUR-02 — requisitions, quotes, purchase orders
 // ---------------------------------------------------------------------------
 
-export async function listRequisitions(db: ScopedDb, scope: OrganizationScope) {
+export async function listRequisitions(db: ScopedDb, scope: PurchasingOrderScope) {
   return db.pharmacyRequisition.findMany({
-    where: { organizationId: scope.organizationId },
+    where: { organizationId: scope.organizationId, ...orderBranchFilter(scope) },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     include: {
       branch: { select: { id: true, name: true } },
@@ -396,16 +578,35 @@ export async function listRequisitions(db: ScopedDb, scope: OrganizationScope) {
           lines: { orderBy: { id: 'asc' } },
         },
       },
-      purchaseOrders: { select: { id: true, reference: true, status: true } },
+      purchaseOrders: {
+        where: orderBranchFilter(scope),
+        select: { id: true, reference: true, status: true },
+      },
     },
   });
 }
 
 export type RequisitionDetail = Awaited<ReturnType<typeof listRequisitions>>[number];
 
-export async function listPurchaseOrders(db: ScopedDb, scope: OrganizationScope) {
+export function purchaseOrderScopeWhere(scope: PurchasingOrderScope) {
+  return {
+    organizationId: scope.organizationId,
+    ...orderBranchFilter(scope),
+    AND: [
+      {
+        OR: [
+          { requisitionId: null },
+          { requisition: { branchId: null } },
+          { requisition: { branchId: { in: scope.branchIds } } },
+        ],
+      },
+    ],
+  };
+}
+
+export async function listPurchaseOrders(db: ScopedDb, scope: PurchasingOrderScope) {
   return db.pharmacyPurchaseOrder.findMany({
-    where: { organizationId: scope.organizationId },
+    where: purchaseOrderScopeWhere(scope),
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     include: {
       supplier: { select: { id: true, name: true, authorized: true } },
@@ -414,7 +615,8 @@ export async function listPurchaseOrders(db: ScopedDb, scope: OrganizationScope)
       lines: {
         orderBy: { lineNumber: 'asc' },
         include: {
-          medicine: { select: { id: true, productName: true } },
+          // #718: the receiving bench lets non-drug lines arrive without batch, expiry or MRP.
+          medicine: { select: { id: true, productName: true, productFamily: true } },
           packLevel: { select: { id: true, level: true } },
         },
       },
@@ -429,52 +631,12 @@ export async function listPurchaseOrders(db: ScopedDb, scope: OrganizationScope)
 
 export type PurchaseOrderDetail = Awaited<ReturnType<typeof listPurchaseOrders>>[number];
 
-/**
- * PUR-02 — how much of each ordered line has actually arrived on a POSTED
- * receipt. Draft receipts are excluded: a document nobody has posted has not
- * delivered anything, and counting it would let the bench believe a line was
- * closed while the ledger still had no stock.
- */
-export async function receivedAgainstOrder(
-  db: ScopedDb,
-  scope: OrganizationScope,
-  purchaseOrderId: string
-): Promise<Map<string, { receivedUnits: number; acceptedUnits: number; rejectedUnits: number }>> {
-  const lines = await db.pharmacyGoodsReceiptLine.findMany({
-    where: {
-      organizationId: scope.organizationId,
-      goodsReceipt: { organizationId: scope.organizationId, purchaseOrderId, status: 'POSTED' },
-      purchaseOrderLineId: { not: null },
-    },
-    select: {
-      purchaseOrderLineId: true,
-      receivedCanonicalUnits: true,
-      bonusCanonicalUnits: true,
-      acceptedCanonicalUnits: true,
-      rejectedCanonicalUnits: true,
-    },
-  });
-  const totals = new Map<
-    string,
-    { receivedUnits: number; acceptedUnits: number; rejectedUnits: number }
-  >();
-  for (const line of lines) {
-    const key = line.purchaseOrderLineId!;
-    const running = totals.get(key) ?? { receivedUnits: 0, acceptedUnits: 0, rejectedUnits: 0 };
-    running.receivedUnits += line.receivedCanonicalUnits + line.bonusCanonicalUnits;
-    running.acceptedUnits += line.acceptedCanonicalUnits;
-    running.rejectedUnits += line.rejectedCanonicalUnits;
-    totals.set(key, running);
-  }
-  return totals;
-}
-
 // ---------------------------------------------------------------------------
 // PUR-02 receiving / PUR-04 exceptions / PUR-05 direct purchase
 // ---------------------------------------------------------------------------
 
 export async function listGoodsReceipts(db: ScopedDb, scope: BranchScope) {
-  return db.pharmacyGoodsReceipt.findMany({
+  const receipts = await db.pharmacyGoodsReceipt.findMany({
     where: { organizationId: scope.organizationId, branchId: scope.branchId },
     orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
     include: {
@@ -492,6 +654,44 @@ export async function listGoodsReceipts(db: ScopedDb, scope: BranchScope) {
       exceptions: { orderBy: [{ raisedAt: 'asc' }, { id: 'asc' }] },
     },
   });
+  const keys = receipts
+    .filter((receipt) => receipt.status === 'POSTED')
+    .flatMap((receipt) => goodsReceiptMovementKeys(receipt.lines.map((line) => line.id)));
+  const movements = keys.length
+    ? await db.pharmacyStockMovement.findMany({
+        where: {
+          organizationId: scope.organizationId,
+          branchId: scope.branchId,
+          idempotencyKey: { in: keys },
+        },
+        select: { id: true, idempotencyKey: true },
+      })
+    : [];
+  const purchases = movements.length
+    ? await db.pharmacyControlledRegisterEntry.findMany({
+        where: {
+          organizationId: scope.organizationId,
+          branchId: scope.branchId,
+          entryKind: 'PURCHASE',
+          stockMovementId: { in: movements.map((movement) => movement.id) },
+        },
+        select: { stockMovementId: true },
+      })
+    : [];
+  const purchaseMovementIds = new Set(purchases.map((entry) => entry.stockMovementId));
+  const registeredKeys = new Set(
+    movements
+      .filter((movement) => purchaseMovementIds.has(movement.id))
+      .map((m) => m.idempotencyKey)
+  );
+  return receipts.map((receipt) => ({
+    ...receipt,
+    reversalRequiresWitness:
+      receipt.status === 'POSTED' &&
+      goodsReceiptMovementKeys(receipt.lines.map((line) => line.id)).some((key) =>
+        registeredKeys.has(key)
+      ),
+  }));
 }
 
 export type GoodsReceiptDetail = Awaited<ReturnType<typeof listGoodsReceipts>>[number];
@@ -586,8 +786,15 @@ export type ReturnWindowState = 'OPEN' | 'CLOSING' | 'CLOSED';
  * hand the operator a submission that cannot be completed; CLOSING is the
  * seven-day warning that makes the deadline actionable while it still is.
  */
-export function returnWindowState(returnWindowEndsAt: Date, at: Date): ReturnWindowState {
-  const days = daysBetween(at, returnWindowEndsAt);
+export function returnWindowState(
+  returnWindowEndsAt: Date,
+  at: Date,
+  timeZone?: string | null
+): ReturnWindowState {
+  return windowStateFromDays(returnWindowDaysLeft(returnWindowEndsAt, at, timeZone));
+}
+
+function windowStateFromDays(days: number): ReturnWindowState {
   if (days < 0) return 'CLOSED';
   return days <= 7 ? 'CLOSING' : 'OPEN';
 }
@@ -688,7 +895,7 @@ async function purchaseReturnRows(db: ScopedDb, scope: BranchScope, options: Rea
                 select: {
                   batchNumber: true,
                   expiresAt: true,
-                  medicine: { select: { id: true, productName: true } },
+                  medicine: { select: { id: true, productName: true, controlled: true } },
                 },
               },
             },
@@ -703,13 +910,23 @@ async function purchaseReturnRows(db: ScopedDb, scope: BranchScope, options: Rea
     },
   });
 
+  if (returns.length === 0) return [];
+  const organization = await db.organization.findUnique({
+    where: { id: scope.organizationId },
+    select: { timezone: true },
+  });
+  const returnWindowTimeZone = organization?.timezone ?? 'UTC';
   return returns.map((row) => ({
     ...row,
-    lines: row.lines.map((line) => ({
-      ...line,
-      windowState: returnWindowState(line.returnWindowEndsAt, at),
-      daysToWindowEnd: daysBetween(at, line.returnWindowEndsAt),
-    })),
+    returnWindowTimeZone,
+    lines: row.lines.map((line) => {
+      const daysToWindowEnd = returnWindowDaysLeft(
+        line.returnWindowEndsAt,
+        at,
+        returnWindowTimeZone
+      );
+      return { ...line, windowState: windowStateFromDays(daysToWindowEnd), daysToWindowEnd };
+    }),
     debitNotes: row.debitNotes.map((note) => ({
       ...note,
       position: creditPosition({
@@ -811,6 +1028,10 @@ export type ScanResolution =
       expiryDate: string | null;
       rawExpiry: string | null;
       serial: string | null;
+      /** SSCC of a GS1-128 tertiary carton, when the label carries one. */
+      sscc: string | null;
+      /** Packs in a GS1-128 logistic unit (AI 37), when the label carries one. */
+      cartonCount: number | null;
       warnings: readonly Gs1Warning[];
     }
   | { kind: 'medicine'; medicineId: string; packLevelId: null; label: string }
@@ -856,6 +1077,8 @@ export async function resolveScan(
       expiryDate: parsed.fields.expiryDate,
       rawExpiry: parsed.fields.expiry,
       serial: parsed.fields.serial,
+      sscc: parsed.fields.sscc ?? null,
+      cartonCount: parsed.fields.count ?? null,
       warnings: parsed.fields.warnings,
     };
   }
@@ -880,15 +1103,19 @@ export async function resolveScan(
     };
   }
 
-  const medicine = await db.medicine.findFirst({
-    where: {
-      organizationId: scope.organizationId,
-      saleable: true,
-      productName: { contains: term, mode: 'insensitive' },
-    },
-    orderBy: [{ productName: 'asc' }, { id: 'asc' }],
-    select: { id: true, productName: true },
-  });
+  // DEV-734: a product chosen from the live list submits its full name, so an exact
+  // name wins over an earlier-sorting name that merely contains it.
+  const byName = (productName: { equals: string } | { contains: string }) =>
+    db.medicine.findFirst({
+      where: {
+        organizationId: scope.organizationId,
+        saleable: true,
+        productName: { ...productName, mode: 'insensitive' },
+      },
+      orderBy: [{ productName: 'asc' }, { id: 'asc' }],
+      select: { id: true, productName: true },
+    });
+  const medicine = (await byName({ equals: term })) ?? (await byName({ contains: term }));
   if (medicine) {
     return {
       kind: 'medicine',

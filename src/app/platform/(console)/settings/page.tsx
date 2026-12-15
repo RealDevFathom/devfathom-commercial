@@ -1,12 +1,26 @@
+import Link from 'next/link';
 import { Plus } from 'lucide-react';
 import { PlatformCommandForm } from '@/components/platform/platform-command-form';
 import { PlatformPageHeading, PlatformStatus } from '@/components/platform/platform-ui';
 import { withPlatformDb } from '@/lib/tenancy/scoped-db';
 import { requirePlatformRead } from '@/lib/platform/page-access';
 import { PlatformMfaCard } from '@/components/platform/platform-mfa-card';
+import { AiSettingsConsole } from '@/components/platform/ai-settings-console';
+import { AIUsagePanel } from '@/components/platform/ai-usage-panel';
+import { readMonthlyAIUsage } from '@/lib/ai/usage';
 
 export default async function PlatformSettingsPage() {
-  await requirePlatformRead('/platform/settings');
+  const actor = await requirePlatformRead('/platform/settings');
+  // undefined: not a SuperAdmin (no panel); null: the report failed (panel error state).
+  const aiUsage =
+    actor.role === 'SUPER_ADMIN'
+      ? await readMonthlyAIUsage(new Date(), actor).catch((error: unknown) => {
+          console.error('[platform-settings] AI usage report unavailable', {
+            error: error instanceof Error ? error.name : 'Error',
+          });
+          return null;
+        })
+      : undefined;
   const settings = await withPlatformDb((db) =>
     db.platformSetting.findMany({ orderBy: [{ category: 'asc' }, { key: 'asc' }] })
   );
@@ -28,8 +42,20 @@ export default async function PlatformSettingsPage() {
         title="Platform settings"
         description="Versioned operational defaults live in PostgreSQL. Secrets remain in the deployment environment and are never rendered here."
       />
+      {actor.role === 'SUPER_ADMIN' ? (
+        <div className="space-y-6">
+          <Link
+            className="inline-flex min-h-11 items-center rounded-sm text-sm font-semibold underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring"
+            href="/platform/settings/rule-sets"
+          >
+            Review jurisdiction rule sets
+          </Link>
+          <AiSettingsConsole />
+        </div>
+      ) : null}
       <div className="mt-7 grid gap-7 xl:grid-cols-[1fr_400px]">
         <div className="space-y-7">
+          {aiUsage !== undefined ? <AIUsagePanel usage={aiUsage} /> : null}
           <PlatformMfaCard />
           <section className="border border-border-default bg-surface-card">
             <div className="border-b border-border-subtle px-5 py-4">
@@ -69,9 +95,19 @@ export default async function PlatformSettingsPage() {
                       action="setting.upsert"
                       submitLabel="Update setting"
                       fields={[
-                        { name: 'key', label: 'Key', required: true, defaultValue: setting.key },
+                        {
+                          name: 'key',
+                          minLength: 2,
+                          maxLength: 120,
+                          pattern: '[a-z0-9._\\-]+',
+                          label: 'Key',
+                          required: true,
+                          defaultValue: setting.key,
+                        },
                         {
                           name: 'category',
+                          minLength: 2,
+                          maxLength: 80,
                           label: 'Category',
                           required: true,
                           defaultValue: setting.category,
@@ -87,6 +123,7 @@ export default async function PlatformSettingsPage() {
                         },
                         {
                           name: 'description',
+                          maxLength: 5000,
                           label: 'Description',
                           type: 'textarea',
                           defaultValue: setting.description,
@@ -125,11 +162,20 @@ export default async function PlatformSettingsPage() {
                 fields={[
                   {
                     name: 'key',
+                    minLength: 2,
+                    maxLength: 120,
+                    pattern: '[a-z0-9._\\-]+',
                     label: 'Key',
                     required: true,
                     placeholder: 'onboarding.default_grace_days',
                   },
-                  { name: 'category', label: 'Category', required: true },
+                  {
+                    name: 'category',
+                    minLength: 2,
+                    maxLength: 80,
+                    label: 'Category',
+                    required: true,
+                  },
                   {
                     name: 'value',
                     label: 'JSON value',
@@ -137,7 +183,12 @@ export default async function PlatformSettingsPage() {
                     required: true,
                     defaultValue: {},
                   },
-                  { name: 'description', label: 'Description', type: 'textarea' },
+                  {
+                    name: 'description',
+                    maxLength: 5000,
+                    label: 'Description',
+                    type: 'textarea',
+                  },
                   { name: 'sensitive', label: 'Sensitive', type: 'checkbox' },
                 ]}
               />

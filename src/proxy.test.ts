@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { proxy } from './proxy';
+import { unstable_doesMiddlewareMatch } from 'next/experimental/testing/server';
+import { config, proxy } from './proxy';
 
 const ORIGINAL_BASE_DOMAIN = process.env.PLATFORM_BASE_DOMAIN;
 
@@ -30,6 +31,31 @@ function authenticatedTenantRequest(path: string) {
 }
 
 describe('platform host routing', () => {
+  it('sets a unique nonce policy on document requests without unsafe-inline scripts', async () => {
+    const first = await proxy(tenantRequest('/login'));
+    const second = await proxy(tenantRequest('/login'));
+    const firstPolicy = first.headers.get('content-security-policy');
+    const secondPolicy = second.headers.get('content-security-policy');
+
+    expect(firstPolicy).toMatch(/script-src 'self' 'nonce-[^']+'/);
+    expect(firstPolicy).not.toContain("script-src 'self' 'unsafe-inline'");
+    expect(secondPolicy).not.toBe(firstPolicy);
+  });
+
+  it('preserves the workspace evidence sandbox through the proxy', async () => {
+    for (const route of [
+      '/api/platform/workspace-requests/lead?document=1',
+      '/api/platform/workspace-%72equests/lead',
+    ]) {
+      const response = await proxy(adminRequest(route));
+      const policy = response.headers.get('content-security-policy');
+      expect(policy).toMatch(/script-src 'self' 'nonce-[^']+'/);
+      expect(policy).toMatch(/; sandbox$/);
+    }
+    const unrelated = await proxy(adminRequest('/api/platform/session'));
+    expect(unrelated.headers.get('content-security-policy')).not.toContain('sandbox');
+  });
+
   it('never redirects framework assets away from their asset URL', async () => {
     const response = await proxy(adminRequest('/_next/static/chunks/app.js'));
 
@@ -81,6 +107,20 @@ describe('platform host routing', () => {
     expect(unrelated.status).toBe(307);
   });
 
+  it('serves hosted receipt links without a session, never indexed, cached or referred', async () => {
+    const response = await proxy(tenantRequest('/receipt/0123456789abcdefghjkmnpqrstvwxyz'));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('x-middleware-next')).toBe('1');
+    expect(response.headers.get('location')).toBeNull();
+    expect(response.headers.get('x-robots-tag')).toBe('noindex, nofollow, noarchive');
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+
+    const sibling = await proxy(tenantRequest('/receipts'));
+    expect(sibling.status).toBe(307);
+    expect(sibling.headers.get('x-robots-tag')).toBeNull();
+  });
+
   it('allows public occurrence links without exposing authenticated meetings pages', async () => {
     const publicMeeting = await proxy(tenantRequest('/meet/occurrence-public-id'));
     expect(publicMeeting.status).toBe(200);
@@ -92,6 +132,27 @@ describe('platform host routing', () => {
     expect(meetingsWorkspace.headers.get('location')).toBe(
       'http://acme.localhost:3000/login?callbackUrl=%2Fmeetings'
     );
+  });
+});
+
+describe('DEV-961 the request method for the approval-authenticator gate', () => {
+  it('forwards the real method on every request, overwriting any value the client sent', async () => {
+    for (const method of ['GET', 'POST', 'PUT']) {
+      const response = await proxy(
+        new Request('http://acme.localhost:3000/pharmacy/inventory', {
+          method,
+          headers: {
+            host: 'acme.localhost:3000',
+            cookie: 'authjs.session-token=opaque-session-token',
+            // A client claiming a page render while it posts a form.
+            'x-devfathom-request-method': 'GET',
+            ...(method === 'GET' ? {} : { 'content-type': 'multipart/form-data; boundary=x' }),
+          },
+          ...(method === 'GET' ? {} : { body: '--x--' }),
+        })
+      );
+      expect(response.headers.get('x-middleware-request-x-devfathom-request-method')).toBe(method);
+    }
   });
 });
 
@@ -112,6 +173,8 @@ describe('public paths', () => {
       '/brand/preview',
       '/wallet',
       '/wallet/join/token-1',
+      '/my-pharmacy',
+      '/my-pharmacy/join/token-1',
     ]) {
       const response = await proxy(tenantRequest(path));
       expect(response.headers.get('location'), path).toBeNull();
@@ -132,6 +195,7 @@ describe('public paths', () => {
       '/branding',
       '/walletx',
       '/wallets/join',
+      '/my-pharmacyx',
     ]) {
       const response = await proxy(tenantRequest(path));
       expect(response.status, path).toBe(307);
@@ -197,4 +261,43 @@ it('preserves query parameters in the signed-out login callback', async () => {
   const target = new URL(response.headers.get('location')!);
   expect(target.pathname).toBe('/login');
   expect(target.searchParams.get('callbackUrl')).toBe('/pharmacy/counter?lane=1&filter=a%2Bb');
+});
+
+it('lets only the exact supplier document upload route use the bounded multipart reader', () => {
+  const matches = (url: string) => unstable_doesMiddlewareMatch({ config, nextConfig: {}, url });
+  expect(matches('/api/pharmacy/supplier-documents/upload')).toBe(false);
+  expect(matches('/api/pharmacy/supplier-documents/upload/other')).toBe(true);
+  expect(matches('/api/pharmacy/supplier-documents/upload-other')).toBe(true);
+});
+
+it('streams exact tRPC and portal upload routes without exempting their siblings', () => {
+  const matches = (url: string) => unstable_doesMiddlewareMatch({ config, nextConfig: {}, url });
+  for (const route of [
+    '/api/trpc/passwordReset.request',
+    '/api/trpc/trelloImport.importBoard,write?batch=1',
+    '/api/pharmacy/portal/prescription-upload',
+  ]) {
+    expect(matches(route), route).toBe(false);
+  }
+  for (const route of [
+    '/api/trpc-other/passwordReset.request',
+    '/api/trpc/passwordReset.request/nested',
+    '/api/pharmacy/portal/request',
+    '/api/pharmacy/portal/prescription-upload-other',
+  ]) {
+    expect(matches(route), route).toBe(true);
+  }
+});
+
+it('serves only the single supplier order page privately without a session', async () => {
+  for (const path of ['/supplier/po/unknown', '/supplier/po/synthetic.token.signature']) {
+    const response = await proxy(tenantRequest(path));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('location')).toBeNull();
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(response.headers.get('x-robots-tag')).toContain('noindex');
+  }
+  for (const path of ['/supplier', '/supplier/po', '/supplier/po/order/manage'])
+    expect((await proxy(tenantRequest(path))).status).toBe(307);
 });

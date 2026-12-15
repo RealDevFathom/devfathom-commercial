@@ -1,15 +1,18 @@
 import { randomBytes } from 'node:crypto';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 const url = process.env.TEST_DATABASE_URL;
 if (url) process.env.DATABASE_URL = url;
+const originalTimezone = process.env.TZ;
+process.env.TZ = 'UTC';
 const suite = url ? describe : describe.skip;
 const suffix = randomBytes(5).toString('hex');
 const orgA = `org_khata_a_${suffix}`;
 const orgB = `org_khata_b_${suffix}`;
 let tenant: typeof import('@/lib/tenancy/scoped-db').withTenantDb;
 let khata: typeof import('./family-khata');
+let searchRepayments: typeof import('./khata-repayment').searchKhataRepaymentAccounts;
 type Fixture = {
   organizationId: string;
   branchId: string;
@@ -117,9 +120,14 @@ beforeAll(async () => {
   if (!url) return;
   tenant = (await import('@/lib/tenancy/scoped-db')).withTenantDb;
   khata = await import('./family-khata');
+  ({ searchKhataRepaymentAccounts: searchRepayments } = await import('./khata-repayment'));
   a = await fixture(orgA, 'A');
   sibling = await fixture(orgA, 'Sibling');
   foreign = await fixture(orgB, 'Foreign');
+});
+afterAll(() => {
+  if (originalTimezone === undefined) delete process.env.TZ;
+  else process.env.TZ = originalTimezone;
 });
 suite('family Khata restricted PostgreSQL', () => {
   it('runs under LOGIN NOSUPERUSER NOBYPASSRLS', async () => {
@@ -137,6 +145,36 @@ suite('family Khata restricted PostgreSQL', () => {
       const statement = await khata.readSaleKhataStatement(db, a, a.saleId, a.familyAccountId);
       expect(statement.entries).toHaveLength(12);
       expect(JSON.stringify(statement)).not.toContain('Private clinical name');
+    });
+  });
+  it('finds the exact family beyond the default picker limit without crossing branch or tenant', async () => {
+    await inScope(a, async (db) => {
+      const account = await db.pharmacyFamilyAccount.findUniqueOrThrow({
+        where: { id: a.familyAccountId },
+      });
+      await db.pharmacyFamilyAccount.createMany({
+        data: Array.from({ length: 20 }, (_, index) => ({
+          organizationId: a.organizationId,
+          branchId: a.branchId,
+          payerCustomerId: account.payerCustomerId,
+          displayName: `Earlier family ${index}`,
+        })),
+      });
+      expect(await searchRepayments(db, a, '')).not.toContainEqual(
+        expect.objectContaining({ id: a.familyAccountId })
+      );
+      await expect(searchRepayments(db, a, '', a.familyAccountId)).resolves.toEqual([
+        {
+          id: a.familyAccountId,
+          displayName: 'Family',
+          creditLimitMinor: 1000,
+          phoneLast4: null,
+          balanceMinor: 600,
+        },
+      ]);
+      for (const other of [sibling, foreign]) {
+        await expect(searchRepayments(db, a, '', other.familyAccountId)).resolves.toEqual([]);
+      }
     });
   });
   it('rejects sibling-branch substitution and enforces tenant RLS even without a tenant predicate', async () => {
@@ -201,7 +239,7 @@ suite('family Khata restricted PostgreSQL', () => {
       khata.authorizeKhataCharge(
         db,
         a,
-        { ...a, amountMinor: 200, ownerOverride: true },
+        { ...a, amountMinor: 200, ownerOverride: true, overrideReason: 'Paying on Friday' },
         { authorized: true, passwordAuthenticatedAt: Date.now() }
       )
     );
@@ -211,7 +249,10 @@ suite('family Khata restricted PostgreSQL', () => {
     expect(decision).toMatchObject({
       appliedLimitMinor: 1100,
       ownerActorId: 'owner',
-      reasons: expect.objectContaining({ ownerAuthorizedByUserId: 'owner' }),
+      reasons: expect.objectContaining({
+        ownerAuthorizedByUserId: 'owner',
+        overrideReason: 'Paying on Friday',
+      }),
     });
     await expect(
       inScope(a, (db) =>
@@ -389,6 +430,84 @@ suite('khata reminder PostgreSQL balance and idempotency', () => {
       readDueKhataAccounts(db, orgB, new Date('2026-10-21T08:00:00Z'), 500)
     );
     expect(rows.map((row) => row.familyAccountId)).toEqual([`cap_${suffix}_500`]);
+  });
+
+  it('DEV-76: applies each branch owner schedule and the recent-reminder cadence in the scan', async () => {
+    const { withPlatformDb } = await import('@/lib/tenancy/scoped-db');
+    const { readDueKhataAccounts } = await import('./whatsapp/khata-reminders');
+    const orgC = `org_khata_c_${suffix}`;
+    const now = new Date();
+    const scope = await fixture(orgC, 'Schedule', new Date(now.getTime() - 30 * 86_400_000));
+    await inScope(scope, (db) =>
+      db.pharmacyKhataEvent.create({
+        data: {
+          organizationId: orgC,
+          branchId: scope.branchId,
+          familyAccountId: scope.familyAccountId,
+          kind: 'CHARGE',
+          memberId: scope.memberId,
+          dueAt: new Date(now.getTime() - 10 * 86_400_000),
+          amountMinor: 20_000,
+          actorId: scope.actorId,
+        },
+      })
+    );
+    const due = async () =>
+      (await withPlatformDb((db) => readDueKhataAccounts(db, orgC, now, 100))).map(
+        (row) => row.familyAccountId
+      );
+    const schedule = (data: {
+      khataReminderEnabled?: boolean;
+      khataReminderCadenceDays?: number;
+      khataReminderMinBalanceMinor?: number;
+    }) => inScope(scope, (db) => db.pharmacyBranch.update({ where: { id: scope.branchId }, data }));
+    const rows = await withPlatformDb((db) => readDueKhataAccounts(db, orgC, now, 100));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ cadenceDays: 7, minBalanceMinor: 10_000 });
+
+    // The owner's floor (20,600 owed) and the on/off switch are enforced in SQL.
+    await schedule({ khataReminderMinBalanceMinor: 30_000 });
+    expect(await due()).toEqual([]);
+    await schedule({ khataReminderMinBalanceMinor: 20_000, khataReminderEnabled: false });
+    expect(await due()).toEqual([]);
+    // An owner's one-account send (DEV-730) is not held back by the schedule switch.
+    const owner = await withPlatformDb((db) =>
+      readDueKhataAccounts(db, orgC, now, 1, undefined, {
+        branchId: scope.branchId,
+        familyAccountId: scope.familyAccountId,
+      })
+    );
+    expect(owner.map((row) => row.familyAccountId)).toEqual([scope.familyAccountId]);
+    await schedule({ khataReminderEnabled: true });
+    expect(await due()).toEqual([scope.familyAccountId]);
+    await expect(schedule({ khataReminderCadenceDays: 0 })).rejects.toThrow();
+    await expect(schedule({ khataReminderMinBalanceMinor: 99 })).rejects.toThrow();
+
+    const log = (dedupeKey: string, status: string, daysAgo: number) =>
+      inScope(scope, (db) =>
+        db.pharmacyMessageLog.create({
+          data: {
+            organizationId: orgC,
+            branchId: scope.branchId,
+            direction: 'OUTBOUND',
+            kind: 'KHATA_REMINDER',
+            status,
+            dedupeKey,
+            createdAt: new Date(now.getTime() - daysAgo * 86_400_000),
+          },
+        })
+      );
+    // A permanently failed send does not count as a reminder.
+    await log(`khata:${scope.familyAccountId}:failed`, 'FAILED', 1);
+    expect(await due()).toEqual([scope.familyAccountId]);
+    // An SMS reminder two days ago holds the account back for a weekly cadence...
+    await log(`sms:khata:${scope.familyAccountId}:w1`, 'SENT', 2);
+    expect(await due()).toEqual([]);
+    // ...but not once the owner chooses a two-day cadence.
+    await schedule({ khataReminderCadenceDays: 2 });
+    expect(await due()).toEqual([scope.familyAccountId]);
+    await log(`khata:${scope.familyAccountId}:c2:1`, 'SENT', 1);
+    expect(await due()).toEqual([]);
   });
 
   it('allows only one concurrent customer/day claim, even with different account keys', async () => {

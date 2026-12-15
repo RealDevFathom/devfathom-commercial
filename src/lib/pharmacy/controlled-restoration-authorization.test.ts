@@ -3,6 +3,20 @@ import { authorizeControlledRestoration } from './controlled-restoration-authori
 import { changeSaleStatus, returnSaleLine } from './sales';
 import { can } from '@/lib/abac';
 import { verifyOperatorCredential } from '@/lib/restaurant/operator-credentials';
+import { withTenantDb } from '@/lib/tenancy/scoped-db';
+// DEV-879: these fixtures model an approver with no approval authenticator, so the PIN is
+// checked exactly as before. approval-authenticator.test.ts covers the authenticator path.
+vi.mock('@/lib/approval-authenticator', async () => {
+  const { verifyOperatorCredential } = await import('@/lib/restaurant/operator-credentials');
+  return {
+    verifyApprovalSecret: async (
+      _db: unknown,
+      input: { secret: string; credentialHash: string }
+    ) =>
+      (await verifyOperatorCredential('PIN', input.secret, input.credentialHash)) ? 'PIN' : null,
+  };
+});
+vi.mock('@/lib/tenancy/scoped-db', () => ({ withTenantDb: vi.fn() }));
 vi.mock('@/lib/abac', () => ({ can: vi.fn() }));
 vi.mock('@/lib/restaurant/operator-credentials', () => ({
   verifyOperatorCredential: vi.fn(),
@@ -19,13 +33,11 @@ function fixture() {
     $queryRaw: vi.fn(),
     user: { findFirst: vi.fn().mockResolvedValue({ id: 'actor', role: 'EMPLOYEE' }) },
     restaurantOperatorCredential: {
-      findFirst: vi
-        .fn()
-        .mockResolvedValue({
-          id: 'cred',
-          credentialHash: 'hash',
-          staffProfile: { status: 'ACTIVE', user: witness },
-        }),
+      findFirst: vi.fn().mockResolvedValue({
+        id: 'cred',
+        credentialHash: 'hash',
+        staffProfile: { status: 'ACTIVE', user: witness },
+      }),
       update: vi.fn(),
     },
     pharmacySale: {
@@ -41,6 +53,7 @@ function fixture() {
     },
     pharmacyStockMovement: { create: vi.fn() },
   };
+  vi.mocked(withTenantDb).mockImplementation(async (_organizationId, run) => run(db as never));
   return { db, witness };
 }
 const pin = { staffProfileId: 'staff', pin: '1234' };
@@ -59,7 +72,7 @@ describe('fresh controlled restoration authorization', () => {
       const { db } = fixture();
       const work =
         action === 'void'
-          ? changeSaleStatus(db as never, scope, 'sale', 'void')
+          ? changeSaleStatus(db as never, scope, 'sale', 'void', { kind: 'COUNTER', actorIsManager: true })
           : returnSaleLine(db as never, scope, {
               saleLineId: 'line',
               canonicalUnits: 1,
@@ -81,6 +94,10 @@ describe('fresh controlled restoration authorization', () => {
     expect(db.restaurantOperatorCredential.update).toHaveBeenCalledWith({
       where: { id: 'cred' },
       data: { failedAttempts: 1 },
+    });
+    expect(withTenantDb).toHaveBeenCalledWith('org', expect.any(Function), {
+      userId: 'actor',
+      skipDrain: true,
     });
   });
   it('rejects self-witnessing and a witness denied by ABAC', async () => {

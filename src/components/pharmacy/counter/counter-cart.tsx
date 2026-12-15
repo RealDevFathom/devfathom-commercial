@@ -1,31 +1,282 @@
 'use client';
 
+import { useId, useState, type ReactNode } from 'react';
+import { Minus, Plus, ScanBarcode, Trash2 } from 'lucide-react';
+
+import { Skeleton } from '@/components/ui/skeleton';
 import { StatusPill } from '@/components/ui/status-pill';
-import type { CounterCart } from '@/lib/pharmacy/counter';
-import { formatMinor, formatReceiptDate } from '@/lib/pharmacy/counter-receipt';
+import type { CounterCart, CounterCartLine } from '@/lib/pharmacy/counter';
+import {
+  counterUnitNoun,
+  plural,
+  type SaleUnitKind,
+  type SaleUnitOption,
+} from '@/lib/pharmacy/counter-pricing';
+import type { CounterAlert } from '@/lib/pharmacy/counter-alerts';
+import { formatMinor, formatShortExpiry } from '@/lib/pharmacy/counter-receipt';
+import {
+  daysUntilExpiry,
+  isNearExpiry,
+  NEAR_EXPIRY_WINDOW_DAYS,
+} from '@/lib/pharmacy/near-expiry-alerts';
+import { batchPhrase } from '@/lib/pharmacy/unrecorded-batch';
 
 export type CounterCartPanelProps = {
   cart: CounterCart | null;
   state: 'idle' | 'loading' | 'ready' | 'error';
   error?: string | null;
   onRetry: () => void;
+  alerts?: readonly CounterAlert[];
   /** The instant near-expiry is measured from; injectable for tests. */
   now?: Date;
+  /** The organisation's zone, so days are counted on the shop's calendar. */
+  timeZone?: string | null;
+  /** DEV-977: the keys that start a bill, shown under the empty bill. */
+  emptyHints?: ReactNode;
+  /**
+   * DEV-977B (Counter v2, A1): quantity, sale unit and removal are changed on the bill line.
+   * Without it the bill is read-only, as before.
+   */
+  lineControls?: CounterLineControls;
 };
 
-/** PH-A4: a batch this close to expiry is flagged at the counter. */
-export const NEAR_EXPIRY_DAYS = 90;
+/** The quantity and unit a bill line is changed to. */
+export type CounterLineChange = Pick<
+  SaleUnitOption,
+  'kind' | 'packLevelId' | 'canonicalUnitsPerSaleUnit'
+> & {
+  quantity: number;
+};
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+export type CounterLineControls = {
+  /** No line can change now (bill paid or closed, a counter action running, offline). */
+  disabled: boolean;
+  /** The sale units this line's medicine can be sold in, when the counter knows them. */
+  unitOptions: (line: CounterCartLine) => readonly SaleUnitOption[];
+  onChange: (line: CounterCartLine, next: CounterLineChange) => void;
+  onRemove: (line: CounterCartLine) => void;
+};
 
-/** Whole days until `expiresAt` when under {@link NEAR_EXPIRY_DAYS}; otherwise null. */
-export function nearExpiryDays(expiresAt: string, now: Date): number | null {
-  const days = Math.floor((new Date(expiresAt).getTime() - now.getTime()) / DAY_MS);
-  return days >= 0 && days < NEAR_EXPIRY_DAYS ? days : null;
+/**
+ * DEV-977B: what the counter may change on a line. The server decides; this only keeps controls
+ * off a line the server would refuse. A line with dispensing records (controlled, prescription,
+ * emergency supply) or prepaid pricing stays as recorded. A line whose discount or batch was
+ * approved for its quantity can be removed, not changed.
+ */
+export function counterLineEditing(
+  line: CounterCartLine
+): 'locked' | 'remove-only' | 'approved' | 'full' {
+  if (
+    line.controlled ||
+    line.prescriptionLineId ||
+    line.emergencySupply ||
+    (line.tierDiscountMinor ?? 0) > 0
+  )
+    return 'locked';
+  const ownDiscount = line.discountMinor - (line.billDiscountMinor ?? 0) > 0 && !line.promotionName;
+  if (ownDiscount || line.allocations.some((allocation) => allocation.overridden))
+    return 'approved';
+  // An older bill read without the line's pack level can only be removed here.
+  if (!line.packLevelId || !line.canonicalUnitsPerSaleUnit) return 'remove-only';
+  return 'full';
 }
 
-function NearExpiryPill({ expiresAt, now }: { expiresAt: string; now: Date }) {
-  const days = nearExpiryDays(expiresAt, now);
+/** DEV-977B: takes the line off the bill; beside its amount, as the design draws it. */
+function CounterLineRemove({
+  line,
+  controls,
+}: {
+  line: CounterCartLine;
+  controls: CounterLineControls;
+}) {
+  if (counterLineEditing(line) === 'locked') return null;
+  return (
+    <button
+      type="button"
+      aria-label={`Remove ${line.medicineName}`}
+      disabled={controls.disabled}
+      onClick={() => controls.onRemove(line)}
+      className="mt-1 ms-auto grid size-11 place-items-center rounded-[var(--radius-sm)] text-text-muted transition-colors hover:bg-surface-sunken hover:text-destructive focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
+    >
+      <Trash2 aria-hidden="true" className="size-[18px]" />
+    </button>
+  );
+}
+
+const UNIT_WORD: Record<SaleUnitKind, string> = { PACK: 'Pack', STRIP: 'Strip', UNIT: 'Unit' };
+
+function CounterLineEditor({
+  line,
+  controls,
+}: {
+  line: CounterCartLine;
+  controls: CounterLineControls;
+}) {
+  const editing = counterLineEditing(line);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [quantityError, setQuantityError] = useState(false);
+  const quantityErrorId = useId();
+  if (editing === 'locked' || editing === 'remove-only') return null;
+  const name = line.medicineName;
+  const unitWord =
+    line.saleUnit === 'UNIT' ? counterUnitNoun(line.dosageForm) : line.saleUnit.toLowerCase();
+  const options = controls.unitOptions(line);
+  const current = {
+    kind: line.saleUnit,
+    packLevelId: line.packLevelId ?? '',
+    canonicalUnitsPerSaleUnit: line.canonicalUnitsPerSaleUnit ?? 0,
+  };
+  const setQuantity = (quantity: number) => {
+    if (controls.disabled || quantity === line.quantity) return;
+    setQuantityError(false);
+    if (quantity < 1) controls.onRemove(line);
+    else controls.onChange(line, { ...current, quantity });
+  };
+  const commitDraft = () => {
+    if (draft === null) return;
+    // Show the recorded quantity until the server accepts the change. A blur after Enter
+    // has no draft to submit again. Never trim a paste into a different quantity.
+    setDraft(null);
+    if (controls.disabled) return;
+    if (!/^\d{1,4}$/.test(draft) || Number(draft) === 0) {
+      setQuantityError(true);
+      return;
+    }
+    setQuantity(Number(draft));
+  };
+  const button =
+    'grid size-11 place-items-center text-text-strong transition-colors hover:bg-surface-sunken focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50';
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+      {editing === 'full' && options.length > 1 ? (
+        <span
+          role="radiogroup"
+          aria-label={`Sold as: ${name}`}
+          className="inline-flex overflow-hidden rounded-[var(--radius-sm)] border border-border-default bg-surface-card"
+        >
+          {options.map((option) => {
+            const checked =
+              option.kind === line.saleUnit &&
+              option.canonicalUnitsPerSaleUnit === line.canonicalUnitsPerSaleUnit;
+            return (
+              <button
+                key={`${option.kind}:${option.packLevelId}:${option.canonicalUnitsPerSaleUnit}`}
+                type="button"
+                role="radio"
+                aria-checked={checked}
+                disabled={controls.disabled}
+                onClick={() => {
+                  if (!checked)
+                    controls.onChange(line, {
+                      kind: option.kind,
+                      packLevelId: option.packLevelId,
+                      canonicalUnitsPerSaleUnit: option.canonicalUnitsPerSaleUnit,
+                      quantity: line.quantity,
+                    });
+                }}
+                className={`min-h-11 px-2.5 text-[13px] font-semibold focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:opacity-50 ${
+                  checked
+                    ? 'bg-text-strong text-surface-card'
+                    : 'text-text-body hover:bg-surface-sunken'
+                }`}
+              >
+                {UNIT_WORD[option.kind]}
+              </button>
+            );
+          })}
+        </span>
+      ) : null}
+      {editing === 'full' ? (
+        <span className="inline-flex items-center overflow-hidden rounded-[var(--radius-sm)] border border-border-default bg-surface-card">
+          <button
+            type="button"
+            aria-label={`− ${name}`}
+            disabled={controls.disabled}
+            onClick={() => setQuantity(line.quantity - 1)}
+            className={button}
+          >
+            <Minus aria-hidden="true" className="size-[18px]" />
+          </button>
+          <input
+            inputMode="numeric"
+            aria-label={`Quantity: ${name}`}
+            data-counter-line-quantity=""
+            value={draft ?? String(line.quantity)}
+            aria-invalid={quantityError || undefined}
+            aria-describedby={quantityError ? quantityErrorId : undefined}
+            disabled={controls.disabled}
+            onChange={(event) => {
+              setQuantityError(false);
+              setDraft(event.target.value);
+            }}
+            onBlur={commitDraft}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                commitDraft();
+              }
+              if (event.key === 'Escape') {
+                setDraft(null);
+                setQuantityError(false);
+              }
+            }}
+            className="h-11 w-14 border-x border-border-subtle bg-transparent text-center text-base font-semibold tabular-nums text-text-strong outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:opacity-50"
+          />
+          <button
+            type="button"
+            aria-label={`+ ${name}`}
+            disabled={controls.disabled}
+            onClick={() => setQuantity(line.quantity + 1)}
+            className={button}
+          >
+            <Plus aria-hidden="true" className="size-[18px]" />
+          </button>
+        </span>
+      ) : editing === 'approved' ? (
+        <span className="text-xs text-text-muted">
+          {line.quantity} × {unitWord}. Its discount or batch was approved for this quantity: remove
+          it and add it again to change it.
+        </span>
+      ) : null}
+      {editing === 'full' && quantityError ? (
+        <span id={quantityErrorId} role="alert" className="basis-full text-sm text-destructive">
+          Quantity unchanged. Enter a whole number from 1 to 9999.
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+/** PH-A4: a batch this close to expiry is flagged at the counter (same window as the server). */
+export const NEAR_EXPIRY_DAYS = NEAR_EXPIRY_WINDOW_DAYS;
+
+/**
+ * Calendar days until `expiresAt` when it is near expiry, otherwise null. It is the server's own
+ * rule (`isNearExpiry`), so the pill and the counter alert never differ.
+ */
+export function nearExpiryDays(
+  expiresAt: string | null,
+  now: Date,
+  timeZone?: string | null
+): number | null {
+  // DEV-853: an expiry that was never recorded is never "near".
+  if (expiresAt === null) return null;
+  const expiry = new Date(expiresAt);
+  return isNearExpiry(expiry, now, timeZone, NEAR_EXPIRY_DAYS)
+    ? daysUntilExpiry(expiry, now, timeZone)
+    : null;
+}
+
+function NearExpiryPill({
+  expiresAt,
+  now,
+  timeZone,
+}: {
+  expiresAt: string | null;
+  now: Date;
+  timeZone?: string | null;
+}) {
+  const days = nearExpiryDays(expiresAt, now, timeZone);
   return days === null ? null : (
     <StatusPill status="near-expiry" tone="warning" label={`Near expiry · ${days} d`} />
   );
@@ -44,27 +295,57 @@ export function CounterCartPanel({
   state,
   error,
   onRetry,
+  alerts = [],
   now = new Date(),
+  timeZone,
+  emptyHints,
+  lineControls,
 }: CounterCartPanelProps) {
   if (state === 'idle' || (state === 'ready' && cart === null)) {
+    // DEV-977 (Counter v2): the empty bill says how to start one, in the bill's own place.
     return (
-      <p className="text-sm text-text-muted">
-        No bill is open. Search for a medicine and add a line to start one.
-      </p>
+      <div className="grid justify-items-center gap-3 px-4 py-14 text-center">
+        <span
+          aria-hidden="true"
+          className="grid size-12 place-items-center rounded-[var(--radius-sm)] bg-surface-sunken text-text-strong"
+        >
+          <ScanBarcode className="size-6" />
+        </span>
+        <h3 className="text-xl font-semibold text-text-strong">Start a bill</h3>
+        <p className="max-w-[42ch] text-sm text-text-body">
+          No bill is open. Search for a medicine and add a line to start one.
+        </p>
+        {emptyHints ? (
+          <p className="flex flex-wrap justify-center gap-x-4 gap-y-2 text-xs text-text-muted">
+            {emptyHints}
+          </p>
+        ) : null}
+      </div>
     );
   }
 
   if (state === 'loading') {
     return (
-      <p className="text-sm text-text-muted" role="status">
-        Loading the bill…
-      </p>
+      <div className="p-4">
+        <p className="text-sm text-text-muted" role="status">
+          Loading the bill…
+        </p>
+        <div aria-hidden="true" className="mt-4 space-y-6">
+          {['w-3/5', 'w-1/2'].map((width) => (
+            <div key={width} className="grid grid-cols-[minmax(0,1fr)_6rem] gap-x-6 gap-y-2.5">
+              <Skeleton className={`h-3.5 ${width}`} />
+              <Skeleton className="h-3.5" />
+              <Skeleton className="h-3 w-2/5" />
+            </div>
+          ))}
+        </div>
+      </div>
     );
   }
 
   if (state === 'error' || cart === null) {
     return (
-      <div className="space-y-2" role="alert">
+      <div className="space-y-2 p-4" role="alert">
         <p className="text-sm text-destructive">{error ?? 'The bill could not be loaded.'}</p>
         <button
           type="button"
@@ -81,137 +362,228 @@ export function CounterCartPanel({
     // UX rules 1 and 9: name no identifier the operator cannot act on, and say
     // how to populate the empty state rather than only that it is empty.
     return (
-      <p className="text-sm text-text-muted">
-        This bill is open with no lines yet. Scan or search a medicine, choose its sale unit, then
-        add it to the cart.
-      </p>
+      <div className="grid justify-items-center gap-3 px-4 py-14 text-center">
+        <p className="max-w-[46ch] text-sm text-text-body">
+          This bill is open with no lines yet. Scan or search a medicine, choose its sale unit, then
+          add it to the cart.
+        </p>
+        {emptyHints ? (
+          <p className="flex flex-wrap justify-center gap-x-4 gap-y-2 text-xs text-text-muted">
+            {emptyHints}
+          </p>
+        ) : null}
+      </div>
     );
   }
 
   return (
-    <div className="space-y-2">
-      <ul className="divide-y divide-border-subtle" aria-label="Cart lines">
-        {cart.lines.map((line) => (
-          <li key={line.saleLineId} className="py-2">
-            <div className="flex items-baseline justify-between gap-2">
-              <span className="min-w-0 truncate text-sm font-semibold text-text-strong">
-                {line.quantity} × {line.medicineName}
-                {line.strength ? (
-                  <span className="ml-1 font-normal text-text-body">{line.strength}</span>
-                ) : null}
-              </span>
-              <span className="w-24 shrink-0 text-right font-mono text-sm tabular-nums text-text-strong">
-                {formatMinor(line.lineTotalMinor)}
-              </span>
-            </div>
-            <p className="truncate text-xs text-text-muted">
-              {line.presentation} · {line.saleUnit.toLowerCase()} · {line.canonicalUnits} units @{' '}
-              {formatMinor(line.unitPriceMinor)}
-              {line.discountMinor > 0 ? ` · less ${formatMinor(line.discountMinor)}` : ''}
-            </p>
-            {line.controlled ||
-            line.rx ||
-            line.restricted ||
-            line.highAlert ||
-            line.lasa ||
-            line.coldChain ? (
-              <div className="mt-1 flex flex-wrap gap-1">
-                {line.controlled ? (
-                  <StatusPill
-                    status="controlled"
-                    tone="danger"
-                    label="Controlled"
-                    className="shrink-0"
-                  />
-                ) : null}
-                {line.rx ? (
-                  <StatusPill
-                    status="prescription"
-                    tone="warning"
-                    label="Prescription only"
-                    className="shrink-0"
-                  />
-                ) : null}
-                {line.restricted ? (
-                  <StatusPill
-                    status="restricted"
-                    tone="warning"
-                    label="Restricted"
-                    className="shrink-0"
-                  />
-                ) : null}
-                {line.highAlert ? (
-                  <StatusPill
-                    status="high-alert"
-                    tone="danger"
-                    label="High alert"
-                    className="shrink-0"
-                  />
-                ) : null}
-                {line.lasa ? (
-                  <StatusPill
-                    status="look-alike"
-                    tone="warning"
-                    label="Look-alike"
-                    className="shrink-0"
-                  />
-                ) : null}
-                {line.coldChain ? (
-                  <StatusPill
-                    status="cold-chain"
-                    tone="info"
-                    label="Cold chain"
-                    className="shrink-0"
-                  />
-                ) : null}
-              </div>
-            ) : null}
-
-            <ul className="mt-1" aria-label={`FEFO allocation for ${line.medicineName}`}>
-              {line.allocations.map((allocation) => (
-                <li
-                  key={allocation.inventoryLotId}
-                  className="flex flex-wrap items-center gap-x-2 text-xs text-text-muted"
+    <div className="@container min-w-0 overflow-x-auto">
+      <table role="table" className="block w-full @min-[40rem]:table" aria-label="Cart lines">
+        <thead className="sr-only bg-surface-sunken @min-[40rem]:not-sr-only @min-[40rem]:table-header-group">
+          <tr role="row" className="font-mono text-xs tracking-wide text-text-muted uppercase">
+            {['#', 'Medicine', 'Unit × qty', 'Batch · Expiry', 'Amount'].map((heading) => (
+              <th
+                key={heading}
+                scope="col"
+                role="columnheader"
+                className="py-2.5 pr-4 text-left font-medium first:pl-0 last:pr-0 last:text-right"
+              >
+                {heading}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        {cart.lines.map((line, index) => {
+          const lineAlerts = alerts.filter((alert) => alert.saleLineRef === line.saleLineId);
+          return (
+            <tbody
+              key={line.saleLineId}
+              role="rowgroup"
+              className="block border-t border-border-subtle @min-[40rem]:table-row-group"
+            >
+              <tr
+                role="row"
+                className="grid grid-cols-[1.75rem_minmax(0,1fr)_auto] gap-x-3 gap-y-1.5 py-3.5 align-top @min-[40rem]:table-row"
+              >
+                <td
+                  role="cell"
+                  className="row-span-3 pt-0.5 font-mono text-xs tabular-nums text-text-muted @min-[40rem]:py-3.5 @min-[40rem]:pr-3"
                 >
-                  <span className="font-mono tabular-nums">Batch {allocation.batchNumber}</span>
-                  <span className="font-mono tabular-nums">
-                    Exp {formatReceiptDate(allocation.expiresAt)}
-                  </span>
-                  <span className="font-mono tabular-nums">{allocation.canonicalUnits} units</span>
-                  {allocation.stockLocationCode ? (
-                    <span className="font-mono tabular-nums">{allocation.stockLocationCode}</span>
+                  {index + 1}
+                </td>
+                <th
+                  scope="row"
+                  role="rowheader"
+                  className="min-w-0 text-left font-normal @min-[40rem]:w-2/5 @min-[40rem]:py-3.5 @min-[40rem]:pr-4"
+                >
+                  <p className="text-[15px] font-semibold text-text-strong">
+                    {line.medicineName}
+                    {line.strength ? (
+                      <span className="ml-1 font-normal text-text-body">{line.strength}</span>
+                    ) : null}
+                  </p>
+                  <p className="mt-0.5 text-[13px] text-text-body">
+                    {line.presentation} ·{' '}
+                    {line.saleUnit === 'UNIT'
+                      ? counterUnitNoun(line.dosageForm)
+                      : line.saleUnit.toLowerCase()}{' '}
+                    · {line.canonicalUnits}{' '}
+                    {plural(counterUnitNoun(line.dosageForm), line.canonicalUnits)} @{' '}
+                    {formatMinor(line.unitPriceMinor)}
+                    {line.discountMinor > 0 ? ` · less ${formatMinor(line.discountMinor)}` : ''}
+                  </p>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5 empty:hidden">
+                    {line.controlled ? (
+                      <StatusPill status="controlled" tone="danger" label="Controlled" />
+                    ) : null}
+                    {line.rx ? (
+                      <StatusPill status="prescription" tone="warning" label="Prescription only" />
+                    ) : null}
+                    {line.restricted ? (
+                      <StatusPill status="restricted" tone="warning" label="Restricted" />
+                    ) : null}
+                    {line.highAlert ? (
+                      <StatusPill status="high-alert" tone="danger" label="High alert" />
+                    ) : null}
+                    {line.lasa ? (
+                      <StatusPill status="look-alike" tone="warning" label="Look-alike" />
+                    ) : null}
+                    {line.coldChain ? (
+                      <StatusPill status="cold-chain" tone="info" label="Cold chain" />
+                    ) : null}
+                  </div>
+                  {lineControls ? (
+                    // Keyed on the quantity, so a typed draft resets when the line changes.
+                    <CounterLineEditor
+                      key={`${line.saleLineId}:${line.quantity}`}
+                      line={line}
+                      controls={lineControls}
+                    />
                   ) : null}
-                  {allocation.overridden ? (
-                    <StatusPill status="override" tone="warning" label="Batch override" />
-                  ) : (
-                    <StatusPill status="fefo" tone="neutral" label="FEFO" />
-                  )}
-                  <NearExpiryPill expiresAt={allocation.expiresAt} now={now} />
-                </li>
-              ))}
-            </ul>
-          </li>
-        ))}
-      </ul>
-
-      <dl className="space-y-1 border-t border-border-subtle pt-2 text-sm">
-        {(
-          [
-            ['Gross', cart.totals.grossMinor],
-            ['Discount', cart.totals.discountMinor],
-            ['Total', cart.totals.netMinor],
-            ['Tendered', cart.totals.tenderedMinor],
-            ['Balance', cart.totals.netMinor - cart.totals.tenderedMinor],
-          ] as const
-        ).map(([label, value]) => (
-          <div key={label} className="flex justify-between gap-2">
-            <dt className="text-text-muted">{label}</dt>
-            <dd className="w-24 shrink-0 text-right font-mono tabular-nums text-text-strong">
-              {formatMinor(value)}
-            </dd>
-          </div>
-        ))}
-      </dl>
+                </th>
+                <td
+                  role="cell"
+                  className="col-span-2 col-start-2 row-start-2 @min-[40rem]:py-3.5 @min-[40rem]:pr-4"
+                >
+                  <p className="text-[15px] font-semibold tabular-nums text-text-strong">
+                    {line.quantity} ×{' '}
+                    {line.saleUnit === 'UNIT'
+                      ? counterUnitNoun(line.dosageForm)
+                      : line.saleUnit.toLowerCase()}
+                  </p>
+                  <p className="text-xs text-text-muted">
+                    {line.canonicalUnits}{' '}
+                    {plural(counterUnitNoun(line.dosageForm), line.canonicalUnits)}
+                  </p>
+                </td>
+                <td
+                  role="cell"
+                  className="col-span-2 col-start-2 row-start-3 @min-[40rem]:py-3.5 @min-[40rem]:pr-4"
+                >
+                  <ul
+                    className="space-y-2"
+                    aria-label={`Batch allocation for ${line.medicineName}`}
+                  >
+                    {line.allocations.map((allocation) => (
+                      <li
+                        key={allocation.inventoryLotId}
+                        className="space-y-1 text-xs text-text-muted"
+                      >
+                        <div className="flex flex-wrap gap-x-2 font-mono tabular-nums">
+                          <span className="font-semibold text-text-strong">
+                            {batchPhrase(allocation.batchNumber)}
+                          </span>
+                          <span>{formatShortExpiry(allocation.expiresAt)}</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          {allocation.stockLocationCode ? (
+                            <span className="font-mono">Rack {allocation.stockLocationCode}</span>
+                          ) : null}
+                          <span className="font-mono tabular-nums">
+                            {allocation.canonicalUnits}{' '}
+                            {allocation.canonicalUnits === 1 ? 'unit' : 'units'}
+                          </span>
+                          {allocation.overridden ? (
+                            <StatusPill status="override" tone="warning" label="Batch override" />
+                          ) : allocation.overridden === false ? (
+                            <StatusPill status="fefo" tone="neutral" label="Earliest expiry" />
+                          ) : null}
+                          <NearExpiryPill
+                            expiresAt={allocation.expiresAt}
+                            now={now}
+                            timeZone={timeZone}
+                          />
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </td>
+                <td
+                  role="cell"
+                  className="col-start-3 row-start-1 text-right text-base font-semibold tabular-nums text-text-strong @min-[40rem]:py-3.5"
+                >
+                  {formatMinor(line.lineTotalMinor)}
+                  {lineControls ? <CounterLineRemove line={line} controls={lineControls} /> : null}
+                </td>
+              </tr>
+              {lineAlerts.length > 0 ? (
+                <tr role="row" className="block @min-[40rem]:table-row">
+                  <td role="cell" className="hidden @min-[40rem]:table-cell" />
+                  <td
+                    role="cell"
+                    colSpan={4}
+                    className="block pb-3.5 pl-10 @min-[40rem]:table-cell @min-[40rem]:pl-0"
+                  >
+                    <div className="space-y-2">
+                      {lineAlerts.map((alert) => (
+                        <div
+                          key={alert.key}
+                          role={alert.severity === 'SAFETY_BLOCK' ? 'alert' : undefined}
+                          className={
+                            alert.severity === 'SAFETY_BLOCK'
+                              ? 'rounded-[var(--radius-sm)] bg-destructive/10 px-3 py-2.5 text-[13px] text-destructive'
+                              : 'rounded-[var(--radius-sm)] bg-surface-sunken px-3 py-2.5 text-[13px] text-text-body'
+                          }
+                        >
+                          <div className="flex flex-wrap items-center gap-2 font-semibold">
+                            <StatusPill
+                              status={alert.severity}
+                              tone={
+                                alert.severity === 'SAFETY_BLOCK'
+                                  ? 'danger'
+                                  : alert.severity === 'CLINICAL_ADVICE'
+                                    ? 'warning'
+                                    : 'neutral'
+                              }
+                              label={
+                                alert.severity === 'SAFETY_BLOCK'
+                                  ? 'Safety block'
+                                  : alert.severity === 'CLINICAL_ADVICE'
+                                    ? 'Clinical advice'
+                                    : 'Commercial'
+                              }
+                            />
+                            <span>{alert.message}</span>
+                          </div>
+                          {alert.remedy ? (
+                            <p
+                              className={
+                                alert.severity === 'SAFETY_BLOCK' ? 'mt-1 text-text-body' : 'mt-1'
+                              }
+                            >
+                              {alert.remedy}
+                            </p>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          );
+        })}
+      </table>
     </div>
   );
 }
@@ -219,8 +591,10 @@ export function CounterCartPanel({
 /** One lot a counter batch override may choose, as `counterLotOptions` returns it. */
 export type CounterLotOption = {
   inventoryLotId: string;
-  batchNumber: string;
-  expiresAt: string;
+  /** DEV-853: null when the batch number was never recorded. */
+  batchNumber: string | null;
+  /** DEV-853: null when the expiry was never recorded. */
+  expiresAt: string | null;
   sellableUnits: number;
   blockedBy: string | null;
 };
@@ -230,9 +604,6 @@ export type CounterLotOption = {
  * choosing the recommended lot is not an override and records nothing.
  */
 export type CounterLotOverrideValue = { inventoryLotId: string | null; reason: string };
-
-/** The policy a counter override is recorded under: the pharmacist on duty decides. */
-export const COUNTER_OVERRIDE_APPROVAL_POLICY = 'PHARMACIST_ON_DUTY';
 
 const BLOCK_LABEL: Record<string, string> = {
   EXPIRED: 'Expired',
@@ -253,6 +624,7 @@ export type CounterLotOverrideProps = {
   error?: string | null;
   disabled?: boolean;
   now?: Date;
+  timeZone?: string | null;
   onChange: (value: CounterLotOverrideValue | null) => void;
   onRetry: () => void;
 };
@@ -272,9 +644,11 @@ export function CounterLotOverride({
   error,
   disabled = false,
   now = new Date(),
+  timeZone,
   onChange,
   onRetry,
 }: CounterLotOverrideProps) {
+  const [applied, setApplied] = useState(false);
   const buttonClass =
     'inline-flex h-11 items-center rounded-md border border-border-subtle bg-surface-card px-4 text-sm font-semibold text-text-strong focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50';
 
@@ -285,7 +659,10 @@ export function CounterLotOverride({
         className={buttonClass}
         aria-expanded={false}
         disabled={disabled}
-        onClick={() => onChange({ inventoryLotId: null, reason: '' })}
+        onClick={() => {
+          setApplied(false);
+          onChange({ inventoryLotId: null, reason: '' });
+        }}
       >
         Sell a different batch
       </button>
@@ -296,6 +673,43 @@ export function CounterLotOverride({
     (lot) => lot.blockedBy === null && lot.sellableUnits > 0
   )?.inventoryLotId;
   const reasonMissing = value.inventoryLotId !== null && value.reason.trim() === '';
+  const chosenLot =
+    value.inventoryLotId === null
+      ? undefined
+      : lots.find((lot) => lot.inventoryLotId === value.inventoryLotId);
+
+  if (applied && chosenLot && !reasonMissing) {
+    return (
+      <div className="space-y-2" role="status" data-testid="counter-lot-override-applied">
+        <p className="text-sm font-semibold text-text-strong">
+          {batchPhrase(chosenLot.batchNumber)} will be sold on this line (not the earliest-expiry
+          batch).
+        </p>
+        <p className="text-xs text-text-muted">Reason: {value.reason.trim()}</p>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className={buttonClass}
+            disabled={disabled}
+            onClick={() => setApplied(false)}
+          >
+            Change batch
+          </button>
+          <button
+            type="button"
+            className={buttonClass}
+            disabled={disabled}
+            onClick={() => {
+              setApplied(false);
+              onChange(null);
+            }}
+          >
+            Use earliest-expiry batch
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-3">
@@ -336,10 +750,10 @@ export function CounterLotOverride({
                     onChange({ ...value, inventoryLotId: fefo ? null : lot.inventoryLotId })
                   }
                 />
-                <span>Batch {lot.batchNumber}</span>
-                <span>Exp {formatReceiptDate(lot.expiresAt)}</span>
+                <span>{batchPhrase(lot.batchNumber)}</span>
+                <span>{formatShortExpiry(lot.expiresAt)}</span>
                 <span>{lot.sellableUnits} units</span>
-                {fefo ? <StatusPill status="fefo" tone="neutral" label="FEFO" /> : null}
+                {fefo ? <StatusPill status="fefo" tone="neutral" label="Earliest expiry" /> : null}
                 {blocked ? (
                   <StatusPill
                     status="blocked"
@@ -347,7 +761,7 @@ export function CounterLotOverride({
                     label={BLOCK_LABEL[lot.blockedBy ?? 'EMPTY'] ?? 'Not sellable'}
                   />
                 ) : (
-                  <NearExpiryPill expiresAt={lot.expiresAt} now={now} />
+                  <NearExpiryPill expiresAt={lot.expiresAt} now={now} timeZone={timeZone} />
                 )}
               </label>
             );
@@ -381,15 +795,27 @@ export function CounterLotOverride({
         </div>
       ) : null}
 
-      <button
-        type="button"
-        className={buttonClass}
-        aria-expanded={true}
-        disabled={disabled}
-        onClick={() => onChange(null)}
-      >
-        Keep FEFO batch
-      </button>
+      <div className="flex flex-wrap gap-2">
+        {value.inventoryLotId !== null ? (
+          <button
+            type="button"
+            className={buttonClass}
+            disabled={disabled || reasonMissing}
+            onClick={() => setApplied(true)}
+          >
+            Use batch {chosenLot?.batchNumber ?? ''}
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className={buttonClass}
+          aria-expanded={true}
+          disabled={disabled}
+          onClick={() => onChange(null)}
+        >
+          Use earliest-expiry batch
+        </button>
+      </div>
     </div>
   );
 }

@@ -14,6 +14,7 @@
  * immediate: it disables and says "Saving…" for the one row being saved, and
  * nothing else on the page freezes.
  */
+import { browserUuid } from '@/lib/browser-uuid';
 import { useState } from 'react';
 import Link from 'next/link';
 import type { inferRouterOutputs } from '@trpc/server';
@@ -23,6 +24,10 @@ import {
   type ReadinessChecklistRow,
 } from '@/components/onboarding/readiness-checklist';
 import { Button, buttonVariants } from '@/components/ui/button';
+import {
+  PHARMACY_AWAITING_APPROVAL_MESSAGE,
+  pharmacyApprovalStatus,
+} from '@/lib/pharmacy/approval-status';
 import type { PharmacyOnboardingGate } from '@/lib/pharmacy/onboarding';
 import { Input } from '@/components/ui/input';
 import { SectionCard } from '@/components/ui/section-card';
@@ -33,11 +38,49 @@ import type { AppRouter } from '@/server/routers/_app';
 
 type Overview = inferRouterOutputs<AppRouter>['pharmacyOnboarding']['overview'];
 
-const labelClass =
-  'block font-mono text-[0.6875rem] font-semibold uppercase tracking-wide text-text-muted';
+function activationStatus(overview: Overview) {
+  const approval = pharmacyApprovalStatus({
+    status: overview.organization.status,
+    readiness: { ready: overview.ready, openSteps: overview.blocking.map((item) => item.label) },
+  });
+
+  switch (approval.state) {
+    case 'APPROVED':
+      return {
+        state: approval.state,
+        label: 'Ready to sell',
+        tone: 'success',
+        reason: null,
+      } as const;
+    case 'AWAITING_APPROVAL':
+      return {
+        state: approval.state,
+        label: 'Pending approval',
+        tone: 'warning',
+        reason: PHARMACY_AWAITING_APPROVAL_MESSAGE,
+      } as const;
+    case 'ONBOARDING_OPEN':
+      return {
+        state: approval.state,
+        label: 'Blocked',
+        tone: 'warning',
+        reason: overview.activationSummary,
+      } as const;
+    case 'NOT_ACTIVE':
+      return {
+        state: approval.state,
+        label: 'Not active',
+        tone: 'warning',
+        reason: `This pharmacy cannot sell because its status is ${overview.organization.status.toLowerCase()}.`,
+      } as const;
+  }
+}
+
+const labelClass = 'block font-mono text-xs font-semibold uppercase tracking-wide text-text-muted';
 
 export function PharmacyOnboardingConsole({ initial }: { initial: Overview }) {
   const [overview, setOverview] = useState<Overview>(initial);
+  const activation = activationStatus(overview);
   const [openGate, setOpenGate] = useState<string | null>(null);
   const [evidenceRef, setEvidenceRef] = useState('');
   const [savingGate, setSavingGate] = useState<string | null>(null);
@@ -105,6 +148,7 @@ export function PharmacyOnboardingConsole({ initial }: { initial: Overview }) {
                 }
                 setSavingGate(item.key);
                 recordGate.mutate({
+                  requestId: browserUuid(),
                   // The row's key IS the gate — the checklist type keeps it a
                   // plain string so the shared component stays vertical-free.
                   gate: item.key as PharmacyOnboardingGate,
@@ -178,23 +222,13 @@ export function PharmacyOnboardingConsole({ initial }: { initial: Overview }) {
   return (
     <div className="min-w-0 space-y-6">
       <SectionCard
-        eyebrow="PLAT-03 · Activation"
+        eyebrow="Activation"
         title="Activation status"
         titleLevel={2}
-        actions={
-          <StatusPill
-            status={overview.ready ? 'Ready' : 'Blocked'}
-            tone={overview.ready ? 'success' : 'warning'}
-          />
-        }
+        actions={<StatusPill status={activation.label} tone={activation.tone} />}
       >
-        <p className="text-sm text-text-body">{overview.activationSummary}</p>
-        <p className="mt-2 text-sm text-text-muted">
-          {overview.organization.status === 'ACTIVE'
-            ? `${overview.organization.displayName} is active. These steps stay visible so you can see what your activation rests on.`
-            : `${overview.organization.displayName} is not activated yet. DevFathom activates a pharmacy once every step below is done — nobody can wave it through.`}
-        </p>
-        {overview.blocking.length > 0 ? (
+        {activation.reason && <p className="text-sm text-text-body">{activation.reason}</p>}
+        {activation.state === 'ONBOARDING_OPEN' && overview.blocking.length > 0 ? (
           <ul className="mt-4 space-y-2">
             {overview.blocking.map((item) => (
               <li className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm" key={item.key}>
@@ -235,7 +269,7 @@ export function PharmacyOnboardingConsole({ initial }: { initial: Overview }) {
       <ReadinessChecklist
         actions={actions}
         description="Twelve steps take a pharmacy from a new workspace to its first legal sale. Each one says what it needs and where to do it."
-        eyebrow="PLAT-03 · Onboarding"
+        eyebrow="Onboarding"
         rows={rows}
         title="Your setup steps"
       />

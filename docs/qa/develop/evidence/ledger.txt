@@ -1,0 +1,24 @@
+[
+  { orderNumber: 2, status: 'CLOSED' },
+  { orderNumber: 1, status: 'CANCELLED' }
+]
+[
+  {
+    orderNumber: 2,
+    status: 'SETTLED',
+    splitKind: 'FRACTIONAL',
+    grandTotal: '14.00',
+    type: 'CASH',
+    amount: '14.00'
+  },
+  {
+    orderNumber: 2,
+    status: 'SETTLED',
+    splitKind: 'FRACTIONAL',
+    grandTotal: '14.00',
+    type: 'CASH',
+    amount: '14.00'
+  }
+]
+[ { orderNumber: 2, amount: '1.00', kind: 'REFUND' } ]
+[ { grossSales: '28.00', refundTotal: '1.00', cashVariance: '0.00' } ]

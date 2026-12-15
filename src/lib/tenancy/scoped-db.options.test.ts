@@ -1,7 +1,14 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ transaction: vi.fn(), scope: vi.fn(), query: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  transaction: vi.fn(),
+  scope: vi.fn(),
+  query: vi.fn(),
+  drainOrganization: vi.fn(),
+}));
 vi.mock('@/lib/db', () => ({ db: { $transaction: mocks.transaction } }));
+vi.mock('@/lib/side-effects/drain', () => ({ drainOrganization: mocks.drainOrganization }));
+import { afterTenantCommit, trackTransactionWork } from '@/lib/side-effects/scope';
 import { createTenantDb, withTenantDb, withPlatformDb } from './scoped-db';
 beforeEach(() => {
   vi.resetAllMocks();
@@ -9,6 +16,7 @@ beforeEach(() => {
     run({ $queryRawUnsafe: mocks.scope, restaurantPrintRoute: { findMany: mocks.query } })
   );
   mocks.query.mockResolvedValue([]);
+  mocks.drainOrganization.mockResolvedValue(undefined);
 });
 describe('tenant transaction isolation options', () => {
   it('forwards explicit isolation while applying tenant and user scope before queries', async () => {
@@ -77,5 +85,75 @@ describe('tenant transaction isolation options', () => {
       withTenantDb("bad'org", async () => true, { isolationLevel: 'ReadCommitted' })
     ).rejects.toThrow('Invalid organization');
     expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+
+  it('only enqueues committed requests after releasing the owning transaction', async () => {
+    const enqueue = vi.fn(async () => {});
+    await expect(
+      withTenantDb('org', async () => {
+        await afterTenantCommit(enqueue);
+        throw new Error('rollback');
+      })
+    ).rejects.toThrow('rollback');
+    expect(enqueue).not.toHaveBeenCalled();
+
+    await withTenantDb('org', async () => {
+      await afterTenantCommit(enqueue);
+      expect(enqueue).not.toHaveBeenCalled();
+    });
+    expect(enqueue).toHaveBeenCalledOnce();
+  });
+
+  it('waits for transaction-local work without scheduling an outbox drain', async () => {
+    let finishWork!: () => void;
+    const work = new Promise<void>((resolve) => {
+      finishWork = resolve;
+    });
+    let callbackFinished = false;
+
+    const result = withTenantDb('org', async () => {
+      trackTransactionWork(work);
+      return 'committed';
+    }).then((value) => {
+      callbackFinished = true;
+      return value;
+    });
+
+    // A macrotask runs only after every queued microtask, so a transaction that
+    // did not wait for the pending work would already have finished here.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(callbackFinished).toBe(false);
+
+    finishWork();
+    await expect(result).resolves.toBe('committed');
+    expect(mocks.drainOrganization).not.toHaveBeenCalled();
+  });
+
+  it('settles transaction-local work before rethrowing a callback failure', async () => {
+    let finishWork!: () => void;
+    const work = new Promise<void>((resolve) => {
+      finishWork = resolve;
+    });
+    let markCallbackStarted!: () => void;
+    const callbackStarted = new Promise<void>((resolve) => {
+      markCallbackStarted = resolve;
+    });
+    let rejected = false;
+
+    const result = withTenantDb('org', async () => {
+      trackTransactionWork(work);
+      markCallbackStarted();
+      throw new Error('rolled back');
+    }).catch((error: unknown) => {
+      rejected = true;
+      throw error;
+    });
+
+    await callbackStarted;
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(rejected).toBe(false);
+
+    finishWork();
+    await expect(result).rejects.toThrow('rolled back');
   });
 });

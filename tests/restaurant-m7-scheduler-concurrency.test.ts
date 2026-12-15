@@ -93,7 +93,12 @@ describeIfDatabase('WHA-79 M7 scheduler concurrency battery (real DB)', () => {
         );
         if (!job) break;
         await withTenantDb(orgId, (tx) =>
-          scheduler.complete(tx, job.id, { workerId, now: new Date() })
+          scheduler.complete(tx, job.id, {
+            workerId,
+            attempt: job.attempts,
+            claimToken: job.claimToken,
+            now: new Date(),
+          })
         );
         processed += 1;
       }
@@ -134,6 +139,41 @@ describeIfDatabase('WHA-79 M7 scheduler concurrency battery (real DB)', () => {
     expect(perJob.filter((group) => group._count._all > 1)).toEqual([]);
   }, 120_000);
 
+  it('recovers each expired lease once and stops after the last attempt', async () => {
+    const { withTenantDb, scheduler } = deps;
+    const jobType = 'battery.expired';
+    let now = new Date();
+    const { job } = await withTenantDb(orgId, (tx) =>
+      scheduler.enqueue(tx, { type: jobType, maxAttempts: 2 }, now)
+    );
+    const claim = () =>
+      withTenantDb(orgId, (tx) =>
+        scheduler.claimNextDue(tx, { workerId: 'abandoned', jobType, now })
+      );
+    const recover = () =>
+      withTenantDb(orgId, (tx) => scheduler.recoverStaleJobs(tx, { jobType, now }));
+
+    for (const [attempts, status] of [
+      [1, 'QUEUED'],
+      [2, 'DEAD'],
+    ] as const) {
+      expect(await claim()).toMatchObject({ id: job.id, attempts });
+      now = new Date(now.getTime() + scheduler.DEFAULT_LEASE_MS + 1);
+      expect((await Promise.all([recover(), recover()])).sort()).toEqual([0, 1]);
+      const row = await withTenantDb(orgId, (tx) =>
+        tx.restaurantJob.findUniqueOrThrow({ where: { id: job.id } })
+      );
+      expect(row).toMatchObject({
+        status,
+        attempts,
+        claimedAt: null,
+        claimedBy: null,
+        claimToken: null,
+      });
+    }
+    expect(await claim()).toBeNull();
+  }, 60_000);
+
   it('drives a failing job through bounded retries to DEAD', async () => {
     const { withTenantDb, scheduler } = deps;
     const key = `dead_${suffix}`;
@@ -160,6 +200,8 @@ describeIfDatabase('WHA-79 M7 scheduler concurrency battery (real DB)', () => {
       const outcome = await withTenantDb(orgId, (tx) =>
         scheduler.fail(tx, claimed.id, new Error('always fails'), {
           workerId: `dead_w_${suffix}`,
+          attempt: claimed.attempts,
+          claimToken: claimed.claimToken,
           now: clock(),
         })
       );

@@ -17,6 +17,7 @@ import {
   reserveAttempt,
   resolveTransport,
   runPrintBridge,
+  bridgeVertical,
   writeToPrinter,
 } from '../scripts/print-bridge';
 
@@ -31,6 +32,25 @@ vi.mock('node:fs/promises', async (original) => {
 });
 
 const receipt = Buffer.from([0x1b, 0x40, 0x41, 0x0a, 0x00, 0xff]);
+const receiptText = 'TEST RECEIPT\nCOUNTER A\n';
+const barcode = '781001';
+
+// ESC @ initializes the receipt. ESC p pulses drawer pin 2.
+// GS k 4 prints a NUL-terminated CODE39 symbol.
+const jobs = [
+  { name: 'receipt', bytes: receipt, hex: '1b40410a00ff' },
+  {
+    name: 'training receipt',
+    bytes: Buffer.from('\x1b@' + receiptText, 'ascii'),
+    hex: '1b405445535420524543454950540a434f554e54455220410a',
+  },
+  { name: 'drawer', bytes: Buffer.from([27, 112, 0, 25, 250]), hex: '1b700019fa' },
+  {
+    name: 'barcode',
+    bytes: Buffer.from('\x1dk\x04' + barcode + '\0', 'ascii'),
+    hex: '1d6b0437383130303100',
+  },
+];
 const queueId = 'queue:///Receipt_Printer';
 const claimToken = 'ab'.repeat(32);
 const hostProcess = process;
@@ -286,28 +306,33 @@ describe('native queue dispatch', () => {
 });
 
 describe('TCP and POSIX device writes', () => {
-  it('sends exact receipt bytes to an isolated fake TCP printer', async () => {
-    const chunks: Buffer[] = [];
-    let received!: () => void;
-    const ended = new Promise<void>((resolve) => {
-      received = resolve;
-    });
-    const server = createServer((socket) => {
-      socket.on('data', (chunk) => chunks.push(chunk));
-      socket.on('end', received);
-    });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    try {
-      const address = server.address();
-      if (!address || typeof address === 'string') throw new Error('Missing fake TCP address');
-      const id = `tcp://127.0.0.1:${address.port}`;
-      await writeToPrinter(id, receipt, [id]);
-      await ended;
-      expect(Buffer.concat(chunks)).toEqual(receipt);
-    } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+  it.each(jobs)(
+    'sends exact $name bytes to an isolated fake TCP printer',
+    async ({ bytes, hex }) => {
+      const chunks: Buffer[] = [];
+      let received!: () => void;
+      const ended = new Promise<void>((resolve) => {
+        received = resolve;
+      });
+      const server = createServer((socket) => {
+        socket.on('data', (chunk) => chunks.push(chunk));
+        socket.on('end', received);
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      try {
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('Missing fake TCP address');
+        const id = `tcp://127.0.0.1:${address.port}`;
+        await writeToPrinter(id, bytes, [id]);
+        await ended;
+        const actual = Buffer.concat(chunks);
+        expect(actual).toEqual(bytes);
+        expect(actual.toString('hex')).toBe(hex);
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
     }
-  });
+  );
 
   it('handles TCP refusal without replay', async () => {
     const socket = Object.assign(new EventEmitter(), { destroy: vi.fn(), end: vi.fn() });
@@ -497,6 +522,103 @@ describe('durable duplicate prevention and server contract', () => {
       return new Response(null, { status: 204 });
     });
     await runPrintBridge({ ...input(), signal: controller.signal });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(await readdir(stateDir)).toHaveLength(0);
+  });
+});
+
+describe('DEV-741 pharmacy bridge mode', () => {
+  const pharmacyToken = `ppb_${'A'.repeat(43)}.${Buffer.from('org_pharmacy').toString('base64url')}`;
+
+  beforeEach(() => {
+    vi.stubGlobal('process', { ...process, platform: 'darwin' });
+  });
+
+  function pharmacyInput() {
+    return { ...input(), token: pharmacyToken };
+  }
+
+  it('selects the queue from the credential and keeps every other token on Restaurant', () => {
+    expect(bridgeVertical(pharmacyToken)).toBe('pharmacy');
+    expect(bridgeVertical('rdk_abc')).toBe('restaurant');
+    expect(bridgeVertical('secret-never-log')).toBe('restaurant');
+    expect(() => bridgeVertical('ppb_short.x')).toThrow('Malformed Pharmacy');
+  });
+
+  it('claims from the pharmacy endpoint and acknowledges TRANSPORT_ACCEPTED, never PRINTED', async () => {
+    const controller = new AbortController();
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(claimed({ attempt: 1 }))
+      .mockImplementationOnce(async () => {
+        controller.abort();
+        return new Response('{}');
+      });
+    fakeChild();
+    await runPrintBridge({ ...pharmacyInput(), signal: controller.signal });
+    const [claimUrl] = vi.mocked(fetch).mock.calls[0];
+    expect(String(claimUrl)).toBe('https://print.example/api/pharmacy/print-bridge?wait=20');
+    const [ackUrl, ack] = vi.mocked(fetch).mock.calls[1];
+    expect(String(ackUrl)).toBe('https://print.example/api/pharmacy/print-bridge');
+    expect(ack).toMatchObject({
+      method: 'POST',
+      redirect: 'error',
+      body: JSON.stringify({ jobId: 'job-1', claimToken, status: 'TRANSPORT_ACCEPTED' }),
+    });
+    expect(String(ack?.body)).not.toContain(receipt.toString('base64'));
+  });
+
+  it('reports a transport failure once, keeps the marker, and never retries the same attempt', async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(claimed({ attempt: 1 }))
+      .mockResolvedValueOnce(new Response('{}'));
+    fakeChild(1);
+    await expect(runPrintBridge(pharmacyInput())).rejects.toThrow('delivery may be partial');
+    expect(vi.mocked(fetch).mock.calls[1][1]).toMatchObject({
+      body: JSON.stringify({
+        jobId: 'job-1',
+        claimToken,
+        status: 'FAILED',
+        failureCode: 'TRANSPORT_FAILED',
+      }),
+    });
+    vi.mocked(fetch).mockResolvedValueOnce(claimed({ attempt: 1 }));
+    await expect(runPrintBridge(pharmacyInput())).rejects.toThrow('Attempt marker exists');
+    expect(spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('an operator retry is a new attempt with its own marker', async () => {
+    const first = new AbortController();
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(claimed({ attempt: 1 }))
+      .mockImplementationOnce(async () => {
+        first.abort();
+        return new Response('{}');
+      });
+    fakeChild();
+    await runPrintBridge({ ...pharmacyInput(), signal: first.signal });
+    const second = new AbortController();
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(claimed({ attempt: 2 }))
+      .mockImplementationOnce(async () => {
+        second.abort();
+        return new Response('{}');
+      });
+    fakeChild();
+    await runPrintBridge({ ...pharmacyInput(), signal: second.signal });
+    expect(await readdir(stateDir)).toHaveLength(2);
+    expect(spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses a missing attempt and reports a non-allowlisted printer without dispatch', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(claimed());
+    await expect(runPrintBridge(pharmacyInput())).rejects.toThrow('Invalid claimed attempt');
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(claimed({ attempt: 1, printerId: 'tcp://10.0.0.9:9100' }))
+      .mockResolvedValueOnce(new Response('{}'));
+    await expect(runPrintBridge(pharmacyInput())).rejects.toThrow('not in the host allowlist');
+    expect(vi.mocked(fetch).mock.calls[2][1]).toMatchObject({
+      body: expect.stringContaining('"failureCode":"PRINTER_NOT_ALLOWED"'),
+    });
     expect(spawn).not.toHaveBeenCalled();
     expect(await readdir(stateDir)).toHaveLength(0);
   });

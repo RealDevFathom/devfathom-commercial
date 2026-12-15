@@ -4,6 +4,7 @@ import {
   allocateCentralReceipt,
   centralDemand,
   CentralPurchasingError,
+  createSuggestedTransferDraft,
   createCentralPurchaseOrder,
 } from './central-purchasing';
 
@@ -11,6 +12,8 @@ const scope = { organizationId: 'org_chain', actorId: 'user_branch' };
 
 function fakeDb(overrides: Record<string, unknown> = {}) {
   return {
+    user: { findUnique: async () => null },
+    pharmacyBranch: { findMany: async () => [{ id: 'branch_a' }, { id: 'branch_b' }] },
     pharmacyCentralPurchasingAccess: {
       findMany: async () => [{ branchId: 'branch_a' }],
     },
@@ -30,10 +33,17 @@ describe('INV-10 central purchasing access', () => {
     } satisfies Partial<CentralPurchasingError>);
   });
 
-  it('allows an organization purchaser to aggregate every branch', async () => {
+  it('restricts organization-wide demand to active tenant branches', async () => {
     let query: { where?: { branchId?: unknown } } = {};
+    let branchQuery: unknown;
     const db = fakeDb({
       pharmacyCentralPurchasingAccess: { findMany: async () => [{ branchId: null }] },
+      pharmacyBranch: {
+        findMany: async (input: unknown) => {
+          branchQuery = input;
+          return [{ id: 'branch_a' }, { id: 'branch_b' }];
+        },
+      },
       pharmacyStockSignal: {
         findMany: async (input: typeof query) => {
           query = input;
@@ -46,7 +56,10 @@ describe('INV-10 central purchasing access', () => {
     });
     const result = await centralDemand(db, { ...scope, actorId: 'user_central' });
     expect(result).toMatchObject({ organizationWide: true, branches: ['branch_a', 'branch_b'] });
-    expect(query.where?.branchId).toBeUndefined();
+    expect(branchQuery).toMatchObject({
+      where: { organizationId: scope.organizationId, active: true },
+    });
+    expect(query.where?.branchId).toEqual({ in: ['branch_a', 'branch_b'] });
   });
 
   it('denies a branch purchaser creating the organization PO', async () => {
@@ -82,6 +95,99 @@ describe('INV-10 central purchasing access', () => {
         ],
       })
     ).rejects.toMatchObject({ reason: 'FORBIDDEN' });
+  });
+});
+
+describe('growth #746 suggested transfer draft', () => {
+  it('creates only a DRAFT request requiring allocation and approval', async () => {
+    let created: Record<string, unknown> | undefined;
+    const db = fakeDb({
+      pharmacyCentralPurchasingAccess: { findMany: async () => [{ branchId: null }] },
+      pharmacyInventoryLot: { findFirst: async () => ({ id: 'lot' }) },
+      pharmacyStockLocation: { findFirst: async () => ({ id: 'destination' }) },
+      pharmacyInterbranchTransfer: {
+        create: async ({ data }: { data: Record<string, unknown> }) => {
+          created = data;
+          return { id: 'draft' };
+        },
+        findFirstOrThrow: async () => ({
+          id: 'draft',
+          status: 'DRAFT',
+          approvedById: null,
+          lines: [{ id: 'line' }],
+        }),
+        update: async () => {
+          throw new Error('draft creation must not approve');
+        },
+      },
+      pharmacyInterbranchTransferLine: { createMany: async () => ({ count: 1 }) },
+    });
+
+    const draft = await createSuggestedTransferDraft(db, scope, {
+      medicineId: 'item',
+      fromBranchId: 'source',
+      toBranchId: 'short',
+      sourceCoverDays: 15,
+      destinationCoverDays: 1,
+      quantityUnits: 4,
+      lines: [
+        {
+          sourceLotId: 'lot',
+          sourceStockLocationId: 'source-shelf',
+          destinationStockLocationId: 'destination',
+          quantityUnits: 4,
+          expiresAt: new Date('2027-01-01'),
+        },
+      ],
+    });
+
+    expect(created).toHaveProperty('status', 'DRAFT');
+    expect(draft).toMatchObject({ status: 'DRAFT', approvedById: null });
+  });
+
+  it('rejects a suggestion whose source lot is not bound to its medicine and source branch', async () => {
+    let transfersCreated = 0;
+    const db = fakeDb({
+      pharmacyCentralPurchasingAccess: { findMany: async () => [{ branchId: null }] },
+      pharmacyInventoryLot: {
+        findFirst: async ({
+          where,
+        }: {
+          where: { branchId: string; batch?: { medicineId: string } };
+        }) =>
+          where.branchId === 'source' && where.batch?.medicineId === 'actual-medicine'
+            ? { id: 'lot' }
+            : null,
+      },
+      pharmacyStockLocation: { findFirst: async () => ({ id: 'source-shelf' }) },
+      pharmacyInterbranchTransfer: {
+        create: async () => {
+          transfersCreated += 1;
+          return { id: 'draft' };
+        },
+      },
+    });
+
+    await expect(
+      createSuggestedTransferDraft(db, scope, {
+        medicineId: 'tampered-medicine',
+        fromBranchId: 'source',
+        toBranchId: 'short',
+        sourceCoverDays: 15,
+        destinationCoverDays: 1,
+        quantityUnits: 4,
+        lines: [
+          {
+            sourceLotId: 'lot',
+            sourceStockLocationId: 'source-shelf',
+            destinationStockLocationId: 'destination',
+            quantityUnits: 4,
+            expiresAt: new Date('2027-01-01'),
+          },
+        ],
+      })
+    ).rejects.toMatchObject({ reason: 'INVALID_ALLOCATION' });
+    expect(transfersCreated).toBe(0);
   });
 });
 
@@ -197,5 +303,31 @@ describe('INV-10 receipt allocation', () => {
     expect(evidence).toEqual([
       expect.objectContaining({ quantityUnits: 10, transferId: 'transfer' }),
     ]);
+  });
+});
+
+it('gives an installed owner central branch access without duplicate grant rows', async () => {
+  const db = fakeDb({
+    user: {
+      findUnique: async () => ({
+        role: 'ADMIN',
+        status: 'ACTIVE',
+        organizationRole: {
+          key: 'owner',
+          isSystem: true,
+          permissions: [{ capability: 'pharmacy:*', effect: 'ALLOW' }],
+        },
+        permissionOverrides: [],
+      }),
+    },
+    pharmacyCentralPurchasingAccess: {
+      findMany: async () => {
+        throw new Error('Owner must not need duplicate grants');
+      },
+    },
+  });
+  expect(await centralDemand(db, scope, 'branch_a')).toMatchObject({
+    organizationWide: true,
+    branches: ['branch_a'],
   });
 });

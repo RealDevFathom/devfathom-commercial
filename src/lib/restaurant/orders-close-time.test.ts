@@ -19,7 +19,7 @@ vi.mock('./loyalty', () => ({
 }));
 vi.mock('./outbox', () => ({ appendOrderEvent: mocks.appendOrderEvent }));
 
-import { closeOrder } from './orders';
+import { closeOrder, closeOrderAfterSettlement } from './orders';
 
 const actor = {
   staffProfileId: 'staff-1',
@@ -39,7 +39,11 @@ const order = {
 };
 
 function makeDb() {
-  let idempotency: { resultRef: string | null } | null = null;
+  let idempotency: {
+    commandType: string;
+    payloadHash: string | null;
+    resultRef: string | null;
+  } | null = null;
   const tx = {
     $queryRaw: vi.fn(async () => []),
     restaurantOrder: {
@@ -49,12 +53,18 @@ function makeDb() {
     restaurantOrderTable: { updateMany: vi.fn() },
     restaurantOrderIdempotencyKey: {
       findUnique: vi.fn(async () => idempotency),
-      create: vi.fn(async () => {
-        idempotency = { resultRef: null };
-        return idempotency;
-      }),
+      create: vi.fn(
+        async ({ data }: { data: { commandType: string; payloadHash: string | null } }) => {
+          idempotency = {
+            commandType: data.commandType,
+            payloadHash: data.payloadHash,
+            resultRef: null,
+          };
+          return idempotency;
+        }
+      ),
       update: vi.fn(async ({ data }: { data: { resultRef: string } }) => {
-        idempotency = { resultRef: data.resultRef };
+        idempotency = { ...idempotency!, resultRef: data.resultRef };
         return idempotency;
       }),
     },
@@ -139,5 +149,43 @@ describe('closeOrder close time', () => {
       { staffProfileId: actor.staffProfileId, deviceId: actor.deviceId },
       current
     );
+  });
+});
+
+describe('closeOrderAfterSettlement', () => {
+  it('closes a payment-pending order when its bills are fully settled', async () => {
+    const { tx } = makeDb();
+    const settledAt = new Date('2026-09-04T09:15:00.000Z');
+
+    await expect(
+      closeOrderAfterSettlement(tx as unknown as ScopedDb, order.id, actor, settledAt)
+    ).resolves.toBe(true);
+
+    expect(tx.restaurantOrder.update).toHaveBeenCalledWith({
+      where: { id: order.id },
+      data: { status: 'CLOSED', closedAt: settledAt },
+    });
+    expect(tx.restaurantOrderTable.updateMany).toHaveBeenCalledWith({
+      where: { orderId: order.id, active: true },
+      data: { active: false, unlinkedAt: settledAt },
+    });
+    expect(mocks.appendOrderEvent).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({ orderId: order.id, eventType: 'order.closed' })
+    );
+  });
+
+  it('leaves a payment-pending order open when another bill remains unsettled', async () => {
+    const { tx } = makeDb();
+    mocks.evaluateOrderSettlement.mockResolvedValue({ settled: false, blocker: 'OPEN_BILL' });
+
+    await expect(
+      closeOrderAfterSettlement(tx as unknown as ScopedDb, order.id, actor, new Date())
+    ).resolves.toBe(false);
+
+    expect(tx.restaurantOrder.update).not.toHaveBeenCalled();
+    expect(mocks.appendOrderEvent).not.toHaveBeenCalled();
+    expect(mocks.earnLoyaltyForClosedOrder).not.toHaveBeenCalled();
+    expect(mocks.postOrderRecipeConsumption).not.toHaveBeenCalled();
   });
 });

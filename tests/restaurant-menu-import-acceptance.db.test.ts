@@ -92,7 +92,7 @@ let dbA: import('@/lib/tenancy/scoped-db').ScopedDb;
 let dbB: import('@/lib/tenancy/scoped-db').ScopedDb;
 
 /**
- * An in-memory object store standing in for Azure Blob / the local disk. Keeps
+ * An in-memory object store standing in for S3 / the local disk. Keeps
  * the battery hermetic while still exercising the real retention CALLS — what is
  * being proven is that the domain deletes when it should, not that `fs` works.
  */
@@ -195,10 +195,18 @@ async function decideAll(
   reviewer = userA
 ) {
   for (const line of await linesOf(importId, db)) {
+    // DEV-175: accepting a line with extracted sizes confirms each size as shown.
+    const sizes = line.extractedVariants as Array<{
+      name: string;
+      price: { amount: string | null };
+    }>;
     await deps.menuImport.reviewMenuImportLine(db, {
       lineId: line.id,
       decision,
       reviewedById: reviewer,
+      ...(decision === 'ACCEPTED' && sizes.length > 0
+        ? { variants: sizes.map((size) => ({ name: size.name, priceAmount: size.price.amount })) }
+        : {}),
     });
   }
 }
@@ -243,8 +251,8 @@ describeIfDatabase('WHA-194 menu import acceptance (real PostgreSQL)', () => {
     ]) {
       await sql.query(
         `INSERT INTO "organizations"
-           ("id", "slug", "legalName", "displayName", "status", "deploymentMode", "vertical", "createdAt", "updatedAt")
-         VALUES ($1, $2, 'WHA194 Test Co', 'WHA194', 'ACTIVE', 'SHARED', 'RESTAURANT', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+           ("id", "slug", "legalName", "displayName", "status", "deploymentMode", "vertical", "currency", "createdAt", "updatedAt")
+         VALUES ($1, $2, 'WHA194 Test Co', 'WHA194', 'ACTIVE', 'SHARED', 'RESTAURANT', 'PKR', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
         [id, slug]
       );
     }
@@ -512,6 +520,144 @@ describeIfDatabase('WHA-194 menu import acceptance (real PostgreSQL)', () => {
 
   // ── Commit ─────────────────────────────────────────────────────────────────
 
+  it.each(['EUR', 'USD'])(
+    'requires a reviewed PKR amount before importing a %s price',
+    async (currency) => {
+      const importId = await seedAwaitingReview('locale', { label: `conversion-${currency}` });
+      const lines = await linesOf(importId);
+      const foreignLine = lines.find((line) => line.extractedCurrency === currency)!;
+      expect(foreignLine).toBeDefined();
+      for (const line of lines) {
+        await deps.menuImport.reviewMenuImportLine(dbA, {
+          lineId: line.id,
+          decision: line.id === foreignLine.id ? 'ACCEPTED' : 'REJECTED',
+          reviewedById: userA,
+        });
+      }
+
+      const productsBefore = await dbA.restaurantProduct.count();
+      const menusBefore = await dbA.restaurantMenu.count();
+      const versionsBefore = await dbA.restaurantPriceListVersion.count();
+      const commit = () =>
+        deps.menuImport.commitMenuImport(
+          dbA,
+          { importId, committedById: userA },
+          { runtime: store.runtime }
+        );
+      await expect(commit()).rejects.toMatchObject({ reason: 'CURRENCY_MISMATCH' });
+
+      // Relabelling the extracted amount is not a reviewed conversion.
+      await deps.menuImport.reviewMenuImportLine(dbA, {
+        lineId: foreignLine.id,
+        decision: 'ACCEPTED',
+        reviewedById: userA,
+        currency: 'PKR',
+      });
+      await expect(commit()).rejects.toMatchObject({ reason: 'CURRENCY_MISMATCH' });
+
+      // Re-submitting the extracted figure with a new currency is still a relabel.
+      await deps.menuImport.reviewMenuImportLine(dbA, {
+        lineId: foreignLine.id,
+        decision: 'ACCEPTED',
+        reviewedById: userA,
+        priceAmount: foreignLine.extractedPriceAmount!.toString(),
+        currency: 'PKR',
+      });
+      await expect(commit()).rejects.toMatchObject({ reason: 'CURRENCY_MISMATCH' });
+
+      // Two-step relabel: currency first (amount dropped), then the extracted
+      // figure resubmitted as PKR while the line already says PKR.
+      await deps.menuImport.reviewMenuImportLine(dbA, {
+        lineId: foreignLine.id,
+        decision: 'ACCEPTED',
+        reviewedById: userA,
+        currency: 'PKR',
+      });
+      await deps.menuImport.reviewMenuImportLine(dbA, {
+        lineId: foreignLine.id,
+        decision: 'ACCEPTED',
+        reviewedById: userA,
+        priceAmount: foreignLine.extractedPriceAmount!.toString(),
+        currency: 'PKR',
+      });
+      const twoStep = await dbA.restaurantMenuImportLine.findUniqueOrThrow({
+        where: { id: foreignLine.id },
+      });
+      expect(twoStep.reviewedCurrency).toBe('PKR');
+      expect(twoStep.reviewedPriceAmount).toBeNull();
+      await expect(commit()).rejects.toMatchObject({ reason: 'CURRENCY_MISMATCH' });
+
+      // Sequential review: confirm the amount in the foreign currency, then change
+      // only the currency (omitted amount, and the editor's prepopulated amount).
+      // Neither turns the foreign figure into a local price.
+      for (const relabel of [{}, { priceAmount: '13' }]) {
+        await deps.menuImport.reviewMenuImportLine(dbA, {
+          lineId: foreignLine.id,
+          decision: 'ACCEPTED',
+          reviewedById: userA,
+          priceAmount: '13',
+          currency,
+        });
+        await deps.menuImport.reviewMenuImportLine(dbA, {
+          lineId: foreignLine.id,
+          decision: 'ACCEPTED',
+          reviewedById: userA,
+          currency: 'PKR',
+          ...relabel,
+        });
+        const relabelled = await dbA.restaurantMenuImportLine.findUniqueOrThrow({
+          where: { id: foreignLine.id },
+        });
+        expect(relabelled.reviewedCurrency).toBe('PKR');
+        expect(relabelled.reviewedPriceAmount).toBeNull();
+        await expect(commit()).rejects.toMatchObject({ reason: 'CURRENCY_MISMATCH' });
+      }
+
+      // The same holds for a merged row.
+      const [mergeTarget] = await dbA.restaurantProduct.findMany({ take: 1, select: { id: true } });
+      if (mergeTarget) {
+        await deps.menuImport.reviewMenuImportLine(dbA, {
+          lineId: foreignLine.id,
+          decision: 'MERGED',
+          reviewedById: userA,
+          mergeProductId: mergeTarget.id,
+          priceAmount: '13',
+          currency,
+        });
+        await deps.menuImport.reviewMenuImportLine(dbA, {
+          lineId: foreignLine.id,
+          decision: 'MERGED',
+          reviewedById: userA,
+          mergeProductId: mergeTarget.id,
+          currency: 'PKR',
+        });
+        await expect(commit()).rejects.toMatchObject({ reason: 'CURRENCY_MISMATCH' });
+      }
+      expect(await dbA.restaurantProduct.count()).toBe(productsBefore);
+      expect(await dbA.restaurantMenu.count()).toBe(menusBefore);
+      expect(await dbA.restaurantPriceListVersion.count()).toBe(versionsBefore);
+
+      await deps.menuImport.reviewMenuImportLine(dbA, {
+        lineId: foreignLine.id,
+        decision: 'ACCEPTED',
+        reviewedById: userA,
+        priceAmount: '3500',
+        currency: 'PKR',
+      });
+      const result = await commit();
+      const entries = await dbA.restaurantPriceListEntry.findMany({
+        where: { priceListVersionId: result.priceListVersionId },
+      });
+      expect(entries).toHaveLength(1);
+      expect(entries[0]!.price.toString()).toBe('3500');
+      const persisted = await dbA.restaurantMenuImportLine.findUniqueOrThrow({
+        where: { id: foreignLine.id },
+      });
+      expect(persisted.extractedCurrency).toBe(currency);
+      expect(persisted.reviewedCurrency).toBe('PKR');
+    }
+  );
+
   it('imports confirmed rows into catalog, a DRAFT menu and a DRAFT price version', async () => {
     const importId = await seedAwaitingReview('variants', { label: 'commit' });
     await decideAll(importId, 'ACCEPTED');
@@ -553,6 +699,39 @@ describeIfDatabase('WHA-194 menu import acceptance (real PostgreSQL)', () => {
     });
     expect(version.status).toBe('DRAFT');
     expect(version.activatedAt).toBeNull();
+  });
+
+  it('refuses to accept a line with sizes until every size is confirmed (DEV-175)', async () => {
+    const importId = await seedAwaitingReview('variants', { label: 'unconfirmed-sizes' });
+    const [line] = await linesOf(importId);
+    await expect(
+      deps.menuImport.reviewMenuImportLine(dbA, {
+        lineId: line!.id,
+        decision: 'ACCEPTED',
+        reviewedById: userA,
+      })
+    ).rejects.toMatchObject({ reason: 'VARIANTS_REVIEW_REQUIRED' });
+
+    await deps.menuImport.reviewMenuImportLine(dbA, {
+      lineId: line!.id,
+      decision: 'ACCEPTED',
+      reviewedById: userA,
+      variants: [{ name: 'Small 9"', priceAmount: '1250' }],
+    });
+    const result = await deps.menuImport.commitMenuImport(
+      dbA,
+      { importId, committedById: userA },
+      { runtime: store.runtime }
+    );
+    const product = await dbA.restaurantProduct.findUniqueOrThrow({
+      where: { id: result.createdProductIds[0]! },
+      include: { variants: true },
+    });
+    expect(product.variants.map((variant) => variant.name)).toEqual(['Small 9"']);
+    const entries = await dbA.restaurantPriceListEntry.findMany({
+      where: { priceListVersionId: result.priceListVersionId, variantId: { not: null } },
+    });
+    expect(entries.map((entry) => entry.price.toString())).toEqual(['1250']);
   });
 
   it('merges into an existing product instead of duplicating it', async () => {
@@ -1027,7 +1206,7 @@ describeIfDatabase('WHA-194 menu import acceptance (real PostgreSQL)', () => {
   });
 
   it('gates the import surface on the restaurant-menu module entitlement', async () => {
-    expect(deps.moduleCatalog.moduleForProcedure('restaurantMenuImport.upload')).toBe(
+    expect(deps.moduleCatalog.moduleForProcedure('restaurantMenuImport.uploadLimits')).toBe(
       'restaurant-menu'
     );
     const view = await deps.entitlements.resolveOrganizationEntitlements(orgA, dbA);

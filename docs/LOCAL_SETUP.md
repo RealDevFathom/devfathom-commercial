@@ -1,6 +1,6 @@
 # Running DevFathom Locally
 
-Last reviewed: 2026-10-21
+Last reviewed: 2026-11-19
 
 ## Prerequisites
 
@@ -44,6 +44,9 @@ DEFAULT_ORGANIZATION_ID=org_devfathom
 SEED_PASSWORD=<local-seed-password>
 ```
 
+`SEED_PASSWORD` is mandatory: the seed refuses to run without it (or `ADMIN_PASSWORD`). Set both
+`PLATFORM_ADMIN_EMAIL` and `PLATFORM_ADMIN_PASSWORD`, or the seed creates no platform operator.
+
 Generate local secrets with:
 
 ```bash
@@ -51,6 +54,19 @@ openssl rand -base64 32
 ```
 
 Keep `.env.local` private. It is ignored by Git.
+
+An exported `DATABASE_URL` in your shell silently overrides `.env.local`, including for
+the running Next.js server. Editing the file will not change that exported value.
+To use the URLs in `.env.local`, clear stale overrides before seeding or starting the server:
+
+```bash
+unset DATABASE_URL MIGRATION_DATABASE_URL
+bun run db:seed
+bun run dev
+```
+
+Restart an already-running server after correcting its environment. The seed still prefers
+`MIGRATION_DATABASE_URL` over `DATABASE_URL`; keep the runtime URL on the restricted app role.
 
 ## 2. Create the databases
 
@@ -97,7 +113,9 @@ bun prisma/prepare-extensions.ts
 bunx prisma migrate deploy
 ```
 
-Prisma and the seed load `.env`, then `.env.local`. After migrate, grant the application role
+Prisma, the seed, and the `prisma/*.ts` admin scripts read variables already exported in the
+shell first, then `.env.local`, then `.env`, so `.env.local` alone is enough. If no database URL
+is found, they exit with an error naming the variable and the files searched. After migrate, grant the application role
 access to the objects the migration role owns:
 
 ```sql
@@ -117,6 +135,15 @@ and it sets the platform-admin tenant setting inside its transaction:
 ```bash
 bun run db:seed
 ```
+
+The seed is safe to re-run against a database it has already seeded. A second run finds the
+existing demo data, refreshes the seeded users' passwords from `SEED_PASSWORD`, and leaves the
+rest in place; `bun run db:reset` is not required first. The platform operator is committed in its
+own transaction before the tenant demo data, so a later seed failure cannot roll it back. The seed
+prints `Created platform operator` or `Updated platform operator`, or warns when
+`PLATFORM_ADMIN_EMAIL` and `PLATFORM_ADMIN_PASSWORD` are unset. If a run still stops on a unique
+constraint, the database holds conflicting rows; reset it as shown in
+[Resetting local data](#resetting-local-data).
 
 `bun prisma/prepare-extensions.ts` must run **before** `prisma migrate deploy`. The trusted
 `btree_gist` and `pg_trgm` extensions install functions owned by PostgreSQL's extension bootstrap
@@ -144,7 +171,37 @@ Open:
 - Tenant workspace: [http://devfathom.localhost:3000](http://devfathom.localhost:3000)
 - Admin panel: [http://admin.localhost:3000/platform](http://admin.localhost:3000/platform)
 
+### Each workspace has its own login hostname
+
+Plain `http://localhost:3000` uses `DEFAULT_ORGANIZATION_ID` (the agency workspace,
+`org_devfathom`, in this setup). It does **not** select a workspace by the email you enter.
+A pharmacy owner's credentials therefore fail there with the generic "Invalid email or
+password" message. Open `http://<workspace-slug>.localhost:3000/login` for that pharmacy,
+using its actual workspace slug, not its display name or organization ID.
+
+For example, if you start the server with `bun run dev --port 3100`:
+
+- Agency: `http://devfathom.localhost:3100/login` (plain `http://localhost:3100` also
+  selects the default agency).
+- Pharmacy with slug `my-pharmacy`: `http://my-pharmacy.localhost:3100/login`.
+- Platform operator: `http://admin.localhost:3100/platform/login`.
+
+Keep `AUTH_URL` and `NEXT_PUBLIC_APP_URL` on the port you actually run. The local seed
+prints a login URL for each existing workspace, including pharmacies created separately;
+`bun run db:seed` itself creates the agency demo, not a pharmacy. Its printed port comes
+from `PORT`, then `NEXT_PUBLIC_APP_URL` (or `AUTH_URL`), defaulting to 3000. A later
+`--port` override must also be reflected in the address you open. Use the pharmacy's own
+credentials; the agency demo accounts do not become pharmacy users.
+
+Login errors stay generic so they do not reveal whether an account exists in another workspace.
+
 Stop the server with `Ctrl+C`. Start it again with `bun run dev`.
+
+For VM or Docker production startup, run `bun run build` for the current checkout
+before `bun start`. The start script requires the generated `.next/standalone/server.js`
+and copies `public` and `.next/static` into the standalone output. Without a fresh
+standalone build, startup can fail or serve stale output. Vercel manages its own build
+and startup flow.
 
 ### First platform sign-in requires authenticator (MFA) enrollment
 
@@ -184,6 +241,8 @@ TEST_DATABASE_URL='postgresql://postgres:postgres@localhost:5432/devfathom_rls_t
 Do not point `test:rls` at a database containing data you need.
 
 ### Running the database-backed test suites
+
+For the shared upload backfill test, set `UPLOAD_REGISTRY_TEST_OWNER_URL` to the migration-owner connection for a migrated PostgreSQL 16 test database. Use a loopback host and a database name ending in `_test`. The owner role must have both `NOSUPERUSER` and `NOBYPASSRLS`. Run `bunx vitest run tests/shared-upload-bindings.db.test.ts`.
 
 `bun run test` **skips** the eight suites that need a real PostgreSQL unless `TEST_DATABASE_URL` is
 set. They report themselves skipped rather than passing vacuously, so a green run without that
@@ -225,6 +284,107 @@ SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user;
 `test:rls` above is **different, and is correct on a superuser URL**: it creates its own unprivileged
 role with `CREATE ROLE … NOLOGIN` and `SET LOCAL ROLE`s into it, so it never asserts through the
 connection role. Do not reuse the superuser URL from that example for `bun run test`.
+
+### Running all pharmacy database suites
+
+`scripts/run-pharmacy-db-tests.sh` runs every pharmacy `*.db.test.ts` file (every tracked
+`*.db.test.ts` whose path contains `pharmacy`), one file at a time, on a local PostgreSQL 16
+server. Most suites share one migrated database. The runner creates two more for the receipt
+identity and settlement returns suites. It is for local use; CI does not run it. The roles
+follow the QA gate in `.github/workflows/qa.yml`: a non-superuser owner runs the migrations,
+the suites write as a restricted runtime role, and a superuser is used for isolated database
+creation, loading the repeat-purchasing fixture, and the few suites' documented setup or cleanup.
+
+1. As a superuser, create the roles once per server and a database whose name contains
+   `test`, `e2e`, `tmp` or `disposable` as a separate word. Several suites refuse any other
+   name (`supplier-price-lists`, `pharmacy-purchasing`, `pharmacy-supplier-compliance` and
+   others). The examples use `devfathom_pharmacy_test`:
+
+   ```sql
+   -- Replace the placeholders. Do not commit a real password.
+   CREATE ROLE devfathom_test_owner LOGIN PASSWORD 'CHANGE_ME_OWNER'
+     NOSUPERUSER NOBYPASSRLS NOCREATEDB CREATEROLE NOINHERIT;
+   CREATE ROLE devfathom_test LOGIN PASSWORD 'CHANGE_ME'
+     NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOINHERIT;
+   CREATE ROLE cohort_runtime LOGIN PASSWORD 'CHANGE_ME_COHORT'
+     NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOINHERIT;
+   -- PostgreSQL 16: let the owner SET ROLE to the throwaway roles it creates.
+   ALTER ROLE devfathom_test_owner SET createrole_self_grant = 'set, inherit';
+
+   CREATE DATABASE devfathom_pharmacy_test OWNER devfathom_test_owner;
+   GRANT CONNECT, TEMPORARY ON DATABASE devfathom_pharmacy_test TO devfathom_test;
+   GRANT CONNECT ON DATABASE devfathom_pharmacy_test TO cohort_runtime;
+   ```
+
+   Keep the default `CONNECT` for `PUBLIC` on this database: the WhatsApp suites log in as a
+   role they create for the run.
+
+2. Migrate as the owner and grant the runtime roles:
+
+   ```bash
+   OWNER='postgresql://devfathom_test_owner:CHANGE_ME_OWNER@localhost:5432/devfathom_pharmacy_test'
+   EXTENSION_ADMIN_DATABASE_URL="$OWNER" bun prisma/prepare-extensions.ts
+   DATABASE_URL="$OWNER" MIGRATION_DATABASE_URL="$OWNER" bunx prisma migrate deploy
+   bunx prisma generate
+   psql "$OWNER" -v ON_ERROR_STOP=1 \
+     -c 'GRANT USAGE ON SCHEMA public TO devfathom_test, cohort_runtime;' \
+     -c 'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO devfathom_test;' \
+     -c 'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO devfathom_test;' \
+     -c 'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO devfathom_test;' \
+     -c 'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO devfathom_test;'
+   ```
+
+   Run `bunx prisma generate` after every checkout: a stale generated client fails many
+   suites with `PrismaClientValidationError`.
+
+3. Load the repeat-purchasing fixture as the superuser (it writes two tenants' sales, which
+   row-level security refuses to every other role), then give `cohort_runtime` read access to
+   exactly the five tables that suite reads:
+
+   ```bash
+   SU='postgresql://postgres:postgres@localhost:5432/devfathom_pharmacy_test'
+   psql "$SU" -v ON_ERROR_STOP=1 -f src/lib/pharmacy/repeat-purchasing.fixture.sql
+   psql "$OWNER" -v ON_ERROR_STOP=1 -c 'GRANT SELECT ON pharmacy_sales, pharmacy_sale_lines,
+     pharmacy_sale_returns, pharmacy_sale_return_lines, pharmacy_refunds TO cohort_runtime;'
+   ```
+
+4. Run every suite:
+
+   ```bash
+   DB='localhost:5432/devfathom_pharmacy_test'
+   PHARMACY_DB_TEST_RUNTIME_URL="postgresql://devfathom_test:CHANGE_ME@$DB" \
+   PHARMACY_DB_TEST_OWNER_URL="$OWNER" \
+   PHARMACY_DB_TEST_SUPERUSER_URL="$SU" \
+   PHARMACY_DB_TEST_COHORT_URL="postgresql://cohort_runtime:CHANGE_ME_COHORT@$DB" \
+     scripts/run-pharmacy-db-tests.sh
+   ```
+
+   The script refuses a non-local host (`localhost`, `127.0.0.1` or `[::1]` are local), a
+   database name that is not marked disposable, URLs that point at different databases, any
+   scheme other than `postgres:` or `postgresql:`, and a URL carrying a `host`, `hostaddr`,
+   `port`, `dbname`, `db` or `database` parameter in any letter case (the driver would connect
+   there instead of the address the checks read). It sets every variable the pharmacy suites read
+   (`TEST_DATABASE_URL`, `DATABASE_URL`, the `*_OWNER_DATABASE_URL` and
+   `*_RUNTIME_DATABASE_URL` variants, `PHARMACY_REPEAT_PURCHASING_TEST_DATABASE_URL`, a random
+   local `PLATFORM_ENCRYPTION_KEY`), then runs the two WhatsApp suites that create their own
+   throwaway role in a second pass with `DATABASE_URL` set to the owner. Extra arguments go to
+   vitest, for example `--reporter=verbose`.
+
+The suites leave their uniquely named rows behind, so the database can be reused. To start
+clean, drop it and repeat the steps.
+
+For receipt identity and settlement returns, the runner prints the names of the two fresh
+databases it creates (`wha1364_receipt_test_*` and `pharmacy_returns_disposable_*`). It migrates
+them as the same restricted owner, grants access to the same restricted runtime role, and
+runs each suite twice against its own database without reseeding or resetting between passes.
+No browser or counter E2E seed is needed. The runner sets `WHA1364_RECEIPT_TEST_DATABASE_URL`
+for receipt identity and `PHARMACY_E2E=1` with `PHARMACY_E2E_DATABASE_URL` for settlement
+returns. The returns suite requires a loopback host and a database name marked `disposable`,
+but does not require a specific port. The isolated databases are kept for troubleshooting.
+
+The DEV-293 upgrade cases in `goods-receipt.db.test.ts` use the separate
+`scripts/qa/controlled-supplier-return-upgrade.sh` harness. They need both the pre- and
+post-migration schemas and a handoff fixture, which a fresh migrated database cannot provide.
 
 ### Repeat purchasing, RLS, and catering preconditions
 
@@ -350,12 +510,36 @@ Run `bun run db:seed` again after correcting them.
 Realtime, email, file storage, OAuth, AI, and meetings integrations are optional locally. Leave
 their values empty in `.env.local` unless you are testing that integration.
 
+### AI providers
+
+AI is off locally until a provider is configured. To try Ask Fathom or growth insights, set one
+plain key in `.env.local`, for example `ANTHROPIC_API_KEY=<your key>`, and set
+`AI_PROVIDER=auto`; unset means off. Plain keys work only outside production and must never be committed.
+
+To exercise the deployed path, set `ANTHROPIC_API_KEY_SECRET_ID` or `OPENAI_API_KEY_SECRET_ID`
+with `AI_SECRETS_REGION`. For Bedrock, set `BEDROCK_REGION=ap-southeast-1`. Both read through an
+AWS profile that can reach them. `AF_HAIKU_LOOKUPS` stays `false` unless you are trying Ask Fathom
+quick lookups on the small model. Every variable, the fallback order, the caps and the IAM policy
+are in [AI providers](./ai-providers.md).
+
 ## Resetting local data
 
-This deletes the local database contents and rebuilds them:
+This deletes the local database contents, reapplies every migration, and seeds again:
 
 ```bash
-bun run db:reset
+bun run db:reset && bun run db:seed
 ```
 
+Prisma 7 `migrate reset` no longer runs the configured seed, so `bun run db:reset` alone leaves an
+empty schema with no organization, users, or platform operator. Always follow it with
+`bun run db:seed`.
+
 Use it only when you are certain the configured database is disposable.
+
+## Runtime-role database test
+
+`tests/prepare-runtime-role.db.test.ts` runs only when `RUNTIME_ROLE_TEST_ADMIN_DATABASE_URL` is set.
+It creates or alters the cluster-wide `devfathom_app` role and sets its password, so point it only at
+a disposable PostgreSQL server (the test refuses non-local hosts). It snapshots the role first and
+restores the previous password and attributes, or drops the role if it did not exist, when it ends.
+A crash mid-run can still leave the role changed; never use your normal development server.

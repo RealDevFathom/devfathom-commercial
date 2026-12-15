@@ -18,6 +18,7 @@ export { ACTIVE_STATUSES } from '@/lib/auth/session-state';
 import { ACTIVE_STATUSES } from '@/lib/auth/session-state';
 
 export const ALL_ACTIONS = [
+  'camera:playback', // Recorded video only. Live viewing and export are separate.
   'admin:access', // the legacy "is this person an admin" gate
   'hr:access', // HR console: people-ops surfaces
   'team:view', // read the team directory
@@ -25,6 +26,7 @@ export const ALL_ACTIONS = [
   'team:setRole', // change a member's role (privilege escalation — admin only)
   'leave:approve', // approve/decline leave requests
   'finance:read', // view finance & invoices
+  'finance:manage', // change pharmacy accounts, with a live grant or the active system Owner
   'resignation:request', // submit your own resignation
   'resignation:readAll', // see the company-wide resignation queue
   'resignation:review', // approve/decline a resignation (resource: { userId, status, targetRole })
@@ -37,8 +39,10 @@ export const ALL_ACTIONS = [
   // station reads gate on. L2 owns this additive entry; declared here too so the
   // L3 lane compiles and tests standalone. Supervisor dedups at merge (the
   // second-merged lane realigns — same adjacency rule as the other coordinated files).
+  'orders:take', // restaurant sign-in: explicit order-taking grant, no coarse-role fallback
   'orders:read', // restaurant M4-L2: order-read gate (org-role driven)
   'orders:manage', // restaurant M4-L2: order back-office mutation gate (org-role driven)
+  'orders:void', // restaurant: back-office order cancel / item void gate (org-role driven)
   'catering:read',
   'catering:manage',
   'money:read', // restaurant M5-L1: back-office money reads (bills/tenders/refunds/drawers/close) — org-role driven
@@ -70,13 +74,28 @@ export const ALL_ACTIONS = [
   'restaurant:configure', // restaurant M8: loyalty configuration and consolidated access — org-role driven
   'menu:import', // R-lane WHA-194: OCR menu import — upload, review queue, confirmed catalog import
   'pharmacy:counter',
+  'pharmacy:close',
+  // DEV-958: close a cash shift (a count, a variance note, a manager's approval). Separate from
+  // `pharmacy:close`, which closes the day. Branch reach and the counter or manager gate still apply.
+  'pharmacy:shift-close',
   'pharmacy:manage',
   'pharmacy:procurement',
+  // PUR-02: approve and send a purchase order. Separate from raising one, so the
+  // approver is a manager or owner and never just whoever can create orders.
+  'pharmacy:procurement-approve',
   'pharmacy:inventory',
   'pharmacy:dispense', // RX-03/04: pharmacist decisions and substitution evidence
+  'pharmacy:prescriptions', // prescription workspace/files: pharmacist or tenant administrator
   'pharmacy:safety', // RX-05: controlled register and incident approval
   'pharmacy:catalogue-review', // MED-06: confirm or reject regulated connector proposals
+  // DEV-19: submit catalogue edits (new ingredients and medicines, packs, MRPs,
+  // barcodes, aliases) to the review queue. Deny by default.
+  'pharmacy:catalogue-edit',
   'pharmacy:orders', // MKT-03/05: staff acceptance and fulfilment of customer proposals
+  // DEV-66: give a counter discount (up to the owner's maximum) without a manager's PIN.
+  'pharmacy:discount',
+  // OW1: work at every branch, like the owner. Exact-grant-only; only the owner gives it.
+  'pharmacy:all-branches',
   // H1-01: hospitality capabilities use explicit organization-role grants.
   // Property scope is enforced separately by the consuming procedures.
   'hotel:reservations',
@@ -111,10 +130,27 @@ const isHrOrAdmin: Policy = ({ subject }) => subject.role === 'ADMIN' || subject
 const isActiveMember: Policy = ({ subject }) =>
   Boolean(subject.status) && ACTIVE_STATUSES.has(subject.status!);
 
+// Mandatory resource constraints apply before either persisted capabilities or
+// static policies can grant access. A capability establishes action eligibility,
+// but cannot authorize an invalid resource or state transition.
+export const RESOURCE_CONSTRAINTS: Partial<Record<Action, Policy>> = {
+  'resignation:review': ({ subject, resource }) =>
+    resource?.type === 'Resignation' &&
+    resource.status === 'PENDING' &&
+    typeof resource.userId === 'string' &&
+    resource.userId.length > 0 &&
+    resource.userId !== subject.id &&
+    typeof resource.targetRole === 'string' &&
+    resource.targetRole.length > 0 &&
+    !(subject.role === 'HR' && resource.targetRole === 'ADMIN'),
+};
+
 export const POLICIES: Record<Action, Policy[]> = {
   // ── Coarse role gates (back the tRPC procedures) ──────────────────────────
+  'camera:playback': [],
   'admin:access': [isAdmin],
   'hr:access': [isHrOrAdmin],
+  'finance:manage': [], // Only a persisted grant or the active system Owner can change pharmacy accounts.
   'finance:read': [isAdmin], // HR does NOT get finance
   'team:view': [isActiveMember],
   'team:setRole': [isAdmin], // only admins may grant/revoke roles
@@ -131,16 +167,9 @@ export const POLICIES: Record<Action, Policy[]> = {
   // Any currently-employed member may resign.
   'resignation:request': [isActiveMember],
 
-  // Reviewing a resignation requires HR/admin, a still-PENDING request, that it
-  // isn't your own, and — for HR reviewers — that the resignee isn't an admin
-  // (an admin's departure is reviewed by another admin).
-  'resignation:review': [
-    ({ subject, resource }) =>
-      (subject.role === 'ADMIN' || subject.role === 'HR') &&
-      resource?.status === 'PENDING' &&
-      resource?.userId !== subject.id &&
-      !(subject.role === 'HR' && resource?.targetRole === 'ADMIN'),
-  ],
+  // Default eligibility is HR/admin. RESOURCE_CONSTRAINTS enforces PENDING,
+  // non-self review and the HR/admin target boundary for every grant source.
+  'resignation:review': [isHrOrAdmin],
 
   // Restaurant M2 (§8): staff & operator-credential management is granted through
   // an organization role/override carrying the `staff:manage` capability (or `*`,
@@ -165,8 +194,14 @@ export const POLICIES: Record<Action, Policy[]> = {
   // evaluated by the DB `customDecision` path in `can()`; no static agency-role
   // policy, so a subject without an explicit grant is denied by default.
   'floor:manage': [],
+  'orders:take': [],
   'orders:read': [],
   'orders:manage': [],
+  // Back-office order cancellation and item voids gate on the same `orders:void`
+  // capability the restaurant role templates (General Manager, Branch Manager)
+  // already grant — not on the Owner-only `orders:manage`. Org-role-driven, no
+  // static agency-role policy, so it is default-deny without an explicit grant.
+  'orders:void': [],
   'catering:read': [],
   'catering:manage': [],
 
@@ -231,19 +266,44 @@ export const POLICIES: Record<Action, Policy[]> = {
   // grants it explicitly (or holds `*`, e.g. the restaurant Owner template).
   'menu:import': [],
   'pharmacy:counter': [],
+  'pharmacy:close': [],
+  'pharmacy:shift-close': [],
   'pharmacy:manage': [],
-  // Tenant administrators retain the operational purchasing access they had
-  // before pharmacy capabilities became explicit. A matching custom DENY is
-  // still resolved first by `can()` and therefore takes precedence.
+  // Tenant administrators without an assigned organization role retain the
+  // purchasing and Goods-in access they had before pharmacy capabilities became
+  // explicit (#375). `can()` prevents an assigned role with no matching grant
+  // from falling through to this policy, and resolves a custom DENY first.
   'pharmacy:procurement': [isAdmin],
+  // Purchase-order approval follows the same rule: the Manager template grants
+  // it explicitly, `pharmacy:*` (Owner) covers it, and a tenant administrator
+  // without an organization role (the solo owner) holds it directly. `can()`
+  // keeps an assigned role without the grant from falling through to this policy.
+  'pharmacy:procurement-approve': [isAdmin],
   'pharmacy:inventory': [],
   // Dispensing is an exact-grant-only action: tenant administration alone is
   // insufficient, and wildcard ALLOW rules cannot opt a user in. Wildcard DENY
   // rules are still resolved by `can()` before this default-deny policy.
   'pharmacy:dispense': [],
+  // Prescription capture is also an administrative records workflow. Unlike
+  // dispensing, tenant administrators may enter it without receiving the
+  // broader pharmacist capability. The ABAC engine aliases dispense rules to
+  // this action so an explicit dispense DENY still vetoes this fallback.
+  'pharmacy:prescriptions': [isAdmin],
   'pharmacy:safety': [],
   'pharmacy:catalogue-review': [],
+  // DEV-19: like procurement approval, the tenant-admin fallback reaches only an
+  // administrator without an organization role (`can()` keeps an assigned role
+  // without the grant from falling through). `pharmacy:*` (Owner) and the Owner /
+  // Operator template grant it; every other role is refused unless granted.
+  'pharmacy:catalogue-edit': [isAdmin],
   'pharmacy:orders': [],
+  // DEV-66: by default a discount needs a manager's PIN. The owner may grant this to any
+  // role (the Cashier included) by its exact name; no wildcard and no static policy
+  // grants it, so nobody skips the manager's approval unless the owner chose them.
+  'pharmacy:discount': [],
+  // OW1: no static policy grants it, not even admin:access. Only the owner's exact grant
+  // (`branch-reach.ts` treats the owner's own identity as all-branches without it).
+  'pharmacy:all-branches': [],
 
   // H1-01: no static agency-role policy grants hospitality capabilities.
   // Explicit capabilities and wildcards use the existing customDecision path.

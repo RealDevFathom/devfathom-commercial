@@ -1,17 +1,30 @@
 'use client';
 
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
 import { useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { CalendarClock, Plus, Upload } from 'lucide-react';
 import { trpc } from '@/lib/trpc';
+import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
 import type { PrescriptionUpload } from '@/lib/pharmacy/prescription-files';
+import {
+  formatPrescriptionDate,
+  prescriptionCalendarDate,
+} from '@/lib/pharmacy/prescription-calendar';
 import { Button } from '@/components/ui/button';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
-import { Field, WorkspaceState, fieldClass } from './field';
+import {
+  AccessDeniedState,
+  Field,
+  LoadFailedState,
+  WorkspaceState,
+  fieldClass,
+  isAccessDenied,
+} from './field';
 import { MedicationCard } from './medication-card';
-
-const today = () => new Date().toISOString().slice(0, 10);
+import { PrescriptionDirectoryCard } from './prescription-directory';
 
 /** Private, authenticated, no-store evidence thumbnail; next/image would cache it. */
 function EvidenceThumbnail({ url, label }: { url: string; label: string }) {
@@ -92,14 +105,20 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
   );
   const capture = trpc.pharmacyPrescriptions.capture.useMutation();
   const uploadSource = trpc.pharmacyPrescriptions.uploadSource.useMutation();
+  const [refillNotice, setRefillNotice] = useState<{ branchId: string; fillId: string } | null>(
+    null
+  );
   const captureReminder = trpc.pharmacyPrescriptions.captureRefillReminder.useMutation({
-    onSuccess: async () => {
+    onSuccess: async (_, { branchId, fillId }) => {
       await utils.pharmacyPrescriptions.workspace.invalidate();
-      setNotice('Refill reminder captured. Nothing has been sent.');
+      setRefillNotice({ branchId, fillId });
     },
   });
   const [notice, setNotice] = useState('');
-  const [medicineId, setMedicineId] = useState('');
+  const [lines, setLines] = useState([
+    { id: 0, medicineId: '', presentationId: '', medicineQuery: '' },
+  ]);
+  const nextLineId = useRef(1);
   const [selectedPatientId, setPatientId] = useState<string | null>(null);
   const counterPatientId = useSyncExternalStore(
     subscribeToPatientFragment,
@@ -107,6 +126,7 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
     () => ''
   );
   const patientId = selectedPatientId ?? initialPatientId ?? counterPatientId;
+  const [prescriberId, setPrescriberId] = useState('');
   const [sourceFile, setSourceFile] = useState<File | null>(null);
   const [sourceError, setSourceError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState('');
@@ -119,10 +139,23 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
 
   const busy = stage !== null || capture.isPending;
   const selectedPatient = workspace.data?.patients.find((item) => item.id === patientId);
-  const medicine = useMemo(
-    () => workspace.data?.medicines.find((item) => item.id === medicineId),
-    [medicineId, workspace.data]
-  );
+  const medicines = workspace.data?.medicines ?? [];
+  const captureRequirements: string[] = [];
+  if (!selectedPatient) {
+    captureRequirements.push(
+      workspace.data?.patients.length
+        ? 'Select a patient above.'
+        : 'Add the patient under Patients and prescribers.'
+    );
+  }
+  if (!sourceFile) captureRequirements.push('Choose a prescription image above.');
+  else if (sourceError) captureRequirements.push(sourceError);
+  if (!workspace.data?.prescribers.length)
+    captureRequirements.push('Add the prescribing doctor under Patients and prescribers.');
+  if (!medicines.some((item) => item.presentations.length > 0))
+    captureRequirements.push(
+      'Ask a workspace administrator to add a medicine with a medicine form, then reload this page.'
+    );
 
   const effectiveBranchId = selectedBranchId || workspace.data?.selectedBranchId || '';
 
@@ -144,7 +177,7 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
 
   async function submitReminder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setNotice('');
+    setRefillNotice(null);
     const data = new FormData(event.currentTarget);
     const fillId = String(data.get('fillId'));
     await captureReminder.mutateAsync({
@@ -164,6 +197,10 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
           'Reminder refused: this Rx item needs a signed pharmacist decision first.',
         AMBIGUOUS_DIRECTIONS:
           'Reminder refused: directions must state a deterministic daily or hourly cadence.',
+        FILL_DISPENSED_AT_ANOTHER_BRANCH:
+          'Reminder refused: this fill was dispensed at another branch. Only that branch can record its refill reminder.',
+        FILL_BRANCH_UNKNOWN:
+          'Reminder refused: the branch that dispensed this fill is not recorded. Ask the owner to record its refill reminder.',
       }[captureReminder.error.message] ?? captureReminder.error.message)
     : null;
 
@@ -175,7 +212,8 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
     setSubmitError('');
     const validation = fileError(sourceFile);
     setSourceError(validation);
-    if (validation || !sourceFile || !isImageType(sourceFile.type) || !selectedPatient) return;
+    if (validation || !sourceFile || !isImageType(sourceFile.type) || captureRequirements.length)
+      return;
     const data = new FormData(form);
     inFlight.current = true;
     let currentStage: 'uploading' | 'capturing' = 'uploading';
@@ -209,22 +247,23 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
         sourceKind: String(data.get('sourceKind')) as 'PAPER_IMAGE' | 'WHATSAPP_PHOTO',
         sourceFileRef: evidence.url,
         custodyState: String(data.get('custodyState')) as 'NOT_HELD' | 'HELD_AT_PHARMACY',
-        validFrom: new Date(String(data.get('validFrom'))),
-        validUntil: new Date(String(data.get('validUntil'))),
+        validFrom: prescriptionCalendarDate(String(data.get('validFrom'))),
+        validUntil: prescriptionCalendarDate(String(data.get('validUntil'))),
         authorizedRepeats: Number(data.get('authorizedRepeats')),
-        lines: [
-          {
-            lineNumber: 1,
-            medicineId,
-            presentationId: String(data.get('presentationId')),
-            authorizedCanonicalUnits: Number(data.get('quantity')),
-            directions: String(data.get('directions')),
-          },
-        ],
+        lines: lines.map((line, index) => ({
+          lineNumber: index + 1,
+          medicineId: line.medicineId,
+          presentationId: String(data.get(`presentationId-${line.id}`)),
+          authorizedCanonicalUnits: Number(data.get(`quantity-${line.id}`)),
+          directions: String(data.get(`directions-${line.id}`)),
+        })),
       });
       setSavedAttachment({ url: evidence.url, name: sourceFile.name });
       form.reset();
-      setMedicineId('');
+      setPrescriberId('');
+      setLines([
+        { id: nextLineId.current++, medicineId: '', presentationId: '', medicineQuery: '' },
+      ]);
       setSourceFile(null);
       uploaded.current = null;
       setNotice('Prescription captured. Pharmacist review and dispensing consent still apply.');
@@ -250,9 +289,9 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="Pharmacy · RX-02"
+        eyebrow="Pharmacy"
         heading="Prescriptions"
-        description="Capture the original evidence, authority and every authorized unit before dispensing."
+        description="Save the prescription image and prescribed medicines before dispensing."
       />
       {workspace.isLoading ? (
         <WorkspaceState title="Loading prescriptions">
@@ -260,12 +299,24 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
         </WorkspaceState>
       ) : null}
       {workspace.error ? (
-        <WorkspaceState title="Prescriptions could not be loaded" tone="danger">
-          {workspace.error.message} Try again when the connection is restored.
-        </WorkspaceState>
+        isAccessDenied(workspace.error) ? (
+          <AccessDeniedState title="You do not have prescription access" />
+        ) : (
+          <LoadFailedState
+            title="Prescriptions could not be loaded"
+            onRetry={() => void workspace.refetch()}
+          />
+        )
       ) : null}
       {workspace.data ? (
         <>
+          <PrescriptionDirectoryCard
+            onPatientAdded={(id) => {
+              setPatientId(id);
+              uploaded.current = null;
+            }}
+            onPrescriberAdded={setPrescriberId}
+          />
           <div className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
             <SectionCard title="Capture prescription" titleLevel={2}>
               <form aria-label="Capture prescription" aria-busy={busy} onSubmit={submit}>
@@ -282,7 +333,7 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
                   ) : null}
                   <div className="grid gap-4 sm:grid-cols-2">
                     <Field label="Patient">
-                      <select
+                      <StudioSelect
                         required
                         name="patientId"
                         className={fieldClass}
@@ -301,10 +352,20 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
                             {p.phone ? ` · ${p.phone}` : ''}
                           </option>
                         ))}
-                      </select>
+                      </StudioSelect>
                     </Field>
                     <Field label="Prescriber">
-                      <select required name="prescriberId" className={fieldClass} defaultValue="">
+                      <StudioSelect
+                        required
+                        name="prescriberId"
+                        className={fieldClass}
+                        value={
+                          workspace.data.prescribers.some((p) => p.id === prescriberId)
+                            ? prescriberId
+                            : ''
+                        }
+                        onChange={(event) => setPrescriberId(event.target.value)}
+                      >
                         <option value="" disabled>
                           Select from directory
                         </option>
@@ -313,15 +374,15 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
                             {p.name} · {p.registrationNumber}
                           </option>
                         ))}
-                      </select>
+                      </StudioSelect>
                     </Field>
                   </div>
                   <div className="grid gap-4 sm:grid-cols-2">
-                    <Field label="Evidence type">
-                      <select name="sourceKind" className={fieldClass}>
+                    <Field label="Prescription source">
+                      <StudioSelect name="sourceKind" className={fieldClass}>
                         <option value="PAPER_IMAGE">Paper prescription</option>
                         <option value="WHATSAPP_PHOTO">Photo received digitally</option>
-                      </select>
+                      </StudioSelect>
                     </Field>
                     <Field
                       label="Prescription image"
@@ -366,7 +427,7 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
                         required
                         name="validFrom"
                         type="date"
-                        defaultValue={today()}
+                        defaultValue={pharmacyCalendarDay(workspace.data.timezone)}
                         className={fieldClass}
                       />
                     </Field>
@@ -384,72 +445,193 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
                       />
                     </Field>
                   </div>
-                  <Field label="Original custody">
-                    <select name="custodyState" className={fieldClass}>
+                  <Field label="Where is the original prescription?">
+                    <StudioSelect name="custodyState" className={fieldClass}>
                       <option value="NOT_HELD">Returned / not held</option>
                       <option value="HELD_AT_PHARMACY">Held at pharmacy</option>
-                    </select>
+                    </StudioSelect>
                   </Field>
-                  <div className="border-t border-border-subtle pt-4">
-                    <p className="mb-3 font-mono text-xs tracking-wide text-text-muted uppercase">
-                      Line 1
+                  {lines.map((line, index) => {
+                    const medicine = medicines.find((item) => item.id === line.medicineId);
+                    const medicineSearch = line.medicineQuery.trim().toLowerCase();
+                    const matchingMedicines = medicines.filter((item) =>
+                      item.productName.toLowerCase().includes(medicineSearch)
+                    );
+                    const noMedicineMatches =
+                      medicineSearch !== '' && matchingMedicines.length === 0;
+                    const searchEmptyId = `capture-medicine-search-empty-${line.id}`;
+                    return (
+                      <fieldset
+                        key={line.id}
+                        className="min-w-0 border-t border-border-subtle pt-4"
+                      >
+                        <legend className="font-mono text-xs tracking-wide text-text-muted uppercase">
+                          Line {index + 1}
+                        </legend>
+                        <div className="mb-4 space-y-2">
+                          <Field label="Search medicine names">
+                            <input
+                              type="search"
+                              value={line.medicineQuery}
+                              onChange={(event) => {
+                                const medicineQuery = event.target.value;
+                                setLines((current) =>
+                                  current.map((item) =>
+                                    item.id === line.id ? { ...item, medicineQuery } : item
+                                  )
+                                );
+                              }}
+                              className={fieldClass}
+                              aria-describedby={noMedicineMatches ? searchEmptyId : undefined}
+                            />
+                          </Field>
+                          {noMedicineMatches ? (
+                            <p id={searchEmptyId} role="status" className="text-sm text-text-muted">
+                              No medicines match this search. Clear or change the name.
+                            </p>
+                          ) : null}
+                        </div>
+                        <div className="grid gap-4 sm:grid-cols-2">
+                          <Field label="Medicine">
+                            <StudioSelect
+                              required
+                              value={line.medicineId}
+                              onChange={(event) => {
+                                const medicineId = event.target.value;
+                                setLines((current) =>
+                                  current.map((item) =>
+                                    item.id === line.id
+                                      ? { ...item, medicineId, presentationId: '' }
+                                      : item
+                                  )
+                                );
+                              }}
+                              className={fieldClass}
+                            >
+                              <option value="" disabled>
+                                Select medicine
+                              </option>
+                              {medicine && !matchingMedicines.includes(medicine) ? (
+                                <option value={medicine.id}>{medicine.productName}</option>
+                              ) : null}
+                              {matchingMedicines.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.productName}
+                                </option>
+                              ))}
+                            </StudioSelect>
+                          </Field>
+                          <Field label="Medicine form">
+                            <StudioSelect
+                              required
+                              name={`presentationId-${line.id}`}
+                              disabled={!medicine}
+                              className={fieldClass}
+                              value={line.presentationId}
+                              onChange={(event) => {
+                                const presentationId = event.target.value;
+                                setLines((current) =>
+                                  current.map((item) =>
+                                    item.id === line.id ? { ...item, presentationId } : item
+                                  )
+                                );
+                              }}
+                            >
+                              <option value="" disabled>
+                                Select medicine form
+                              </option>
+                              {medicine?.presentations.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.presentation}
+                                </option>
+                              ))}
+                            </StudioSelect>
+                          </Field>
+                        </div>
+                        {medicine && medicine.presentations.length === 0 ? (
+                          <p className="mt-2 text-sm text-text-muted">
+                            This medicine has no medicine forms. Choose another medicine or ask a
+                            workspace administrator to add its form, then reload this page.
+                          </p>
+                        ) : null}
+                        <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                          <Field label="Prescribed quantity (units)">
+                            <input
+                              required
+                              name={`quantity-${line.id}`}
+                              type="number"
+                              min="1"
+                              className={fieldClass}
+                            />
+                          </Field>
+                          <Field label="Directions">
+                            <input
+                              required
+                              name={`directions-${line.id}`}
+                              maxLength={2000}
+                              className={fieldClass}
+                              placeholder="e.g. One capsule every 8 hours"
+                            />
+                          </Field>
+                        </div>
+                        {lines.length > 1 ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="touch"
+                            className="mt-3"
+                            aria-label={`Remove line ${index + 1}`}
+                            onClick={() =>
+                              setLines((current) => current.filter((item) => item.id !== line.id))
+                            }
+                          >
+                            Remove line
+                          </Button>
+                        ) : null}
+                      </fieldset>
+                    );
+                  })}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="touch"
+                    disabled={lines.length >= 30}
+                    aria-describedby={lines.length >= 30 ? 'capture-line-limit' : undefined}
+                    onClick={() => {
+                      const id = nextLineId.current++;
+                      setLines((current) => [
+                        ...current,
+                        { id, medicineId: '', presentationId: '', medicineQuery: '' },
+                      ]);
+                    }}
+                  >
+                    <Plus aria-hidden />
+                    Add line
+                  </Button>
+                  {lines.length >= 30 ? (
+                    <p id="capture-line-limit" className="text-sm text-text-muted">
+                      A prescription can contain up to 30 lines. Remove a line to add another.
                     </p>
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      <Field label="Medicine">
-                        <select
-                          required
-                          value={medicineId}
-                          onChange={(e) => setMedicineId(e.target.value)}
-                          className={fieldClass}
-                        >
-                          <option value="" disabled>
-                            Select medicine
-                          </option>
-                          {workspace.data.medicines.map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.productName}
-                            </option>
+                  ) : null}
+                  <div
+                    id="capture-requirements"
+                    aria-live="polite"
+                    className="space-y-2 text-sm text-text-muted"
+                  >
+                    {captureRequirements.length ? (
+                      <>
+                        <p>Before you can capture this prescription:</p>
+                        <ul className="list-disc space-y-1 pl-5">
+                          {captureRequirements.map((requirement) => (
+                            <li key={requirement}>{requirement}</li>
                           ))}
-                        </select>
-                      </Field>
-                      <Field label="Presentation">
-                        <select
-                          required
-                          name="presentationId"
-                          disabled={!medicine}
-                          className={fieldClass}
-                          defaultValue=""
-                        >
-                          <option value="" disabled>
-                            Select presentation
-                          </option>
-                          {medicine?.presentations.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.presentation}
-                            </option>
-                          ))}
-                        </select>
-                      </Field>
-                    </div>
-                    <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                      <Field label="Authorized units">
-                        <input
-                          required
-                          name="quantity"
-                          type="number"
-                          min="1"
-                          className={fieldClass}
-                        />
-                      </Field>
-                      <Field label="Directions">
-                        <input
-                          required
-                          name="directions"
-                          className={fieldClass}
-                          placeholder="e.g. One capsule every 8 hours"
-                        />
-                      </Field>
-                    </div>
+                        </ul>
+                      </>
+                    ) : null}
+                    <p>
+                      Complete the patient, prescriber, dates, and each medicine’s form, prescribed
+                      quantity and directions, then select Capture prescription.
+                    </p>
                   </div>
                   {submitError ? (
                     <p role="alert" className="text-sm text-destructive">
@@ -461,8 +643,12 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
                       {notice}
                     </p>
                   ) : null}
-                  {stage ? (
-                    <div role="status" className="space-y-2 text-sm text-text-muted">
+                  {busy ? (
+                    <div
+                      id="capture-progress"
+                      role="status"
+                      className="space-y-2 text-sm text-text-muted"
+                    >
                       <p>
                         {stage === 'uploading'
                           ? 'Uploading attachment…'
@@ -479,7 +665,8 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
                   <Button
                     size="lg"
                     className="h-11"
-                    disabled={busy || !selectedPatient || Boolean(sourceError)}
+                    disabled={busy || captureRequirements.length > 0}
+                    aria-describedby={busy ? 'capture-progress' : 'capture-requirements'}
                     type="submit"
                   >
                     <Plus aria-hidden />
@@ -504,21 +691,26 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
             <SectionCard title="Prescription register" titleLevel={2}>
               {workspace.data.prescriptions.length === 0 ? (
                 <WorkspaceState title="No prescriptions yet">
-                  Captured prescriptions will appear here with the remaining authorized quantity for
+                  Captured prescriptions will appear here with the remaining prescribed quantity for
                   every line.
                 </WorkspaceState>
               ) : (
-                <div className="overflow-x-auto">
+                <div
+                  role="region"
+                  aria-label="Captured prescriptions"
+                  tabIndex={0}
+                  className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                >
                   <table className="w-full min-w-[46rem] text-left text-sm">
-                    <thead className="font-mono text-[0.65rem] tracking-wide text-text-muted uppercase">
+                    <thead className="font-mono text-xs tracking-wide text-text-muted uppercase">
                       <tr>
                         <th className="pb-3">Patient</th>
                         <th className="pb-3">Prescriber</th>
                         <th className="pb-3">Validity</th>
                         <th className="pb-3">Medicine</th>
                         <th className="pb-3 text-right">Remaining</th>
-                        <th className="pb-3">Custody</th>
-                        <th className="pb-3">Evidence</th>
+                        <th className="pb-3">Original prescription</th>
+                        <th className="pb-3">Image</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -530,8 +722,8 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
                             </td>
                             <td className="py-4">{rx.prescriber.name}</td>
                             <td className="py-4 tabular-nums">
-                              {rx.validFrom.toLocaleDateString()}–
-                              {rx.validUntil.toLocaleDateString()}
+                              {formatPrescriptionDate(rx.validFrom)}–
+                              {formatPrescriptionDate(rx.validUntil)}
                             </td>
                             <td className="py-4">
                               {line.medicine.productName}
@@ -590,12 +782,15 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
                 </p>
               </div>
               <Field label="Dispensing branch">
-                <select
+                <StudioSelect
                   aria-label="Dispensing branch"
                   className={`${fieldClass} min-w-56`}
                   value={effectiveBranchId}
                   disabled={workspace.data.branches.length === 0 || captureReminder.isPending}
-                  onChange={(event) => setSelectedBranchId(event.target.value)}
+                  onChange={(event) => {
+                    setRefillNotice(null);
+                    setSelectedBranchId(event.target.value);
+                  }}
                 >
                   {workspace.data.branches.length === 0 ? (
                     <option value="">No active branch</option>
@@ -605,13 +800,16 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
                       {branch.name}
                     </option>
                   ))}
-                </select>
+                </StudioSelect>
               </Field>
             </div>
 
-            {workspace.data.branches.length === 0 ? (
+            {!workspace.data.canDispense ? (
+              <AccessDeniedState title="Dispensing permission required" />
+            ) : workspace.data.branches.length === 0 ? (
               <WorkspaceState title="No active pharmacy branch">
-                Activate a branch before capturing refill reminders.
+                Refill reminders are captured at a branch you are assigned to. Ask the owner to
+                assign you to an active branch.
               </WorkspaceState>
             ) : dispensedFills.length === 0 ? (
               <WorkspaceState title="No dispensed items yet">
@@ -633,18 +831,8 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
                     const reminder = workspace.data.reminderCaptures.find(
                       (capture) => capture.prescriptionFillId === fill.id
                     );
-                    return reminder ? (
-                      <MedicationCard
-                        key={fill.id}
-                        card={{
-                          ...reminder,
-                          reminderAt: new Date(reminder.reminderAt),
-                          expectedExhaustionAt: new Date(reminder.expectedExhaustionAt),
-                        }}
-                      />
-                    ) : (
+                    const reminderForm = !reminder ? (
                       <form
-                        key={fill.id}
                         className="rounded-lg border border-border-subtle bg-surface-sunken p-5"
                         onSubmit={submitReminder}
                       >
@@ -681,12 +869,16 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
                             label="Reminder channel"
                             hint="Consent is checked for this channel."
                           >
-                            <select name="channel" className={fieldClass} defaultValue="WHATSAPP">
+                            <StudioSelect
+                              name="channel"
+                              className={fieldClass}
+                              defaultValue="WHATSAPP"
+                            >
                               <option value="WHATSAPP">WhatsApp</option>
                               <option value="SMS">SMS</option>
                               <option value="PHONE">Phone</option>
                               <option value="EMAIL">Email</option>
-                            </select>
+                            </StudioSelect>
                           </Field>
                           <Field
                             label="Urdu directions"
@@ -713,6 +905,30 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
                           </Button>
                         </div>
                       </form>
+                    ) : null;
+
+                    return (
+                      <div key={fill.id}>
+                        {reminderForm}
+                        {/* Keep the live region mounted as the form becomes a card. */}
+                        <div role="status">
+                          {refillNotice?.branchId === effectiveBranchId &&
+                          refillNotice.fillId === fill.id ? (
+                            <p className="my-2 text-sm text-success">
+                              Refill reminder captured. Nothing has been sent.
+                            </p>
+                          ) : null}
+                        </div>
+                        {reminder ? (
+                          <MedicationCard
+                            card={{
+                              ...reminder,
+                              reminderAt: new Date(reminder.reminderAt),
+                              expectedExhaustionAt: new Date(reminder.expectedExhaustionAt),
+                            }}
+                          />
+                        ) : null}
+                      </div>
                     );
                   }
                 )}

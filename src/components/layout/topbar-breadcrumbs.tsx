@@ -5,7 +5,9 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { ChevronRight } from 'lucide-react';
 import { useBreadcrumbStore } from '@/lib/breadcrumb-store';
+import { pharmacyPageTitles } from '@/lib/pharmacy/plain-language';
 import { cn } from '@/lib/utils';
+import { navigation } from './sidebar';
 
 export const routeLabels: Record<string, string> = {
   '/dashboard': 'Dashboard',
@@ -31,13 +33,34 @@ export const routeLabels: Record<string, string> = {
   '/hotel/settings/spaces': 'Function spaces',
   '/hotel/settings/extras': 'Extras',
   '/hotel/settings/journey': 'Guest messages',
+  // Pharmacy screens use the one shared name each screen is called by.
+  ...pharmacyPageTitles,
 };
+
+const idSegment =
+  /^(?:[0-9]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{24,32}|c[a-z0-9]{24}|[0-9a-hjkmnp-tv-z]{26})$/i;
+
+function looksLikeId(value: string) {
+  return !/^\d{4}$/.test(value) && idSegment.test(value);
+}
+
+function formatSegment(segment: string) {
+  return segment
+    .split('-')
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
 
 const linkableDetailRoute = /^\/(projects|clients|notes|team|meetings)\/[^/]+$/;
 const subscribeToHydration = () => () => {};
 
-function isLinkableBreadcrumb(href: string) {
-  return href in routeLabels || linkableDetailRoute.test(href);
+function isLinkableBreadcrumb(href: string, isPharmacyDestination: boolean) {
+  return (
+    href in routeLabels ||
+    (href !== '/pharmacy' && isPharmacyDestination) ||
+    linkableDetailRoute.test(href)
+  );
 }
 
 export function TopbarBreadcrumbs() {
@@ -55,16 +78,33 @@ export function TopbarBreadcrumbs() {
   if (!mounted) return null;
 
   const segments = pathname.split('/').filter(Boolean);
+  const inPharmacy = segments[0] === 'pharmacy';
+  const pharmacyMenuLabels = inPharmacy
+    ? new Map(
+        navigation
+          .filter(({ group }) => group === 'Pharmacy')
+          .map(({ href, label }) => [href, label])
+      )
+    : undefined;
 
   const breadcrumbs = segments.map((segment, index) => {
     const href = `/${segments.slice(0, index + 1).join('/')}`;
+    const registeredLabel = Object.hasOwn(breadcrumbLabels, segment)
+      ? breadcrumbLabels[segment]?.trim()
+      : undefined;
+    // On a deeper page, Pharmacy is the workspace, not the Onboarding destination.
+    const menuLabel =
+      href === '/pharmacy' && index !== segments.length - 1
+        ? 'Pharmacy'
+        : pharmacyMenuLabels?.get(href);
     return {
       label:
-        routeLabels[href] ||
-        breadcrumbLabels[segment] ||
-        segment.charAt(0).toUpperCase() + segment.slice(1),
+        registeredLabel ||
+        (looksLikeId(segment)
+          ? 'Details'
+          : menuLabel || routeLabels[href] || formatSegment(segment)),
       href,
-      linkable: isLinkableBreadcrumb(href),
+      linkable: isLinkableBreadcrumb(href, pharmacyMenuLabels?.has(href) ?? false),
     };
   });
 
@@ -86,7 +126,12 @@ export function TopbarBreadcrumbs() {
       ) : (
         <Link
           href={crumb.href}
-          className="truncate text-muted-foreground transition-colors hover:text-foreground"
+          className={cn(
+            'truncate text-muted-foreground transition-colors hover:text-foreground',
+            // Pharmacy screens are used on touch devices: a link is at least 44px tall.
+            inPharmacy &&
+              'inline-flex min-h-11 items-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+          )}
         >
           {crumb.label}
         </Link>

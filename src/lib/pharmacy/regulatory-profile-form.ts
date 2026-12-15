@@ -18,6 +18,7 @@
  * on a field too.
  */
 import { z, ZodError } from 'zod';
+import { receiptTextSchema } from '@/lib/receipts/configuration';
 
 /**
  * Province display names. Which provinces the form actually offers comes from
@@ -34,8 +35,69 @@ export const PAKISTAN_PROVINCES: Record<string, string> = {
   'PK-AJK': 'Azad Jammu and Kashmir',
 };
 
+/**
+ * A province code compared without its country prefix or case, so a branch
+ * stored as `SD` and a rule set published as `PK-SD` name the same province.
+ * The operation guard, the save procedure and the form all compare through this.
+ */
+export function normalizeRegulatoryProvince(value: string): string {
+  return value.trim().toUpperCase().replace(/^PK-/, '');
+}
+
+export function sameProvince(left: string, right: string): boolean {
+  return normalizeRegulatoryProvince(left) === normalizeRegulatoryProvince(right);
+}
+
 export function provinceName(code: string): string {
-  return PAKISTAN_PROVINCES[code] ?? code;
+  return (
+    PAKISTAN_PROVINCES[code] ??
+    PAKISTAN_PROVINCES[`PK-${normalizeRegulatoryProvince(code)}`] ??
+    code
+  );
+}
+
+/** QA-3: the audit action written when an owner or admin sets a branch's province. */
+export const BRANCH_PROVINCE_SET_ACTION = 'pharmacy.branch.province.set';
+
+/**
+ * QA-3 — the province a branch operates in, as the owner or admin sets it.
+ * Only a known Pakistani province or territory is accepted, stored by its code.
+ */
+export const branchProvinceInput = z
+  .object({
+    branchId: z.string().trim().min(1, 'Choose a branch.').max(128),
+    provinceCode: z.enum(Object.keys(PAKISTAN_PROVINCES) as [string, ...string[]], {
+      message: 'Choose the province this branch operates in.',
+    }),
+  })
+  .strict();
+
+export type BranchProvinceInput = z.infer<typeof branchProvinceInput>;
+
+/**
+ * What the operator reads when their branch's province has no published rules
+ * (#977): said plainly, instead of offering another province's rules — a
+ * profile on the wrong province can never put the branch in force.
+ */
+export function rulesNotPublishedMessage(provinceCode: string): string {
+  return `${provinceName(provinceCode)} rules are not published yet. No jurisdiction rules are published for this branch's province on the date you chose, so its profile can be recorded once DevFathom publishes them.`;
+}
+
+export type RegulatoryVersionStatusLabel = 'In force' | 'Not in force' | 'Scheduled' | 'Superseded';
+
+/**
+ * The honest label for one effective-dated version (#977). Only a version whose
+ * effective window has closed is superseded; the open version that cannot
+ * operate (provisional rules, expired licence, a province that is not the
+ * branch's) is "Not in force", and a future-dated one is "Scheduled".
+ */
+export function regulatoryVersionStatusLabel(
+  version: { inForce: boolean; effective: boolean; effectiveFrom: Date | string },
+  now: Date
+): RegulatoryVersionStatusLabel {
+  if (version.inForce) return 'In force';
+  if (version.effective) return 'Not in force';
+  return new Date(version.effectiveFrom) > now ? 'Scheduled' : 'Superseded';
 }
 
 /** Fiscal registration states, with the sentence the operator picks by. */
@@ -66,13 +128,30 @@ const retentionYears = (subject: string) =>
     .min(1, `${subject} must be kept for at least 1 year.`)
     .max(30, 'Enter 30 years or fewer.');
 
+export function profileRegisteredName(premises: unknown): string | undefined {
+  if (
+    premises &&
+    typeof premises === 'object' &&
+    'registeredName' in premises &&
+    typeof premises.registeredName === 'string'
+  )
+    return premises.registeredName.trim() || undefined;
+}
+
 export const regulatoryProfileInput = z
   .object({
     branchId: required('Choose the branch this profile belongs to.', 128),
     effectiveFrom: isoDate('Choose the date this profile takes effect, as YYYY-MM-DD.'),
     provinceCode: required('Choose the province this branch operates in.', 16),
-    premisesAddressLine: required('Enter the street address of the premises.', 256),
+    // Matches the branch address limit (300), since the premises address must
+    // equal the branch address it belongs to (#660).
+    registeredName: receiptTextSchema(200)
+      .trim()
+      .regex(/^[^<>\n]*$/, 'Use a single line of plain text.')
+      .optional(),
+    premisesAddressLine: required('Enter the street address of the premises.', 300),
     premisesCity: required('Enter the city of the premises.', 120),
+    premisesPhone: z.string().trim().max(60, 'A phone number is at most 60 characters.').optional(),
     premisesStorageDescription: required(
       'Describe how medicines are stored at these premises.',
       500
@@ -161,4 +240,17 @@ export function ruleSetOptions(field: unknown): {
   // unconfirmed, and a form that were more optimistic than the guard would offer
   // choices that cannot be acted on.
   return { values, provisional: rule.provisional !== false };
+}
+
+/** Matches the three rule fields enforced by assertBranchMayOperate. */
+export function rulesPendingLegalReview(ruleSet: {
+  licenceCategories: unknown;
+  permittedSchedules: unknown;
+  pharmacistCoverageRule: unknown;
+}): boolean {
+  return [
+    ruleSet.licenceCategories,
+    ruleSet.permittedSchedules,
+    ruleSet.pharmacistCoverageRule,
+  ].some((field) => ruleSetOptions(field).provisional);
 }

@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withReach } from './helpers/branch-reach-fakes';
+import { __setRouterDependenciesForTests } from '@/lib/ai/router';
 
 const boundaries = vi.hoisted(() => ({
   actor: vi.fn(),
@@ -25,7 +27,10 @@ vi.mock('@/server/audit', () => ({
   recordTrpcAudit: vi.fn(),
   annotateAudit: vi.fn(),
 }));
-vi.mock('@/lib/ai/provider', () => ({ createAIModel: boundaries.provider }));
+vi.mock('@/lib/ai/provider', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ai/provider')>()),
+  createAIModel: boundaries.provider,
+}));
 
 import { Prisma } from '@/generated/prisma/client';
 import { POST } from '@/app/api/assistant/route';
@@ -100,6 +105,7 @@ function fixture(
     branch: { name: organizationId, timezone: 'Asia/Karachi' },
     sourceDailyClose: {
       grossSales: new Prisma.Decimal('125.50'),
+      netSales: new Prisma.Decimal('120.25'),
       compTotal: new Prisma.Decimal('0'),
       discountTotal: new Prisma.Decimal('5.25'),
       refundTotal: new Prisma.Decimal('0'),
@@ -179,6 +185,17 @@ function fixture(
         : []
     ),
   };
+  // OW4: a role ADMIN assigned to this branch: owner-level reports reach only assigned branches.
+  const reach = withReach(db as unknown as Parameters<typeof withReach>[0], 'admin', {
+    branches: [branchId],
+    assigned: [branchId],
+  });
+  Object.assign(db, {
+    user: reach.user,
+    pharmacyBranch: reach.pharmacyBranch,
+    pharmacyBranchAssignment: reach.pharmacyBranchAssignment,
+  });
+  Object.assign(db, { $transaction: vi.fn(async (work: (tx: unknown) => unknown) => work(db)) });
   const context: TRPCContext = {
     db: db as unknown as ScopedDb,
     entitlements,
@@ -197,7 +214,20 @@ function fixture(
         title: '',
       },
     },
-    organization: null,
+    organization: {
+      id: organizationId,
+      slug: organizationId,
+      displayName: organizationId,
+      legalName: organizationId,
+      status: 'ACTIVE',
+      deploymentMode: 'SHARED',
+      timezone: 'Asia/Karachi',
+      locale: 'en-PK',
+      currency: 'PKR',
+      seatLimit: 10,
+      isDemo: false,
+      vertical,
+    },
     support: null,
     requestMeta: { ip: null, userAgent: null },
     audit: { detail: {} },
@@ -218,29 +248,42 @@ async function confirmCompanySettings(f: ReturnType<typeof fixture>) {
   useAssistant.getState().confirmSettings(settings, useAssistant.getState().settingsUpdatedAt + 1);
   expect(f.db.organization.findUnique).toHaveBeenCalledWith({
     where: { id: f.entitlements.organizationId },
-    select: { id: true, askFathomEnabled: true },
+    select: { id: true, askFathomEnabled: true, isDemo: true },
   });
   return settings;
 }
 
 beforeEach(() => {
+  // No platform Force: the legacy provider's availability reads the shared policy.
+  __setRouterDependenciesForTests({ storedSettings: async () => null });
   vi.clearAllMocks();
   boundaries.actor.mockReset();
   boundaries.tenantDb.mockReset().mockImplementation(() => {
     throw new Error('Use the explicit non-DB fixture');
   });
   vi.stubGlobal('fetch', boundaries.network);
+  // A configured provider isolates the company chat switch; the factory itself stays unreachable.
+  vi.stubEnv('AI_PROVIDER', 'groq');
+  vi.stubEnv('AI_MODEL', 'inert-model');
+  vi.stubEnv('GROQ_API_KEY', 'inert-key');
   // The delivered store requires confirmed settings before the reused open/closed cases.
   useAssistant.getState().setOrganization(null);
   useAssistant.getState().setOrganization('org-a');
-  useAssistant.getState().confirmSettings({ organizationId: 'org-a', askFathomEnabled: true }, 1);
+  useAssistant
+    .getState()
+    .confirmSettings(
+      { organizationId: 'org-a', askFathomEnabled: true, available: true, unavailableReason: null },
+      1
+    );
 });
 
 afterEach(() => {
+  __setRouterDependenciesForTests(null);
   expect(boundaries.provider).not.toHaveBeenCalled();
   expect(boundaries.network).not.toHaveBeenCalled();
   useAssistant.getState().setOrganization(null);
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 describe('deterministic readers with an unavailable AI provider', () => {
@@ -410,6 +453,16 @@ describe('organization/branch boundaries without provider fallback', () => {
       expect.objectContaining({ where: { organizationId: 'org-a', active: true } })
     );
     expect(f.db.$queryRaw).not.toHaveBeenCalled();
+    expect(f.db.pharmacyAnomalySignal.findMany).not.toHaveBeenCalled();
+  });
+
+  it('refuses financial insights when the request has no resolved organization', async () => {
+    const f = fixture('PHARMACY');
+    const caller = app.createCaller({ ...f.context, organization: null });
+    await expect(caller.pharmacyReports.anomalySignals(f.range)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization is outside your report scope.',
+    });
     expect(f.db.pharmacyAnomalySignal.findMany).not.toHaveBeenCalled();
   });
 
@@ -606,7 +659,10 @@ describe('delivered Pharmacy Reports & Insights navigation gates', () => {
         askFathomEnabled
       );
       for (const role of ['ADMIN', 'EMPLOYEE']) {
-        const navigation = visibleNavigation(f.entitlements, role);
+        // The fixture's role holds reports:operational, which the Pharmacy rail requires.
+        const navigation = visibleNavigation(f.entitlements, role, undefined, [
+          'reports:operational',
+        ]);
         expect(navigation).toContainEqual(
           expect.objectContaining({ label: 'Reports & Insights', href: '/pharmacy/reports' })
         );
@@ -623,7 +679,9 @@ describe('delivered Pharmacy Reports & Insights navigation gates', () => {
     await confirmCompanySettings(unlicensed);
     expect(isAssistantAvailable(useAssistant.getState(), 'org-a')).toBe(true);
     expect(
-      visibleNavigation(unlicensed.entitlements, 'ADMIN').map((item) => item.href)
+      visibleNavigation(unlicensed.entitlements, 'ADMIN', undefined, ['reports:operational']).map(
+        (item) => item.href
+      )
     ).not.toContain('/pharmacy/reports');
     for (const path of paths)
       expect(isPathModuleEnabled(path, unlicensed.entitlements)).toBe(false);
@@ -650,7 +708,9 @@ describe('delivered Pharmacy Reports & Insights navigation gates', () => {
         askFathomEnabled: false,
         open: false,
       });
-      const navigation = visibleNavigation(f.entitlements, 'ADMIN').map((item) => item.href);
+      const navigation = visibleNavigation(f.entitlements, 'ADMIN', undefined, [
+        'reports:operational',
+      ]).map((item) => item.href);
       if (vertical === 'PHARMACY') {
         expect(navigation).toContain('/pharmacy/reports');
         expect(navigation).not.toContain('/restaurant/reports');

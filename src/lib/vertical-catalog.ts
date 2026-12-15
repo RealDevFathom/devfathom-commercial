@@ -1,4 +1,9 @@
 import type { OrganizationVertical } from '@/generated/prisma/enums';
+import {
+  PHARMACY_APPROVER_RIGHTS,
+  RESTAURANT_APPROVER_RIGHTS,
+  type ApprovalApproverRight,
+} from '@/lib/approval-approver-rights';
 
 /**
  * §2.3 — THE single server-owned vertical catalog.
@@ -29,6 +34,44 @@ export const HOSPITALITY: OrganizationVertical = 'HOSPITALITY';
 // ---------------------------------------------------------------------------
 // §2 / §2.1 — Vertical definitions
 // ---------------------------------------------------------------------------
+
+export type BaseRole = 'EMPLOYEE' | 'HR' | 'ADMIN';
+
+export interface InviteCopy {
+  staffRoleLabel: string;
+  staffRoleHelp: string;
+  noRoleOption: string;
+  namePlaceholder: string;
+  emailPlaceholder: string;
+  titlePlaceholder: string;
+  phonePlaceholder: string;
+  baseRoleLabels: Record<BaseRole, string>;
+  /**
+   * DEV-673: when set, the invite form shows one role picker instead of a base-role
+   * switch beside a role-template select. Each role template then also sets the
+   * member's base role, looked up here by template key; a template not listed here,
+   * and "no role", invite at EMPLOYEE. The server still checks the inviter may grant
+   * the resulting base role.
+   */
+  roleTemplateBaseRoles?: Readonly<Record<string, BaseRole>>;
+  /**
+   * SEC-I (DEV-827): role templates the single picker does not offer, because no base
+   * role grants exactly what their label says. The server refuses them on invite too.
+   */
+  inviteHiddenRoleTemplateKeys?: readonly string[];
+  /** One-line explanations shown under the picker for roles that look alike. */
+  roleTemplateDescriptions?: Readonly<Record<string, string>>;
+}
+
+const PHONE_PLACEHOLDER = '+92 300 1234567';
+/** DEV-622: shared by the role template and the staff role picker. */
+const PHARMACIST_CASHIER_DESCRIPTION =
+  'Dispenses prescriptions and takes payment, for a one-person shop or a pharmacist who also runs the till.';
+const WORKSPACE_BASE_ROLES: Record<BaseRole, string> = {
+  EMPLOYEE: 'Employee',
+  HR: 'HR',
+  ADMIN: 'Admin',
+};
 
 export type VerticalDefinition = {
   vertical: OrganizationVertical;
@@ -231,6 +274,130 @@ export const VERTICALS: Record<OrganizationVertical, VerticalDefinition> = {
     firstRunChecklist: [],
   },
 };
+
+// Display metadata stays in this catalog without changing the public vertical
+// definitions pinned by the catalog compatibility contract.
+const INVITE_COPY_BY_VERTICAL: Record<OrganizationVertical, InviteCopy> = {
+  AGENCY: {
+    staffRoleLabel: 'Workspace role',
+    staffRoleHelp: 'Choose the workspace role that controls access.',
+    noRoleOption: 'No workspace role',
+    namePlaceholder: 'Ali Raza',
+    emailPlaceholder: 'ali@company.pk',
+    titlePlaceholder: 'Project Manager',
+    phonePlaceholder: PHONE_PLACEHOLDER,
+    baseRoleLabels: WORKSPACE_BASE_ROLES,
+  },
+  RESTAURANT: {
+    staffRoleLabel: 'Restaurant staff role',
+    staffRoleHelp: 'Choose the workspace role that controls restaurant access.',
+    noRoleOption: 'No staff role',
+    namePlaceholder: 'Ali Raza',
+    emailPlaceholder: 'ali@restaurant.pk',
+    titlePlaceholder: 'Shift Manager',
+    phonePlaceholder: PHONE_PLACEHOLDER,
+    baseRoleLabels: WORKSPACE_BASE_ROLES,
+  },
+  PHARMACY: {
+    staffRoleLabel: 'Pharmacy staff role',
+    staffRoleHelp: 'Choose the pharmacy role that controls dispensing, catalog and counter access.',
+    noRoleOption: 'No pharmacy role',
+    namePlaceholder: 'Ali Raza',
+    emailPlaceholder: 'ali@pharmacy.pk',
+    titlePlaceholder: 'Pharmacist',
+    phonePlaceholder: PHONE_PLACEHOLDER,
+    baseRoleLabels: { EMPLOYEE: 'Staff', HR: 'Manager', ADMIN: 'Admin' },
+    // SEC-I (DEV-827): an invite grants exactly the chosen role, never more. `admin` is
+    // the bootstrap Organization administrator role, whose label is the ADMIN base
+    // role. Every other role, Manager included, invites at Staff (EMPLOYEE) with only
+    // its template's grants; Manager no longer adds HR.
+    roleTemplateBaseRoles: {
+      admin: 'ADMIN',
+    },
+    // Owner and Owner / Operator mean owner access, which pharmacy guards tie to a
+    // literal ADMIN; ADMIN also grants every workspace setting, billing and team, which
+    // neither label says. No base role matches either label, so invites do not offer
+    // them; assign them in Organization settings instead.
+    inviteHiddenRoleTemplateKeys: ['owner', 'owner-operator'],
+    roleTemplateDescriptions: {
+      admin:
+        'Every module and setting in the workspace, including billing and team; no dispensing.',
+      'pharmacist-cashier': PHARMACIST_CASHIER_DESCRIPTION,
+    },
+  },
+  HOSPITALITY: {
+    staffRoleLabel: 'Hotel staff role',
+    staffRoleHelp: 'Choose the hotel role that controls front desk and housekeeping access.',
+    noRoleOption: 'No hotel role',
+    namePlaceholder: 'Ali Raza',
+    emailPlaceholder: 'ali@hotel.pk',
+    titlePlaceholder: 'Front Desk Agent',
+    phonePlaceholder: PHONE_PLACEHOLDER,
+    baseRoleLabels: WORKSPACE_BASE_ROLES,
+  },
+};
+
+/**
+ * Team invite and member-edit copy comes from this catalog's exhaustive metadata.
+ * Anonymous invite acceptance keeps the neutral workspace fallback.
+ */
+export function inviteCopyForVertical(
+  vertical: OrganizationVertical | null | undefined
+): InviteCopy {
+  const v = vertical ?? AGENCY;
+  if (!Object.prototype.hasOwnProperty.call(VERTICALS, v)) {
+    throw new Error(`Unhandled vertical: ${String(v)}`);
+  }
+  const copy = INVITE_COPY_BY_VERTICAL[v];
+  return {
+    ...copy,
+    baseRoleLabels: { ...copy.baseRoleLabels },
+    ...(copy.roleTemplateBaseRoles
+      ? { roleTemplateBaseRoles: { ...copy.roleTemplateBaseRoles } }
+      : {}),
+    ...(copy.inviteHiddenRoleTemplateKeys
+      ? { inviteHiddenRoleTemplateKeys: [...copy.inviteHiddenRoleTemplateKeys] }
+      : {}),
+    ...(copy.roleTemplateDescriptions
+      ? { roleTemplateDescriptions: { ...copy.roleTemplateDescriptions } }
+      : {}),
+  };
+}
+
+/** Whether the vertical's staff console can issue invitations independently of Team. */
+export function supportsStaffConsoleInvitations(vertical: OrganizationVertical): boolean {
+  return vertical === RESTAURANT;
+}
+
+/** SEC-I (DEV-827): why an invite's base role and role template do not agree. */
+export const INVITE_ROLE_NOT_OFFERED =
+  'This role cannot be granted by invite. Invite the member, then assign it in Organization settings.';
+export const INVITE_ROLE_MISMATCH = 'The access level does not match the chosen role.';
+
+/**
+ * SEC-I (DEV-827): server check that an invite grants exactly what the chosen role's
+ * label says. In a vertical whose invite form shows one role picker, the base role is
+ * fixed by the role template (`roleTemplateBaseRoles`, else EMPLOYEE; "no role" is
+ * EMPLOYEE) and a hidden template is refused. Returns the refusal message, or null when
+ * the pair agrees or the vertical keeps a separate base-role switch.
+ */
+export function inviteRoleRefusal(
+  vertical: OrganizationVertical | null | undefined,
+  baseRole: BaseRole,
+  roleTemplateKey: string | null
+): string | null {
+  const copy = INVITE_COPY_BY_VERTICAL[vertical ?? AGENCY];
+  if (!copy?.roleTemplateBaseRoles) return null;
+  if (roleTemplateKey !== null && copy.inviteHiddenRoleTemplateKeys?.includes(roleTemplateKey)) {
+    return INVITE_ROLE_NOT_OFFERED;
+  }
+  const expected =
+    roleTemplateKey !== null &&
+    Object.prototype.hasOwnProperty.call(copy.roleTemplateBaseRoles, roleTemplateKey)
+      ? copy.roleTemplateBaseRoles[roleTemplateKey]
+      : 'EMPLOYEE';
+  return baseRole === expected ? null : INVITE_ROLE_MISMATCH;
+}
 
 export const ALL_VERTICALS: readonly OrganizationVertical[] = [
   'AGENCY',
@@ -467,12 +634,12 @@ export const PHARMACY_MODULES: readonly CommercialModule[] = [
   ['pharmacy-core', 'Pharmacy Core', 'Core', '/pharmacy'],
   ['pharmacy-counter', 'Pharmacy Counter', 'Operations', '/pharmacy/counter'],
   ['pharmacy-inventory', 'Pharmacy Inventory', 'Inventory', '/pharmacy/inventory'],
-  ['pharmacy-procurement', 'Pharmacy Procurement', 'Procurement', '/pharmacy/procurement'],
-  ['pharmacy-dispensing', 'Pharmacy Dispensing', 'Clinical', '/pharmacy/dispensing'],
-  ['pharmacy-safety', 'Pharmacy Safety', 'Compliance', '/pharmacy/safety'],
+  ['pharmacy-procurement', 'Pharmacy Procurement', 'Procurement', '/pharmacy/purchasing'],
+  ['pharmacy-dispensing', 'Pharmacy Dispensing', 'Clinical', '/pharmacy/prescriptions'],
+  ['pharmacy-safety', 'Pharmacy Safety', 'Compliance', '/pharmacy/controlled-register'],
   ['pharmacy-finance', 'Pharmacy Finance', 'Finance', '/pharmacy/finance'],
   ['pharmacy-reports', 'Pharmacy Reports', 'Reports', '/pharmacy/reports'],
-  ['pharmacy-crm', 'Pharmacy CRM', 'Customers', '/pharmacy/crm'],
+  ['pharmacy-crm', 'Pharmacy CRM', 'Customers', '/pharmacy/loyalty'],
 ].map(([key, name, category, routePrefix], index) => ({
   key,
   name,
@@ -718,10 +885,15 @@ export type RoleTemplate = {
   isSystem: boolean;
   /** Capabilities granted by default. `['*']` = full administration, matching the
    * bootstrap admin role, except that wildcards (`*`, `pharmacy:*`) never grant
-   * pharmacy:dispense, pharmacy:safety or pharmacy:catalogue-review: those must be
-   * granted exactly (separation of duties). A wildcard DENY still revokes them.
+   * pharmacy:dispense, pharmacy:prescriptions, pharmacy:safety,
+   * pharmacy:catalogue-review or pharmacy:discount: those must be granted exactly
+   * (separation of duties).
+   * A pharmacy:dispense grant also covers pharmacy:prescriptions. A wildcard DENY
+   * still revokes them.
    * All entries are provisional (Phase 0 / D10). */
   capabilities: readonly string[];
+  /** One plain sentence shown under the staff role picker when this role is chosen. */
+  description?: string;
 };
 
 export const AGENCY_ROLE_TEMPLATES: readonly RoleTemplate[] = [
@@ -730,74 +902,168 @@ export const AGENCY_ROLE_TEMPLATES: readonly RoleTemplate[] = [
 ];
 
 export const PHARMACY_CAPABILITIES: readonly string[] = [
+  'camera:playback',
+  'finance:read',
+  'finance:manage',
   'pharmacy:*',
   'pharmacy:dispense',
+  'pharmacy:prescriptions',
   'pharmacy:catalogue-review',
+  'pharmacy:catalogue-edit',
   'pharmacy:manage',
   'pharmacy:counter',
+  'pharmacy:close',
+  'pharmacy:shift-close',
   'pharmacy:procurement',
+  'pharmacy:procurement-approve',
   'pharmacy:inventory',
   'pharmacy:orders',
   'reports:operational',
   'reports:financial',
   'pharmacy:safety',
+  // DEV-66: the owner grants this by name to any role that may give discounts (up to
+  // the owner's maximum) without a manager's PIN. No template grants it by default.
+  'pharmacy:discount',
+  // DEV-751: pharmacy procedures run on the shared SOP engine and are gated on
+  // the generic SOP actions. `pharmacy:*` does not match these (other
+  // namespace), so they are listed for the role editor to grant explicitly.
+  'sop:manage',
+  'sop:complete',
+  'sop:verify',
 ];
 
 /** Canonical actions checked by pharmacy workflows, including shared report gates. */
 export const PHARMACY_CHECKED_CAPABILITIES = [
+  'camera:playback',
+  'finance:read',
+  'finance:manage',
   'pharmacy:counter',
+  'pharmacy:close',
+  'pharmacy:shift-close',
   'pharmacy:manage',
   'pharmacy:procurement',
+  'pharmacy:procurement-approve',
   'pharmacy:inventory',
   'pharmacy:dispense',
+  'pharmacy:prescriptions',
   'pharmacy:safety',
   'pharmacy:catalogue-review',
+  'pharmacy:catalogue-edit',
   'pharmacy:orders',
+  'pharmacy:discount',
   'reports:operational',
   'reports:financial',
 ] as const;
 
-export const PHARMACY_ROLE_TEMPLATES: readonly RoleTemplate[] = [
+/**
+ * Exact grants added to a PHARMACY tenant's bootstrap `admin` role beside its `*`.
+ * The wildcard never reaches pharmacy:safety, and a new pharmacy's only user sits on
+ * that role, so without this a solo pharmacy could not file or review PV reports.
+ */
+export const PHARMACY_BOOTSTRAP_ADMIN_EXACT_GRANTS: readonly string[] = ['pharmacy:safety'];
+
+const PHARMACY_BASE_ROLE_TEMPLATES: readonly RoleTemplate[] = [
   {
     key: 'owner',
     name: 'Owner',
     isSystem: true,
-    capabilities: ['pharmacy:*', 'reports:operational', 'reports:financial'],
+    // `pharmacy:*` never reaches the exact-grant-only actions. The Owner holds an
+    // explicit `pharmacy:safety` so a solo pharmacy can still file and review
+    // pharmacovigilance reports (#479). It deliberately does NOT receive
+    // pharmacy:dispense or pharmacy:catalogue-review: clinical powers stay with the
+    // pharmacist and the opt-in owner-operator template.
+    capabilities: ['pharmacy:*', 'reports:operational', 'reports:financial', 'pharmacy:safety'],
   },
   {
     // Optional, explicitly assigned proprietor role. Pair with tenant UserRole.ADMIN
     // for business/cashier guards that require literal ADMIN; EMPLOYEE plus this
     // template is not equivalent. Provisioning does not assign it to existing owners.
     // These grants neither verify clinical qualifications nor permit self-review/signing.
+    // Sole exception: in a tenant with no other active staff, a pharmacovigilance report
+    // may be marked READY by its own maker only after fresh server-side PIN
+    // reauthentication, with a durable audit row (pharmacy-reports PV:SOLO_OWNER_PIN).
+    // #975: a proprietor runs the whole shop, so the template also grants the
+    // operational actions (Goods-in, stock, counter, day close, management). Every
+    // grant stays exact (no wildcard), so the separation-of-duties caps remain
+    // explicit and individually revocable by DENY.
     key: 'owner-operator',
     name: 'Owner / Operator',
     isSystem: true,
     capabilities: [
+      'finance:read',
+      'finance:manage',
       'reports:operational',
       'reports:financial',
       'pharmacy:orders',
       'pharmacy:dispense',
       'pharmacy:catalogue-review',
       'pharmacy:safety',
+      'pharmacy:procurement',
+      'pharmacy:inventory',
+      'pharmacy:counter',
+      'pharmacy:close',
+      'pharmacy:shift-close',
+      'pharmacy:manage',
+      // PUR-02: the proprietor approves and sends purchase orders and authorizes
+      // suppliers; self-approval stays refused outside the solo-owner exception.
+      'pharmacy:procurement-approve',
+      // DEV-19: the proprietor submits catalogue edits for review.
+      'pharmacy:catalogue-edit',
     ],
   },
   {
     key: 'pharmacist',
     name: 'Pharmacist',
     isSystem: true,
-    capabilities: ['pharmacy:dispense', 'pharmacy:catalogue-review'],
+    capabilities: ['pharmacy:dispense', 'pharmacy:catalogue-review', 'pharmacy:close'],
   },
   {
     key: 'manager',
     name: 'Manager',
     isSystem: true,
-    capabilities: ['pharmacy:manage', 'pharmacy:orders', 'pharmacy:procurement'],
+    // Managers retain the purchasing and Goods-in access that predates the
+    // explicit pharmacy capability model (#375).
+    // DEV-505: a Manager runs their assigned branches. Every grant here is
+    // branch-scoped on the server: purchasing and inventory to their active
+    // branch assignments, and `pharmacy:manage` gives day close and the
+    // operational reports for those branches only. `pharmacy:close` and
+    // `reports:operational` are deliberately NOT granted: both reach every
+    // branch of the tenant.
+    capabilities: [
+      'pharmacy:manage',
+      'pharmacy:shift-close',
+      'pharmacy:orders',
+      'pharmacy:procurement',
+      // PUR-02: managers approve and send purchase orders others raised.
+      'pharmacy:procurement-approve',
+      'pharmacy:inventory',
+    ],
   },
   {
     key: 'cashier',
     name: 'Cashier',
     isSystem: true,
-    capabilities: ['pharmacy:counter', 'pharmacy:orders'],
+    capabilities: ['pharmacy:counter', 'pharmacy:shift-close', 'pharmacy:orders'],
+  },
+  {
+    // DEV-622 (#1241, owner decision 15 Nov): many pharmacies are run by one person.
+    // The default Pharmacist takes no payments (DEV-97) and the default Cashier may not
+    // sell prescription lines, so this opt-in role holds both sets of grants: verify and
+    // dispense prescriptions, take payment, open the drawer and use khata. The owner
+    // assigns it; nobody receives it automatically. Every grant is exact, so the
+    // Rx sale gate, refund (pharmacy:manage + PIN) and second-person controls are unchanged.
+    key: 'pharmacist-cashier',
+    name: 'Pharmacist and cashier',
+    isSystem: true,
+    capabilities: [
+      'pharmacy:dispense',
+      'pharmacy:catalogue-review',
+      'pharmacy:close',
+      'pharmacy:counter',
+      'pharmacy:shift-close',
+      'pharmacy:orders',
+    ],
+    description: PHARMACIST_CASHIER_DESCRIPTION,
   },
   {
     key: 'procurement',
@@ -806,9 +1072,56 @@ export const PHARMACY_ROLE_TEMPLATES: readonly RoleTemplate[] = [
     capabilities: ['pharmacy:procurement'],
   },
   { key: 'inventory', name: 'Inventory', isSystem: true, capabilities: ['pharmacy:inventory'] },
-  { key: 'finance', name: 'Finance', isSystem: true, capabilities: ['reports:financial'] },
+  {
+    key: 'finance',
+    name: 'Finance',
+    isSystem: true,
+    // DEV-519: every pharmacy financial report lives inside the Reports command
+    // centre, whose rail entry, page and procedures check `reports:operational`.
+    // Granting only `reports:financial` left Finance with no reachable report.
+    capabilities: ['reports:operational', 'reports:financial', 'finance:read', 'finance:manage'],
+  },
   { key: 'auditor', name: 'Auditor', isSystem: true, capabilities: ['reports:operational'] },
 ];
+
+/**
+ * DEV-751 — pharmacy procedure (SOP) grants for NEW tenants' role templates.
+ *
+ * Kept apart from the base templates on purpose: SOPs are follow-up checklists
+ * and proof, and they never add, remove or depend on a pharmacy operation
+ * capability (`pharmacy:close`, `pharmacy:counter`, …). Ownership of those
+ * operation grants stays with the base list above; this map only appends the
+ * generic `sop:*` actions (which `pharmacy:*` does not match).
+ *
+ * Templates are materialised only when an organization is created, so editing
+ * this map never changes an existing tenant's roles.
+ */
+export const PHARMACY_SOP_TEMPLATE_GRANTS: Readonly<Record<string, readonly string[]>> = {
+  owner: ['sop:manage', 'sop:complete', 'sop:verify'],
+  'owner-operator': ['sop:manage', 'sop:complete', 'sop:verify'],
+  manager: ['sop:manage', 'sop:complete', 'sop:verify'],
+  pharmacist: ['sop:complete', 'sop:verify'],
+  'pharmacist-cashier': ['sop:complete', 'sop:verify'],
+  cashier: ['sop:complete'],
+  procurement: ['sop:complete'],
+  inventory: ['sop:complete'],
+};
+
+/**
+ * Pharmacy role templates the owner assigns by choice. They are created with the others
+ * but are never an activation prerequisite (OWNER_AND_ROLE_TEMPLATES gate).
+ */
+export const PHARMACY_OPT_IN_ROLE_KEYS: ReadonlySet<string> = new Set([
+  'owner-operator',
+  'pharmacist-cashier',
+]);
+
+export const PHARMACY_ROLE_TEMPLATES: readonly RoleTemplate[] = PHARMACY_BASE_ROLE_TEMPLATES.map(
+  (role) => ({
+    ...role,
+    capabilities: [...role.capabilities, ...(PHARMACY_SOP_TEMPLATE_GRANTS[role.key] ?? [])],
+  })
+);
 
 /**
  * H1-01 — the nineteen hospitality capabilities of `06-roles-reports` §1, in the
@@ -1583,6 +1896,29 @@ export const HOSPITALITY_PACKAGES: readonly PackageDefinition[] = [
 // Pure helpers — the compatibility surface consumers must call
 // ---------------------------------------------------------------------------
 
+// Access checks must depend on tenant identity, independently of which modules are sold.
+export function isRestaurantVertical(
+  vertical: string | null | undefined
+): vertical is 'RESTAURANT' {
+  return vertical === RESTAURANT;
+}
+
+/** A missing or unsupported vertical cannot use wallet loyalty cards. */
+export function walletModuleForVertical(
+  vertical: string | null | undefined
+): 'pharmacy-crm' | 'restaurant-loyalty' | null {
+  if (vertical === PHARMACY) return 'pharmacy-crm';
+  if (isRestaurantVertical(vertical)) return 'restaurant-loyalty';
+  return null;
+}
+
+/** Name the business in approval setup guidance only where the PIN switch applies. */
+export function approvalWorkspaceForVertical(vertical: string | null | undefined): string {
+  if (isRestaurantVertical(vertical)) return 'restaurant';
+  if (vertical === PHARMACY) return 'pharmacy';
+  return 'workspace';
+}
+
 /** Commercial modules owned by a vertical. */
 export function modulesForVertical(vertical: OrganizationVertical): readonly CommercialModule[] {
   if (vertical === 'HOSPITALITY') return HOSPITALITY_MODULES;
@@ -1692,3 +2028,15 @@ export function assertPackageCompatibleWithVertical(
     );
   }
 }
+
+/**
+ * DEV-961: the approver rights of the shared approval path that can be exercised in an
+ * organization of each vertical (see src/lib/approval-approver-rights.ts). A vertical with no
+ * entry has no PIN approvals, so nobody there is asked to set up an approval authenticator.
+ */
+export const APPROVAL_APPROVER_RIGHTS_BY_VERTICAL: Readonly<
+  Partial<Record<OrganizationVertical, readonly ApprovalApproverRight[]>>
+> = {
+  [PHARMACY]: PHARMACY_APPROVER_RIGHTS,
+  [RESTAURANT]: RESTAURANT_APPROVER_RIGHTS,
+};

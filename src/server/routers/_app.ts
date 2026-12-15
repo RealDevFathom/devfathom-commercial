@@ -5,6 +5,7 @@ import { hotelPropertyRouter } from './hotel-property';
 import { hotelRatesRouter } from './hotel-rates';
 import { restaurantPromotionsRouter } from './restaurant-promotions';
 import { platformHealthRouter } from './platform-health';
+import { platformAIUsageRouter } from './platform-ai-usage';
 import { pharmacyOfflineRouter } from './pharmacy-offline';
 import { dashboardRouter } from './dashboard';
 import { projectsRouter } from './projects';
@@ -24,6 +25,7 @@ import { resignationsRouter } from './resignations';
 import { passwordResetRouter } from './password-reset';
 import { reviewsRouter } from './reviews';
 import { twoFactorRouter } from './two-factor';
+import { approvalAuthenticatorRouter } from './approval-authenticator';
 import { webhooksRouter } from './webhooks';
 import { emailRouter } from './email';
 import { organizationAdminRouter } from './organization-admin';
@@ -57,23 +59,44 @@ import { restaurantCateringRouter } from './restaurant-catering';
 import { restaurantGrowthRouter } from './restaurant-growth';
 import { pharmacyMedicineRouter } from './pharmacy-medicine';
 import { pharmacyPurchasingRouter } from './pharmacy-purchasing';
+import { pharmacyPackLabelRouter } from './pharmacy-pack-label';
+import { pharmacyInvoiceCaptureRouter } from './pharmacy-invoice-capture';
 import { pharmacyInventoryRouter } from './pharmacy-inventory';
+import { pharmacyOwnerImportRouter } from './pharmacy-owner-import';
 import { pharmacyPrescriptionsRouter } from './pharmacy-prescriptions';
+import { pharmacySupplierComplianceRouter } from './pharmacy-supplier-compliance';
+import { pharmacyPharmacistCheckRouter } from './pharmacy-pharmacist-check';
+import { pharmacyRxSoloShiftRouter } from './pharmacy-rx-solo-shift';
+import { pharmacyPinRouter } from './pharmacy-pin';
 import { pharmacyDispensingRouter } from './pharmacy-dispensing';
 import { pharmacySafetyRouter } from './pharmacy-safety';
+import { pharmacySopRouter } from './pharmacy-sop';
+import { pharmacyPrintingRouter } from './pharmacy-printing';
 import { pharmacySalesRouter } from './pharmacy-sales';
+import { pharmacyCardTerminalRouter } from './pharmacy-card-terminal';
+import { pharmacyProviderRefundsRouter } from './pharmacy-provider-refunds';
 import { pharmacyBranchAssignmentsRouter } from './pharmacy-branch-assignments';
 import { pharmacyReportsRouter } from './pharmacy-reports';
 import { pharmacyFinanceRouter } from './pharmacy-finance';
+import { pharmacyGeneralJournalRouter } from './pharmacy-general-journal';
+import { pharmacyApInvoicesRouter } from './pharmacy-ap-invoices';
 import { pharmacyOnboardingRouter } from './pharmacy-onboarding';
 import { pharmacyOrderingRouter } from './pharmacy-ordering';
 import { pharmacySupplierLinksRouter } from './pharmacy-supplier-links';
+import { pharmacySupplierPriceListsRouter } from './pharmacy-supplier-price-lists';
+import { pharmacyAccessRouter } from './pharmacy-access';
+import { aiSettingsRouter } from './ai-settings';
+
+import { walletCardsRouter } from './wallet-cards';
 
 export const appRouter = router({
+  walletCards: walletCardsRouter,
+  aiSettings: aiSettingsRouter,
   hotelProperty: hotelPropertyRouter,
   hotelRates: hotelRatesRouter,
   restaurantPromotions: restaurantPromotionsRouter,
   platformHealth: platformHealthRouter,
+  platformAIUsage: platformAIUsageRouter,
   pharmacyOffline: pharmacyOfflineRouter,
   dashboard: dashboardRouter,
   projects: projectsRouter,
@@ -93,6 +116,7 @@ export const appRouter = router({
   passwordReset: passwordResetRouter,
   reviews: reviewsRouter,
   twoFactor: twoFactorRouter,
+  approvalAuthenticator: approvalAuthenticatorRouter,
   webhooks: webhooksRouter,
   email: emailRouter,
   organizationAdmin: organizationAdminRouter,
@@ -126,19 +150,35 @@ export const appRouter = router({
   restaurantGrowth: restaurantGrowthRouter,
   pharmacyMedicine: pharmacyMedicineRouter,
   pharmacyPurchasing: pharmacyPurchasingRouter,
+  pharmacyPackLabel: pharmacyPackLabelRouter,
+  pharmacyInvoiceCapture: pharmacyInvoiceCaptureRouter,
   pharmacyInventory: pharmacyInventoryRouter,
+  pharmacyOwnerImport: pharmacyOwnerImportRouter,
   pharmacyPrescriptions: pharmacyPrescriptionsRouter,
+  pharmacySupplierCompliance: pharmacySupplierComplianceRouter,
+  pharmacyPharmacistCheck: pharmacyPharmacistCheckRouter,
+  pharmacyRxSoloShift: pharmacyRxSoloShiftRouter,
+  pharmacyPin: pharmacyPinRouter,
+  accountPin: pharmacyPinRouter,
   pharmacyDispensing: pharmacyDispensingRouter,
   pharmacySafety: pharmacySafetyRouter,
+  pharmacySop: pharmacySopRouter,
   pharmacySales: pharmacySalesRouter,
+  pharmacyCardTerminal: pharmacyCardTerminalRouter,
+  pharmacyProviderRefunds: pharmacyProviderRefundsRouter,
+  pharmacyPrinting: pharmacyPrintingRouter,
   pharmacyBranchAssignments: pharmacyBranchAssignmentsRouter,
   pharmacyReports: pharmacyReportsRouter,
   pharmacyCameras: pharmacyCamerasRouter,
   pharmacyMarketing: pharmacyMarketingRouter,
   pharmacyFinance: pharmacyFinanceRouter,
+  pharmacyGeneralJournal: pharmacyGeneralJournalRouter,
+  pharmacyApInvoices: pharmacyApInvoicesRouter,
   pharmacyOnboarding: pharmacyOnboardingRouter,
   pharmacyOrdering: pharmacyOrderingRouter,
   pharmacySupplierLinks: pharmacySupplierLinksRouter,
+  pharmacySupplierPriceLists: pharmacySupplierPriceListsRouter,
+  pharmacyAccess: pharmacyAccessRouter,
 });
 
 export type AppRouter = typeof appRouter;

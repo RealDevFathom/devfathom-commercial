@@ -1,6 +1,7 @@
 import type * as React from 'react';
 
 import { StatusPill } from '@/components/ui/status-pill';
+import { SUPPLIER_NOT_CHECKED_LABEL } from '@/lib/pharmacy/supplier-compliance';
 import { cn } from '@/lib/utils';
 import type { Notice, SupplierPickerOption } from '../_lib/types';
 
@@ -15,7 +16,7 @@ import type { Notice, SupplierPickerOption } from '../_lib/types';
  * records.
  */
 
-const CONTROL =
+export const CONTROL =
   'min-h-11 w-full rounded-[var(--radius-sm)] border border-border-default bg-surface-raised px-3 text-sm text-text-strong ' +
   'focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-2 ' +
   'disabled:cursor-not-allowed disabled:opacity-50 aria-[invalid=true]:border-destructive';
@@ -31,6 +32,7 @@ export function fieldInvalid(notice: Notice | null, name: string): boolean {
  */
 export function Field({
   name,
+  id = `field-${name}`,
   label,
   hint,
   notice,
@@ -38,6 +40,7 @@ export function Field({
   className,
 }: {
   name: string;
+  id?: string;
   label: React.ReactNode;
   hint?: React.ReactNode;
   notice: Notice | null;
@@ -52,7 +55,6 @@ export function Field({
   className?: string;
 }) {
   const invalid = fieldInvalid(notice, name);
-  const id = `field-${name}`;
   const describedBy = invalid ? `${id}-error` : hint ? `${id}-hint` : undefined;
   return (
     <div className={cn('min-w-0 space-y-1', className)}>
@@ -82,6 +84,7 @@ export function Field({
 
 export function TextField(props: {
   name: string;
+  id?: string;
   label: React.ReactNode;
   notice: Notice | null;
   hint?: React.ReactNode;
@@ -90,14 +93,23 @@ export function TextField(props: {
   placeholder?: string;
   required?: boolean;
   min?: number;
+  maxLength?: number;
+  pattern?: string;
   step?: string;
   inputMode?: 'numeric' | 'decimal' | 'text';
   autoComplete?: string;
   className?: string;
 }) {
-  const { label, notice, hint, className, ...input } = props;
+  const { id, label, notice, hint, className, ...input } = props;
   return (
-    <Field className={className} label={label} name={props.name} notice={notice} hint={hint}>
+    <Field
+      className={className}
+      id={id}
+      label={label}
+      name={props.name}
+      notice={notice}
+      hint={hint}
+    >
       {(control) => <input {...control} {...input} type={props.type ?? 'text'} />}
     </Field>
   );
@@ -135,6 +147,9 @@ export type SelectOption = { value: string; label: string; disabled?: boolean };
  * what the missing thing is and where to create it, so `emptyHint` is required
  * rather than optional and is rendered whenever there is nothing to choose.
  */
+// DEV-1001 native exception: this record picker serves unbounded medicine, pack
+// and supplier lists. Keep the phone picker and imperative OCR/validation contract
+// until a shared searchable record picker preserves both interactions.
 export function SelectField({
   name,
   label,
@@ -190,17 +205,24 @@ export function SelectField({
  * PUR-01 in a dropdown. A supplier that cannot be ordered from stays visible
  * and says why, but is not selectable: offering it would produce a refusal the
  * operator could not have predicted, and hiding it would make an authorized
- * supplier that lapsed look deleted.
+ * supplier that lapsed look deleted. While the owner has the supplier checks off
+ * (DEV-753) every supplier is selectable and says it was not checked.
  */
 export function supplierOptions(suppliers: readonly SupplierPickerOption[]): SelectOption[] {
   return suppliers.map((supplier) => ({
     value: supplier.id,
     disabled: !supplier.eligibility.orderable,
-    label: supplier.eligibility.orderable
-      ? supplier.name
-      : `${supplier.name} — ${
-          supplier.eligibility.reason === 'NOT_AUTHORIZED' ? 'not authorized' : 'no valid licence'
-        }`,
+    // A summary without `compliance` (an older cached one) reads as checked: fail closed.
+    label:
+      supplier.compliance?.checked === false
+        ? `${supplier.name} — not checked`
+        : supplier.eligibility.orderable
+          ? supplier.name
+          : `${supplier.name} — ${
+              supplier.eligibility.reason === 'NOT_AUTHORIZED'
+                ? 'not authorized'
+                : 'no valid licence'
+            }`,
   }));
 }
 
@@ -252,13 +274,18 @@ export function Derived({ label, value }: { label: string; value: React.ReactNod
 }
 
 export function LicenceBadge({ supplier }: { supplier: SupplierPickerOption }) {
+  // DEV-753: with the owner's checks off nothing was verified, so the badge says so
+  // and never reads "Orderable", "Licensed" or "Authorized" on the policy's account.
+  if (supplier.compliance?.checked === false) {
+    return <StatusPill status="Not checked" tone="warning" label={SUPPLIER_NOT_CHECKED_LABEL} />;
+  }
   if (supplier.eligibility.orderable) {
     const days = supplier.governingLicence?.daysToExpiry;
     return (
       <StatusPill
-        status="Orderable"
+        status="Ready to order"
         tone={days != null && days <= 30 ? 'warning' : 'success'}
-        label={days != null && days <= 30 ? `Licence expires in ${days}d` : 'Orderable'}
+        label={days != null && days <= 30 ? `Licence expires in ${days}d` : 'Ready to order'}
       />
     );
   }

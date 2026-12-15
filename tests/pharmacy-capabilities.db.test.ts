@@ -5,7 +5,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { can } from '@/lib/abac';
 import type { AuthzDb } from '@/lib/authz';
-import { PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
+import { PHARMACY_ROLE_TEMPLATES, PHARMACY_SOP_TEMPLATE_GRANTS } from '@/lib/vertical-catalog';
 import { assertDisposableRlsDatabase } from './disposable-rls-database';
 
 const url = process.env.PHARMACY_TEST_OWNER_DATABASE_URL;
@@ -14,6 +14,7 @@ const suffix = randomUUID().replaceAll('-', '');
 const org = `qa130_${suffix}`;
 const other = `${org}_other`;
 const third = `${org}_third`;
+const restaurant = `${org}_restaurant`;
 const runtimeRole = `qa130_${suffix}`;
 const id = (key: string) => `${org}_${key}`;
 const migration = readFileSync(
@@ -26,6 +27,54 @@ const managerProcurementMigration = readFileSync(
   'prisma/migrations/20261022100000_pharmacy_manager_procurement/migration.sql',
   'utf8'
 );
+const administratorReportsMigration = readFileSync(
+  'prisma/migrations/20261029000258_pharmacy_administrator_reports/migration.sql',
+  'utf8'
+);
+const ownerPvSafetyMigration = readFileSync(
+  'prisma/migrations/20261101120000_pharmacy_owner_pv_safety/migration.sql',
+  'utf8'
+)
+  .replace(/^BEGIN;$/m, '')
+  .replace(/^COMMIT;$/m, '');
+const pharmacistCloseMigration = readFileSync(
+  'prisma/migrations/20261126010000_pharmacy_legacy_pharmacist_day_close/migration.sql',
+  'utf8'
+)
+  .replace(/^BEGIN;$/m, '')
+  .replace(/^COMMIT;$/m, '');
+// Template grants added after these migrations, which never reach a legacy role through them.
+// Some have backfills of their own: the Manager's `pharmacy:procurement-approve`
+// (20261106200200_pharmacy_purchasing_authz) and `pharmacy:inventory`
+// (20261116130400_pharmacy_manager_inventory), and the Finance role's `reports:operational`
+// (20261115220200_pharmacy_finance_role_operational_reports). The DEV-751 SOP grants are for
+// new tenants only. DEV-952 brings legacy Pharmacist day-close grants up to date.
+const laterTemplateGrants: Record<string, readonly string[]> = {
+  ...PHARMACY_SOP_TEMPLATE_GRANTS,
+  // DEV-958: `pharmacy:shift-close` is backfilled by 20261208000700, after the migrations replayed here.
+  cashier: [...(PHARMACY_SOP_TEMPLATE_GRANTS.cashier ?? []), 'pharmacy:shift-close'],
+  'owner-operator': [
+    ...(PHARMACY_SOP_TEMPLATE_GRANTS['owner-operator'] ?? []),
+    'pharmacy:shift-close',
+  ],
+  'pharmacist-cashier': [
+    ...(PHARMACY_SOP_TEMPLATE_GRANTS['pharmacist-cashier'] ?? []),
+    'pharmacy:shift-close',
+  ],
+  manager: [
+    ...(PHARMACY_SOP_TEMPLATE_GRANTS.manager ?? []),
+    'pharmacy:shift-close',
+    'pharmacy:procurement-approve',
+    'pharmacy:inventory',
+  ],
+  finance: [
+    ...(PHARMACY_SOP_TEMPLATE_GRANTS.finance ?? []),
+    'reports:operational',
+    // DEV-969 backfills these in 20261118127200, after the original migrations replayed here.
+    'finance:read',
+    'finance:manage',
+  ],
+};
 const expiry = new Date('2035-01-02T00:00:00.000Z');
 const expired = new Date('2020-01-02T00:00:00.000Z');
 const legacy: Record<string, string[]> = {
@@ -46,6 +95,9 @@ const legacy: Record<string, string[]> = {
     await client.query('BEGIN');
     await client.query(`SELECT set_config('app.is_platform_admin','true',true)`);
     await client.query(`CREATE ROLE "${runtimeRole}" NOSUPERUSER NOBYPASSRLS`);
+    // PostgreSQL 16 no longer gives a CREATEROLE user an implicit right to SET ROLE
+    // to roles it creates. Make the test owner an explicit member before exercising RLS.
+    await client.query(`GRANT "${runtimeRole}" TO CURRENT_USER`);
     await client.query(`GRANT USAGE ON SCHEMA public TO "${runtimeRole}"`);
     await client.query(
       `GRANT SELECT ON organization_roles, organization_role_permissions, user_permission_overrides, users TO "${runtimeRole}"`
@@ -133,8 +185,71 @@ const legacy: Record<string, string[]> = {
       `INSERT INTO organization_role_permissions (id,"organizationId","organizationRoleId",capability,effect) VALUES ($1,$2,$3,'reports:financial','DENY')`,
       [id('other_owner_deny'), other, id('other_owner')]
     );
+    // Legacy pharmacy bootstrap roles are not canonical Owner templates. Both historical keys
+    // need operational reports, while a tenant-authored lookalike and an explicit DENY stay put.
+    for (const [key, roleKey, isSystem, roleOrg] of [
+      ['administrator', 'administrator', true, org],
+      ['admin', 'admin', true, other],
+      ['custom_administrator', 'administrator', false, third],
+    ] as const) {
+      await client.query(
+        `INSERT INTO organization_roles (id,"organizationId",key,name,"isSystem","updatedAt") VALUES ($1,$2,$3,$3,$4,now())`,
+        [id(key), roleOrg, roleKey, isSystem]
+      );
+    }
+    await client.query(
+      `INSERT INTO organization_role_permissions (id,"organizationId","organizationRoleId",capability,effect) VALUES ($1,$2,$3,'reports:operational','DENY')`,
+      [id('admin_reports_deny'), other, id('admin')]
+    );
+    await client.query(
+      `INSERT INTO organizations (id,slug,"legalName","displayName",status,"deploymentMode",vertical,"createdAt","updatedAt") VALUES ($1,$1,$1,$1,'ACTIVE','SHARED','RESTAURANT',now(),now())`,
+      [restaurant]
+    );
+    for (const key of ['owner', 'admin', 'pharmacist']) {
+      await client.query(
+        `INSERT INTO organization_roles (id,"organizationId",key,name,"isSystem","updatedAt") VALUES ($1,$2,$3,$3,true,now())`,
+        [id(`restaurant_${key}`), restaurant, key]
+      );
+    }
+    // Existing shops from before the Pharmacist template gained day close.
+    await client.query(
+      `UPDATE organizations SET "createdAt" = '2026-10-28 23:59:59.999' WHERE id = ANY($1)`,
+      [[org, other, third, restaurant]]
+    );
+    await client.query(
+      `INSERT INTO organization_roles (id,"organizationId",key,name,"isSystem","updatedAt")
+       VALUES ($1,$2,'pharmacist','Custom pharmacist',false,now()),
+              ($3,$4,'pharmacist','Senior pharmacist',true,now())`,
+      [id('custom_pharmacist'), other, id('denied_pharmacist'), third]
+    );
+    await client.query(
+      `INSERT INTO organization_role_permissions
+       (id,"organizationId","organizationRoleId",capability,effect)
+       VALUES ($1,$2,$3,'pharmacy:close','DENY')`,
+      [id('pharmacist_close_deny'), third, id('denied_pharmacist')]
+    );
+    await client.query(
+      `INSERT INTO organizations (id,slug,"legalName","displayName",status,"deploymentMode",vertical,"createdAt","updatedAt")
+       VALUES ($1,$1,$1,$1,'ACTIVE','SHARED','PHARMACY','2026-10-29',now())`,
+      [id('new_shop')]
+    );
+    await client.query(
+      `INSERT INTO organization_roles (id,"organizationId",key,name,"isSystem","updatedAt")
+       VALUES ($1,$2,'pharmacist','Pharmacist',true,now())`,
+      [id('new_pharmacist'), id('new_shop')]
+    );
+    // #479: an existing explicit pharmacy:safety DENY on a system bootstrap admin must
+    // survive the PV safety backfill; a non-pharmacy tenant's system owner/admin is never
+    // touched.
+    await client.query(
+      `INSERT INTO organization_role_permissions (id,"organizationId","organizationRoleId",capability,effect) VALUES ($1,$2,$3,'pharmacy:safety','DENY')`,
+      [id('admin_safety_deny'), other, id('admin')]
+    );
     await client.query(migration);
     await client.query(managerProcurementMigration);
+    await client.query(administratorReportsMigration);
+    await client.query(ownerPvSafetyMigration);
+    await client.query(pharmacistCloseMigration);
   }, 60_000);
   afterAll(async () => {
     await client.query('ROLLBACK');
@@ -148,8 +263,13 @@ const legacy: Record<string, string[]> = {
         [id(template.key)]
       );
       // Owner's redundant explicit order grant remains harmless and is not removed.
+      // A legacy role holds what these migrations map it to. Grants that joined its
+      // template later are not theirs to add (see laterTemplateGrants).
+      const later = new Set(laterTemplateGrants[template.key] ?? []);
       const expected = [
-        ...template.capabilities,
+        ...template.capabilities.filter(
+          (capability) => !legacy[template.key] || !later.has(capability)
+        ),
         ...(template.key === 'owner' ? ['pharmacy:orders'] : []),
       ].sort();
       expect(rows.rows.map((r) => r.capability)).toEqual(expected);
@@ -189,9 +309,49 @@ const legacy: Record<string, string[]> = {
     );
     expect(ownerOther.rows).toEqual([
       { capability: 'pharmacy:*', effect: 'ALLOW' },
+      { capability: 'pharmacy:safety', effect: 'ALLOW' },
       { capability: 'reports:financial', effect: 'DENY' },
       { capability: 'reports:operational', effect: 'ALLOW' },
     ]);
+    const administrator = await client.query(
+      `SELECT capability,effect FROM organization_role_permissions WHERE "organizationRoleId"=$1 ORDER BY capability`,
+      [id('administrator')]
+    );
+    expect(administrator.rows).toEqual([
+      { capability: 'pharmacy:safety', effect: 'ALLOW' },
+      { capability: 'reports:operational', effect: 'ALLOW' },
+    ]);
+    const deniedAdministrator = await client.query(
+      `SELECT capability,effect FROM organization_role_permissions WHERE "organizationRoleId"=$1 ORDER BY capability`,
+      [id('admin')]
+    );
+    expect(deniedAdministrator.rows).toEqual([
+      // The PV safety backfill preserves an explicit DENY.
+      { capability: 'pharmacy:safety', effect: 'DENY' },
+      { capability: 'reports:operational', effect: 'DENY' },
+    ]);
+    // ...and never touches another vertical's system owner/admin roles.
+    const restaurantRoles = await client.query(
+      `SELECT capability FROM organization_role_permissions WHERE "organizationId"=$1`,
+      [restaurant]
+    );
+    expect(restaurantRoles.rows).toEqual([]);
+    const pharmacistGrants = await client.query(
+      `SELECT "organizationRoleId", effect FROM organization_role_permissions
+       WHERE capability='pharmacy:close' AND "organizationRoleId" = ANY($1)
+       ORDER BY "organizationRoleId"`,
+      [[id('pharmacist'), id('custom_pharmacist'), id('denied_pharmacist'), id('new_pharmacist')]]
+    );
+    expect(pharmacistGrants.rows).toEqual([
+      { organizationRoleId: id('denied_pharmacist'), effect: 'DENY' },
+      { organizationRoleId: id('new_pharmacist'), effect: 'ALLOW' },
+      { organizationRoleId: id('pharmacist'), effect: 'ALLOW' },
+    ]);
+    const customAdministrator = await client.query(
+      `SELECT capability FROM organization_role_permissions WHERE "organizationRoleId"=$1`,
+      [id('custom_administrator')]
+    );
+    expect(customAdministrator.rows).toEqual([]);
     const custom = await client.query(
       `SELECT capability FROM organization_role_permissions WHERE "organizationRoleId"=$1`,
       [id('other_custom')]
@@ -225,6 +385,9 @@ const legacy: Record<string, string[]> = {
     await client.query('DROP TABLE pharmacy_capability_aliases');
     await client.query(migration);
     await client.query(managerProcurementMigration);
+    await client.query(administratorReportsMigration);
+    await client.query(ownerPvSafetyMigration);
+    await client.query(pharmacistCloseMigration);
     expect(
       (
         await client.query(
@@ -280,6 +443,9 @@ const legacy: Record<string, string[]> = {
     expect(await can(subject('pharmacist'), 'pharmacy:dispense', undefined, { db })).toBe(true);
     expect(await can(subject('pharmacist'), 'pharmacy:safety', undefined, { db })).toBe(false);
     expect(await can(subject('owner'), 'reports:financial', undefined, { db })).toBe(true);
+    expect(await can(subject('pharmacist'), 'pharmacy:close', undefined, { db })).toBe(true);
+    // #479: the default Owner role's exact grant lets it file and review PV.
+    expect(await can(subject('owner'), 'pharmacy:safety', undefined, { db })).toBe(true);
     expect(await can(subject('manager'), 'pharmacy:procurement', undefined, { db })).toBe(true);
     expect(await can(subject('cashier'), 'pharmacy:orders', undefined, { db })).toBe(true);
     expect(await can(subject('cashier'), 'pharmacy:procurement', undefined, { db })).toBe(false);

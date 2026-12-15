@@ -1,5 +1,7 @@
 # Security overview
 
+> **Draft for CTO review.** This guide records an earlier repository snapshot. It does not verify live settings or authorize changes. The infrastructure hold remains in effect. See the [CTO handover](../handover/README.md) for the scope of the later review.
+
 > Checked against `origin/main` 6e425380 (`src/lib/tenancy`, `src/lib/abac`, `src/lib/vertical-catalog.ts`, `src/lib/platform`, the health routes and `infra/aws`) plus CTO facts dated 2026-10-22.
 > Items marked `TODO(confirm)` are not verified.
 
@@ -7,7 +9,7 @@
 **Related:** [AWS staging](aws-staging.md) · [Environment variables](environment-variables.md) · [Runbook](runbook.md) · [Identity and access](../admin-platform/identity-access.md)
 
 > **⚠️ Azure is DEPRECATED. Never deploy to Azure.**
-> `.github/workflows/deploy-staging.yml` is Azure-only and manual-dispatch. **Never start it.** `promote-production.yml`, `infra/*.bicep`, `docs/azure-deployment.md`, `infra/deploy-staging.sh` and `infra/configure-github-oidc.sh` are legacy Azure material. They are kept, not deleted, and must not be run. The only live environment is AWS staging in `ap-southeast-1`.
+> The [staging workflow](../../.github/workflows/deploy-staging.yml) runs release checks only. The separate [develop workflow](../../.github/workflows/deploy-develop.yml) contains deployment code. Neither workflow was run for this review.
 
 ---
 
@@ -87,7 +89,7 @@ Three capabilities are **exact-grant-only** (`EXACT_GRANT_ONLY_ACTIONS`, `src/li
 
 ## 4. Platform and infrastructure (AWS staging)
 
-- `ap-southeast-1`; no production. See [AWS staging](aws-staging.md).
+- This section covers [AWS staging](aws-staging.md) only.
 - **Network:** load balancer and Fargate tasks in public subnets; the tasks admit only the load balancer and have no NAT. The database is in private subnets with no internet route, reachable only from the tasks' security group.
 - **Database:** RDS PostgreSQL 16, encrypted at rest, not public, `rds.force_ssl=1`. The app and `bun prisma/*.ts` scripts verify the server certificate against the bundled RDS CA. `prisma migrate deploy` encrypts but does not verify.
 - **HTTP:** plain HTTP is never served; with a certificate, port 80 redirects to HTTPS (TLS 1.2 minimum).

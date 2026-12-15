@@ -1,3 +1,7 @@
+import { formatWorkspaceDate } from '@/lib/timezone';
+import { isSolePharmacist } from '@/lib/pharmacy/controlled-restoration-authorization';
+import { approvalSecretKindFor } from '@/lib/approval-authenticator';
+import { listControlledPinWitnesses } from '@/lib/pharmacy/controlled-register';
 import { FollowUpQueue } from './follow-up-queue';
 import { supplierCreditFollowUp } from '@/lib/pharmacy/supplier-credit-follow-up';
 import type { Metadata } from 'next';
@@ -9,13 +13,18 @@ import { PurchasingOutcomeScope, PurchasingOutcomes } from '../_components/actio
 import { SectionCard } from '@/components/ui/section-card';
 import { Stat } from '@/components/ui/stat';
 import { StatusPill } from '@/components/ui/status-pill';
+import { can, subjectFromSession } from '@/lib/abac';
 import { hasModule } from '@/lib/entitlements';
+import { readBrandMixAccess } from '@/lib/pharmacy/brand-mix-access';
+import { actorCanProcure } from '@/lib/pharmacy/procurement-access';
+import { formatLotExpiry } from '@/lib/pharmacy/product-class';
 import type { PurchaseReturnDetail, PurchasingWorkspace } from '@/lib/pharmacy/purchasing-console';
 import {
   BranchPicker,
   ChooseBranchState,
   NoBranchState,
   resolveBranch,
+  UnassignedBranchState,
 } from '../_components/branch-scope';
 import {
   AccessState,
@@ -55,6 +64,7 @@ import {
   type Notice,
   type SearchQuery,
 } from '../_lib/console';
+import { batchPhrase } from '@/lib/pharmacy/unrecorded-batch';
 
 export const metadata: Metadata = { title: 'Returns & claims · Pharmacy purchasing' };
 
@@ -83,12 +93,37 @@ export default async function PharmacyReturnsPage({
   const query = await searchParams;
   const notice = noticeFrom(query);
   const ctx = await tenantContext();
+  const brandMix = await readBrandMixAccess(ctx);
   if (!ctx)
     return <AccessState heading={HEADING} description={DESCRIPTION} moduleEnabled={false} />;
   const moduleEnabled = hasModule(ctx.entitlements, 'pharmacy-procurement');
   if (!moduleEnabled || !ctx.session?.user) {
     return (
       <AccessState heading={HEADING} description={DESCRIPTION} moduleEnabled={moduleEnabled} />
+    );
+  }
+  // #979: supplier returns, debit notes and credits are procurement work, closed
+  // to a counter-only role exactly as Goods-in is.
+  if (!(await actorCanProcure(ctx.db, ctx.session.user.id))) {
+    return <AccessState heading={HEADING} description={DESCRIPTION} moduleEnabled />;
+  }
+  // PR J (#979): returns move stock out and debit notes and credits book money,
+  // so the server needs `reports:financial` as well. Check it here too rather
+  // than render a board whose reads and actions would all be refused.
+  if (
+    !(await can(subjectFromSession(ctx.session.user), 'reports:financial', undefined, {
+      db: ctx.db,
+      source: 'TRPC',
+      ip: ctx.requestMeta?.ip ?? null,
+    }))
+  ) {
+    return (
+      <AccessState
+        heading={HEADING}
+        description={DESCRIPTION}
+        moduleEnabled
+        requirement="Supplier returns, debit notes and supplier credit need both the procurement capability and financial report access. Ask a workspace administrator to add financial report access to your role."
+      />
     );
   }
   const caller = await purchasingCaller();
@@ -98,46 +133,67 @@ export default async function PharmacyReturnsPage({
     );
   }
 
-  let workspace: PurchasingWorkspace;
+  let workspace: PurchasingWorkspace & { reachableBranchIds?: readonly string[] };
   try {
     workspace = await caller.workspace();
   } catch {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <LoadFailure detail="The returns board could not load its pickers." retryHref={ROUTE} />
       </Frame>
     );
   }
 
-  const scope = resolveBranch(workspace.branches, param(query, 'branch'));
+  // PR J (#979): every return, debit-note and credit read is refused outside the
+  // caller's branch assignment, so only those branches are offered. Before this,
+  // an unassigned operator was handed the only active branch and the whole
+  // board failed with "This surface could not load".
+  const reachable = workspace.reachableBranchIds;
+  const branches = reachable
+    ? workspace.branches.filter((branch) => reachable.includes(branch.id))
+    : workspace.branches;
+  if (workspace.branches.length > 0 && branches.length === 0) {
+    return (
+      <Frame brandMix={brandMix} notice={notice}>
+        <UnassignedBranchState surface="Returns & claims" />
+      </Frame>
+    );
+  }
+  const scope = resolveBranch(branches, param(query, 'branch'));
+  const assignedOnly = branches.length < workspace.branches.length;
   if (scope.kind === 'none') {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <NoBranchState surface="Returns & claims" />
       </Frame>
     );
   }
   if (scope.kind === 'unchosen') {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <ChooseBranchState branches={scope.branches} route={ROUTE} surface="Returns & claims" />
       </Frame>
     );
   }
 
   const branchId = scope.branch.id;
+  let legacy: Awaited<ReturnType<typeof caller.legacySupplierDispatches>>;
   let returns: PurchaseReturnDetail[];
   let lots: Awaited<ReturnType<typeof caller.returnableLots>>;
   let credits: Awaited<ReturnType<typeof caller.supplierCredits>>;
   try {
-    [returns, lots, credits] = await Promise.all([
+    [returns, lots, credits, legacy] = await Promise.all([
       caller.purchaseReturns({ branchId }),
       caller.returnableLots({ branchId }),
       caller.supplierCredits({ branchId }),
+      caller.legacySupplierDispatches({
+        branchId,
+        after: param(query, 'afterLegacy') || undefined,
+      }),
     ]);
   } catch {
     return (
-      <Frame branch={scope} notice={notice}>
+      <Frame brandMix={brandMix} assignedOnly={assignedOnly} branch={scope} notice={notice}>
         <LoadFailure
           detail="Returns for this branch could not be read. This read failure does not confirm or undo earlier changes. Check their outcomes before retrying."
           retryHref={`${ROUTE}?branch=${encodeURIComponent(branchId)}`}
@@ -146,8 +202,71 @@ export default async function PharmacyReturnsPage({
     );
   }
 
-  const selected = returns.find((row) => row.id === param(query, 'return')) ?? null;
+  const lateLine = legacy?.rows.find((line) => line.lineId === param(query, 'legacyLine'));
+  const selected = !lateLine
+    ? (returns.find((row) => row.id === param(query, 'return')) ?? null)
+    : null;
+  const dispatchWitness =
+    selected?.status === 'SUBMITTED' &&
+    selected.lines.some((line) => line.lot.batch.medicine.controlled);
 
+  const needsWitness = dispatchWitness || Boolean(lateLine);
+  const credentialKind = needsWitness
+    ? await approvalSecretKindFor(ctx.db, ctx.entitlements.organizationId)
+    : 'PIN';
+  let selfApproval: 'late' | 'solo' | null = lateLine ? 'late' : null;
+  let witnesses: { id: string; name: string }[] = [];
+  let witnessHint = 'A different pharmacist must approve this dispatch.';
+  if (needsWitness) {
+    const orgId = ctx.entitlements.organizationId;
+    const userId = ctx.session.user.id;
+    try {
+      if (lateLine) {
+        // The historical list is owner-only. This credential identifies its recorder.
+        const ownerProfiles = await ctx.db.restaurantStaffProfile.findMany({
+          where: {
+            organizationId: orgId,
+            userId,
+            status: 'ACTIVE',
+            user: { organizationId: orgId, status: 'ACTIVE' },
+            credentials: {
+              some: {
+                type: 'PIN',
+                revokedAt: null,
+                deviceId: null,
+                OR: [{ lockedUntil: null }, { lockedUntil: { lte: new Date() } }],
+              },
+            },
+          },
+          select: { id: true, displayName: true },
+          orderBy: { id: 'asc' },
+        });
+        witnesses = ownerProfiles.map((profile) => ({ id: profile.id, name: profile.displayName }));
+      } else if (
+        await can(subjectFromSession(ctx.session.user), 'pharmacy:dispense', undefined, {
+          db: ctx.db,
+        })
+      ) {
+        witnesses = await listControlledPinWitnesses(ctx.db, orgId, userId);
+        if (!witnesses.length && (await isSolePharmacist(ctx.db, orgId, userId))) {
+          selfApproval = 'solo';
+          witnesses = await listControlledPinWitnesses(ctx.db, orgId, userId, userId);
+        }
+        if (!witnesses.length)
+          witnessHint = 'No eligible independent pharmacist is available to witness this dispatch.';
+      } else {
+        witnessHint = 'A pharmacist with dispensing access must dispatch controlled stock.';
+      }
+      if (selfApproval)
+        witnessHint = witnesses.length
+          ? 'Confirm with your own credential.'
+          : 'Your approval credential is unavailable. Check your approval settings.';
+    } catch {
+      witnessHint =
+        'Approval credentials could not be loaded. Reload this return before continuing.';
+    }
+  }
+  const witnessLabel = `${selfApproval ? 'Your' : 'Witness'} ${credentialKind === 'PIN' ? 'PIN' : 'approval code'}`;
   // The credit position across the branch, kept as two separately sourced
   // numbers rather than one that has been overwritten.
   const expectedMinor = returns
@@ -250,16 +369,31 @@ export default async function PharmacyReturnsPage({
           purchaseReturnId,
         });
         message = 'Return submitted. The quantity is reserved and can no longer be sold.';
-      } else if (action === 'dispatch') {
+      } else if (action === 'dispatch' || action === 'record-late') {
         await outcome.write(actionCaller.dispatchPurchaseReturn)({
           branchId: branch,
           purchaseReturnId,
+          controlledWitness: optionalField(form, 'witnessStaffProfileId')
+            ? {
+                staffProfileId: field(form, 'witnessStaffProfileId'),
+                pin: field(form, 'witnessPin'),
+              }
+            : undefined,
+          ...(optionalField(form, 'approvalReason')
+            ? { approvalReason: field(form, 'approvalReason') }
+            : {}),
+          ...(action === 'record-late'
+            ? { recordLateLineId: field(form, 'recordLateLineId') }
+            : {}),
           // The reservation is already unique per return, so the document's own
           // id is a stable idempotency key: a retried dispatch cannot post the
           // movements twice.
           idempotencyKey: `return-dispatch:${purchaseReturnId}`,
         });
-        message = 'Return dispatched. The stock has left and the reservation is released.';
+        message =
+          action === 'record-late'
+            ? 'Late register entry recorded for the original dispatch.'
+            : 'Return dispatched. The stock has left and the reservation is released.';
       } else if (action === 'debit') {
         await outcome.write(actionCaller.issueDebitNote)({
           branchId: branch,
@@ -347,7 +481,88 @@ export default async function PharmacyReturnsPage({
   }
 
   return (
-    <Frame branch={scope} notice={notice}>
+    <Frame brandMix={brandMix} assignedOnly={assignedOnly} branch={scope} notice={notice}>
+      {legacy && (
+        <SectionCard
+          title="Controlled stock sent back to a supplier before the register recorded returns"
+          titleLevel={2}
+        >
+          {legacy.rows.length === 0 ? (
+            <p>No unrecorded controlled supplier returns on this page.</p>
+          ) : (
+            <ul className="divide-y divide-border-subtle">
+              {legacy.rows.map((line) => (
+                <li key={line.lineId} className="space-y-2 py-3">
+                  <p className="text-sm text-text-body">
+                    Batch {line.batch ?? 'not recorded'} · {units(line.quantity)} · {line.supplier}
+                  </p>
+                  <p className="text-sm text-text-muted">
+                    Sent by {line.sender} on{' '}
+                    {dateTime(line.dispatchedAt, ctx.organization?.timezone)}
+                  </p>
+                  {lateLine?.lineId === line.lineId ? (
+                    <PurchasingActionForm
+                      operation={{ resource: 'return-line:' + line.lineId, action: 'record-late' }}
+                      action={advanceReturn}
+                      className="space-y-3"
+                    >
+                      <input type="hidden" name="branchId" value={branchId} />
+                      <input type="hidden" name="action" value="record-late" />
+                      <input type="hidden" name="purchaseReturnId" value={line.purchaseReturnId} />
+                      <input type="hidden" name="recordLateLineId" value={line.lineId} />
+                      <p className="text-sm text-text-body">
+                        This entry will be dated today and linked to the original dispatch. Stock
+                        has already moved.
+                      </p>
+                      <DispatchWitnessFields
+                        selfApproval={selfApproval}
+                        witnesses={witnesses}
+                        witnessLabel={witnessLabel}
+                        witnessHint={witnessHint}
+                        notice={notice}
+                      />
+                      <SubmitButton disabled={witnesses.length === 0}>
+                        Record late entry
+                      </SubmitButton>
+                    </PurchasingActionForm>
+                  ) : (
+                    <a
+                      className="inline-flex min-h-11 items-center text-sm underline"
+                      href={
+                        ROUTE +
+                        '?' +
+                        new URLSearchParams({
+                          branch: branchId,
+                          legacyLine: line.lineId,
+                          ...(param(query, 'afterLegacy')
+                            ? { afterLegacy: param(query, 'afterLegacy')! }
+                            : {}),
+                        })
+                      }
+                    >
+                      Review late entry
+                    </a>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          {legacy.next && (
+            <a
+              className="text-sm underline"
+              href={
+                ROUTE +
+                '?branch=' +
+                encodeURIComponent(branchId) +
+                '&afterLegacy=' +
+                encodeURIComponent(legacy.next)
+              }
+            >
+              Next returns
+            </a>
+          )}
+        </SectionCard>
+      )}
       <div className="grid gap-6 sm:grid-cols-4">
         <Stat label="Expected credit" value={money(expectedMinor)} sub="Frozen at issue" />
         <Stat label="Received credit" value={money(receivedMinor)} sub="Allocated from suppliers" />
@@ -361,6 +576,7 @@ export default async function PharmacyReturnsPage({
       </div>
 
       <FollowUpQueue
+        timeZone={ctx.organization?.timezone}
         branchId={branchId}
         queue={supplierCreditFollowUp({
           scope: { organizationId: ctx.entitlements.organizationId, branchId },
@@ -373,11 +589,17 @@ export default async function PharmacyReturnsPage({
       />
 
       {/* ── the near-expiry board's return windows ─────────────────────────── */}
-      <SectionCard eyebrow="PUR-06" title="Return windows" titleLevel={2}>
+      <SectionCard eyebrow="Returns" title="Return windows" titleLevel={2}>
         {closingSoon.length === 0 ? (
           <EmptyState
-            title="No return window is closing"
-            detail="Every open return and claim at this branch still has more than a week of its supplier window left. A window that closes before dispatch cannot be credited, so this board leads with the deadline rather than the document."
+            title={
+              returns.length === 0 ? 'No returns or claims to check' : 'No return window is closing'
+            }
+            detail={
+              returns.length === 0
+                ? 'There is no open return or claim at this branch, so no supplier window is being tracked. This is not an all-clear; raise a return or claim and its deadline will appear here.'
+                : 'Every open return and claim at this branch still has more than a week of its supplier window left. A window that closes before dispatch cannot be credited, so this board leads with the deadline rather than the document.'
+            }
           />
         ) : (
           <ul className="space-y-2">
@@ -400,10 +622,13 @@ export default async function PharmacyReturnsPage({
                     .filter((line) => line.windowState !== 'OPEN')
                     .map((line) => (
                       <li className="text-xs text-text-muted" key={line.id}>
-                        {line.lot.batch.medicine.productName} · batch {line.lot.batch.batchNumber} ·{' '}
+                        {line.lot.batch.medicine.productName} ·{' '}
+                        {batchPhrase(line.lot.batch.batchNumber, 'batch')} ·{' '}
                         {line.windowState === 'CLOSED'
-                          ? `window closed ${Math.abs(line.daysToWindowEnd)} days ago — this line can no longer be dispatched for credit`
-                          : `window closes in ${line.daysToWindowEnd} days (${dateOnly(line.returnWindowEndsAt)})`}
+                          ? `window closed ${Math.abs(line.daysToWindowEnd)} day${line.daysToWindowEnd === -1 ? '' : 's'} ago — this line can no longer be dispatched for credit`
+                          : line.daysToWindowEnd === 0
+                            ? `window closes today (${dateOnly(line.returnWindowEndsAt)})`
+                            : `window closes in ${line.daysToWindowEnd} day${line.daysToWindowEnd === 1 ? '' : 's'} (${dateOnly(line.returnWindowEndsAt)})`}
                       </li>
                     ))}
                 </ul>
@@ -414,7 +639,11 @@ export default async function PharmacyReturnsPage({
       </SectionCard>
 
       <div className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,5fr)_minmax(0,11fr)] xl:items-start">
-        <SectionCard eyebrow="PUR-06" title={`Returns & claims (${returns.length})`} titleLevel={2}>
+        <SectionCard
+          eyebrow="Returns"
+          title={`Returns & claims (${returns.length})`}
+          titleLevel={2}
+        >
           {returns.length === 0 ? (
             <EmptyState
               title="Nothing is going back to a supplier"
@@ -457,8 +686,13 @@ export default async function PharmacyReturnsPage({
               branchId={branchId}
               credits={credits}
               notice={notice}
+              timeZone={ctx.organization?.timezone}
               onAdvance={advanceReturn}
               onAllocate={allocateCredit}
+              selfApproval={selfApproval}
+              witnesses={dispatchWitness ? witnesses : null}
+              witnessHint={witnessHint}
+              witnessLabel={witnessLabel}
               purchaseReturn={selected}
             />
           ) : (
@@ -470,7 +704,7 @@ export default async function PharmacyReturnsPage({
             </SectionCard>
           )}
 
-          <SectionCard eyebrow="PUR-06" title="Raise a return or expiry claim" titleLevel={2}>
+          <SectionCard eyebrow="Returns" title="Raise a return or expiry claim" titleLevel={2}>
             {lots.length === 0 ? (
               <EmptyState
                 title="No available stock to return"
@@ -528,7 +762,7 @@ export default async function PharmacyReturnsPage({
                         notice={notice}
                         options={lots.map((balance) => ({
                           value: `${balance.lot.id}|${balance.location.id}`,
-                          label: `${balance.lot.batch.medicine.productName} · batch ${balance.lot.batch.batchNumber} · expires ${dateOnly(balance.lot.batch.expiresAt)} · ${balance.onHandUnits} available in ${balance.location.name}`,
+                          label: `${balance.lot.batch.medicine.productName} · ${batchPhrase(balance.lot.batch.batchNumber, 'batch')} · ${formatLotExpiry(balance.lot.batch.expiresAt, (value) => `expires ${dateOnly(value)}`)} · ${balance.onHandUnits} available in ${balance.location.name}`,
                         }))}
                         placeholder="Skip this line"
                       />
@@ -572,7 +806,7 @@ export default async function PharmacyReturnsPage({
             )}
           </SectionCard>
 
-          <SectionCard eyebrow="PUR-06" title="Supplier credit" titleLevel={2}>
+          <SectionCard eyebrow="Returns" title="Supplier credit" titleLevel={2}>
             <PurchasingActionForm
               operation={{ resource: `credit:new:${branchId}`, action: 'record' }}
               action={recordCredit}
@@ -604,7 +838,7 @@ export default async function PharmacyReturnsPage({
                 required
               />
               <TextField
-                defaultValue={today()}
+                defaultValue={today(ctx.organization?.timezone)}
                 label="Received on"
                 name="receivedAt"
                 notice={notice}
@@ -695,10 +929,15 @@ export default async function PharmacyReturnsPage({
 // ---------------------------------------------------------------------------
 
 function Frame({
+  brandMix = false,
+  assignedOnly = false,
   branch,
   notice,
   children,
 }: {
+  brandMix?: boolean;
+  /** The workspace has more active branches than the operator is assigned to. */
+  assignedOnly?: boolean;
   branch?: ReturnType<typeof resolveBranch>;
   notice: Notice | null;
   children: React.ReactNode;
@@ -706,13 +945,17 @@ function Frame({
   return (
     <PurchasingOutcomeScope>
       <PurchasingHeader heading={HEADING} description={DESCRIPTION} />
-      <PurchasingTabs active={ROUTE} />
+      <PurchasingTabs active={ROUTE} brandMix={brandMix} />
       {branch?.kind === 'resolved' ? (
         <div className="flex flex-wrap items-end justify-between gap-3">
           <p className="text-sm text-text-muted">
             Returning from{' '}
             <span className="font-medium text-text-strong">{branch.branch.name}</span>
-            {branch.implicit ? ' — the only active branch in this workspace.' : '.'}
+            {branch.implicit
+              ? assignedOnly
+                ? ' — the only branch you are assigned to.'
+                : ' — the only active branch in this workspace.'
+              : '.'}
           </p>
           <BranchPicker branches={branch.branches} route={ROUTE} selected={branch.branch.id} />
         </div>
@@ -724,14 +967,81 @@ function Frame({
   );
 }
 
+function DispatchWitnessFields({
+  selfApproval,
+  witnesses,
+  witnessLabel,
+  witnessHint,
+  notice,
+}: {
+  selfApproval: 'late' | 'solo' | null;
+  witnesses: { id: string; name: string }[];
+  witnessLabel: string;
+  witnessHint: string;
+  notice: Notice | null;
+}) {
+  return (
+    <div className="grid w-full gap-3 sm:grid-cols-2">
+      {selfApproval ? (
+        <>
+          <input type="hidden" name="witnessStaffProfileId" value={witnesses[0]?.id ?? ''} />
+          <p className="text-sm text-text-body">
+            {selfApproval === 'late' ? 'Recorded late, no witness' : 'No second person available'}
+          </p>
+          {!witnesses.length && <p className="text-sm text-text-muted">{witnessHint}</p>}
+          <TextAreaField
+            name="approvalReason"
+            label={
+              selfApproval === 'late'
+                ? 'Reason for recording late'
+                : 'Reason for sending without a second person'
+            }
+            notice={notice}
+            required
+          />
+        </>
+      ) : (
+        <SelectField
+          label="Dispatch witness"
+          name="witnessStaffProfileId"
+          notice={notice}
+          placeholder="Select a pharmacist"
+          emptyHint={witnessHint}
+          hint={witnessHint}
+          options={witnesses.map(({ id, name }) => ({ value: id, label: name }))}
+          required
+        />
+      )}
+      <TextField
+        label={witnessLabel}
+        name="witnessPin"
+        notice={notice}
+        type="password"
+        inputMode="numeric"
+        autoComplete="off"
+        required
+      />
+    </div>
+  );
+}
+
 function ReturnDetail({
+  selfApproval,
+  witnesses,
+  witnessHint,
+  witnessLabel,
   purchaseReturn,
   credits,
   branchId,
   notice,
+  timeZone,
   onAdvance,
   onAllocate,
 }: {
+  selfApproval: 'late' | 'solo' | null;
+  witnesses: { id: string; name: string }[] | null;
+  witnessHint: string;
+  witnessLabel: string;
   purchaseReturn: PurchaseReturnDetail;
   credits: {
     id: string;
@@ -741,6 +1051,7 @@ function ReturnDetail({
   }[];
   branchId: string;
   notice: Notice | null;
+  timeZone?: string | null;
   onAdvance: (form: FormData) => Promise<string>;
   onAllocate: (form: FormData) => Promise<string>;
 }) {
@@ -754,7 +1065,7 @@ function ReturnDetail({
 
   return (
     <SectionCard
-      eyebrow="PUR-06"
+      eyebrow="Supplier return"
       title={purchaseReturn.reference}
       titleLevel={2}
       actions={<StatusPill status={purchaseReturn.status} />}
@@ -762,9 +1073,9 @@ function ReturnDetail({
       <p className="text-sm text-text-muted">
         {purchaseReturn.supplier.name} ·{' '}
         {purchaseReturn.kind === 'EXPIRY_CLAIM' ? 'Expiry claim' : 'Purchase return'} · raised{' '}
-        {dateOnly(purchaseReturn.createdAt)}
+        {formatWorkspaceDate(purchaseReturn.createdAt, timeZone)}
         {purchaseReturn.dispatchedAt
-          ? ` · dispatched ${dateOnly(purchaseReturn.dispatchedAt)}`
+          ? ` · dispatched ${formatWorkspaceDate(purchaseReturn.dispatchedAt, timeZone)}`
           : ''}
       </p>
 
@@ -787,12 +1098,15 @@ function ReturnDetail({
                 label={
                   line.windowState === 'CLOSED'
                     ? `Window closed ${Math.abs(line.daysToWindowEnd)}d ago`
-                    : `Window ${line.daysToWindowEnd}d left`
+                    : line.daysToWindowEnd === 0
+                      ? 'Window closes today'
+                      : `Window ${line.daysToWindowEnd}d left`
                 }
               />
             </div>
             <p className="mt-1 text-xs text-text-muted">
-              Batch {line.lot.batch.batchNumber} · expires {dateOnly(line.lot.batch.expiresAt)} ·{' '}
+              {batchPhrase(line.lot.batch.batchNumber)} ·{' '}
+              {formatLotExpiry(line.lot.batch.expiresAt, (value) => `expires ${dateOnly(value)}`)} ·{' '}
               {units(line.quantityUnits)} from {line.location.name} · expects{' '}
               {money(line.expectedCreditMinor)} · {line.reason}
             </p>
@@ -819,7 +1133,7 @@ function ReturnDetail({
                   <StatusPill status={note.position.status} />
                 </div>
                 <p className="mt-1 text-xs text-text-muted">
-                  Issued {dateTime(note.issuedAt)} · expected{' '}
+                  Issued {dateTime(note.issuedAt, timeZone)} · expected{' '}
                   {money(note.position.expectedCreditMinor)} · received{' '}
                   {money(note.position.receivedCreditMinor)} · outstanding{' '}
                   {money(note.position.outstandingMinor)}
@@ -893,7 +1207,16 @@ function ReturnDetail({
               <input name="branchId" type="hidden" value={branchId} />
               <input name="purchaseReturnId" type="hidden" value={purchaseReturn.id} />
               <input name="action" type="hidden" value="dispatch" />
-              <SubmitButton>Dispatch to supplier</SubmitButton>
+              {witnesses && (
+                <DispatchWitnessFields
+                  selfApproval={selfApproval}
+                  witnesses={witnesses}
+                  witnessLabel={witnessLabel}
+                  witnessHint={witnessHint}
+                  notice={notice}
+                />
+              )}
+              <SubmitButton disabled={witnesses?.length === 0}>Dispatch to supplier</SubmitButton>
             </PurchasingActionForm>
           )
         ) : null}

@@ -1,3 +1,4 @@
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import type { Metadata } from 'next';
 import { TRPCError } from '@trpc/server';
 
@@ -95,7 +96,7 @@ export default async function HotelJourneyTemplatesPage({
           ? 'Choose another property'
           : 'Could not load the guest messages';
     return (
-      <main className="min-w-0 space-y-6">
+      <div className="min-w-0 space-y-6">
         <PageHeader eyebrow="Hospitality" heading="Guest messages" description={DESCRIPTION} />
         <SectionCard title={title} titleLevel={2}>
           <p className="text-sm text-text-muted">
@@ -136,13 +137,13 @@ export default async function HotelJourneyTemplatesPage({
             </a>
           ) : null}
         </SectionCard>
-      </main>
+      </div>
     );
   }
 
   if (view.kind === 'choices') {
     return (
-      <main className="min-w-0 space-y-6">
+      <div className="min-w-0 space-y-6">
         <PageHeader
           eyebrow="Hospitality"
           heading="Guest messages"
@@ -159,7 +160,7 @@ export default async function HotelJourneyTemplatesPage({
                 <label htmlFor="journey-property" className="block text-sm font-semibold">
                   Property
                 </label>
-                <select
+                <StudioSelect
                   id="journey-property"
                   name="branchId"
                   defaultValue=""
@@ -174,7 +175,7 @@ export default async function HotelJourneyTemplatesPage({
                       {property.name}
                     </option>
                   ))}
-                </select>
+                </StudioSelect>
               </div>
               <button type="submit" className={buttonVariants({ className: 'min-h-11' })}>
                 Open guest messages
@@ -188,12 +189,12 @@ export default async function HotelJourneyTemplatesPage({
             </p>
           )}
         </SectionCard>
-      </main>
+      </div>
     );
   }
 
   return (
-    <main className="min-w-0 space-y-6">
+    <div className="min-w-0 space-y-6">
       <PageHeader eyebrow="Hospitality" heading="Guest messages" description={DESCRIPTION} />
       <SectionCard title={view.propertyName} titleLevel={2}>
         <a
@@ -204,6 +205,6 @@ export default async function HotelJourneyTemplatesPage({
         </a>
       </SectionCard>
       <HotelJourneyTemplatesEditor initial={view.initial} selection={view.selection} />
-    </main>
+    </div>
   );
 }

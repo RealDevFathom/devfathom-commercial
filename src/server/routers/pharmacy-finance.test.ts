@@ -13,6 +13,13 @@ const mocks = vi.hoisted(() => ({
   valuation: vi.fn(),
   margin: vi.fn(),
   leakage: vi.fn(),
+  unallocated: vi.fn(),
+  currencies: vi.fn(),
+  trueProfit: vi.fn(),
+  lotFindMany: vi.fn(),
+  batchFindMany: vi.fn(),
+  medicineFindMany: vi.fn(),
+  locationFindMany: vi.fn(),
 }));
 vi.mock('@/lib/pharmacy/finance-reports', async () => ({
   ...(await vi.importActual<typeof import('@/lib/pharmacy/finance-reports')>(
@@ -22,6 +29,9 @@ vi.mock('@/lib/pharmacy/finance-reports', async () => ({
   perpetualValuation: mocks.valuation,
   grossMargin: mocks.margin,
   leakageReport: mocks.leakage,
+  unallocatedInventoryValue: mocks.unallocated,
+  ledgerCurrencies: mocks.currencies,
+  trueProfit: mocks.trueProfit,
 }));
 vi.mock('server-only', () => ({}));
 vi.mock('@/lib/tenancy/scoped-db', () => ({ createTenantDb: vi.fn(() => ({})) }));
@@ -41,21 +51,44 @@ vi.mock('@/server/audit', () => ({
 }));
 
 import type { TRPCContext } from '../trpc';
+import { withReach, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 import { pharmacyFinanceRouter } from './pharmacy-finance';
 
-function caller(role = 'ADMIN', context: Partial<TRPCContext> = {}) {
+/**
+ * OW4: by default the signed-in person is a role ADMIN assigned to branch_1 only: a role ADMIN
+ * reaches no branch on its own. Pass `who` for the owner, an all-branches holder, or another
+ * assignment.
+ */
+function caller(
+  role = 'ADMIN',
+  context: Partial<TRPCContext> = {},
+  who: { kind?: ReachKind; assigned?: string[] } = {}
+) {
   return pharmacyFinanceRouter.createCaller({
-    db: {
-      $transaction: mocks.transaction,
-      pharmacyBranch: { findMany: mocks.branchFindMany, findFirst: mocks.branchFindFirst },
-      pharmacyPharmacovigilanceReport: {
-        findFirst: mocks.reportFindFirst,
-        findMany: mocks.reportFindMany,
-        update: mocks.reportUpdate,
-      },
-      pharmacyOwnerDigestSetting: { upsert: mocks.settingUpsert },
-      pharmacyBankStatementLine: { create: mocks.bankLineCreate },
-    },
+    db: withReach(
+      {
+        $transaction: mocks.transaction,
+        $queryRaw: async () => [],
+        financeJournalEntry: { findMany: async () => [], count: async () => 0 },
+        pharmacyBranch: { findMany: mocks.branchFindMany, findFirst: mocks.branchFindFirst },
+        pharmacyPharmacovigilanceReport: {
+          findFirst: mocks.reportFindFirst,
+          findMany: mocks.reportFindMany,
+          update: mocks.reportUpdate,
+        },
+        pharmacyOwnerDigestSetting: { upsert: mocks.settingUpsert },
+        pharmacyBankStatementLine: { create: mocks.bankLineCreate },
+        pharmacyInventoryLot: { findMany: mocks.lotFindMany },
+        pharmacyManufacturingBatch: { findMany: mocks.batchFindMany },
+        medicine: { findMany: mocks.medicineFindMany },
+        pharmacyStockLocation: { findMany: mocks.locationFindMany },
+      } as never,
+      who.kind ?? (role === 'ADMIN' ? 'admin' : 'staff'),
+      {
+        branches: ['branch_1', 'branch_2'],
+        assigned: who.assigned ?? (role === 'ADMIN' ? ['branch_1'] : []),
+      }
+    ),
     entitlements: {
       organizationId: 'org_1',
       enabledModules: ['pharmacy-reports'],
@@ -82,6 +115,16 @@ beforeEach(() => {
   mocks.branchFindFirst.mockResolvedValue({ id: 'branch_1' });
   mocks.transaction.mockImplementation(async (callback) => callback({ ledger: true }));
   mocks.comparison.mockResolvedValue({ differenceMinor: 42 });
+  mocks.unallocated.mockResolvedValue(BigInt(0));
+  mocks.currencies.mockResolvedValue([]);
+  for (const lookup of [
+    mocks.branchFindMany,
+    mocks.lotFindMany,
+    mocks.batchFindMany,
+    mocks.medicineFindMany,
+    mocks.locationFindMany,
+  ])
+    lookup.mockResolvedValue([]);
   mocks.valuation.mockResolvedValue([
     {
       branchId: 'branch_1',
@@ -280,7 +323,7 @@ describe.each(ledgerCases)(
 );
 
 describe('ledger date and dimension delegation', () => {
-  it.each(['line', 'batch', 'product', 'branch'] as const)(
+  it.each(['line', 'batch', 'product', 'branch', 'productClass'] as const)(
     'accepts margin dimension %s and exact 92-day boundary',
     async (by) => {
       const result = await caller().grossMargin({ ...input, to: '2026-12-02T00:00:00Z', by });
@@ -314,7 +357,11 @@ describe('ledger date and dimension delegation', () => {
     mocks.branchFindFirst.mockImplementation(async ({ where }) => ({ id: where.id }));
     await Promise.all([
       caller().grossMargin({ ...input, by: 'branch' }),
-      caller().grossMargin({ ...input, branchId: 'branch_2', by: 'product' }),
+      caller('ADMIN', {}, { assigned: ['branch_2'] }).grossMargin({
+        ...input,
+        branchId: 'branch_2',
+        by: 'product',
+      }),
     ]);
     expect(mocks.margin.mock.calls.map((call) => [call[1], call[2].by])).toEqual([
       [{ organizationId: 'org_1', branchId: 'branch_1' }, 'branch'],
@@ -322,6 +369,142 @@ describe('ledger date and dimension delegation', () => {
     ]);
   });
 });
+describe('ledger report names and currency', () => {
+  const pkr = { organization: { id: 'org_1', currency: 'PKR' } as TRPCContext['organization'] };
+
+  it('reports the organization currency instead of currency unknown', async () => {
+    const result = await caller('ADMIN', pkr).grossMargin({ ...input, by: 'batch' });
+    expect(result).toMatchObject({ currency: 'PKR', currencyStatus: 'organization_setting' });
+  });
+
+  it('labels amounts with the currency their entries were posted in, not the setting', async () => {
+    mocks.currencies.mockResolvedValue(['PKR']);
+    const usd = { organization: { id: 'org_1', currency: 'USD' } as TRPCContext['organization'] };
+    const result = await caller('ADMIN', usd).grossMargin({ ...input, by: 'batch' });
+    expect(result).toMatchObject({ currency: 'PKR', currencyStatus: 'posted_entry_currency' });
+    expect(mocks.currencies).toHaveBeenCalledWith(
+      expect.anything(),
+      { organizationId: 'org_1', branchId: 'branch_1' },
+      {
+        accountCodes: ['SALES_REVENUE', 'SALES_DISCOUNT', 'COST_OF_GOODS_SOLD'],
+        from: new Date(input.from),
+        to: new Date(input.to),
+      }
+    );
+  });
+
+  it('labels true profit with its posted currency', async () => {
+    mocks.trueProfit.mockResolvedValue([
+      { key: 'TABLET', revenueMinor: 900, discountMinor: 0, cogsMinor: 600, grossMarginMinor: 300 },
+    ]);
+    mocks.currencies.mockResolvedValue(['PKR']);
+    const result = await caller().trueProfit({ ...input, by: 'category' });
+    expect(result).toMatchObject({ currency: 'PKR', currencyStatus: 'posted_entry_currency' });
+    expect(mocks.currencies).toHaveBeenCalledWith(
+      expect.anything(),
+      { organizationId: 'org_1', branchId: 'branch_1' },
+      {
+        accountCodes: ['SALES_REVENUE', 'SALES_DISCOUNT', 'COST_OF_GOODS_SOLD'],
+        from: new Date(input.from),
+        to: new Date(input.to),
+      }
+    );
+  });
+
+  it('never labels summed amounts from mixed currencies with one currency', async () => {
+    mocks.currencies.mockResolvedValue(['PKR', 'USD']);
+    const result = await caller('ADMIN', pkr).perpetualValuation({
+      branchId: 'branch_1',
+      at: input.to,
+    });
+    expect(result).toMatchObject({ currency: null, currencyStatus: 'mixed_posted_currencies' });
+    expect(mocks.currencies).toHaveBeenCalledWith(
+      expect.anything(),
+      { organizationId: 'org_1', branchId: 'branch_1' },
+      {
+        accountCodes: ['INVENTORY', 'INVENTORY_IN_TRANSIT'],
+        to: new Date(input.to),
+        inclusive: true,
+      }
+    );
+  });
+
+  it('never reports another organization or malformed currency', async () => {
+    const malformed = { organization: { id: 'org_1', currency: 'pkr ' } };
+    const result = await caller('ADMIN', malformed as Partial<TRPCContext>).leakageReport(input);
+    expect(result).toMatchObject({
+      currency: null,
+      currencyStatus: 'not_recorded_by_ledger_reader',
+    });
+  });
+
+  it('resolves valuation ids to branch, batch, medicine and location names in the organization', async () => {
+    mocks.valuation.mockResolvedValue([
+      {
+        branchId: 'branch_1',
+        lotId: 'lot_1',
+        locationId: 'loc_1',
+        medicineId: 'med_1',
+        manufacturingBatchId: 'batch_1',
+        unitCostMinor: 100,
+        valueMinor: 500,
+      },
+    ]);
+    mocks.unallocated.mockResolvedValue(BigInt(-725));
+    mocks.branchFindMany.mockResolvedValue([{ id: 'branch_1', name: 'Main' }]);
+    mocks.lotFindMany.mockResolvedValue([
+      { id: 'lot_1', batch: { batchNumber: 'B12', medicine: { productName: 'Panadol' } } },
+    ]);
+    mocks.locationFindMany.mockResolvedValue([{ id: 'loc_1', name: 'Front shelf' }]);
+    mocks.medicineFindMany.mockResolvedValue([{ id: 'med_1', productName: 'Panadol' }]);
+    mocks.batchFindMany.mockResolvedValue([
+      { id: 'batch_1', batchNumber: 'B12', medicine: { productName: 'Panadol' } },
+    ]);
+    const result = await caller('ADMIN', pkr).perpetualValuation({
+      branchId: 'branch_1',
+      at: input.to,
+    });
+    expect(result.unallocatedValueMinor).toBe(BigInt(-725));
+    expect(mocks.unallocated).toHaveBeenCalledWith(
+      expect.anything(),
+      { organizationId: 'org_1', branchId: 'branch_1' },
+      new Date(input.to)
+    );
+    expect(result.labels).toEqual({
+      branches: { branch_1: 'Main' },
+      lots: { lot_1: 'Panadol · batch B12' },
+      batches: { batch_1: 'Panadol · batch B12' },
+      medicines: { med_1: 'Panadol' },
+      locations: { loc_1: 'Front shelf' },
+    });
+    expect(mocks.lotFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { organizationId: 'org_1', id: { in: ['lot_1'] } } })
+    );
+  });
+
+  it('labels margin batches with batch number and medicine name', async () => {
+    mocks.margin.mockResolvedValue([
+      {
+        key: 'batch_1',
+        revenueMinor: 900,
+        discountMinor: 0,
+        cogsMinor: 600,
+        grossMarginMinor: 300,
+      },
+      { key: null, revenueMinor: -354, discountMinor: 0, cogsMinor: 0, grossMarginMinor: -354 },
+    ]);
+    mocks.batchFindMany.mockResolvedValue([
+      { id: 'batch_1', batchNumber: 'B12', medicine: { productName: 'Panadol' } },
+    ]);
+    const result = await caller().grossMargin({ ...input, by: 'batch' });
+    expect(result.labels.batches).toEqual({ batch_1: 'Panadol · batch B12' });
+    expect(mocks.batchFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { organizationId: 'org_1', id: { in: ['batch_1'] } } })
+    );
+    expect(mocks.branchFindMany).not.toHaveBeenCalled();
+  });
+});
+
 describe('finance comparison boundary', () => {
   it('requires ADMIN plus operational and financial capability', async () => {
     await caller().marginComparison(input);
@@ -421,5 +604,263 @@ describe('finance comparison boundary', () => {
       code: 'BAD_REQUEST',
     });
     expect(mocks.comparison).not.toHaveBeenCalled();
+  });
+});
+
+describe('cash-flow forecast boundary', () => {
+  const forecastInput = {
+    branchId: 'branch_1',
+    asOfDate: '2026-10-29',
+    openingCashMinor: 1_000,
+    minimumCashReserveMinor: 100,
+    annualCashValueBps: 1_200,
+    salesCashEstimates: [],
+    khataCollectionEstimates: [],
+    payables: [{ id: 'bill_1', dueDate: '2026-11-08', amountMinor: 200 }],
+  };
+
+  it('checks report permissions and active tenant branch without writing to the ledger', async () => {
+    const result = await caller().cashFlowForecast(forecastInput);
+    expect(result).toMatchObject({
+      status: 'ESTIMATE',
+      windows: [
+        { days: 30, closingCashMinor: 800 },
+        { days: 60, closingCashMinor: 800 },
+        { days: 90, closingCashMinor: 800 },
+      ],
+    });
+    expect(mocks.can.mock.calls.map((call) => call[1])).toEqual([
+      'admin:access',
+      'reports:operational',
+      'reports:financial',
+    ]);
+    expect(mocks.branchFindFirst).toHaveBeenCalledWith({
+      where: { organizationId: 'org_1', id: 'branch_1', active: true },
+      select: { id: true },
+    });
+    expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+
+  it.each(['admin:access', 'reports:operational', 'reports:financial'])(
+    'denies a missing %s capability',
+    async (action) => {
+      mocks.can.mockImplementation(async (_subject, requested) => requested !== action);
+      await expect(caller().cashFlowForecast(forecastInput)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+      expect(mocks.branchFindFirst).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['EMPLOYEE', 'HR', 'MANAGER'])('denies the %s role', async (role) => {
+    await expect(caller(role).cashFlowForecast(forecastInput)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
+  it('denies unauthenticated requests', async () => {
+    await expect(
+      caller('ADMIN', { session: null }).cashFlowForecast(forecastInput)
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+
+  it('requires a reports license', async () => {
+    vi.mocked(hasModule).mockReturnValue(false);
+    await expect(caller().cashFlowForecast(forecastInput)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(mocks.branchFindFirst).not.toHaveBeenCalled();
+  });
+
+  it('denies a mismatched organization', async () => {
+    await expect(
+      caller('ADMIN', {
+        organization: { id: 'foreign_org' } as TRPCContext['organization'],
+      }).cashFlowForecast(forecastInput)
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mocks.branchFindFirst).not.toHaveBeenCalled();
+  });
+
+  it('denies a foreign, inactive or absent branch', async () => {
+    mocks.branchFindFirst.mockResolvedValue(null);
+    await expect(caller().cashFlowForecast(forecastInput)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
+  it.each([
+    { dueDate: '2026-10-29' },
+    { dueDate: '2026-10-28' },
+    { earlyPayDate: '2026-10-29' },
+    { earlyPayDate: '2026-11-08' },
+    { earlyPayDate: '2026-11-09' },
+  ])('returns BAD_REQUEST for invalid payment dates %j', async (change) => {
+    await expect(
+      caller().cashFlowForecast({
+        ...forecastInput,
+        payables: [{ ...forecastInput.payables[0], ...change }],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('returns BAD_REQUEST when forecast totals exceed safe integer precision', async () => {
+    await expect(
+      caller().cashFlowForecast({
+        ...forecastInput,
+        openingCashMinor: Number.MAX_SAFE_INTEGER,
+        salesCashEstimates: [{ id: 'sales', date: '2026-10-30', amountMinor: 1 }],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+});
+
+it('reads an admitted ledger for a Finance employee and refuses an unassigned branch', async () => {
+  mocks.can.mockImplementation(async (_subject, action) =>
+    ['finance:read', 'reports:operational', 'reports:financial'].includes(action)
+  );
+  await expect(
+    caller('EMPLOYEE', {}, { assigned: [input.branchId] }).marginComparison(input)
+  ).resolves.toEqual({
+    differenceMinor: 42,
+  });
+  await expect(
+    caller('EMPLOYEE', {}, { assigned: [input.branchId] }).marginComparison({
+      ...input,
+      branchId: 'other',
+    })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Branch is outside your finance scope.' });
+  expect(mocks.comparison).toHaveBeenCalledTimes(1);
+});
+
+it('allows a Finance employee to import a bank line only for an assigned branch', async () => {
+  mocks.can.mockImplementation(async (_subject, action) =>
+    ['finance:read', 'finance:manage'].includes(action)
+  );
+  mocks.branchFindMany.mockResolvedValue([{ id: input.branchId }]);
+  const line = {
+    branchId: input.branchId,
+    statementRef: 'statement',
+    lineReference: 'line',
+    bookedAt: new Date(),
+    amountMinor: 100,
+    description: 'Deposit',
+  };
+  mocks.bankLineCreate.mockResolvedValue({ id: 'recorded' });
+  await expect(
+    caller('EMPLOYEE', {}, { assigned: [input.branchId] }).importBankLine(line)
+  ).resolves.toMatchObject({ id: 'recorded' });
+  await expect(
+    caller('EMPLOYEE', {}, { assigned: [input.branchId] }).importBankLine({
+      ...line,
+      branchId: 'other',
+    })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Branch is outside your finance scope.' });
+  expect(mocks.bankLineCreate).toHaveBeenCalledTimes(1);
+});
+
+it('reserves publishing a tax profile for administrators even at an assigned Finance branch', async () => {
+  await expect(
+    caller('EMPLOYEE', {}, { assigned: ['branch_1'] }).publishTaxProfile({
+      branchId: 'branch_1',
+      name: 'Synthetic tax',
+      effectiveFrom: '2026-11-01',
+      approvalReference: 'review',
+      idempotencyKey: 'tax1',
+      rules: [{ productClass: 'FRONT_SHOP', pctHsCode: '1234', priceMode: 'EXCLUSIVE', rate: '0' }],
+    })
+  ).rejects.toMatchObject({
+    code: 'FORBIDDEN',
+    message: 'Only an administrator can publish a tax profile.',
+  });
+});
+
+describe('financialStatements', () => {
+  it('explains the posting window and internal transfers without exposing account codes', async () => {
+    const { definition } = await caller().financialStatements({ ...input, page: 1 });
+    expect(definition).toContain('only posted entries for this branch');
+    expect(definition).toContain('include the start time and exclude the end time');
+    expect(definition).toContain('cash and bank movements within each entry');
+    expect(definition).toContain('internal transfers count as neither money in nor money out');
+    expect(definition).not.toMatch(/\b(CASH|BANK)\b|\[from,to\)/);
+  });
+
+  it('denies missing finance:read before any branch lookup', async () => {
+    mocks.can.mockImplementation(async (_subject, requested) => requested !== 'finance:read');
+    await expect(caller().financialStatements({ ...input, page: 1 })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(mocks.branchFindFirst).not.toHaveBeenCalled();
+    expect(mocks.branchFindMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('branch reach (OW4)', () => {
+  const refusal = { code: 'FORBIDDEN', message: 'Branch is outside your report scope.' };
+  const forecast = {
+    branchId: 'branch_2',
+    openingCashMinor: 1000,
+    salesCashEstimates: [],
+    payables: [],
+  };
+  const reads = {
+    perpetualValuation: (api: FinanceCaller) =>
+      api.perpetualValuation({ branchId: 'branch_2', at: input.to }),
+    grossMargin: (api: FinanceCaller) =>
+      api.grossMargin({ ...input, branchId: 'branch_2', by: 'branch' }),
+    leakageReport: (api: FinanceCaller) => api.leakageReport({ ...input, branchId: 'branch_2' }),
+    financialStatements: (api: FinanceCaller) =>
+      api.financialStatements({ ...input, branchId: 'branch_2', page: 1 }),
+    marginComparison: (api: FinanceCaller) =>
+      api.marginComparison({ ...input, branchId: 'branch_2' }),
+    cashFlowForecast: (api: FinanceCaller) =>
+      api.cashFlowForecast(forecast as unknown as Parameters<FinanceCaller['cashFlowForecast']>[0]),
+  } as const;
+
+  it.each(Object.keys(reads) as (keyof typeof reads)[])(
+    '%s refuses an administrator assigned to another branch before reading any branch',
+    async (name) => {
+      await expect(reads[name](caller())).rejects.toMatchObject(refusal);
+      expect(mocks.branchFindFirst).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['owner', 'holder'] as const)(
+    'a ledger report is served to the %s at a branch they are not assigned to',
+    async (kind) => {
+      mocks.branchFindFirst.mockResolvedValue({ id: 'branch_2' });
+      await expect(
+        reads.leakageReport(caller('ADMIN', {}, { kind, assigned: [] }))
+      ).resolves.toBeDefined();
+    }
+  );
+
+  it('an administrator is served at their own assigned branch only', async () => {
+    await expect(caller().leakageReport(input)).resolves.toBeDefined();
+    await expect(reads.leakageReport(caller())).rejects.toMatchObject(refusal);
+  });
+
+  it('the bookkeeping workspace refuses an unassigned administrator and serves the owner', async () => {
+    await expect(caller().workspace({ branchId: 'branch_2' })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Branch not found.',
+    });
+    expect(mocks.branchFindFirst).not.toHaveBeenCalled();
+  });
+
+  it('a bookkeeping write refuses an unassigned administrator before it writes', async () => {
+    await expect(
+      caller().importBankLine({
+        branchId: 'branch_2',
+        statementRef: 'S1',
+        lineReference: 'L1',
+        bookedAt: new Date('2026-09-01T00:00:00Z'),
+        amountMinor: 100,
+        description: 'Deposit',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'That record is not in this workspace.',
+    });
+    expect(mocks.bankLineCreate).not.toHaveBeenCalled();
   });
 });

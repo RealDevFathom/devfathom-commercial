@@ -1,7 +1,16 @@
+import {
+  isSoloOwner,
+  recordOwnerPinReauthentication,
+} from '@/lib/restaurant/owner-reauthentication';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
 import { readJson } from '@/lib/api-json';
+import { operatorHasCapability } from '@/lib/restaurant/operator-capability';
+import {
+  OPEN_ORDER_STATUSES,
+  requireOrderTakingCapability,
+} from '@/lib/restaurant/terminal-orders';
 import { rateLimit } from '@/lib/rate-limit';
 import {
   CoAuthorizationError,
@@ -10,14 +19,14 @@ import {
 import { recordTerminalOperatorAudit } from '@/lib/restaurant/terminal-audit';
 import { authenticateOperator, withTerminalAuth } from '@/lib/restaurant/terminal-auth';
 
-const bodySchema = z.object({
+const bodySchema = z.strictObject({
   approvingStaffProfileId: z.string().min(1),
   type: z.enum(['PIN', 'BADGE']),
   secret: z.string().min(1),
-  capability: z.string().min(1),
-  reason: z.string().min(1),
-  targetType: z.string().min(1).optional(),
-  targetId: z.string().min(1).optional(),
+  capability: z.literal('orders:void'),
+  reason: z.string().trim().min(1),
+  targetType: z.literal('Order'),
+  targetId: z.string().trim().min(1),
 });
 
 /**
@@ -28,7 +37,7 @@ const bodySchema = z.object({
  * ADDS their identity to the evidence record and never changes who is acting.
  * The record pins acting + approving staff, capability, target, reason, device
  * and terminal session, with a SERVER timestamp. A self-approval (approver ==
- * actor) is rejected by the L1 primitive.
+ * actor) requires a fresh PIN and server-verified sole-owner evidence.
  */
 export const POST = withTerminalAuth(async (ctx, request) => {
   const actingStaffProfileId = ctx.session.activeStaffProfileId;
@@ -48,8 +57,7 @@ export const POST = withTerminalAuth(async (ctx, request) => {
       { status: 400 }
     );
   }
-  const { approvingStaffProfileId, type, secret, capability, reason, targetType, targetId } =
-    parsed.data;
+  const { approvingStaffProfileId, type, secret, reason, targetId } = parsed.data;
 
   const burst = await rateLimit(
     `terminal:cred:${ctx.device.id}:${approvingStaffProfileId}`,
@@ -63,34 +71,53 @@ export const POST = withTerminalAuth(async (ctx, request) => {
     );
   }
 
-  // Validate the co-authorization invariants (distinct identities, etc.) BEFORE
-  // spending a bcrypt compare, so a self-approval fails fast and cheaply.
-  let record;
-  try {
-    record = buildCoAuthorizationRecord({
-      actingStaffProfileId,
-      approvingStaffProfileId,
-      capability,
-      reason,
-      targetType: targetType ?? null,
-      targetId: targetId ?? null,
-      deviceId: ctx.device.id,
-      terminalSessionId: ctx.session.id,
-    });
-  } catch (err) {
-    if (err instanceof CoAuthorizationError) {
-      return NextResponse.json({ error: err.message }, { status: 400 });
-    }
-    throw err;
-  }
-
   const now = new Date();
+  const actorRefusal = await requireOrderTakingCapability(ctx, actingStaffProfileId);
+  if (actorRefusal) return actorRefusal;
+  if (
+    actingStaffProfileId === approvingStaffProfileId &&
+    (type !== 'PIN' || !(await isSoloOwner(ctx.db, actingStaffProfileId, ctx.device.branchId)))
+  ) {
+    return NextResponse.json(
+      { error: 'A second approving operator is required.' },
+      { status: 400 }
+    );
+  }
+  if (
+    !(await operatorHasCapability(
+      ctx.db,
+      approvingStaffProfileId,
+      'coauth:approve',
+      now,
+      ctx.device.branchId
+    ))
+  ) {
+    return NextResponse.json({ error: 'Manager approval is unavailable.' }, { status: 403 });
+  }
+  // Resolve the same branch boundary as the void command before credential
+  // verification can emit approval evidence. Closed orders cannot be voided here.
+  const order = await ctx.db.restaurantOrder.findFirst({
+    where: {
+      id: targetId,
+      branchId: ctx.device.branchId,
+      status: { in: [...OPEN_ORDER_STATUSES] },
+    },
+    select: { id: true },
+  });
+  if (!order) return NextResponse.json({ error: 'Order unavailable.' }, { status: 404 });
+
   const auth = await authenticateOperator(ctx.db, {
     staffProfileId: approvingStaffProfileId,
     deviceId: ctx.device.id,
     type,
     secret,
+    branchId: ctx.device.branchId,
     now,
+    approval: {
+      action: 'restaurant.terminal.coAuthorize',
+      approverRight: 'coauth:approve',
+      requestedByStaffProfileId: actingStaffProfileId,
+    },
   });
   if (!auth.ok) {
     if (auth.reason === 'LOCKED') {
@@ -100,6 +127,30 @@ export const POST = withTerminalAuth(async (ctx, request) => {
       );
     }
     return NextResponse.json({ error: 'Invalid approving credential.' }, { status: 401 });
+  }
+
+  if (type === 'PIN')
+    await recordOwnerPinReauthentication(ctx.db, approvingStaffProfileId, ctx.device.branchId);
+
+  // Ordinary approval requires distinct identities. The sole-owner exception
+  // is available only after the PIN proof above has been verified on the server.
+  let record;
+  try {
+    record = buildCoAuthorizationRecord({
+      actingStaffProfileId,
+      approvingStaffProfileId,
+      capability: 'orders:void',
+      reason,
+      targetType: 'Order',
+      targetId: order.id,
+      deviceId: ctx.device.id,
+      terminalSessionId: ctx.session.id,
+    });
+  } catch (err) {
+    if (err instanceof CoAuthorizationError) {
+      return NextResponse.json({ error: err.message }, { status: 400 });
+    }
+    throw err;
   }
 
   const created = await ctx.db.restaurantCoAuthorization.create({ data: record });
@@ -116,6 +167,10 @@ export const POST = withTerminalAuth(async (ctx, request) => {
       approvingStaffProfileId: record.approvingStaffProfileId,
       capability: record.capability,
       reason: record.reason,
+      approvalMode:
+        record.actingStaffProfileId === record.approvingStaffProfileId
+          ? 'OWNER_PIN_REAUTHENTICATION'
+          : 'SECOND_OPERATOR',
     },
   });
   return NextResponse.json(

@@ -1,3 +1,4 @@
+import { selectFieldControl } from '@/lib/testing/select-field';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -19,16 +20,21 @@ function mutationFor(key: string) {
 }
 
 vi.mock('next-auth/react', () => ({
-  useSession: () => ({ status: 'unauthenticated', data: null }),
+  useSession: () => ({
+    status: 'authenticated',
+    data: { user: { id: 'other_admin', role: 'ADMIN', organizationId: 'org_ph' } },
+  }),
 }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    approvalAuthenticator: { mode: { useQuery: () => ({ data: { required: false } }) } },
     useUtils: () => ({ organizationAdmin: { overview: { invalidate: vi.fn() } } }),
     organizationAdmin: new Proxy(
       {},
       {
         get: (_target, key: string) => {
+          if (key === 'askFathomSettings') return { useQuery: () => ({ data: undefined }) };
           if (key === 'overview') {
             return {
               useQuery: () => ({ data: overviewData.current, isLoading: false, error: null }),
@@ -41,7 +47,24 @@ vi.mock('@/lib/trpc', () => ({
   },
 }));
 
+vi.mock('../team/team-content', () => ({
+  AddMemberModal: ({ onClose, onInvited }: { onClose: () => void; onInvited?: () => void }) => (
+    <div role="dialog" aria-label="Add Team Member">
+      <button type="button" onClick={onInvited}>
+        Simulate invite sent
+      </button>
+      <button type="button" onClick={onClose}>
+        Close invite
+      </button>
+    </div>
+  ),
+}));
+
 import { OrganizationAdminContent } from './organization-admin-content';
+
+function useVertical(vertical: string) {
+  (overviewData.current as { organization: { vertical: string } }).organization.vertical = vertical;
+}
 
 const PHARMACY_DEPARTMENTS = [
   { id: 'd1', key: 'COUNTER', name: 'Counter' },
@@ -83,6 +106,15 @@ beforeEach(() => {
           permissions: [],
           _count: { users: 0 },
         },
+        {
+          id: 'role_goods_in',
+          key: 'goods-in',
+          name: 'Goods-in',
+          description: 'Receive pharmacy deliveries',
+          isSystem: false,
+          permissions: [{ capability: 'pharmacy.procurement', effect: 'ALLOW' }],
+          _count: { users: 0 },
+        },
       ],
       users: [
         {
@@ -110,21 +142,57 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('organization people and access — staff onboarding', () => {
-  it('offers an add-staff form with the organization pharmacy departments', () => {
+  it('keeps the page heading when organization data is unavailable', () => {
+    overviewData.current = undefined;
+    render(<OrganizationAdminContent />);
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
+      'Organization administration'
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('grant you organization access');
+  });
+
+  it('uses singular seat copy when the license limit is one', () => {
+    const data = overviewData.current as { entitlements: { seatLimit: number } };
+    data.entitlements.seatLimit = 1;
+
+    render(<OrganizationAdminContent />);
+
+    expect(screen.getByText('1 of 1 licensed seat is currently occupied.')).toBeInTheDocument();
+  });
+
+  it('keeps plural seat copy when the license limit is greater than one', () => {
+    render(<OrganizationAdminContent />);
+
+    expect(screen.getByText('1 of 10 licensed seats is currently occupied.')).toBeInTheDocument();
+  });
+
+  it('offers an add-staff form with the organization departments outside pharmacy', () => {
+    useVertical('AGENCY');
     render(<OrganizationAdminContent />);
 
     const form = screen.getByRole('form', { name: 'Add staff member' });
-    const options = [...within(form).getByLabelText('Department').querySelectorAll('option')].map(
-      (option) => option.textContent
-    );
+    const options = [
+      ...selectFieldControl(
+        within(form).getByLabelText('Department', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ).querySelectorAll('option'),
+    ].map((option) => option.textContent);
     expect(options).toEqual(['Counter', 'Dispensary', 'Store']);
     // The agency vocabulary from before is gone.
     expect(options).not.toContain('Engineering');
     // The pharmacy role template is attachable to the new member.
-    expect(within(form).getByLabelText('Role template')).toHaveTextContent('Cashier');
+    expect(
+      selectFieldControl(
+        within(form).getByLabelText('Role template', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      )
+    ).toHaveTextContent('Cashier');
   });
 
-  it('adds a cashier scoped to the pharmacy department and role template', () => {
+  it('adds a member scoped to the department, role template and branches outside pharmacy', () => {
+    useVertical('AGENCY');
     render(<OrganizationAdminContent />);
     const form = screen.getByRole('form', { name: 'Add staff member' });
 
@@ -133,12 +201,26 @@ describe('organization people and access — staff onboarding', () => {
       target: { value: 'ayesha@qa-clifton.test' },
     });
     fireEvent.change(within(form).getByLabelText('Title'), { target: { value: 'Cashier' } });
-    fireEvent.change(within(form).getByLabelText('Department'), {
-      target: { value: 'DISPENSARY' },
-    });
-    fireEvent.change(within(form).getByLabelText('Role template'), {
-      target: { value: 'role_cashier' },
-    });
+    fireEvent.change(
+      selectFieldControl(
+        within(form).getByLabelText('Department', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      {
+        target: { value: 'DISPENSARY' },
+      }
+    );
+    fireEvent.change(
+      selectFieldControl(
+        within(form).getByLabelText('Role template', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      {
+        target: { value: 'role_cashier' },
+      }
+    );
     fireEvent.change(within(form).getByLabelText('Temporary password'), {
       target: { value: 'temporary-123456' },
     });
@@ -163,12 +245,63 @@ describe('organization people and access — staff onboarding', () => {
   it('files the existing member under a pharmacy department, not an agency one', () => {
     render(<OrganizationAdminContent />);
 
-    const memberDepartment = screen.getAllByLabelText('Department')[1]!;
-    const options = [...memberDepartment.querySelectorAll('option')].map((o) => o.textContent);
+    // Pharmacy staff join by invite, so the member's edit form holds the only selector.
+    const departments = screen.getAllByLabelText('Department', {
+      selector: ':not([data-select-field-native][aria-hidden="true"])',
+    });
+    const memberDepartment = departments[departments.length - 1]!;
+    const options = [...selectFieldControl(memberDepartment).querySelectorAll('option')].map(
+      (o) => o.textContent
+    );
     expect(options).toEqual(['Counter', 'Dispensary', 'Store']);
   });
 
+  it('restores server-confirmed access when a Goods-in grant is refused', () => {
+    render(<OrganizationAdminContent />);
+
+    const access = screen.getByLabelText('Custom role', {
+      selector: ':not([data-select-field-native][aria-hidden="true"])',
+    });
+    fireEvent.change(selectFieldControl(access), { target: { value: 'role_goods_in' } });
+    fireEvent.submit(access.closest('form')!);
+
+    expect(mutationFor('updateMember').mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ organizationRoleId: 'role_goods_in' }),
+      expect.objectContaining({ onError: expect.any(Function) })
+    );
+    mutationFor('updateMember').mutate.mock.calls[0]![1].onError();
+
+    expect(selectFieldControl(access)).toHaveValue('');
+  });
+
+  it('removes a displayed Goods-in grant when refreshed access no longer allows it', () => {
+    const data = overviewData.current as {
+      organization: { users: Array<{ organizationRoleId: string | null }> };
+    };
+    data.organization.users[0]!.organizationRoleId = 'role_goods_in';
+    const view = render(<OrganizationAdminContent />);
+    expect(
+      selectFieldControl(
+        screen.getByLabelText('Custom role', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      )
+    ).toHaveValue('role_goods_in');
+
+    data.organization.users[0]!.organizationRoleId = null;
+    view.rerender(<OrganizationAdminContent />);
+
+    expect(
+      selectFieldControl(
+        screen.getByLabelText('Custom role', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      )
+    ).toHaveValue('');
+  });
+
   it('shows the complete password policy when adding or resetting a staff password', () => {
+    useVertical('AGENCY');
     render(<OrganizationAdminContent />);
 
     expect(
@@ -179,6 +312,79 @@ describe('organization people and access — staff onboarding', () => {
     expect(
       screen.queryByText(/Minimum 12(?:-character password| characters)\./)
     ).not.toBeInTheDocument();
+  });
+});
+
+describe('organization people and access — pharmacy invites (#980)', () => {
+  it('replaces the temporary-password add-staff form with a pharmacy staff invite', () => {
+    render(<OrganizationAdminContent />);
+
+    expect(screen.queryByRole('form', { name: 'Add staff member' })).not.toBeInTheDocument();
+    const invite = screen.getByRole('group', { name: 'Invite pharmacy staff' });
+    expect(within(invite).queryByLabelText('Temporary password')).not.toBeInTheDocument();
+    expect(within(invite).getByRole('link', { name: 'pharmacy branches' })).toHaveAttribute(
+      'href',
+      '/pharmacy/settings/branches'
+    );
+    expect(mutationFor('createMember').mutate).not.toHaveBeenCalled();
+  });
+
+  it('opens the pharmacy invite dialog and closes it again', () => {
+    render(<OrganizationAdminContent />);
+
+    expect(screen.queryByRole('dialog', { name: 'Add Team Member' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Invite staff member' }));
+    expect(screen.getByRole('dialog', { name: 'Add Team Member' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Simulate invite sent' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close invite' }));
+    expect(screen.queryByRole('dialog', { name: 'Add Team Member' })).not.toBeInTheDocument();
+  });
+
+  it('labels base roles with pharmacy vocabulary while keeping the stored values', () => {
+    render(<OrganizationAdminContent />);
+
+    const role = screen.getByLabelText('System role', {
+      selector: ':not([data-select-field-native][aria-hidden="true"])',
+    });
+    const options = [...selectFieldControl(role).querySelectorAll('option')].map((o) => [
+      o.value,
+      o.textContent,
+    ]);
+    expect(options).toEqual([
+      ['ADMIN', 'Admin'],
+      ['HR', 'Manager'],
+      ['EMPLOYEE', 'Staff'],
+    ]);
+    expect(selectFieldControl(role)).toHaveValue('ADMIN');
+    fireEvent.submit(role.closest('form')!);
+    expect(mutationFor('updateMember').mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ role: 'ADMIN' }),
+      expect.any(Object)
+    );
+  });
+
+  it('keeps the existing base role labels outside pharmacy', () => {
+    useVertical('AGENCY');
+    render(<OrganizationAdminContent />);
+
+    const roles = screen.getAllByLabelText('System role', {
+      selector: ':not([data-select-field-native][aria-hidden="true"])',
+    });
+    const options = [
+      ...selectFieldControl(roles[roles.length - 1]!).querySelectorAll('option'),
+    ].map((o) => o.textContent);
+    expect(options).toEqual(['ADMIN', 'HR', 'EMPLOYEE']);
+  });
+
+  it('still lets the admin reset a pharmacy member password', () => {
+    render(<OrganizationAdminContent />);
+
+    expect(
+      screen.getAllByText(
+        /12–256 characters, with a lowercase letter, an uppercase letter and a digit\./
+      )
+    ).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Reset password' })).toBeInTheDocument();
   });
 });
 
@@ -198,4 +404,21 @@ it('limits the license ledger to workspace modules and explicit grants', () => {
   expect(within(ledger).getByText('Notes')).toBeInTheDocument();
   expect(within(ledger).queryByText('Restaurant Core')).not.toBeInTheDocument();
   expect(within(ledger).queryByText('HR')).not.toBeInTheDocument();
+});
+
+it('lets domain and SCIM controls fit narrow screens', () => {
+  render(<OrganizationAdminContent />);
+  const domainForm = screen.getByPlaceholderText('hub.example.com').closest('form');
+  const scimForm = screen.getByPlaceholderText('Directory sync').closest('form');
+  expect(domainForm).toHaveClass(
+    'grid-cols-[minmax(0,1fr)]',
+    'sm:grid-cols-[minmax(0,1fr)_120px_auto]'
+  );
+  expect(scimForm).toHaveClass('flex-col', 'sm:flex-row');
+});
+
+it('names the domain host and kind inputs for assistive technology (#1233)', () => {
+  render(<OrganizationAdminContent />);
+  expect(screen.getByRole('textbox', { name: 'Domain host' })).toHaveAttribute('name', 'host');
+  expect(screen.getByRole('textbox', { name: 'Domain kind' })).toHaveValue('APP');
 });

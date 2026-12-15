@@ -1,9 +1,12 @@
 'use client';
 
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
 export type RestaurantStaffOption = {
   id: string;
   displayName: string;
   role: string;
+  canSelfApprove?: boolean;
 };
 
 const selectClass =
@@ -48,7 +51,7 @@ export function RestaurantStaffSelect({
         : `Select ${label.toLowerCase()}`;
 
   return (
-    <select
+    <StudioSelect
       id={id}
       name={name}
       value={value}
@@ -71,6 +74,6 @@ export function RestaurantStaffSelect({
           {person.displayName} — {person.role}
         </option>
       ))}
-    </select>
+    </StudioSelect>
   );
 }

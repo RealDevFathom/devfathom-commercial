@@ -1,3 +1,4 @@
+import { selectFieldControl } from '@/lib/testing/select-field';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -38,6 +39,7 @@ const mocks = vi.hoisted(() => ({
   clockInMutate: vi.fn(),
   requestSwapMutate: vi.fn(),
   reviewSwapMutate: vi.fn(),
+  correctTimeMutate: vi.fn(),
   noop: vi.fn(),
   invalidate: vi.fn(),
 }));
@@ -95,7 +97,7 @@ vi.mock('@/lib/trpc', () => ({
       requestSwap: { useMutation: () => ({ mutate: mocks.requestSwapMutate, isPending: false }) },
       reviewSwap: { useMutation: () => ({ mutate: mocks.reviewSwapMutate, isPending: false }) },
       correctTime: {
-        useMutation: () => ({ mutate: mocks.noop, isPending: false, error: null }),
+        useMutation: () => ({ mutate: mocks.correctTimeMutate, isPending: false, error: null }),
       },
     },
     restaurantStaff: {
@@ -151,7 +153,14 @@ function renderConsole(value: EntitlementView = entitlements) {
 }
 
 function chooseBranch() {
-  fireEvent.change(screen.getByLabelText('Branch'), { target: { value: 'branch_1' } });
+  fireEvent.change(
+    selectFieldControl(
+      screen.getByLabelText('Branch', {
+        selector: ':not([data-select-field-native][aria-hidden="true"])',
+      })
+    ),
+    { target: { value: 'branch_1' } }
+  );
 }
 
 const SHIFT = {
@@ -284,6 +293,52 @@ describe('Restaurant roster console', () => {
     ).toBeInTheDocument();
   });
 
+  it('allows managers to repair attendance when both source punches are missing', () => {
+    mocks.roster.data = [SHIFT];
+    renderConsole();
+    chooseBranch();
+    const action = screen.getByRole('button', { name: 'Correct time' });
+    expect(action).toBeEnabled();
+    fireEvent.click(action);
+    expect(
+      screen.getByRole('option', { hidden: true, name: 'Add missing clock in' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('option', { hidden: true, name: 'Add missing clock out' })
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Corrected time'), {
+      target: { value: '2026-08-20T09:00' },
+    });
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Reader offline' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Append correction' }));
+    expect(mocks.correctTimeMutate).toHaveBeenCalledWith({
+      shiftId: 'shift_1',
+      branchId: 'branch_1',
+      kind: 'CLOCK_IN',
+      breakId: undefined,
+      correctedAt: new Date('2026-08-20T09:00:00Z'),
+      reason: 'Reader offline',
+    });
+  });
+
+  it('keeps completed late attendance visible as a warning for employees and managers', () => {
+    const late = {
+      ...SHIFT,
+      attendanceStatus: 'COMPLETE_LATE',
+      lateMinutes: 7,
+      clockedInAt: new Date('2026-08-20T09:07:00Z'),
+      clockedOutAt: new Date('2026-08-20T17:00:00Z'),
+    };
+    mocks.roster.data = [late];
+    mocks.mine.data.shifts = [late];
+    renderConsole();
+    chooseBranch();
+    for (const label of screen.getAllByText('COMPLETE LATE')) {
+      expect(label).toHaveAttribute('data-tone', 'warning');
+    }
+    expect(screen.getByText(/7 minutes after/)).toBeInTheDocument();
+  });
+
   it('confirms a cancellation and forwards the reason', () => {
     mocks.roster.data = [SHIFT];
     renderConsole();
@@ -321,9 +376,16 @@ describe('Restaurant roster console', () => {
       shifts: [SHIFT],
     };
     renderConsole();
-    fireEvent.change(screen.getByLabelText('Replacement employee'), {
-      target: { value: 'staff_2' },
-    });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Replacement employee', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      {
+        target: { value: 'staff_2' },
+      }
+    );
     fireEvent.click(screen.getByRole('button', { name: 'Request swap' }));
     expect(mocks.requestSwapMutate).toHaveBeenCalledWith(
       expect.objectContaining({

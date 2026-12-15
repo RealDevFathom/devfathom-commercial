@@ -48,19 +48,33 @@ function normalizeText(text: string): string {
     .trim();
 }
 
-const STOP_KEYWORDS = new Set([
-  'stop',
-  'stop all',
-  'stopall',
-  'unsubscribe',
-  'opt out',
-  'optout',
-  'band karo',
-  'band karein',
-  'بند',
-  'بند کریں',
-  'بند کرو',
-]);
+// Accept separated letters, Urdu marks, tatweel and invisible joiners for opt-outs
+// only. Keep the whole-message boundary and never broaden the opt-in grammar.
+function normalizeStop(text: string): string {
+  return text
+    .normalize('NFKD')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]|\u0640/gu, '');
+}
+
+const STOP_KEYWORDS = new Set(
+  [
+    'stop',
+    'stop all',
+    'stop please',
+    'unsubscribe',
+    'opt out',
+    'ruk jao',
+    'ruk jaao',
+    'رک جاؤ',
+    'band kar do',
+    'band karo',
+    'band karein',
+    'بند',
+    'بند کریں',
+    'بند کرو',
+  ].map(normalizeStop)
+);
 const START_KEYWORDS = new Set([
   'start',
   'subscribe',
@@ -72,9 +86,8 @@ const START_KEYWORDS = new Set([
 ]);
 
 export function consentKeyword(text: string): 'STOP' | 'START' | null {
-  const normalized = normalizeText(text);
-  if (STOP_KEYWORDS.has(normalized)) return 'STOP';
-  if (START_KEYWORDS.has(normalized)) return 'START';
+  if (STOP_KEYWORDS.has(normalizeStop(text))) return 'STOP';
+  if (START_KEYWORDS.has(normalizeText(text))) return 'START';
   return null;
 }
 
@@ -252,11 +265,12 @@ export const WHATSAPP_REPLIES = {
   optedIn:
     'You are now subscribed to WhatsApp messages from this pharmacy. Reply STOP at any time to opt out.\n' +
     'آپ نے واٹس ایپ پیغامات کی اجازت دے دی ہے۔ بند کرنے کے لیے STOP لکھیں۔',
-  confirmation(input: { reference: string; quantity: number; medicine: string; branch: string }) {
+  confirmation(input: { reference: string; quantity: number; branch: string }) {
     return (
-      `Order ${input.reference} received: ${input.quantity} x ${input.medicine} for collection at ${input.branch}. ` +
+      `Order ${input.reference} received: ${input.quantity} item(s) for collection at ${input.branch}. ` +
       'We will confirm when it is ready.\n' +
-      `آپ کا آرڈر ${input.reference} موصول ہو گیا ہے۔ تیار ہونے پر ہم آپ کو اطلاع دیں گے۔`
+      `آپ کا آرڈر ${input.reference} موصول ہو گیا ہے: ${input.quantity} آئٹم، ${input.branch} سے وصول کرنے کے لیے۔ ` +
+      'تیار ہونے پر ہم آپ کو اطلاع دیں گے۔'
     );
   },
 } as const;

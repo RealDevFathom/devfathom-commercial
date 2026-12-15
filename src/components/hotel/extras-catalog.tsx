@@ -1,5 +1,7 @@
 'use client';
 
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
 /**
  * PROP-05 — the extras and services catalog surface.
  *
@@ -126,6 +128,7 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
   const [view, setView] = useState<CatalogView>(initial);
   const [includeInactive, setIncludeInactive] = useState(false);
   const [editing, setEditing] = useState<CatalogItem | null>(null);
+  const [recurring, setRecurring] = useState('NONE');
   const [upsellable, setUpsellable] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saved, setSaved] = useState<string | null>(null);
@@ -137,10 +140,14 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
   const generation = useRef(0);
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; generation.current += 1; };
+    return () => {
+      mounted.current = false;
+      generation.current += 1;
+    };
   }, []);
   const errorCode = (error: unknown) => (error as { data?: { code?: string } } | null)?.data?.code;
-  const accessDenied = (error: unknown) => ['FORBIDDEN', 'UNAUTHORIZED'].includes(errorCode(error) ?? '');
+  const accessDenied = (error: unknown) =>
+    ['FORBIDDEN', 'UNAUTHORIZED'].includes(errorCode(error) ?? '');
 
   const utils = trpc.useUtils();
   const refresh = async (withInactive = includeInactive) => {
@@ -149,9 +156,14 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
     setRefreshing(true);
     setRefreshFailed(false);
     try {
-      const next = await utils.hotelProperty.extras.list.fetch({
-        branchId, includeInactive: withInactive, upsellableOnly: false,
-      }, { staleTime: 0 });
+      const next = await utils.hotelProperty.extras.list.fetch(
+        {
+          branchId,
+          includeInactive: withInactive,
+          upsellableOnly: false,
+        },
+        { staleTime: 0 }
+      );
       if (mounted.current && request === generation.current) setView(next);
     } catch (error) {
       if (!mounted.current || request !== generation.current) return;
@@ -167,16 +179,25 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
     if (accessDenied(error)) setUnavailable(true);
     const fields = validationErrors(error);
     setSaved(null);
-    setErrors(errorCode(error) === 'CONFLICT'
-      ? { form: 'This charge changed elsewhere. Your edits are kept. Cancel and reopen the refreshed charge to review the latest values.' }
-      : errorCode(error) === 'NOT_FOUND'
-        ? { form: 'This charge is no longer available. Refresh the catalog and choose a charge again.' }
-        : Object.keys(fields).length ? fields : { form: error.message });
+    setErrors(
+      errorCode(error) === 'CONFLICT'
+        ? {
+            form: 'This charge changed elsewhere. Your edits are kept. Cancel and reopen the refreshed charge to review the latest values.',
+          }
+        : errorCode(error) === 'NOT_FOUND'
+          ? {
+              form: 'This charge is no longer available. Refresh the catalog and choose a charge again.',
+            }
+          : Object.keys(fields).length
+            ? fields
+            : { form: error.message }
+    );
   };
 
   const startEditing = (extra: CatalogItem | null) => {
     setFormVersion((version) => version + 1);
     setEditing(extra);
+    setRecurring(extra?.recurring ?? 'NONE');
     setUpsellable(extra?.upsellable ?? false);
     setErrors({});
     setSaved(null);
@@ -247,12 +268,20 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
     else create.mutate(fields);
   };
 
-  if (unavailable) return (
-    <SectionCard title="Choose a property again" titleLevel={2}>
-      <p className="text-sm text-text-muted">Your property access changed. Choose a property you can manage to continue.</p>
-      <a href="/hotel/settings/extras" className="mt-3 inline-flex min-h-11 items-center underline">Choose a property</a>
-    </SectionCard>
-  );
+  if (unavailable)
+    return (
+      <SectionCard title="Choose a property again" titleLevel={2}>
+        <p className="text-sm text-text-muted">
+          Your property access changed. Choose a property you can manage to continue.
+        </p>
+        <a
+          href="/hotel/settings/extras"
+          className="mt-3 inline-flex min-h-11 items-center underline"
+        >
+          Choose a property
+        </a>
+      </SectionCard>
+    );
 
   return (
     <div className="space-y-6">
@@ -351,7 +380,12 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
                     className="min-h-11"
                     disabled={busy}
                     onClick={() =>
-                      setActive.mutate({ branchId, id: extra.id, active: !extra.active, expectedUpdatedAt: extra.updatedAt })
+                      setActive.mutate({
+                        branchId,
+                        id: extra.id,
+                        active: !extra.active,
+                        expectedUpdatedAt: extra.updatedAt,
+                      })
                     }
                   >
                     {extra.active ? 'Retire' : 'Restore'}
@@ -452,7 +486,7 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
             error={errors.department}
             hint="Where this charge appears in revenue by department."
           >
-            <select
+            <StudioSelect
               id="department"
               name="department"
               {...fieldProps('department')}
@@ -464,7 +498,7 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
                   {option.label}
                 </option>
               ))}
-            </select>
+            </StudioSelect>
           </Field>
           <Field
             htmlFor="taxClass"
@@ -485,17 +519,14 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
             htmlFor="recurring"
             label="How often it is charged"
             error={errors.recurring}
-            hint={
-              view.recurrenceOptions.find(
-                (option) => option.value === (editing?.recurring ?? 'NONE')
-              )?.description
-            }
+            hint={view.recurrenceOptions.find((option) => option.value === recurring)?.description}
           >
-            <select
+            <StudioSelect
               id="recurring"
               name="recurring"
               {...fieldProps('recurring')}
-              defaultValue={editing?.recurring ?? 'NONE'}
+              value={recurring}
+              onChange={(event) => setRecurring(event.currentTarget.value)}
               className="mt-1 min-h-11 w-full rounded-md border border-border-strong bg-surface px-3 py-2 text-sm focus-visible:outline-ring disabled:opacity-50 aria-invalid:border-destructive"
             >
               {view.recurrenceOptions.map((option) => (
@@ -503,7 +534,7 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
                   {option.label}
                 </option>
               ))}
-            </select>
+            </StudioSelect>
           </Field>
           <div className="min-w-0">
             <label

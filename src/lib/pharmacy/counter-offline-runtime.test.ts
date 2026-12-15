@@ -15,12 +15,12 @@
  */
 import { randomBytes } from 'node:crypto';
 
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createMemoryDriver } from '@/lib/retail-terminal/local-store';
 import type { TerminalStorageDriver } from '@/lib/retail-terminal/local-store';
 
-import { PharmacyCounterRuntime } from './counter-offline-runtime';
+import { PharmacyCounterRuntime, startReceiptLeaseRenewal } from './counter-offline-runtime';
 import type { SnapshotVerifier } from './counter-offline-runtime';
 import type { CachedSnapshotState, PharmacyOfflineSnapshotKind } from './offline-action-matrix';
 import type { OfflineSnapshotEnvelope } from './offline-snapshot-envelope';
@@ -53,6 +53,7 @@ const SAFETY_LEASE = {
   recallVersion: 0,
   licenceVersion: 1,
   ruleVersion: 1,
+  recalledBatchIds: [],
 };
 
 const CATALOG_KINDS: PharmacyOfflineSnapshotKind[] = [
@@ -107,7 +108,9 @@ async function install(
 async function readyCounter(driver: TerminalStorageDriver) {
   const counter = runtime(driver);
   await counter.hydrate();
-  for (const kind of CATALOG_KINDS) await install(counter, kind);
+  // DEV-957 phase 2 (review): the owner's switch forced ON in the signed RULES.
+  for (const kind of CATALOG_KINDS)
+    await install(counter, kind, kind === 'RULES' ? FORCED_ON_RULES : { kind });
   await counter.adoptLeases([
     { leaseId: 'lease_1', blockStart: 900, blockEnd: 902, nextNumber: 900 },
   ]);
@@ -116,6 +119,11 @@ async function readyCounter(driver: TerminalStorageDriver) {
   ]);
   return counter;
 }
+
+const replaySigner = () => ({ command: 'command-signature', receipt: 'receipt-signature' });
+
+/** Signed RULES with offline cash selling forced on (it is off in the product). */
+const FORCED_ON_RULES = { kind: 'RULES', offlineCashSelling: true };
 
 const MATRIX = {
   nowMs: NOW,
@@ -129,12 +137,57 @@ function cashSale(units = 1) {
   return {
     deviceId: SCOPE.deviceId,
     action: 'CASH_OTC_SALE' as const,
-    payload: { lines: [{ medicineId: 'med_1', units }] },
+    payload: { leasedReceipt: { leaseId: 'lease_1' }, lines: [{ medicineId: 'med_1', units }] },
     clientOriginAt: '2026-09-02T12:05:00.000Z',
     bucket: { inventoryLotId: 'lot_1', stockLocationId: 'loc_1' },
     requestedUnits: units,
   };
 }
+
+describe('#710 offline manual merchant evidence', () => {
+  it('persists a Raast tender through restart and signs the same evidence on retry', async () => {
+    const driver = createMemoryDriver();
+    const counter = await readyCounter(driver);
+    await install(counter, 'RULES', { offlineCashSelling: true, manualMerchantPolicies: { RAAST: { allowReferenceSkip: false } } }, { version: 2 });
+    const manualCapture = { type: 'RAAST', providerRef: '001234', payerName: 'Ayesha' };
+    const result = await counter.enqueue({ ...cashSale(), action: 'MANUAL_OTC_SALE', payload: {
+      ...cashSale().payload, amountMinor: 100, manualCapture: { ...manualCapture, payerName: ' Ayesha ' },
+      snapshots: counter.snapshot().catalog!.snapshots.map(({ envelope, signature, payload }) => ({ envelope, signature, payload })),
+    } }, MATRIX);
+    expect(result).toMatchObject({ ok: true, command: { receiptNumber: 900 } });
+    const restarted = runtime(driver);
+    expect(await restarted.hydrate()).toBe('ready');
+    const bodies: unknown[] = [];
+    const send = vi.fn(async (request: { body: Record<string, unknown> }) => {
+      bodies.push(request.body);
+      return bodies.length === 1 ? { status: 0 } : { status: 200, serverRef: 'sale-1' };
+    });
+    await restarted.replay(send, replaySigner);
+    await restarted.replay(send, replaySigner);
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]).toEqual(bodies[1]);
+    expect(bodies[0]).toMatchObject({ action: 'MANUAL_OTC_SALE', manualCapture, leasedReceipt: { receiptNumber: 900 } });
+    expect(bodies[0]).not.toHaveProperty('cashReceivedMinor');
+    expect(restarted.snapshot().queue?.quotas[0]?.consumedUnits).toBe(1);
+    expect(restarted.snapshot().queue?.commands[0]?.status).toBe('ACKNOWLEDGED');
+  });
+  it('refuses a missing reference or unauthorized skip without consuming stock or receipts', async () => {
+    const counter = await readyCounter(createMemoryDriver());
+    await install(counter, 'RULES', { offlineCashSelling: true, manualMerchantPolicies: { RAAST: { allowReferenceSkip: false } } }, { version: 2 });
+    for (const manualCapture of [
+      { type: 'RAAST', payerName: 'Ayesha' },
+      { type: 'RAAST', payerName: 'Ayesha', referenceSkipped: true },
+      { type: 'JAZZCASH', payerName: 'Ayesha', providerRef: '1234' },
+    ]) {
+      expect(await counter.enqueue({ ...cashSale(), action: 'MANUAL_OTC_SALE', payload: { ...cashSale().payload, manualCapture } }, MATRIX)).toMatchObject({ ok: false });
+    }
+    expect(counter.snapshot().queue).toMatchObject({ commands: [], leases: [{ nextNumber: 900 }], quotas: [{ consumedUnits: 0 }] });
+    await install(counter, 'RULES', { offlineCashSelling: true, manualMerchantPolicies: { RAAST: { allowReferenceSkip: true } } }, { version: 3 });
+    expect(await counter.enqueue({ ...cashSale(), action: 'MANUAL_OTC_SALE', payload: {
+      ...cashSale().payload, manualCapture: { type: 'RAAST', payerName: 'Ayesha', referenceSkipped: true },
+    } }, MATRIX)).toMatchObject({ ok: true });
+  });
+});
 
 describe('PH-OFF OFF-01 — hydration fails closed', () => {
   it('starts empty on a fresh counter', async () => {
@@ -318,7 +371,7 @@ describe('PH-OFF OFF-04 — safety lease and recall bulletin', () => {
     expect(counter.counterStatus(NOW)).toMatchObject({ safetyLeaseStatus: 'ACTIVE' });
     expect(counter.snapshot().queue?.safetyLeaseEvents[0]?.type).toBe('ISSUED');
 
-    await install(counter, 'RULES', { kind: 'RULES', renewed: true }, { version: 2 });
+    await install(counter, 'RULES', { kind: 'RULES', offlineCashSelling: true, renewed: true }, { version: 2 });
     expect(counter.snapshot().queue?.safetyLeaseEvents.at(-1)?.type).toBe('RENEWED');
 
     const denied = await counter.enqueue(cashSale(), { ...MATRIX, nowMs: Date.parse(EXPIRES_AT) });
@@ -336,7 +389,7 @@ describe('PH-OFF OFF-04 — safety lease and recall bulletin', () => {
     await install(
       counter,
       'RULES',
-      { kind: 'RULES', renewed: true },
+      { kind: 'RULES', offlineCashSelling: true, renewed: true },
       {
         version: 2,
         issuedAt: renewedAt,
@@ -365,6 +418,42 @@ describe('PH-OFF OFF-04 — safety lease and recall bulletin', () => {
     });
   });
 
+  it('#519: blocks a lot the signed lease marks recalled, with no bulletin applied', async () => {
+    const counter = await readyCounter(createMemoryDriver());
+    const renewedAt = '2026-09-02T11:00:00.000Z';
+    await install(
+      counter,
+      'RULES',
+      { kind: 'RULES', offlineCashSelling: true, recalled: true },
+      {
+        version: 2,
+        issuedAt: renewedAt,
+        safetyLease: { ...SAFETY_LEASE, issuedAt: renewedAt, recalledBatchIds: ['lot_1'] },
+      }
+    );
+
+    expect(counter.safetyLeaseState().recalledBatchIds).toEqual(['lot_1']);
+    expect(counter.snapshot().queue?.safetyLeaseEvents.at(-1)).toMatchObject({
+      type: 'RENEWED',
+      recalledBatchIds: ['lot_1'],
+    });
+    expect(await counter.enqueue(cashSale(), MATRIX)).toMatchObject({
+      ok: false,
+      reason: 'BATCH_RECALLED',
+    });
+  });
+
+  it('#519: refuses a snapshot whose safety lease carries no recall set', async () => {
+    const counter = runtime(createMemoryDriver());
+    await counter.hydrate();
+    const leaseWithoutRecalls: Partial<typeof SAFETY_LEASE> = { ...SAFETY_LEASE };
+    delete leaseWithoutRecalls.recalledBatchIds;
+    const result = await install(counter, 'RULES', FORCED_ON_RULES, {
+      safetyLease: leaseWithoutRecalls as typeof SAFETY_LEASE,
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'MALFORMED' });
+  });
+
   it('fails medicine closed after expiry while an allowed non-medicine OTC row continues', async () => {
     const counter = await readyCounter(createMemoryDriver());
     const renewedAt = '2026-09-02T11:00:00.000Z';
@@ -376,7 +465,7 @@ describe('PH-OFF OFF-04 — safety lease and recall bulletin', () => {
     await install(
       counter,
       'RULES',
-      { kind: 'RULES', shortLease: true },
+      { kind: 'RULES', offlineCashSelling: true, shortLease: true },
       {
         version: 2,
         issuedAt: renewedAt,
@@ -422,26 +511,28 @@ describe('PH-OFF OFF-01 — reconnect never renumbers an issued receipt', () => 
     const outcome = await reconnected.replay(async (request) => {
       sent.push({
         key: request.headers['Idempotency-Key'],
-        receiptNumber: request.body.receiptNumber,
+        receiptNumber: (request.body.leasedReceipt as { receiptNumber: unknown }).receiptNumber,
         sequence: request.body.sequence,
       });
       if (failFirst) {
         failFirst = false;
         return { status: 0 };
       }
-      return { status: 200, serverRef: `sale_${String(request.body.receiptNumber)}` };
-    });
+      const receipt = request.body.leasedReceipt as { receiptNumber: unknown };
+      return { status: 200, serverRef: `sale_${String(receipt.receiptNumber)}` };
+    }, replaySigner);
     expect(outcome.state).toBe('PAUSED');
 
     // Drain the rest with a healthy server.
     const drained = await reconnected.replay(async (request) => {
       sent.push({
         key: request.headers['Idempotency-Key'],
-        receiptNumber: request.body.receiptNumber,
+        receiptNumber: (request.body.leasedReceipt as { receiptNumber: unknown }).receiptNumber,
         sequence: request.body.sequence,
       });
-      return { status: 200, serverRef: `sale_${String(request.body.receiptNumber)}` };
-    });
+      const receipt = request.body.leasedReceipt as { receiptNumber: unknown };
+      return { status: 200, serverRef: `sale_${String(receipt.receiptNumber)}` };
+    }, replaySigner);
     expect(drained.state).toBe('IDLE');
 
     // Three attempts for two commands: the lost one, its retry, and the second
@@ -461,20 +552,205 @@ describe('PH-OFF OFF-01 — reconnect never renumbers an issued receipt', () => 
   it('never issues the same number twice, even after a replay failure', async () => {
     const counter = await readyCounter(createMemoryDriver());
     await counter.enqueue(cashSale(1), MATRIX);
-    await counter.replay(async () => ({ status: 500 }));
+    await counter.replay(async () => ({ status: 500 }), replaySigner);
     const next = await counter.enqueue(cashSale(1), MATRIX);
     expect(next.ok && next.command.receiptNumber).toBe(901);
   });
 });
 
+/** #554: an in-memory driver whose writes resolve only when the test releases them. */
+function gatedDriver() {
+  const inner = createMemoryDriver();
+  let gated = false;
+  const pending: Array<() => void> = [];
+  const driver: TerminalStorageDriver = {
+    ...inner,
+    writeIfRevision: async (key, record, revision) => {
+      if (gated) await new Promise<void>((resolve) => pending.push(resolve));
+      return inner.writeIfRevision(key, record, revision);
+    },
+  };
+  return {
+    driver,
+    gate: () => {
+      gated = true;
+    },
+    pendingWrites: () => pending.length,
+    release: () => pending.splice(0).forEach((resolve) => resolve()),
+    open: () => {
+      gated = false;
+      pending.splice(0).forEach((resolve) => resolve());
+    },
+  };
+}
+
+describe('#554 — overlapping transitions never reuse a receipt or drop a sale', () => {
+  it('gives concurrent enqueues distinct receipts and sequences and persists both', async () => {
+    const storage = gatedDriver();
+    const counter = await readyCounter(storage.driver);
+    storage.gate();
+
+    const first = counter.enqueue(cashSale(1), MATRIX);
+    const second = counter.enqueue(cashSale(1), MATRIX);
+    // Each sale's write is held open in turn; the second may not even start
+    // composing until the first one's document is durable.
+    await vi.waitFor(() => expect(storage.pendingWrites()).toBe(1));
+    storage.release();
+    await vi.waitFor(() => expect(storage.pendingWrites()).toBe(1));
+    storage.release();
+    const results = await Promise.all([first, second]);
+
+    expect(results.map((r) => (r.ok ? r.command.receiptNumber : null))).toEqual([900, 901]);
+    expect(results.map((r) => (r.ok ? r.command.sequence : null))).toEqual([1, 2]);
+
+    // The durable document holds BOTH sales, not just the later write.
+    const reloaded = runtime(storage.driver);
+    expect(await reloaded.hydrate()).toBe('ready');
+    const queue = reloaded.snapshot().queue!;
+    expect(queue.commands.map((command) => command.receiptNumber)).toEqual([900, 901]);
+    expect(queue.leases[0]?.nextNumber).toBe(902);
+    expect(queue.quotas[0]?.consumedUnits).toBe(2);
+  });
+
+  it('keeps a sale whose write is still landing when a replay response arrives', async () => {
+    const storage = gatedDriver();
+    const counter = await readyCounter(storage.driver);
+    await counter.enqueue(cashSale(1), MATRIX);
+
+    let duringFlight: Promise<unknown> | null = null;
+    const replaying = counter.replay(async (request) => {
+      if (!duringFlight) {
+        // A second sale is rung up while the first one's request is out, and
+        // its document write has not landed when the server answers.
+        storage.gate();
+        duringFlight = counter.enqueue(cashSale(1), MATRIX);
+        await vi.waitFor(() => expect(storage.pendingWrites()).toBe(1));
+      }
+      const receipt = request.body.leasedReceipt as { receiptNumber: unknown };
+      return { status: 200, serverRef: `sale_${String(receipt.receiptNumber)}` };
+    }, replaySigner);
+    await vi.waitFor(() => expect(duringFlight).not.toBeNull());
+    // Give the replay every chance to apply its outcome before the sale lands.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    storage.open();
+    expect((await replaying).state).toBe('IDLE');
+    expect(await duringFlight).toMatchObject({ ok: true, command: { receiptNumber: 901 } });
+
+    const reloaded = runtime(storage.driver);
+    expect(await reloaded.hydrate()).toBe('ready');
+    const commands = reloaded.snapshot().queue!.commands;
+    expect(commands.map((command) => command.receiptNumber)).toEqual([900, 901]);
+    expect(commands.every((command) => command.status === 'ACKNOWLEDGED')).toBe(true);
+  });
+
+  it('does not wedge later transitions after a failed write', async () => {
+    const inner = createMemoryDriver();
+    let fail = true;
+    const driver: TerminalStorageDriver = {
+      ...inner,
+      writeIfRevision: async (key, record, revision) => {
+        if (fail) throw new Error('disk full');
+        return inner.writeIfRevision(key, record, revision);
+      },
+    };
+    const counter = runtime(driver);
+    await counter.hydrate();
+    await expect(counter.adoptLeases([])).rejects.toThrow('disk full');
+    fail = false;
+    await expect(counter.adoptQuotas([])).resolves.toBeUndefined();
+  });
+});
+
 describe('PH-OFF OFF-01 — replay: re-auth pauses, revocation purges', () => {
+  it.each(['resolve', 'reject'])(
+    'keeps revocation final when signing later %ss',
+    async (result) => {
+      const driver = createMemoryDriver();
+      const counter = await readyCounter(driver);
+      await counter.enqueue(cashSale(1), MATRIX);
+      const send = vi.fn(async () => ({ status: 200 }));
+
+      await expect(
+        counter.replay(send, async () => {
+          await counter.revoke();
+          if (result === 'reject') throw new Error('credential revoked');
+          return replaySigner();
+        })
+      ).resolves.toMatchObject({ state: 'STOPPED' });
+
+      expect(send).not.toHaveBeenCalled();
+      expect(counter.snapshot().queue?.replay).toBe('STOPPED_REVOKED');
+      expect(counter.snapshot().queue?.commands).toEqual([]);
+      expect(await driver.read('org_a::branch_a::counter_1')).toBeUndefined();
+    }
+  );
+
+  it.each([{ status: 200 }, { status: 503 }, { status: 401 }, { status: 409 }, { status: 422 }])(
+    'keeps revocation final when the counter is revoked while the replay request is in flight',
+    async (response) => {
+      const driver = createMemoryDriver();
+      const counter = await readyCounter(driver);
+      await counter.enqueue(cashSale(1), MATRIX);
+      const send = vi.fn(async () => {
+        await counter.revoke();
+        return response;
+      });
+
+      await expect(counter.replay(send, async () => replaySigner())).resolves.toMatchObject({
+        state: 'STOPPED',
+      });
+
+      expect(counter.snapshot().queue?.replay).toBe('STOPPED_REVOKED');
+      expect(counter.snapshot().queue?.commands).toEqual([]);
+      expect(await driver.read('org_a::branch_a::counter_1')).toBeUndefined();
+    }
+  );
+
+  it('pauses without losing an upgraded persisted command when replay signing cannot complete', async () => {
+    const counter = await readyCounter(createMemoryDriver());
+    await counter.enqueue(cashSale(1), MATRIX);
+
+    await expect(
+      counter.replay(
+        async () => {
+          throw new Error('transport must not receive an unsigned command');
+        },
+        async () => {
+          throw new Error('enrollment credential unavailable');
+        }
+      )
+    ).resolves.toMatchObject({ state: 'PAUSED' });
+    expect(counter.snapshot().queue).toMatchObject({
+      replay: 'PAUSED_REAUTH',
+      commands: [{ status: 'PENDING' }],
+    });
+  });
+
+  it.each([
+    [403, 'medicine_not_offline_otc'],
+    [403, 'invalid_pack'],
+    [403, 'invalid_snapshot'],
+    [401, 'INVALID_COMMAND_SIGNATURE'],
+  ] as const)(
+    'retains a refused receipt for manager review after %i %s',
+    async (status, serverMessage) => {
+      const counter = await readyCounter(createMemoryDriver());
+      await counter.enqueue(cashSale(1), MATRIX);
+      await counter.replay(async () => ({ status, serverMessage }), replaySigner);
+      expect(counter.snapshot().queue?.commands[0]).toMatchObject({ status: 'QUARANTINED' });
+    }
+  );
+
   it('pauses and keeps the queue on a generic 401', async () => {
     const counter = await readyCounter(createMemoryDriver());
     await counter.enqueue(cashSale(1), MATRIX);
-    const outcome = await counter.replay(async () => ({
-      status: 401,
-      serverMessage: 'Session expired.',
-    }));
+    const outcome = await counter.replay(
+      async () => ({
+        status: 401,
+        serverMessage: 'Session expired.',
+      }),
+      replaySigner
+    );
     expect(outcome.state).toBe('PAUSED');
     expect(counter.snapshot().queue?.replay).toBe('PAUSED_REAUTH');
     expect(counter.snapshot().queue?.commands).toHaveLength(1);
@@ -488,10 +764,13 @@ describe('PH-OFF OFF-01 — replay: re-auth pauses, revocation purges', () => {
     const counter = await readyCounter(driver);
     await counter.enqueue(cashSale(1), MATRIX);
 
-    const outcome = await counter.replay(async () => ({
-      status: 403,
-      serverMessage: 'This device has been revoked.',
-    }));
+    const outcome = await counter.replay(
+      async () => ({
+        status: 403,
+        serverMessage: 'This device has been revoked.',
+      }),
+      replaySigner
+    );
     expect(outcome).toMatchObject({ state: 'STOPPED', discarded: { commands: 1 } });
     expect(counter.snapshot().queue?.commands).toEqual([]);
     // A revoked counter must not keep printing from a block it no longer owns.
@@ -502,12 +781,12 @@ describe('PH-OFF OFF-01 — replay: re-auth pauses, revocation purges', () => {
   it('quarantines a command the server refuses outright instead of looping', async () => {
     const counter = await readyCounter(createMemoryDriver());
     await counter.enqueue(cashSale(1), MATRIX);
-    const outcome = await counter.replay(async () => ({ status: 400 }));
+    const outcome = await counter.replay(async () => ({ status: 400 }), replaySigner);
     expect(outcome.state).toBe('PAUSED');
     expect(counter.snapshot().queue?.commands[0]).toMatchObject({ status: 'QUARANTINED' });
 
     // A quarantined command is not retried, so the queue drains to idle.
-    expect((await counter.replay(async () => ({ status: 200 }))).state).toBe('IDLE');
+    expect((await counter.replay(async () => ({ status: 200 }), replaySigner)).state).toBe('IDLE');
   });
 
   it('refuses to replay another counter’s queue', async () => {
@@ -521,7 +800,7 @@ describe('PH-OFF OFF-01 — replay: re-auth pauses, revocation purges', () => {
       publicKey
     );
     await impostor.hydrate();
-    expect((await impostor.replay(async () => ({ status: 200 }))).state).toBe('IDLE');
+    expect((await impostor.replay(async () => ({ status: 200 }), replaySigner)).state).toBe('IDLE');
   });
 });
 
@@ -545,4 +824,136 @@ describe('PH-OFF OFF-01 — storage minimization is enforced on every write', ()
       counter.enqueue({ ...cashSale(1), payload: { deviceSecret: 'pcd_x' } }, MATRIX)
     ).rejects.toMatchObject({ reason: 'FORBIDDEN_FIELD' });
   });
+});
+
+describe('DEV-712 — the receipt lease renews in the background', () => {
+  const block = (overrides: Record<string, unknown> = {}) => ({
+    id: 'lease_2',
+    deviceId: SCOPE.deviceId,
+    blockStart: 1_000,
+    blockEnd: 1_099,
+    nextNumber: 1_000,
+    ...overrides,
+  });
+
+  it('tops up a low runway so the next sale still gets a number', async () => {
+    const driver = createMemoryDriver();
+    const counter = await readyCounter(driver);
+    const reserve = vi.fn(async () => block());
+    for (const attempt of [0, 1, 2]) {
+      expect((await counter.enqueue(cashSale(1), MATRIX)).ok, `attempt ${attempt}`).toBe(true);
+    }
+    expect(await counter.renewReceiptLeases(reserve)).toEqual({
+      status: 'RENEWED',
+      remaining: 100,
+    });
+    expect(reserve).toHaveBeenCalledExactlyOnceWith(100);
+    const next = await counter.enqueue(cashSale(1), MATRIX);
+    expect(next).toMatchObject({ ok: true, command: { receiptNumber: 1_000 } });
+    // The old block keeps its issued numbers; the new one is persisted beside it.
+    const reopened = runtime(driver);
+    await reopened.hydrate();
+    expect(reopened.snapshot().queue?.leases).toEqual([
+      { leaseId: 'lease_1', blockStart: 900, blockEnd: 902, nextNumber: 903 },
+      { leaseId: 'lease_2', blockStart: 1_000, blockEnd: 1_099, nextNumber: 1_001 },
+    ]);
+  });
+
+  it('does not reserve while the runway is above the low-water mark', async () => {
+    const counter = await readyCounter(createMemoryDriver());
+    const reserve = vi.fn(async () => block());
+    expect(await counter.renewReceiptLeases(reserve, { lowWater: 3 })).toEqual({
+      status: 'SUFFICIENT',
+      remaining: 3,
+    });
+    expect(reserve).not.toHaveBeenCalled();
+  });
+
+  it('is single-flight: overlapping renewals reserve one block', async () => {
+    const counter = await readyCounter(createMemoryDriver());
+    let release!: (value: unknown) => void;
+    const reserve = vi.fn(() => new Promise((resolve) => (release = resolve)));
+    const first = counter.renewReceiptLeases(reserve);
+    const second = counter.renewReceiptLeases(reserve);
+    release(block());
+    expect(await first).toEqual(await second);
+    expect(reserve).toHaveBeenCalledTimes(1);
+    expect(counter.snapshot().queue?.leases).toHaveLength(2);
+  });
+
+  it.each([
+    ['a refused request', () => Promise.reject(new Error('forbidden'))],
+    ['another device', async () => block({ deviceId: 'counter_2' })],
+    ['a malformed block', async () => block({ blockEnd: 900 })],
+    [
+      'an overlapping block',
+      async () => block({ blockStart: 902, blockEnd: 990, nextNumber: 902 }),
+    ],
+  ])('keeps the held leases and never throws on %s', async (_label, answer) => {
+    const counter = await readyCounter(createMemoryDriver());
+    const before = counter.snapshot().queue?.leases;
+    await expect(counter.renewReceiptLeases(vi.fn(answer))).resolves.toEqual({
+      status: 'FAILED',
+      remaining: 3,
+    });
+    expect(counter.snapshot().queue?.leases).toEqual(before);
+  });
+
+  it('never renews a revoked counter', async () => {
+    const counter = await readyCounter(createMemoryDriver());
+    await counter.revoke();
+    const reserve = vi.fn(async () => block());
+    expect(await counter.renewReceiptLeases(reserve)).toEqual({ status: 'STOPPED', remaining: 0 });
+    expect(reserve).not.toHaveBeenCalled();
+  });
+
+  it('runs now, on every interval and when the browser comes back online, until stopped', async () => {
+    vi.useFakeTimers();
+    try {
+      const renewReceiptLeases = vi.fn(async () => ({
+        status: 'SUFFICIENT' as const,
+        remaining: 50,
+      }));
+      const onResult = vi.fn();
+      const reserve = vi.fn();
+      const stop = startReceiptLeaseRenewal({ renewReceiptLeases }, reserve, {
+        intervalMs: 1_000,
+        onResult,
+      });
+      expect(renewReceiptLeases).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(renewReceiptLeases).toHaveBeenCalledTimes(2);
+      window.dispatchEvent(new Event('online'));
+      expect(renewReceiptLeases).toHaveBeenCalledTimes(3);
+      expect(renewReceiptLeases).toHaveBeenCalledWith(reserve, {
+        lowWater: undefined,
+        size: undefined,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onResult).toHaveBeenCalledWith({ status: 'SUFFICIENT', remaining: 50 });
+      stop();
+      await vi.advanceTimersByTimeAsync(5_000);
+      window.dispatchEvent(new Event('online'));
+      expect(renewReceiptLeases).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+it('keeps the sale another counter tab saved while a replay response was in flight', async () => {
+  const driver = createMemoryDriver();
+  const first = await readyCounter(driver);
+  await first.enqueue(cashSale(1), MATRIX);
+  await first
+    .replay(async () => {
+      const second = runtime(driver);
+      await second.hydrate();
+      expect((await second.enqueue(cashSale(1), MATRIX)).ok).toBe(true);
+      return { status: 200, serverRef: 'sale-1' };
+    }, replaySigner)
+    .catch((error) => expect(error).toMatchObject({ reason: 'WRITE_CONFLICT' }));
+  const reopened = runtime(driver);
+  await reopened.hydrate();
+  expect(reopened.snapshot().queue?.commands.map((c) => c.sequence)).toEqual([1, 2]);
 });

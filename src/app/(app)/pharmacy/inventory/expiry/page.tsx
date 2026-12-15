@@ -1,15 +1,28 @@
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { browserUuid } from '@/lib/browser-uuid';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 
+import { BranchAssignmentRequired } from '@/components/pharmacy/inventory/branch-assignment-required';
 import { ExpiryBoard, type ExpiryBoardRow } from '@/components/pharmacy/inventory/expiry-board';
-import { Button, buttonVariants } from '@/components/ui/button';
+import { UnrecordedExpiryGroup } from '@/components/pharmacy/inventory/unrecorded-expiry-group';
+import { UrlFilterForm } from '@/components/ui/url-filter-form';
+import { buttonVariants } from '@/components/ui/button';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
+import { can, subjectFromSession } from '@/lib/abac';
 import { hasModule } from '@/lib/entitlements';
+import { PHARMACY_INVENTORY_ACCESS_DENIED_MESSAGE } from '@/lib/pharmacy/action-error-message';
+import { BATCH_NOT_RECORDED, readPrintedExpiry } from '@/lib/pharmacy/unrecorded-batch';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
-import { EXPIRY_BOARD_WINDOWS, pharmacyInventoryRouter } from '@/server/routers/pharmacy-inventory';
+import {
+  EXPIRY_QUARANTINE_ACTIONS,
+  admittedInventoryBranchIds,
+  EXPIRY_BOARD_WINDOWS,
+  expiryQuarantineAllowed,
+  pharmacyInventoryRouter,
+} from '@/server/routers/pharmacy-inventory';
 import { createTRPCContext } from '@/server/trpc';
 
 export const metadata: Metadata = { title: 'Pharmacy expiry board' };
@@ -30,6 +43,8 @@ const FAILURES: Record<string, string> = {
   INVALID_ARRANGEMENT:
     'That quantity would split a sealed pack. Quarantine the loose units plus whole packs.',
   BLOCKED_STOCK: 'This batch is recalled or quarantined, so it cannot be marked down.',
+  RETURN_WINDOW_CLOSED:
+    'These lots have expired, so the supplier return window is closed. Quarantine them instead.',
 };
 
 async function tenantContext() {
@@ -73,14 +88,14 @@ export default async function PharmacyExpiryBoardPage({
   const moduleEnabled = ctx ? hasModule(ctx.entitlements, 'pharmacy-inventory') : false;
   const header = (
     <PageHeader
-      eyebrow="Pharmacy operations · INV-09"
+      eyebrow="Pharmacy operations"
       heading="Expiry board"
       description="Act on stock before it becomes dead stock: mark it down, send it back, or pull it from sale."
     />
   );
   if (!ctx?.session?.user || !moduleEnabled) {
     return (
-      <main className="min-w-0 space-y-6">
+      <div className="min-w-0 space-y-6">
         {header}
         <SectionCard title={moduleEnabled ? 'Permission required' : 'Inventory module unavailable'}>
           <p className="text-sm text-text-muted">
@@ -89,7 +104,30 @@ export default async function PharmacyExpiryBoardPage({
               : 'Enable Pharmacy Inventory in workspace modules to use this board.'}
           </p>
         </SectionCard>
-      </main>
+      </div>
+    );
+  }
+
+  // The board shows lots, batches, costs and supplier returns: it needs inventory or safety
+  // permission, the same capabilities the inventory router's expiry reads enforce.
+  const viewer = subjectFromSession(ctx.session!.user);
+  let permitted = false;
+  for (const action of EXPIRY_QUARANTINE_ACTIONS) {
+    permitted = await can(viewer, action, undefined, {
+      db: ctx.db,
+      source: 'TRPC',
+      ip: ctx.requestMeta.ip,
+    }).catch(() => false);
+    if (permitted) break;
+  }
+  if (!permitted) {
+    return (
+      <div className="min-w-0 space-y-6">
+        {header}
+        <SectionCard title="Permission required">
+          <p className="text-sm text-text-muted">{PHARMACY_INVENTORY_ACCESS_DENIED_MESSAGE}</p>
+        </SectionCard>
+      </div>
     );
   }
 
@@ -99,26 +137,47 @@ export default async function PharmacyExpiryBoardPage({
     orderBy: { name: 'asc' },
     select: { id: true, name: true, city: true },
   });
-  const branch = branches.find((item) => item.id === query.branch) ?? branches[0] ?? null;
+  // DEV-660: the gated stock reads admit only a branch the actor is assigned to (or
+  // any branch, for a verified tenant ADMIN), so only those branches are offered.
+  // `branches` still names the other side of a transfer.
+  const admitted = await admittedInventoryBranchIds(ctx);
+  const workingBranches = branches.filter((item) => admitted.has(item.id));
+  const branch =
+    workingBranches.find((item) => item.id === query.branch) ?? workingBranches[0] ?? null;
+  if (!branch && branches.length > 0) {
+    return (
+      <div className="min-w-0 space-y-6">
+        {header}
+        <BranchAssignmentRequired canAssign={ctx.session.user.role === 'ADMIN'} />
+      </div>
+    );
+  }
   if (!branch) {
     return (
-      <main className="min-w-0 space-y-6">
+      <div className="min-w-0 space-y-6">
         {header}
         <SectionCard title="Create an active branch first">
           <p className="text-sm text-text-muted">
             The expiry board is branch-scoped. Finish pharmacy onboarding to create a branch.
           </p>
         </SectionCard>
-      </main>
+      </div>
     );
   }
 
   const board = await pharmacyInventoryRouter
     .createCaller(ctx)
     .expiryBoardLots({ branchId: branch.id, withinDays });
+  // P09: the same either-of check as the quarantine gate (Manage stock or pharmacy safety);
+  // the branch was admitted above. A failed check offers nothing.
+  const canQuarantine = await expiryQuarantineAllowed(ctx).catch(() => false);
+  // DEV-627: value at risk arrives null unless the read released it under
+  // `reports:financial`; the landed unit cost never leaves the server.
   const rows: ExpiryBoardRow[] = board.rows.map((row) => ({
     ...row,
     expiresAt: row.expiresAt.toISOString(),
+    returnWindowOpensAt: row.returnWindowOpensAt?.toISOString() ?? null,
+    returnDeadlineAt: row.returnDeadlineAt?.toISOString() ?? null,
     markdown: row.markdown
       ? {
           markdownPercent: row.markdown.markdownPercent,
@@ -147,15 +206,35 @@ export default async function PharmacyExpiryBoardPage({
       };
       const action = field(data, 'action');
       let text: string;
-      if (action === 'markdown') {
+      const batchOf = (batchNumber: string | null) =>
+        batchNumber === null ? `this lot (${BATCH_NOT_RECORDED})` : `batch ${batchNumber}`;
+      if (action === 'record') {
+        // DEV-853: record the real batch and/or expiry of a legacy lot.
+        const batchNumber = field(data, 'batchNumber');
+        // Exactly as printed: a day-printed pack keeps DAY precision.
+        const expiryText = field(data, 'expiry');
+        const expiry = expiryText ? readPrintedExpiry(expiryText) : null;
+        if (expiryText && !expiry) {
+          throw new Error('Enter the expiry as printed: YYYY-MM, or YYYY-MM-DD for a day.');
+        }
+        const result = await caller.recordUnrecordedBatch({
+          branchId: params.branch,
+          inventoryLotId: field(data, 'inventoryLotId'),
+          ...(batchNumber ? { batchNumber } : {}),
+          ...(expiry
+            ? { printedExpiry: expiry.printedExpiry, expiryPrecision: expiry.precision }
+            : {}),
+        });
+        text = `Recorded for ${batchOf(result.batchNumber)}${result.expiresAt ? '; its expiry now counts on this board and at the counter.' : '. The expiry is still not recorded.'}`;
+      } else if (action === 'markdown') {
         const result = await caller.draftExpiryMarkdown({
           ...position,
           markdownPercent: number(data, 'markdownPercent'),
           reason: field(data, 'reason'),
         });
         text = result.created
-          ? `Mark-down draft recorded for batch ${result.draft.batchNumber}: ${pkr(result.draft.printedMrpMinor)} → ${pkr(result.draft.proposedPackPriceMinor)} per pack (${result.draft.markdownPercent}% off). The counter still sells at the printed MRP until pricing applies it.`
-          : `That mark-down draft already exists for batch ${result.draft.batchNumber} — nothing new was recorded.`;
+          ? `Mark-down draft recorded for ${batchOf(result.draft.batchNumber)}: ${pkr(result.draft.printedMrpMinor)} → ${pkr(result.draft.proposedPackPriceMinor)} per pack (${result.draft.markdownPercent}% off). The counter still sells at the printed MRP until pricing applies it.`
+          : `That mark-down draft already exists for ${batchOf(result.draft.batchNumber)} — nothing new was recorded.`;
       } else if (action === 'return') {
         const result = await caller.draftExpiryReturn({
           ...position,
@@ -166,6 +245,20 @@ export default async function PharmacyExpiryBoardPage({
         text = result.created
           ? `Supplier return draft ${result.purchaseReturn.reference} created in Purchasing → Returns. A draft reserves nothing until it is submitted.`
           : `This lot already has return ${result.purchaseReturn.reference} (${result.purchaseReturn.status.toLowerCase()}) — open it in Purchasing → Returns.`;
+      } else if (action === 'claim') {
+        const positions = data.getAll('position').map((value) => {
+          const [inventoryLotId = '', stockLocationId = ''] = String(value).split('|');
+          return { inventoryLotId, stockLocationId };
+        });
+        const result = await caller.draftExpiryReturnClaim({
+          branchId: params.branch,
+          supplierId: field(data, 'supplierId'),
+          positions,
+          reason: field(data, 'reason'),
+        });
+        text = result.created
+          ? `Expiry claim draft ${result.purchaseReturn.reference} created in Purchasing → Returns with ${result.lineCount} lot${result.lineCount === 1 ? '' : 's'}${result.skipped ? ` (${result.skipped} skipped: expired, already on a return or reserved)` : ''}. A draft reserves nothing until it is submitted.`
+          : `These lots are already on return ${result.purchaseReturn.reference} (${result.purchaseReturn.status.toLowerCase()}) — open it in Purchasing → Returns.`;
       } else if (action === 'quarantine') {
         const result = await caller.quarantineExpiring({
           ...position,
@@ -189,8 +282,17 @@ export default async function PharmacyExpiryBoardPage({
   }
 
   return (
-    <main className="min-w-0 space-y-6">
+    <div className="min-w-0 space-y-6">
       {header}
+      {query.branch && query.branch !== branch.id ? (
+        <p
+          className="rounded-[var(--radius-sm)] border border-warning/40 bg-warning/10 p-3 text-sm text-text-body print:hidden"
+          role="status"
+        >
+          The requested branch is not one of your inventory branches, so this board shows{' '}
+          {branch.name} instead.
+        </p>
+      ) : null}
       {query.notice ? (
         <div
           className={`rounded-[var(--radius-sm)] border p-3 text-sm print:hidden ${query.kind === 'error' ? 'border-destructive bg-destructive-background text-destructive-foreground' : 'border-success bg-success-background text-success-foreground'}`}
@@ -200,52 +302,58 @@ export default async function PharmacyExpiryBoardPage({
         </div>
       ) : null}
       <SectionCard className="print:hidden" eyebrow="Branch-scoped" title="Board filters">
-        <form className="flex flex-wrap items-end gap-3" method="get">
+        <UrlFilterForm action={route} className="flex flex-wrap items-end gap-3">
           {view === 'print' ? <input name="view" type="hidden" value="print" /> : null}
           <label className="min-w-64 flex-1 text-sm text-text-body">
             Branch
-            <select className={inputClass} defaultValue={branch.id} name="branch">
-              {branches.map((item) => (
+            <StudioSelect className={inputClass} defaultValue={branch.id} name="branch">
+              {workingBranches.map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.name} · {item.city}
                 </option>
               ))}
-            </select>
+            </StudioSelect>
           </label>
           <label className="min-w-48 text-sm text-text-body">
             Expiring within
-            <select className={inputClass} defaultValue={String(withinDays)} name="within">
+            <StudioSelect className={inputClass} defaultValue={String(withinDays)} name="within">
               {EXPIRY_BOARD_WINDOWS.map((days) => (
                 <option key={days} value={days}>
                   {days} days
                 </option>
               ))}
-            </select>
+            </StudioSelect>
           </label>
-          <Button type="submit" variant="secondary">
-            Show
-          </Button>
           <Link
             className={buttonVariants({ variant: 'ghost' })}
             href={`/pharmacy/inventory?branch=${encodeURIComponent(branch.id)}`}
           >
             Back to inventory
           </Link>
-        </form>
+        </UrlFilterForm>
       </SectionCard>
       <ExpiryBoard
         action={perform}
         boardHref={url({ branch: branch.id, within: withinDays })}
         branchId={branch.id}
         branchName={branch.name}
+        costVisible={board.costVisible}
         generatedAt={board.generatedAt.toISOString()}
         printHref={url({ branch: branch.id, within: withinDays, view: 'print' })}
+        riskBuckets={board.riskBuckets}
         returnsHref={`/pharmacy/purchasing/returns?branch=${encodeURIComponent(branch.id)}`}
+        canQuarantine={canQuarantine}
         rows={rows}
         suppliers={board.suppliers}
         view={view}
         withinDays={withinDays}
       />
-    </main>
+      <UnrecordedExpiryGroup
+        action={perform}
+        branchId={branch.id}
+        rows={board.unrecordedExpiryRows}
+        withinDays={withinDays}
+      />
+    </div>
   );
 }

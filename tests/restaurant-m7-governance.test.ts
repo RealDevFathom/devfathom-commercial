@@ -22,6 +22,8 @@ const M7_COLUMNS = {
     'idempotencyKey',
     'createdAt',
     'updatedAt',
+    // ALTER TABLE appends the claim token after the existing columns.
+    'claimToken',
   ],
   restaurant_job_executions: [
     'id',
@@ -50,6 +52,7 @@ const M7_COLUMNS = {
     'processedAt',
     'createdAt',
     'updatedAt',
+    'providerHmacVerified', // #2322
   ],
   restaurant_sop_templates: [
     'id',
@@ -158,6 +161,7 @@ const M7_COLUMNS = {
     'uploaderStaffProfileId',
     'capturedAt',
     'createdAt',
+    'serverCaptured', // 8ae08810b
   ],
   restaurant_sop_verifications: [
     'id',

@@ -25,6 +25,7 @@ import { SearchPanel } from '@/components/chat/power/search-panel';
 import { PinsPanel } from '@/components/chat/power/pins-panel';
 import { SavedView } from '@/components/chat/power/saved-view';
 import { useChatNotifications } from '@/components/chat/power/use-chat-notifications';
+import { PageHeader } from '@/components/ui/page-header';
 
 export function ChatContent() {
   // Mention/notification toasts + desktop notifications (mounted once here).
@@ -104,12 +105,13 @@ export function ChatContent() {
     <div className="flex h-full min-h-0 flex-col">
       {/* Global bar — jump-to + saved live here (workspace-wide, not per channel). */}
       <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-card px-3 sm:px-4">
+        <PageHeader heading="Chat" variant="compact" showMarker={false} className="mb-0 shrink-0" />
         <button
           type="button"
           onClick={() => setSwitcherOpen(true)}
           className={cn(
             topBtn,
-            'min-w-0 flex-1 justify-start text-muted-foreground/80 sm:min-w-56 sm:flex-none'
+            'mr-auto min-w-0 flex-1 justify-start text-muted-foreground/80 sm:min-w-56 sm:flex-none'
           )}
         >
           <Search className="h-3.5 w-3.5 shrink-0" />
@@ -118,11 +120,7 @@ export function ChatContent() {
             ⌘K
           </kbd>
         </button>
-        <button
-          type="button"
-          onClick={() => setSavedOpen(true)}
-          className={cn(topBtn, 'shrink-0')}
-        >
+        <button type="button" onClick={() => setSavedOpen(true)} className={cn(topBtn, 'shrink-0')}>
           <Bookmark className="h-3.5 w-3.5" />
           <span className="hidden sm:inline">Saved</span>
         </button>
@@ -136,7 +134,7 @@ export function ChatContent() {
           className={cn(mobileView === 'list' ? 'flex' : 'hidden', 'md:flex')}
         />
 
-        <main
+        <div
           className={cn(
             'min-w-0 flex-1 flex-col bg-background',
             mobileView === 'conversation' ? 'flex' : 'hidden',
@@ -183,7 +181,7 @@ export function ChatContent() {
               </div>
             </div>
           )}
-        </main>
+        </div>
       </div>
 
       {/* Channel-scoped panels */}

@@ -19,6 +19,11 @@
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
+import { recallForIncomingBatch, holdReceivedDrapUnits } from './drap-recall-stock';
+import { lockReceiptRecallScope } from './drap-recall-lock';
+import { lockStockBalances, lockStockRowsFrom } from './stock-lock-order';
+import { counterSetAsidesInForce } from './offline-cash-selling';
+
 import {
   arrangementFor,
   assertArrangementReconciles,
@@ -35,6 +40,15 @@ import type {
   BlockReason,
   StockDisposition,
 } from './inventory';
+import { reconcileQuarantineHolds, recordQuarantineHold } from './quarantine-holds';
+import {
+  MIS_SIZED_LOT_REASON,
+  saleLineLotFits,
+  saleLineServableUnits,
+  type SaleLineLotFit,
+  type SaleLineSize,
+  type SaleUnitKind,
+} from './counter-pricing';
 
 export type LedgerScope = {
   organizationId: string;
@@ -49,10 +63,12 @@ type CandidateRow = {
   branchId: string;
   batchState: BatchState;
   disposition: StockDisposition;
-  expiresAt: Date;
+  expiresAt: Date | null;
   receivedAt: Date | null;
   availableUnits: number;
   unitsPerPack: number;
+  /** The level the lot was received against (T3e mis-sized lot check). */
+  packLevelId?: string | null;
   sealedPacks: number;
   looseUnits: number;
 };
@@ -61,16 +77,57 @@ type CandidateRow = {
  * Normalise a printed expiry to the instant the stock becomes expired. A
  * MONTH-precision expiry ("06/2027") is good through that whole month, so it
  * expires at the first instant of the next one; a DAY-precision expiry is good
- * through its day. Storing the exclusive instant is what lets INV-03 decide
- * expiry with one comparison and never sell into an expiry period.
+ * through its day. Printed pharmacy dates are Pakistan-local calendar dates,
+ * so their exclusive boundary is midnight in Asia/Karachi (UTC+05:00), not
+ * midnight UTC. Pakistan does not observe daylight saving time. Storing the
+ * exclusive instant is what lets INV-03 decide expiry with one comparison and
+ * never sell into an expiry period.
  */
 export function expiryInstant(printed: Date, precision: 'DAY' | 'MONTH'): Date {
   return precision === 'MONTH'
-    ? new Date(Date.UTC(printed.getUTCFullYear(), printed.getUTCMonth() + 1, 1))
-    : new Date(Date.UTC(printed.getUTCFullYear(), printed.getUTCMonth(), printed.getUTCDate() + 1));
+    ? new Date(Date.UTC(printed.getUTCFullYear(), printed.getUTCMonth() + 1, 1, -5))
+    : new Date(
+        Date.UTC(printed.getUTCFullYear(), printed.getUTCMonth(), printed.getUTCDate() + 1, -5)
+      );
 }
 
-const CANDIDATE_COLUMNS = Prisma.sql`
+/**
+ * Normalise an already-exclusive expiry boundary, not a printed date. Before
+ * PR #84 these were stored at UTC midnight; shift only that legacy boundary.
+ * PKT boundaries (19:00 UTC) and other instants must not move on repeated reads.
+ * Keep this predicate in sync with the PKT backfill migration.
+ */
+export function normalizeExpiryBoundary(expiresAt: Date): Date {
+  return expiresAt.getTime() % (24 * 60 * 60 * 1000) === 0
+    ? new Date(expiresAt.getTime() - 5 * 60 * 60 * 1000)
+    : expiresAt;
+}
+
+/**
+ * DEV-957 phase 2: units a manager set aside for an enrolled counter to sell offline
+ * (OFF-03 device lot quotas), still open and unsold. Online selling, reserved order
+ * hand-over and transfers treat them as taken, so a unit promised to a counter is
+ * never sold twice. Read in the same fresh statement as the claims and reservations,
+ * after the candidate balances are locked: a grant locks that balance row before it
+ * sums (guard_pharmacy_device_lot_quota) and an offline replay consumes its own quota
+ * while holding the same locks, so every reader sees a settled figure. A replay
+ * consumes its quota before it allocates, so its own units are no longer held when
+ * its line is planned.
+ */
+// Review round 2: only while offline cash selling is in force for the organisation
+// (`counterSetAsidesInForce`). While it is off a set-aside can never be sold offline, so
+// open ones are ignored here, never deleted.
+export const DEVICE_QUOTA_HELD = Prisma.sql`CASE WHEN balance."disposition" = 'AVAILABLE' THEN COALESCE((
+    SELECT SUM(quota."quotaUnits" - quota."consumedUnits") FROM "pharmacy_device_lot_quotas" quota
+    WHERE quota."organizationId" = balance."organizationId"
+      AND quota."branchId" = balance."branchId"
+      AND quota."inventoryLotId" = balance."inventoryLotId"
+      AND quota."stockLocationId" = balance."stockLocationId"
+      AND quota."releasedAt" IS NULL
+  ), 0) ELSE 0 END`;
+
+function candidateColumns(counterHolds: boolean) {
+  return Prisma.sql`
   balance."inventoryLotId"    AS "inventoryLotId",
   balance."stockLocationId"   AS "stockLocationId",
   balance."organizationId"    AS "organizationId",
@@ -92,10 +149,12 @@ const CANDIDATE_COLUMNS = Prisma.sql`
       AND reservation."inventoryLotId" = balance."inventoryLotId"
       AND reservation."stockLocationId" = balance."stockLocationId"
       AND reservation."status" = 'RESERVED'
-  ), 0))                         AS "availableUnits",
+  ), 0) - ${counterHolds ? DEVICE_QUOTA_HELD : Prisma.sql`0`}) AS "availableUnits",
   lot."unitsPerPack"          AS "unitsPerPack",
+  lot."packLevelId"           AS "packLevelId",
   balance."sealedPacks"       AS "sealedPacks",
   balance."looseUnits"        AS "looseUnits"`;
+}
 
 const CANDIDATE_JOINS = Prisma.sql`
   FROM "pharmacy_stock_balances" balance
@@ -112,17 +171,18 @@ const CANDIDATE_JOINS = Prisma.sql`
  * refusal to name its reason, and a query that never returns recalled stock
  * cannot report that recalled stock was why nothing could be sold.
  *
- * @param lock take a row lock on each candidate balance, in FEFO order, for the
- * remainder of the caller's transaction.
+ * @param lock take a row lock on each candidate balance, in the global balance
+ * key order (stock-lock-order.ts), for the remainder of the caller's transaction.
  */
 async function loadCandidates(
   db: ScopedDb,
   scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
   medicineId: string,
-  lock: boolean
+  lock: boolean,
+  counterHolds: boolean
 ): Promise<CandidateRow[]> {
   const query = Prisma.sql`
-    SELECT ${CANDIDATE_COLUMNS}
+    SELECT ${candidateColumns(counterHolds)}
     ${CANDIDATE_JOINS}
     WHERE balance."organizationId" = ${scope.organizationId}
       AND balance."branchId" = ${scope.branchId}
@@ -141,14 +201,76 @@ async function loadCandidates(
           AND reservation."inventoryLotId" = balance."inventoryLotId"
           AND reservation."stockLocationId" = balance."stockLocationId"
           AND reservation."status" = 'RESERVED'
-      ), 0)) > 0
-    ORDER BY batch."expiresAt" ASC, lot."receivedAt" ASC NULLS FIRST,
+      ), 0) - ${counterHolds ? DEVICE_QUOTA_HELD : Prisma.sql`0`}) > 0
+    ORDER BY batch."expiresAt" ASC NULLS LAST, lot."receivedAt" ASC NULLS FIRST,
              balance."inventoryLotId" ASC, balance."stockLocationId" ASC`;
 
   // The lock covers the projection rows only. The joined lot and batch rows are
   // read-only here, and locking a batch would serialize every other branch
-  // holding the same batch.
-  return db.$queryRaw<CandidateRow[]>(lock ? Prisma.sql`${query} FOR UPDATE OF balance` : query);
+  // holding the same batch. DEV-825: the balances are locked in the global
+  // in-class key order (stock-lock-order.ts), not FEFO order, so a void, a
+  // reversal or a goods-in correction locking the same rows cannot invert it.
+  if (!lock) return db.$queryRaw<CandidateRow[]>(query);
+  // Lock first, then read availability in a SEPARATE statement. Under READ
+  // COMMITTED a locking SELECT that waits keeps its original statement
+  // snapshot for the claim/reservation subqueries, so a supplier claim that
+  // committed while we waited would be invisible and its units sellable.
+  // The second statement takes a fresh snapshot after every lock is held.
+  await lockSaleCandidates(db, scope, [medicineId]);
+  return db.$queryRaw<CandidateRow[]>(query);
+}
+
+/**
+ * Lock every stocked balance a counter sale of `medicineIds` could allocate
+ * from, in the global balance key order (stock-lock-order.ts). A transaction
+ * that adds several lines (offline replay) calls this for all of them first, so
+ * the per-line allocations only re-enter locks it already holds.
+ */
+export async function lockSaleCandidates(
+  db: ScopedDb,
+  scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
+  medicineIds: readonly string[]
+) {
+  if (medicineIds.length === 0) return;
+  await lockStockRowsFrom(
+    db,
+    scope.organizationId,
+    Prisma.sql`
+    SELECT balance."branchId", balance."inventoryLotId", balance."stockLocationId",
+           balance."disposition"::text AS "disposition"
+    ${CANDIDATE_JOINS}
+    WHERE balance."organizationId" = ${scope.organizationId}
+      AND balance."branchId" = ${scope.branchId}
+      AND batch."medicineId" IN (${Prisma.join([...medicineIds])})
+      AND balance."onHandUnits" > 0`,
+    { balance: true }
+  );
+}
+
+/**
+ * DEV-977B: lock every balance of `medicineId` at the branch, stocked or not, in the global key
+ * order. A bill line's change gives the old line's stock back (writing its balances) and then
+ * allocates the new quantity from the stocked candidates; locking the whole set first, in one
+ * ordered statement, means neither step can lock a balance out of order against a concurrent
+ * sale of the same medicine.
+ */
+export async function lockMedicineBalances(
+  db: ScopedDb,
+  scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
+  medicineId: string
+) {
+  await lockStockRowsFrom(
+    db,
+    scope.organizationId,
+    Prisma.sql`
+    SELECT balance."branchId", balance."inventoryLotId", balance."stockLocationId",
+           balance."disposition"::text AS "disposition"
+    ${CANDIDATE_JOINS}
+    WHERE balance."organizationId" = ${scope.organizationId}
+      AND balance."branchId" = ${scope.branchId}
+      AND batch."medicineId" = ${medicineId}`,
+    { balance: true }
+  );
 }
 
 function toCandidate(row: CandidateRow): AllocationCandidate {
@@ -165,13 +287,39 @@ function toCandidate(row: CandidateRow): AllocationCandidate {
   };
 }
 
+/**
+ * DEV-66: of `inventoryLotIds`, the lots this branch could sell now: an AVAILABLE balance
+ * whose units, net of supplier claims and customer restock reservations (the allocation
+ * rule above), are above zero. Read only, one query for every lot.
+ */
+export async function lotsWithNetAvailableStock(
+  db: ScopedDb,
+  scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
+  inventoryLotIds: readonly string[]
+): Promise<Set<string>> {
+  if (!inventoryLotIds.length) return new Set();
+  const holds = await counterSetAsidesInForce(db, scope.organizationId);
+  const rows = await db.$queryRaw<Array<{ inventoryLotId: string; availableUnits: unknown }>>`
+    SELECT ${candidateColumns(holds)}
+    ${CANDIDATE_JOINS}
+    WHERE balance."organizationId" = ${scope.organizationId}
+      AND balance."branchId" = ${scope.branchId}
+      AND balance."inventoryLotId" = ANY(${[...inventoryLotIds]}::text[])
+      AND balance."disposition" = 'AVAILABLE'
+      AND balance."onHandUnits" > 0`;
+  return new Set(
+    rows.filter((row) => Number(row.availableUnits) > 0).map((row) => row.inventoryLotId)
+  );
+}
+
 /** Read-only ledger evidence, net of supplier claims and customer restock reservations. */
 export async function loadStockCandidatesForRead(
   db: ScopedDb,
   scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
   medicineId: string
 ): Promise<AllocationCandidate[]> {
-  return (await loadCandidates(db, scope, medicineId, false)).map(toCandidate);
+  const holds = await counterSetAsidesInForce(db, scope.organizationId);
+  return (await loadCandidates(db, scope, medicineId, false, holds)).map(toCandidate);
 }
 
 export type ReceiveLotInput = {
@@ -183,8 +331,11 @@ export type ReceiveLotInput = {
   supplierInvoiceRef: string;
   unitCostMinor: number;
   printedMrpMinor: number;
-  receivedExpiresAt: Date;
-  receivedExpiryPrecision: 'DAY' | 'MONTH';
+  /** UR1: null only for an untracked lot, which carries no batch and no expiry. */
+  receivedExpiresAt: Date | null;
+  receivedExpiryPrecision: 'DAY' | 'MONTH' | null;
+  /** UR1: received below box level with no batch or expiry, by design. */
+  untracked?: boolean;
   /**
    * Canonical units accepted onto the shelf. Zero posts no AVAILABLE movement
    * at all, which is what a wholly rejected delivery looks like.
@@ -226,6 +377,7 @@ export async function receiveLot(db: ScopedDb, scope: LedgerScope, input: Receiv
     include: { medicine: { select: { coldChain: true } } },
   });
   if (!batch) throw new PharmacyInventoryError('CROSS_TENANT_REFERENCE');
+  if (input.receivedAt) await lockReceiptRecallScope(db, scope.organizationId, batch.medicineId);
 
   const receivingLocation = await assertLocationInBranch(db, scope, input.stockLocationId);
   assertColdChainStorage(batch.medicine.coldChain, receivingLocation.coldChain);
@@ -244,6 +396,8 @@ export async function receiveLot(db: ScopedDb, scope: LedgerScope, input: Receiv
 
   const receivedAt = input.receivedAt ?? null;
 
+  const ingest = receivedAt ? await recallForIncomingBatch(db, scope, batch) : null;
+  const recall = ingest?.recallNotice;
   const lot = await db.pharmacyInventoryLot.create({
     data: {
       organizationId: scope.organizationId,
@@ -257,6 +411,7 @@ export async function receiveLot(db: ScopedDb, scope: LedgerScope, input: Receiv
       printedMrpMinor: input.printedMrpMinor,
       receivedExpiresAt: input.receivedExpiresAt,
       receivedExpiryPrecision: input.receivedExpiryPrecision,
+      untracked: input.untracked === true,
       receivedAt,
     },
   });
@@ -288,8 +443,27 @@ export async function receiveLot(db: ScopedDb, scope: LedgerScope, input: Receiv
         reason: input.quarantine.reason,
       })
     : null;
+  // DEV-1052: goods refused at receiving are an inventory hold, placed by the receiver.
+  if (input.quarantine && quarantineMovement)
+    await recordQuarantineHold(db, scope, {
+      inventoryLotId: lot.id,
+      stockLocationId: input.quarantine.stockLocationId,
+      units: input.quarantine.units,
+      authority: 'INVENTORY',
+      origin: 'GOODS_IN',
+      movementId: quarantineMovement.id,
+      reason: input.quarantine.reason,
+    });
 
-  return { lot, movement, quarantineMovement };
+  if (ingest && recall && movement) {
+    await holdReceivedDrapUnits(db, scope, ingest.id, recall, movement);
+  }
+  return {
+    lot,
+    movement,
+    quarantineMovement,
+    ...(recall ? { recallReference: recall.reference } : {}),
+  };
 }
 
 async function assertLocationInBranch(db: ScopedDb, scope: LedgerScope, stockLocationId: string) {
@@ -360,7 +534,7 @@ export async function reverseMovements(
   scope: LedgerScope,
   input: ReverseMovementsInput
 ) {
-  const reversals = [];
+  const originals = [];
   for (const movementId of input.movementIds) {
     const original = await db.pharmacyStockMovement.findFirst({
       where: {
@@ -370,7 +544,15 @@ export async function reverseMovements(
       },
     });
     if (!original) throw new PharmacyInventoryError('NOT_FOUND');
+    originals.push(original);
+  }
+  // DEV-825: lock every balance the reversals will write, in the global key
+  // order, before the first write. Writing them in movement order instead would
+  // lock them in an order a concurrent sale allocation can invert.
+  await lockStockBalances(db, scope, originals);
 
+  const reversals = [];
+  for (const original of originals) {
     reversals.push(
       await db.pharmacyStockMovement.create({
         data: {
@@ -391,12 +573,22 @@ export async function reverseMovements(
         },
       })
     );
+    // DEV-1052: a reversed quarantine posting changes what is held; keep its owners true.
+    if (original.disposition === 'QUARANTINE')
+      await reconcileQuarantineHolds(
+        db,
+        scope,
+        { inventoryLotId: original.inventoryLotId, stockLocationId: original.stockLocationId },
+        { movementId: reversals[reversals.length - 1]!.id, reason: input.reason }
+      );
   }
   return reversals;
 }
 
 export type AllocateForSaleInput = {
   medicineId: string;
+  /** A shelf scan constrains the result; it never grants a FEFO override. */
+  expectedInventoryLotId?: string;
   requiredUnits: number;
   at: Date;
   idempotencyKeyPrefix: string;
@@ -407,7 +599,217 @@ export type AllocateForSaleInput = {
    * driving a balance negative. Off by default: a normal sale refuses outright.
    */
   emergency?: { reason: string };
+  /**
+   * T3e: canonical units in one sale unit of the line. With `packLevelId` and `saleUnit`
+   * it decides which lots may serve the line (`saleLineLotFits`): a lot received at the
+   * wrong pack size (`isMisSizedLot`) serves only a line at its own level and frozen size,
+   * in whole sealed packs. When these are absent (the inventory allocation procedure) a
+   * mis-sized lot is skipped. No lot is ever rewritten.
+   */
+  canonicalUnitsPerSaleUnit?: number;
+  /** T3e review 3: the pack level the line sells at. */
+  packLevelId?: string;
+  /** T3e review 3: the line's sale unit (PACK, STRIP or UNIT). */
+  saleUnit?: SaleUnitKind;
 };
+
+const saleLineLevelSelect = {
+  id: true,
+  presentationId: true,
+  level: true,
+  unitsPerParent: true,
+  parentPackLevelId: true,
+  effectiveFrom: true,
+  effectiveTo: true,
+  versionGroupId: true,
+  presentation: { select: { presentation: true, dosageForm: true } },
+} as const;
+
+export type SaleLineLevel = Prisma.PackLevelGetPayload<{ select: typeof saleLineLevelSelect }>;
+
+/** Every level of every presentation that owns one of `ids` (the rule's stored input). */
+export async function loadSaleLineLevels(
+  db: ScopedDb,
+  scope: Pick<LedgerScope, 'organizationId'>,
+  ids: readonly string[]
+): Promise<SaleLineLevel[]> {
+  if (!ids.length) return [];
+  return db.packLevel.findMany({
+    where: {
+      organizationId: scope.organizationId,
+      presentation: {
+        organizationId: scope.organizationId,
+        packLevels: { some: { organizationId: scope.organizationId, id: { in: [...ids] } } },
+      },
+    },
+    select: saleLineLevelSelect,
+  });
+}
+
+/** From a preloaded set, the same levels `loadSaleLineLevels` would return for `ids`. */
+async function levelsForSaleLine(
+  db: ScopedDb,
+  scope: Pick<LedgerScope, 'organizationId'>,
+  ids: readonly string[],
+  preloaded?: readonly SaleLineLevel[]
+): Promise<SaleLineLevel[]> {
+  if (!preloaded) return loadSaleLineLevels(db, scope, ids);
+  const wanted = new Set(ids);
+  const presentations = new Set(
+    preloaded.filter((level) => wanted.has(level.id)).map((level) => level.presentationId)
+  );
+  return preloaded.filter((level) => presentations.has(level.presentationId));
+}
+
+/**
+ * T3e review 3: how each of `lots` may serve `line`, by THE rule (`saleLineLotFits`),
+ * read from the stored levels of every presentation the line and the lots belong to.
+ * Read only: it never rewrites a lot.
+ */
+export async function saleLineLotFitsFor(
+  db: ScopedDb,
+  scope: Pick<LedgerScope, 'organizationId'>,
+  line: SaleLineSize,
+  lots: readonly { inventoryLotId: string; packLevelId?: string | null; unitsPerPack: number }[],
+  at: Date,
+  preloadedLevels?: readonly SaleLineLevel[]
+): Promise<Map<string, { fit: SaleLineLotFit; misSized: boolean; samePresentation: boolean }>> {
+  const ids = [
+    ...new Set(
+      [line.packLevelId, ...lots.map((lot) => lot.packLevelId)].filter((id): id is string =>
+        Boolean(id)
+      )
+    ),
+  ];
+  const levels = await levelsForSaleLine(db, scope, ids, preloadedLevels);
+  const fits = saleLineLotFits({
+    packLevels: levels,
+    presentations: new Map(levels.map((level) => [level.presentationId, level.presentation])),
+    line,
+    lots,
+    at,
+  });
+  // T3g: a mis-sized lot of ANOTHER presentation of the medicine (e.g. syrup, for a tablet
+  // line) says nothing about this line's shortfall, so it is not offered as the reason.
+  const linePresentation = levels.find((level) => level.id === line.packLevelId)?.presentationId;
+  const presentationOf = (id?: string | null) =>
+    levels.find((level) => level.id === id)?.presentationId;
+  return new Map(
+    lots.map((lot, index) => [
+      lot.inventoryLotId,
+      {
+        ...fits[index]!,
+        samePresentation:
+          linePresentation === undefined ||
+          presentationOf(lot.packLevelId) === undefined ||
+          presentationOf(lot.packLevelId) === linePresentation,
+      },
+    ])
+  );
+}
+
+/**
+ * T3e review 3: the buckets of `rows` that may serve `line`. Blocked buckets
+ * (`blockReasonFor`) are kept unchanged, so the existing refusal and emergency rules
+ * see them first; of the safe ones, a bucket the line may not draw from is dropped and a
+ * whole-packs-only bucket offers only its whole sealed packs. `misSized` says whether
+ * any safe bucket was a mis-sized lot, which decides the refusal's reason.
+ */
+export async function saleLineBuckets<
+  Row extends {
+    inventoryLotId: string;
+    stockLocationId: string;
+    organizationId: string;
+    branchId: string;
+    batchState: BatchState;
+    disposition: StockDisposition;
+    expiresAt: Date | null;
+    receivedAt: Date | null;
+    availableUnits: number;
+    unitsPerPack: number;
+    packLevelId?: string | null;
+    sealedPacks?: number;
+  },
+>(
+  db: ScopedDb,
+  scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
+  line: SaleLineSize,
+  rows: readonly Row[],
+  at: Date,
+  preloadedLevels?: readonly SaleLineLevel[]
+): Promise<{
+  rows: Row[];
+  skipped: Set<string>;
+  wholePacks: Set<string>;
+  misSized: boolean;
+}> {
+  const fits = await saleLineLotFitsFor(db, scope, line, rows, at, preloadedLevels);
+  const allocationScope = { organizationId: scope.organizationId, branchId: scope.branchId, at };
+  const skipped = new Set<string>();
+  const wholePacks = new Set<string>();
+  let misSized = false;
+  const kept: Row[] = [];
+  for (const row of rows) {
+    const candidate = { ...row, availableUnits: Number(row.availableUnits) };
+    if (blockReasonFor(candidate, allocationScope) !== null) {
+      kept.push(row);
+      continue;
+    }
+    const { fit, misSized: lotMisSized, samePresentation } = fits.get(row.inventoryLotId)!;
+    if (lotMisSized && samePresentation) misSized = true;
+    if (fit === null) {
+      skipped.add(row.inventoryLotId);
+    } else if (fit === 'WHOLE_PACKS') {
+      wholePacks.add(row.inventoryLotId);
+      kept.push({
+        ...row,
+        availableUnits: saleLineServableUnits(fit, {
+          unitsPerPack: row.unitsPerPack,
+          sealedPacks: Number(row.sealedPacks ?? 0),
+          availableUnits: candidate.availableUnits,
+        }),
+      });
+    } else kept.push(row);
+  }
+  return { rows: kept, skipped, wholePacks, misSized };
+}
+
+/**
+ * T3e review 3: refuse with MIS_SIZED_LOT when the named lot may not serve the line by THE
+ * rule (`saleLineLotFits`). An offline counter names its lot; a sale it sealed before this
+ * check existed may have sold loose units from a lot received at the wrong pack size, and
+ * its replay must say so rather than be billed against another lot. Read only. A lot that
+ * is not this medicine's at this branch is left to the caller's own checks.
+ */
+export async function assertLotServesSaleLine(
+  db: ScopedDb,
+  scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
+  line: SaleLineSize & { inventoryLotId: string; medicineId: string },
+  at: Date
+): Promise<void> {
+  const lot = await db.pharmacyInventoryLot.findFirst({
+    where: {
+      id: line.inventoryLotId,
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+      batch: { medicineId: line.medicineId },
+    },
+    select: { id: true, packLevelId: true, unitsPerPack: true },
+  });
+  if (!lot) return;
+  const fits = await saleLineLotFitsFor(
+    db,
+    scope,
+    line,
+    [{ inventoryLotId: lot.id, packLevelId: lot.packLevelId, unitsPerPack: lot.unitsPerPack }],
+    at
+  );
+  if ((fits.get(lot.id)?.fit ?? null) === null) throw misSizedLotError();
+}
+
+function misSizedLotError() {
+  return new PharmacyInventoryError('MIS_SIZED_LOT', MIS_SIZED_LOT_REASON);
+}
 
 export type AllocateForSaleResult = {
   allocations: readonly Allocation[];
@@ -429,10 +831,22 @@ export async function allocateForSale(
   scope: LedgerScope,
   input: AllocateForSaleInput
 ): Promise<AllocateForSaleResult> {
-  const rows = await loadCandidates(db, scope, input.medicineId, true);
+  const holds = await counterSetAsidesInForce(db, scope.organizationId);
+  const loaded = await loadCandidates(db, scope, input.medicineId, true, holds);
+  // T3e review 3: only lots that may serve this line's level and size, by the one rule
+  // (`saleLineLotFits`); a whole-packs-only lot offers only its sealed packs. Skipped lots
+  // are never drawn and never rewritten; FEFO runs in expiry order over the rest.
+  const sized = await saleLineBuckets(db, scope, saleLineOf(input), loaded, input.at);
+  if (
+    (input.override && sized.skipped.has(input.override.inventoryLotId)) ||
+    (input.expectedInventoryLotId && sized.skipped.has(input.expectedInventoryLotId))
+  )
+    throw misSizedLotError();
+  const rows = sized.rows;
   const byBucket = new Map(
     // Plans debit AVAILABLE only; blocked dispositions remain candidates for refusal evidence.
-    rows
+    // The ledger rows, not the capped plan rows: the arrangement is read from the balance.
+    loaded
       .filter((row) => row.disposition === 'AVAILABLE')
       .map((row) => [`${row.inventoryLotId}:${row.stockLocationId}`, row])
   );
@@ -467,9 +881,28 @@ export async function allocateForSale(
     ) {
       throw new PharmacyInventoryError('BLOCKED_STOCK');
     }
+    // T3e review 3: the lots that may serve this line cannot cover it, and a mis-sized lot
+    // is on hand: refuse the whole line, never mix it with other lots or loose units.
+    if (shortOfStock && !input.emergency && sized.misSized) throw misSizedLotError();
     if (!shortOfStock || !input.emergency) throw error;
-    return emergencyShortfall(db, scope, input, candidates, byBucket, input.emergency.reason);
+    return emergencyShortfall(
+      db,
+      scope,
+      input,
+      candidates,
+      byBucket,
+      input.emergency.reason,
+      sized.wholePacks
+    );
   }
+
+  // Check under the candidate locks, before writing any movement or override.
+  // A stale label selection must be rescanned, never billed against another lot.
+  if (
+    input.expectedInventoryLotId &&
+    plan.allocations.some((part) => part.inventoryLotId !== input.expectedInventoryLotId)
+  )
+    throw new PharmacyInventoryError('LABEL_LOT_MISMATCH');
 
   let overrideId: string | null = null;
   if (plan.override) {
@@ -493,14 +926,37 @@ export async function allocateForSale(
     blocked: plan.blocked,
     overrideId,
     discrepancyId: null,
-    movementIds: await postSaleMovements(db, scope, input, plan.allocations, byBucket, overrideId),
+    movementIds: await postSaleMovements(
+      db,
+      scope,
+      input,
+      plan.allocations,
+      byBucket,
+      overrideId,
+      sized.wholePacks
+    ),
+  };
+}
+
+/** The sale line an allocation input describes, for `saleLineLotFits`. */
+function saleLineOf(input: AllocateForSaleInput): SaleLineSize {
+  return {
+    packLevelId: input.packLevelId,
+    canonicalUnitsPerSaleUnit: input.canonicalUnitsPerSaleUnit,
+    saleUnit: input.saleUnit,
   };
 }
 
 /** Internal, already locked customer-order reservation plan; never public counter input. */
 export type ReservedSaleAllocation = {
   allocations: readonly Allocation[];
-  expiresAt: Date;
+  /** Null once an order has reached handoff and no longer has a reservation deadline. */
+  expiresAt: Date | null;
+  /**
+   * DEV-73: a refill-subscription cycle a pharmacist approved with a fresh PIN may hand
+   * over its reserved prescription-only stock. Restricted and controlled stock never.
+   */
+  pharmacistApprovedRx?: boolean;
 };
 
 export async function allocateReservedForSale(
@@ -529,16 +985,16 @@ export async function allocateReservedForSale(
   ) {
     throw new PharmacyInventoryError('INSUFFICIENT_STOCK');
   }
-  const query = Prisma.sql`
-    /* reserved_sale_buckets */
-    SELECT ${CANDIDATE_COLUMNS}
+  const reservedBuckets = Prisma.sql`
     ${CANDIDATE_JOINS}
     JOIN "pharmacy_medicines" medicine
       ON medicine.id = batch."medicineId" AND medicine."organizationId" = batch."organizationId"
     WHERE balance."organizationId" = ${scope.organizationId}
       AND balance."branchId" = ${scope.branchId} AND lot."branchId" = ${scope.branchId}
       AND batch."medicineId" = ${input.medicineId} AND lot."packLevelId" = ${packLevelId}
-      AND medicine.saleable AND medicine.otc AND NOT medicine.rx
+      AND medicine.saleable
+      AND ((medicine.otc AND NOT medicine.rx)
+        OR (${reservation.pharmacistApprovedRx === true} AND medicine.rx))
       AND NOT medicine.restricted AND NOT medicine.controlled
       AND balance.disposition = 'AVAILABLE'
       AND (${Prisma.join(
@@ -548,16 +1004,30 @@ export async function allocateReservedForSale(
       `
         ),
         ' OR '
-      )})
-    ORDER BY batch.id, lot.id, balance."stockLocationId"
-  `;
-  await db.$queryRaw(Prisma.sql`${query} FOR UPDATE OF batch, medicine, lot, balance`);
-  const rows = await db.$queryRaw<CandidateRow[]>(query);
+      )})`;
+  // DEV-825: batch, medicine, lot, then balance, each class in key order. One
+  // joined FOR UPDATE OF statement would lock them row by row instead.
+  await lockStockRowsFrom(
+    db,
+    scope.organizationId,
+    Prisma.sql`
+    /* reserved_sale_buckets */
+    SELECT batch.id AS "batchId", medicine.id AS "medicineId", balance."branchId",
+           balance."inventoryLotId", balance."stockLocationId",
+           balance."disposition"::text AS "disposition"
+    ${reservedBuckets}`
+  );
+  const holds = await counterSetAsidesInForce(db, scope.organizationId);
+  const rows = await db.$queryRaw<CandidateRow[]>(Prisma.sql`
+    /* reserved_sale_buckets */
+    SELECT ${candidateColumns(holds)}
+    ${reservedBuckets}
+    ORDER BY batch.id, lot.id, balance."stockLocationId"`);
   const byBucket = new Map(
     rows.map((row) => [`${row.inventoryLotId}:${row.stockLocationId}`, row])
   );
   const at = new Date();
-  if (reservation.expiresAt.getTime() <= at.getTime()) {
+  if (reservation.expiresAt && reservation.expiresAt.getTime() <= at.getTime()) {
     throw new PharmacyInventoryError('BLOCKED_STOCK');
   }
   for (const part of allocations) {
@@ -570,13 +1040,38 @@ export async function allocateReservedForSale(
       throw new PharmacyInventoryError('BLOCKED_STOCK');
     }
   }
+  // T3e review 3: a reservation hands over only what the same rule lets this line take
+  // (`saleLineLotFits`, which reserving also applies): never a lot at another level or
+  // size, and from a whole-packs-only lot only whole sealed packs.
+  const fits = await saleLineLotFitsFor(db, scope, { ...saleLineOf(input), packLevelId }, rows, at);
+  const wholePacks = new Set<string>();
+  for (const part of allocations) {
+    const row = byBucket.get(`${part.inventoryLotId}:${part.stockLocationId}`)!;
+    const fit = fits.get(part.inventoryLotId)?.fit ?? null;
+    if (fit === 'WHOLE_PACKS') wholePacks.add(part.inventoryLotId);
+    if (
+      fit === null ||
+      (fit === 'WHOLE_PACKS' &&
+        (part.units % Number(row.unitsPerPack) !== 0 ||
+          part.units / Number(row.unitsPerPack) > Number(row.sealedPacks)))
+    )
+      throw misSizedLotError();
+  }
   return {
     allocations,
     recommendedLotId: null,
     blocked: [],
     overrideId: null,
     discrepancyId: null,
-    movementIds: await postSaleMovements(db, scope, { ...input, at }, allocations, byBucket, null),
+    movementIds: await postSaleMovements(
+      db,
+      scope,
+      { ...input, at },
+      allocations,
+      byBucket,
+      null,
+      wholePacks
+    ),
   };
 }
 
@@ -591,7 +1086,8 @@ async function emergencyShortfall(
   input: AllocateForSaleInput,
   candidates: readonly AllocationCandidate[],
   byBucket: Map<string, CandidateRow>,
-  reason: string
+  reason: string,
+  wholePacks: ReadonlySet<string>
 ): Promise<AllocateForSaleResult> {
   const allocationScope = {
     organizationId: scope.organizationId,
@@ -644,7 +1140,15 @@ async function emergencyShortfall(
     blocked: plan.blocked,
     overrideId: null,
     discrepancyId: discrepancy.id,
-    movementIds: await postSaleMovements(db, scope, input, plan.allocations, byBucket, null),
+    movementIds: await postSaleMovements(
+      db,
+      scope,
+      input,
+      plan.allocations,
+      byBucket,
+      null,
+      wholePacks
+    ),
   };
 }
 
@@ -654,7 +1158,9 @@ async function postSaleMovements(
   input: AllocateForSaleInput,
   allocations: readonly Allocation[],
   byBucket: Map<string, CandidateRow>,
-  overrideId: string | null
+  overrideId: string | null,
+  /** T3e review 3: lots that may give this line only whole sealed packs. */
+  wholePacks: ReadonlySet<string> = new Set()
 ): Promise<string[]> {
   const movementIds: string[] = [];
   for (const [index, allocation] of allocations.entries()) {
@@ -663,8 +1169,19 @@ async function postSaleMovements(
 
     // Maximize loose depletion subject to the remainder being whole sealed packs.
     // Partial dispensing still requires explicit BREAK_PACK; never open one here.
+    // A whole-packs-only lot gives sealed packs alone, never its loose units.
+    // T3g: a lot that may give this line only whole sealed packs never gives a part pack
+    // (another lot took the rest of the line): that is the typed refusal, not an arrangement fault.
+    if (
+      wholePacks.has(allocation.inventoryLotId) &&
+      (allocation.units % row.unitsPerPack !== 0 ||
+        allocation.units / row.unitsPerPack > row.sealedPacks)
+    )
+      throw misSizedLotError();
     const remainder = allocation.units % row.unitsPerPack;
-    const maxLoose = Math.min(row.looseUnits, allocation.units);
+    const maxLoose = wholePacks.has(allocation.inventoryLotId)
+      ? 0
+      : Math.min(row.looseUnits, allocation.units);
     if (maxLoose < remainder) throw new PharmacyInventoryError('INVALID_ARRANGEMENT');
     const fromLoose =
       remainder + Math.floor((maxLoose - remainder) / row.unitsPerPack) * row.unitsPerPack;
@@ -774,23 +1291,114 @@ export type TransferInput = {
 };
 
 /**
+ * Location kinds that hold saleable shelf stock. Sale selection does not read a
+ * location's kind, so a plain move must never land AVAILABLE units in a
+ * quarantine cage, a returns bay or a transit bay: those take stock through the
+ * quarantine, supplier-return and inter-branch flows, which carry their own
+ * status change and approvals.
+ */
+const SALEABLE_TRANSFER_DESTINATIONS: ReadonlySet<string> = new Set([
+  'STORE',
+  'RACK_BIN',
+  'FRIDGE',
+  'SAFE',
+]);
+
+type TransferLegs = {
+  out: Awaited<ReturnType<ScopedDb['pharmacyStockMovement']['create']>>;
+  received: Awaited<ReturnType<ScopedDb['pharmacyStockMovement']['create']>>;
+};
+
+/**
+ * The legs an earlier call with the same idempotency prefix already posted, or
+ * null when the prefix is unused. A prefix reused for a different move is a
+ * conflict, never a silent replay of something else.
+ */
+async function postedTransfer(
+  db: ScopedDb,
+  scope: LedgerScope,
+  input: TransferInput
+): Promise<TransferLegs | null> {
+  const outKey = `${input.idempotencyKeyPrefix}:out`;
+  const inKey = `${input.idempotencyKeyPrefix}:in`;
+  const legs = await db.pharmacyStockMovement.findMany({
+    where: { organizationId: scope.organizationId, idempotencyKey: { in: [outKey, inKey] } },
+  });
+  if (legs.length === 0) return null;
+
+  const out = legs.find((leg) => leg.idempotencyKey === outKey);
+  const received = legs.find((leg) => leg.idempotencyKey === inKey);
+  const sameMove =
+    out !== undefined &&
+    received !== undefined &&
+    out.branchId === scope.branchId &&
+    received.branchId === scope.branchId &&
+    out.kind === 'TRANSFER_OUT' &&
+    received.kind === 'TRANSFER_IN' &&
+    out.inventoryLotId === input.inventoryLotId &&
+    received.inventoryLotId === input.inventoryLotId &&
+    out.stockLocationId === input.fromStockLocationId &&
+    received.stockLocationId === input.toStockLocationId &&
+    out.quantityUnits === -input.units &&
+    received.quantityUnits === input.units;
+  if (!sameMove) throw new PharmacyInventoryError('IDEMPOTENCY_CONFLICT');
+  return { out, received };
+}
+
+/**
  * INV-03 on the transfer path: the hard blocks that stop a sale stop a transfer.
  *
- * The pair of movements leaves the units IN_TRANSIT at the receiving location,
- * so the same units are never AVAILABLE in two places at once.
+ * DEV-608: a same-branch location move has no dispatch, carrier or receipt
+ * step (those belong to the inter-branch transfer header and lines), so the
+ * pair of movements lands the units AVAILABLE at the destination in the same
+ * transaction that takes them from the source. Writing them IN_TRANSIT here
+ * stranded them: no transfer record exists to receive or cancel. The source
+ * lock and the single commit still mean the same units are never AVAILABLE in
+ * two places at once.
  */
-export async function transferStock(db: ScopedDb, scope: LedgerScope, input: TransferInput) {
+export async function transferStock(
+  db: ScopedDb,
+  scope: LedgerScope,
+  input: TransferInput
+): Promise<TransferLegs> {
+  // DEV-608: a retry of a move that already committed answers with what it
+  // posted instead of failing on the idempotency key or moving the units twice.
+  const replay = await postedTransfer(db, scope, input);
+  if (replay) return replay;
+
+  // DEV-660: read and lock the source balance only within the acting branch, so a
+  // sibling branch's lot or location resolves to nothing rather than answering
+  // (and locking) as blocked stock. DEV-825: both balances this transfer writes
+  // are locked first, in the global key order, then read in a fresh statement.
+  await lockStockBalances(db, scope, [
+    {
+      inventoryLotId: input.inventoryLotId,
+      stockLocationId: input.fromStockLocationId,
+      disposition: 'AVAILABLE',
+    },
+    {
+      inventoryLotId: input.inventoryLotId,
+      stockLocationId: input.toStockLocationId,
+      disposition: 'AVAILABLE',
+    },
+  ]);
+  const holds = await counterSetAsidesInForce(db, scope.organizationId);
   const rows = await db.$queryRaw<CandidateRow[]>(Prisma.sql`
-    SELECT ${CANDIDATE_COLUMNS}
+    SELECT ${candidateColumns(holds)}
     ${CANDIDATE_JOINS}
     WHERE balance."organizationId" = ${scope.organizationId}
+      AND balance."branchId" = ${scope.branchId}
       AND balance."inventoryLotId" = ${input.inventoryLotId}
       AND balance."stockLocationId" = ${input.fromStockLocationId}
-      AND balance."disposition" = 'AVAILABLE'
-    FOR UPDATE OF balance`);
+      AND balance."disposition" = 'AVAILABLE'`);
 
   const source = rows[0];
   if (!source) throw new PharmacyInventoryError('NOT_FOUND');
+
+  // A concurrent call with the same prefix holds this lock until it commits;
+  // once it has, this statement sees its legs and replays them.
+  const racedReplay = await postedTransfer(db, scope, input);
+  if (racedReplay) return racedReplay;
 
   const blockedBy = blockReasonFor(toCandidate(source), {
     organizationId: scope.organizationId,
@@ -802,10 +1410,49 @@ export async function transferStock(db: ScopedDb, scope: LedgerScope, input: Tra
     throw new PharmacyInventoryError('INSUFFICIENT_STOCK');
   }
 
-  const arrangement = arrangementFor(input.units, source.unitsPerPack);
+  // DEV-1004: the move takes whole packs and loose units as the balance holds them now: whole
+  // packs first, as many as it has, and the rest loose. A bill line changed meanwhile can leave
+  // the units loose; a move the balance cannot cover in either form is refused here, never left
+  // to the balance's database check.
+  const packed = arrangementFor(input.units, source.unitsPerPack);
+  const sealedPacks = Math.min(packed.sealedPacks, Number(source.sealedPacks));
+  const arrangement = {
+    sealedPacks,
+    looseUnits: input.units - sealedPacks * source.unitsPerPack,
+  };
   if (arrangement.looseUnits > source.looseUnits) {
     throw new PharmacyInventoryError('INVALID_ARRANGEMENT');
   }
+
+  // The destination must be an active location of the acting branch; a sibling
+  // branch's or retired location answers as absent, never as a place to put stock.
+  const destination = await db.pharmacyStockLocation.findFirst({
+    where: {
+      id: input.toStockLocationId,
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+      active: true,
+    },
+    select: { id: true, kind: true, coldChain: true },
+  });
+  if (!destination) throw new PharmacyInventoryError('NOT_FOUND');
+  if (!SALEABLE_TRANSFER_DESTINATIONS.has(destination.kind)) {
+    throw new PharmacyInventoryError('UNSALEABLE_DESTINATION');
+  }
+
+  // INV-05 on the transfer path: the units arrive AVAILABLE, so cold-chain stock
+  // may only move into a validated cold-chain zone. Refuse it here with the
+  // domain reason rather than leave it to the storage trigger.
+  const lot = await db.pharmacyInventoryLot.findFirst({
+    where: {
+      id: input.inventoryLotId,
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+    },
+    select: { batch: { select: { medicine: { select: { coldChain: true } } } } },
+  });
+  if (!lot) throw new PharmacyInventoryError('NOT_FOUND');
+  assertColdChainStorage(lot.batch.medicine.coldChain, destination.coldChain);
 
   const out = await db.pharmacyStockMovement.create({
     data: {
@@ -830,7 +1477,7 @@ export async function transferStock(db: ScopedDb, scope: LedgerScope, input: Tra
       inventoryLotId: input.inventoryLotId,
       stockLocationId: input.toStockLocationId,
       kind: 'TRANSFER_IN',
-      disposition: 'IN_TRANSIT',
+      disposition: 'AVAILABLE',
       quantityUnits: input.units,
       sealedPackDelta: arrangement.sealedPacks,
       looseUnitDelta: arrangement.looseUnits,
@@ -856,7 +1503,9 @@ export async function onHand(
   medicineId: string,
   at: Date
 ) {
-  const rows = await loadCandidates(db, scope, medicineId, false);
+  // The projection as counted on the shelf: units set aside for a counter are still
+  // there, so they are not taken off here (they are off every sale path above).
+  const rows = await loadCandidates(db, scope, medicineId, false, false);
   return rows.map((row) => {
     const bucket = {
       inventoryLotId: row.inventoryLotId,

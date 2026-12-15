@@ -24,12 +24,17 @@ const mocks = vi.hoisted(() => {
         id: 'target-column',
         name: 'In Progress',
         board: { project: { id: 'destination-project', name: 'Destination' } },
-        defaultAssignees: [{ userId: 'stale-default' }, { userId: 'destination-member' }],
+        defaultAssignees: [{ userId: 'stale-default' }, { userId: 'destination-member' }, { userId: 'admin' }],
       })),
     },
     taskAssignee,
     projectMember: {
-      findMany: vi.fn(async () => [{ userId: 'destination-member' }]),
+      count: vi.fn(
+        async ({ where }: { where: { userId: { in: string[] } } }) => where.userId.in.length
+      ),
+    },
+    columnDefaultAssignee: {
+      findMany: vi.fn(async () => [{ userId: 'destination-member' }, { userId: 'admin' }]),
     },
   };
   return { db, taskAssignee };
@@ -82,20 +87,77 @@ describe('PATCH /api/v1/tasks/:id cross-project moves', () => {
       where: {
         taskId: 'task-1',
         user: {
+          role: { not: 'ADMIN' },
           projectMembers: { none: { projectId: 'destination-project' } },
         },
       },
     });
-    expect(mocks.db.projectMember.findMany).toHaveBeenCalledWith({
+    expect(mocks.db.columnDefaultAssignee.findMany).toHaveBeenCalledWith({
       where: {
-        projectId: 'destination-project',
-        userId: { in: ['stale-default', 'destination-member'] },
+        columnId: 'target-column',
+        user: {
+          OR: [
+            { role: 'ADMIN' },
+            { projectMembers: { some: { projectId: 'destination-project' } } },
+          ],
+        },
       },
       select: { userId: true },
     });
     expect(mocks.taskAssignee.createMany).toHaveBeenLastCalledWith({
-      data: [{ taskId: 'task-1', userId: 'destination-member' }],
+      data: [
+        { taskId: 'task-1', userId: 'destination-member' },
+        { taskId: 'task-1', userId: 'admin' },
+      ],
       skipDuplicates: true,
+    });
+  });
+});
+
+describe('PATCH /api/v1/tasks/:id assignees', () => {
+  it.each([
+    { field: 'assigneeIds', ids: ['project-member', 'outside-user'] },
+    { field: 'addAssigneeIds', ids: ['outside-user'] },
+  ])('rejects non-project members supplied through $field', async ({ field, ids }) => {
+    mocks.db.projectMember.count.mockResolvedValueOnce(ids.length - 1);
+
+    const response = await PATCH(
+      new Request('https://example.test/api/v1/tasks/task-1', {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ [field]: ids }),
+      }),
+      { params: Promise.resolve({ id: 'task-1' }) }
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: 'All assignees must be members of the project.',
+    });
+    expect(mocks.db.projectMember.count).toHaveBeenCalledWith({
+      where: { projectId: 'source-project', userId: { in: ids } },
+    });
+    expect(mocks.taskAssignee.deleteMany).not.toHaveBeenCalled();
+    expect(mocks.taskAssignee.createMany).not.toHaveBeenCalled();
+    expect(mocks.db.task.update).not.toHaveBeenCalled();
+  });
+
+  it('deduplicates replacement assignees before validation and insertion', async () => {
+    const response = await PATCH(
+      new Request('https://example.test/api/v1/tasks/task-1', {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ assigneeIds: ['project-member', 'project-member'] }),
+      }),
+      { params: Promise.resolve({ id: 'task-1' }) }
+    );
+
+    expect(response.status).toBe(200);
+    expect(mocks.db.projectMember.count).toHaveBeenCalledWith({
+      where: { projectId: 'source-project', userId: { in: ['project-member'] } },
+    });
+    expect(mocks.taskAssignee.createMany).toHaveBeenCalledWith({
+      data: [{ taskId: 'task-1', userId: 'project-member' }],
     });
   });
 });

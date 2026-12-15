@@ -6,7 +6,11 @@ import {
   fieldError,
   provinceName,
   regulatoryProfileInput,
+  regulatoryVersionStatusLabel,
   ruleSetOptions,
+  rulesNotPublishedMessage,
+  sameProvince,
+  rulesPendingLegalReview,
 } from './regulatory-profile-form';
 
 const valid = {
@@ -42,6 +46,16 @@ function fieldsOf(input: unknown) {
 }
 
 describe('branch regulatory profile input', () => {
+  it('accepts a premises address as long as a branch address (300) and no longer', () => {
+    // #660 — the premises address must equal the branch address, so the two
+    // limits must agree or a long branch address could never be recorded.
+    expect(
+      regulatoryProfileInput.safeParse({ ...valid, premisesAddressLine: 'a'.repeat(300) }).success
+    ).toBe(true);
+    const fields = fieldsOf({ ...valid, premisesAddressLine: 'a'.repeat(301) });
+    expect(fields.premisesAddressLine?.[0]).toBe('This value is too long — shorten it.');
+  });
+
   it('accepts a complete profile and trims what the operator typed', () => {
     const parsed = regulatoryProfileInput.parse({
       ...valid,
@@ -64,6 +78,23 @@ describe('branch regulatory profile input', () => {
     for (const messages of Object.values(fields)) {
       expect(messages?.[0]).not.toMatch(/required|at least 1 character/i);
     }
+  });
+
+  it('accepts and trims an optional pharmacy receipt phone without breaking older clients', () => {
+    expect(
+      regulatoryProfileInput.parse({ ...valid, premisesPhone: '  +92 (42) 123-4567  ' })
+    ).toMatchObject({ premisesPhone: '+92 (42) 123-4567' });
+    expect(regulatoryProfileInput.parse(valid).premisesPhone).toBeUndefined();
+    expect(regulatoryProfileInput.parse({ ...valid, premisesPhone: '   ' }).premisesPhone).toBe('');
+  });
+
+  it('bounds the pharmacy phone on the server and reports the error on its field', () => {
+    expect(fieldsOf({ ...valid, premisesPhone: '1'.repeat(61) }).premisesPhone).toEqual([
+      'A phone number is at most 60 characters.',
+    ]);
+    expect(regulatoryProfileInput.safeParse({ ...valid, premisesPhone: 421234567 }).success).toBe(
+      false
+    );
   });
 
   it('puts a date-format failure on the date field, naming the format in plain words', () => {
@@ -127,6 +158,40 @@ describe('branch regulatory profile input', () => {
     expect(provinceName('PK-ZZ')).toBe('PK-ZZ');
   });
 
+  it('names a branch province stored without its country prefix (#977)', () => {
+    expect(provinceName('SD')).toBe('Sindh');
+    expect(sameProvince('SD', 'PK-SD')).toBe(true);
+    expect(sameProvince('pk-sd', 'PK-SD')).toBe(true);
+    expect(sameProvince('PK-SD', 'PK-PB')).toBe(false);
+  });
+
+  it("says a branch province's rules are not published, by name (#977)", () => {
+    expect(rulesNotPublishedMessage('PK-SD')).toMatch(/^Sindh rules are not published yet\./);
+    expect(rulesNotPublishedMessage('SD')).not.toContain('Punjab');
+  });
+
+  it('labels only a closed version superseded (#977)', () => {
+    const now = new Date('2026-11-15T00:00:00.000Z');
+    const from = new Date('2026-11-01T00:00:00.000Z');
+    expect(
+      regulatoryVersionStatusLabel({ inForce: true, effective: true, effectiveFrom: from }, now)
+    ).toBe('In force');
+    // The open version on provisional rules or the wrong province: not in force,
+    // and certainly not superseded by anything.
+    expect(
+      regulatoryVersionStatusLabel({ inForce: false, effective: true, effectiveFrom: from }, now)
+    ).toBe('Not in force');
+    expect(
+      regulatoryVersionStatusLabel({ inForce: false, effective: false, effectiveFrom: from }, now)
+    ).toBe('Superseded');
+    expect(
+      regulatoryVersionStatusLabel(
+        { inForce: false, effective: false, effectiveFrom: '2026-12-01T00:00:00.000Z' },
+        now
+      )
+    ).toBe('Scheduled');
+  });
+
   it('offers a sentence, not an enum, for every fiscal status', () => {
     for (const status of FISCAL_STATUSES) {
       expect(status.label).not.toBe(status.value);
@@ -134,3 +199,17 @@ describe('branch regulatory profile input', () => {
     }
   });
 });
+
+it.each(['licenceCategories', 'permittedSchedules', 'pharmacistCoverageRule'] as const)(
+  'reports pending legal review when %s is unconfirmed',
+  (field) => {
+    const rules = {
+      licenceCategories: { provisional: false },
+      permittedSchedules: { provisional: false },
+      pharmacistCoverageRule: { provisional: false },
+    };
+    expect(rulesPendingLegalReview(rules)).toBe(false);
+    expect(rulesPendingLegalReview({ ...rules, [field]: { provisional: true } })).toBe(true);
+    expect(rulesPendingLegalReview({ ...rules, [field]: {} })).toBe(true);
+  }
+);

@@ -69,6 +69,42 @@ describe('MenuGrid', () => {
     expect(onAdd).not.toHaveBeenCalled();
   });
 
+  it.each(['0', '', '-1', '1.5'])(
+    'refuses quantity %j through Add and menu search Enter',
+    (value) => {
+      const onAdd = vi.fn();
+      const onInvalid = vi.fn();
+      render(<MenuGrid menu={menu} pending={false} onAdd={onAdd} />);
+
+      fireEvent.click(screen.getByRole('button', { name: /Steak/ }));
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Peppercorn' }));
+      const quantity = screen.getByLabelText('Quantity');
+      const search = screen.getByLabelText('Menu search');
+      quantity.addEventListener('invalid', onInvalid);
+      fireEvent.change(quantity, { target: { value } });
+      fireEvent.change(search, { target: { value: 'Steak' } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Add to order' }));
+      expect(onInvalid).toHaveBeenCalledTimes(1);
+      expect(onAdd).not.toHaveBeenCalled();
+
+      fireEvent.keyDown(search, { key: 'Enter' });
+      expect(onAdd).not.toHaveBeenCalled();
+      expect(onInvalid).toHaveBeenCalledTimes(2);
+      expect(quantity).toHaveDisplayValue(value);
+
+      fireEvent.change(quantity, { target: { value: '2' } });
+      fireEvent.keyDown(search, { key: 'Enter' });
+      expect(onAdd).toHaveBeenCalledExactlyOnceWith({
+        menuItemId: 'item-1',
+        quantity: 2,
+        course: 1,
+        seatNumber: null,
+        modifierOptionIds: ['option-1'],
+      });
+    }
+  );
+
   it('falls back to product name and disables unpriced items', () => {
     const onAdd = vi.fn();
     render(

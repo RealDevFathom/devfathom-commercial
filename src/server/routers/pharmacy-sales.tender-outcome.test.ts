@@ -10,15 +10,19 @@ vi.mock('@/lib/entitlements', () => ({
   resolveOrganizationEntitlements: vi.fn(),
 }));
 vi.mock('@/server/audit', () => ({
+  annotateAudit: (ctx: { audit: { detail: object } }, detail: object) =>
+    Object.assign(ctx.audit.detail, detail),
   ipFromHeaders: vi.fn(() => null),
   isAuditExcludedPath: vi.fn(() => false),
   recordTrpcAudit: vi.fn(),
 }));
 
 import { hasModule } from '@/lib/entitlements';
+import { pharmacyRegulatoryFixture } from '@/lib/test-support/pharmacy-regulatory';
 import { recordTrpcAudit } from '@/server/audit';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
+import { withReachUser } from '../../../tests/helpers/sales-reach';
 
 // Frozen tender schema from base 483a2685, independent of the extracted production schema.
 const originalTenderSchema = z
@@ -49,6 +53,7 @@ const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(va
 
 function fixture(raw: unknown = input) {
   const parsed = originalTenderSchema.parse(raw);
+  const { rules, profile } = pharmacyRegulatoryFixture(parsed.branchId);
   const prior = {
     id: 'idem-1',
     organizationId: 'org-1',
@@ -70,6 +75,8 @@ function fixture(raw: unknown = input) {
     branchId: parsed.branchId,
   });
   const keyRead = vi.fn().mockResolvedValue(prior);
+  // DEV-876: the branches the actor holds an active assignment to.
+  const assigned = ['branch-1'];
   const tenderRead = vi.fn().mockResolvedValue({
     id: 'tender-1',
     organizationId: 'org-1',
@@ -86,23 +93,33 @@ function fixture(raw: unknown = input) {
   const execute = vi.fn().mockResolvedValue(0);
   const transaction = vi.fn(async (callback) => callback(db));
   const db = only({
+    organization: only({ findUnique: vi.fn().mockResolvedValue({ status: 'ACTIVE' }) }),
+    branchRegulatoryProfile: only({
+      findFirst: vi.fn().mockResolvedValue({
+        ...profile,
+        branch: { active: true, provinceCode: 'PB', addressLine: '1 Test Road', city: 'Lahore' },
+        jurisdictionRuleSet: rules,
+      }),
+    }),
     pharmacyBranch: only({
       findMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
         where.id.in.map((id) => ({ id }))
       ),
       findFirst: vi.fn(async () => ({ id: 'branch-1' })),
     }),
-    // Tender requires counter receipt access: dispense capability plus a branch assignment.
-    user: only({
-      findUnique: vi.fn(async () => ({
-        status: 'ACTIVE',
-        organizationId: 'org-1',
-        organizationRole: { permissions: [{ capability: 'pharmacy:dispense', effect: 'ALLOW' }] },
-        permissionOverrides: [],
-      })),
-    }),
+    // Tender requires canonical counter access plus a branch assignment.
+    user: only(
+      withReachUser({
+        findUnique: vi.fn(async () => ({
+          status: 'ACTIVE',
+          organizationId: 'org-1',
+          organizationRole: { permissions: [{ capability: 'pharmacy:counter', effect: 'ALLOW' }] },
+          permissionOverrides: [],
+        })),
+      })
+    ),
     pharmacyBranchAssignment: only({
-      findMany: vi.fn(async () => [{ branchId: 'branch-1' }]),
+      findMany: vi.fn(async () => assigned.map((branchId) => ({ branchId }))),
     }),
     pharmacySale: only({ findFirst: saleRead }),
     pharmacyMoneyIdempotencyKey: only({ findUnique: keyRead }),
@@ -119,7 +136,7 @@ function fixture(raw: unknown = input) {
       expires: 'later',
       user: { id: 'actor-1', role: 'EMPLOYEE', status: 'ACTIVE', organizationId: 'org-1' },
     },
-    organization: { id: 'org-1' },
+    organization: { id: 'org-1', vertical: 'PHARMACY' },
     support: null,
     requestMeta: { ip: null, userAgent: null },
     audit: { detail: {} },
@@ -138,6 +155,7 @@ function fixture(raw: unknown = input) {
     saleRead,
     keyRead,
     tenderRead,
+    assigned,
     execute,
     transaction,
     unexpected,
@@ -153,6 +171,60 @@ beforeEach(() => {
 });
 
 describe('pharmacySales.tenderOutcome', () => {
+  it('binds the cash-memo buyer to the original tender recovery payload', async () => {
+    const f = fixture();
+    const named = { ...input, buyerName: 'B'.repeat(200) };
+    f.prior.payloadHash = digest(named);
+    await expect(f.caller().tenderOutcome(named)).resolves.toMatchObject({ status: 'ACCEPTED' });
+    expect(f.context.audit?.detail.skipInput).toBe(true);
+    await expect(
+      f.caller().tenderOutcome({ ...named, buyerName: 'Different Buyer' })
+    ).resolves.toEqual({
+      status: 'UNKNOWN',
+      replayUnsafe: true,
+    });
+    expect(f.transaction).not.toHaveBeenCalled();
+    expect(f.unexpected).not.toHaveBeenCalled();
+  });
+  it.each(['<buyer>', 'buyer\u202ename', 'buyer\nname', 'x'.repeat(201)])(
+    'rejects invalid cash-memo buyer text before any payment read or write: %j',
+    async (buyerName) => {
+      const f = fixture();
+      await expect(f.caller().tender({ ...input, buyerName })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+      await expect(f.caller().tenderOutcome({ ...input, buyerName })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+      expect(f.saleRead).not.toHaveBeenCalled();
+      expect(f.keyRead).not.toHaveBeenCalled();
+      expect(f.transaction).not.toHaveBeenCalled();
+    }
+  );
+
+  it('DEV-713 reads a card outcome only with the counter access a card write needs', async () => {
+    const card = { ...input, type: 'CARD' as const, cashReceivedMinor: undefined };
+    const allowed = fixture(card);
+    await expect(allowed.caller().tenderOutcome(card)).resolves.toMatchObject({
+      status: 'ACCEPTED',
+    });
+    const denied = fixture(card);
+    const db = denied.context.db as unknown as {
+      user: { findUnique: ReturnType<typeof vi.fn> };
+    };
+    db.user.findUnique.mockResolvedValue({
+      status: 'ACTIVE',
+      organizationId: 'org-1',
+      organizationRole: { permissions: [] },
+      permissionOverrides: [],
+    });
+    await expect(denied.caller().tenderOutcome(card)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(denied.saleRead).not.toHaveBeenCalled();
+    expect(denied.keyRead).not.toHaveBeenCalled();
+  });
+
   it.each([stored, { tenderId: 'tender-1', settled: true, receiptNumber: 41, remainingMinor: 0 }])(
     'reads the exact accepted result through the real query: %j',
     async (result) => {
@@ -209,6 +281,8 @@ describe('pharmacySales.tenderOutcome', () => {
     'does not look up keys for a foreign reference: %j',
     async (change) => {
       const f = fixture();
+      // DEV-876: an actor assigned to the branch, so the sale lookup itself is tested.
+      if (change.branchId) f.assigned.push(change.branchId);
       f.saleRead.mockResolvedValue(null);
       expect(await f.caller().tenderOutcome({ ...input, ...change })).toEqual({
         status: 'UNKNOWN',
@@ -231,6 +305,11 @@ describe('pharmacySales.tenderOutcome', () => {
       await f
         .caller({
           entitlements: { ...f.context.entitlements, organizationId: 'org-2' },
+          // DEV-876: a member of that tenant; the read is still scoped by the entitlement.
+          session: {
+            ...f.context.session!,
+            user: { ...f.context.session!.user, organizationId: 'org-2' },
+          },
         })
         .tenderOutcome(input)
     ).toEqual({ status: 'UNKNOWN', replayUnsafe: true });
@@ -309,7 +388,10 @@ describe('pharmacySales.tenderOutcome', () => {
     const raw = { ...input, type: 'CREDIT' as const, cashReceivedMinor: undefined };
     const f = fixture(raw);
     expect(await f.caller().tenderOutcome(raw)).toMatchObject({ status: 'ACCEPTED' });
-    await expect(f.caller().tender(raw)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(f.caller().tender(raw)).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'ACCOUNT_NOT_FOUND',
+    });
     expect(f.execute).not.toHaveBeenCalled();
     expect(f.transaction).not.toHaveBeenCalled();
     expect(recordTrpcAudit).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'FAILURE' }));
@@ -365,5 +447,66 @@ describe('pharmacySales.tenderOutcome', () => {
     expect(digest(originalTenderSchema.parse(input))).not.toBe(
       digest(originalTenderSchema.parse(withoutCash))
     );
+  });
+});
+
+describe('DEV-875 bank transfer reference recovery', () => {
+  it('accepts bank statement references through the router and verifies the saved evidence', async () => {
+    const legacy = { ...input, type: 'BANK_TRANSFER' as const, cashReceivedMinor: undefined };
+    const f = fixture(legacy);
+    const transfer = { ...f.parsed, providerRef: 'BANK/2026-001' };
+    f.keyRead.mockResolvedValue({ ...f.prior, payloadHash: digest(transfer) });
+    f.tenderRead.mockResolvedValue({
+      ...(await f.tenderRead()),
+      providerRef: 'BANK/2026-001',
+      confirmedById: 'actor-1',
+    });
+    expect(await f.caller().tenderOutcome(transfer)).toMatchObject({ status: 'ACCEPTED' });
+    f.tenderRead.mockResolvedValue({ ...(await f.tenderRead()), providerRef: 'OTHER-TRANSFER' });
+    expect(await f.caller().tenderOutcome(transfer)).toMatchObject({ status: 'UNKNOWN' });
+    f.noWrites();
+  });
+  it('preserves recovery and idempotent retry of an old transfer without a reference', async () => {
+    const f = fixture({ ...input, type: 'BANK_TRANSFER', cashReceivedMinor: undefined });
+    expect(await f.caller().tenderOutcome(f.parsed)).toMatchObject({ status: 'ACCEPTED' });
+    expect(await f.caller().tender(f.parsed)).toMatchObject({ ...stored, replayed: true });
+  });
+  it.each(['', '   ', 'x'.repeat(121)])(
+    'rejects an invalid bank reference at the API boundary %j',
+    async (providerRef) => {
+      const f = fixture();
+      await expect(
+        f.caller().tender({ ...input, type: 'BANK_TRANSFER', providerRef })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(f.transaction).not.toHaveBeenCalled();
+    }
+  );
+  it.each([
+    '4242424242424242',
+    '4242 4242 4242 4242',
+    '4242-4242-4242-4242',
+    '1234567890123',
+    'TRF 4111111111111111',
+    '4111.1111.1111.1111',
+    '4111/1111/1111/1111',
+    '4111_1111_1111_1111',
+    '4111,1111,1111,1111',
+    '٤١١١٤١١١٤١١١٤١١١',
+    '4242\u200b4242\u200b4242\u200b4242',
+  ])('refuses a card number typed into a bank transfer reference %j', async (providerRef) => {
+    const f = fixture();
+    await expect(
+      f.caller().tender({ ...input, type: 'BANK_TRANSFER', providerRef })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(f.transaction).not.toHaveBeenCalled();
+  });
+  it('keeps full card numbers blocked at the API boundary', async () => {
+    const f = fixture();
+    await expect(
+      f
+        .caller()
+        .tender({ ...input, type: 'CARD', providerRef: '4242424242424242', approvalCode: 'A1B2' })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(f.transaction).not.toHaveBeenCalled();
   });
 });

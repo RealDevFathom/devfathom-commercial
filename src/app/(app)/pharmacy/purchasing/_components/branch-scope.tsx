@@ -1,3 +1,4 @@
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { SectionCard } from '@/components/ui/section-card';
 import type { BranchOption } from '../_lib/types';
 import { EmptyState } from './console-chrome';
@@ -58,7 +59,7 @@ export function BranchPicker({
       )}
       <label className="min-w-0 text-sm font-medium text-text-body" htmlFor="branch-scope">
         Branch
-        <select
+        <StudioSelect
           className="mt-1 min-h-11 w-full min-w-56 rounded-[var(--radius-sm)] border border-border-default bg-surface-raised px-3 text-sm text-text-strong focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-2"
           defaultValue={selected ?? ''}
           id="branch-scope"
@@ -72,7 +73,7 @@ export function BranchPicker({
               {branch.name} — {branch.city}
             </option>
           ))}
-        </select>
+        </StudioSelect>
       </label>
       <button
         className="min-h-11 rounded-[var(--radius-sm)] border border-border-default px-4 text-sm font-medium text-text-strong hover:bg-muted focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-2"
@@ -100,36 +101,59 @@ export function NoBranchState({ surface }: { surface: string }) {
   );
 }
 
+/**
+ * The workspace has active branches, but none the operator is assigned to. The
+ * server refuses branch-owned reads and writes outside an assignment, so the
+ * surface says so instead of offering a branch whose board cannot load.
+ */
+export function UnassignedBranchState({ surface }: { surface: string }) {
+  return (
+    <SectionCard title={`${surface} needs a branch assignment`} titleLevel={2}>
+      <EmptyState
+        title="You are not assigned to a branch"
+        detail={`${surface} works on one branch at a time, and only at a branch you are assigned to. This workspace has active branches, but none of them is assigned to you. A workspace administrator can assign you to the branch you work at.`}
+        steps={[{ label: 'Review branch assignments', href: '/pharmacy/settings/branches' }]}
+      />
+    </SectionCard>
+  );
+}
+
 export function ChooseBranchState({
   branches,
   route,
   surface,
+  title = 'Choose a branch',
+  detail,
 }: {
   branches: BranchOption[];
   route: string;
   surface: string;
+  title?: string;
+  detail?: string;
 }) {
   return (
-    <SectionCard title="Choose a branch" titleLevel={2}>
+    <SectionCard title={title} titleLevel={2}>
       <p className="text-sm text-text-muted">
-        {surface} posts into one branch&rsquo;s ledger, and this workspace has {branches.length}.
-        Pick the branch you are standing in — nothing is loaded or changed until you do.
+        {detail ??
+          `${surface} posts into one branch’s ledger, and this workspace has ${branches.length}. Pick the branch you are standing in — nothing is loaded or changed until you do.`}
       </p>
-      <ul className="mt-4 grid gap-2 sm:grid-cols-2">
-        {branches.map((branch) => (
-          <li key={branch.id}>
-            <a
-              className="flex min-h-11 flex-col justify-center rounded-[var(--radius-sm)] border border-border-default px-4 py-2 hover:bg-muted focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-2"
-              href={`${route}?branch=${encodeURIComponent(branch.id)}`}
-            >
-              <span className="font-medium text-text-strong">{branch.name}</span>
-              <span className="text-xs text-text-muted">
-                {branch.code} · {branch.city}
-              </span>
-            </a>
-          </li>
-        ))}
-      </ul>
+      {branches.length ? (
+        <ul className="mt-4 grid gap-2 sm:grid-cols-2">
+          {branches.map((branch) => (
+            <li key={branch.id}>
+              <a
+                className="flex min-h-11 flex-col justify-center rounded-[var(--radius-sm)] border border-border-default px-4 py-2 hover:bg-muted focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-2"
+                href={`${route}?branch=${encodeURIComponent(branch.id)}`}
+              >
+                <span className="font-medium text-text-strong">{branch.name}</span>
+                <span className="text-xs text-text-muted">
+                  {branch.code} · {branch.city}
+                </span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </SectionCard>
   );
 }

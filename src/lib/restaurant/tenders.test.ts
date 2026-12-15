@@ -12,7 +12,7 @@
  */
 import { randomBytes } from 'node:crypto';
 
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
@@ -624,6 +624,148 @@ describeIfDatabase('card tenders + tips (real DB)', () => {
     expect(bill?.receiptNumber).toBeNull();
   });
 
+  it('refuses a MOCK card tender in production and saves nothing', async () => {
+    const { billId } = await openBill(2);
+    vi.stubEnv('NODE_ENV', 'production');
+    try {
+      await expect(
+        deps.tenders.applyTender(deps.createTenantDb(orgId), {
+          billId,
+          tender: { type: 'CARD', amount: '10.00' },
+          actor: actor(),
+          now: AT,
+        })
+      ).rejects.toMatchObject({ reason: 'CARD_DECLINED' });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const counts = await read(async (tx) => ({
+      tenders: await tx.restaurantTender.count({ where: { billId } }),
+      payments: await tx.restaurantPayment.count({ where: { billId } }),
+      events: await tx.restaurantPaymentEvent.count({ where: { payment: { billId } } }),
+    }));
+    expect(counts).toEqual({ tenders: 0, payments: 0, events: 0 });
+  });
+
+  it('under NODE_ENV=production a real organization completes a manually confirmed card sale (MANUAL, with the actor)', async () => {
+    const { billId, grandTotal } = await openBill(1);
+    vi.stubEnv('NODE_ENV', 'production');
+    let result: Awaited<ReturnType<typeof deps.tenders.applyTender>>;
+    try {
+      result = await deps.tenders.applyTender(deps.createTenantDb(orgId), {
+        billId,
+        tender: {
+          type: 'CARD',
+          amount: grandTotal,
+          manualConfirmation: { approvalCode: 'AB12CD', reference: '4242' },
+        },
+        actor: actor(),
+        now: AT,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(result.settled).toBe(true);
+    const payment = await read((tx) =>
+      tx.restaurantPayment.findUnique({
+        where: { id: result.paymentId! },
+        select: {
+          provider: true,
+          status: true,
+          staffProfileId: true,
+          deviceId: true,
+          providerRef: true,
+          events: { select: { eventType: true, payload: true } },
+        },
+      })
+    );
+    expect(payment).toMatchObject({
+      provider: 'MANUAL',
+      status: 'CAPTURED',
+      staffProfileId: ids.operator,
+      deviceId,
+      providerRef: '4242',
+    });
+    expect(payment?.events).toHaveLength(1);
+    expect(payment?.events[0]).toMatchObject({
+      eventType: 'MANUAL_CONFIRMED',
+      payload: { provider: 'MANUAL', manuallyConfirmed: true, approvalCode: 'AB12CD' },
+    });
+  });
+
+  it('refuses a manually confirmed card tender without a valid approval code and saves nothing', async () => {
+    const { billId, grandTotal } = await openBill(1);
+    await expect(
+      deps.tenders.applyTender(deps.createTenantDb(orgId), {
+        billId,
+        tender: {
+          type: 'CARD',
+          amount: grandTotal,
+          manualConfirmation: { approvalCode: '', reference: '4242' },
+        },
+        actor: actor(),
+        now: AT,
+      })
+    ).rejects.toMatchObject({ reason: 'INVALID' });
+    const counts = await read(async (tx) => ({
+      tenders: await tx.restaurantTender.count({ where: { billId } }),
+      payments: await tx.restaurantPayment.count({ where: { billId } }),
+      events: await tx.restaurantPaymentEvent.count({ where: { payment: { billId } } }),
+    }));
+    expect(counts).toEqual({ tenders: 0, payments: 0, events: 0 });
+  });
+
+  it('refuses the MOCK for a real organization under NODE_ENV=development and saves nothing', async () => {
+    const { billId, grandTotal } = await openBill(1);
+    vi.stubEnv('NODE_ENV', 'development');
+    try {
+      await expect(
+        deps.tenders.applyTender(deps.createTenantDb(orgId), {
+          billId,
+          tender: { type: 'CARD', amount: grandTotal },
+          actor: actor(),
+          now: AT,
+        })
+      ).rejects.toMatchObject({ reason: 'CARD_DECLINED' });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const counts = await read(async (tx) => ({
+      tenders: await tx.restaurantTender.count({ where: { billId } }),
+      payments: await tx.restaurantPayment.count({ where: { billId } }),
+    }));
+    expect(counts).toEqual({ tenders: 0, payments: 0 });
+  });
+
+  it('lets the MOCK approve for a demo organization under NODE_ENV=production', async () => {
+    const { billId, grandTotal } = await openBill(1);
+    await deps.withPlatformDb((tx) =>
+      tx.organization.update({ where: { id: orgId }, data: { isDemo: true } })
+    );
+    vi.stubEnv('NODE_ENV', 'production');
+    try {
+      const result = await deps.tenders.applyTender(deps.createTenantDb(orgId), {
+        billId,
+        tender: { type: 'CARD', amount: grandTotal },
+        actor: actor(),
+        now: AT,
+      });
+      expect(result.settled).toBe(true);
+      const payment = await read((tx) =>
+        tx.restaurantPayment.findUnique({
+          where: { id: result.paymentId! },
+          select: { provider: true, status: true },
+        })
+      );
+      expect(payment).toEqual({ provider: 'MOCK', status: 'CAPTURED' });
+    } finally {
+      vi.unstubAllEnvs();
+      await deps.withPlatformDb((tx) =>
+        tx.organization.update({ where: { id: orgId }, data: { isDemo: false } })
+      );
+    }
+  });
+
   it('rejects an over-tender beyond the bill balance', async () => {
     const { billId } = await openBill(1); // 12.50
     await expect(
@@ -638,6 +780,160 @@ describeIfDatabase('card tenders + tips (real DB)', () => {
 });
 
 describeIfDatabase('split tenders + settlement exactness (real DB)', () => {
+  it('quotes and settles fractional bills from purchased items without charging chained remakes', async () => {
+    const db = deps.createTenantDb(orgId);
+    const opened = await deps.orders.openOrder(db, {
+      organizationId: orgId,
+      entitlementLimits: { 'pos.orders.monthly': 1000000 },
+      branchId: ids.branch,
+      channel: 'DINE_IN',
+      publicationId: ids.publication,
+      actor: actor(),
+      now: AT,
+    });
+    const original = await deps.orders.addItem(db, {
+      orderId: opened.orderId,
+      menuItemId: ids.menuItem,
+      actor: actor(),
+    });
+    await read((tx) =>
+      tx.restaurantOrderItem.update({ where: { id: original.itemId }, data: { status: 'SERVED' } })
+    );
+    const firstRemake = await deps.orders.requestRemake(db, {
+      orderId: opened.orderId,
+      itemId: original.itemId,
+      reason: 'first replacement',
+      actor: actor(),
+    });
+    await read((tx) =>
+      tx.restaurantOrderItem.update({
+        where: { id: firstRemake.remakeItemId },
+        data: { status: 'SERVED' },
+      })
+    );
+    const secondRemake = await deps.orders.requestRemake(db, {
+      orderId: opened.orderId,
+      itemId: firstRemake.remakeItemId,
+      reason: 'second replacement',
+      actor: actor(),
+    });
+    const cut = await deps.bills.cutBills(db, {
+      orderId: opened.orderId,
+      branchId: ids.branch,
+      split: { kind: 'FRACTIONAL', weights: [1, 1] },
+      actor: actor(),
+    });
+
+    for (const billId of cut.billIds) {
+      const quote = await read((tx) => deps.tenders.quoteOpenBillSettlement(tx, billId, AT));
+      expect(quote?.grandTotal.toFixed(2)).toBe('6.25');
+      expect(quote?.remainingDue.toFixed(2)).toBe('6.25');
+
+      const tender = await deps.tenders.applyTender(db, {
+        billId,
+        tender: { type: 'OTHER', amount: '6.25' },
+        actor: actor(),
+        now: AT,
+      });
+      expect(tender).toMatchObject({ settled: true });
+      expect(tender.remainingDue.toFixed(2)).toBe('0.00');
+
+      const snapshot = await read((tx) =>
+        tx.restaurantTaxTransactionSnapshot.findFirstOrThrow({
+          where: { billId },
+          select: { grandTotal: true, evidencePayload: true },
+        })
+      );
+      expect(snapshot.grandTotal.toFixed(2)).toBe('6.25');
+      expect(snapshot.evidencePayload).toMatchObject({
+        fractional: {
+          lines: [{ sourceOrderItemId: original.itemId, lineTotal: '6.25' }],
+        },
+      });
+      expect(JSON.stringify(snapshot.evidencePayload)).not.toContain(firstRemake.remakeItemId);
+      expect(JSON.stringify(snapshot.evidencePayload)).not.toContain(secondRemake.remakeItemId);
+      // DEV-773: fractional settlement freezes per-unit buckets and per-tender tax facts.
+      const frozenTax = await read(async (tx) => ({
+        buckets: await tx.restaurantTaxRateBucketSnapshot.findMany({
+          where: { snapshot: { billId } },
+          select: { allocationKind: true, billLineId: true, sourceOrderItemId: true },
+        }),
+        allocations: await tx.restaurantTaxTenderAllocationSnapshot.findMany({
+          where: { billId },
+          select: { originalTenderId: true },
+        }),
+      }));
+      expect(frozenTax.buckets).toEqual([
+        {
+          allocationKind: 'FRACTIONAL_MERCHANDISE',
+          billLineId: null,
+          sourceOrderItemId: original.itemId,
+        },
+      ]);
+      expect(frozenTax.allocations).toEqual([{ originalTenderId: tender.tenderId }]);
+    }
+
+    const settlement = await deps.bills.evaluateOrderSettlement(db, opened.orderId);
+    expect(settlement.settled).toBe(true);
+    expect(settlement.blocker).toBeNull();
+    expect(settlement.bills.every((bill) => bill.remainingDue.toFixed(2) === '0.00')).toBe(true);
+    expect(settlement.accountedTotal.toFixed(2)).toBe('12.50');
+    expect(settlement.accountedTotal.toFixed(2)).toBe(settlement.derivedOrderTotal.toFixed(2));
+
+    const frozenAccounting = await read(async (tx) => ({
+      bills: await tx.restaurantBill.findMany({
+        where: { id: { in: cut.billIds } },
+        select: { id: true, grandTotal: true, roundingAdjustment: true },
+      }),
+      tenders: await tx.restaurantTender.findMany({
+        where: { billId: { in: cut.billIds } },
+        select: { billId: true, amount: true },
+      }),
+      snapshots: await tx.restaurantTaxTransactionSnapshot.findMany({
+        where: { billId: { in: cut.billIds } },
+        select: {
+          billId: true,
+          subtotal: true,
+          taxTotal: true,
+          grandTotal: true,
+          evidencePayload: true,
+        },
+      }),
+    }));
+    const sum = (values: Prisma.Decimal[]) =>
+      values.reduce((total, value) => total.plus(value), new Prisma.Decimal(0));
+
+    expect(sum(frozenAccounting.bills.map((bill) => bill.grandTotal)).toFixed(2)).toBe('12.50');
+    expect(sum(frozenAccounting.bills.map((bill) => bill.roundingAdjustment)).toFixed(2)).toBe(
+      '0.00'
+    );
+    expect(sum(frozenAccounting.tenders.map((tender) => tender.amount)).toFixed(2)).toBe('12.50');
+    expect(sum(frozenAccounting.snapshots.map((snapshot) => snapshot.subtotal)).toFixed(2)).toBe(
+      '12.50'
+    );
+    expect(sum(frozenAccounting.snapshots.map((snapshot) => snapshot.taxTotal)).toFixed(2)).toBe(
+      '0.00'
+    );
+    expect(sum(frozenAccounting.snapshots.map((snapshot) => snapshot.grandTotal)).toFixed(2)).toBe(
+      '12.50'
+    );
+    expect(frozenAccounting.bills.map((bill) => bill.id).sort()).toEqual([...cut.billIds].sort());
+    expect(frozenAccounting.tenders.map((tender) => tender.billId).sort()).toEqual(
+      [...cut.billIds].sort()
+    );
+    expect(frozenAccounting.snapshots.map((snapshot) => snapshot.billId).sort()).toEqual(
+      [...cut.billIds].sort()
+    );
+    expect(
+      frozenAccounting.snapshots.flatMap((snapshot) => {
+        const evidence = snapshot.evidencePayload as {
+          fractional?: { lines?: Array<{ sourceOrderItemId: string }> };
+        };
+        return evidence.fractional?.lines?.map((line) => line.sourceOrderItemId) ?? [];
+      })
+    ).toEqual([original.itemId, original.itemId]);
+  });
+
   async function installMixedRateProfile() {
     const at = new Date('2026-09-15T18:00:00.000Z');
     await read(async (tx) => {
@@ -1423,6 +1719,122 @@ describeIfDatabase('idempotency (real DB)', () => {
         idempotencyKeys: await tx.restaurantMoneyIdempotencyKey.count(),
       }))
     ).toEqual(before);
+  });
+});
+
+describeIfDatabase('frozen service-charge settlement (real DB)', () => {
+  it('settles with the charge frozen at bill cut after a new policy becomes effective', async () => {
+    const transition = new Date('2026-08-20T00:00:00.000Z');
+    const settlementAt = new Date('2026-08-20T18:00:00.000Z');
+    const [openingPolicy, settlementPolicy] = await read(async (tx) => {
+      const first = await tx.restaurantServiceChargePolicyVersion.create({
+        data: {
+          branchId: ids.branch,
+          rate: '0.100000',
+          effectiveFrom: new Date('2026-08-01T00:00:00.000Z'),
+          effectiveTo: transition,
+          acknowledgedAt: AT,
+          acknowledgementRef: 'ISSUE_535_RATE_A',
+          idempotencyKey: `issue_535_a_${suffix}`,
+          payloadHash: `issue-535-a-${suffix}`,
+        },
+      });
+      const second = await tx.restaurantServiceChargePolicyVersion.create({
+        data: {
+          branchId: ids.branch,
+          rate: '0.200000',
+          effectiveFrom: transition,
+          acknowledgedAt: transition,
+          acknowledgementRef: 'ISSUE_535_RATE_B',
+          idempotencyKey: `issue_535_b_${suffix}`,
+          payloadHash: `issue-535-b-${suffix}`,
+        },
+      });
+      return [first, second];
+    });
+
+    const { billId, grandTotal } = await openBill(1);
+    expect(grandTotal).toBe('13.75');
+    const frozen = await read((tx) =>
+      tx.restaurantBill.findUniqueOrThrow({
+        where: { id: billId },
+        select: {
+          serviceChargePolicyVersionId: true,
+          serviceChargeRate: true,
+          serviceChargeBasis: true,
+          serviceChargeTotal: true,
+        },
+      })
+    );
+    expect(frozen.serviceChargePolicyVersionId).toBe(openingPolicy.id);
+    expect(frozen.serviceChargeRate?.toFixed(6)).toBe('0.100000');
+    expect(frozen.serviceChargeBasis.toFixed(2)).toBe('12.50');
+    expect(frozen.serviceChargeTotal.toFixed(2)).toBe('1.25');
+
+    const activePolicy = await read((tx) =>
+      tx.restaurantServiceChargePolicyVersion.findFirstOrThrow({
+        where: {
+          branchId: ids.branch,
+          effectiveFrom: { lte: settlementAt },
+          OR: [{ effectiveTo: null }, { effectiveTo: { gt: settlementAt } }],
+        },
+        orderBy: [{ effectiveFrom: 'desc' }, { id: 'asc' }],
+      })
+    );
+    expect(activePolicy.id).toBe(settlementPolicy.id);
+    expect(activePolicy.rate.toFixed(6)).toBe('0.200000');
+
+    const quote = await read((tx) =>
+      deps.tenders.quoteOpenBillSettlement(tx, billId, settlementAt)
+    );
+    expect(quote?.serviceChargePayable.toFixed(2)).toBe('1.25');
+    expect(quote?.grandTotal.toFixed(2)).toBe('13.75');
+    expect(quote?.remainingDue.toFixed(2)).toBe('13.75');
+
+    const result = await deps.tenders.applyTender(deps.createTenantDb(orgId), {
+      billId,
+      tender: { type: 'OTHER', amount: grandTotal },
+      actor: actor(),
+      now: settlementAt,
+    });
+
+    expect(result.settled).toBe(true);
+    expect(result.remainingDue.toFixed(2)).toBe('0.00');
+    const settled = await read(async (tx) => ({
+      bill: await tx.restaurantBill.findUniqueOrThrow({
+        where: { id: billId },
+        select: {
+          subtotal: true,
+          compTotal: true,
+          discountTotal: true,
+          serviceChargeTotal: true,
+          deliveryFeeTotal: true,
+          taxTotal: true,
+          roundingAdjustment: true,
+          grandTotal: true,
+        },
+      }),
+      tender: await tx.restaurantTender.findUniqueOrThrow({
+        where: { id: result.tenderId },
+        select: { amount: true },
+      }),
+    }));
+    expect(settled.bill.serviceChargeTotal.toFixed(2)).toBe('1.25');
+    expect(settled.bill.grandTotal.toFixed(2)).toBe('13.75');
+
+    // Reconcile the persisted settlement as exact debit/credit evidence. Keeping the
+    // residual in Decimal space catches cent-level drift that total-only assertions hide.
+    const debitTotal = settled.tender.amount;
+    const creditTotal = settled.bill.subtotal
+      .minus(settled.bill.compTotal)
+      .minus(settled.bill.discountTotal)
+      .plus(settled.bill.serviceChargeTotal)
+      .plus(settled.bill.deliveryFeeTotal)
+      .plus(settled.bill.taxTotal)
+      .plus(settled.bill.roundingAdjustment);
+    expect(debitTotal.toFixed(2)).toBe('13.75');
+    expect(creditTotal.toFixed(2)).toBe('13.75');
+    expect(debitTotal.minus(creditTotal).toFixed(2)).toBe('0.00');
   });
 });
 

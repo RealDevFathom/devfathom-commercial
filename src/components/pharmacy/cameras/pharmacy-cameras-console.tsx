@@ -1,8 +1,11 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
 import { useEntitlements } from '@/components/entitlements-provider';
+import { CameraLivePlayer } from '@/components/camera/camera-live-player';
 import {
   CameraEvidenceViewer,
   type CameraEvidenceViewerState,
@@ -12,9 +15,16 @@ import { Input } from '@/components/ui/input';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { CAMERA_PRESET_LABELS } from '@/lib/cameras/camera-preset';
+import { CAMERA_DIAGNOSTIC_MESSAGES, CAMERA_H265_NOTE } from '@/lib/cameras/diagnostic-messages';
 import { isModuleGranted } from '@/lib/module-catalog';
 import { trpc } from '@/lib/trpc';
+import { NoAccessCard } from '@/components/pharmacy/no-access-card';
 import { PharmacyCameraWizard, type PharmacyCameraWizardValues } from './pharmacy-camera-wizard';
+import {
+  PharmacyConfiguredSetup,
+  type PharmacyConfiguredCameraValues,
+  type PharmacyConfiguredGatewayValues,
+} from './pharmacy-configured-setup';
 
 /** Pharmacy evidence subjects, including the owner-only daily close. */
 export const PHARMACY_EVIDENCE_SUBJECTS: Record<string, string> = {
@@ -42,8 +52,43 @@ type WorkspaceCamera = {
   preset: 'COUNTER' | 'COLD_CHAIN' | 'KITCHEN' | null;
   temperatureZoneId: string | null;
   counterEvidence: boolean;
+  /** Server-decided: a snapshot binding exists for this exact camera scope. */
+  evidenceStills?: boolean;
 };
 type Zone = { id: string; name: string; branchId: string };
+
+/** Same-origin authorized stream; the browser never receives a gateway or DVR URL. */
+export const pharmacyStreamUrl = (cameraId: string, grantId: string) =>
+  `/api/pharmacy/cameras/${encodeURIComponent(cameraId)}/stream?grant=${encodeURIComponent(grantId)}`;
+
+function ConfiguredConnectionCheck({ cameraId }: { cameraId: string }) {
+  const check = trpc.pharmacyCameras.configuredConnectionDiagnostics.useMutation({
+    retry: false,
+  });
+  return (
+    <div className="mt-3 space-y-2">
+      <Button
+        variant="secondary"
+        disabled={check.isPending}
+        onClick={() => check.mutate({ cameraId })}
+      >
+        Check configured connection
+      </Button>
+      <p role="status" className="text-sm text-text-muted">
+        {check.isPending
+          ? 'Checking gateway…'
+          : check.isError
+            ? 'Connection check failed. Check your access and gateway setup.'
+            : check.data
+              ? CAMERA_DIAGNOSTIC_MESSAGES[check.data.outcome]
+              : 'Connection not checked.'}
+      </p>
+      {check.data && 'videoCodec' in check.data && check.data.videoCodec === 'h265' ? (
+        <p className="text-sm text-text-muted">{CAMERA_H265_NOTE}</p>
+      ) : null}
+    </div>
+  );
+}
 type Viewer = { cameraId: string; grantId: string };
 
 function CameraSettingsForm({
@@ -81,7 +126,7 @@ function CameraSettingsForm({
     <form aria-label={`Settings for ${camera.name}`} className="mt-3 grid gap-3" onSubmit={submit}>
       <label className="text-sm font-medium text-text-strong">
         Preset
-        <select
+        <StudioSelect
           name="preset"
           className={field}
           value={preset}
@@ -92,13 +137,13 @@ function CameraSettingsForm({
             {CAMERA_PRESET_LABELS.COUNTER} (tender, refund, daily close)
           </option>
           <option value="COLD_CHAIN">{CAMERA_PRESET_LABELS.COLD_CHAIN}</option>
-        </select>
+        </StudioSelect>
       </label>
       {preset === 'COLD_CHAIN' &&
         (branchZones.length ? (
           <label className="text-sm font-medium text-text-strong">
             Cold-chain zone
-            <select
+            <StudioSelect
               name="temperatureZoneId"
               required
               className={field}
@@ -112,7 +157,7 @@ function CameraSettingsForm({
                   {zone.name}
                 </option>
               ))}
-            </select>
+            </StudioSelect>
           </label>
         ) : (
           <p role="status" className="text-sm text-text-muted">
@@ -139,7 +184,10 @@ export function PharmacyCamerasConsole() {
   const [viewer, setViewer] = useState<Viewer | null>(null);
   const [viewerOpening, setViewerOpening] = useState<string | null>(null);
   const [accessLost, setAccessLost] = useState<string | null>(null);
+  const openingRequest = useRef<symbol | null>(null);
+  const restoreEvidenceFocus = useRef<string | null>(null);
   const [enrollBranchId, setEnrollBranchId] = useState('');
+  const [liveCameraId, setLiveCameraId] = useState<string | null>(null);
 
   const workspace = trpc.pharmacyCameras.workspace.useQuery(undefined, {
     enabled,
@@ -154,8 +202,10 @@ export function PharmacyCamerasConsole() {
 
   const invalidate = () => void utils.pharmacyCameras.workspace.invalidate();
   const enroll = trpc.pharmacyCameras.enrollGateway.useMutation({
-    onSuccess: () => {
-      toast.success('Diagnostic gateway registered.');
+    onSuccess: (_gateway, variables) => {
+      toast.success(
+        variables.baseUrl ? 'Configured gateway registered.' : 'Diagnostic gateway registered.'
+      );
       invalidate();
     },
   });
@@ -177,6 +227,8 @@ export function PharmacyCamerasConsole() {
   });
   const grant = trpc.pharmacyCameras.issueViewerGrant.useMutation({ retry: false });
   const revoke = trpc.pharmacyCameras.revokeViewerGrant.useMutation({ retry: false });
+  const liveGrant = trpc.pharmacyCameras.issueLiveViewGrant.useMutation({ retry: false });
+  const releaseLive = trpc.pharmacyCameras.revokeViewerGrant.useMutation({ retry: false });
   const capture = trpc.pharmacyCameras.capturePending.useMutation({
     onSuccess: () => void evidence.refetch(),
     onError: () => toast.error('Pending stills could not be captured.'),
@@ -189,18 +241,18 @@ export function PharmacyCamerasConsole() {
     setAccessLost(viewer.cameraId);
     setViewer(null);
   }
+  // The player stops and releases its grant when it unmounts.
+  // A view whose camera is disabled or gone closes for good, so re-enabling the
+  // camera later never restarts video by itself.
+  const liveCamera = workspace.data?.cameras.find((camera) => camera.id === liveCameraId);
+  if (liveCameraId && (workspaceAccessLost || !enabled || (workspace.data && !liveCamera?.enabled)))
+    setLiveCameraId(null);
   useEffect(() => {
     if (!viewer || !enabled) void utils.pharmacyCameras.evidence.reset();
   }, [viewer, enabled, utils]);
 
   if (!enabled)
-    return (
-      <SectionCard title="Pharmacy cameras unavailable">
-        <p role="status" className="text-sm text-text-muted">
-          This module is not enabled for your organization.
-        </p>
-      </SectionCard>
-    );
+    return <NoAccessCard what="Pharmacy cameras" whoToAsk="a workspace administrator" />;
   if (workspace.isLoading)
     return (
       <SectionCard title="Checking pharmacy cameras">
@@ -213,23 +265,24 @@ export function PharmacyCamerasConsole() {
     return (
       <div className="space-y-6">
         <PageHeader eyebrow="Pharmacy devices" heading="Cameras" />
-        <SectionCard title="Cameras unavailable" titleLevel={2}>
-          <p role="alert" className="text-sm text-text-muted">
-            {ACCESS_CODES.has(errorCode(workspace.error))
-              ? 'Camera settings are available to pharmacy owners only.'
-              : 'Camera settings could not be loaded.'}
-          </p>
-          {!ACCESS_CODES.has(errorCode(workspace.error)) ? (
+        {ACCESS_CODES.has(errorCode(workspace.error)) ? (
+          <NoAccessCard what="Camera settings" />
+        ) : (
+          <SectionCard title="Cameras unavailable" titleLevel={2}>
+            <p role="alert" className="text-sm text-text-muted">
+              Camera settings could not be loaded.
+            </p>
             <Button className="mt-3" variant="secondary" onClick={() => void workspace.refetch()}>
               Try again
             </Button>
-          ) : null}
-        </SectionCard>
+          </SectionCard>
+        )}
       </div>
     );
 
   const { branches, gateways, cameras, zones, availability } = workspace.data;
   const simulated = availability.available && availability.mode === 'simulated';
+  const configured = availability.available && availability.mode === 'mediamtx';
   const branchName = (id: string) =>
     branches.find((b) => b.id === id)?.name ?? 'Unavailable branch';
   const effectiveEnrollBranch = enrollBranchId || (branches.length === 1 ? branches[0]!.id : '');
@@ -240,21 +293,39 @@ export function PharmacyCamerasConsole() {
   async function onSubmit(values: PharmacyCameraWizardValues) {
     await register.mutateAsync(values);
   }
+  async function onEnrollConfigured(values: PharmacyConfiguredGatewayValues) {
+    await enroll.mutateAsync(values);
+  }
+  async function onRegisterConfigured(values: PharmacyConfiguredCameraValues) {
+    await register.mutateAsync({ ...values, registerAnyway: false });
+  }
   async function openEvidence(cameraId: string) {
+    const request = Symbol();
+    openingRequest.current = request;
     setAccessLost(null);
     setViewerOpening(cameraId);
     try {
       const issued = await grant.mutateAsync({ cameraId });
-      setViewer({ cameraId, grantId: issued.id });
+      if (openingRequest.current === request) {
+        setViewer({ cameraId, grantId: issued.id });
+      } else {
+        // The disclosure was dismissed before issuance completed. Do not reopen it.
+        revoke.mutate({ cameraId, grantId: issued.id });
+      }
     } catch {
-      setAccessLost(cameraId);
+      if (openingRequest.current === request) setAccessLost(cameraId);
     } finally {
-      setViewerOpening(null);
+      if (openingRequest.current === request) {
+        openingRequest.current = null;
+        setViewerOpening(null);
+      }
     }
   }
   function closeEvidence() {
+    openingRequest.current = null;
     if (viewer) revoke.mutate({ cameraId: viewer.cameraId, grantId: viewer.grantId });
     setViewer(null);
+    setViewerOpening(null);
     setAccessLost(null);
   }
   function enrollGateway(event: FormEvent<HTMLFormElement>) {
@@ -284,7 +355,11 @@ export function PharmacyCamerasConsole() {
       <PageHeader
         eyebrow="Pharmacy devices"
         heading="Cameras"
-        description="Counter and cold-chain camera presets with private evidence stills. Live video and recordings are unavailable."
+        description={
+          configured
+            ? 'Live view through your owner-provisioned camera gateway. Recordings and new evidence stills are not supported by this gateway.'
+            : 'Counter and cold-chain camera presets with private evidence stills. Live video and recordings are unavailable.'
+        }
       />
       {!availability.available ? (
         <SectionCard eyebrow="Gateway" title="Camera gateway not configured" titleLevel={2}>
@@ -293,6 +368,14 @@ export function PharmacyCamerasConsole() {
             supported gateway. No camera footage is being simulated.
           </p>
         </SectionCard>
+      ) : configured ? (
+        <PharmacyConfiguredSetup
+          branches={branches}
+          gateways={gateways}
+          onEnrollGateway={onEnrollConfigured}
+          onRegisterCamera={onRegisterConfigured}
+          busy={enroll.isPending || register.isPending}
+        />
       ) : !simulated ? (
         <SectionCard eyebrow="Gateway" title="Setup unavailable for this gateway" titleLevel={2}>
           <p role="status" className="text-sm text-text-muted">
@@ -315,7 +398,7 @@ export function PharmacyCamerasConsole() {
               {branches.length > 1 ? (
                 <label className="text-sm font-medium text-text-strong">
                   Branch
-                  <select
+                  <StudioSelect
                     className={field}
                     value={enrollBranchId}
                     required
@@ -329,7 +412,7 @@ export function PharmacyCamerasConsole() {
                         {branch.name}
                       </option>
                     ))}
-                  </select>
+                  </StudioSelect>
                 </label>
               ) : null}
               <label className="text-sm font-medium text-text-strong">
@@ -375,9 +458,25 @@ export function PharmacyCamerasConsole() {
                   key={camera.id}
                   className="rounded-md border border-border-subtle bg-surface-sunken p-4"
                 >
-                  <div className="flex aspect-video items-center justify-center rounded-sm bg-foreground/10 p-3 text-center text-sm text-text-muted">
-                    Live video unavailable. Recordings unavailable.
-                  </div>
+                  {configured && liveCameraId === camera.id && camera.enabled ? (
+                    <CameraLivePlayer
+                      cameraId={camera.id}
+                      name={camera.name}
+                      streamUrl={pharmacyStreamUrl}
+                      issue={(previousGrantId) =>
+                        liveGrant.mutateAsync({ cameraId: camera.id, previousGrantId })
+                      }
+                      onRelease={(grantId) => releaseLive.mutate({ cameraId: camera.id, grantId })}
+                    />
+                  ) : (
+                    <div className="flex aspect-video items-center justify-center rounded-sm bg-foreground/10 p-3 text-center text-sm text-text-muted">
+                      {configured
+                        ? camera.enabled
+                          ? 'Live view closed. Recordings unavailable.'
+                          : 'Disabled. Enable after the configured connection check passes.'
+                        : 'Live video unavailable. Recordings unavailable.'}
+                    </div>
+                  )}
                   <h3 className="mt-3 font-semibold text-text-strong">{camera.name}</h3>
                   <p className="text-sm text-text-muted">
                     {branchName(camera.branchId)} ·{' '}
@@ -385,6 +484,47 @@ export function PharmacyCamerasConsole() {
                     {camera.enabled ? 'Enabled' : 'Disabled'}
                     {camera.counterEvidence ? ' · Captures counter evidence' : ''}
                   </p>
+                  {configured ? (
+                    <>
+                      <dl className="mt-2 grid gap-1 font-mono text-xs text-text-muted">
+                        <div className="flex flex-wrap gap-x-2">
+                          <dt>Camera ID</dt>
+                          <dd className="break-all text-text-strong">{camera.id}</dd>
+                        </div>
+                        <div className="flex flex-wrap gap-x-2">
+                          <dt>Gateway ID</dt>
+                          <dd className="break-all text-text-strong">{camera.gatewayId}</dd>
+                        </div>
+                        <div className="flex flex-wrap gap-x-2">
+                          <dt>Branch ID</dt>
+                          <dd className="break-all text-text-strong">{camera.branchId}</dd>
+                        </div>
+                        <div className="flex flex-wrap gap-x-2">
+                          <dt>Organization ID</dt>
+                          <dd className="break-all text-text-strong">
+                            {workspace.data.organizationId}
+                          </dd>
+                        </div>
+                      </dl>
+                      <div className="mt-3 flex flex-wrap gap-3">
+                        <Button
+                          variant="secondary"
+                          disabled={!camera.enabled}
+                          onClick={() =>
+                            setLiveCameraId(liveCameraId === camera.id ? null : camera.id)
+                          }
+                        >
+                          {liveCameraId === camera.id ? 'Close live view' : 'Open live view'}
+                        </Button>
+                      </div>
+                      <ConfiguredConnectionCheck cameraId={camera.id} />
+                      <p role="note" className="mt-3 text-sm text-text-muted">
+                        {camera.evidenceStills
+                          ? 'Evidence stills: a gateway snapshot service is configured for this camera. Capture still needs verification on the real device.'
+                          : 'Evidence stills: no gateway snapshot service is configured for this camera, so new counter and cold-chain events record the still as unavailable. Earlier stills remain viewable.'}
+                      </p>
+                    </>
+                  ) : null}
                   <CameraSettingsForm
                     key={`${camera.id}:${camera.preset ?? ''}:${camera.temperatureZoneId ?? ''}:${camera.enabled}`}
                     camera={camera}
@@ -407,10 +547,18 @@ export function PharmacyCamerasConsole() {
                         onCapturePending={
                           simulated ? () => capture.mutate({ cameraId: camera.id }) : undefined
                         }
-                        onClose={closeEvidence}
+                        onClose={() => {
+                          restoreEvidenceFocus.current = camera.id;
+                          closeEvidence();
+                        }}
                       />
                     ) : (
                       <Button
+                        ref={(trigger) => {
+                          if (!trigger || restoreEvidenceFocus.current !== camera.id) return;
+                          restoreEvidenceFocus.current = null;
+                          trigger.focus();
+                        }}
                         variant="secondary"
                         disabled={!camera.enabled || Boolean(viewerOpening)}
                         onClick={() => {

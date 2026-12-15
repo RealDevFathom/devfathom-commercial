@@ -1,4 +1,3 @@
-import { capabilityMatches } from '@/lib/abac/capabilities';
 import 'server-only';
 
 import { NextResponse } from 'next/server';
@@ -14,7 +13,7 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { BillCommandError, evaluateOrderSettlement, type MoneyCommandActor } from './bills';
 import { CoAuthorizationError } from './co-authorization';
-import { resolveStaffCapabilityDecision } from './job-roles';
+import { operatorHasCapability } from './operator-capability';
 import {
   DailyCloseError,
   type ClosePreview,
@@ -30,6 +29,7 @@ import {
   type OpenDrawerSessionResult,
 } from './drawer-sessions';
 import { PaymentAdapterError } from './payment-adapter';
+import { refundReferenceProblem } from './refund-reference';
 import { RefundError, type RefundTenderResult } from './refunds';
 import { quoteOpenBillSettlement, TenderError, type ApplyTenderResult } from './tenders';
 import { TaxConfigurationError, TaxProfileResolutionError } from './tax-calculator';
@@ -150,8 +150,28 @@ export const compBody = z
 const CASH_TENDER = z
   .object({ type: z.literal('CASH'), amount: MONEY, cashReceived: MONEY })
   .strict();
+/** The cashier confirms the card machine approved the payment: the approval code from
+ * the slip plus the last 4 digits or terminal reference. A 13+ digit value (a possible
+ * full card number) is refused. */
+const MANUAL_CARD_CONFIRMATION = z
+  .object({
+    approvalCode: z
+      .string()
+      .trim()
+      .regex(/^[A-Za-z0-9]{2,12}$/),
+    reference: z
+      .string()
+      .trim()
+      .regex(/^(?!\d{13,}$)[A-Za-z0-9]{4,24}$/),
+  })
+  .strict();
 const CARD_TENDER = z
-  .object({ type: z.literal('CARD'), amount: MONEY, tipAmount: MONEY.optional() })
+  .object({
+    type: z.literal('CARD'),
+    amount: MONEY,
+    tipAmount: MONEY.optional(),
+    manualConfirmation: MANUAL_CARD_CONFIRMATION.optional(),
+  })
   .strict();
 const OTHER_TENDER = z
   .object({ type: z.literal('OTHER'), amount: MONEY, tipAmount: MONEY.optional() })
@@ -167,6 +187,14 @@ export const tenderBody = z
 export const refundBody = z
   .object({
     originalTenderId: ID,
+    cardMachineRefundReference: z
+      .string()
+      .trim()
+      .superRefine((value, ctx) => {
+        const problem = refundReferenceProblem(value);
+        if (problem) ctx.addIssue({ code: 'custom', message: problem });
+      })
+      .optional(),
     amount: MONEY,
     tipRefundAmount: MONEY.optional(),
     kind: z.enum(['REFUND', 'VOID_REVERSAL']).optional(),
@@ -211,74 +239,9 @@ export type MoneyCapability =
   | 'cash:adjust'
   | 'cash:close';
 
-type CapabilityRule = { capability: string; effect: 'ALLOW' | 'DENY' };
-
-/** Resolve branch-bound active staff access. Any matching DENY across linked-user
- * rules and staff overrides wins over all grants, including wildcard grants.
- * A branch binding is a primary branch, held job role, or direct staff override. */
-export async function operatorHasCapability(
-  db: ScopedDb,
-  staffProfileId: string,
-  capability: string,
-  now: Date,
-  branchId: string
-): Promise<boolean> {
-  if (!branchId?.trim()) return false;
-  const profile = await db.restaurantStaffProfile.findUnique({
-    where: { id: staffProfileId },
-    select: {
-      status: true,
-      primaryBranchId: true,
-      jobRoles: { where: { branchId }, select: { branchId: true } },
-      directCapabilityGrants: { where: { branchId }, select: { branchId: true } },
-      user: {
-        select: {
-          organizationRole: {
-            select: { permissions: { select: { capability: true, effect: true } } },
-          },
-          permissionOverrides: {
-            where: { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
-            select: { capability: true, effect: true },
-          },
-        },
-      },
-    },
-  });
-  if (
-    !profile ||
-    profile.status !== 'ACTIVE' ||
-    (profile.primaryBranchId !== branchId &&
-      !profile.jobRoles.some((row) => row.branchId === branchId) &&
-      !profile.directCapabilityGrants.some((row) => row.branchId === branchId))
-  )
-    return false;
-  const user = profile.user;
-
-  const decide = (rules: readonly CapabilityRule[]): boolean | null => {
-    const matching = rules.filter((rule) =>
-      capabilityMatches(rule.capability, capability, rule.effect === 'DENY' ? 'DENY' : 'ALLOW')
-    );
-    if (matching.some((rule) => rule.effect === 'DENY')) return false;
-    if (matching.some((rule) => rule.effect === 'ALLOW')) return true;
-    return null;
-  };
-
-  const staff = await resolveStaffCapabilityDecision(db, staffProfileId, branchId);
-  const overrides = decide(user?.permissionOverrides ?? []);
-  const role = decide(user?.organizationRole?.permissions ?? []);
-  if (
-    overrides === false ||
-    role === false ||
-    [...staff.denied].some((rule) => capabilityMatches(rule, capability, 'DENY'))
-  )
-    return false;
-
-  return (
-    overrides === true ||
-    role === true ||
-    [...staff.effective].some((rule) => capabilityMatches(rule, capability, 'ALLOW'))
-  );
-}
+// DEV-961: moved to its own module so the approval-authenticator gate (read by web sign-in)
+// can use it without reaching the terminal credential modules this file imports.
+export { operatorHasCapability };
 
 function forbidden(message: string): NextResponse {
   return NextResponse.json({ error: message }, { status: 403 });
@@ -334,14 +297,14 @@ export async function resolveDemoApproverIdentity(
 /** Gate the acting operator on `capability`; returns a 403 response when denied, or
  * null when the operator may proceed. */
 async function requireCapability(
-  db: ScopedDb,
+  ctx: TerminalContext,
   staffProfileId: string,
   capability: MoneyCapability,
   now: Date,
   branchId: string
 ): Promise<NextResponse | null> {
-  const allowed = await operatorHasCapability(db, staffProfileId, capability, now, branchId);
-  return allowed ? null : forbidden(`This operator lacks the "${capability}" capability.`);
+  if (await operatorHasCapability(ctx.db, staffProfileId, capability, now, branchId)) return null;
+  return forbidden(`This operator lacks the "${capability}" capability.`);
 }
 
 /**
@@ -431,7 +394,10 @@ export function moneyErrorResponse(err: unknown): NextResponse | null {
     return json({ error: err.message }, 409);
   }
   if (err instanceof OrderCommandError) {
-    return json({ error: err.message }, err.reason === 'ORDER_NOT_FOUND' ? 404 : 400);
+    return json(
+      { error: err.message },
+      err.reason === 'ORDER_NOT_FOUND' ? 404 : err.reason === 'DAY_CLOSED' ? 409 : 400
+    );
   }
   if (err instanceof BillCommandError) {
     const notFound =
@@ -442,7 +408,9 @@ export function moneyErrorResponse(err: unknown): NextResponse | null {
       err.reason === 'ORDER_NOT_BILLABLE' ||
       err.reason === 'BILL_NOT_OPEN' ||
       err.reason === 'RESPLIT_LOCKED' ||
-      err.reason === 'ALREADY_COMPED';
+      err.reason === 'ALREADY_COMPED' ||
+      err.reason === 'NOT_COMPED' ||
+      err.reason === 'IDEMPOTENCY_CONFLICT';
     return json({ error: err.message }, notFound ? 404 : conflict ? 409 : 400);
   }
   if (err instanceof TenderError) {
@@ -457,6 +425,7 @@ export function moneyErrorResponse(err: unknown): NextResponse | null {
   if (err instanceof RefundError) {
     const notFound = err.reason === 'TENDER_NOT_FOUND' || err.reason === 'PAYMENT_NOT_FOUND';
     const conflict =
+      err.reason === 'BILL_NOT_SETTLED' ||
       err.reason === 'REFUND_EXCEEDS_TENDER' ||
       err.reason === 'TIP_REFUND_EXCEEDS_TENDER' ||
       err.reason === 'INVALID_REVERSAL' ||
@@ -481,6 +450,7 @@ export function moneyErrorResponse(err: unknown): NextResponse | null {
     const notFound = err.reason === 'CLOSE_NOT_FOUND';
     const conflict =
       err.reason === 'UNSETTLED_BILL' ||
+      err.reason === 'ACTIVE_ORDERS' ||
       err.reason === 'OPEN_DRAWER' ||
       err.reason === 'CLOSE_EXISTS' ||
       err.reason === 'NOTHING_TO_CORRECT' ||
@@ -518,12 +488,12 @@ export async function requireBillInDeviceBranch(
   db: ScopedDb,
   billId: string,
   branchId: string
-): Promise<void> {
+): Promise<boolean> {
   const bill = await db.restaurantBill.findFirst({
     where: { id: billId, branchId },
     select: { id: true },
   });
-  if (!bill) throw new BillCommandError('The bill does not exist.', 'BILL_NOT_FOUND');
+  return bill !== null;
 }
 
 /**
@@ -549,15 +519,23 @@ export function moneyMutationRoute<S extends z.ZodTypeAny>(opts: {
   capability: MoneyCapability;
   run: (args: MoneyCommandArgs<S>) => Promise<unknown>;
   successStatus?: number;
+  /** Resolve bill ids within the authenticated register branch only after the
+   * capability decision, so an unauthorized operator cannot probe bill existence. */
+  obscureBillId?: (data: z.infer<S>) => string;
+  /** Restrict a money route to a physical register before any resource lookup. */
+  deviceKind?: 'POS' | 'KDS';
 }) {
   return withTerminalAuth(
     async (ctx, request) => {
       const operator = requireActingOperator(ctx);
       if (!operator.ok) return operator.response;
+      if (opts.deviceKind && ctx.device.kind !== opts.deviceKind) {
+        return forbidden(`A ${opts.deviceKind} register is required.`);
+      }
 
       const now = new Date();
       const denied = await requireCapability(
-        ctx.db,
+        ctx,
         operator.staffProfileId,
         opts.capability,
         now,
@@ -567,11 +545,18 @@ export function moneyMutationRoute<S extends z.ZodTypeAny>(opts: {
 
       const key = idempotencyKeyFromRequest(request);
       if (!key) return missingIdempotencyKey();
-
       const parsedJson = await readJson(request);
       if (!parsedJson.ok) return parsedJson.response;
       const parsed = opts.schema.safeParse(parsedJson.data);
       if (!parsed.success) return invalidBody(parsed.error.issues);
+      if (opts.obscureBillId) {
+        const visible = await requireBillInDeviceBranch(
+          ctx.db,
+          opts.obscureBillId(parsed.data),
+          ctx.device.branchId
+        );
+        if (!visible) return json({ error: 'No settled bill with that id.' }, 404);
+      }
 
       const actor = buildMoneyActor(operator.staffProfileId, ctx.device.id, key);
       const out = await opts.run({ ctx, data: parsed.data, actor, now });
@@ -596,15 +581,19 @@ export function moneyMutationRoute<S extends z.ZodTypeAny>(opts: {
 export function moneyReadRoute(opts: {
   capability: MoneyCapability;
   run: (ctx: TerminalContext, request: Request) => Promise<Response>;
+  deviceKind?: 'POS' | 'KDS';
 }) {
   return withTerminalAuth(
     async (ctx, request) => {
       const operator = requireActingOperator(ctx);
       if (!operator.ok) return operator.response;
+      if (opts.deviceKind && ctx.device.kind !== opts.deviceKind) {
+        return forbidden(`A ${opts.deviceKind} register is required.`);
+      }
 
       const now = new Date();
       const denied = await requireCapability(
-        ctx.db,
+        ctx,
         operator.staffProfileId,
         opts.capability,
         now,
@@ -644,6 +633,19 @@ export async function getOrderSettlementForBranch(
   if (!order) return null;
 
   const settlement = await evaluateOrderSettlement(db, orderId);
+  const unbilledItemRows = settlement.unbilledItemIds.length
+    ? await db.restaurantOrderItem.findMany({
+        where: { id: { in: settlement.unbilledItemIds }, orderId },
+        select: {
+          id: true,
+          name: true,
+          quantity: true,
+          seatNumber: true,
+          modifiers: { select: { name: true }, orderBy: { createdAt: 'asc' } },
+        },
+      })
+    : [];
+  const unbilledItemsById = new Map(unbilledItemRows.map((item) => [item.id, item]));
   const billLines = settlement.bills.length
     ? await db.restaurantBillLine.findMany({
         where: { billId: { in: settlement.bills.map((bill) => bill.id) } },
@@ -701,6 +703,20 @@ export async function getOrderSettlementForBranch(
       ? money(order.deliveryFulfillment.deliveryFeeSnapshot)
       : null,
     unbilledItemIds: settlement.unbilledItemIds,
+    unbilledItems: settlement.unbilledItemIds.flatMap((id) => {
+      const item = unbilledItemsById.get(id);
+      return item
+        ? [
+            {
+              id: item.id,
+              name: item.name,
+              quantity: item.quantity,
+              seatNumber: item.seatNumber,
+              modifiers: item.modifiers.map((modifier) => modifier.name),
+            },
+          ]
+        : [];
+    }),
     bills,
   };
 }
@@ -736,7 +752,26 @@ export async function buildReceiptForBranch(db: ScopedDb, billId: string, branch
       receiptNumber: true,
       settledAt: true,
       branch: { select: { name: true, timezone: true } },
-      order: { select: { orderNumber: true, channel: true } },
+      order: {
+        select: {
+          orderNumber: true,
+          channel: true,
+          customer: {
+            select: {
+              loyaltyAccount: {
+                select: {
+                  id: true,
+                  active: true,
+                  walletPasses: {
+                    where: { status: 'ACTIVE' },
+                    select: { platform: true },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
       lines: {
         orderBy: { createdAt: 'asc' },
         select: {
@@ -764,6 +799,23 @@ export async function buildReceiptForBranch(db: ScopedDb, billId: string, branch
   });
   if (!bill) return null;
 
+  const account = bill.order.customer?.loyaltyAccount;
+  const loyaltyWallet =
+    account?.active && account.walletPasses.length > 0
+      ? {
+          // A receipt is a settlement record, so later earns, redemptions, refunds,
+          // and adjustments must not rewrite the balance shown on a historical copy.
+          balance:
+            (
+              await db.loyaltyPointsEntry.aggregate({
+                where: { accountId: account.id, occurredAt: { lte: bill.settledAt! } },
+                _sum: { points: true },
+              })
+            )._sum.points ?? 0,
+          platforms: [...new Set(account.walletPasses.map(({ platform }) => platform))],
+        }
+      : null;
+
   return {
     billId: bill.id,
     orderId: bill.orderId,
@@ -775,6 +827,7 @@ export async function buildReceiptForBranch(db: ScopedDb, billId: string, branch
     receiptNumber: bill.receiptNumber,
     settledAt: bill.settledAt,
     splitKind: bill.splitKind,
+    loyaltyWallet,
     fractionNumerator: bill.fractionNumerator,
     fractionDenominator: bill.fractionDenominator,
     lines: bill.lines.map((line) => ({
@@ -902,6 +955,7 @@ export function serializeClosePreview(preview: ClosePreview) {
     businessDate: preview.businessDate.toISOString().slice(0, 10),
     totals: serializeCloseTotals(preview),
     tenderTotals: serializeTenderTotals(preview.tenderTotals),
+    manualCardSummary: preview.manualCardSummary,
     readiness: preview.readiness,
     existingCloseId: preview.existingCloseId,
   };
@@ -912,6 +966,7 @@ export function serializeCutCloseResult(result: CutCloseResult) {
     dailyCloseId: result.dailyCloseId,
     totals: serializeCloseTotals(result.totals),
     tenderTotals: serializeTenderTotals(result.tenderTotals),
+    manualCardSummary: result.manualCardSummary ?? null,
     replayed: result.replayed,
   };
 }

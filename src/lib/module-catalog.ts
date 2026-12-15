@@ -72,6 +72,7 @@ export const MODULE_CATALOG: readonly ModuleDefinition[] = [
 const MODULES_BY_KEY = new Map(MODULE_CATALOG.map((module) => [module.key, module]));
 
 export type EntitlementView = {
+  timeZone?: string | null;
   organizationId: string;
   /**
    * §2.3 — the organization's operating vertical, surfaced additively so
@@ -111,6 +112,16 @@ export function moduleDefinitionForKey(key: string): ModuleDefinition | undefine
 }
 
 /**
+ * Receipt layouts and KOT/KDS/receipt routing belong only to the vertical that
+ * owns Restaurant Core. A module grant cannot admit another vertical, and a
+ * missing tenant vertical must fail closed. Role and procedure checks remain
+ * separate requirements at their existing enforcement points.
+ */
+export function supportsRestaurantPrintSettings(vertical: string | null | undefined): boolean {
+  return vertical != null && vertical === verticalForModuleKey('restaurant-core');
+}
+
+/**
  * Is a module key granted to an organization holding `enabledModules`?
  *
  * BASELINE modules (dashboard, admin, notifications) are always on for every
@@ -122,8 +133,43 @@ export function moduleDefinitionForKey(key: string): ModuleDefinition | undefine
  * Every other band (PLATFORM and VERTICAL_*) is granted only by the resolved
  * entitlement list, so this stays fail-closed for everything that is sold.
  */
-export function isModuleGranted(moduleKey: string, enabledModules: readonly string[]): boolean {
-  return MODULES_BY_KEY.get(moduleKey)?.band === 'BASELINE' || enabledModules.includes(moduleKey);
+export function isModuleGranted(
+  moduleKey: string,
+  enabledModules: readonly string[],
+  vertical?: OrganizationVertical | null
+): boolean {
+  return (
+    MODULES_BY_KEY.get(moduleKey)?.band === 'BASELINE' ||
+    isVerticalBaselineModule(vertical, moduleKey) ||
+    enabledModules.includes(moduleKey)
+  );
+}
+
+/**
+ * DEV-913: shared modules that are part of one vertical's core, whatever the
+ * plan. Every pharmacy workspace keeps its audit log ("who did what") for the
+ * owner and administrators: a package, contract or override can neither omit
+ * nor disable it there. Other verticals still buy `audit` as before.
+ * `resolveOrganizationEntitlements` reports these as BASELINE for the vertical,
+ * so the tRPC module gate, the route gate and the navigation agree.
+ */
+const VERTICAL_BASELINE_MODULES: Readonly<
+  Partial<Record<OrganizationVertical, readonly string[]>>
+> = {
+  PHARMACY: ['audit'],
+};
+
+export function verticalBaselineModules(
+  vertical: OrganizationVertical | null | undefined
+): readonly string[] {
+  return (vertical && VERTICAL_BASELINE_MODULES[vertical]) || [];
+}
+
+export function isVerticalBaselineModule(
+  vertical: OrganizationVertical | null | undefined,
+  moduleKey: string
+): boolean {
+  return verticalBaselineModules(vertical).includes(moduleKey);
 }
 
 export const PROCEDURE_MODULES: Record<string, string> = {
@@ -226,25 +272,68 @@ export const PROCEDURE_MODULES: Record<string, string> = {
   // mandatory medicine identity in Core — the registry key is
   // `pharmacy-procurement` (vertical-catalog), not `pharmacy-core`.
   pharmacyPurchasing: 'pharmacy-procurement',
+  // DEV-752: pack-photo batch/expiry suggestions on the receiving bench.
+  pharmacyPackLabel: 'pharmacy-procurement',
+  // DEV-681: distributor price-list import, price-change alerts and drafts.
+  pharmacySupplierPriceLists: 'pharmacy-procurement',
+  // DEV-679: distributor invoice (photo/PDF) read into a draft-receipt proposal.
+  pharmacyInvoiceCapture: 'pharmacy-procurement',
   // PH-INV (INV-01..04): the batch/lot stock ledger is licensed as Pharmacy
   // Inventory, separately from the mandatory medicine identity in Core.
   pharmacyInventory: 'pharmacy-inventory',
+  pharmacyOwnerImport: 'pharmacy-inventory',
   pharmacyPrescriptions: 'pharmacy-dispensing',
   pharmacyDispensing: 'pharmacy-dispensing',
   pharmacySafety: 'pharmacy-safety',
+  // DEV-751: pharmacy procedures run on the shared SOP engine but are licensed
+  // as Pharmacy Safety. Never `restaurant-sop`: a restaurant licence must not
+  // open the pharmacy SOP surface, and a pharmacy package does not sell it.
+  pharmacySop: 'pharmacy-safety',
   pharmacySales: 'pharmacy-counter',
+  // DEV-743: integrated card-terminal payments at the counter.
+  pharmacyCardTerminal: 'pharmacy-counter',
+  pharmacyPrinting: 'pharmacy-counter',
   pharmacyBranchAssignments: 'pharmacy-core',
+  // #979: the rail's capability read belongs to every pharmacy workspace.
+  pharmacyAccess: 'pharmacy-core',
   pharmacyCameras: 'pharmacy-core',
   pharmacyMarketing: 'pharmacy-crm',
   pharmacyFinance: 'pharmacy-finance',
+  // CEO-JVCORE-20261025: manual journal vouchers are Pharmacy Finance bookkeeping.
+  pharmacyGeneralJournal: 'pharmacy-finance',
+  // DEV-103: native non-stock AP invoices, settlements and aging.
+  pharmacyApInvoices: 'pharmacy-finance',
   pharmacyOffline: 'pharmacy-counter',
   pharmacyOrdering: 'pharmacy-counter',
+  // DEV-753: the owner switch for supplier compliance checks belongs to the
+  // purchasing lane it governs.
+  pharmacySupplierCompliance: 'pharmacy-procurement',
+  // DEV-911: the owner switch for the pharmacist check at each sale. Every pharmacy has it,
+  // and the counter reads it, so it belongs to mandatory Pharmacy Core.
+  pharmacyPharmacistCheck: 'pharmacy-core',
+  // DEV-960: the owner's per-branch "One pharmacist per shift" setting and the list of declared
+  // solo sign-offs. The counter's prescription self-sign reads it, so Pharmacy Core.
+  pharmacyRxSoloShift: 'pharmacy-core',
+  // DEV-931: every pharmacy member's own approval PIN ("Your PIN" in Settings).
+  pharmacyPin: 'pharmacy-core',
   hotelProperty: 'hotel-core',
   // H1-07 (MEAL-01): the meal plans a property sells are commercial
   // configuration every hospitality tenant holds, so they gate on the mandatory
   // Hotel Core module; the per-procedure capability is `hotel:rates`.
   hotelRates: 'hotel-core',
 };
+
+/**
+ * Shared-shell notification access belongs to the authenticated tenant session,
+ * not to HR. Exact full-path allowlist; the rest of the `team` namespace still
+ * resolves to the HR module (WHA-305). Keep this private so other modules cannot
+ * mutate the authorization allowlist at runtime.
+ */
+const ENTITLEMENT_INDEPENDENT_TEAM_NOTIFICATION_PROCEDURES: ReadonlySet<string> = new Set([
+  'team.getNotifications',
+  'team.markNotificationRead',
+  'team.markAllNotificationsRead',
+]);
 
 /**
  * Procedures that act only on the caller's own account: profile, password,
@@ -266,10 +355,27 @@ export const ACCOUNT_PROCEDURES: ReadonlySet<string> = new Set([
   'team.updateNotificationPrefs',
 ]);
 
+const PROCEDURE_MODULE_ALTERNATIVES: Readonly<Record<string, readonly string[]>> = {
+  'pharmacyPrescriptions.counterPatients': ['pharmacy-dispensing'],
+  'pharmacyPrescriptions.counterPatientPanel': ['pharmacy-dispensing'],
+};
+
+export function alternativeModulesForProcedure(path: string): readonly string[] {
+  return Object.hasOwn(PROCEDURE_MODULE_ALTERNATIVES, path)
+    ? PROCEDURE_MODULE_ALTERNATIVES[path]
+    : [];
+}
+
 export function moduleForProcedure(path: string): string | null {
   // Inviting workspace users is baseline administration in every vertical.
   if (path === 'team.inviteMember') return 'admin';
-  if (ACCOUNT_PROCEDURES.has(path)) return null;
+  if (
+    ACCOUNT_PROCEDURES.has(path) ||
+    ENTITLEMENT_INDEPENDENT_TEAM_NOTIFICATION_PROCEDURES.has(path)
+  ) {
+    return null;
+  }
+  if (Object.hasOwn(PROCEDURE_MODULE_ALTERNATIVES, path)) return 'pharmacy-counter';
   if (
     /^pharmacyFinance\.(perpetualValuation|grossMargin|leakageReport|marginComparison|financialStatements)$/.test(
       path
@@ -277,7 +383,8 @@ export function moduleForProcedure(path: string): string | null {
   ) {
     return 'pharmacy-reports';
   }
-  return PROCEDURE_MODULES[path.split('.')[0] ?? ''] ?? null;
+  const namespace = path.split('.')[0] ?? '';
+  return Object.hasOwn(PROCEDURE_MODULES, namespace) ? PROCEDURE_MODULES[namespace] : null;
 }
 
 export function moduleForApiScope(scope: string): string | null {
@@ -353,13 +460,28 @@ export const ROUTE_MODULES: ReadonlyArray<readonly [string, string]> = [
   // separately and a catch-all would gate them all on `pharmacy-core`.
   ['/pharmacy/purchasing', 'pharmacy-procurement'],
   ['/pharmacy/inventory', 'pharmacy-inventory'],
+  ['/pharmacy/accounts/balance-sheet', 'pharmacy-reports'],
+  ['/pharmacy/accounts/general-journal', 'pharmacy-finance'],
+  ['/pharmacy/accounts/provider-refunds', 'pharmacy-finance'],
+  ['/pharmacy/accounts/refund-reviews', 'pharmacy-finance'],
+  ['/pharmacy/accounts/ap-aging', 'pharmacy-finance'],
   ['/pharmacy/finance', 'pharmacy-finance'],
   ['/pharmacy/reports', 'pharmacy-reports'],
   ['/pharmacy/medicines', 'pharmacy-core'],
   ['/pharmacy/settings/branches', 'pharmacy-core'],
+  ['/pharmacy/settings/data-export', 'pharmacy-core'],
+  ['/pharmacy/settings/provider-refunds', 'pharmacy-core'],
+  ['/pharmacy/settings/pharmacist-check', 'pharmacy-core'],
+  ['/pharmacy/settings/one-pharmacist-per-shift', 'pharmacy-core'],
+  ['/pharmacy/settings/pin', 'pharmacy-core'],
+  ['/pharmacy/settings/receipts', 'pharmacy-counter'],
+  ['/pharmacy/settings/printers', 'pharmacy-counter'],
+  ['/pharmacy/settings/counters', 'pharmacy-counter'],
   ['/pharmacy/marketing', 'pharmacy-crm'],
   ['/pharmacy/loyalty', 'pharmacy-crm'],
+  ['/pharmacy/khata', 'pharmacy-counter'],
   ['/pharmacy/cameras', 'pharmacy-core'],
+  ['/pharmacy/sop', 'pharmacy-safety'],
   ['/pharmacy/orders', 'pharmacy-counter'],
   ['/restaurant/staff/roster', 'restaurant-core'],
   ['/restaurant/staff', 'restaurant-core'],

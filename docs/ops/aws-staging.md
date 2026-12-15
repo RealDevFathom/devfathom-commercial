@@ -1,6 +1,8 @@
 # AWS staging
 
-> **Staging only.** There is no production environment yet.
+> **Draft for CTO review.** This guide records an earlier repository snapshot. It does not verify live settings or authorize changes. The infrastructure hold remains in effect. See the [CTO handover](../handover/README.md) for the scope of the later review.
+
+> **Scope.** This document covers staging only.
 > Checked against `infra/aws/*` and `docs/deploy/aws.md` on `origin/main` 6e425380 (2026-10-22). The AWS path matches `infra/aws` as of 2026-10-22 (CTO, review of #525).
 > **The step-by-step procedure lives in [`docs/deploy/aws.md`](../deploy/aws.md).** This page is the overview; it does not repeat commands, and it never names account IDs, hostnames or ARNs.
 
@@ -13,7 +15,7 @@
 
 | Item | Value |
 |---|---|
-| Environment | Staging only. No production yet. |
+| Environment | Staging. Production is outside this review. |
 | Region | `ap-southeast-1` |
 | Compute | ECS on Fargate. The web service uses `FARGATE_SPOT` by default (`WebCapacityProvider`; `FARGATE` is the on-demand fallback). |
 | Database | RDS PostgreSQL 16 (`DbEngineVersion` default 16.12, `infra/aws/environment.yaml`), encrypted, not public, TLS enforced |
@@ -21,7 +23,7 @@
 | Build | CodeBuild project defined in `shared.yaml`, running `infra/aws/buildspec.yml` |
 | Image | ECR, tagged with the **full 40-character commit SHA** (`IMAGE_TAG`); tags are immutable |
 | Secrets | AWS Secrets Manager, generated at stack creation (see [Security overview](security-overview.md#5-secrets-handling)) |
-| Not used | CDK, GitHub Actions for deploys, Azure, a database in docker-compose |
+| Outside this staging design | CDK, Azure and a database in docker-compose |
 
 ## What lives in `infra/aws/`
 
@@ -88,19 +90,16 @@ Update the stack's `ImageUri` back to the previous image digest. **Migrations on
 - The optional jobs schedule (`EnableJobsSchedule`, default `false`) runs a small Lambda every 5 minutes. TODO(confirm): whether it is left on while staging is idle.
 - Spot capacity can be reclaimed by AWS. Expect occasional interruptions on staging.
 
-## Not part of the AWS path
+## Workflows and historical references
 
-- **Azure is DEPRECATED. Never deploy to Azure.**
-  - `.github/workflows/deploy-staging.yml` is Azure-only and manual-dispatch. It is DEPRECATED. **Never start it.**
-  - `.github/workflows/promote-production.yml` targets Azure. Do not run it.
-  - `infra/*.bicep`, `infra/*.bicepparam`, `infra/deploy-staging.sh`, `infra/configure-github-oidc.sh` and `docs/azure-deployment.md` are legacy Azure material, kept for reference and not deleted.
-- `vercel.json` is the old Vercel setup; the AWS jobs schedule replaces its cron. TODO(confirm): whether it can be removed.
-- There is no AWS GitHub Actions workflow. `qa.yml` and `image-build.yml` are CI checks, not deploys.
+The [staging workflow](../../.github/workflows/deploy-staging.yml) runs release checks only. The separate [develop workflow](../../.github/workflows/deploy-develop.yml) contains an AWS deployment job. GitHub reported both workflows and the QA gate disabled on 15 December 2026. Their presence in the repository does not establish what is running.
+
+Azure is retired. Keep its older material for historical reference only.
 
 ## Production
 
-There is no production environment. `environment.yaml` supports `EnvironmentName=production`, but no production stack exists. Before one does:
-- production needs Saad's approval;
-- DRAP and controlled-register content needs legal sign-off.
+A template parameter cannot establish whether a production environment exists. Confirm live status with the CTO. The original prerequisites remain in place.
+- Production needs Saad’s approval.
+- DRAP and controlled-register content requires legal sign-off.
 
 Do not describe or build a production path in these docs until the CTO confirms one.

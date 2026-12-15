@@ -1,29 +1,88 @@
 'use client';
 
-import { forwardRef, useEffect, useRef, useState } from 'react';
+import { PinAwareMessage } from '@/components/pharmacy/pin-aware-message';
+import { PHARMACY_COPY as copy } from '@/lib/pharmacy/plain-language';
+import { forwardRef, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Check, TriangleAlert } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import {
+  ApprovalFallback,
+  ApprovalNames,
+  useApprovalEntry,
+  UnavailableCounterApprover,
+  type ApprovalEntry,
+  type ApprovalMatches,
+} from './counter-approval-entry';
+import { useCounterApprovalCopy } from './counter-approval-copy';
+import { Textarea } from '@/components/ui/textarea';
+import { CounterChangeDue } from './counter-change-due';
+import { KhataLimitMeter } from './counter-khata-limit';
+import { CounterTenderDiscard, type CounterTenderDiscardInput } from './counter-tender-discard';
 import { StatusPill } from '@/components/ui/status-pill';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
+import { amountInputError, amountInputToMinor } from '@/lib/money-input';
 import type { TenderDraft } from './tender-attempt-storage';
+import {
+  isManualTender,
+  BANK_TRANSFER_REFERENCE_MAX_LENGTH,
+  bankTransferCaptureSchema,
+  looksLikeCardNumber,
+  MANUAL_CARD_APPROVAL_CODE,
+  MANUAL_CARD_REFERENCE,
+  manualCardCaptureSchema,
+  manualTenderCaptureSchema,
+  type ManualPaymentSettings,
+} from '@/lib/pharmacy/manual-payments';
+import { COUNTER_CASH_DRAWER_CLOSED_MESSAGE } from '@/lib/pharmacy/counter-messages';
+import type { CounterCartTender } from '@/lib/pharmacy/counter';
 
-/** The tenders POS-05 recognises. Card and wallet need a certified adapter. */
+/**
+ * The tenders POS-05 recognises, in button order. `offer` decides which
+ * buttons the counter shows: the four core tenders always, a manual wallet
+ * only once loaded branch settings show it is enabled. DEV-713: Card is a
+ * payment received on the shop's standalone terminal, so it needs no provider.
+ * Wallet and legacy Credit are no longer offered; they stay here so a restored
+ * attempt of either type still renders and can be resolved.
+ */
+/**
+ * DEV-977 phase 2B (Counter v2): the one-line note under each payment method card. Plain
+ * facts about how the method is taken today; none promises a check the counter does not make.
+ */
+const TENDER_NOTES: Record<string, string> = {
+  CASH: 'Change worked out',
+  CARD: 'On the shop’s terminal',
+  BANK_TRANSFER: 'Reference from the bank',
+  KHATA: 'Customer credit',
+  JAZZCASH: 'Manual · check it arrived',
+  EASYPAISA: 'Manual · check it arrived',
+  RAAST: 'Manual · check it arrived',
+  WALLET: 'Prepaid balance',
+  CREDIT: 'Earlier khata payment',
+};
+
 const TENDER_TYPES = [
-  { value: 'CASH', label: 'Cash', requiresAdapter: false },
-  { value: 'CARD', label: 'Card', requiresAdapter: true },
-  { value: 'BANK_TRANSFER', label: 'Bank transfer', requiresAdapter: false },
-  { value: 'WALLET', label: 'Wallet', requiresAdapter: true },
-  { value: 'KHATA', label: 'Khata / credit', requiresAdapter: false },
-  { value: 'CREDIT', label: 'Credit (legacy)', requiresAdapter: false },
+  { value: 'CASH', label: 'Cash', requiresAdapter: false, offer: 'always' },
+  { value: 'CARD', label: 'Card', requiresAdapter: false, offer: 'always' },
+  { value: 'BANK_TRANSFER', label: 'Bank transfer', requiresAdapter: false, offer: 'always' },
+  { value: 'KHATA', label: 'Khata', requiresAdapter: false, offer: 'always' },
+  { value: 'JAZZCASH', label: 'JazzCash', requiresAdapter: false, offer: 'configured' },
+  { value: 'EASYPAISA', label: 'Easypaisa', requiresAdapter: false, offer: 'configured' },
+  { value: 'RAAST', label: 'Raast', requiresAdapter: false, offer: 'configured' },
+  { value: 'WALLET', label: 'Wallet', requiresAdapter: true, offer: 'restore' },
+  { value: 'CREDIT', label: 'Credit (legacy)', requiresAdapter: false, offer: 'restore' },
 ] as const;
 
 export type CounterTenderType = (typeof TENDER_TYPES)[number]['value'];
 
 export type CounterTenderResult = {
+  approvalMatches?: ApprovalMatches;
   status: 'accepted' | 'rejected' | 'unknown';
   message: string;
+  /** Change from the accepted saved tender, independent of the current bill balance. */
+  changeMinor?: number;
 };
 
 export type CounterTenderBillState =
@@ -35,21 +94,63 @@ export type KhataAccount = {
   creditLimitMinor: number;
   balanceMinor: number;
 };
+export type KhataSignupInput =
+  | { patientId: string; displayName: string; consentGranted: true }
+  | { displayName: string; phone: string; consentGranted: true };
 export type CounterTenderPanelProps = {
+  /** DEV-863: the linked customer's prepaid balance, spent through the Wallet tender. */
+  prepaidBalanceMinor?: number;
+  /** #722: payments already recorded on this bill, in the order taken. */
+  tenders?: readonly CounterCartTender[];
+  /** Receipt total retained after the parent has verified this bill's settlement. */
+  confirmedChangeMinor?: number;
+  manualSettings?: ManualPaymentSettings;
+  /**
+   * This counter's cash drawer: `false` once the server reports none open,
+   * `undefined` while unknown. Only cash needs the drawer, so a closed drawer
+   * flags the Cash button and leaves every other tender usable.
+   */
+  drawerOpen?: boolean;
+  manualSettingsLoading?: boolean;
+  manualSettingsError?: boolean;
+  onReloadManualSettings?: () => void;
   loadKhataAccounts?: () => Promise<KhataAccount[]>;
   reauthenticateOwner?: (password: string, totp: string) => Promise<void>;
+  /** DEV-290: managers or owners who may approve an over-limit Khata charge with their PIN. */
+  loadKhataApprovers?: () => Promise<KhataApprover[]>;
   printKhataStatement?: (familyAccountId: string) => Promise<void>;
+  /** DEV-716: find or create the patient, record consent, link and open a 0-limit account. */
+  signUpKhata?: (input: KhataSignupInput) => Promise<void>;
+  /** The counter's selected patient, offered as the Khata payer. */
+  khataSignupPatient?: { patientId: string; displayName: string } | null;
+  /**
+   * #708: the branch prints the Sindh r.18 cash memo, so the buyer can be named
+   * here. Optional for walk-ins; the selected patient's name is offered first.
+   */
+  cashMemo?: boolean;
   /** Only a known, current bill has a balance; zero alone is not settlement. */
   balanceMinor: number | null;
   state: CounterTenderBillState;
   blocked: boolean;
   pending?: boolean;
+  /** The payment request is held until the connection returns; it has not been sent. */
+  queued?: boolean;
   disabled?: boolean;
   error?: string | null;
-  initialDraft?: TenderDraft & { type: CounterTenderType };
+  initialDraft?: TenderDraft & {
+    type: CounterTenderType;
+    payerName?: string;
+    providerRef?: string;
+    referenceSkipped?: boolean;
+    approvalCode?: string;
+    buyerName?: string;
+  };
   recoveryOutcome?: CounterTenderResult | null;
   checkingOutcome?: boolean;
   onCheckOutcome?: () => Promise<CounterTenderResult>;
+  /** DEV-712: a manager or owner discards the unknown attempt with their PIN and a reason. */
+  onDiscardAttempt?: (input: CounterTenderDiscardInput) => Promise<CounterTenderResult>;
+  loadDiscardApprovers?: () => Promise<KhataApprover[]>;
   onRetry: () => void;
   onTender: (
     input: {
@@ -58,19 +159,28 @@ export type CounterTenderPanelProps = {
       cashReceivedMinor?: number;
       familyAccountId?: string;
       ownerOverride?: boolean;
+      overrideReason?: string;
+      overLimitApproval?: ApprovalEntry;
+      /** DEV-863: the customer's own prepaid PIN, for this request only. */
+      prepaidPin?: string;
+      providerRef?: string;
+      payerName?: string;
+      referenceSkipped?: boolean;
+      approvalCode?: string;
+      buyerName?: string;
     },
     draft: TenderDraft
   ) => Promise<CounterTenderResult>;
+  /**
+   * DEV-977 phase 2B: the counter's own controls for this payment (auto-print, back to the
+   * bill), drawn at the foot of the payment summary column as Counter v2 places them.
+   */
+  summaryExtra?: ReactNode;
 };
 
-function parseAmountMinor(value: string): number | null {
-  const match = /^(\d{1,12})(?:\.(\d{1,2}))?$/.exec(value.trim());
-  if (!match) return null;
-  const major = Number.parseInt(match[1]!, 10);
-  const fraction = Number.parseInt((match[2] ?? '0').padEnd(2, '0'), 10);
-  const minor = major * 100 + fraction;
-  return Number.isSafeInteger(minor) ? minor : null;
-}
+/** DEV-290: a manager or owner the till may ask for an over-limit Khata PIN approval. */
+export type KhataApprover = { id: string; name: string; self: boolean };
+const APPROVER_PIN = /^\d{4,8}$/;
 
 /**
  * POS-05 tenders, from the counter.
@@ -88,9 +198,13 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
   function CounterTenderPanel(
     {
       balanceMinor,
+      prepaidBalanceMinor = 0,
+      tenders = [],
+      confirmedChangeMinor,
       state,
       blocked,
       pending = false,
+      queued = false,
       disabled = false,
       error,
       onRetry,
@@ -99,40 +213,135 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
       recoveryOutcome,
       checkingOutcome = false,
       onCheckOutcome,
+      onDiscardAttempt,
+      loadDiscardApprovers,
       loadKhataAccounts,
       reauthenticateOwner,
+      loadKhataApprovers,
       printKhataStatement,
+      signUpKhata,
+      khataSignupPatient,
+      cashMemo = false,
+      manualSettings,
+      manualSettingsLoading = false,
+      manualSettingsError = false,
+      onReloadManualSettings,
+      drawerOpen,
+      summaryExtra,
     },
     ref
   ) {
+    const approvalCopy = useCounterApprovalCopy();
     const [accounts, setAccounts] = useState<KhataAccount[]>([]);
     const [accountId, setAccountId] = useState('');
     const [khataLoading, setKhataLoading] = useState(false);
     const [khataError, setKhataError] = useState('');
     const [ownerOverride, setOwnerOverride] = useState(false);
+    const [overrideReason, setOverrideReason] = useState('');
     const [password, setPassword] = useState('');
+    // DEV-290: approve at this till with a manager's or owner's PIN, or re-enter my password.
+    const [approvalMethod, setApprovalMethod] = useState<'PIN' | 'PASSWORD'>('PIN');
+    const [approvers, setApprovers] = useState<KhataApprover[] | null>(null);
+    const [approversError, setApproversError] = useState(false);
+    const form = useApprovalEntry();
+    const {
+      profile: approverId,
+      setProfile: setApproverId,
+      pin: approverPin,
+      setPin: setApproverPin,
+    } = form;
     const [totp, setTotp] = useState('');
     const [statementPending, setStatementPending] = useState(false);
+    const [khataReload, setKhataReload] = useState(0);
+    const [signupName, setSignupName] = useState('');
+    const [signupPhone, setSignupPhone] = useState('');
+    const [signupConsent, setSignupConsent] = useState(false);
+    const [signupPending, setSignupPending] = useState(false);
+    const [signupError, setSignupError] = useState('');
+    const [providerRef, setProviderRef] = useState(initialDraft?.providerRef ?? '');
+    const [payerName, setPayerName] = useState(initialDraft?.payerName ?? '');
+    // Null until edited, so the selected patient's name fills it without an effect.
+    const [buyerDraft, setBuyerDraft] = useState<string | null>(initialDraft?.buyerName ?? null);
+    // Match the existing patient-name limit throughout tender and recovery.
+    const buyerName = (buyerDraft ?? khataSignupPatient?.displayName ?? '').slice(0, 200);
+    const buyerInvalid =
+      cashMemo && /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069<>]/u.test(buyerName);
+    const [referenceSkipped, setReferenceSkipped] = useState(
+      initialDraft?.referenceSkipped ?? false
+    );
+    const [approvalCode, setApprovalCode] = useState(initialDraft?.approvalCode ?? '');
+    // DEV-863: typed by the customer; single-use, never kept in a draft or recovery attempt.
+    const [prepaidPin, setPrepaidPin] = useState('');
     const [type, setType] = useState<CounterTenderType>(initialDraft?.type ?? 'CASH');
     const [amount, setAmount] = useState(initialDraft?.amount ?? '');
-    const [cashReceived, setCashReceived] = useState(initialDraft?.cashReceived ?? '');
+    // DEV-499: null means the cashier has not typed Cash received, so it follows
+    // the amount being tendered (exact cash). Typing or a quick-cash button sets it.
+    const [cashReceived, setCashReceived] = useState<string | null>(
+      initialDraft?.cashReceived ? initialDraft.cashReceived : null
+    );
     const [submitting, setSubmitting] = useState(false);
     const [outcome, setOutcome] = useState<CounterTenderResult | null>(null);
+    // An accepted callback may acknowledge a replay. Never sum acknowledgements;
+    // the verified receipt supplies the authoritative total across split tenders.
+    const [recordedChangeMinor, setRecordedChangeMinor] = useState<number | null>(null);
     const submissionRef = useRef(false);
     const checkRef = useRef(false);
     const statusRef = useRef<HTMLParagraphElement>(null);
+    const payerNameRef = useRef<HTMLInputElement>(null);
+    const providerRefInput = useRef<HTMLInputElement>(null);
+    // Set when a wallet button is pressed, so its first empty field takes focus.
+    const focusCaptureRef = useRef<'payer' | 'reference' | null>(null);
     const takingPayment = pending || submitting;
     const displayedOutcome = recoveryOutcome ?? outcome;
+    const outcomeMessage =
+      displayedOutcome?.status === 'rejected' ? (
+        <PinAwareMessage message={displayedOutcome.message} prefix="Payment was not accepted. " />
+      ) : (
+        displayedOutcome?.message
+      );
     const unknown = displayedOutcome?.status === 'unknown';
     const balanceKnown =
       balanceMinor !== null && Number.isSafeInteger(balanceMinor) && balanceMinor >= 0;
     const editable = state === 'ready' && balanceKnown && !disabled && !takingPayment && !unknown;
 
-    const amountMinor = amount.trim() === '' ? balanceMinor : parseAmountMinor(amount);
-    const cashReceivedMinor = cashReceived.trim() === '' ? null : parseAmountMinor(cashReceived);
+    const prepaidWallet = type === 'WALLET' && prepaidBalanceMinor > 0;
+    // DEV-863: an untouched prepaid amount is what the balance can cover; never more than it holds.
+    // DEV-939: typed amounts go through the shared reader (string and BigInt, no floats).
+    const typedAmount = amountInputToMinor(amount);
+    const amountMinor =
+      typedAmount.status === 'EMPTY'
+        ? prepaidWallet && balanceMinor !== null
+          ? Math.min(balanceMinor, prepaidBalanceMinor)
+          : balanceMinor
+        : typedAmount.status === 'OK'
+          ? typedAmount.minor
+          : null;
+    const prepaidShort =
+      type === 'WALLET' && amountMinor !== null && amountMinor > prepaidBalanceMinor;
     const amountValid =
-      balanceKnown && amountMinor !== null && amountMinor > 0 && amountMinor <= balanceMinor;
-    const cashInvalid = type === 'CASH' && cashReceived.trim() !== '' && cashReceivedMinor === null;
+      balanceKnown &&
+      amountMinor !== null &&
+      amountMinor > 0 &&
+      amountMinor <= balanceMinor &&
+      !prepaidShort;
+    const amountError =
+      typedAmount.status === 'INVALID'
+        ? amountInputError(typedAmount.reason)
+        : 'Enter an amount between 0.01 and the balance due.';
+    // Prefilled only while the bill can take payment, so a settled or locked
+    // panel never shows a cash figure the cashier did not enter.
+    const cashText =
+      cashReceived ?? (type === 'CASH' && editable && amountValid ? formatMinor(amountMinor!) : '');
+    const typedCash = amountInputToMinor(cashText);
+    const cashReceivedMinor = typedCash.status === 'OK' ? typedCash.minor : null;
+    // An untouched prefill means exact cash. Clearing it requires a new figure or Exact.
+    const cashMissing =
+      editable && amountValid && cashReceived !== null && typedCash.status === 'EMPTY';
+    const cashInvalid = type === 'CASH' && (cashMissing || typedCash.status === 'INVALID');
+    const cashError =
+      typedCash.status === 'INVALID'
+        ? amountInputError(typedCash.reason)
+        : 'Enter the cash received or choose Exact.';
     const cashShort =
       type === 'CASH' &&
       cashReceivedMinor !== null &&
@@ -143,7 +352,47 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
         ? cashReceivedMinor - amountMinor
         : null;
     const selected = TENDER_TYPES.find((entry) => entry.value === type)!;
+    const offered = TENDER_TYPES.filter(
+      (entry) =>
+        entry.value === type ||
+        entry.offer === 'always' ||
+        (entry.value === 'WALLET' && prepaidBalanceMinor > 0) ||
+        (entry.offer === 'configured' &&
+          !manualSettingsLoading &&
+          !manualSettingsError &&
+          Boolean(manualSettings?.[entry.value]))
+    );
+    const cashDrawerClosed = drawerOpen === false;
+    // DEV-713 (15 Nov decision): Wallet is its own tender, never taken as Card.
+    // Each enabled wallet records its provider and transaction reference.
+    const walletOptions = offered.filter((entry) => entry.offer === 'configured');
     const isKhata = type === 'KHATA' || type === 'CREDIT';
+    const manual = isManualTender(type);
+    const bankTransfer = type === 'BANK_TRANSFER';
+    const transferCapture = bankTransfer
+      ? bankTransferCaptureSchema.safeParse({ providerRef })
+      : null;
+    const manualCard = type === 'CARD';
+    const cardCapture = manualCard
+      ? manualCardCaptureSchema.safeParse({ providerRef, approvalCode })
+      : null;
+    const merchant = manual ? manualSettings?.[type] : undefined;
+    useEffect(() => {
+      if (editable && merchant && !merchant.allowReferenceSkip) setReferenceSkipped(false);
+    }, [editable, merchant]);
+    useEffect(() => {
+      const target = focusCaptureRef.current;
+      if (!target) return;
+      focusCaptureRef.current = null;
+      (target === 'reference' ? providerRefInput : payerNameRef).current?.focus();
+    }, [type]);
+    const capture = manual
+      ? manualTenderCaptureSchema.safeParse({
+          type,
+          payerName,
+          ...(referenceSkipped ? { referenceSkipped: true } : { providerRef }),
+        })
+      : null;
     const account = accounts.find((row) => row.id === accountId);
     const overLimit = Boolean(
       account &&
@@ -162,9 +411,14 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
           setAccounts(rows);
           setAccountId(rows.length === 1 ? rows[0]!.id : '');
         })
-        .catch(() => {
-          if (live)
-            setKhataError('Khata accounts could not be loaded. Refresh the bill and retry.');
+        .catch((error: unknown) => {
+          if (!live) return;
+          const data = (error as { data?: { code?: string; httpStatus?: number } } | null)?.data;
+          setKhataError(
+            data?.code === 'FORBIDDEN' || data?.httpStatus === 403
+              ? "You don't have access to Khata accounts. Ask a manager or owner to check your access."
+              : 'Khata accounts could not be loaded. Refresh the bill and retry.'
+          );
         })
         .finally(() => {
           if (live) setKhataLoading(false);
@@ -172,17 +426,154 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
       return () => {
         live = false;
       };
-    }, [isKhata, loadKhataAccounts]);
+    }, [isKhata, loadKhataAccounts, khataReload]);
+    const wantsApprovers = isKhata && ownerOverride && Boolean(loadKhataApprovers);
+    useEffect(() => {
+      if (!wantsApprovers) return;
+      let current = true;
+      setApprovers(null);
+      setApproversError(false);
+      void loadKhataApprovers!()
+        .then((rows) => {
+          if (!current) return;
+          setApprovers(rows);
+          setApproverId((selected) => (rows.some((row) => row.id === selected) ? selected : ''));
+        })
+        .catch(() => {
+          if (current) setApproversError(true);
+        });
+      return () => {
+        current = false;
+      };
+    }, [wantsApprovers, loadKhataApprovers, setApproverId]);
+    const signupPatient = khataSignupPatient ?? null;
+    const signupPatientId = signupPatient?.patientId ?? null;
+    // Consent belongs to one person: a different payer must tick it again.
+    useEffect(() => {
+      setSignupConsent(false);
+      setSignupError('');
+    }, [signupPatientId]);
+    const signupReady =
+      editable &&
+      !signupPending &&
+      signupConsent &&
+      (signupPatient !== null ||
+        (signupName.trim() !== '' && /^\+?[\d\s-]{7,20}$/.test(signupPhone.trim())));
+
+    async function submitKhataSignup() {
+      if (!signUpKhata || !signupReady) return;
+      setSignupPending(true);
+      setSignupError('');
+      try {
+        await signUpKhata(
+          signupPatient
+            ? {
+                patientId: signupPatient.patientId,
+                displayName: signupPatient.displayName,
+                consentGranted: true,
+              }
+            : { displayName: signupName.trim(), phone: signupPhone.trim(), consentGranted: true }
+        );
+        setSignupName('');
+        setSignupPhone('');
+        setSignupConsent(false);
+        setKhataReload((value) => value + 1);
+      } catch (error) {
+        setSignupError(
+          error instanceof Error && error.message
+            ? error.message
+            : 'Khata signup failed. Check the details and retry.'
+        );
+      } finally {
+        setSignupPending(false);
+      }
+    }
     const submittable =
       editable &&
+      !buyerInvalid &&
       !blocked &&
+      !(type === 'CASH' && cashDrawerClosed) &&
       amountValid &&
       !cashShort &&
       !cashInvalid &&
+      (type !== 'WALLET' || APPROVER_PIN.test(prepaidPin)) &&
+      (!manual ||
+        (!manualSettingsLoading &&
+          !manualSettingsError &&
+          Boolean(merchant) &&
+          capture?.success === true &&
+          (!referenceSkipped || merchant?.allowReferenceSkip === true))) &&
+      (!manualCard || cardCapture?.success === true) &&
+      (!bankTransfer || transferCapture?.success === true) &&
       (!isKhata ||
         (Boolean(account) &&
           !khataLoading &&
-          (!overLimit || (ownerOverride && Boolean(password) && Boolean(reauthenticateOwner)))));
+          (!overLimit ||
+            (ownerOverride &&
+              Boolean(overrideReason.trim()) &&
+              (approvalMethod === 'PIN'
+                ? Boolean(
+                    form.entry && (form.codeOnly || approvers?.some((row) => row.id === approverId))
+                  )
+                : Boolean(password) && Boolean(reauthenticateOwner))))));
+
+    // DEV-41: a disabled Take payment button always says why, in cashier words.
+    const disabledReason = submittable
+      ? null
+      : buyerInvalid
+        ? 'Use a plain buyer name without control or markup characters.'
+        : takingPayment
+          ? null // The button and the payment status already say a payment is being taken.
+          : unknown
+            ? 'Check the payment outcome before taking more money.'
+            : state === 'idle'
+              ? 'Open a bill before taking payment.'
+              : state === 'loading'
+                ? 'Checking the bill balance…'
+                : state === 'settled'
+                  ? 'This bill is already paid.'
+                  : state === 'stale' || state === 'error' || !balanceKnown
+                    ? 'Refresh the bill to check the balance before taking payment.'
+                    : state === 'unavailable'
+                      ? 'This bill is not available for payment. Add items or resume the bill.'
+                      : disabled
+                        ? 'Wait for the current counter action to finish before taking payment.'
+                        : blocked
+                          ? 'Resolve the safety block in the prescription panel before taking payment.'
+                          : type === 'CASH' && cashDrawerClosed
+                            ? null // The Cash button already shows and describes the drawer reason.
+                            : prepaidShort
+                              ? 'That is more than the customer’s prepaid balance.'
+                              : !amountValid
+                                ? amountError
+                                : type === 'WALLET' && !APPROVER_PIN.test(prepaidPin)
+                                  ? 'Ask the customer to enter their prepaid PIN.'
+                                  : cashInvalid
+                                    ? null // The cash field and payment button share the inline error.
+                                    : cashShort
+                                      ? copy.tender.cashShort
+                                      : manual && manualSettingsLoading
+                                        ? 'Loading merchant details…'
+                                        : manual && (manualSettingsError || !merchant)
+                                          ? 'Reload merchant details before taking payment.'
+                                          : manual &&
+                                              (!capture?.success ||
+                                                (referenceSkipped && !merchant?.allowReferenceSkip))
+                                            ? 'Enter the payer’s name and 4–6 digits of the transaction number, or skip the reference if the shop allows it.'
+                                            : bankTransfer && !transferCapture?.success
+                                              ? providerRef.trim() !== '' &&
+                                                looksLikeCardNumber(providerRef)
+                                                ? 'This looks like a card number. Enter the bank’s transfer reference instead.'
+                                                : 'Enter the bank transfer reference before taking payment.'
+                                              : manualCard && !cardCapture?.success
+                                                ? 'Enter the card reference and approval code from the terminal slip.'
+                                                : khataLoading
+                                                  ? 'Loading Khata accounts…'
+                                                  : isKhata && !account
+                                                    ? khataError
+                                                      ? null
+                                                      : 'Choose a family Khata account before taking payment.'
+                                                    : 'A manager or owner must approve the credit limit increase first.';
 
     async function submitTender() {
       if (!submittable || amountMinor === null || submissionRef.current) return;
@@ -190,13 +581,20 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
       setSubmitting(true);
       setOutcome(null);
       try {
-        if (isKhata && overLimit) {
+        const pinApproval =
+          isKhata && overLimit && approvalMethod === 'PIN' ? form.entry : undefined;
+        // The PIN is single-use evidence for this attempt: clear it whatever the outcome.
+        setApproverPin('');
+        const customerPin = type === 'WALLET' ? prepaidPin : undefined;
+        setPrepaidPin('');
+        if (isKhata && overLimit && !pinApproval) {
           try {
             await reauthenticateOwner!(password, totp);
           } catch {
             setOutcome({
               status: 'rejected',
-              message: 'Owner re-authentication failed. Check password and authentication code.',
+              message:
+                'Owner or manager re-authentication failed. Check password and authentication code.',
             });
             return;
           } finally {
@@ -209,16 +607,45 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
             type,
             amountMinor,
             ...(isKhata
-              ? { familyAccountId: accountId, ownerOverride: overLimit && ownerOverride }
+              ? {
+                  familyAccountId: accountId,
+                  ownerOverride: overLimit && ownerOverride,
+                  ...(overLimit && ownerOverride ? { overrideReason: overrideReason.trim() } : {}),
+                  ...(pinApproval ? { overLimitApproval: pinApproval } : {}),
+                }
               : {}),
-            ...(type === 'CASH' && cashReceivedMinor !== null ? { cashReceivedMinor } : {}),
+            // An untouched prefill is exact cash, which the server already assumes
+            // when Cash received is absent; only a figure the cashier set is sent.
+            ...(type === 'CASH' && cashReceived !== null && cashReceivedMinor !== null
+              ? { cashReceivedMinor }
+              : {}),
+            ...(cashMemo && buyerName.trim() ? { buyerName: buyerName.trim() } : {}),
+            ...(manual && capture?.success
+              ? {
+                  payerName: capture.data.payerName,
+                  ...(capture.data.referenceSkipped
+                    ? { referenceSkipped: true }
+                    : { providerRef: capture.data.providerRef }),
+                }
+              : {}),
+            ...(manualCard && cardCapture?.success ? cardCapture.data : {}),
+            ...(bankTransfer && transferCapture?.success ? transferCapture.data : {}),
+            ...(customerPin ? { prepaidPin: customerPin } : {}),
           },
-          { amount, cashReceived: type === 'CASH' ? cashReceived : '' }
+          { amount, cashReceived: type === 'CASH' ? (cashReceived ?? '') : '' }
         );
+        if (result.approvalMatches) form.reset(result.approvalMatches);
         setOutcome(result);
         if (result.status === 'accepted') {
+          form.reset();
+          if (changeMinor !== null && changeMinor > 0) setRecordedChangeMinor(changeMinor);
           setAmount('');
-          setCashReceived('');
+          setCashReceived(null);
+          setProviderRef('');
+          setPayerName('');
+          setReferenceSkipped(false);
+          setOverrideReason('');
+          setApprovalCode('');
           if (isKhata && loadKhataAccounts) {
             try {
               setAccounts(await loadKhataAccounts());
@@ -247,8 +674,10 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
         const result = await onCheckOutcome();
         setOutcome(result);
         if (result.status === 'accepted') {
+          if (result.changeMinor !== undefined && result.changeMinor > 0)
+            setRecordedChangeMinor(result.changeMinor);
           setAmount('');
-          setCashReceived('');
+          setCashReceived(null);
           statusRef.current?.focus();
         }
       } catch {
@@ -262,263 +691,949 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
       }
     }
 
-    return (
-      <div ref={ref} tabIndex={-1} className="space-y-2 focus-visible:outline-none">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-sm text-text-body">
-            Balance due{' '}
-            <span className="inline-block min-w-24 text-right font-mono text-sm tabular-nums text-text-strong">
-              {balanceKnown && (state === 'ready' || state === 'settled') && !unknown
-                ? formatMinor(balanceMinor)
-                : 'Unavailable'}
-            </span>
-          </p>
-          {state === 'settled' && balanceMinor === 0 && !unknown && !takingPayment ? (
-            <StatusPill status="settled" tone="success" label="Settled" />
-          ) : null}
-        </div>
-
-        <p
-          ref={statusRef}
-          tabIndex={-1}
-          id="tender-status"
-          role="status"
-          aria-live="polite"
-          className="text-sm text-text-body focus-visible:outline-ring"
-        >
-          {takingPayment
-            ? 'Taking payment… Keep this bill open.'
-            : checkingOutcome
-              ? 'Checking payment outcome… No payment is being sent.'
-              : (displayedOutcome?.message ??
-                (state === 'idle'
-                  ? 'Open a bill before taking payment.'
-                  : state === 'loading'
-                    ? 'Checking the bill balance…'
-                    : state === 'stale'
-                      ? 'Refresh this bill to verify the balance before taking payment.'
-                      : state === 'error'
-                        ? 'The bill balance could not be verified. Retry the bill read before taking payment.'
-                        : state === 'unavailable'
-                          ? 'This bill is not available for payment.'
-                          : ''))}
-        </p>
-        {onCheckOutcome ? (
-          <Button
-            type="button"
-            variant="outline"
-            className="h-9"
-            disabled={checkingOutcome || takingPayment}
-            aria-describedby="tender-status tender-error"
-            onClick={() => void checkOutcome()}
-          >
-            {checkingOutcome ? 'Checking payment outcome…' : 'Check payment outcome'}
-          </Button>
-        ) : null}
-        {!takingPayment && ['error', 'stale', 'unavailable'].includes(state) ? (
-          <Button type="button" variant="outline" className="h-9" onClick={onRetry}>
-            Refresh bill
-          </Button>
-        ) : null}
-
-        {blocked ? (
-          <p role="alert" className="rounded-md bg-destructive/10 p-3 text-sm text-text-body">
-            This bill carries an unresolved safety block. Resolve it in the prescription panel
-            before taking payment.
-          </p>
-        ) : null}
-
-        <div className="space-y-1.5">
-          <Label htmlFor="tender-type">Tender</Label>
-          <select
-            id="tender-type"
-            value={type}
-            disabled={!editable}
-            onChange={(event) => setType(event.target.value as CounterTenderType)}
-            className="h-9 w-full rounded-md border border-input bg-surface-card px-3 text-sm text-text-strong outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
-          >
-            {TENDER_TYPES.map((entry) => (
-              <option key={entry.value} value={entry.value}>
-                {entry.label}
-              </option>
-            ))}
-          </select>
-          {selected.requiresAdapter ? (
-            <p className="text-sm text-text-muted">
-              Requires a certified payment provider. Without one configured, the server refuses this
-              tender rather than simulating an approval.
-            </p>
-          ) : null}
-        </div>
-
-        <div className="space-y-1.5">
-          <Label htmlFor="tender-amount">Amount</Label>
-          <Input
-            id="tender-amount"
-            inputMode="decimal"
-            autoComplete="off"
-            placeholder={balanceKnown ? formatMinor(balanceMinor) : undefined}
-            value={amount}
-            disabled={!editable}
-            aria-invalid={state === 'ready' && amount.trim() !== '' && !amountValid}
-            aria-describedby="tender-status tender-error tender-amount-error"
-            onChange={(event) => setAmount(event.target.value)}
-            className="h-9"
-          />
-          {state === 'ready' && amount.trim() !== '' && !amountValid ? (
-            <p id="tender-amount-error" className="text-sm text-destructive" role="alert">
-              Enter an amount between 0.01 and the balance due.
-            </p>
-          ) : null}
-        </div>
-
-        {isKhata ? (
-          <div className="space-y-3 rounded-md border border-border-default p-3">
-            <Label htmlFor="khata-account">Family Khata account</Label>
-            <select
-              id="khata-account"
-              className="h-11 w-full rounded-md border border-border-default bg-surface-card px-3 text-sm"
-              value={accountId}
-              disabled={!editable || khataLoading}
-              onChange={(event) => {
-                setAccountId(event.target.value);
-                setOwnerOverride(false);
-              }}
-            >
-              <option value="">Choose family account</option>
-              {accounts.map((row) => (
-                <option key={row.id} value={row.id}>
-                  {row.displayName}
-                </option>
-              ))}
-            </select>
-            {khataLoading ? <p role="status">Loading Khata ledger…</p> : null}
-            {khataError ? <p role="alert">{khataError}</p> : null}
-            {!khataLoading && !khataError && !accounts.length ? (
-              <p>Link a customer with an active family account before using Khata.</p>
-            ) : null}
-            {account ? (
-              <p className="text-sm text-text-body">
-                Due on this bill’s business date. Ledger balance {formatMinor(account.balanceMinor)}{' '}
-                · Limit {formatMinor(account.creditLimitMinor)}
-              </p>
-            ) : null}
-            {overLimit ? (
-              <>
-                <p role="alert" className="text-sm text-destructive">
-                  This charge exceeds the family credit limit. An owner must re-enter their password
-                  to raise the limit to {formatMinor(account!.balanceMinor + amountMinor!)}.
-                </p>
-                <Label className="flex min-h-11 items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={ownerOverride}
-                    disabled={!editable}
-                    onChange={(event) => setOwnerOverride(event.target.checked)}
-                  />
-                  Owner: authorize limit increase
-                </Label>
-                {ownerOverride ? (
-                  <>
-                    <Label htmlFor="khata-password">Owner password (current account)</Label>
-                    <Input
-                      id="khata-password"
-                      type="password"
-                      autoComplete="current-password"
-                      value={password}
-                      disabled={!editable}
-                      onChange={(event) => setPassword(event.target.value)}
-                      className="h-9"
-                    />
-                    <Label htmlFor="khata-totp">Authentication or recovery code (if enabled)</Label>
-                    <Input
-                      id="khata-totp"
-                      autoComplete="one-time-code"
-                      value={totp}
-                      disabled={!editable}
-                      onChange={(event) => setTotp(event.target.value)}
-                      className="h-9"
-                    />
-                  </>
-                ) : null}
-              </>
-            ) : null}
+    const renderTenderButton = (entry: (typeof TENDER_TYPES)[number]) => {
+      const active = entry.value === type;
+      const drawerNote = entry.value === 'CASH' && cashDrawerClosed;
+      return (
+        <div key={entry.value} className="min-w-0 space-y-1">
+          {/* Counter v2: a method card with its note. The note sits in the card but outside
+              the button, so the button's name stays the method alone. */}
+          <div className="relative">
             <Button
               type="button"
               variant="outline"
-              disabled={
-                !account || statementPending || takingPayment || unknown || !printKhataStatement
-              }
-              onClick={async () => {
-                if (!account || !printKhataStatement) return;
-                setStatementPending(true);
-                try {
-                  await printKhataStatement(account.id);
-                  setKhataError('');
-                } catch {
-                  setKhataError(
-                    'Statement unavailable. Allow pop-ups and retry after refreshing the bill.'
-                  );
-                } finally {
-                  setStatementPending(false);
-                }
+              data-counter-pay-method={entry.value}
+              className={`h-auto min-h-14 w-full items-start justify-start gap-2.5 rounded-sm px-3 pt-2.5 pb-6 text-start text-sm font-semibold shadow-none hover:translate-y-0 active:translate-y-0 max-sm:pb-2.5 max-sm:items-center ${active ? 'border-text-strong bg-surface-sunken ring-1 ring-text-strong ring-inset' : 'border-border-default bg-surface-card hover:border-border-strong'}`}
+              aria-pressed={active}
+              aria-describedby={drawerNote ? 'tender-cash-drawer' : undefined}
+              disabled={!editable}
+              onClick={() => {
+                if (active) return;
+                // DEV-499: a wallet payer is usually the bill's patient. Offer that
+                // name and send focus to the first empty field, so a wallet payment
+                // is the provider button, then the transaction ID and Enter.
+                const payer = isManualTender(entry.value)
+                  ? (khataSignupPatient?.displayName.trim() ?? '')
+                  : '';
+                focusCaptureRef.current = isManualTender(entry.value)
+                  ? payer
+                    ? 'reference'
+                    : 'payer'
+                  : entry.value === 'BANK_TRANSFER'
+                    ? 'reference'
+                    : null;
+                setType(entry.value);
+                setProviderRef('');
+                setPayerName(payer);
+                setReferenceSkipped(false);
+                setApprovalCode('');
               }}
             >
-              {statementPending ? 'Loading statement…' : 'Print Khata statement'}
+              {active ? <Check data-icon="inline-start" aria-hidden="true" /> : null}
+              {entry.label}
             </Button>
+            {drawerNote ? null : (
+              // Supplementary and visual only: the method's name and its one warning (a closed
+              // drawer) are what assistive technology announces.
+              <span
+                aria-hidden="true"
+                data-counter-pay-note=""
+                className="pointer-events-none absolute start-3 bottom-2 text-xs text-text-muted max-sm:hidden"
+              >
+                {TENDER_NOTES[entry.value]}
+              </span>
+            )}
           </div>
-        ) : null}
+          {drawerNote ? (
+            <p id="tender-cash-drawer" className="text-xs text-destructive">
+              {COUNTER_CASH_DRAWER_CLOSED_MESSAGE}
+            </p>
+          ) : null}
+        </div>
+      );
+    };
 
-        {type === 'CASH' ? (
+    // DEV-499: Enter takes payment from the panel itself (focused by F9) or from
+    // a text field. Buttons, checkboxes, selects and text areas keep their own Enter.
+    function takePaymentOnEnter(event: KeyboardEvent<HTMLDivElement>) {
+      if (
+        event.key !== 'Enter' ||
+        event.nativeEvent.isComposing ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey
+      )
+        return;
+      const target = event.target;
+      const textField =
+        target instanceof HTMLInputElement &&
+        !['checkbox', 'radio', 'button', 'submit', 'reset', 'file'].includes(target.type);
+      if (target !== event.currentTarget && !textField) return;
+      event.preventDefault();
+      if (submittable) void submitTender();
+    }
+
+    const quickCash = [
+      { label: 'Exact', minor: amountValid ? amountMinor! : null },
+      { label: '500', minor: 50000 },
+      { label: '1000', minor: 100000 },
+      { label: '5000', minor: 500000 },
+    ];
+
+    return (
+      <div
+        ref={ref}
+        tabIndex={-1}
+        className="grid min-w-0 gap-4 focus-visible:outline-none lg:grid-cols-[236px_minmax(0,1fr)_272px] lg:items-start"
+        onKeyDown={takePaymentOnEnter}
+      >
+        {/* DEV-977 phase 2B (Counter v2, A2 and C4): methods, then the form, then the summary.
+            From 1024px three columns; below, the summary leads and the methods wrap. */}
+        <div data-counter-pay-methods="" className="min-w-0 lg:col-start-1 lg:row-start-1">
           <div className="space-y-1.5">
-            <Label htmlFor="tender-cash-received">Cash received</Label>
+            <p
+              id="tender-type-label"
+              className="text-sm leading-none font-semibold text-text-strong select-none"
+            >
+              Payment method
+            </p>
+            <div
+              role="group"
+              aria-labelledby="tender-type-label"
+              className="grid grid-cols-2 items-start gap-2 sm:grid-cols-4 lg:grid-cols-1"
+            >
+              {offered.filter((entry) => entry.offer !== 'configured').map(renderTenderButton)}
+              {walletOptions.length ? (
+                <div
+                  role="group"
+                  aria-labelledby="tender-wallet-label"
+                  className="col-span-full space-y-1.5 border-t border-border-subtle pt-2"
+                >
+                  <p id="tender-wallet-label" className="text-xs font-medium text-text-muted">
+                    Wallet
+                  </p>
+                  <div className="grid grid-cols-2 items-start gap-2 sm:grid-cols-4 lg:grid-cols-1">
+                    {walletOptions.map(renderTenderButton)}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+            {manualSettingsError && !manual ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <p role="alert" className="text-sm text-text-muted">
+                  Wallet merchant details could not be loaded, so JazzCash, Easypaisa and Raast are
+                  hidden.
+                </p>
+                {onReloadManualSettings ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11 rounded-sm"
+                    disabled={takingPayment || manualSettingsLoading}
+                    onClick={onReloadManualSettings}
+                  >
+                    Reload merchant details
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+            {selected.requiresAdapter && !prepaidWallet ? (
+              <p className="text-sm text-text-muted">
+                A payment provider must be connected before you can use this method. Ask your
+                manager if it is unavailable.
+              </p>
+            ) : null}
+          </div>
+        </div>
+        <div data-counter-pay-form="" className="min-w-0 space-y-5 lg:col-start-2 lg:row-start-1">
+          {/* Counter v2 A7: a payment whose outcome is not known locks the panel until it is
+              checked or a manager discards it. One status line in either case, so its live
+              region is never remounted. */}
+          <section
+            aria-labelledby={onCheckOutcome ? 'tender-unknown-heading' : undefined}
+            data-counter-pay-unknown={onCheckOutcome ? '' : undefined}
+            className={onCheckOutcome ? 'space-y-3 rounded-md bg-warning/10 p-4' : 'space-y-3'}
+          >
+            {onCheckOutcome ? (
+              <h3
+                id="tender-unknown-heading"
+                className="flex items-center gap-2 text-base font-semibold text-text-strong"
+              >
+                <TriangleAlert aria-hidden="true" className="size-4.5 text-warning" />
+                Payment not confirmed
+              </h3>
+            ) : null}
+            <p
+              ref={statusRef}
+              tabIndex={-1}
+              id="tender-status"
+              role="status"
+              aria-live="polite"
+              className="text-sm leading-relaxed text-text-body focus-visible:outline-ring"
+            >
+              {takingPayment
+                ? queued
+                  ? 'Offline — this payment will be sent when the connection returns. Keep this bill open and do not take the money again.'
+                  : 'Taking payment… Keep this bill open.'
+                : checkingOutcome
+                  ? 'Checking payment outcome… No payment is being sent.'
+                  : (outcomeMessage ??
+                    (state === 'idle'
+                      ? 'Open a bill before taking payment.'
+                      : state === 'loading'
+                        ? 'Checking the bill balance…'
+                        : state === 'stale'
+                          ? 'Refresh this bill to verify the balance before taking payment.'
+                          : state === 'error'
+                            ? 'The bill balance could not be verified. Retry the bill read before taking payment.'
+                            : state === 'unavailable'
+                              ? 'This bill is not available for payment.'
+                              : ''))}
+            </p>
+            {onCheckOutcome ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11 rounded-sm"
+                disabled={checkingOutcome || takingPayment}
+                aria-describedby="tender-status tender-error"
+                onClick={() => void checkOutcome()}
+              >
+                {checkingOutcome ? 'Checking payment outcome…' : 'Check payment outcome'}
+              </Button>
+            ) : null}
+            {onCheckOutcome && onDiscardAttempt && loadDiscardApprovers ? (
+              <CounterTenderDiscard
+                disabled={checkingOutcome || takingPayment}
+                loadApprovers={loadDiscardApprovers}
+                onDiscard={async (input) => {
+                  const result = await onDiscardAttempt(input);
+                  if (result.status !== 'unknown') {
+                    setOutcome(result);
+                    setAmount('');
+                    setCashReceived(null);
+                    statusRef.current?.focus();
+                  }
+                  return result;
+                }}
+              />
+            ) : null}
+          </section>
+          {!takingPayment && ['error', 'stale', 'unavailable'].includes(state) ? (
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11 rounded-sm"
+              onClick={onRetry}
+            >
+              Refresh bill
+            </Button>
+          ) : null}
+
+          {blocked ? (
+            <div
+              id="tender-blocked"
+              role="alert"
+              className="space-y-2 rounded-sm bg-destructive/10 px-3.5 py-3 text-sm text-text-body"
+            >
+              <StatusPill status="blocked" tone="danger" label="Payment locked" />
+              <p>
+                This bill carries an unresolved safety block. Resolve it in the prescription panel
+                before taking payment.
+              </p>
+            </div>
+          ) : null}
+
+          {prepaidWallet && (
+            <div className="space-y-1.5">
+              <p className="text-sm">
+                Prepaid balance: PKR {formatMinor(prepaidBalanceMinor)}. Pay the rest with another
+                tender.
+              </p>
+              <Label htmlFor="tender-prepaid-pin">Customer’s prepaid PIN</Label>
+              <Input
+                id="tender-prepaid-pin"
+                type="password"
+                inputMode="numeric"
+                autoComplete="off"
+                maxLength={8}
+                value={prepaidPin}
+                onChange={(event) => setPrepaidPin(event.target.value.replace(/\D/g, ''))}
+                disabled={!editable}
+                className="h-11"
+              />
+              <p className="text-sm text-text-muted">The customer types their PIN themselves.</p>
+            </div>
+          )}
+          <div className="space-y-1.5">
+            <Label htmlFor="tender-amount">Amount</Label>
             <Input
-              id="tender-cash-received"
+              id="tender-amount"
               inputMode="decimal"
               autoComplete="off"
-              value={cashReceived}
+              placeholder={
+                balanceKnown
+                  ? formatMinor(
+                      prepaidWallet ? Math.min(balanceMinor, prepaidBalanceMinor) : balanceMinor
+                    )
+                  : undefined
+              }
+              value={amount}
               disabled={!editable}
-              aria-invalid={cashShort || cashInvalid || undefined}
-              aria-describedby="tender-status tender-error tender-cash-error"
-              onChange={(event) => setCashReceived(event.target.value)}
-              className="h-9"
+              aria-invalid={state === 'ready' && amount.trim() !== '' && !amountValid}
+              aria-describedby="tender-status tender-error tender-amount-help tender-amount-error"
+              onChange={(event) => setAmount(event.target.value)}
+              className="h-11 rounded-sm font-mono tabular-nums"
             />
-            {cashInvalid ? (
-              <p id="tender-cash-error" className="text-sm text-destructive" role="alert">
-                Enter a valid cash amount with at most two decimal places.
+            <p id="tender-amount-help" className="text-sm text-text-muted">
+              Leave blank to pay the balance due. Enter a smaller amount to split payment across
+              payment methods.
+            </p>
+            {state === 'ready' && amount.trim() !== '' && !amountValid ? (
+              <p id="tender-amount-error" className="text-sm text-destructive" role="alert">
+                {amountError}
               </p>
-            ) : cashShort ? (
-              <p id="tender-cash-error" className="text-sm text-destructive" role="alert">
-                Cash received is less than the amount tendered.
-              </p>
-            ) : changeMinor !== null ? (
+            ) : null}
+            {editable && amountValid && amountMinor! < balanceMinor! ? (
               <p className="text-sm text-text-body" aria-live="polite">
-                Change{' '}
+                {tenders.length > 0 ? `${copy.tender.nextPayment} ${tenders.length + 1}. ` : ''}
+                {copy.tender.remaining}{' '}
                 <span className="font-mono tabular-nums text-text-strong">
-                  {formatMinor(changeMinor)}
+                  {formatMinor(balanceMinor! - amountMinor!)}
                 </span>
               </p>
             ) : null}
           </div>
-        ) : null}
 
-        <p
-          id="tender-error"
-          className="text-sm text-destructive"
-          role={error ? 'alert' : undefined}
-        >
-          {error}
-        </p>
+          {cashMemo ? (
+            <div className="space-y-1.5">
+              <Label htmlFor="tender-buyer-name">Buyer name (cash memo, optional)</Label>
+              <Input
+                id="tender-buyer-name"
+                autoComplete="off"
+                maxLength={200}
+                value={buyerName}
+                aria-invalid={buyerInvalid}
+                disabled={!editable}
+                aria-describedby="tender-buyer-name-help"
+                onChange={(event) => setBuyerDraft(event.target.value)}
+                className="h-11 rounded-sm"
+              />
+              <p id="tender-buyer-name-help" className="text-sm text-text-muted">
+                Printed on the Sindh cash memo. Optional for walk-ins.
+              </p>
+            </div>
+          ) : null}
 
-        <Button
-          type="button"
-          className="h-11 w-full"
-          disabled={!submittable}
-          aria-describedby="tender-status tender-error"
-          onClick={() => void submitTender()}
+          {bankTransfer ? (
+            <div className="space-y-3 rounded-md border border-border-default bg-surface-sunken p-4">
+              <Label htmlFor="bank-transfer-reference">Transfer reference</Label>
+              <Input
+                id="bank-transfer-reference"
+                ref={providerRefInput}
+                className="min-h-11 font-mono"
+                autoComplete="off"
+                value={providerRef}
+                maxLength={BANK_TRANSFER_REFERENCE_MAX_LENGTH}
+                required
+                disabled={!editable}
+                aria-invalid={providerRef !== '' && !transferCapture?.success}
+                aria-describedby="bank-transfer-help"
+                onChange={(event) => setProviderRef(event.target.value)}
+              />
+              <p id="bank-transfer-help" className="text-sm text-text-muted">
+                Enter the reference shown by the bank after confirming the transfer was received.
+                You are recorded as the person who confirmed this payment.
+              </p>
+            </div>
+          ) : null}
+
+          {manualCard ? (
+            <div className="space-y-3 rounded-md border border-border-default bg-surface-sunken p-4">
+              <p className="text-sm text-text-muted">
+                Take the card on the shop’s terminal first. Enter the details from the approved
+                slip; you are recorded as the person who confirmed this payment. Take JazzCash,
+                Easypaisa or Raast under Wallet, not Card.
+              </p>
+              <Label htmlFor="manual-card-reference">
+                Card last 4 digits or terminal reference
+              </Label>
+              <Input
+                id="manual-card-reference"
+                className="min-h-11 font-mono"
+                autoComplete="off"
+                value={providerRef}
+                maxLength={24}
+                disabled={!editable}
+                aria-invalid={providerRef !== '' && !MANUAL_CARD_REFERENCE.test(providerRef.trim())}
+                aria-describedby="manual-card-help"
+                onChange={(event) => setProviderRef(event.target.value)}
+              />
+              <Label htmlFor="manual-card-approval">Approval code</Label>
+              <Input
+                id="manual-card-approval"
+                className="min-h-11 font-mono"
+                autoComplete="off"
+                value={approvalCode}
+                maxLength={12}
+                disabled={!editable}
+                aria-invalid={
+                  approvalCode !== '' && !MANUAL_CARD_APPROVAL_CODE.test(approvalCode.trim())
+                }
+                aria-describedby="manual-card-help"
+                onChange={(event) => setApprovalCode(event.target.value)}
+              />
+              <p id="manual-card-help" className="text-sm text-text-muted">
+                Letters and digits only: 4–24 for the reference, 2–12 for the approval code. Never
+                enter the full card number.
+              </p>
+            </div>
+          ) : null}
+
+          {manual ? (
+            <div className="space-y-3 rounded-md border border-border-default bg-surface-sunken p-4">
+              {manualSettingsLoading ? <p role="status">Loading merchant details…</p> : null}
+              {manualSettingsError ? (
+                <p role="alert">Merchant details could not be loaded.</p>
+              ) : null}
+              {!manualSettingsLoading && !manualSettingsError && !merchant ? (
+                <p role="alert">
+                  {type} is not enabled at this branch. Ask an administrator to enable it in
+                  Finance.
+                </p>
+              ) : null}
+              {onReloadManualSettings ? (
+                <Button
+                  variant="outline"
+                  className="min-h-11 rounded-sm"
+                  disabled={takingPayment || manualSettingsLoading}
+                  onClick={onReloadManualSettings}
+                >
+                  Reload merchant details
+                </Button>
+              ) : null}
+              {merchant ? (
+                <>
+                  <p className="font-mono text-lg tabular-nums">
+                    {amountMinor === null ? 'Enter amount' : `PKR ${formatMinor(amountMinor)}`}
+                  </p>
+                  {merchant.destination ? (
+                    <p className="break-all text-sm text-text-strong">{merchant.destination}</p>
+                  ) : null}
+                  {merchant.qrImageDataUrl ? (
+                    <>
+                      {/* Static embedded raster; no remote image requests or proxy. */}
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={merchant.qrImageDataUrl}
+                        alt={`${type} merchant QR`}
+                        className="h-56 w-full rounded-sm bg-surface-card object-contain"
+                      />
+                    </>
+                  ) : null}
+                  <p className="text-sm text-text-muted">
+                    Confirm receipt in the merchant bank or wallet account before taking payment;
+                    you are recorded as the person who confirmed it.
+                    {merchant.qrImageDataUrl
+                      ? ' This QR is static; the payer enters the amount shown.'
+                      : ''}
+                  </p>
+                  <Label htmlFor="manual-payer-name">Payer’s name</Label>
+                  <Input
+                    ref={payerNameRef}
+                    id="manual-payer-name"
+                    className="min-h-11"
+                    value={payerName}
+                    maxLength={100}
+                    disabled={!editable}
+                    onChange={(event) => setPayerName(event.target.value)}
+                  />
+                  <Label htmlFor="manual-provider-reference">
+                    Transaction ID (last 4–6 digits)
+                  </Label>
+                  <Input
+                    ref={providerRefInput}
+                    id="manual-provider-reference"
+                    className="min-h-11"
+                    inputMode="numeric"
+                    value={providerRef}
+                    maxLength={6}
+                    disabled={!editable || referenceSkipped}
+                    aria-invalid={
+                      !referenceSkipped && providerRef !== '' && !/^\d{4,6}$/.test(providerRef)
+                    }
+                    aria-describedby="manual-reference-help"
+                    onChange={(event) => setProviderRef(event.target.value)}
+                  />
+                  <p id="manual-reference-help" className="text-sm text-text-muted">
+                    {referenceSkipped
+                      ? 'Reference explicitly skipped under branch policy.'
+                      : 'Enter 4–6 digits from the payer’s transaction ID.'}
+                  </p>
+                  {merchant.allowReferenceSkip ? (
+                    <Label className="flex min-h-11 items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={referenceSkipped}
+                        disabled={!editable}
+                        onChange={(event) => {
+                          setReferenceSkipped(event.target.checked);
+                          setProviderRef('');
+                        }}
+                      />{' '}
+                      Skip reference under branch policy
+                    </Label>
+                  ) : null}
+                </>
+              ) : null}
+            </div>
+          ) : null}
+
+          {isKhata ? (
+            <div className="space-y-3 rounded-md border border-border-default bg-surface-sunken p-4">
+              <Label htmlFor="khata-account">Family Khata account</Label>
+              <select
+                id="khata-account"
+                className="h-11 w-full rounded-sm border border-border-default bg-surface-card px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
+                value={accountId}
+                disabled={!editable || khataLoading}
+                onChange={(event) => {
+                  setAccountId(event.target.value);
+                  setOwnerOverride(false);
+                }}
+              >
+                <option value="">Choose family account</option>
+                {accounts.map((row) => (
+                  <option key={row.id} value={row.id}>
+                    {row.displayName}
+                  </option>
+                ))}
+              </select>
+              {khataLoading ? <p role="status">Loading Khata ledger…</p> : null}
+              {khataError ? (
+                <p role="alert" id="tender-khata-error">
+                  {khataError}
+                </p>
+              ) : null}
+              {!khataLoading && !khataError && !accounts.length ? (
+                signUpKhata ? (
+                  <div className="space-y-3">
+                    <p className="text-sm text-text-body">
+                      No Khata account on this bill. Sign the customer up to open one.
+                    </p>
+                    {signupPatient ? (
+                      <p className="text-sm text-text-strong">Payer: {signupPatient.displayName}</p>
+                    ) : (
+                      <>
+                        <Label htmlFor="khata-signup-name">Customer name</Label>
+                        <Input
+                          id="khata-signup-name"
+                          className="h-11 rounded-sm"
+                          autoComplete="off"
+                          value={signupName}
+                          maxLength={200}
+                          disabled={!editable || signupPending}
+                          onChange={(event) => {
+                            setSignupName(event.target.value);
+                            setSignupConsent(false);
+                          }}
+                        />
+                        <Label htmlFor="khata-signup-phone">Phone</Label>
+                        <Input
+                          id="khata-signup-phone"
+                          className="h-11 rounded-sm"
+                          type="tel"
+                          inputMode="tel"
+                          autoComplete="off"
+                          value={signupPhone}
+                          maxLength={20}
+                          disabled={!editable || signupPending}
+                          onChange={(event) => {
+                            setSignupPhone(event.target.value);
+                            setSignupConsent(false);
+                          }}
+                        />
+                      </>
+                    )}
+                    <Label className="flex min-h-11 items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={signupConsent}
+                        disabled={!editable || signupPending}
+                        onChange={(event) => setSignupConsent(event.target.checked)}
+                      />
+                      Customer consents to a Khata account and loyalty record
+                    </Label>
+                    <p className="text-sm text-text-muted">
+                      The credit limit starts at {formatMinor(0)}. An owner must authorize any
+                      higher limit.
+                    </p>
+                    {signupError ? (
+                      <p role="alert" className="text-sm text-destructive">
+                        {signupError}
+                      </p>
+                    ) : null}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="min-h-11 rounded-sm"
+                      disabled={!signupReady}
+                      onClick={() => void submitKhataSignup()}
+                    >
+                      {signupPending ? 'Opening Khata…' : 'Open Khata account'}
+                    </Button>
+                  </div>
+                ) : (
+                  <p>Link a customer with an active family account before using Khata.</p>
+                )
+              ) : null}
+              {account ? (
+                <div
+                  data-counter-khata-limit=""
+                  className="space-y-2.5 rounded-sm border border-border-subtle bg-surface-card p-3.5"
+                >
+                  <p className="text-sm text-text-body">
+                    Due on this bill’s business date. Ledger balance{' '}
+                    {formatMinor(account.balanceMinor)} · Limit{' '}
+                    {formatMinor(account.creditLimitMinor)}
+                  </p>
+                  {/* Counter v2 B1: the limit, what is used and what is left, read from the same
+                      two ledger figures. A picture only: the server still decides the limit. */}
+                  <KhataLimitMeter
+                    balanceMinor={account.balanceMinor}
+                    limitMinor={account.creditLimitMinor}
+                    chargeMinor={amountMinor}
+                  />
+                </div>
+              ) : null}
+              {overLimit ? (
+                <>
+                  <p
+                    role="alert"
+                    className="flex items-start gap-2.5 rounded-sm bg-destructive/10 px-3.5 py-3 text-sm text-destructive"
+                  >
+                    <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+                    This charge exceeds the family credit limit. A manager or owner must give a
+                    reason and approve raising the limit to{' '}
+                    {formatMinor(account!.balanceMinor + amountMinor!)}.
+                  </p>
+                  <Label className="flex min-h-11 items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={ownerOverride}
+                      disabled={!editable}
+                      onChange={(event) => setOwnerOverride(event.target.checked)}
+                    />
+                    Owner or manager: authorize limit increase
+                  </Label>
+                  {ownerOverride ? (
+                    <>
+                      <Label htmlFor="khata-override-reason">Reason for exceeding the limit</Label>
+                      <Textarea
+                        id="khata-override-reason"
+                        required
+                        maxLength={500}
+                        value={overrideReason}
+                        disabled={!editable}
+                        onChange={(event) => setOverrideReason(event.target.value)}
+                        className="min-h-11 rounded-sm"
+                      />
+                      <fieldset className="space-y-2">
+                        <legend className="text-sm font-medium text-text-strong">Approval</legend>
+                        <Label className="flex min-h-11 items-center gap-2">
+                          <input
+                            type="radio"
+                            name="khata-approval-method"
+                            checked={approvalMethod === 'PIN'}
+                            disabled={!editable}
+                            onChange={() => {
+                              form.reset();
+                              setApprovalMethod('PIN');
+                            }}
+                          />
+                          Manager or owner {approvalCopy.secretName} at this till
+                        </Label>
+                        {reauthenticateOwner ? (
+                          <Label className="flex min-h-11 items-center gap-2">
+                            <input
+                              type="radio"
+                              name="khata-approval-method"
+                              checked={approvalMethod === 'PASSWORD'}
+                              disabled={!editable}
+                              onChange={() => setApprovalMethod('PASSWORD')}
+                            />
+                            I am the only owner or manager: re-enter my password
+                          </Label>
+                        ) : null}
+                      </fieldset>
+                      {approvalMethod === 'PIN' ? (
+                        <>
+                          <ApprovalNames form={form}>
+                            <Label htmlFor="khata-approver">Approving manager or owner</Label>
+                            <select
+                              id="khata-approver"
+                              className="h-11 w-full rounded-md border border-border-subtle bg-surface-raised px-3 focus-visible:outline-2 focus-visible:outline-ring"
+                              disabled={!editable || approvers === null || approversError}
+                              value={approverId}
+                              onChange={(event) => {
+                                setApproverId(event.target.value);
+                                setApproverPin('');
+                              }}
+                            >
+                              <option value="">Select manager or owner</option>
+                              {form.visible(approvers ?? []).map((approver) => (
+                                <option key={approver.id} value={approver.id}>
+                                  {approver.self ? `${approver.name} (you)` : approver.name}
+                                </option>
+                              ))}
+                            </select>
+                            {approversError ? (
+                              <p role="alert" className="text-sm text-destructive">
+                                Approvers could not be loaded. Untick and tick the approval box to
+                                retry.
+                              </p>
+                            ) : approvers === null ? (
+                              <p role="status">Loading approvers…</p>
+                            ) : approvers.length === 0 ? (
+                              <p role="status">
+                                <UnavailableCounterApprover />
+                              </p>
+                            ) : null}
+                          </ApprovalNames>
+                          <Label htmlFor="khata-approver-pin">{approvalCopy.approverLabel}</Label>
+                          <Input
+                            id="khata-approver-pin"
+                            type="password"
+                            inputMode="numeric"
+                            autoComplete="off"
+                            maxLength={8}
+                            aria-describedby="khata-approver-pin-hint"
+                            value={approverPin}
+                            disabled={!editable || (!form.codeOnly && !approverId)}
+                            onChange={(event) =>
+                              setApproverPin(event.target.value.replace(/\D/g, ''))
+                            }
+                            className="h-11 rounded-sm"
+                          />
+                          <p id="khata-approver-pin-hint" className="text-sm text-text-muted">
+                            {approvalCopy.hint}
+                          </p>
+                          <ApprovalFallback form={form} disabled={!editable} />
+                        </>
+                      ) : (
+                        <>
+                          <Label htmlFor="khata-password">Your password (current account)</Label>
+                          <Input
+                            id="khata-password"
+                            type="password"
+                            autoComplete="current-password"
+                            value={password}
+                            disabled={!editable}
+                            onChange={(event) => setPassword(event.target.value)}
+                            className="h-11 rounded-sm"
+                          />
+                          <Label htmlFor="khata-totp">
+                            Authentication or recovery code (if enabled)
+                          </Label>
+                          <Input
+                            id="khata-totp"
+                            autoComplete="one-time-code"
+                            value={totp}
+                            disabled={!editable}
+                            onChange={(event) => setTotp(event.target.value)}
+                            className="h-11 rounded-sm"
+                          />
+                        </>
+                      )}
+                    </>
+                  ) : null}
+                </>
+              ) : null}
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11 rounded-sm"
+                disabled={
+                  !account || statementPending || takingPayment || unknown || !printKhataStatement
+                }
+                onClick={async () => {
+                  if (!account || !printKhataStatement) return;
+                  setStatementPending(true);
+                  try {
+                    await printKhataStatement(account.id);
+                    setKhataError('');
+                  } catch {
+                    setKhataError(
+                      'Statement unavailable. Allow pop-ups and retry after refreshing the bill.'
+                    );
+                  } finally {
+                    setStatementPending(false);
+                  }
+                }}
+              >
+                {statementPending ? 'Loading statement…' : 'Print Khata statement'}
+              </Button>
+            </div>
+          ) : null}
+
+          {type === 'CASH' ? (
+            <div className="space-y-1.5">
+              <Label htmlFor="tender-cash-received">Cash received</Label>
+              <Input
+                id="tender-cash-received"
+                inputMode="decimal"
+                autoComplete="off"
+                value={cashText}
+                disabled={!editable}
+                aria-invalid={cashShort || cashInvalid || undefined}
+                aria-describedby="tender-status tender-error tender-cash-error"
+                onChange={(event) => setCashReceived(event.target.value)}
+                className="h-11 rounded-sm font-mono tabular-nums"
+              />
+              <div role="group" aria-label="Quick cash" className="flex flex-wrap gap-2">
+                {quickCash.map((option) => (
+                  <Button
+                    key={option.label}
+                    type="button"
+                    variant="outline"
+                    className="min-h-11 rounded-full px-3.5 font-semibold tabular-nums shadow-none hover:translate-y-0 active:translate-y-0"
+                    disabled={
+                      !editable ||
+                      !amountValid ||
+                      option.minor === null ||
+                      option.minor < amountMinor!
+                    }
+                    onClick={() => setCashReceived(formatMinor(option.minor!))}
+                  >
+                    {option.label}
+                  </Button>
+                ))}
+              </div>
+              {cashInvalid ? (
+                <p id="tender-cash-error" className="text-sm text-destructive" role="alert">
+                  {cashError}
+                </p>
+              ) : cashShort ? (
+                <p id="tender-cash-error" className="text-sm text-destructive" role="alert">
+                  {copy.tender.cashShort}
+                </p>
+              ) : changeMinor !== null ? (
+                <p
+                  data-counter-change=""
+                  className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 rounded-md bg-success/10 px-4 py-3.5 text-sm font-semibold text-success"
+                  aria-live="polite"
+                >
+                  <span>Change</span>
+                  <span className="text-[32px] leading-tight font-semibold tracking-[-0.02em] tabular-nums">
+                    {formatMinor(changeMinor)}
+                  </span>
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          <p
+            id="tender-error"
+            className="text-sm text-destructive empty:hidden"
+            role={error ? 'alert' : undefined}
+          >
+            {error}
+          </p>
+
+          {disabledReason ? (
+            <p id="tender-disabled-reason" className="text-sm text-text-muted">
+              {disabledReason}
+            </p>
+          ) : null}
+          <Button
+            type="button"
+            className="min-h-12 w-full rounded-sm"
+            disabled={!submittable}
+            aria-describedby={[
+              'tender-status tender-error',
+              blocked ? 'tender-blocked' : '',
+              type === 'CASH' && cashDrawerClosed ? 'tender-cash-drawer' : '',
+              cashInvalid ? 'tender-cash-error' : '',
+              isKhata && !account && khataError ? 'tender-khata-error' : '',
+              disabledReason ? 'tender-disabled-reason' : '',
+            ]
+              .filter(Boolean)
+              .join(' ')}
+            onClick={() => void submitTender()}
+          >
+            {takingPayment ? 'Taking payment…' : 'Take payment'}
+          </Button>
+        </div>
+        <section
+          aria-label="Payment summary"
+          data-counter-pay-summary=""
+          className="grid min-w-0 gap-3 rounded-md bg-surface-sunken p-4 max-lg:order-first lg:col-start-3 lg:row-start-1"
         >
-          {takingPayment ? 'Taking payment…' : 'Take payment'}
-        </Button>
+          {tenders.length > 0 ? (
+            // DEV-977 phase 3 (Counter v2 A2): what the bill has taken so far, added up from the
+            // payments the server recorded, above the list it sums. Nothing is worked out here
+            // beyond that sum; the balance below is still the server's.
+            <div
+              role="group"
+              aria-label={copy.tender.paidSoFar}
+              data-counter-paid-so-far=""
+              className="grid gap-2"
+            >
+              <p className="flex flex-wrap items-baseline justify-between gap-2">
+                <span className="font-mono text-xs tracking-wide text-text-muted uppercase">
+                  {copy.tender.paidSoFar}
+                </span>
+                <span className="font-mono text-[15px] font-semibold tabular-nums text-text-strong">
+                  {formatMinor(tenders.reduce((sum, tender) => sum + tender.amountMinor, 0))}
+                </span>
+              </p>
+              <ol aria-label={copy.tender.payments} className="grid gap-1.5">
+                {tenders.map((tender, index) => (
+                  <li
+                    key={tender.tenderId}
+                    className="flex min-h-11 flex-wrap items-center justify-between gap-2 rounded-sm bg-surface-card px-3 py-2 text-[13px]"
+                  >
+                    <span className="text-text-body">
+                      {index + 1}.{' '}
+                      {tender.type === 'CREDIT' || tender.type === 'KHATA'
+                        ? 'Khata'
+                        : (TENDER_TYPES.find((entry) => entry.value === tender.type)?.label ??
+                          tender.type)}{' '}
+                      · Recorded
+                    </span>
+                    <span className="font-mono tabular-nums text-text-strong">
+                      {formatMinor(tender.amountMinor)}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <p className="space-y-2">
+              <span className="block font-mono text-xs tracking-wide text-text-muted uppercase">
+                {copy.tender.balance}
+              </span>
+              <span className="block text-[28px] leading-tight font-semibold tracking-[-0.02em] tabular-nums text-text-strong lg:text-[34px]">
+                {balanceKnown && (state === 'ready' || state === 'settled') && !unknown
+                  ? formatMinor(balanceMinor)
+                  : 'Unavailable'}
+              </span>
+            </p>
+            <div className="flex flex-col items-end gap-2">
+              <span className="font-mono text-xs text-text-muted">PKR</span>
+              {state === 'settled' && balanceMinor === 0 && !unknown && !takingPayment ? (
+                <StatusPill status="settled" tone="success" label="Settled" />
+              ) : null}
+            </div>
+          </div>
+
+          <CounterChangeDue minor={confirmedChangeMinor ?? recordedChangeMinor} />
+
+          {summaryExtra}
+        </section>
       </div>
     );
   }

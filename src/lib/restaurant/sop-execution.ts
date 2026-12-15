@@ -11,15 +11,19 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
  * sop-late-missed.ts; verification transitions are in sop-verification.ts):
  *
  *   SCHEDULED → IN_PROGRESS  (start)
- *   IN_PROGRESS → SUBMITTED  (submit — all steps needn't be checked, requirement
- *                              flags are recorded not enforced per BUILD-ASSUMPTIONS §SOP-defaults)
+ *   IN_PROGRESS → SUBMITTED  (submit — every checklist step must be completed and
+ *                              each step's requiresNote/Photo/Signature flag must be
+ *                              satisfied; M7-L1 only RECORDS the flags, this L4
+ *                              execution lane ENFORCES them — BUILD-ASSUMPTIONS
+ *                              §SOP-defaults (3))
  *   REJECTED → IN_PROGRESS   (restart after rejection — §4 rework path)
  *
  * Evidence is APPEND-ONLY (enforced by the RLS SELECT+INSERT-only policy on
  * `restaurant_sop_evidence`). sha256 is computed server-side from the content
  * bytes supplied by the caller (base64-encoded body or a storageRef commitment).
  *
- * Actor attribution is best-effort: `completedByStaffProfileId` on steps and
+ * Actor IDs are trusted server inputs resolved from the authenticated session.
+ * Actor attribution storage: `completedByStaffProfileId` on steps and
  * `uploaderStaffProfileId` on evidence are nullable (per schema); this module
  * accepts them when provided.
  */
@@ -54,9 +58,6 @@ type OccurrenceOwner = {
 };
 
 function assertOccurrenceOwner(occurrence: OccurrenceOwner, actorStaffProfileId?: string | null) {
-  // Older unit fakes predate the owner columns. Real Prisma rows always include
-  // all three selected keys, including nulls, so this cannot bypass production.
-  if (!('assignedStaffProfileId' in occurrence)) return;
   if (!actorStaffProfileId) {
     throw new SopExecutionError('A completing staff profile is required.', 'NOT_OWNER');
   }
@@ -68,6 +69,88 @@ function assertOccurrenceOwner(occurrence: OccurrenceOwner, actorStaffProfileId?
         : 'Only the assigned or claiming staff member may work on this occurrence.';
     throw new SopExecutionError(message, 'NOT_OWNER');
   }
+}
+
+// ── Proof provenance (DEV-837) ────────────────────────────────────────────────
+
+type ProofCandidate = {
+  id: string;
+  contentHash: string;
+  mimeType: string;
+  sizeBytes: number;
+  storageRef: string | null;
+  serverCaptured: boolean;
+};
+
+const PROOF_EVIDENCE_SELECT = {
+  id: true,
+  contentHash: true,
+  mimeType: true,
+  sizeBytes: true,
+  storageRef: true,
+  serverCaptured: true,
+} as const;
+
+function isPhotoProofMime(mimeType: string): boolean {
+  return (
+    mimeType.includes('evidence=photo') ||
+    (mimeType.startsWith('image/') && !mimeType.includes('evidence=signature'))
+  );
+}
+
+function isSignatureProofMime(mimeType: string): boolean {
+  return (
+    mimeType.includes('evidence=signature') ||
+    mimeType === 'application/vnd.devfathom.signature+json'
+  );
+}
+
+/**
+ * The photo/signature proof that counts toward a step's requirements: rows a
+ * server capture route stored and hashed itself (`serverCaptured`), plus
+ * pharmacy proof whose append-only capture receipt names this exact row,
+ * occurrence and digest. Caller-asserted metadata (a MIME label, a digest, a
+ * zero-byte size or an arbitrary storage reference) never counts.
+ */
+async function verifiedProof(
+  tx: ScopedDb,
+  occurrenceId: string,
+  rows: readonly ProofCandidate[]
+): Promise<{ photo: Set<string>; signature: Set<string> }> {
+  const stored = rows.filter(
+    (row) =>
+      row.sizeBytes > 0 &&
+      typeof row.storageRef === 'string' &&
+      row.storageRef.startsWith('/api/files/') &&
+      (isPhotoProofMime(row.mimeType) || isSignatureProofMime(row.mimeType))
+  );
+  const unflagged = stored.filter((row) => !row.serverCaptured);
+  const receipted = new Set<string>();
+  if (unflagged.length > 0) {
+    const receipts = await tx.pharmacySopEvidenceCapture.findMany({
+      where: { occurrenceId, evidenceId: { in: unflagged.map((row) => row.id) } },
+      select: { evidenceId: true, occurrenceId: true, contentHash: true },
+    });
+    for (const row of unflagged) {
+      if (
+        receipts.some(
+          (receipt) =>
+            receipt.evidenceId === row.id &&
+            receipt.occurrenceId === occurrenceId &&
+            receipt.contentHash === row.contentHash
+        )
+      ) {
+        receipted.add(row.id);
+      }
+    }
+  }
+  const verified = stored.filter((row) => row.serverCaptured || receipted.has(row.id));
+  return {
+    photo: new Set(verified.filter((row) => isPhotoProofMime(row.mimeType)).map((row) => row.id)),
+    signature: new Set(
+      verified.filter((row) => isSignatureProofMime(row.mimeType)).map((row) => row.id)
+    ),
+  };
 }
 
 // ── Start occurrence ──────────────────────────────────────────────────────────
@@ -176,25 +259,22 @@ export async function completeStep(
         id: true,
         completed: true,
         completedAt: true,
-        templateStep: { select: { requiresPhoto: true, requiresSignature: true } },
-        evidence: { select: { mimeType: true } },
+        templateStep: {
+          select: { requiresPhoto: true, requiresSignature: true, requiresNote: true },
+        },
+        evidence: { select: PROOF_EVIDENCE_SELECT },
       },
     });
     if (!step) throw new SopExecutionError('Step not found on this occurrence.', 'STEP_NOT_FOUND');
     if (step.completed) {
       return { occurrenceStepId: step.id, completed: true, completedAt: step.completedAt! };
     }
-    const evidence = step.evidence ?? [];
-    const hasPhoto = evidence.some(
-      (row) =>
-        row.mimeType.includes('evidence=photo') ||
-        (row.mimeType.startsWith('image/') && !row.mimeType.includes('evidence=signature'))
-    );
-    const hasSignature = evidence.some(
-      (row) =>
-        row.mimeType.includes('evidence=signature') ||
-        row.mimeType === 'application/vnd.devfathom.signature+json'
-    );
+    const needsProof = step.templateStep?.requiresPhoto || step.templateStep?.requiresSignature;
+    const proof = needsProof
+      ? await verifiedProof(tx, input.occurrenceId, step.evidence ?? [])
+      : { photo: new Set<string>(), signature: new Set<string>() };
+    const hasPhoto = proof.photo.size > 0;
+    const hasSignature = proof.signature.size > 0;
     if (step.templateStep?.requiresPhoto && !hasPhoto) {
       throw new SopExecutionError(
         'Photo proof is required before completing this step.',
@@ -204,6 +284,12 @@ export async function completeStep(
     if (step.templateStep?.requiresSignature && !hasSignature) {
       throw new SopExecutionError(
         'Signature proof is required before completing this step.',
+        'PROOF_REQUIRED'
+      );
+    }
+    if (step.templateStep?.requiresNote && !input.note?.trim()) {
+      throw new SopExecutionError(
+        'A completion note is required before completing this step.',
         'PROOF_REQUIRED'
       );
     }
@@ -234,6 +320,13 @@ export type AttachEvidenceInput = {
   sizeBytes: number;
   storageRef?: string | null;
   uploaderStaffProfileId?: string | null;
+  /**
+   * DEV-837: set ONLY by a server capture route that wrote the bytes to tenant
+   * storage itself (at `storageRef`) and hashed them. Only such rows satisfy a
+   * photo/signature requirement or decide who may read the stored file. Never
+   * derive it from request input.
+   */
+  serverCaptured?: boolean;
   now?: Date;
 };
 
@@ -266,6 +359,10 @@ export async function attachEvidence(
   }
   if (input.sizeBytes < 0) {
     throw new SopExecutionError('sizeBytes must be non-negative.', 'INVALID');
+  }
+  const serverCaptured = input.serverCaptured === true;
+  if (serverCaptured && (input.sizeBytes <= 0 || !input.storageRef?.startsWith('/api/files/'))) {
+    throw new SopExecutionError('Captured proof needs stored, non-empty content.', 'INVALID');
   }
 
   const contentHash = input.contentBytes
@@ -313,15 +410,18 @@ export async function attachEvidence(
         ...identity,
         sizeBytes: input.sizeBytes,
         storageRef: input.storageRef ?? null,
+        serverCaptured,
         capturedAt: now,
       },
       skipDuplicates: true,
     });
     const evidence = await tx.restaurantSopEvidence.findFirst({
       where: identity,
-      select: { id: true, contentHash: true, createdAt: true },
+      select: { id: true, contentHash: true, createdAt: true, serverCaptured: true },
     });
-    if (!evidence) {
+    // A retry may only reuse a row that is itself a server capture: an earlier
+    // caller-asserted row with the same identity must not absorb real proof.
+    if (!evidence || (serverCaptured && evidence.serverCaptured !== true)) {
       throw new SopExecutionError('Evidence could not be attached.', 'INVALID');
     }
     return {
@@ -349,7 +449,8 @@ export type SubmitOccurrenceResult = {
 
 /**
  * Transition IN_PROGRESS → SUBMITTED (or LATE if the window has already closed).
- * Step completeness is not enforced per §SOP-defaults (requirement flags recorded, not gated).
+ * Submission is the checklist integrity boundary: every pinned step must be complete
+ * and still contain the note/evidence required by its published template version.
  */
 export async function submitOccurrence(
   db: ScopedDb,
@@ -366,6 +467,16 @@ export async function submitOccurrence(
         assignedStaffProfileId: true,
         poolJobRoleId: true,
         claimedByStaffProfileId: true,
+        steps: {
+          select: {
+            completed: true,
+            note: true,
+            templateStep: {
+              select: { requiresPhoto: true, requiresSignature: true, requiresNote: true },
+            },
+            evidence: { select: PROOF_EVIDENCE_SELECT },
+          },
+        },
       },
     });
     if (!occ) throw new SopExecutionError('Occurrence not found.', 'NOT_FOUND');
@@ -374,6 +485,33 @@ export async function submitOccurrence(
       throw new SopExecutionError(
         `Cannot submit an occurrence in status ${occ.status}. Expected IN_PROGRESS.`,
         'INVALID_STATE'
+      );
+    }
+    const incomplete = occ.steps.find((step) => !step.completed);
+    if (incomplete) {
+      throw new SopExecutionError(
+        'Complete every checklist step before submitting for review.',
+        'PROOF_REQUIRED'
+      );
+    }
+    const proofRows = occ.steps
+      .filter((step) => step.templateStep.requiresPhoto || step.templateStep.requiresSignature)
+      .flatMap((step) => step.evidence ?? []);
+    const proof = await verifiedProof(tx, input.occurrenceId, proofRows);
+    const unmetRequirement = occ.steps.find((step) => {
+      const evidence = step.evidence ?? [];
+      const hasPhoto = evidence.some((row) => proof.photo.has(row.id));
+      const hasSignature = evidence.some((row) => proof.signature.has(row.id));
+      return (
+        (step.templateStep.requiresNote && !step.note?.trim()) ||
+        (step.templateStep.requiresPhoto && !hasPhoto) ||
+        (step.templateStep.requiresSignature && !hasSignature)
+      );
+    });
+    if (unmetRequirement) {
+      throw new SopExecutionError(
+        'Every required note and proof item must be present before submitting for review.',
+        'PROOF_REQUIRED'
       );
     }
     // LATE = submitted after the window closed (BUILD-ASSUMPTIONS §SOP-defaults (4))

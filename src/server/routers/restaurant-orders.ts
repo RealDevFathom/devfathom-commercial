@@ -3,11 +3,20 @@ import { TRPCError } from '@trpc/server';
 
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
-import { router, capabilityProcedure } from '../trpc';
+import { router, capabilityProcedure, type TRPCContext } from '../trpc';
 import { assertInOrganization } from '../org-refs';
 import { annotateAudit } from '../audit';
+import { requireRestaurantBranchScope } from '../restaurant-branch-scope';
 import { businessDateToUtcDate } from '@/lib/restaurant/business-date';
+import { add, multiply, roundMoney, sum as sumMoney } from '@/lib/restaurant/money-arithmetic';
 import { CoAuthorizationError } from '@/lib/restaurant/co-authorization';
+import {
+  APPROVER_REFUSED_MESSAGE,
+  verifyBackOfficeApprover,
+  withBackOfficeApprovalScope,
+  type ApprovalMode,
+} from '@/lib/restaurant/back-office-approval';
+import { requireSessionStaffProfileId } from '@/lib/restaurant/session-staff';
 import { KitchenTicketError } from '@/lib/restaurant/kitchen-tickets';
 import { OrderPricingError } from '@/lib/restaurant/order-pricing';
 import { operationalOrderChannelSchema, orderChannelSchema } from '@/lib/restaurant/order-channels';
@@ -37,7 +46,9 @@ import {
  * model (C10, consumed by L5a) and the manager-level order mutations.
  *
  * Reads are gated by `capabilityProcedure('orders:read')`; mutations by
- * `capabilityProcedure('orders:manage')` — both org-role-driven through the ABAC
+ * `capabilityProcedure('orders:manage')`, except the maker-checker void/cancel
+ * commands, which gate on the narrower `capabilityProcedure('orders:void')` the
+ * manager role templates grant — all org-role-driven through the ABAC
  * engine (no static policy, see `abac/policies.ts`), the licensed `restaurant-pos`
  * module (`module-catalog.ts`) and the audit middleware. Tenant scoping is the
  * RLS-forced `organizationId` default on every row (C1).
@@ -81,22 +92,170 @@ const BUSINESS_DATE = z
   .regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected a "YYYY-MM-DD" business date.');
 const ID = z.string().min(1);
 
-/** The attribution + idempotency envelope every mutating command carries (C6/C7).
- * The console supplies the acting operator, the registered terminal and a
- * device-scoped idempotency key; a replay of the same (deviceId, key) creates
- * nothing. */
-const ACTOR = z.object({
-  staffProfileId: ID,
+/** The idempotency envelope every mutating command carries (C6/C7). DEV-1055: who
+ * acted is never taken from the request. The acting staff member is the caller's
+ * own session staff profile at the order's branch, so the legacy `staffProfileId`
+ * is accepted for older clients and never used. The session has no terminal of its
+ * own, so `deviceId` only names which registered terminal the back office is
+ * acting for; the server accepts it only when it is an ACTIVE, unrevoked device of
+ * the order's own branch (see `resolveSessionActor`). A replay of the same
+ * (deviceId, key) creates nothing. */
+const SESSION_ACTOR = z.object({
+  staffProfileId: ID.optional(),
   deviceId: ID,
   idempotencyKey: ID,
 });
 
-function toActor(actor: z.infer<typeof ACTOR>): CommandActor {
-  return {
-    staffProfileId: actor.staffProfileId,
-    deviceId: actor.deviceId,
-    idempotencyKey: actor.idempotencyKey,
+/**
+ * DEV-1055: build the command actor from the signed-in session. The caller must be
+ * in scope for the branch (primary branch, explicit assignment, or the org-wide
+ * `restaurant:configure`), acts as their own ACTIVE staff profile for that branch,
+ * and may only name a terminal that is registered, ACTIVE and unrevoked at that
+ * same branch. Nothing in the request can attribute the action to another person,
+ * another branch's terminal or a revoked one.
+ */
+async function resolveSessionActor(
+  ctx: TRPCContext,
+  branchId: string,
+  actor: z.infer<typeof SESSION_ACTOR>
+): Promise<CommandActor> {
+  await requireRestaurantBranchScope(ctx, branchId);
+  const staffProfileId = await requireSessionStaffProfileId(ctx, { branchId });
+  const deviceId = await requireBranchDevice(ctx, branchId, actor.deviceId);
+  return { staffProfileId, deviceId, idempotencyKey: actor.idempotencyKey };
+}
+
+/** The named terminal must be a registered, ACTIVE, unrevoked device of this branch. */
+async function requireBranchDevice(
+  ctx: TRPCContext,
+  branchId: string,
+  deviceId: string
+): Promise<string> {
+  const device = await ctx.db.restaurantRegisteredDevice.findFirst({
+    where: { id: deviceId, branchId, status: 'ACTIVE', revokedAt: null },
+    select: { id: true },
+  });
+  if (!device) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'That terminal is not an active device at this branch.',
+    });
+  }
+  return device.id;
+}
+
+/** `resolveSessionActor` for a command on an existing order: the branch is the
+ * order's own, read server-side inside the tenant. */
+async function resolveOrderSessionActor(
+  ctx: TRPCContext,
+  orderId: string,
+  actor: z.infer<typeof SESSION_ACTOR>
+): Promise<CommandActor> {
+  const order = await ctx.db.restaurantOrder.findUnique({
+    where: { id: orderId },
+    select: { branchId: true },
+  });
+  if (!order) throw new TRPCError({ code: 'NOT_FOUND', message: 'Order not found.' });
+  return resolveSessionActor(ctx, order.branchId, actor);
+}
+
+/** The approving staff member's own credential, re-verified on the server. */
+const APPROVING_CREDENTIAL = z
+  .object({
+    type: z.enum(['PIN', 'BADGE']),
+    secret: z.string().min(1).max(256),
+  })
+  .strict();
+
+type ApproverInput = {
+  orderId: string;
+  approvingStaffProfileId?: string | null;
+  approvingCredential?: z.infer<typeof APPROVING_CREDENTIAL> | null;
+  actor: z.infer<typeof SESSION_ACTOR>;
+};
+
+/**
+ * Back-office maker-checker for a void / cancel (H5 / C6). The acting staff is
+ * the caller's own session staff profile — the `actor.staffProfileId` in the
+ * input is ignored, so a caller cannot attribute the action to someone else —
+ * and the caller must be in scope for the order's branch.
+ * A named approver must prove who they are with their own PIN or badge, checked
+ * server-side with durable lockout, and must hold `coauth:approve` at the
+ * order's branch. A sole owner may approve their own request only after a
+ * fresh PIN (see `verifyBackOfficeApprover`). `work` runs inside the approval
+ * scope, so the co-authorization record written by the command carries the
+ * verified approver and, for the solo case, the owner-reauthentication stamp.
+ */
+async function withApprovedOrderCommand<T>(
+  ctx: TRPCContext,
+  input: ApproverInput,
+  work: (args: { actor: CommandActor; approvingStaffProfileId: string | null }) => Promise<T>
+): Promise<{ result: T; approvalMode: ApprovalMode | null }> {
+  const order = await ctx.db.restaurantOrder.findUnique({
+    where: { id: input.orderId },
+    select: { branchId: true },
+  });
+  // Branch boundary above tenant RLS (#638): `orders:void` is granted to
+  // branch-bound roles (Branch Manager), so the caller must also be scoped to the
+  // order's branch — primary branch, explicit assignment, or the org-wide
+  // `restaurant:configure`. A missing order is reported by the command itself.
+  if (order) await requireRestaurantBranchScope(ctx, order.branchId);
+  // Resolved against the order's branch, so a multi-branch employee acts as their
+  // profile for that branch.
+  const actingStaffProfileId = await requireSessionStaffProfileId(ctx, {
+    branchId: order?.branchId,
+  });
+  const actor: CommandActor = {
+    staffProfileId: actingStaffProfileId,
+    // A missing order is reported by the command; an existing one only accepts a
+    // terminal of its own branch (DEV-1055).
+    deviceId: order
+      ? await requireBranchDevice(ctx, order.branchId, input.actor.deviceId)
+      : input.actor.deviceId,
+    idempotencyKey: input.actor.idempotencyKey,
   };
+  const approvingStaffProfileId = input.approvingStaffProfileId?.trim() || null;
+  if (!approvingStaffProfileId) {
+    if (input.approvingCredential) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'An approving credential requires an approving staff member.',
+      });
+    }
+    return { result: await work({ actor, approvingStaffProfileId: null }), approvalMode: null };
+  }
+  if (!input.approvingCredential) {
+    // An approver id alone is not proof of approval.
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: "The approving staff member's PIN or badge is required.",
+    });
+  }
+  const credential = input.approvingCredential;
+  if (!order) throw new TRPCError({ code: 'NOT_FOUND', message: 'Order not found.' });
+
+  return withBackOfficeApprovalScope(
+    { actingStaffProfileId, deviceId: actor.deviceId },
+    async () => {
+      const approval = await verifyBackOfficeApprover(ctx.db, {
+        organizationId: ctx.entitlements.organizationId!,
+        actingStaffProfileId,
+        approvingStaffProfileId,
+        type: credential.type,
+        secret: credential.secret,
+        capability: 'coauth:approve',
+        branchId: order.branchId,
+        deviceId: actor.deviceId,
+      });
+      if (!approval.ok) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: APPROVER_REFUSED_MESSAGE });
+      }
+      return {
+        result: await work({ actor, approvingStaffProfileId: approval.staffProfileId }),
+        approvalMode: approval.mode,
+      };
+    }
+  );
 }
 
 const money = (value: Prisma.Decimal): string => value.toString();
@@ -111,8 +270,10 @@ function mapDomainError(err: unknown): never {
       err.reason === 'NOTHING_TO_SEND' ||
       err.reason === 'NOTHING_TO_FIRE' ||
       err.reason === 'BILL_ALREADY_CUT' ||
+      err.reason === 'DAY_CLOSED' ||
       err.reason === 'LIMIT_REACHED' ||
-      err.reason === 'LIMIT_UNAVAILABLE';
+      err.reason === 'LIMIT_UNAVAILABLE' ||
+      err.reason === 'IDEMPOTENCY_CONFLICT';
     const notFound = err.reason.endsWith('_NOT_FOUND');
     const code = notFound ? 'NOT_FOUND' : conflict ? 'CONFLICT' : 'BAD_REQUEST';
     throw new TRPCError({ code, message: err.message });
@@ -151,6 +312,7 @@ async function run<T>(work: () => Promise<T>): Promise<T> {
 
 const readProcedure = capabilityProcedure('orders:read');
 const manageProcedure = capabilityProcedure('orders:manage');
+const voidProcedure = capabilityProcedure('orders:void');
 
 export const restaurantOrdersRouter = router({
   // ── Read model (C10) ─────────────────────────────────────────────────────────
@@ -197,7 +359,7 @@ export const restaurantOrdersRouter = router({
           coverCount: z.number().int().min(0).nullish(),
           sectionId: ID.nullish(),
           serverStaffProfileId: ID.nullish(),
-          actor: ACTOR,
+          actor: SESSION_ACTOR,
         })
         .strict()
     )
@@ -207,6 +369,7 @@ export const restaurantOrdersRouter = router({
       await assertInOrganization(ctx.db.restaurantBranch, organizationId, [input.branchId], {
         active: true,
       });
+      const actor = await resolveSessionActor(ctx, input.branchId, input.actor);
       const result = await run(() =>
         openOrder(ctx.db, {
           organizationId: ctx.entitlements.organizationId,
@@ -218,7 +381,7 @@ export const restaurantOrdersRouter = router({
           coverCount: input.coverCount ?? null,
           sectionId: input.sectionId ?? null,
           serverStaffProfileId: input.serverStaffProfileId ?? null,
-          actor: toActor(input.actor),
+          actor,
         })
       );
       annotateAudit(ctx, {
@@ -240,11 +403,12 @@ export const restaurantOrdersRouter = router({
           course: z.number().int().min(1).optional(),
           seatNumber: z.number().int().min(1).nullish(),
           modifierOptionIds: z.array(ID).optional(),
-          actor: ACTOR,
+          actor: SESSION_ACTOR,
         })
         .strict()
     )
     .mutation(async ({ ctx, input }) => {
+      const actor = await resolveOrderSessionActor(ctx, input.orderId, input.actor);
       const result = await run(() =>
         addItem(ctx.db, {
           orderId: input.orderId,
@@ -253,7 +417,7 @@ export const restaurantOrdersRouter = router({
           course: input.course,
           seatNumber: input.seatNumber ?? null,
           modifierOptionIds: input.modifierOptionIds,
-          actor: toActor(input.actor),
+          actor,
         })
       );
       annotateAudit(ctx, {
@@ -275,20 +439,21 @@ export const restaurantOrdersRouter = router({
           course: z.number().int().min(1).optional(),
           seatNumber: z.number().int().min(1).nullish(),
           modifierOptionIds: z.array(ID).optional(),
-          actor: ACTOR,
+          actor: SESSION_ACTOR,
         })
         .strict()
     )
     .mutation(async ({ ctx, input }) => {
+      const actor = await resolveOrderSessionActor(ctx, input.orderId, input.actor);
       const result = await run(() =>
         adjustItem(ctx.db, {
           orderId: input.orderId,
           itemId: input.itemId,
           quantity: input.quantity,
           course: input.course,
-          seatNumber: input.seatNumber ?? null,
+          seatNumber: input.seatNumber,
           modifierOptionIds: input.modifierOptionIds,
-          actor: toActor(input.actor),
+          actor,
         })
       );
       annotateAudit(ctx, {
@@ -302,15 +467,18 @@ export const restaurantOrdersRouter = router({
 
   removeItem: manageProcedure
     .input(
-      z.object({ orderId: ID, itemId: ID, reason: z.string().nullish(), actor: ACTOR }).strict()
+      z
+        .object({ orderId: ID, itemId: ID, reason: z.string().nullish(), actor: SESSION_ACTOR })
+        .strict()
     )
     .mutation(async ({ ctx, input }) => {
+      const actor = await resolveOrderSessionActor(ctx, input.orderId, input.actor);
       const result = await run(() =>
         removeItem(ctx.db, {
           orderId: input.orderId,
           itemId: input.itemId,
           reason: input.reason ?? null,
-          actor: toActor(input.actor),
+          actor,
         })
       );
       annotateAudit(ctx, {
@@ -323,11 +491,10 @@ export const restaurantOrdersRouter = router({
     }),
 
   send: manageProcedure
-    .input(z.object({ orderId: ID, actor: ACTOR }).strict())
+    .input(z.object({ orderId: ID, actor: SESSION_ACTOR }).strict())
     .mutation(async ({ ctx, input }) => {
-      const result = await run(() =>
-        sendOrder(ctx.db, { orderId: input.orderId, actor: toActor(input.actor) })
-      );
+      const actor = await resolveOrderSessionActor(ctx, input.orderId, input.actor);
+      const result = await run(() => sendOrder(ctx.db, { orderId: input.orderId, actor }));
       annotateAudit(ctx, {
         targetType: 'RestaurantOrder',
         targetId: input.orderId,
@@ -338,13 +505,16 @@ export const restaurantOrdersRouter = router({
     }),
 
   fireCourse: manageProcedure
-    .input(z.object({ orderId: ID, course: z.number().int().min(1), actor: ACTOR }).strict())
+    .input(
+      z.object({ orderId: ID, course: z.number().int().min(1), actor: SESSION_ACTOR }).strict()
+    )
     .mutation(async ({ ctx, input }) => {
+      const actor = await resolveOrderSessionActor(ctx, input.orderId, input.actor);
       const result = await run(() =>
         fireCourse(ctx.db, {
           orderId: input.orderId,
           course: input.course,
-          actor: toActor(input.actor),
+          actor,
         })
       );
       annotateAudit(ctx, {
@@ -357,13 +527,16 @@ export const restaurantOrdersRouter = router({
     }),
 
   holdCourse: manageProcedure
-    .input(z.object({ orderId: ID, course: z.number().int().min(1), actor: ACTOR }).strict())
+    .input(
+      z.object({ orderId: ID, course: z.number().int().min(1), actor: SESSION_ACTOR }).strict()
+    )
     .mutation(async ({ ctx, input }) => {
+      const actor = await resolveOrderSessionActor(ctx, input.orderId, input.actor);
       const result = await run(() =>
         holdCourse(ctx.db, {
           orderId: input.orderId,
           course: input.course,
-          actor: toActor(input.actor),
+          actor,
         })
       );
       annotateAudit(ctx, {
@@ -382,17 +555,18 @@ export const restaurantOrdersRouter = router({
           orderId: ID,
           itemId: ID,
           toStatus: z.enum(['FIRING', 'PREPARED', 'SERVED']),
-          actor: ACTOR,
+          actor: SESSION_ACTOR,
         })
         .strict()
     )
     .mutation(async ({ ctx, input }) => {
+      const actor = await resolveOrderSessionActor(ctx, input.orderId, input.actor);
       const result = await run(() =>
         advanceItem(ctx.db, {
           orderId: input.orderId,
           itemId: input.itemId,
           toStatus: input.toStatus,
-          actor: toActor(input.actor),
+          actor,
         })
       );
       annotateAudit(ctx, {
@@ -405,14 +579,19 @@ export const restaurantOrdersRouter = router({
     }),
 
   requestRemake: manageProcedure
-    .input(z.object({ orderId: ID, itemId: ID, reason: z.string().min(1), actor: ACTOR }).strict())
+    .input(
+      z
+        .object({ orderId: ID, itemId: ID, reason: z.string().min(1), actor: SESSION_ACTOR })
+        .strict()
+    )
     .mutation(async ({ ctx, input }) => {
+      const actor = await resolveOrderSessionActor(ctx, input.orderId, input.actor);
       const result = await run(() =>
         requestRemake(ctx.db, {
           orderId: input.orderId,
           itemId: input.itemId,
           reason: input.reason,
-          actor: toActor(input.actor),
+          actor,
         })
       );
       annotateAudit(ctx, {
@@ -428,7 +607,7 @@ export const restaurantOrdersRouter = router({
       return result;
     }),
 
-  voidItem: manageProcedure
+  voidItem: voidProcedure
     .input(
       z
         .object({
@@ -437,31 +616,36 @@ export const restaurantOrdersRouter = router({
           reason: z.string().min(1),
           wastageDisposition: DISPOSITION.optional(),
           approvingStaffProfileId: ID.nullish(),
-          actor: ACTOR,
+          approvingCredential: APPROVING_CREDENTIAL.nullish(),
+          actor: SESSION_ACTOR,
         })
         .strict()
     )
     .mutation(async ({ ctx, input }) => {
-      const result = await run(() =>
-        voidItem(ctx.db, {
-          orderId: input.orderId,
-          itemId: input.itemId,
-          reason: input.reason,
-          wastageDisposition: input.wastageDisposition,
-          approvingStaffProfileId: input.approvingStaffProfileId ?? null,
-          actor: toActor(input.actor),
-        })
+      // Never write the approver's secret into the audit trail.
+      annotateAudit(ctx, { skipInput: true });
+      const { result, approvalMode } = await run(() =>
+        withApprovedOrderCommand(ctx, input, ({ actor, approvingStaffProfileId }) =>
+          voidItem(ctx.db, {
+            orderId: input.orderId,
+            itemId: input.itemId,
+            reason: input.reason,
+            wastageDisposition: input.wastageDisposition,
+            approvingStaffProfileId,
+            actor,
+          })
+        )
       );
       annotateAudit(ctx, {
         targetType: 'RestaurantOrder',
         targetId: input.orderId,
         description: 'Voided an order item',
-        metadata: { itemId: input.itemId, replayed: result.replayed },
+        metadata: { itemId: input.itemId, replayed: result.replayed, approvalMode },
       });
       return result;
     }),
 
-  cancel: manageProcedure
+  cancel: voidProcedure
     .input(
       z
         .object({
@@ -469,53 +653,62 @@ export const restaurantOrdersRouter = router({
           reason: z.string().min(1),
           wastageDisposition: DISPOSITION.optional(),
           approvingStaffProfileId: ID.nullish(),
-          actor: ACTOR,
+          approvingCredential: APPROVING_CREDENTIAL.nullish(),
+          actor: SESSION_ACTOR,
         })
         .strict()
     )
     .mutation(async ({ ctx, input }) => {
-      const result = await run(() =>
-        cancelOrder(ctx.db, {
-          orderId: input.orderId,
-          reason: input.reason,
-          wastageDisposition: input.wastageDisposition,
-          approvingStaffProfileId: input.approvingStaffProfileId ?? null,
-          actor: toActor(input.actor),
-        })
+      // Never write the approver's secret into the audit trail.
+      annotateAudit(ctx, { skipInput: true });
+      const { result, approvalMode } = await run(() =>
+        withApprovedOrderCommand(ctx, input, ({ actor, approvingStaffProfileId }) =>
+          cancelOrder(ctx.db, {
+            orderId: input.orderId,
+            reason: input.reason,
+            wastageDisposition: input.wastageDisposition,
+            approvingStaffProfileId,
+            actor,
+          })
+        )
       );
       annotateAudit(ctx, {
         targetType: 'RestaurantOrder',
         targetId: input.orderId,
         description: 'Cancelled an order',
-        metadata: { replayed: result.replayed },
+        metadata: { replayed: result.replayed, approvalMode },
       });
       return result;
     }),
 
   close: manageProcedure
-    .input(z.object({ orderId: ID, actor: ACTOR }).strict())
+    .input(z.object({ orderId: ID, actor: SESSION_ACTOR }).strict())
     .mutation(async ({ ctx, input }) => {
-      const result = await run(() =>
-        closeOrder(ctx.db, { orderId: input.orderId, actor: toActor(input.actor) })
-      );
+      const actor = await resolveOrderSessionActor(ctx, input.orderId, input.actor);
+      const result = await run(() => closeOrder(ctx.db, { orderId: input.orderId, actor }));
       annotateAudit(ctx, {
         targetType: 'RestaurantOrder',
         targetId: input.orderId,
-        description: 'Closed an order',
+        description: result.replayed
+          ? 'Replayed an order close request'
+          : result.enteredPaymentPending
+            ? 'Order awaiting payment'
+            : 'Closed an order',
         metadata: { replayed: result.replayed },
       });
       return result;
     }),
 
   moveTable: manageProcedure
-    .input(z.object({ orderId: ID, fromTableId: ID, toTableId: ID, actor: ACTOR }).strict())
+    .input(z.object({ orderId: ID, fromTableId: ID, toTableId: ID, actor: SESSION_ACTOR }).strict())
     .mutation(async ({ ctx, input }) => {
+      const actor = await resolveOrderSessionActor(ctx, input.orderId, input.actor);
       const result = await run(() =>
         moveTable(ctx.db, {
           orderId: input.orderId,
           fromTableId: input.fromTableId,
           toTableId: input.toTableId,
-          actor: toActor(input.actor),
+          actor,
         })
       );
       annotateAudit(ctx, {
@@ -532,13 +725,14 @@ export const restaurantOrdersRouter = router({
     }),
 
   mergeTables: manageProcedure
-    .input(z.object({ orderId: ID, tableIds: z.array(ID).min(1), actor: ACTOR }).strict())
+    .input(z.object({ orderId: ID, tableIds: z.array(ID).min(1), actor: SESSION_ACTOR }).strict())
     .mutation(async ({ ctx, input }) => {
+      const actor = await resolveOrderSessionActor(ctx, input.orderId, input.actor);
       const result = await run(() =>
         mergeTables(ctx.db, {
           orderId: input.orderId,
           tableIds: input.tableIds,
-          actor: toActor(input.actor),
+          actor,
         })
       );
       annotateAudit(ctx, {
@@ -551,13 +745,14 @@ export const restaurantOrdersRouter = router({
     }),
 
   unlinkTable: manageProcedure
-    .input(z.object({ orderId: ID, tableId: ID, actor: ACTOR }).strict())
+    .input(z.object({ orderId: ID, tableId: ID, actor: SESSION_ACTOR }).strict())
     .mutation(async ({ ctx, input }) => {
+      const actor = await resolveOrderSessionActor(ctx, input.orderId, input.actor);
       const result = await run(() =>
         unlinkTable(ctx.db, {
           orderId: input.orderId,
           tableId: input.tableId,
-          actor: toActor(input.actor),
+          actor,
         })
       );
       annotateAudit(ctx, {
@@ -623,7 +818,9 @@ async function listOrders(db: ScopedDb, input: ListOrdersInput) {
       serverStaffProfileId: true,
       createdAt: true,
       items: {
-        where: { status: { not: 'VOIDED' } },
+        // This list exposes the amount due and purchased-unit count. Kitchen
+        // workload, including remakes, is represented by tickets instead.
+        where: { status: { not: 'VOIDED' }, remakeOfItemId: null },
         select: {
           unitPrice: true,
           quantity: true,
@@ -656,7 +853,7 @@ async function listOrders(db: ScopedDb, input: ListOrdersInput) {
         id: t.tableId,
         code: t.table?.code ?? t.tableId,
       })),
-      itemCount: order.items.length,
+      itemCount: order.items.reduce((total, item) => total + item.quantity, 0),
       subtotal: money(deriveSubtotal(order.items)),
     })),
     nextCursor: hasMore ? page[page.length - 1]!.id : null,
@@ -758,13 +955,45 @@ async function getOrder(db: ScopedDb, orderId: string) {
           items: { select: { orderItemId: true, quantity: true } },
         },
       },
+      // DEV-769: the service rate pinned when the order opened, and what live bills froze.
+      serviceChargePolicyVersion: { select: { rate: true } },
+      bills: {
+        where: { status: { not: 'VOID' } },
+        select: {
+          taxTotal: true,
+          serviceChargeTotal: true,
+          splitKind: true,
+          lines: { select: { orderItemId: true } },
+        },
+      },
     },
   });
   if (!order) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'The order does not exist.' });
   }
 
-  const activeItems = order.items.filter((i) => i.status !== 'VOIDED');
+  // Preserve remake rows in the operational history while excluding them from
+  // the guest's payable subtotal.
+  const purchasedItems = order.items.filter(
+    (item) => item.status !== 'VOIDED' && item.remakeOfItemId === null
+  );
+  // DEV-769: service runs in the order's total from the first item, not only once a bill is
+  // cut. A live bill keeps the service it froze; items on no live bill take the pinned rate,
+  // rounded as a bill rounds it. Fractional bills each cover the whole order.
+  const billedItemIds = new Set(
+    order.bills.flatMap((bill) => bill.lines.map((line) => line.orderItemId))
+  );
+  const fractional =
+    order.bills.length > 0 && order.bills.every((bill) => bill.splitKind === 'FRACTIONAL');
+  const unbilledItems = fractional
+    ? []
+    : purchasedItems.filter((item) => !billedItemIds.has(item.id));
+  const serviceCharge = add(
+    sumMoney(order.bills.map((bill) => bill.serviceChargeTotal)),
+    order.serviceChargePolicyVersion
+      ? roundMoney(multiply(deriveSubtotal(unbilledItems), order.serviceChargePolicyVersion.rate))
+      : 0
+  );
   return {
     id: order.id,
     branchId: order.branchId,
@@ -816,9 +1045,9 @@ async function getOrder(db: ScopedDb, orderId: string) {
       items: ticket.items,
     })),
     totals: {
-      subtotal: money(deriveSubtotal(activeItems)),
-      tax: money(new Prisma.Decimal(0)),
-      serviceCharge: money(new Prisma.Decimal(0)),
+      subtotal: money(deriveSubtotal(purchasedItems)),
+      tax: sumMoney(order.bills.map((bill) => bill.taxTotal)).toString(),
+      serviceCharge: serviceCharge.toString(),
     },
   };
 }

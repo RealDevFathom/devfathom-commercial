@@ -18,12 +18,24 @@
  * CONCURRENCY. `submitPurchaseReturn` locks the lot's AVAILABLE balance rows
  * FOR UPDATE before it measures what is still claimable, so two clerks claiming
  * the same last units serialize and the loser is refused rather than both
- * succeeding against a stale read.
+ * succeeding against a stale read. `allocateSupplierCredit` does the same for
+ * money: it locks the credit row and then the debit note row FOR UPDATE before
+ * it reads what is already allocated against either, so two competing
+ * allocations against one note (or from one credit) serialize and only one of
+ * them can spend the shared remainder.
  */
+import {
+  authorizeControlledRestoration,
+  type ControlledRestorationPin,
+} from './controlled-restoration-authorization';
+import { isLiveOrganizationOwner } from './owner-data-export';
+import { appendControlledSupplierReturn, lockRegister } from './controlled-register';
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
+import { postSupplierClaimEntry } from './finance-postings';
 import type { LedgerScope } from './stock-ledger';
+import { lockStockBalances, lockStockRowsFrom } from './stock-lock-order';
 import {
   assertAllocatable,
   assertClaimable,
@@ -53,6 +65,41 @@ export type CreatePurchaseReturnInput = {
   }>;
 };
 
+type ReturnSupplier = { id: string; name: string };
+
+function normalizeSupplierName(name: string) {
+  return name.replace(/\s+/g, '').toLowerCase();
+}
+
+async function assertLotsFromSupplier(
+  db: ScopedDb,
+  scope: LedgerScope,
+  supplier: ReturnSupplier,
+  lotIds: string[]
+) {
+  const ids = [...new Set(lotIds)];
+  if (ids.length === 0) return;
+  const lots = await db.pharmacyInventoryLot.findMany({
+    where: { id: { in: ids }, organizationId: scope.organizationId, branchId: scope.branchId },
+    select: {
+      supplierName: true,
+      receiptLines: { select: { goodsReceipt: { select: { supplierId: true } } } },
+    },
+  });
+  const name = normalizeSupplierName(supplier.name);
+  const matches = lots.every((lot) => {
+    // Receipt IDs are authoritative, including across renames. Only direct
+    // ledger receipts without that provenance use the captured name.
+    if (lot.receiptLines.length > 0) {
+      return lot.receiptLines.every(({ goodsReceipt }) => goodsReceipt.supplierId === supplier.id);
+    }
+    return name !== '' && normalizeSupplierName(lot.supplierName) === name;
+  });
+  if (lots.length !== ids.length || !matches) {
+    throw new PharmacySupplierReturnError('CROSS_BRANCH_REFERENCE');
+  }
+}
+
 /**
  * Open a DRAFT return or expiry claim. Deliberately does not reserve: a draft is
  * a statement of intent, and PUR-07 must be able to produce one without touching
@@ -73,24 +120,21 @@ export async function createPurchaseReturn(
     if (!Number.isSafeInteger(line.quantityUnits) || line.quantityUnits <= 0) {
       throw new PharmacySupplierReturnError('INVALID_QUANTITY');
     }
-    const [lot, location] = await Promise.all([
-      db.pharmacyInventoryLot.findFirst({
-        where: {
-          id: line.inventoryLotId,
-          organizationId: scope.organizationId,
-          branchId: scope.branchId,
-        },
-      }),
-      db.pharmacyStockLocation.findFirst({
-        where: {
-          id: line.stockLocationId,
-          organizationId: scope.organizationId,
-          branchId: scope.branchId,
-        },
-      }),
-    ]);
-    if (!lot || !location) throw new PharmacySupplierReturnError('CROSS_BRANCH_REFERENCE');
+    const location = await db.pharmacyStockLocation.findFirst({
+      where: {
+        id: line.stockLocationId,
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+      },
+    });
+    if (!location) throw new PharmacySupplierReturnError('CROSS_BRANCH_REFERENCE');
   }
+  await assertLotsFromSupplier(
+    db,
+    scope,
+    supplier,
+    input.lines.map((line) => line.inventoryLotId)
+  );
 
   const created = await db.pharmacyPurchaseReturn.create({
     data: {
@@ -123,7 +167,12 @@ export async function createPurchaseReturn(
   });
 }
 
-async function loadReturn(db: ScopedDb, scope: LedgerScope, purchaseReturnId: string) {
+async function loadReturn(
+  db: ScopedDb,
+  scope: LedgerScope,
+  purchaseReturnId: string,
+  supplier?: ReturnSupplier
+) {
   const found = await db.pharmacyPurchaseReturn.findFirst({
     where: {
       id: purchaseReturnId,
@@ -133,6 +182,14 @@ async function loadReturn(db: ScopedDb, scope: LedgerScope, purchaseReturnId: st
     include: { lines: { orderBy: { lineNumber: 'asc' } } },
   });
   if (!found) throw new PharmacySupplierReturnError('CROSS_BRANCH_REFERENCE');
+  if (supplier) {
+    await assertLotsFromSupplier(
+      db,
+      scope,
+      supplier,
+      found.lines.map((line) => line.inventoryLotId)
+    );
+  }
   return found;
 }
 
@@ -153,18 +210,27 @@ async function lockLotForClaim(
   scope: LedgerScope,
   inventoryLotId: string
 ): Promise<LockedLotRow | null> {
-  const rows = await db.$queryRaw<Array<{ onHandUnits: number; unitsPerPack: number }>>(
-    Prisma.sql`
-      SELECT balance."onHandUnits" AS "onHandUnits", lot."unitsPerPack" AS "unitsPerPack"
+  const lotBalances = Prisma.sql`
       FROM "pharmacy_stock_balances" balance
       JOIN "pharmacy_inventory_lots" lot
         ON lot."id" = balance."inventoryLotId" AND lot."organizationId" = balance."organizationId"
       WHERE balance."organizationId" = ${scope.organizationId}
         AND balance."branchId" = ${scope.branchId}
         AND balance."inventoryLotId" = ${inventoryLotId}
-        AND balance."disposition" = 'AVAILABLE'
-      ORDER BY balance."stockLocationId" ASC
-      FOR UPDATE OF balance`
+        AND balance."disposition" = 'AVAILABLE'`;
+  // DEV-825: lock through the shared helper in the global balance key order,
+  // then read in a fresh statement.
+  await lockStockRowsFrom(
+    db,
+    scope.organizationId,
+    Prisma.sql`SELECT balance."branchId", balance."inventoryLotId", balance."stockLocationId",
+      balance."disposition"::text AS "disposition" ${lotBalances}`,
+    { balance: true }
+  );
+  const rows = await db.$queryRaw<Array<{ onHandUnits: number; unitsPerPack: number }>>(
+    Prisma.sql`
+      SELECT balance."onHandUnits" AS "onHandUnits", lot."unitsPerPack" AS "unitsPerPack"
+      ${lotBalances}`
   );
   if (rows.length === 0) return null;
   const reserved = await db.pharmacySupplierClaim.aggregate({
@@ -183,6 +249,25 @@ async function lockLotForClaim(
   };
 }
 
+/** Pharmacy branches use the organization's calendar time zone. Read it once for all lines. */
+async function assertReturnWindowsOpen(
+  db: ScopedDb,
+  organizationId: string,
+  lines: readonly { returnWindowEndsAt: Date }[],
+  at: Date
+) {
+  const [organization] = await db.$queryRaw<
+    { timezone: string }[]
+  >`SELECT timezone FROM organizations WHERE id = ${organizationId}`;
+  for (const line of lines) {
+    assertReturnWindowOpen({
+      returnWindowEndsAt: line.returnWindowEndsAt,
+      at,
+      timeZone: organization?.timezone,
+    });
+  }
+}
+
 /**
  * Take the INV-09 reservation for every line and move the return to SUBMITTED.
  * From here the claimed quantity is invisible to sale allocation and to any
@@ -193,11 +278,35 @@ export async function submitPurchaseReturn(
   scope: LedgerScope,
   input: { purchaseReturnId: string; at: Date }
 ) {
-  const found = await loadReturn(db, scope, input.purchaseReturnId);
+  const [supplier] = await db.$queryRaw<ReturnSupplier[]>`
+    SELECT supplier.id, supplier.name FROM pharmacy_purchase_returns ret
+    JOIN pharmacy_suppliers supplier ON supplier."organizationId" = ret."organizationId"
+      AND supplier.id = ret."supplierId"
+    WHERE ret."organizationId" = ${scope.organizationId} AND ret."branchId" = ${scope.branchId}
+      AND ret.id = ${input.purchaseReturnId} FOR UPDATE OF ret`;
+  if (!supplier) throw new PharmacySupplierReturnError('CROSS_BRANCH_REFERENCE');
+  const found = await loadReturn(db, scope, input.purchaseReturnId, supplier);
   assertPurchaseReturnTransition(found.status as PurchaseReturnStatus, 'SUBMITTED');
 
+  await assertReturnWindowsOpen(db, scope.organizationId, found.lines, input.at);
+
+  // DEV-825: lock every line's lot balances in the global key order first, so
+  // the per-line claim checks below only re-enter locks this return holds.
+  await lockStockRowsFrom(
+    db,
+    scope.organizationId,
+    Prisma.sql`SELECT balance."branchId", balance."inventoryLotId", balance."stockLocationId",
+      balance."disposition"::text AS "disposition"
+      FROM "pharmacy_stock_balances" balance
+      WHERE balance."organizationId" = ${scope.organizationId}
+        AND balance."branchId" = ${scope.branchId}
+        AND balance."disposition" = 'AVAILABLE'
+        AND balance."inventoryLotId" IN (${Prisma.join(
+          found.lines.length ? found.lines.map((line) => line.inventoryLotId) : ['']
+        )})`,
+    { balance: true }
+  );
   for (const line of found.lines) {
-    assertReturnWindowOpen({ returnWindowEndsAt: line.returnWindowEndsAt, at: input.at });
     const locked = await lockLotForClaim(db, scope, line.inventoryLotId);
     if (!locked) throw new PharmacySupplierReturnError('ALREADY_CLAIMED');
     assertClaimable({
@@ -214,6 +323,10 @@ export async function submitPurchaseReturn(
         returnBy: line.returnWindowEndsAt,
         createdById: scope.actorId,
       },
+    });
+    await postSupplierClaimEntry(db, scope, {
+      supplierClaimId: claim.id,
+      at: input.at,
     });
     await db.pharmacyPurchaseReturnLine.update({
       where: { id: line.id },
@@ -263,6 +376,60 @@ async function removalArrangement(
   return { sealedPacks: sealedUnits / unitsPerPack, looseUnits };
 }
 
+type LegacySupplierDispatch = {
+  lineId: string;
+  purchaseReturnId: string;
+  batch: string | null;
+  quantity: number;
+  supplier: string;
+  dispatchedAt: Date;
+  sender: string;
+};
+
+function pendingSupplierDispatches(scope: LedgerScope) {
+  return Prisma.sql`
+    FROM pharmacy_purchase_returns d
+    JOIN pharmacy_purchase_return_lines l ON l."organizationId" = d."organizationId" AND l."purchaseReturnId" = d.id
+    JOIN pharmacy_inventory_lots lot ON lot."organizationId" = l."organizationId" AND lot.id = l."inventoryLotId"
+    JOIN pharmacy_manufacturing_batches b ON b."organizationId" = lot."organizationId" AND b.id = lot."manufacturingBatchId"
+    JOIN pharmacy_medicines m ON m."organizationId" = b."organizationId" AND m.id = b."medicineId"
+    JOIN pharmacy_suppliers s ON s."organizationId" = d."organizationId" AND s.id = d."supplierId"
+    LEFT JOIN users u ON u."organizationId" = d."organizationId" AND u.id = d."dispatchedByUserId"
+    WHERE d."organizationId" = ${scope.organizationId} AND d."branchId" = ${scope.branchId}
+      AND l."legacyOutgoingMovementId" IS NOT NULL
+      AND NOT d."dispatchedWithRegisterPolicy" AND d.status IN ('DISPATCHED','SETTLED') AND (
+        m.controlled OR EXISTS (SELECT FROM pharmacy_controlled_register_entries purchase
+          JOIN pharmacy_stock_movements receipt ON receipt."organizationId" = purchase."organizationId" AND receipt.id = purchase."stockMovementId"
+          WHERE purchase."organizationId" = l."organizationId" AND purchase."inventoryLotId" = l."inventoryLotId"
+            AND purchase."entryKind" = 'PURCHASE' AND receipt."occurredAt" <= d."dispatchedAt")
+      )
+      AND NOT EXISTS (SELECT FROM pharmacy_controlled_register_entries e
+        WHERE e."organizationId" = l."organizationId" AND e."supplierReturnLineId" = l.id)`;
+}
+
+/** Count the admitted branch's unsigned legacy entries without reading every page of evidence. */
+export async function countLegacySupplierDispatches(db: ScopedDb, scope: LedgerScope) {
+  if (!(await isLiveOrganizationOwner(db, scope.organizationId, scope.actorId))) return null;
+  const [row] = await db.$queryRaw<
+    { count: number }[]
+  >`SELECT COUNT(*)::int AS count ${pendingSupplierDispatches(scope)}`;
+  return row.count;
+}
+
+/** New controlled dispatches cannot reach DISPATCHED without a register row.
+ * This read never signs evidence, consumes a credential or posts stock.
+ */
+export async function legacySupplierDispatches(db: ScopedDb, scope: LedgerScope, after?: string) {
+  if (!(await isLiveOrganizationOwner(db, scope.organizationId, scope.actorId))) return null;
+  const rows = await db.$queryRaw<LegacySupplierDispatch[]>`
+    SELECT l.id AS "lineId", d.id AS "purchaseReturnId", b."batchNumber" AS batch,
+           l."quantityUnits" AS quantity, s.name AS supplier, d."dispatchedAt",
+           COALESCE(u.name, d."dispatchedByUserId") AS sender
+    ${pendingSupplierDispatches(scope)} AND l.id > ${after ?? ''}
+    ORDER BY l.id LIMIT 51`;
+  return { rows: rows.slice(0, 50), next: rows.length > 50 ? rows[49]!.lineId : null };
+}
+
 /**
  * Post the return. Each line becomes a matched movement pair in the same lot and
  * location: out of AVAILABLE, into RETURN_TO_SUPPLIER. The reservation is then
@@ -272,27 +439,121 @@ async function removalArrangement(
 export async function dispatchPurchaseReturn(
   db: ScopedDb,
   scope: LedgerScope,
-  input: { purchaseReturnId: string; at: Date; idempotencyKeyPrefix: string }
+  input: {
+    purchaseReturnId: string;
+    at: Date;
+    idempotencyKeyPrefix: string;
+    controlledWitness?: ControlledRestorationPin;
+    recordLateLineId?: string;
+    approvalReason?: string;
+  }
 ) {
-  const found = await loadReturn(db, scope, input.purchaseReturnId);
-  assertPurchaseReturnTransition(found.status as PurchaseReturnStatus, 'DISPATCHED');
-
-  for (const [index, line] of found.lines.entries()) {
-    const lot = await db.pharmacyInventoryLot.findFirst({
-      where: {
-        id: line.inventoryLotId,
-        organizationId: scope.organizationId,
-        branchId: scope.branchId,
+  await db.$queryRaw`SELECT id FROM pharmacy_purchase_returns WHERE "organizationId"=${scope.organizationId}
+    AND "branchId"=${scope.branchId} AND id=${input.purchaseReturnId} FOR UPDATE`;
+  const found = await db.pharmacyPurchaseReturn.findFirst({
+    where: {
+      id: input.purchaseReturnId,
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+    },
+    include: {
+      supplier: { select: { name: true } },
+      lines: {
+        orderBy: { lineNumber: 'asc' },
+        include: {
+          lot: {
+            select: {
+              unitsPerPack: true,
+              batch: { select: { medicine: { select: { controlled: true } } } },
+            },
+          },
+        },
       },
+    },
+  });
+  if (!found) throw new PharmacySupplierReturnError('CROSS_BRANCH_REFERENCE');
+  const sent = found.status === 'DISPATCHED' || found.status === 'SETTLED';
+  const lateLine = input.recordLateLineId
+    ? found.lines.find((line) => line.id === input.recordLateLineId)
+    : null;
+  if (input.recordLateLineId) {
+    if (!(await isLiveOrganizationOwner(db, scope.organizationId, scope.actorId))) {
+      throw new PharmacySupplierReturnError('LATE_OWNER_REQUIRED');
+    }
+    if (
+      !sent ||
+      found.dispatchedWithRegisterPolicy ||
+      !found.dispatchedAt ||
+      !lateLine ||
+      (await db.pharmacyControlledRegisterEntry.findFirst({
+        where: { organizationId: scope.organizationId, supplierReturnLineId: lateLine.id },
+        select: { id: true },
+      }))
+    ) {
+      throw new PharmacySupplierReturnError('LATE_DISPATCH_UNAVAILABLE');
+    }
+    if (!lateLine.legacyOutgoingMovementId)
+      throw new PharmacySupplierReturnError('LATE_MOVEMENT_UNCLEAR');
+  } else {
+    if (sent) throw new PharmacySupplierReturnError('ALREADY_DISPATCHED');
+    assertPurchaseReturnTransition(found.status as PurchaseReturnStatus, 'DISPATCHED');
+    await assertReturnWindowsOpen(db, scope.organizationId, found.lines, input.at);
+  }
+  const controlled =
+    Boolean(lateLine) || found.lines.some((line) => line.lot.batch.medicine.controlled);
+  const witness = controlled
+    ? await authorizeControlledRestoration(
+        db,
+        scope,
+        input.controlledWitness,
+        'pharmacy:dispense',
+        {
+          supplierDispatch: true,
+          allowSoloSelfWitness: true,
+          lateOwnerApproval: Boolean(lateLine),
+          approvalReason: input.approvalReason,
+        }
+      )
+    : undefined;
+  if (controlled) await lockRegister(db, scope.organizationId, scope.branchId);
+
+  if (input.recordLateLineId) {
+    if (!lateLine?.legacyOutgoingMovementId || !found.dispatchedAt || !witness)
+      throw new PharmacySupplierReturnError('LATE_DISPATCH_UNAVAILABLE');
+    await appendControlledSupplierReturn(db, scope, {
+      supplierId: found.supplierId,
+      supplierName: found.supplier.name,
+      lineId: lateLine.id,
+      inventoryLotId: lateLine.inventoryLotId,
+      movementId: lateLine.legacyOutgoingMovementId,
+      quantity: lateLine.quantityUnits,
+      lateDispatchAt: found.dispatchedAt,
+      approvalReason: input.approvalReason,
+      witness,
     });
-    if (!lot) throw new PharmacySupplierReturnError('CROSS_BRANCH_REFERENCE');
+    return loadReturn(db, scope, found.id);
+  }
+
+  // DEV-825: every balance the dispatch writes, locked once in the global key order.
+  await lockStockBalances(
+    db,
+    scope,
+    found.lines.flatMap((line) =>
+      (['AVAILABLE', 'RETURN_TO_SUPPLIER'] as const).map((disposition) => ({
+        inventoryLotId: line.inventoryLotId,
+        stockLocationId: line.stockLocationId,
+        disposition,
+      }))
+    )
+  );
+  for (const [index, line] of found.lines.entries()) {
     const arrangement = await removalArrangement(
       db,
       scope,
       line.inventoryLotId,
       line.stockLocationId,
       line.quantityUnits,
-      lot.unitsPerPack
+      line.lot.unitsPerPack
     );
     // ADJUSTMENT on both legs, exactly as `quarantinePart` does: this is a
     // disposition move within one lot and location, and the ledger's direction
@@ -310,14 +571,16 @@ export async function dispatchPurchaseReturn(
       reason: line.reason,
       occurredAt: input.at,
     };
-    await db.pharmacyStockMovement.create({
+    const outgoing = await db.pharmacyStockMovement.create({
       data: {
         ...common,
         disposition: 'AVAILABLE',
         quantityUnits: -line.quantityUnits,
         sealedPackDelta: -arrangement.sealedPacks,
         looseUnitDelta: -arrangement.looseUnits,
-        idempotencyKey: `${input.idempotencyKeyPrefix}:${index}:out`,
+        idempotencyKey: line.lot.batch.medicine.controlled
+          ? `supplier-return:${line.id}:out`
+          : `${input.idempotencyKeyPrefix}:${index}:out`,
       },
     });
     await db.pharmacyStockMovement.create({
@@ -330,6 +593,18 @@ export async function dispatchPurchaseReturn(
         idempotencyKey: `${input.idempotencyKeyPrefix}:${index}:returned`,
       },
     });
+    if (witness && line.lot.batch.medicine.controlled) {
+      await appendControlledSupplierReturn(db, scope, {
+        supplierId: found.supplierId,
+        supplierName: found.supplier.name,
+        lineId: line.id,
+        inventoryLotId: line.inventoryLotId,
+        movementId: outgoing.id,
+        approvalReason: witness.soloSelfWitness ? input.approvalReason : undefined,
+        quantity: line.quantityUnits,
+        witness,
+      });
+    }
     if (line.supplierClaimId) {
       await db.pharmacySupplierClaim.update({
         where: { id: line.supplierClaimId },
@@ -402,6 +677,39 @@ export async function recordSupplierCredit(
 }
 
 /**
+ * Lock the supplier credit row, then the debit note row, FOR UPDATE. Every
+ * allocation takes them in that order, so two allocations never wait on each
+ * other in opposite order. Under READ COMMITTED the reads that follow the locks
+ * see every allocation a competing transaction committed while this one waited,
+ * so both ceilings are measured against the true remainder. A missing row
+ * simply locks nothing; the reads below still refuse it as NOT_FOUND.
+ */
+async function lockAllocationPair(
+  db: ScopedDb,
+  scope: LedgerScope,
+  input: { supplierCreditId: string; debitNoteId: string }
+): Promise<void> {
+  await db.$queryRaw(
+    Prisma.sql`
+      SELECT credit."id"
+      FROM "pharmacy_supplier_credits" credit
+      WHERE credit."organizationId" = ${scope.organizationId}
+        AND credit."branchId" = ${scope.branchId}
+        AND credit."id" = ${input.supplierCreditId}
+      FOR UPDATE`
+  );
+  await db.$queryRaw(
+    Prisma.sql`
+      SELECT note."id"
+      FROM "pharmacy_debit_notes" note
+      WHERE note."organizationId" = ${scope.organizationId}
+        AND note."branchId" = ${scope.branchId}
+        AND note."id" = ${input.debitNoteId}
+      FOR UPDATE`
+  );
+}
+
+/**
  * Settle part or all of a debit note from a recorded credit. The two ceilings —
  * the credit's unallocated remainder and the note's outstanding balance — are
  * both enforced, and the actor who submitted the return may not be the one
@@ -412,9 +720,14 @@ export async function allocateSupplierCredit(
   scope: LedgerScope,
   input: { supplierCreditId: string; debitNoteId: string; amountMinor: number; at: Date }
 ) {
+  await lockAllocationPair(db, scope, input);
   const [credit, note] = await Promise.all([
     db.pharmacySupplierCredit.findFirst({
-      where: { id: input.supplierCreditId, organizationId: scope.organizationId },
+      where: {
+        id: input.supplierCreditId,
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+      },
     }),
     db.pharmacyDebitNote.findFirst({
       where: {
@@ -437,10 +750,22 @@ export async function allocateSupplierCredit(
     });
   }
 
-  const creditAllocated = await db.pharmacySupplierCreditAllocation.aggregate({
-    where: { organizationId: scope.organizationId, supplierCreditId: credit.id },
-    _sum: { amountMinor: true },
-  });
+  const [creditAllocated, creditSetOff] = await Promise.all([
+    db.pharmacySupplierCreditAllocation.aggregate({
+      where: { organizationId: scope.organizationId, supplierCreditId: credit.id },
+      _sum: { amountMinor: true },
+    }),
+    // DEV-694: a credit already set off (or awaiting approval to be set off)
+    // against an AP bill cannot also settle a debit note.
+    db.pharmacyApCreditSetOff.aggregate({
+      where: {
+        organizationId: scope.organizationId,
+        supplierCreditId: credit.id,
+        status: { in: ['APPROVED', 'PENDING'] },
+      },
+      _sum: { amountMinor: true },
+    }),
+  ]);
   const position = creditPosition({
     expectedCreditMinor: note.expectedCreditMinor,
     allocations: note.allocations,
@@ -448,7 +773,8 @@ export async function allocateSupplierCredit(
   assertAllocatable({
     amountMinor: input.amountMinor,
     creditAmountMinor: credit.amountMinor,
-    creditAlreadyAllocatedMinor: creditAllocated._sum.amountMinor ?? 0,
+    creditAlreadyAllocatedMinor:
+      (creditAllocated._sum.amountMinor ?? 0) + (creditSetOff._sum.amountMinor ?? 0),
     noteExpectedCreditMinor: note.expectedCreditMinor,
     noteAlreadyReceivedMinor: position.receivedCreditMinor,
   });

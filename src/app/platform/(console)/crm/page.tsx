@@ -5,10 +5,28 @@ import {
   PlatformCommandForm,
 } from '@/components/platform/platform-command-form';
 import { PlatformPageHeading, PlatformStatus } from '@/components/platform/platform-ui';
+import { buttonVariants } from '@/components/ui/button';
 import { withPlatformDb } from '@/lib/tenancy/scoped-db';
 import { requirePlatformRead } from '@/lib/platform/page-access';
+import {
+  readStoredLicence,
+  verifyLicenceDocument,
+} from '@/lib/workspace-requests/licence-document';
 
 const stages = ['DISCOVERY', 'QUALIFIED', 'PROPOSAL', 'NEGOTIATION', 'WON', 'LOST'] as const;
+
+async function hasUncheckedLicence(notes: string | null): Promise<boolean> {
+  if (!notes) return false;
+  let document: unknown;
+  try {
+    document = JSON.parse(notes)?.document;
+  } catch {
+    return false;
+  }
+  if (!document || typeof document !== 'object' || 'checked' in document) return false;
+  const stored = readStoredLicence(document);
+  return !!stored && !(await verifyLicenceDocument(stored.bytes, stored.type));
+}
 
 function money(value: number | null, currency: string) {
   if (value === null) return 'Value pending';
@@ -70,6 +88,13 @@ export default async function CrmPage() {
       followUps,
     };
   });
+  // Historical images may need full decoding. Check them one at a time,
+  // outside the database transaction, to bound memory per CRM request.
+  const uncheckedLicences = new Set<string>();
+  for (const lead of data.leads) {
+    if (lead.source === 'workspace-request:pharmacy' && (await hasUncheckedLicence(lead.notes)))
+      uncheckedLicences.add(lead.id);
+  }
   const accountOptions = data.accounts.map((item) => ({ label: item.name, value: item.id }));
   const opportunityOptions = data.opportunities
     .filter((item) => !['WON', 'LOST'].includes(item.stage))
@@ -210,7 +235,46 @@ export default async function CrmPage() {
                       <td className="px-4 py-3 text-xs">
                         {lead.account?.name ?? lead.companyName ?? 'Unassigned'}
                       </td>
-                      <td className="px-4 py-3 text-xs">{lead.source ?? 'Direct'}</td>
+                      <td className="px-4 py-3 text-xs">
+                        {lead.source ?? 'Direct'}
+                        {lead.source?.startsWith('workspace-request:') && (
+                          <div className="mt-2 flex flex-col gap-3">
+                            <a
+                              className="underline underline-offset-4"
+                              href={`/api/platform/workspace-requests/${lead.id}`}
+                            >
+                              Download request details
+                            </a>
+                            {lead.source === 'workspace-request:pharmacy' && (
+                              <div>
+                                <p
+                                  id={`licence-warning-${lead.id}`}
+                                  className="text-xs text-warning"
+                                >
+                                  Untrusted file from the public.
+                                  {uncheckedLicences.has(lead.id) && (
+                                    <span className="mt-1 block max-w-64">
+                                      This file was received before file checks were added and has
+                                      not passed them.
+                                    </span>
+                                  )}
+                                </p>
+                                <a
+                                  aria-describedby={`licence-warning-${lead.id}`}
+                                  className={buttonVariants({
+                                    variant: 'link',
+                                    className: 'px-0 text-xs text-foreground underline',
+                                  })}
+                                  href={`/api/platform/workspace-requests/${lead.id}?document=1`}
+                                  download
+                                >
+                                  Download licence copy
+                                </a>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </td>
                       <td className="px-4 py-3">
                         <PlatformStatus value={lead.status} />
                       </td>
@@ -332,7 +396,7 @@ export default async function CrmPage() {
         </div>
 
         <aside className="space-y-7">
-          <section className="border border-border-default bg-abyss-900 p-5 text-paper-50">
+          <section className="rounded-control border border-border-default bg-primary p-5 text-primary-foreground shadow-control-ink">
             <p className="font-mono text-[9px] uppercase tracking-[0.14em] text-primary-foreground">
               Follow-up queue
             </p>
@@ -348,7 +412,7 @@ export default async function CrmPage() {
                       {followUp.dueAt.toLocaleDateString()}
                     </span>
                   </div>
-                  <p className="mt-1 text-[10px] text-abyss-200">
+                  <p className="mt-1 text-[10px] text-primary-foreground">
                     {followUp.opportunity?.name ?? followUp.lead?.name ?? followUp.account?.name}
                   </p>
                   <div className="mt-3 flex gap-2">
@@ -367,7 +431,7 @@ export default async function CrmPage() {
                 </div>
               ))}
               {!data.followUps.length ? (
-                <p className="py-7 text-xs text-abyss-200">No open follow-ups.</p>
+                <p className="py-7 text-xs text-primary-foreground">No open follow-ups.</p>
               ) : null}
             </div>
           </section>
@@ -381,13 +445,19 @@ export default async function CrmPage() {
                   action="crm.account.create"
                   submitLabel="Create account"
                   fields={[
-                    { name: 'name', label: 'Account name', required: true },
-                    { name: 'legalName', label: 'Legal name' },
-                    { name: 'website', label: 'Website', type: 'url' },
-                    { name: 'industry', label: 'Industry' },
-                    { name: 'country', label: 'Country' },
-                    { name: 'source', label: 'Source' },
-                    { name: 'notes', label: 'Notes', type: 'textarea' },
+                    {
+                      name: 'name',
+                      minLength: 1,
+                      maxLength: 500,
+                      label: 'Account name',
+                      required: true,
+                    },
+                    { name: 'legalName', maxLength: 5000, label: 'Legal name' },
+                    { name: 'website', maxLength: 2000, label: 'Website', type: 'url' },
+                    { name: 'industry', maxLength: 5000, label: 'Industry' },
+                    { name: 'country', maxLength: 5000, label: 'Country' },
+                    { name: 'source', maxLength: 5000, label: 'Source' },
+                    { name: 'notes', maxLength: 5000, label: 'Notes', type: 'textarea' },
                   ]}
                 />
               ),
@@ -406,12 +476,18 @@ export default async function CrmPage() {
                       type: 'select',
                       options: accountOptions,
                     },
-                    { name: 'name', label: 'Lead name', required: true },
-                    { name: 'email', label: 'Email', type: 'email' },
-                    { name: 'phone', label: 'Phone' },
-                    { name: 'companyName', label: 'Company' },
-                    { name: 'source', label: 'Source' },
-                    { name: 'notes', label: 'Notes', type: 'textarea' },
+                    {
+                      name: 'name',
+                      minLength: 1,
+                      maxLength: 500,
+                      label: 'Lead name',
+                      required: true,
+                    },
+                    { name: 'email', maxLength: 254, label: 'Email', type: 'email' },
+                    { name: 'phone', maxLength: 5000, label: 'Phone' },
+                    { name: 'companyName', maxLength: 5000, label: 'Company' },
+                    { name: 'source', maxLength: 5000, label: 'Source' },
+                    { name: 'notes', maxLength: 5000, label: 'Notes', type: 'textarea' },
                   ]}
                 />
               ),
@@ -431,7 +507,13 @@ export default async function CrmPage() {
                       required: true,
                       options: accountOptions,
                     },
-                    { name: 'name', label: 'Opportunity', required: true },
+                    {
+                      name: 'name',
+                      minLength: 1,
+                      maxLength: 500,
+                      label: 'Opportunity',
+                      required: true,
+                    },
                     {
                       name: 'stage',
                       label: 'Stage',
@@ -447,7 +529,13 @@ export default async function CrmPage() {
                       min: 0,
                       step: 0.01,
                     },
-                    { name: 'currency', label: 'Currency', defaultValue: 'USD' },
+                    {
+                      name: 'currency',
+                      minLength: 3,
+                      maxLength: 3,
+                      label: 'Currency',
+                      defaultValue: 'USD',
+                    },
                     {
                       name: 'probability',
                       label: 'Probability',
@@ -457,7 +545,7 @@ export default async function CrmPage() {
                       max: 100,
                     },
                     { name: 'expectedCloseAt', label: 'Expected close', type: 'date' },
-                    { name: 'notes', label: 'Notes', type: 'textarea' },
+                    { name: 'notes', maxLength: 5000, label: 'Notes', type: 'textarea' },
                   ]}
                 />
               ),
@@ -477,9 +565,27 @@ export default async function CrmPage() {
                       required: true,
                       options: opportunityOptions,
                     },
-                    { name: 'number', label: 'Proposal number', required: true },
-                    { name: 'title', label: 'Title', required: true },
-                    { name: 'currency', label: 'Currency', defaultValue: 'USD' },
+                    {
+                      name: 'number',
+                      minLength: 3,
+                      maxLength: 100,
+                      label: 'Proposal number',
+                      required: true,
+                    },
+                    {
+                      name: 'title',
+                      minLength: 1,
+                      maxLength: 500,
+                      label: 'Title',
+                      required: true,
+                    },
+                    {
+                      name: 'currency',
+                      minLength: 3,
+                      maxLength: 3,
+                      label: 'Currency',
+                      defaultValue: 'USD',
+                    },
                     {
                       name: 'total',
                       label: 'Total',

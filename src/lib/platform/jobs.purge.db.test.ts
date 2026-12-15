@@ -37,7 +37,7 @@
  * organizationId — so a wider-visibility role cannot reach the asserted rows and
  * the suite is valid on a superuser TEST_DATABASE_URL too.
  */
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 
 import { PrismaPg } from '@prisma/adapter-pg';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
@@ -83,6 +83,12 @@ const BRANCH_ID = `wha1209_branch_${suffix}`;
 const LIVE_BRANCH_ID = `wha1209_live_branch_${suffix}`;
 const LOCATION_ID = `wha1209_loc_${suffix}`;
 const JOB_ID = `wha1209_job_${suffix}`;
+// The platform administrator who scheduled the purges (DEV-155: a purge names
+// its platform actor in the permanent record of the audit rows it removes).
+const PLATFORM_ACTOR = `wha1209_platform_admin_${suffix}`;
+const PURGE_REASON = 'Contract terminated; retention window elapsed.';
+const CUSTOMER_ID = `wa_consent_customer_${suffix}`;
+const CONSENT_CHANGED_AT = new Date('2026-10-22T09:10:11.000Z');
 const PURGED_PROFILE_ID = `wha1220_profile_${suffix}`;
 const LIVE_PROFILE_ID = `wha1220_live_profile_${suffix}`;
 const HOTEL_PURGED_ORG = `hotel_purge_${suffix}`;
@@ -198,6 +204,20 @@ describeIfDatabase('tenant purge, against PostgreSQL', () => {
     await withPlatformDb(async (db) => {
       await seedTenant(db, PURGED_ORG, 'PURGING');
       await seedTenant(db, LIVE_ORG, 'ACTIVE');
+      const patient = await db.pharmacyPatient.create({
+        data: { organizationId: PURGED_ORG, displayName: 'Private patient name' },
+      });
+      await db.pharmacyCustomer.create({
+        data: {
+          id: CUSTOMER_ID,
+          organizationId: PURGED_ORG,
+          patientId: patient.id,
+          displayName: 'Private customer name',
+          phoneLast4: '1234',
+          whatsappOptIn: false,
+          whatsappOptInChangedAt: CONSENT_CHANGED_AT,
+        },
+      });
 
       // The mutually-referencing pair: a branch that names a default stock
       // location which in turn belongs to that branch.
@@ -233,17 +253,38 @@ describeIfDatabase('tenant purge, against PostgreSQL', () => {
       await db.$executeRawUnsafe(
         // maxAttempts 1: a failure is terminal, so it lands in `error` for the
         // assertion to report instead of being rescheduled silently.
-        `INSERT INTO platform_jobs (id, "organizationId", type, status, payload, "maxAttempts", "updatedAt")
-         VALUES ($1, $2, 'PURGE_DATA', 'QUEUED', '{}'::jsonb, 1, now())`,
+        `INSERT INTO platform_jobs (id, "organizationId", type, status, payload, "maxAttempts", "requestedById", "updatedAt")
+         VALUES ($1, $2, 'PURGE_DATA', 'QUEUED', jsonb_build_object('reason', $4::text), 1, $3, now())`,
         JOB_ID,
-        PURGED_ORG
+        PURGED_ORG,
+        PLATFORM_ACTOR,
+        PURGE_REASON
       );
+      // Tenant audit evidence on both tenants: the purge removes only its own.
+      for (const [auditId, organizationId] of [
+        [`wha1209_audit_a_${suffix}`, PURGED_ORG],
+        [`wha1209_audit_b_${suffix}`, PURGED_ORG],
+        [`wha1209_audit_live_${suffix}`, LIVE_ORG],
+      ]) {
+        await db.$executeRawUnsafe(
+          `INSERT INTO audit_logs (id, "organizationId", source, category, action)
+           VALUES ($1, $2, 'TRPC', 'SYSTEM', 'fixture.audit')`,
+          auditId,
+          organizationId
+        );
+      }
       await db.$executeRawUnsafe(
         `UPDATE platform_jobs SET "scheduledAt" = '1900-01-01', "createdAt" = '1900-01-01'
          WHERE id = $1`,
         JOB_ID
       );
     });
+    for (const org of [PURGED_ORG, LIVE_ORG]) {
+      await withTenantDb(org, async (db) => {
+        const { prepareWahaSession } = await import('@/lib/pharmacy/whatsapp/waha-session');
+        await prepareWahaSession(db, org, randomBytes(32).toString('hex'));
+      });
+    }
   }, 60_000);
 
   it('purges a pharmacy tenant that has confirmed an onboarding step', async () => {
@@ -282,7 +323,9 @@ describeIfDatabase('tenant purge, against PostgreSQL', () => {
                 (SELECT count(*) FROM pharmacy_onboarding_events WHERE "organizationId" = $1) AS events,
                 (SELECT count(*) FROM pharmacy_onboarding_states WHERE "organizationId" = $1) AS states,
                 (SELECT count(*) FROM camera_evidence WHERE "organizationId" = $1) AS evidence,
-                (SELECT count(*) FROM cameras WHERE "organizationId" = $1) AS cameras`,
+                (SELECT count(*) FROM cameras WHERE "organizationId" = $1) AS cameras,
+                (SELECT count(*) FROM pharmacy_customers WHERE "organizationId" = $1) AS customers,
+                (SELECT count(*) FROM pharmacy_patients WHERE "organizationId" = $1) AS patients`,
         PURGED_ORG
       )
     );
@@ -298,7 +341,47 @@ describeIfDatabase('tenant purge, against PostgreSQL', () => {
       states: none,
       evidence: none,
       cameras: none,
+      customers: none,
+      patients: none,
     });
+
+    for (const [org, count] of [
+      [PURGED_ORG, 0],
+      [LIVE_ORG, 1],
+    ] as const) {
+      const [actual] = await withTenantDb(
+        org,
+        (db) =>
+          db.$queryRaw<
+            { count: number }[]
+          >`SELECT count(*)::int AS count FROM pharmacy_waha_sessions WHERE "organizationId"=${org}`
+      );
+      expect(actual.count).toBe(count);
+    }
+
+    const organizationFingerprint = createHmac(
+      'sha256',
+      process.env.PLATFORM_ENCRYPTION_KEY!.trim()
+    )
+      .update(`whatsapp-consent:organization:${PURGED_ORG}`)
+      .digest('hex');
+    const archived = await withPlatformDb((db) =>
+      db.pharmacyWhatsAppConsentArchive.findMany({ where: { organizationFingerprint } })
+    );
+    expect(archived).toHaveLength(1);
+    expect(archived[0]).toMatchObject({ optedIn: false, consentChangedAt: CONSENT_CHANGED_AT });
+    expect(JSON.stringify(archived)).not.toMatch(/Private|wa_consent_customer_/);
+    expect(Object.keys(archived[0]!).sort()).toEqual(
+      [
+        'id',
+        'organizationFingerprint',
+        'customerFingerprint',
+        'optedIn',
+        'consentChangedAt',
+        'archivedAt',
+        'expiresAt',
+      ].sort()
+    );
 
     const [live] = await withPlatformDb((db) =>
       db.$queryRawUnsafe<Array<Record<string, bigint>>>(
@@ -308,6 +391,34 @@ describeIfDatabase('tenant purge, against PostgreSQL', () => {
       )
     );
     expect(live).toEqual({ profiles: BigInt(1), branches: BigInt(1) });
+
+    // DEV-155: the tenant's audit rows go only with a permanent platform record,
+    // written first, of what was removed, for whom, by whom and why.
+    const [auditRows] = await withPlatformDb((db) =>
+      db.$queryRawUnsafe<Array<Record<string, bigint>>>(
+        `SELECT (SELECT count(*) FROM audit_logs WHERE "organizationId" = $1) AS purged,
+                (SELECT count(*) FROM audit_logs WHERE "organizationId" = $2) AS live`,
+        PURGED_ORG,
+        LIVE_ORG
+      )
+    );
+    expect(auditRows).toEqual({ purged: BigInt(0), live: BigInt(1) });
+    const purgeRecords = await withPlatformDb((db) =>
+      db.platformAuditLog.findMany({
+        where: { organizationId: PURGED_ORG, action: 'organization.audit_logs.purge' },
+      })
+    );
+    expect(purgeRecords).toHaveLength(1);
+    expect(purgeRecords[0]).toMatchObject({
+      actorPlatformUserId: PLATFORM_ACTOR,
+      reason: PURGE_REASON,
+      requestId: JOB_ID,
+      targetType: 'AuditLog',
+      metadata: expect.objectContaining({ jobId: JOB_ID, table: 'audit_logs', rows: 2 }),
+    });
+    expect((purgeRecords[0]!.metadata as { idDigest: string }).idDigest).toMatch(
+      /^sha256:[0-9a-f]{64}$/
+    );
 
     const organization = await withPlatformDb((db) =>
       db.organization.findUniqueOrThrow({
@@ -572,10 +683,11 @@ describeIfDatabase('tenant purge, against PostgreSQL', () => {
 
     await withPlatformDb(async (db) => {
       await db.$executeRawUnsafe(
-        `INSERT INTO platform_jobs (id, "organizationId", type, status, payload, "maxAttempts", "updatedAt")
-         VALUES ($1, $2, 'PURGE_DATA', 'QUEUED', '{}'::jsonb, 1, now())`,
+        `INSERT INTO platform_jobs (id, "organizationId", type, status, payload, "maxAttempts", "requestedById", "updatedAt")
+         VALUES ($1, $2, 'PURGE_DATA', 'QUEUED', '{}'::jsonb, 1, $3, now())`,
         HOTEL_JOB_ID,
-        HOTEL_PURGED_ORG
+        HOTEL_PURGED_ORG,
+        PLATFORM_ACTOR
       );
       await db.$executeRawUnsafe(
         `UPDATE platform_jobs SET "scheduledAt" = '1900-01-01', "createdAt" = '1900-01-01' WHERE id = $1`,

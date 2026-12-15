@@ -1,12 +1,264 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
+  listGoodsReceipts,
   listPurchaseReturns,
   listSupplierCredits,
+  approversForReceivingBranch,
+  purchasingWorkspace,
   type PurchasingReadBounds,
 } from './purchasing-console';
 
+it('projects owner solo approval eligibility for each branch and the organization separately', async () => {
+  const db = {
+    pharmacyBranch: { findMany: vi.fn().mockResolvedValue([{ id: 'solo' }, { id: 'staffed' }]) },
+    pharmacyStockLocation: { findMany: vi.fn().mockResolvedValue([]) },
+    medicine: { findMany: vi.fn().mockResolvedValue([]) },
+    pharmacySupplier: { findMany: vi.fn().mockResolvedValue([]) },
+    organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'UTC' }) },
+    user: {
+      // The workspace reads live approval capability separately from procurement.
+      findMany: vi.fn().mockResolvedValue([
+        {
+          id: 'owner',
+          name: 'Owner',
+          email: 'owner@test.invalid',
+          status: 'ACTIVE',
+          role: 'ADMIN',
+          organizationRole: {
+            key: 'owner',
+            isSystem: true,
+            permissions: [{ capability: '*', effect: 'ALLOW' }],
+          },
+          permissionOverrides: [],
+        },
+      ]),
+      findUnique: vi.fn().mockResolvedValue({
+        status: 'ACTIVE',
+        role: 'ADMIN',
+        organizationRole: {
+          key: 'owner',
+          isSystem: true,
+          permissions: [{ capability: '*', effect: 'ALLOW' }],
+        },
+        permissionOverrides: [],
+      }),
+      count: vi
+        .fn()
+        .mockImplementation(({ where }) =>
+          where.OR?.[0]?.pharmacyBranchAssignments?.some?.branchId === 'solo' ? 0 : 1
+        ),
+    },
+  };
+  const workspace = await purchasingWorkspace(db as unknown as ScopedDb, {
+    organizationId: 'org',
+    actorId: 'owner',
+  });
+  expect(workspace.procurementApprovers).toEqual([
+    {
+      id: 'owner',
+      name: 'Owner',
+      email: 'owner@test.invalid',
+      branchIds: ['solo', 'staffed'],
+      soloOrganizationWide: false,
+      soloBranchIds: ['solo'],
+    },
+  ]);
+});
+
+it('offers only procurement staff with approval capability, with approval DENY taking precedence', async () => {
+  const users = ['buyer', 'approver', 'denied'].map((id) => ({
+    id,
+    name: id,
+    email: `${id}@test.invalid`,
+    status: 'ACTIVE',
+    role: 'EMPLOYEE',
+    organizationRole: {
+      permissions: [
+        { capability: 'pharmacy:procurement', effect: 'ALLOW' },
+        ...(id === 'buyer'
+          ? []
+          : [{ capability: 'pharmacy:procurement-approve', effect: 'ALLOW' }]),
+      ],
+    },
+    permissionOverrides:
+      id === 'denied' ? [{ capability: 'pharmacy:procurement-approve', effect: 'DENY' }] : [],
+  }));
+  const db = {
+    pharmacyBranch: { findMany: vi.fn().mockResolvedValue([{ id: 'assigned' }, { id: 'other' }]) },
+    pharmacyBranchAssignment: {
+      findMany: vi.fn().mockResolvedValue([{ branchId: 'assigned' }]),
+    },
+    pharmacyStockLocation: { findMany: vi.fn().mockResolvedValue([]) },
+    medicine: { findMany: vi.fn().mockResolvedValue([]) },
+    pharmacySupplier: { findMany: vi.fn().mockResolvedValue([]) },
+    organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'UTC' }) },
+    user: {
+      findMany: vi.fn().mockResolvedValue(users),
+      findUnique: vi.fn(async ({ where }) => users.find((user) => user.id === where.id) ?? null),
+    },
+  };
+  const workspace = await purchasingWorkspace(db as unknown as ScopedDb, {
+    organizationId: 'org',
+    actorId: 'receiver',
+  });
+  expect(workspace.procurementApprovers.map((user) => user.id)).toEqual(['approver']);
+  expect(workspace.procurementApprovers[0]?.branchIds).toEqual(['assigned']);
+  expect(db.pharmacyBranchAssignment.findMany).toHaveBeenCalledWith({
+    where: { organizationId: 'org', userId: 'approver', active: true },
+    select: { branchId: true },
+  });
+});
+
+describe('goods-receiving approver list (DEV-277)', () => {
+  const rights = (...caps: string[]) => ({
+    permissions: caps.map((capability) => ({ capability, effect: 'ALLOW' })),
+  });
+  const person = (
+    id: string,
+    caps: string[],
+    extra: Record<string, unknown> = {}
+  ): Record<string, unknown> => ({
+    id,
+    name: id,
+    email: `${id}@test.invalid`,
+    status: 'ACTIVE',
+    role: 'EMPLOYEE',
+    organizationRole: rights(...caps),
+    permissionOverrides: [],
+    ...extra,
+  });
+  const both = ['pharmacy:procurement', 'pharmacy:procurement-approve'];
+
+  async function build(users: Record<string, unknown>[], assignments: Record<string, string[]>) {
+    const db = {
+      pharmacyBranch: { findMany: vi.fn().mockResolvedValue([{ id: 'main' }, { id: 'north' }]) },
+      pharmacyBranchAssignment: {
+        findMany: vi.fn(async ({ where }) =>
+          (assignments[where.userId] ?? []).map((branchId) => ({ branchId }))
+        ),
+      },
+      pharmacyStockLocation: { findMany: vi.fn().mockResolvedValue([]) },
+      medicine: { findMany: vi.fn().mockResolvedValue([]) },
+      pharmacySupplier: { findMany: vi.fn().mockResolvedValue([]) },
+      organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'UTC' }) },
+      user: {
+        findMany: vi.fn().mockResolvedValue(users),
+        // The real lookup only finds ACTIVE users, as the server's own check does.
+        findUnique: vi.fn(
+          async ({ where }) =>
+            users.find((user) => user.id === where.id && user.status === where.status) ??
+            (where.status ? null : (users.find((user) => user.id === where.id) ?? null))
+        ),
+      },
+    };
+    const workspace = await purchasingWorkspace(db as unknown as ScopedDb, {
+      organizationId: 'org',
+      actorId: 'receiver',
+    });
+    return { workspace, db };
+  }
+  const offered = (workspace: Awaited<ReturnType<typeof build>>['workspace'], branch: string) =>
+    approversForReceivingBranch(workspace.procurementApprovers, branch, 'receiver').map(
+      (user) => user.id
+    );
+
+  it('does not offer someone who can only dispense, and does offer a holder of both rights', async () => {
+    const { workspace } = await build(
+      [
+        person('dispenser', ['pharmacy:dispense']),
+        person('buyer-only', ['pharmacy:procurement']),
+        person('approver', both),
+      ],
+      { dispenser: ['main'], 'buyer-only': ['main'], approver: ['main'] }
+    );
+    expect(offered(workspace, 'main')).toEqual(['approver']);
+    // The controlled-medicine witness list is unchanged: it still follows dispensing.
+    expect(workspace.approvers.map((user) => user.id)).toContain('dispenser');
+  });
+
+  it('offers a person only at the branches they are assigned to', async () => {
+    const { workspace } = await build([person('approver', both)], { approver: ['north'] });
+    expect(offered(workspace, 'north')).toEqual(['approver']);
+    expect(offered(workspace, 'main')).toEqual([]);
+  });
+
+  it('does not offer an inactive person', async () => {
+    const { workspace } = await build([person('gone', both, { status: 'INACTIVE' })], {
+      gone: ['main'],
+    });
+    expect(offered(workspace, 'main')).toEqual([]);
+  });
+
+  it('does not offer someone whose approval code is locked, until the lock ends', async () => {
+    const lockedUntil = new Date(Date.now() + 10 * 60_000);
+    const profile = (until: Date | null) => [
+      { credentials: [{ id: 'cred-1', lockedUntil: until }] },
+    ];
+    const { workspace } = await build(
+      [
+        person('locked', both, { restaurantStaffProfiles: profile(lockedUntil) }),
+        person('lapsed', both, { restaurantStaffProfiles: profile(new Date(Date.now() - 1000)) }),
+        person('clean', both, { restaurantStaffProfiles: profile(null) }),
+      ],
+      { locked: ['main'], lapsed: ['main'], clean: ['main'] }
+    );
+    expect(offered(workspace, 'main')).toEqual(['lapsed', 'clean']);
+  });
+
+  it('never lists the person receiving, except a sole owner at a branch where they may approve alone', async () => {
+    const { workspace } = await build([person('receiver', both), person('approver', both)], {
+      receiver: ['main'],
+      approver: ['main'],
+    });
+    expect(offered(workspace, 'main')).toEqual(['approver']);
+  });
+
+  it('offers the owner at every branch', async () => {
+    const owner = person('owner', ['*'], {
+      role: 'ADMIN',
+      organizationRole: {
+        key: 'owner',
+        isSystem: true,
+        permissions: [{ capability: '*', effect: 'ALLOW' }],
+      },
+    });
+    const { workspace } = await build([owner], {});
+    expect(offered(workspace, 'main')).toEqual(['owner']);
+    expect(offered(workspace, 'north')).toEqual(['owner']);
+  });
+
+  describe('approversForReceivingBranch', () => {
+    const people = [
+      { id: 'a', name: 'A', email: 'a@x', branchIds: ['main'] },
+      { id: 'b', name: 'B', email: 'b@x', branchIds: ['north'] },
+      { id: 'me', name: 'Me', email: 'me@x', branchIds: ['main', 'north'] },
+      { id: 'solo', name: 'Solo', email: 's@x', branchIds: ['main'], soloBranchIds: ['main'] },
+    ];
+    it('keeps the chosen branch only and drops the receiver', () => {
+      expect(approversForReceivingBranch(people, 'main', 'me').map((p) => p.id)).toEqual([
+        'a',
+        'solo',
+      ]);
+      expect(approversForReceivingBranch(people, 'north', 'me').map((p) => p.id)).toEqual(['b']);
+    });
+    it('keeps the receiver only at a branch where they may approve alone', () => {
+      expect(approversForReceivingBranch(people, 'main', 'solo').map((p) => p.id)).toEqual([
+        'a',
+        'me',
+        'solo',
+      ]);
+      expect(approversForReceivingBranch(people, 'north', 'solo').map((p) => p.id)).toEqual([
+        'b',
+        'me',
+      ]);
+    });
+  });
+});
+
 const scope = { organizationId: 'org_a', branchId: 'branch_a' };
+// The receiving router passes its actor along with the branch scope.
+const viewerScope = { ...scope, actorId: 'viewer' };
 const from = new Date('2026-09-01T00:00:00.000Z');
 const to = new Date('2026-09-03T23:59:59.999Z');
 const row = (id: string) => ({
@@ -23,11 +275,100 @@ function database(rows: ReturnType<typeof row>[] = []) {
   return {
     findMany,
     db: {
+      organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'UTC' }) },
       pharmacyPurchaseReturn: { findMany },
       pharmacySupplierCredit: { findMany },
     } as unknown as ScopedDb,
   };
 }
+
+describe('receipt reversal witness evidence', () => {
+  it.each([true, false])(
+    'requires a witness only with a purchase entry: %s',
+    async (registered) => {
+      const receipts = [
+        {
+          id: 'receipt',
+          status: 'POSTED',
+          qualifiedPersonUserId: 'original-witness',
+          lines: [{ id: 'line', medicine: { controlled: true }, acceptedCanonicalUnits: 0 }],
+        },
+        { id: 'other', status: 'POSTED', lines: [{ id: 'other-line' }] },
+      ];
+      const movements = vi.fn().mockResolvedValue([
+        { id: 'movement', idempotencyKey: 'pharmacy-receipt:line:quarantine' },
+        { id: 'other-movement', idempotencyKey: 'pharmacy-receipt:other-line:accepted' },
+      ]);
+      const purchases = vi
+        .fn()
+        .mockResolvedValue([
+          ...(registered ? [{ stockMovementId: 'movement' }] : []),
+          { stockMovementId: 'other-movement' },
+        ]);
+      const db = {
+        pharmacyGoodsReceipt: { findMany: vi.fn().mockResolvedValue(receipts) },
+        pharmacyStockMovement: { findMany: movements },
+        pharmacyControlledRegisterEntry: { findMany: purchases },
+      } as unknown as ScopedDb;
+      const result = await listGoodsReceipts(db, viewerScope);
+      expect(result.map((receipt) => receipt.reversalRequiresWitness)).toEqual([registered, true]);
+      expect(movements).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org_a',
+          branchId: 'branch_a',
+          idempotencyKey: {
+            in: [
+              'pharmacy-receipt:line:accepted',
+              'pharmacy-receipt:line:quarantine',
+              'pharmacy-receipt:other-line:accepted',
+              'pharmacy-receipt:other-line:quarantine',
+            ],
+          },
+        },
+        select: { id: true, idempotencyKey: true },
+      });
+      expect(purchases).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org_a',
+          branchId: 'branch_a',
+          entryKind: 'PURCHASE',
+          stockMovementId: { in: ['movement', 'other-movement'] },
+        },
+        select: { stockMovementId: true },
+      });
+    }
+  );
+
+  it('requires a witness when another actor posted the purchase movements', async () => {
+    const receipts = [
+      {
+        id: 'receipt',
+        status: 'POSTED',
+        lines: [{ id: 'line', medicine: { controlled: true }, acceptedCanonicalUnits: 5 }],
+      },
+    ];
+    const movements = vi.fn(({ where }: { where: Record<string, unknown> }) =>
+      Promise.resolve(
+        [
+          {
+            id: 'movement',
+            actorId: 'original-poster',
+            idempotencyKey: 'pharmacy-receipt:line:accepted',
+          },
+        ].filter((movement) => !('actorId' in where) || where.actorId === movement.actorId)
+      )
+    );
+    const purchases = vi.fn().mockResolvedValue([{ stockMovementId: 'movement' }]);
+    const db = {
+      pharmacyGoodsReceipt: { findMany: vi.fn().mockResolvedValue(receipts) },
+      pharmacyStockMovement: { findMany: movements },
+      pharmacyControlledRegisterEntry: { findMany: purchases },
+    } as unknown as ScopedDb;
+    const result = await listGoodsReceipts(db, viewerScope);
+    expect(result.map((receipt) => receipt.reversalRequiresWitness)).toEqual([true]);
+    expect(purchases).toHaveBeenCalledOnce();
+  });
+});
 
 describe.each([
   ['returns', listPurchaseReturns, 'createdAt'],

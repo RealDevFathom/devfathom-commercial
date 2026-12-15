@@ -85,27 +85,7 @@
   --color-warning: var(--warning);
   --color-warning-foreground: var(--warning-foreground);
 
-  /* --- Canonical numbered scales (utilities: bg-abyss-700, text-brass-500…) --- */
-  --color-abyss-900: var(--abyss-900);
-  --color-abyss-800: var(--abyss-800);
-  --color-abyss-700: var(--abyss-700);
-  --color-abyss-600: var(--abyss-600);
-  --color-abyss-500: var(--abyss-500);
-  --color-abyss-400: var(--abyss-400);
-  --color-abyss-300: var(--abyss-300);
-  --color-abyss-200: var(--abyss-200);
-  --color-abyss-100: var(--abyss-100);
-  --color-brass-700: var(--brass-700);
-  --color-brass-600: var(--brass-600);
-  --color-brass-500: var(--brass-500);
-  --color-brass-400: var(--brass-400);
-  --color-brass-300: var(--brass-300);
-  --color-brass-100: var(--brass-100);
-  --color-paper-white: var(--paper-white);
-  --color-paper-50: var(--paper-50);
-  --color-paper-100: var(--paper-100);
-  --color-paper-200: var(--paper-200);
-  --color-paper-300: var(--paper-300);
+  /* Slate scale kept for the print invoice ledger (print-invoice.tsx). */
   --color-slate-700: var(--slate-700);
   --color-slate-600: var(--slate-600);
   --color-slate-500: var(--slate-500);
@@ -128,18 +108,15 @@
   --color-border-default: var(--border-default);
   --color-border-strong: var(--border-strong);
 
-  /* Brand brass accent (responds to data-accent). Distinct from shadcn
+  /* Brand coral accent (responds to data-accent). Distinct from shadcn
      --accent (a neutral hover wash). */
   --color-accent-brand: var(--accent-brand);
   --color-accent-brand-hover: var(--accent-brand-hover);
-  --color-brass: var(--accent-brand); /* legacy alias → brand accent */
-  --color-seafoam: var(--accent-brand); /* legacy alias */
-  --color-brand: var(--abyss-700);
-  --color-brand-dark: var(--abyss-800);
-  --color-brand-light: var(--abyss-500);
   --color-primary-hover: var(--primary-hover);
 
-  /* Radii — small & architectural (2–16px). Not pill-shaped. */
+  /* Radii — Studio geometry scale, defined once in :root below.
+     rounded-control (3px) is the action/control corner; xs–xl (8–24px) are surfaces. */
+  --radius-control: var(--radius-control);
   --radius-xs: var(--radius-xs);
   --radius-sm: var(--radius-sm);
   --radius-md: var(--radius-md);
@@ -149,11 +126,13 @@
   --radius-3xl: calc(var(--radius-lg) * 1.6);
   --radius-4xl: calc(var(--radius-lg) * 1.8);
 
-  /* Soft, low, warm shadows */
+  /* Soft, near-invisible Studio elevation */
   --shadow-xs: var(--shadow-xs);
   --shadow-sm: var(--shadow-sm);
   --shadow-md: var(--shadow-md);
   --shadow-lg: var(--shadow-lg);
+  --shadow-control: var(--shadow-control);
+  --shadow-control-ink: var(--shadow-control-ink);
 
   /* Motion eases */
   --ease-standard: var(--ease-standard);
@@ -184,245 +163,8 @@
 }
 
 /* ============================================================
-   LIGHT THEME (default) — linen canvas, evergreen navigation
-   ============================================================ */
-:root {
-  /* Numbered scales — single source of truth */
-  --abyss-900: #263128;
-  --abyss-800: #344238;
-  --abyss-700: #465a4b;
-  --abyss-600: #5b6d58;
-  --abyss-500: #74866e;
-  --abyss-400: #9eae95;
-  --abyss-300: #c5d0bd;
-  --abyss-200: #e0e7da;
-  --abyss-100: #eef2ea;
-
-  --brass-700: #82331f;
-  --brass-600: #9e4028;
-  --brass-500: #b14e32;
-  --brass-400: #d27b5d;
-  --brass-300: #e8ad94;
-  --brass-100: #f7dfd5;
-
-  --paper-white: #fffcf6;
-  --paper-50: #f7f1e5;
-  --paper-100: #efe3d2;
-  --paper-200: #e5d3bd;
-  --paper-300: #d8c0a7;
-
-  --ink-900: #263128;
-  --slate-700: #3f443c;
-  --slate-600: #5e6259;
-  --slate-500: #7a7d73;
-  --slate-400: #a6a598;
-  --slate-300: #d8d5cc;
-
-  --green-600: #42624a;
-  --green-100: #cfe0cd;
-  --amber-600: #785217;
-  --amber-100: #f1dfb6;
-  --red-600: #904039;
-  --red-100: #f2d8d4;
-
-  /* Canonical semantic aliases */
-  --surface-page: var(--paper-50);
-  --surface-card: var(--paper-white);
-  --surface-sunken: var(--paper-100);
-  --surface-raised: var(--paper-white);
-  --surface-inverse: var(--abyss-900);
-
-  --text-strong: var(--ink-900);
-  --text-body: var(--slate-700);
-  --text-muted: var(--slate-500);
-  --text-faint: var(--slate-400);
-  --text-inverse: var(--paper-50);
-  --text-on-accent: var(--paper-white);
-  --text-link: var(--abyss-600);
-
-  --border-subtle: var(--paper-200);
-  --border-default: var(--paper-300);
-  --border-strong: var(--slate-400);
-
-  /* Clay signal: reserved for active routes and decisions. */
-  --accent-brand: var(--brass-500);
-  --accent-brand-hover: var(--brass-600);
-  --accent-quiet: var(--brass-100);
-
-  /* shadcn semantic names → mapped to canonical aliases */
-  --background: var(--surface-page);
-  --foreground: var(--text-strong);
-  --card: var(--surface-card);
-  --card-foreground: var(--text-strong);
-  --popover: var(--surface-card);
-  --popover-foreground: var(--text-strong);
-  --primary: var(--abyss-700);
-  --primary-foreground: var(--paper-white);
-  --primary-hover: var(--abyss-800);
-  --primary-quiet: var(--abyss-100);
-  --secondary: var(--paper-100);
-  --secondary-foreground: var(--slate-700);
-  --muted: var(--paper-100);
-  --muted-foreground: var(--slate-500);
-  /* shadcn --accent = neutral hover wash (NOT the brand brass) */
-  --accent: var(--paper-100);
-  --accent-foreground: var(--ink-900);
-
-  --destructive: var(--red-600);
-  --success: var(--green-600);
-  --success-foreground: var(--paper-white);
-  --warning: var(--amber-600);
-  --warning-foreground: var(--paper-white);
-
-  --border: var(--border-subtle);
-  --input: var(--border-subtle);
-  --ring: var(--accent-brand);
-
-  /* Drafting board geometry: deliberate corners, never pill-shaped by default. */
-  --radius-xs: 2px;
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 4px;
-  --radius-xl: 8px;
-  --radius: var(--radius-lg);
-
-  /* Charts — evergreen · stone · clay · green · moss */
-  --chart-1: var(--abyss-700);
-  --chart-2: var(--slate-500);
-  --chart-3: var(--brass-500);
-  --chart-4: var(--green-600);
-  --chart-5: var(--abyss-500);
-
-  --grid-line: rgba(38, 49, 40, 0.04);
-
-  /* Sidebar — fixed evergreen runbook surface (both themes) */
-  --sidebar: var(--abyss-900);
-  --sidebar-foreground: var(--abyss-200);
-  --sidebar-primary: var(--brass-500); /* clay — active accent */
-  --sidebar-primary-foreground: var(--paper-white);
-  --sidebar-accent: var(--abyss-800); /* hover/active background */
-  --sidebar-accent-foreground: var(--paper-white);
-  --sidebar-border: rgba(255, 255, 255, 0.08);
-  --sidebar-ring: var(--brass-500);
-
-  /* Typography */
-  --font-display: var(--font-sans);
-  --font-logo: var(--font-sans);
-  --font-body: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
-
-  /* Editorial display scale for page titles and big operational numbers. */
-  --type-display-xs: 1.375rem; /* 22 */
-  --type-display-sm: 1.75rem; /* 28 */
-  --type-display-md: 2.25rem; /* 36 */
-  --type-display-lg: 2.875rem; /* 46 */
-  --type-display-xl: 3.75rem; /* 60 */
-
-  --leading-tight: 1.08;
-  --leading-snug: 1.22;
-  --leading-normal: 1.5;
-  --leading-relaxed: 1.65;
-  --tracking-tight: -0.02em;
-  --tracking-snug: -0.01em;
-  --tracking-normal: 0;
-  --tracking-wide: 0.04em;
-  --tracking-caps: 0.14em; /* eyebrows */
-
-  /* Crisp lift — enough depth to separate linen from the board. */
-  --shadow-xs: 0 1px 2px rgba(38, 49, 40, 0.05);
-  --shadow-sm: 0 4px 10px -9px rgba(38, 49, 40, 0.28);
-  --shadow-md: 0 12px 26px -22px rgba(38, 49, 40, 0.34);
-  --shadow-lg: 0 20px 50px -34px rgba(38, 49, 40, 0.42);
-
-  /* Motion */
-  --ease-standard: cubic-bezier(0.4, 0.1, 0.2, 1);
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --duration-fast: 120ms;
-  --duration-base: 200ms;
-  --duration-slow: 360ms;
-
-  color-scheme: light;
-}
-
-/* ============================================================
-   DARK THEME — deep evergreen canvas; clay actions stay high-contrast
-   ============================================================ */
-[data-theme='dark'] {
-  --surface-page: #18211b;
-  --surface-card: #212c23;
-  --surface-sunken: #111812;
-  --surface-raised: #2a382d;
-  --surface-inverse: #f7f1e5;
-
-  --text-strong: #f8f3ea;
-  --text-body: #ded8ce;
-  --text-muted: #b4aea3;
-  --text-faint: #7b8277;
-  --text-inverse: #18211b;
-  --text-on-accent: #18211b;
-  --text-link: #e0a37d;
-
-  --border-subtle: #304031;
-  --border-default: #405343;
-  --border-strong: #64755f;
-
-  /* Signal lightens in the dark without turning into decoration. */
-  --accent-brand: #e3926f;
-  --accent-brand-hover: #f1b18f;
-  --accent-quiet: #3e2721;
-
-  --background: var(--surface-page);
-  --foreground: var(--text-strong);
-  --card: var(--surface-card);
-  --card-foreground: var(--text-strong);
-  --popover: var(--surface-card);
-  --popover-foreground: var(--text-strong);
-
-  /* Clay remains dark enough for existing white-label actions. */
-  --primary: #a9462c;
-  --primary-foreground: #fffcf6;
-  --primary-hover: #bd5435;
-  --primary-quiet: #3e2721;
-
-  --secondary: #2a382d;
-  --secondary-foreground: var(--text-strong);
-  --muted: #2a382d;
-  --muted-foreground: #c2bbb0;
-  --accent: #2a382d;
-  --accent-foreground: #f7f1e5;
-
-  --destructive: #f0a89f;
-  --success: #a3c8a6;
-  --success-foreground: #18211b;
-  --warning: #e1bc72;
-  --warning-foreground: #2f2107;
-
-  --border: var(--border-subtle);
-  --input: var(--border-subtle);
-  --ring: var(--accent-brand);
-
-  --chart-1: #dec2a3;
-  --chart-2: #c1cfba;
-  --chart-3: #e3926f;
-  --chart-4: #9bc39e;
-  --chart-5: #82977b;
-
-  --grid-line: rgba(247, 241, 229, 0.05);
-
-  --sidebar: #131b15;
-  --sidebar-foreground: #dbe6d5;
-  --sidebar-primary: #e3926f;
-  --sidebar-primary-foreground: #18211b;
-  --sidebar-accent: #26352a;
-  --sidebar-accent-foreground: #f8f3ea;
-  --sidebar-border: #304031;
-  --sidebar-ring: #e3926f;
-
-  color-scheme: dark;
-}
-
-/* ============================================================
    CONFIGURABLE SURFACE ATTRIBUTES (data-* toggles)
-   data-theme handled above. data-layout / data-icons are
+   data-theme is handled by the Studio :root / [data-theme='dark'] blocks. data-layout / data-icons are
    structural (handled in components).
    ============================================================ */
 
@@ -436,12 +178,8 @@
   font-size: 112.5%; /* 16 → 18 */
 }
 
-/* Accent intensity — "bold" lets clay run a touch warmer/stronger. */
-[data-accent='bold'] {
-  --accent-brand: var(--brass-600);
-  --accent-brand-hover: var(--brass-700);
-  --ring: var(--brass-600);
-}
+/* Accent intensity — "bold" lets the dark-theme coral run a touch warmer.
+   Light theme keeps the contrast-checked Studio coral from :root. */
 [data-theme='dark'][data-accent='bold'] {
   --accent-brand: #e5bf97;
   --accent-brand-hover: #f0d8b5;
@@ -471,11 +209,6 @@
 
   [data-density='compact'] body {
     line-height: 1.55;
-  }
-
-  ::selection {
-    background: var(--brass-300);
-    color: var(--abyss-900);
   }
 
   h1,
@@ -526,7 +259,8 @@
     color: var(--text-muted);
   }
   .eyebrow-accent {
-    color: var(--accent-brand);
+    /* Small labels stay legible even when a tenant supplies a bright brand accent. */
+    color: var(--text-muted);
   }
 
   /* Big stat figure — Oxanium, tabular, tight. */
@@ -919,13 +653,17 @@
 /* ============================================================
    DEVFATHOM STUDIO — spatial operating canvas
    Fog surround · paper workspace · ink structure · coral signal
+   The only :root and [data-theme='dark'] token blocks. Every token,
+   primitive and theme override lives here (DEVFATHOM-STUDIO.md §3).
    ============================================================ */
 :root {
+  --surface-fog: #e8e8e5;
   --surface-page: #f6f6f3;
   --surface-card: #ffffff;
   --surface-sunken: #f1f1ee;
   --surface-raised: #ffffff;
   --surface-inverse: #111110;
+  --overlay-backdrop: rgb(0 0 0 / 45%);
 
   --text-strong: #111110;
   --text-body: #333330;
@@ -942,6 +680,8 @@
   --accent-brand: #bd3f2a;
   --accent-brand-hover: #a5361f;
   --accent-quiet: #fff0ec;
+  --selection-background: #ffb4a8;
+  --selection-foreground: #111110;
 
   --background: var(--surface-page);
   --foreground: var(--text-strong);
@@ -978,6 +718,9 @@
   --sidebar-border: #e9e9e5;
   --sidebar-ring: var(--accent-brand);
 
+  /* Controls (buttons, action links, skip links, keycaps, inline alerts) keep a
+     crisp 3px corner; surfaces use the 8–24px steps (DEVFATHOM-STUDIO.md §3). */
+  --radius-control: 3px;
   --radius-xs: 8px;
   --radius-sm: 12px;
   --radius-md: 16px;
@@ -989,17 +732,68 @@
   --shadow-sm: 0 8px 24px -20px rgba(17, 17, 16, 0.22);
   --shadow-md: 0 18px 42px -30px rgba(17, 17, 16, 0.3);
   --shadow-lg: 0 32px 80px -44px rgba(17, 17, 16, 0.4);
+  /* Lift under filled primary actions: the shared Button and hand-built ink actions. */
+  --shadow-control: 0 6px 14px -8px rgba(12, 29, 48, 0.9);
+  --shadow-control-ink: 0 8px 18px -13px rgba(17, 17, 16, 0.72);
 
   --font-display: var(--font-sans);
   --font-body: 'Instrument Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-logo: var(--font-sans);
+
+  /* State primitives — contrast-checked in DEVFATHOM-STUDIO.md §3 (WHA-309). */
+  --green-600: #42624a;
+  --amber-600: #785217;
+  --red-600: #904039;
+  --destructive: var(--red-600);
+  --success: var(--green-600);
+  --success-foreground: #fffcf6;
+  --warning: var(--amber-600);
+  --warning-foreground: #fffcf6;
+
+  /* Slate scale behind the print-invoice slate-* utilities. */
+  --slate-700: #3f443c;
+  --slate-600: #5e6259;
+  --slate-500: #7a7d73;
+  --slate-400: #a6a598;
+  --slate-300: #d8d5cc;
+
+  --grid-line: rgba(38, 49, 40, 0.04);
+
+  /* Editorial display scale for page titles and big operational numbers. */
+  --type-display-xs: 1.375rem; /* 22 */
+  --type-display-sm: 1.75rem; /* 28 */
+  --type-display-md: 2.25rem; /* 36 */
+  --type-display-lg: 2.875rem; /* 46 */
+  --type-display-xl: 3.75rem; /* 60 */
+
+  --leading-tight: 1.08;
+  --leading-snug: 1.22;
+  --leading-normal: 1.5;
+  --leading-relaxed: 1.65;
+  --tracking-tight: -0.02em;
+  --tracking-snug: -0.01em;
+  --tracking-normal: 0;
+  --tracking-wide: 0.04em;
+  --tracking-caps: 0.14em; /* eyebrows */
+
+  /* Motion */
+  --ease-standard: cubic-bezier(0.4, 0.1, 0.2, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --duration-fast: 120ms;
+  --duration-base: 200ms;
+  --duration-slow: 360ms;
+
+  color-scheme: light;
 }
 
 [data-theme='dark'] {
+  --surface-fog: #111110;
   --surface-page: #1c1c1a;
   --surface-card: #242422;
   --surface-sunken: #181817;
   --surface-raised: #2c2c29;
   --surface-inverse: #f7f7f4;
+  --overlay-backdrop: rgb(0 0 0 / 45%);
   --text-strong: #f7f7f4;
   --text-body: #dfdfda;
   --text-muted: #aaa9a3;
@@ -1008,10 +802,12 @@
   --text-on-accent: #ffffff;
   --border-subtle: #343431;
   --border-default: #44443f;
-  --border-strong: #5e5d57;
+  --border-strong: #807f78;
   --accent-brand: #ff745d;
   --accent-brand-hover: #ff8b78;
   --accent-quiet: #48231d;
+  --selection-background: #71362d;
+  --selection-foreground: #f7f7f4;
   --background: var(--surface-page);
   --foreground: var(--text-strong);
   --card: var(--surface-card);
@@ -1028,31 +824,39 @@
   --accent: #30302d;
   --accent-foreground: #f7f7f4;
   --border: var(--border-subtle);
-  --input: var(--border-default);
+  --input: #7a7971; /* 3.2:1 on raised/card surfaces (WCAG 1.4.11) */
   --ring: var(--accent-brand);
   --sidebar: #242422;
   --sidebar-foreground: #dfdfda;
   --sidebar-accent: #30302d;
   --sidebar-accent-foreground: #f7f7f4;
   --sidebar-border: #343431;
+  --destructive: #f0a89f;
+  --success: #a3c8a6;
+  --success-foreground: #18211b;
+  --warning: #e1bc72;
+  --warning-foreground: #2f2107;
+  --grid-line: rgba(247, 241, 229, 0.05);
+
+  color-scheme: dark;
 }
 
 @layer base {
   body {
     font-family: var(--font-sans);
-    background: #e8e8e5;
+    background: var(--surface-fog);
     color: var(--foreground);
   }
 
   ::selection {
-    background: #ffb4a8;
-    color: #111110;
+    background: var(--selection-background);
+    color: var(--selection-foreground);
   }
 }
 
 @layer components {
   .studio-viewport {
-    background: #e8e8e5;
+    background: var(--surface-fog);
   }
 
   .studio-shell {
@@ -1303,6 +1107,12 @@
   }
 }
 
+/* Pharmacy metadata uses the 12px Studio step, including shared primitives.
+   Portalled pharmacy dialogs carry the same scope class as the route layout. */
+.pharmacy-workspace :is([data-slot='status-pill'], [data-slot='eyebrow']) {
+  font-size: var(--text-xs);
+}
+
 /* Unlayered so these beat Tailwind hover/active transforms on POS controls. */
 .pos-calm [data-slot='button'],
 .pos-calm button {
@@ -1440,9 +1250,12 @@
     background: var(--surface-card);
   }
 
-  .platform-workspace :is(input, select, textarea) {
+  .platform-workspace :is(input, select, textarea, [data-select-field-trigger]) {
+    /* The border-border-default utility wins over this component layer.
+       Give both paths the same field boundary without changing card borders. */
+    --border-default: var(--input);
     min-height: 44px;
-    border-color: var(--border-default);
+    border-color: var(--input);
     border-radius: var(--radius-sm);
     background: var(--surface-card);
     color: var(--text-strong);
@@ -1452,11 +1265,11 @@
       background 180ms var(--ease-out);
   }
 
-  .platform-workspace :is(input, select, textarea):hover {
+  .platform-workspace :is(input, select, textarea, [data-select-field-trigger]):hover {
     border-color: var(--border-strong);
   }
 
-  .platform-workspace :is(input, select, textarea):focus {
+  .platform-workspace :is(input, select, textarea, [data-select-field-trigger]):focus {
     border-color: var(--accent-brand);
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-brand) 14%, transparent);
   }
@@ -1497,33 +1310,6 @@
     background: color-mix(in srgb, var(--surface-sunken) 72%, transparent);
   }
 
-  .platform-workspace .bg-abyss-900 {
-    border-radius: 3px;
-    background: var(--primary);
-    color: var(--primary-foreground);
-    box-shadow: 0 8px 18px -13px rgba(17, 17, 16, 0.72);
-  }
-
-  .platform-workspace .hover\:bg-abyss-800:hover,
-  .platform-workspace .bg-abyss-800 {
-    background: var(--primary-hover);
-    color: var(--primary-foreground);
-  }
-
-  .platform-workspace .border-abyss-900 {
-    border-color: var(--primary);
-  }
-
-  .platform-workspace .text-brass-300,
-  .platform-workspace .text-brass-500,
-  .platform-workspace .text-brass-700 {
-    color: var(--accent-brand);
-  }
-
-  .platform-workspace .bg-brass-100 {
-    background: var(--accent-quiet);
-  }
-
   .platform-workspace button,
   .platform-workspace a {
     -webkit-tap-highlight-color: transparent;
@@ -1552,38 +1338,219 @@
   }
 }
 
-/* Unlayered compatibility bridge for the first platform implementation's
-   palette utilities. Unlayered rules intentionally outrank Tailwind's utility
-   layer so every existing route adopts Studio ink/coral without a brittle
-   route-by-route color rewrite. */
-.platform-workspace .bg-abyss-900 {
-  background-color: var(--primary);
-  color: var(--primary-foreground);
+/* Authentication uses the Studio split recipe and the existing semantic themes. */
+.studio-auth {
+  min-block-size: 100dvh;
+  background: var(--surface-page);
+  color: var(--text-strong);
+}
+.studio-auth-hero {
+  display: none;
+  color: var(--text-on-accent);
+}
+.studio-auth-main {
+  display: flex;
+  min-inline-size: 0;
+  min-block-size: 100dvh;
+  align-items: center;
+  justify-content: center;
+  padding: 40px 24px;
+}
+.studio-auth-link {
+  display: inline-flex;
+  min-block-size: 44px;
+  align-items: center;
+  font-weight: 600;
+  border-radius: var(--radius-xs);
+}
+.studio-auth a:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.studio-auth :is(a, button, input, select):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 4px;
+}
+.studio-auth input:not([type='checkbox']),
+.studio-auth select,
+.studio-auth [data-select-field-trigger] {
+  min-block-size: 48px;
+  inline-size: 100%;
+  min-inline-size: 0;
+  border: 1px solid var(--input);
+  border-radius: var(--radius-sm);
+  background: var(--surface-card);
+  color: var(--text-strong);
+  padding-inline: 16px;
+  font-size: 14px;
+}
+/* Keep reveal space in both masked and revealed states, independent of input type. */
+.studio-auth input[data-password-reveal] {
+  padding-inline-end: 3rem;
+}
+.studio-auth input[type='file'] {
+  padding-block: 12px;
+}
+.studio-auth input[type='checkbox'] {
+  inline-size: 20px;
+  block-size: 20px;
+  accent-color: var(--accent-brand);
+}
+.studio-auth fieldset {
+  min-inline-size: 0;
+}
+.studio-auth label {
+  font-size: 13px;
+  font-weight: 600;
+}
+.studio-auth legend {
+  margin-block-end: 24px;
+  font-weight: 600;
+}
+.studio-auth [data-slot='button'] {
+  min-block-size: 48px;
+  border-radius: var(--radius-sm);
+  box-shadow: none;
+}
+@media (min-width: 1024px) {
+  .studio-auth {
+    display: grid;
+    grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+  }
+  .studio-auth-hero {
+    /* Pinned beside long forms, but never clipped: the hero grows with its
+       content and sticky release at the grid row's end exposes its bottom. */
+    display: flex;
+    position: sticky;
+    inset-block-start: 0;
+    align-self: start;
+    min-block-size: 100dvh;
+    flex-direction: column;
+    padding: 48px 40px;
+  }
+  .studio-auth-main {
+    padding: 64px 48px;
+  }
+  .studio-auth-register {
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  }
+  .studio-auth-register .studio-auth-main {
+    align-items: start;
+  }
+}
+/* DEV-674: sign-in fits one desktop screen. The shell is exactly one viewport
+   tall, the hero compacts to fit it, and the form panel scrolls on its own only
+   when its content is taller than the screen. Registration keeps the long-form
+   sticky layout above; phones keep normal page scrolling. */
+@media (min-width: 1024px) {
+  .studio-auth:not(.studio-auth-register) {
+    block-size: 100dvh;
+  }
+  .studio-auth:not(.studio-auth-register) .studio-auth-hero {
+    block-size: 100dvh;
+    min-block-size: 0;
+    padding-block: clamp(24px, 5dvh, 48px);
+  }
+  .studio-auth:not(.studio-auth-register) .studio-auth-main {
+    block-size: 100dvh;
+    min-block-size: 0;
+    overflow-y: auto;
+    align-items: safe center;
+  }
+}
+@media (min-width: 1024px) and (max-height: 800px) {
+  .studio-auth:not(.studio-auth-register) .studio-auth-main {
+    padding-block: 16px;
+  }
+  .studio-auth:not(.studio-auth-register) .studio-auth-hero [data-sample-extra] {
+    display: none;
+  }
+}
+@media (min-width: 1024px) and (max-height: 680px) {
+  .studio-auth:not(.studio-auth-register) .studio-auth-hero [data-hero-description] {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .studio-auth *,
+  .studio-auth *::before,
+  .studio-auth *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 
-.platform-workspace .bg-abyss-800,
-.platform-workspace .hover\:bg-abyss-800:hover {
-  background-color: var(--primary-hover);
-  color: var(--primary-foreground);
+/*
+ * Keyboard focus is a product-wide accessibility guarantee. Keep this rule
+ * unlayered and after component styles so bespoke controls cannot accidentally
+ * erase the indicator with an `outline-none` utility. Components may add a
+ * ring or change their border as well, but the outline remains the dependable
+ * fallback on tenant, restaurant, terminal, and platform surfaces.
+ */
+:focus-visible {
+  outline: 3px solid var(--ring);
+  outline-offset: 3px;
 }
 
-.platform-workspace .border-abyss-900 {
-  border-color: var(--primary);
+@media (forced-colors: active) {
+  :focus-visible {
+    outline-color: Highlight;
+  }
 }
 
-.platform-workspace .text-abyss-200,
-.platform-workspace .text-abyss-300,
-.platform-workspace .text-paper-50,
-.platform-workspace .text-paper-white {
-  color: var(--primary-foreground);
-}
+/* Reports print in document flow: the screen canvas is viewport-sized and scrollable.
+   Scope this to the report page so receipt/medication-card print layouts stay independent. */
+@media print {
+  body:has([data-report-print])
+    :is(.studio-viewport, .studio-shell, .studio-canvas, .studio-stage) {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    transform: none !important;
+    opacity: 1 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+  }
 
-.platform-workspace .text-brass-300,
-.platform-workspace .text-brass-500,
-.platform-workspace .text-brass-700 {
-  color: var(--accent-brand);
-}
+  body:has([data-report-print]) .studio-viewport > :not(.studio-shell),
+  body:has([data-report-print]) .studio-shell > :not(.studio-canvas),
+  [data-report-print] :is(form:not([data-report-filters]), button, nav) {
+    display: none !important;
+  }
 
-.platform-workspace .bg-brass-100 {
-  background-color: var(--accent-quiet);
+  [data-report-print],
+  [data-report-print] * {
+    color-scheme: light !important;
+    color: CanvasText !important;
+    background-color: Canvas !important;
+    box-shadow: none !important;
+  }
+
+  [data-report-print] :is(section, [data-slot='section-card'], .overflow-x-auto) {
+    overflow: visible !important;
+    max-height: none !important;
+  }
+
+  [data-report-print] table {
+    width: 100% !important;
+    min-width: 0 !important;
+    table-layout: fixed;
+  }
+
+  [data-report-print] :is(th, td) {
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+  }
+
+  [data-report-print] :is(h1, h2, h3) {
+    break-after: avoid;
+  }
+  [data-report-print] [data-slot='stat'] {
+    break-inside: avoid;
+  }
 }

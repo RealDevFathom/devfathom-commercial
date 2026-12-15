@@ -8,12 +8,34 @@ import {
 import { sharedDeploymentUrl, unmetActivationGates } from '@/lib/platform/activation-gates';
 import { PlatformPageHeading, PlatformStatus } from '@/components/platform/platform-ui';
 import { SupportAccessForm } from '@/components/platform/support-access-form';
+import {
+  PharmacyApprovalForm,
+  PharmacyApprovalWithdrawForm,
+} from '@/components/platform/pharmacy-approval-form';
 import { evaluatePharmacyReadiness } from '@/lib/pharmacy/onboarding';
+import {
+  platformApprovalInEffect,
+  readPlatformApprovalChecks,
+} from '@/lib/pharmacy/platform-approval';
+import { pharmacyApprovalChecks } from '@/lib/platform/pharmacy-approval-queue';
+import { StatusPill } from '@/components/ui/status-pill';
+
+const approvalTimeFormat = new Intl.DateTimeFormat('en', {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+  timeZone: 'UTC',
+});
+
+/** DEV-905: the approval time, in UTC so every operator reads the same instant. */
+function formatDateTime(value: Date): string {
+  return `${approvalTimeFormat.format(value)} UTC`;
+}
 import { verticalForModuleKey } from '@/lib/module-catalog';
 import { resolveEntitlementLimit, SOP_TEMPLATES_LIMIT } from '@/lib/entitlement-limits';
 import { withPlatformDb } from '@/lib/tenancy/scoped-db';
 import { requirePlatformRead } from '@/lib/platform/page-access';
 import { ianaTimezoneOptions } from '@/lib/platform/timezones';
+import { isDedicatedProvisioningConfigured } from '@/lib/platform/provisioning-config';
 import {
   ALL_VERTICALS,
   VERTICALS,
@@ -165,8 +187,16 @@ export default async function OrganizationDetailPage({
     ]);
     const pharmacyReadiness =
       organization?.vertical === 'PHARMACY' ? await evaluatePharmacyReadiness(db, id, now) : null;
+    // DEV-905: who approved this pharmacy, for the approval record.
+    const approver = organization?.platformApprovedById
+      ? await db.platformUser.findUnique({
+          where: { id: organization.platformApprovedById },
+          select: { name: true, email: true },
+        })
+      : null;
     return {
       pharmacyReadiness,
+      approver,
       organization,
       modules,
       packages,
@@ -178,6 +208,7 @@ export default async function OrganizationDetailPage({
   });
   if (!data.organization) notFound();
   const organization = data.organization;
+  const dedicatedProvisioningConfigured = isDedicatedProvisioningConfigured();
   const vertical: OrganizationVertical = organization.vertical;
   const verticalDefinition = VERTICALS[vertical];
   const assigned = new Map(organization.modules.map((item) => [item.moduleId, item]));
@@ -453,12 +484,16 @@ export default async function OrganizationDetailPage({
                       },
                       {
                         name: 'branchName',
+                        minLength: 2,
+                        maxLength: 120,
                         label: 'Default branch name',
                         required: true,
                         defaultValue: data.restaurantBranches[0]!.name,
                       },
                       {
                         name: 'address',
+                        minLength: 1,
+                        maxLength: 300,
                         label: 'Branch address',
                         required: true,
                         defaultValue: data.restaurantBranches[0]!.address,
@@ -489,6 +524,8 @@ export default async function OrganizationDetailPage({
                           {
                             name: `${kind.toLowerCase()}PolicyReference`,
                             label: `${title} policy reference`,
+                            minLength: 1,
+                            maxLength: 300,
                             required: true,
                             defaultValue: existing?.policyReference,
                             help: 'Operator-supplied versioned reference; no provider or device is created.',
@@ -573,6 +610,125 @@ export default async function OrganizationDetailPage({
                   ))}
                 </ul>
               </div>
+            ) : null}
+            {/*
+              DEV-905 — the super admin's manual approval of a pharmacy (owner decision,
+              18 Nov). It may be given whatever the pharmacy's state: unmet checks are
+              shown and must be confirmed by name. While it is in effect the standing
+              organization and branch gates do not refuse the pharmacy; per-sale rules
+              still apply. Withdrawing it restores every normal check.
+            */}
+            {vertical === 'PHARMACY' ? (
+              <section
+                className="border-b border-border-subtle p-5"
+                data-pharmacy-approval=""
+                aria-labelledby="pharmacy-approval-title"
+              >
+                {organization.platformApprovedAt ? (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <h3 id="pharmacy-approval-title" className="text-sm font-semibold">
+                        Pharmacy approval
+                      </h3>
+                      <StatusPill
+                        status={
+                          platformApprovalInEffect(organization) ? 'approved' : 'not-in-effect'
+                        }
+                        tone={platformApprovalInEffect(organization) ? 'success' : 'warning'}
+                        label={
+                          platformApprovalInEffect(organization)
+                            ? 'Approved'
+                            : `Approved, not in effect while ${organization.status.toLowerCase()}`
+                        }
+                      />
+                    </div>
+                    <dl
+                      className="mt-3 grid gap-x-6 gap-y-2 text-xs sm:grid-cols-[max-content_minmax(0,1fr)]"
+                      data-pharmacy-approval-record=""
+                    >
+                      <dt className="text-text-muted">Approved by</dt>
+                      <dd className="text-text-body">
+                        {data.approver
+                          ? `${data.approver.name} (${data.approver.email})`
+                          : organization.platformApprovedById}
+                      </dd>
+                      <dt className="text-text-muted">Approved at</dt>
+                      <dd className="text-text-body">
+                        {formatDateTime(organization.platformApprovedAt)}
+                      </dd>
+                      <dt className="text-text-muted">Note</dt>
+                      <dd className="text-text-body">
+                        {organization.platformApprovalNote ?? 'No note'}
+                      </dd>
+                      <dt className="text-text-muted">Checks not met at approval</dt>
+                      <dd className="text-text-body">
+                        {readPlatformApprovalChecks(organization.platformApprovalUnmetChecks)
+                          .length ? (
+                          <ul className="list-disc space-y-1 pl-4">
+                            {readPlatformApprovalChecks(
+                              organization.platformApprovalUnmetChecks
+                            ).map((check) => (
+                              <li key={check.key}>{check.label}</li>
+                            ))}
+                          </ul>
+                        ) : (
+                          'None. Every check had passed.'
+                        )}
+                      </dd>
+                    </dl>
+                    <p className="mt-3 text-xs text-text-muted">
+                      While approved, the organization, regulatory profile, qualified person and
+                      onboarding checks do not stop this pharmacy. Prescription,
+                      controlled-medicine, refund, discount, stock, tax and money rules still apply
+                      to every sale.
+                    </p>
+                    <div className="mt-4 border-t border-border-subtle pt-4">
+                      <PharmacyApprovalWithdrawForm
+                        organizationId={organization.id}
+                        organizationName={organization.displayName}
+                      />
+                    </div>
+                  </>
+                ) : ['ONBOARDING', 'ACTIVE', 'GRACE'].includes(organization.status) ? (
+                  <>
+                    <h3 id="pharmacy-approval-title" className="text-sm font-semibold">
+                      Approve pharmacy
+                    </h3>
+                    <p className="mt-1 text-xs text-text-muted">
+                      {pharmacyApprovalChecks(
+                        organization.id,
+                        activationGates,
+                        data.pharmacyReadiness
+                      ).length
+                        ? 'Approval is a manual decision. You can approve this pharmacy past the checks it does not meet after confirming them.'
+                        : 'Every activation and onboarding check has passed.'}{' '}
+                      {organization.status === 'ONBOARDING'
+                        ? 'Approving makes it active so it can sell.'
+                        : 'Approving lets it keep running if a regulatory or onboarding check stops passing.'}
+                    </p>
+                    <div className="mt-3">
+                      <PharmacyApprovalForm
+                        organizationId={organization.id}
+                        organizationName={organization.displayName}
+                        unmetChecks={pharmacyApprovalChecks(
+                          organization.id,
+                          activationGates,
+                          data.pharmacyReadiness
+                        ).map(({ key, label }) => ({ key, label }))}
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <h3 id="pharmacy-approval-title" className="text-sm font-semibold">
+                      Pharmacy approval
+                    </h3>
+                    <p className="mt-1 text-xs text-text-muted">
+                      A {organization.status.toLowerCase()} pharmacy cannot be approved.
+                    </p>
+                  </>
+                )}
+              </section>
             ) : null}
             {targets.length ? (
               <div className="p-5">
@@ -705,12 +861,16 @@ export default async function OrganizationDetailPage({
                 },
                 {
                   name: 'displayName',
+                  minLength: 1,
+                  maxLength: 500,
                   label: 'Display name',
                   required: true,
                   defaultValue: organization.displayName,
                 },
                 {
                   name: 'legalName',
+                  minLength: 1,
+                  maxLength: 500,
                   label: 'Legal name',
                   required: true,
                   defaultValue: organization.legalName,
@@ -732,9 +892,19 @@ export default async function OrganizationDetailPage({
                   type: 'select',
                   required: true,
                   defaultValue: organization.deploymentMode,
+                  // Mirrors the server guard on organization.update: switching to
+                  // Dedicated needs Vercel provisioning; an org already on
+                  // Dedicated keeps the option so its current value stays valid.
+                  help:
+                    dedicatedProvisioningConfigured || organization.deploymentMode === 'DEDICATED'
+                      ? undefined
+                      : 'Dedicated enterprise is unavailable until Vercel provisioning is configured for this environment.',
                   options: [
                     { label: 'Shared platform', value: 'SHARED' },
-                    { label: 'Dedicated enterprise', value: 'DEDICATED' },
+                    ...(dedicatedProvisioningConfigured ||
+                    organization.deploymentMode === 'DEDICATED'
+                      ? [{ label: 'Dedicated enterprise', value: 'DEDICATED' }]
+                      : []),
                   ],
                 },
                 {
@@ -761,26 +931,42 @@ export default async function OrganizationDetailPage({
                   help: 'Type while the list is open to search IANA timezones.',
                   options: timezoneOptions,
                 },
-                { name: 'locale', label: 'Locale', defaultValue: organization.locale },
-                { name: 'currency', label: 'Currency', defaultValue: organization.currency },
+                {
+                  name: 'locale',
+                  minLength: 2,
+                  maxLength: 20,
+                  label: 'Locale',
+                  defaultValue: organization.locale,
+                },
+                {
+                  name: 'currency',
+                  minLength: 3,
+                  maxLength: 3,
+                  label: 'Currency',
+                  defaultValue: organization.currency,
+                },
                 {
                   name: 'dataResidency',
+                  maxLength: 5000,
                   label: 'Data residency',
                   defaultValue: organization.dataResidency,
                 },
                 {
                   name: 'primaryContactName',
+                  maxLength: 5000,
                   label: 'Primary contact',
                   defaultValue: organization.primaryContactName,
                 },
                 {
                   name: 'primaryContactEmail',
+                  maxLength: 254,
                   label: 'Primary email',
                   type: 'email',
                   defaultValue: organization.primaryContactEmail,
                 },
                 {
                   name: 'notes',
+                  maxLength: 5000,
                   label: 'Operator notes',
                   type: 'textarea',
                   defaultValue: organization.notes,
@@ -962,10 +1148,23 @@ export default async function OrganizationDetailPage({
                     type: 'hidden',
                     defaultValue: organization.id,
                   },
-                  { name: 'key', label: 'Limit key', required: true, placeholder: 'storage_gb' },
+                  {
+                    name: 'key',
+                    minLength: 2,
+                    maxLength: 100,
+                    label: 'Limit key',
+                    required: true,
+                    placeholder: 'storage_gb',
+                  },
                   { name: 'value', label: 'Value', type: 'number', required: true, min: 0 },
-                  { name: 'period', label: 'Period', placeholder: 'month' },
-                  { name: 'source', label: 'Source', defaultValue: 'CONTRACT' },
+                  { name: 'period', maxLength: 5000, label: 'Period', placeholder: 'month' },
+                  {
+                    name: 'source',
+                    minLength: 2,
+                    maxLength: 100,
+                    label: 'Source',
+                    defaultValue: 'CONTRACT',
+                  },
                 ]}
               />
             </div>
@@ -1036,7 +1235,13 @@ export default async function OrganizationDetailPage({
                             value: role.id,
                           })),
                         },
-                        { name: 'title', label: 'Title', defaultValue: user.title },
+                        {
+                          name: 'title',
+                          minLength: 1,
+                          maxLength: 500,
+                          label: 'Title',
+                          defaultValue: user.title,
+                        },
                         {
                           name: 'department',
                           label: 'Department',
@@ -1053,15 +1258,27 @@ export default async function OrganizationDetailPage({
                       compact
                       action="organization.user.password"
                       submitLabel="Reset password"
+                      confirm={`Reset the password for ${user.name} (${user.email}, ${user.role}) in ${organization.displayName}? Their sessions end immediately, they must choose a new password at the next sign-in, and the organization's administrators are notified.`}
                       fields={[
                         { name: 'id', label: 'User', type: 'hidden', defaultValue: user.id },
                         {
                           name: 'password',
+                          minLength: 12,
+                          maxLength: 256,
                           label: 'Temporary password',
                           type: 'password',
                           required: true,
-                          help: 'Minimum 12 characters. Existing sessions are revoked.',
+                          help: 'Minimum 12 characters. One-time only: existing sessions are revoked and the user must set a new password at the next sign-in.',
                         },
+                      ]}
+                    />
+                    <PlatformCommandForm
+                      compact
+                      action="organization.user.approvalauthenticator.reset"
+                      submitLabel="Reset approval authenticator"
+                      confirm={`Reset the approval authenticator for ${user.name} (${user.email}, ${user.role}) in ${organization.displayName}? Their authenticator and recovery codes stop working, they must set up a new authenticator before approving, and the organization's administrators are notified.`}
+                      fields={[
+                        { name: 'id', label: 'User', type: 'hidden', defaultValue: user.id },
                       ]}
                     />
                   </div>
@@ -1081,9 +1298,28 @@ export default async function OrganizationDetailPage({
                     type: 'hidden',
                     defaultValue: organization.id,
                   },
-                  { name: 'key', label: 'Role key', required: true, placeholder: 'delivery-lead' },
-                  { name: 'name', label: 'Role name', required: true },
-                  { name: 'description', label: 'Description', type: 'textarea' },
+                  {
+                    name: 'key',
+                    minLength: 2,
+                    maxLength: 80,
+                    pattern: '[a-z0-9._\\-]+',
+                    label: 'Role key',
+                    required: true,
+                    placeholder: 'delivery-lead',
+                  },
+                  {
+                    name: 'name',
+                    minLength: 1,
+                    maxLength: 500,
+                    label: 'Role name',
+                    required: true,
+                  },
+                  {
+                    name: 'description',
+                    maxLength: 5000,
+                    label: 'Description',
+                    type: 'textarea',
+                  },
                   {
                     name: 'permissions',
                     label: 'Capability rules',
@@ -1114,7 +1350,13 @@ export default async function OrganizationDetailPage({
                       value: user.id,
                     })),
                   },
-                  { name: 'capability', label: 'Capability', required: true },
+                  {
+                    name: 'capability',
+                    minLength: 1,
+                    maxLength: 150,
+                    label: 'Capability',
+                    required: true,
+                  },
                   {
                     name: 'effect',
                     label: 'Effect',
@@ -1123,7 +1365,14 @@ export default async function OrganizationDetailPage({
                     options: ['ALLOW', 'DENY'].map((value) => ({ label: value, value })),
                   },
                   { name: 'expiresAt', label: 'Expires', type: 'datetime-local' },
-                  { name: 'reason', label: 'Reason', type: 'textarea', required: true },
+                  {
+                    name: 'reason',
+                    minLength: 5,
+                    maxLength: 500,
+                    label: 'Reason',
+                    type: 'textarea',
+                    required: true,
+                  },
                 ]}
               />
             </div>
@@ -1162,18 +1411,24 @@ export default async function OrganizationDetailPage({
                               },
                               {
                                 name: 'key',
+                                minLength: 2,
+                                maxLength: 80,
+                                pattern: '[a-z0-9._\\-]+',
                                 label: 'Role key',
                                 required: true,
                                 defaultValue: role.key,
                               },
                               {
                                 name: 'name',
+                                minLength: 1,
+                                maxLength: 500,
                                 label: 'Role name',
                                 required: true,
                                 defaultValue: role.name,
                               },
                               {
                                 name: 'description',
+                                maxLength: 5000,
                                 label: 'Description',
                                 type: 'textarea',
                                 defaultValue: role.description,
@@ -1277,30 +1532,35 @@ export default async function OrganizationDetailPage({
                 },
                 {
                   name: 'logoUrl',
+                  maxLength: 2000,
                   label: 'Logo URL',
                   type: 'url',
                   defaultValue: organization.brand?.logoUrl,
                 },
                 {
                   name: 'markUrl',
+                  maxLength: 2000,
                   label: 'Mark URL',
                   type: 'url',
                   defaultValue: organization.brand?.markUrl,
                 },
                 {
                   name: 'faviconUrl',
+                  maxLength: 2000,
                   label: 'Favicon URL',
                   type: 'url',
                   defaultValue: organization.brand?.faviconUrl,
                 },
                 {
                   name: 'supportEmail',
+                  maxLength: 254,
                   label: 'Support email',
                   type: 'email',
                   defaultValue: organization.brand?.supportEmail,
                 },
                 {
                   name: 'fromName',
+                  maxLength: 5000,
                   label: 'From name',
                   defaultValue: organization.brand?.fromName,
                 },
@@ -1322,29 +1582,36 @@ export default async function OrganizationDetailPage({
                 },
                 {
                   name: 'provider',
+                  minLength: 2,
+                  maxLength: 80,
                   label: 'Provider',
                   required: true,
                   defaultValue: organization.emailSettings?.provider ?? 'PLATFORM',
                 },
                 {
                   name: 'fromName',
+                  maxLength: 5000,
                   label: 'From name',
                   defaultValue: organization.emailSettings?.fromName,
                 },
                 {
                   name: 'fromAddress',
+                  maxLength: 254,
                   label: 'From address',
                   type: 'email',
                   defaultValue: organization.emailSettings?.fromAddress,
                 },
                 {
                   name: 'replyTo',
+                  maxLength: 254,
                   label: 'Reply-to',
                   type: 'email',
                   defaultValue: organization.emailSettings?.replyTo,
                 },
                 {
                   name: 'apiKey',
+                  minLength: 8,
+                  maxLength: 2000,
                   label: 'Provider API key',
                   type: 'password',
                   help: organization.emailSettings?.encryptedApiKey
@@ -1440,11 +1707,21 @@ export default async function OrganizationDetailPage({
                   },
                   {
                     name: 'host',
+                    maxLength: 253,
+                    // The server trims and lowercases before validating.
+                    pattern:
+                      '\\s*(?:[a-zA-Z0-9](?:[a-zA-Z0-9\\-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z]{2,63}\\s*',
                     label: 'Hostname',
                     required: true,
                     placeholder: 'hub.client.com',
                   },
-                  { name: 'kind', label: 'Kind', defaultValue: 'APP' },
+                  {
+                    name: 'kind',
+                    minLength: 2,
+                    maxLength: 30,
+                    label: 'Kind',
+                    defaultValue: 'APP',
+                  },
                   { name: 'isPrimary', label: 'Primary domain', type: 'checkbox' },
                 ]}
               />
@@ -1494,6 +1771,8 @@ export default async function OrganizationDetailPage({
                         },
                         {
                           name: 'name',
+                          minLength: 1,
+                          maxLength: 500,
                           label: 'Name',
                           required: true,
                           defaultValue: connection.name,
@@ -1520,14 +1799,22 @@ export default async function OrganizationDetailPage({
                             value,
                           })),
                         },
-                        { name: 'issuer', label: 'Issuer', defaultValue: connection.issuer },
+                        {
+                          name: 'issuer',
+                          maxLength: 5000,
+                          label: 'Issuer',
+                          defaultValue: connection.issuer,
+                        },
                         {
                           name: 'clientId',
+                          maxLength: 5000,
                           label: 'Client ID',
                           defaultValue: connection.clientId,
                         },
                         {
                           name: 'clientSecret',
+                          minLength: 8,
+                          maxLength: 2000,
                           label: 'Client secret',
                           type: 'password',
                           help: connection.encryptedClientSecret
@@ -1536,23 +1823,27 @@ export default async function OrganizationDetailPage({
                         },
                         {
                           name: 'discoveryUrl',
+                          maxLength: 2000,
                           label: 'Discovery URL',
                           type: 'url',
                           defaultValue: connection.discoveryUrl,
                         },
                         {
                           name: 'ssoUrl',
+                          maxLength: 2000,
                           label: 'SAML SSO URL',
                           type: 'url',
                           defaultValue: connection.ssoUrl,
                         },
                         {
                           name: 'entityId',
+                          maxLength: 5000,
                           label: 'SP entity ID',
                           defaultValue: connection.entityId,
                         },
                         {
                           name: 'certificate',
+                          maxLength: 5000,
                           label: 'IdP certificate',
                           type: 'textarea',
                           defaultValue: connection.certificate,
@@ -1635,7 +1926,13 @@ export default async function OrganizationDetailPage({
                     type: 'hidden',
                     defaultValue: organization.id,
                   },
-                  { name: 'name', label: 'Connection name', required: true },
+                  {
+                    name: 'name',
+                    minLength: 1,
+                    maxLength: 500,
+                    label: 'Connection name',
+                    required: true,
+                  },
                   {
                     name: 'protocol',
                     label: 'Protocol',
@@ -1646,13 +1943,24 @@ export default async function OrganizationDetailPage({
                       { label: 'SAML 2.0', value: 'SAML' },
                     ],
                   },
-                  { name: 'issuer', label: 'Issuer' },
-                  { name: 'clientId', label: 'Client ID' },
-                  { name: 'discoveryUrl', label: 'Discovery URL', type: 'url' },
-                  { name: 'ssoUrl', label: 'SSO URL', type: 'url' },
-                  { name: 'entityId', label: 'Entity ID' },
-                  { name: 'clientSecret', label: 'Client secret', type: 'password' },
-                  { name: 'certificate', label: 'IdP certificate', type: 'textarea' },
+                  { name: 'issuer', maxLength: 5000, label: 'Issuer' },
+                  { name: 'clientId', maxLength: 5000, label: 'Client ID' },
+                  { name: 'discoveryUrl', maxLength: 2000, label: 'Discovery URL', type: 'url' },
+                  { name: 'ssoUrl', maxLength: 2000, label: 'SSO URL', type: 'url' },
+                  { name: 'entityId', maxLength: 5000, label: 'Entity ID' },
+                  {
+                    name: 'clientSecret',
+                    minLength: 8,
+                    maxLength: 2000,
+                    label: 'Client secret',
+                    type: 'password',
+                  },
+                  {
+                    name: 'certificate',
+                    maxLength: 5000,
+                    label: 'IdP certificate',
+                    type: 'textarea',
+                  },
                   { name: 'domains', label: 'Domains', type: 'json', defaultValue: [] },
                   {
                     name: 'status',
@@ -1714,7 +2022,13 @@ export default async function OrganizationDetailPage({
                     type: 'hidden',
                     defaultValue: organization.id,
                   },
-                  { name: 'name', label: 'Token name', required: true },
+                  {
+                    name: 'name',
+                    minLength: 1,
+                    maxLength: 500,
+                    label: 'Token name',
+                    required: true,
+                  },
                   { name: 'expiresAt', label: 'Expires', type: 'datetime-local' },
                 ]}
               />
@@ -1850,30 +2164,50 @@ export default async function OrganizationDetailPage({
                           'DECOMMISSIONED',
                         ].map((value) => ({ label: value, value })),
                       },
-                      { name: 'provider', label: 'Provider', defaultValue: deployment.provider },
+                      {
+                        name: 'provider',
+                        minLength: 2,
+                        maxLength: 80,
+                        label: 'Provider',
+                        defaultValue: deployment.provider,
+                      },
                       {
                         name: 'projectId',
+                        maxLength: 5000,
                         label: 'Project ID',
                         defaultValue: deployment.projectId,
                       },
-                      { name: 'region', label: 'Region', defaultValue: deployment.region },
+                      {
+                        name: 'region',
+                        maxLength: 5000,
+                        label: 'Region',
+                        defaultValue: deployment.region,
+                      },
                       {
                         name: 'url',
+                        maxLength: 2000,
                         label: 'Deployment URL',
                         type: 'url',
                         defaultValue: deployment.url,
                       },
                       {
                         name: 'databaseRef',
+                        maxLength: 5000,
                         label: 'Database reference',
                         defaultValue: deployment.databaseRef,
                       },
                       {
                         name: 'edgeConfigRef',
+                        maxLength: 5000,
                         label: 'Edge config reference',
                         defaultValue: deployment.edgeConfigRef,
                       },
-                      { name: 'version', label: 'Version', defaultValue: deployment.version },
+                      {
+                        name: 'version',
+                        maxLength: 5000,
+                        label: 'Version',
+                        defaultValue: deployment.version,
+                      },
                     ]}
                   />
                 </div>
@@ -1954,12 +2288,12 @@ export default async function OrganizationDetailPage({
         </div>
 
         <aside className="space-y-7">
-          <section className="border border-border-default bg-abyss-900 p-5 text-paper-50">
+          <section className="rounded-control border border-border-default bg-primary p-5 text-primary-foreground shadow-control-ink">
             <p className="font-mono text-[9px] uppercase tracking-[0.16em] text-primary-foreground">
               Audited support
             </p>
             <h2 className="mt-2 font-display text-xl font-semibold">Enter workspace</h2>
-            <p className="mt-2 text-xs leading-5 text-abyss-200">
+            <p className="mt-2 text-xs leading-5 text-primary-foreground">
               Opens a time-boxed session as the tenant administrator. The reason and every action
               are recorded.
             </p>
@@ -2015,7 +2349,7 @@ export default async function OrganizationDetailPage({
           </section>
 
           {organization.status === 'TERMINATED' ? (
-            <section className="border border-destructive bg-red-100 p-5">
+            <section className="border border-destructive bg-destructive/10 p-5">
               <h2 className="text-sm font-semibold text-destructive">Destructive lifecycle</h2>
               <p className="mt-2 text-xs leading-5 text-text-body">
                 Scheduling purge starts the retention window and queues data destruction.
@@ -2027,7 +2361,12 @@ export default async function OrganizationDetailPage({
                   submitLabel="Schedule purge"
                   confirm="Schedule this organization for purge? This begins the retention countdown."
                   fields={[
-                    { name: 'id', label: 'Organization', type: 'hidden', defaultValue: organization.id },
+                    {
+                      name: 'id',
+                      label: 'Organization',
+                      type: 'hidden',
+                      defaultValue: organization.id,
+                    },
                     { name: 'status', label: 'Status', type: 'hidden', defaultValue: 'PURGING' },
                   ]}
                 />

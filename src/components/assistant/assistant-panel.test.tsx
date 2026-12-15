@@ -10,8 +10,12 @@ const fixtures = vi.hoisted(() => ({
   session: vi.fn(),
   messages: [] as UIMessage[],
   reducedMotion: false,
+  pharmacyAccess: vi.fn(),
 }));
 vi.mock('next-auth/react', () => ({ useSession: fixtures.session }));
+vi.mock('@/lib/trpc', () => ({
+  trpc: { pharmacyAccess: { navigation: { useQuery: fixtures.pharmacyAccess } } },
+}));
 vi.mock('motion/react', () => ({ useReducedMotion: () => fixtures.reducedMotion }));
 // Seed tool states while retaining the installed SDK's transport, streaming,
 // status changes, approval continuation, stop and unmount behavior.
@@ -119,7 +123,22 @@ function pendingFetch() {
   return () => signal;
 }
 
+function pharmacyAccess(capabilities: string[], overrides: Record<string, unknown> = {}) {
+  fixtures.pharmacyAccess.mockReturnValue({
+    data: {
+      userId: user.id,
+      organizationId: user.organizationId,
+      capabilities,
+      reportsGranted: capabilities.includes('reports:operational'),
+      ...overrides,
+    },
+    isError: false,
+  });
+}
+
 beforeEach(() => {
+  fixtures.pharmacyAccess.mockReset();
+  fixtures.pharmacyAccess.mockReturnValue({ data: undefined, isError: false });
   fixtures.messages = [];
   fixtures.reducedMotion = false;
   fixtures.session.mockReturnValue({ data: { user }, status: 'authenticated' });
@@ -165,11 +184,110 @@ describe('Ask Fathom context and suggestions', () => {
     expect(screen.queryByText(/Catering/)).not.toBeInTheDocument();
   });
   it('describes the existing Pharmacy report tool only when entitled', () => {
+    pharmacyAccess(['reports:operational']);
     const view = render(panel(entitlement('PHARMACY', ['pharmacy-reports'])));
     expect(screen.getByText(/Report access is checked when you ask/)).toBeVisible();
     view.rerender(panel(entitlement('PHARMACY', [])));
     expect(screen.getByText(/Pharmacy reports are not enabled/)).toBeVisible();
   });
+  it('offers no report prompts to a manager whose reports are only branch-scoped', () => {
+    pharmacyAccess(['reports:operational'], { reportsGranted: false });
+    render(panel(entitlement('PHARMACY', ['pharmacy-reports'])));
+    expect(
+      screen.queryByText(/or pharmacy reports|Report access is checked/)
+    ).not.toBeInTheDocument();
+  });
+  it('gives a cashier stock and return starting points without report promises', () => {
+    pharmacyAccess(['pharmacy:counter']);
+    render(panel(entitlement('PHARMACY', ['pharmacy-counter', 'pharmacy-reports'])));
+    expect(
+      screen.queryByText(/or pharmacy reports|Report access is checked/)
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /sales|expiring|stock/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/No suggested actions/)).not.toBeInTheDocument();
+    for (const name of [
+      'Look up stock at the Counter',
+      'Find a receipt for a return at the Counter',
+    ]) {
+      expect(screen.getByRole('link', { name })).toHaveAttribute('href', '/pharmacy/counter');
+    }
+  });
+  it('closes the panel when following a counter starting point without sending a chat request', () => {
+    pharmacyAccess(['pharmacy:counter']);
+    render(panel(entitlement('PHARMACY', ['pharmacy-counter'])));
+    const link = screen.getByRole('link', { name: 'Look up stock at the Counter' });
+    link.addEventListener('click', (event) => event.preventDefault());
+    fireEvent.click(link);
+    expect(useAssistant.getState().open).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it.each(['EMPLOYEE', 'ADMIN'])(
+    'uses server report access rather than inferring it from the %s role',
+    (role) => {
+      fixtures.session.mockReturnValue({
+        data: { user: { ...user, role } },
+        status: 'authenticated',
+      });
+      pharmacyAccess([]);
+      const view = render(panel(entitlement('PHARMACY', ['pharmacy-reports'])));
+      expect(
+        screen.queryByText(/or pharmacy reports|Report access is checked/)
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: /sales|expiring|stock/i })
+      ).not.toBeInTheDocument();
+      pharmacyAccess(['reports:operational']);
+      view.rerender(panel(entitlement('PHARMACY', ['pharmacy-reports'])));
+      expect(screen.getByRole('button', { name: "What are today's sales?" })).toBeEnabled();
+      expect(screen.getByText(/or pharmacy reports/)).toBeVisible();
+      expect(
+        screen.queryByRole('navigation', { name: 'Counter shortcuts' })
+      ).not.toBeInTheDocument();
+    }
+  );
+  it.each(['pending', 'failed', 'another user', 'another workspace'])(
+    'offers no pharmacy reports or counter shortcuts when access is %s',
+    (state) => {
+      if (state !== 'pending') {
+        pharmacyAccess(['pharmacy:counter', 'reports:operational'], {
+          ...(state === 'another user' ? { userId: 'synthetic-user-b' } : {}),
+          ...(state === 'another workspace' ? { organizationId: 'synthetic-org-b' } : {}),
+        });
+        if (state === 'failed')
+          fixtures.pharmacyAccess.mockReturnValue({
+            ...fixtures.pharmacyAccess(),
+            isError: true,
+          });
+      }
+      render(panel(entitlement('PHARMACY', ['pharmacy-counter', 'pharmacy-reports'])));
+      expect(
+        screen.queryByText(/or pharmacy reports|Report access is checked/)
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: /sales|expiring|stock/i })
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('navigation', { name: 'Counter shortcuts' })
+      ).not.toBeInTheDocument();
+    }
+  );
+  it('requires the counter license even when a cached capability allows counter access', () => {
+    pharmacyAccess(['pharmacy:counter']);
+    const view = render(panel(entitlement('PHARMACY', ['pharmacy-counter'])));
+    expect(screen.getByRole('navigation', { name: 'Counter shortcuts' })).toBeVisible();
+    view.rerender(panel(entitlement('PHARMACY', [])));
+    expect(screen.queryByRole('navigation', { name: 'Counter shortcuts' })).not.toBeInTheDocument();
+  });
+  it.each(['AGENCY', 'RESTAURANT', 'PHARMACY'] as const)(
+    'keys the permission lookup to the current member and tenant in %s',
+    (vertical) => {
+      render(panel(entitlement(vertical, [])));
+      expect(fixtures.pharmacyAccess).toHaveBeenLastCalledWith(
+        { userId: user.id, organizationId: user.organizationId },
+        expect.objectContaining({ enabled: vertical === 'PHARMACY' })
+      );
+    }
+  );
   it.each(['EMPLOYEE', 'HR', 'ADMIN'])(
     'does not infer financial grants from the %s role',
     (role) => {
@@ -179,7 +297,12 @@ describe('Ask Fathom context and suggestions', () => {
       });
       render(panel(entitlement('AGENCY', ['finance'])));
       expect(screen.queryByRole('button', { name: /finance/i })).not.toBeInTheDocument();
-      expect(screen.getByText(/No suggested actions/)).toBeVisible();
+      if (role === 'ADMIN') {
+        expect(screen.queryByText(/No suggested actions/)).not.toBeInTheDocument();
+        expect(screen.getByText(/Type a question below to get started/)).toBeVisible();
+      } else {
+        expect(screen.getByText(/No suggested actions/)).toBeVisible();
+      }
     }
   );
   it.each(['loading', 'unauthenticated'] as const)(
@@ -214,10 +337,103 @@ describe('Ask Fathom context and suggestions', () => {
   });
 });
 
+describe('Ask Fathom initial focus', () => {
+  it('focuses the question box, not the close button, when the panel opens', async () => {
+    render(panel());
+    await waitFor(() => expect(screen.getByLabelText('Your question')).toHaveFocus());
+    expect(screen.getByRole('button', { name: 'Close assistant' })).not.toHaveFocus();
+  });
+});
+
 describe('Ask Fathom request and result states', () => {
+  it('shows setup guidance without retry or provider diagnostics and preserves the question', async () => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ error: "Ask Fathom isn't set up yet, contact support." }, { status: 503 })
+    );
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    render(panel());
+    enter();
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "Ask Fathom isn't set up yet, contact support."
+    );
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Your question')).toHaveValue('Find my notes');
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    fireEvent.keyDown(screen.getByLabelText('Your question'), { key: 'Enter' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls).toEqual([['ASSISTANT_REQUEST_FAILED']]);
+    log.mockRestore();
+  });
+  it.each([
+    [
+      'company switched off',
+      403,
+      'Ask Fathom chat is disabled for your company.',
+      'Ask Fathom chat is off for this organization.',
+      false,
+    ],
+    [
+      'demo workspace',
+      403,
+      'Not available in demo.',
+      'Ask Fathom is not available in demo workspaces.',
+      false,
+    ],
+    [
+      'not set up',
+      503,
+      "Ask Fathom isn't set up yet, contact support.",
+      "Ask Fathom isn't set up yet, contact support.",
+      false,
+    ],
+    [
+      'busy or unavailable',
+      503,
+      'Ask Fathom is currently unavailable. No cached answer was used.',
+      "Ask Fathom can't answer right now.",
+      true,
+    ],
+    [
+      'too many requests',
+      429,
+      'Too many assistant requests.',
+      'Too many questions in a short time.',
+      true,
+    ],
+    ['permission denied', 403, 'Forbidden', 'Permission denied.', false],
+  ])('says why in plain words: %s', async (_name, status, error, sentence, retryable) => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ error, detail: 'PROVIDER_SECRET' }, { status })
+    );
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    render(panel());
+    enter();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(sentence);
+    expect(alert).not.toHaveTextContent('PROVIDER_SECRET');
+    expect(screen.queryByRole('button', { name: 'Try again' }) !== null).toBe(retryable);
+    expect(screen.getByLabelText('Your question')).toHaveValue('Find my notes');
+    expect(log.mock.calls).toEqual([['ASSISTANT_REQUEST_FAILED']]);
+    log.mockRestore();
+  });
+
   it('has no failure alert before a request fails', () => {
     render(panel());
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+  it('offers pharmacy report example questions and hints on an empty send', () => {
+    pharmacyAccess(['reports:operational']);
+    render(panel(entitlement('PHARMACY', ['pharmacy-reports'])));
+    expect(screen.getByRole('button', { name: "What are today's sales?" })).toBeEnabled();
+    expect(
+      screen.getByRole('button', { name: 'Which medicines are expiring soon?' })
+    ).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    fireEvent.keyDown(screen.getByLabelText('Your question'), { key: 'Enter' });
+    expect(screen.getByText('Type a question before sending.')).toBeVisible();
+    expect(fetchMock).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Your question'), { target: { value: 'x' } });
+    expect(screen.queryByText('Type a question before sending.')).not.toBeInTheDocument();
   });
   it('sends an entitled suggestion through the SDK and shows its response', async () => {
     render(panel());
@@ -235,13 +451,14 @@ describe('Ask Fathom request and result states', () => {
     );
     render(panel());
     enter();
-    expect(await screen.findByRole('alert')).toHaveTextContent('currently unavailable');
-    expect(screen.getByRole('alert')).toHaveTextContent('No cached answer was used');
+    expect(await screen.findByRole('alert')).toHaveTextContent("Ask Fathom can't answer right now");
+    expect(screen.getByRole('alert')).toHaveTextContent('if it keeps happening, contact support');
+    expect(screen.getByRole('alert')).not.toHaveTextContent(/action results/i);
     expect(screen.getByRole('button', { name: 'Close assistant' })).toBeEnabled();
     expect(screen.getByRole('textbox')).toBeEnabled();
     expect(screen.getByLabelText('Your question')).toHaveValue('Find my notes');
     expect(screen.queryByText(/synthetic provider diagnostic/)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Review and retry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(screen.getByLabelText('Your question')).toHaveFocus();
     expect(fetchMock).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
@@ -257,7 +474,7 @@ describe('Ask Fathom request and result states', () => {
       expect(await screen.findByRole('alert')).toHaveTextContent('Permission denied');
       expect(screen.getByLabelText('Your question')).toHaveValue('Find my notes');
       expect(screen.getByLabelText('Your question')).toBeDisabled();
-      expect(screen.queryByRole('button', { name: 'Review and retry' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
     }
   );
   it('shows an explicit empty response and retains its question', async () => {
@@ -291,6 +508,32 @@ describe('Ask Fathom request and result states', () => {
     ).toBeVisible();
     expect(screen.queryByText('Done')).not.toBeInTheDocument();
   });
+  it('asks to prepare a resignation proposal and keeps the decision pending for HR', async () => {
+    tool({
+      type: 'tool-reviewResignation',
+      input: { person: 'Alex', decision: 'APPROVED' },
+      state: 'approval-requested',
+      approval: { id: 'approval' },
+    });
+    pendingFetch();
+    render(panel());
+    expect(screen.getByText(/will stay pending until HR/)).toBeVisible();
+    expect(screen.queryByText('APPROVED')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare proposal' }));
+    expect(await screen.findByText('Preparing proposal…')).toBeVisible();
+  });
+
+  it('reports a prepared proposal without claiming a final resignation decision', () => {
+    tool({
+      type: 'tool-reviewResignation',
+      state: 'output-available',
+      output: { status: 'PENDING', proposedDecision: 'DECLINED' },
+    });
+    render(panel());
+    expect(screen.getByText(/HR must finalize the decision/)).toBeVisible();
+    expect(screen.queryByText('Done')).not.toBeInTheDocument();
+  });
+
   it('keeps a failed write visible even beside a successful answer and other tool result', () => {
     tool(
       { state: 'output-error', errorText: 'Synthetic write was denied' },
@@ -336,6 +579,12 @@ describe('Ask Fathom request and result states', () => {
     render(panel(entitlement(vertical, [module])));
     expect(screen.getByText(`Read ${label}`)).toBeVisible();
     expect(screen.queryByText('Done')).not.toBeInTheDocument();
+  });
+  it('lets mixed Urdu/English user text follow the paragraph direction', () => {
+    const text = 'آج کی سیل کتنی ہے؟ Panadol 500mg کے 1,250 units اور PKR 45,300 کی ریفنڈ';
+    fixtures.messages = [{ id: 'u1', role: 'user', parts: [{ type: 'text', text }] }];
+    render(panel());
+    expect(screen.getByText(text)).toHaveAttribute('dir', 'auto');
   });
   it('shows a declined tool as cancelled', () => {
     tool({ state: 'output-denied' });
@@ -419,5 +668,22 @@ describe('Ask Fathom lifecycle and keyboard', () => {
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(await screen.findByText('Synthetic answer')).toBeVisible();
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+  it('ignores Enter while a reply is pending: one request and one user bubble', async () => {
+    pendingFetch();
+    render(panel());
+    const input = screen.getByLabelText('Your question');
+    fireEvent.change(input, { target: { value: 'Find my notes' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(await screen.findByText('Working on your request…')).toBeVisible();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await act(async () => {});
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(
+      screen
+        .getAllByText('Find my notes')
+        .filter((el) => el.tagName === 'P' && el.closest('.bg-primary'))
+    ).toHaveLength(1);
   });
 });

@@ -1,0 +1,44 @@
+{
+  "requestedKind": "PRICE_CONFLICT",
+  "focusedKind": "SHORTAGE",
+  "before": [
+    {
+      "kind": "SHORTAGE",
+      "status": "OPEN",
+      "resolutionNote": null,
+      "expectedMinor": null,
+      "observedMinor": null,
+      "expectedUnits": 100,
+      "observedUnits": 70
+    },
+    {
+      "kind": "PRICE_CONFLICT",
+      "status": "OPEN",
+      "resolutionNote": null,
+      "expectedMinor": 25000,
+      "observedMinor": 24850,
+      "expectedUnits": null,
+      "observedUnits": null
+    }
+  ],
+  "after": [
+    {
+      "kind": "SHORTAGE",
+      "status": "RESOLVED",
+      "resolutionNote": "QA test for PRICE_CONFLICT only. Invoice review recorded.",
+      "expectedMinor": null,
+      "observedMinor": null,
+      "expectedUnits": 100,
+      "observedUnits": 70
+    },
+    {
+      "kind": "PRICE_CONFLICT",
+      "status": "OPEN",
+      "resolutionNote": null,
+      "expectedMinor": 25000,
+      "observedMinor": 24850,
+      "expectedUnits": null,
+      "observedUnits": null
+    }
+  ]
+}

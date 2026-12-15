@@ -1,57 +1,60 @@
 # DevFathom documentation
 
-This directory is the source-backed documentation index for DevFathom Commercial. It describes the current web product, the seller-operated control plane, and the AWS staging operating model. It does not authorize deployment, commercial promises, or capability claims that are not evidenced in the repository.
-
-## Status vocabulary
-
-Use one status on every capability claim:
-
-- **IMPLEMENTED** — present in the current repository and covered by a cited verification or source path.
-- **IN PROGRESS** — an identified implementation workstream is active, but has not yet cleared merge, verification, and deployment gates.
-- **PARTIAL** — some code or design exists, but a production dependency, integration, or release gate remains.
-- **PLANNED** — an accepted design or ADR exists; implementation is not complete.
-- **BLOCKED** — work cannot proceed until a named external decision, credential, environment, or owner action exists.
-- **FUTURE** — intentionally outside the current web scope or roadmap horizon.
-
-“Complete” in an older document is not sufficient evidence for a production claim; the current status ledger wins when documents disagree.
+This is the starting point for all DevFathom documentation. Find the row that describes you and start with the link next to it.
 
 ## Start here
 
-| Audience | Document | Purpose |
-| --- | --- | --- |
-| Everyone | [Technical overview](technical-overview.md) | Product boundaries, architecture, tenancy, and operating model |
-| Developers | [Local setup](LOCAL_SETUP.md) | Local environment and verification |
-| Operators | [AWS staging](ops/aws-staging.md) and [staging runbook](ops/runbook.md) | Current staging operations, migrations, health checks, and rollback |
-| Platform team | [Admin platform handbook](admin-platform/README.md) | Control-plane architecture and runbooks |
-| Product and sales | [Product and commercial pack](product-pack.md) | ICP, positioning, feature status, packaging, and customer lifecycle |
-| Product and engineering | [POS & terminal module PRD](product/modules/pos-terminal.md) | Evidence-linked register, terminal, checkout, and branch-boundary scope |
-| Partners and customers | [Pitch-deck source](pitch-deck.md) | Evidence-safe slide narratives and speaker notes |
-| Release owners | [Living status ledger](status-ledger.md) | Evidence, blockers, owners, and next gates |
-| Documentation owners | [Documentation QA](qa.md) | Link, stale-reference, and consistency checks |
+| You are…                                     | Start with                                  | Then read                                                                                        |
+| -------------------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| A pharmacy owner or manager                  | [Product overview](product/overview.md)     | [Pharmacy guide](product/pharmacy-guide.md)                                                      |
+| A pharmacist or counter staff member         | [Pharmacy guide](product/pharmacy-guide.md) | [Glossary](product/glossary.md)                                                                  |
+| In sales, or running a pilot with a customer | [Product overview](product/overview.md)     | [Pharmacy guide](product/pharmacy-guide.md)                                                      |
+| New to the words we use                      | [Glossary](product/glossary.md)             |                                                                                                  |
+| An engineer or coding agent                  | [Developer handbook](dev/README.md)         | [Local setup](LOCAL_SETUP.md), then [auth and permissions](dev/auth-and-permissions.md)          |
 
-## Module PRDs
+## What is in this folder today
 
-- [Kitchen Display System (KDS)](product/modules/kds.md) — station queue, ticket lifecycle, actions, permissions, and acceptance criteria
+- **[product/overview.md](product/overview.md)**: what DevFathom is and what it does, in plain words.
+- **[product/pharmacy-guide.md](product/pharmacy-guide.md)**: a feature-by-feature guide for pharmacy owners and counter staff, including who is allowed to do what.
+- **[product/glossary.md](product/glossary.md)**: short meanings of the words you will see in the app and in these guides.
+- **[dev/README.md](dev/README.md)**: the developer handbook (architecture, repo map, setup, data model, auth and permissions, branching, migrations and seeds, testing and CI, known issues).
+- Compare the [business guide](features/devfathom-all-features-plain.md) with its [technical edition](features/devfathom-all-features.md), and the [SuperAdmin guide](features/devfathom-superadmin-features-plain.md) with its [technical edition](features/devfathom-superadmin-features.md). Check the snapshot date before relying on feature status.
+- The [CTO handover](handover/README.md) covers infrastructure, access, running costs and security.
 
-## Technical reference
+## Coming next
 
-- Operations and security (AWS staging): [AWS staging](ops/aws-staging.md), [runbook](ops/runbook.md), [environment variables](ops/environment-variables.md), [security overview](ops/security-overview.md)
+These guides are planned but not written yet:
 
-- [Tenant/RLS architecture](admin-platform/architecture-tenancy.md)
-- [Identity and access](admin-platform/identity-access.md)
-- [Platform control desk](admin-platform/control-plane.md)
-- [Platform API inventory](admin-platform/api.md)
-- [Data model](admin-platform/data-model.md)
-- [Entitlements](admin-platform/entitlements.md)
-- [Lifecycle and migration](admin-platform/lifecycle.md)
-- [Operations and jobs](admin-platform/operations.md)
-- [Runbooks](admin-platform/runbooks.md)
-- [Testing and release evidence](admin-platform/testing-release.md)
-- [Security threat model](admin-platform/security-threat-model.md)
-- [Meetings scope](meetings/000-product-scope.md), [join flow](meetings/004-join-flow.md), and [self-hosted meetings ADR](admin-platform/adr/005-self-hosted-meetings.md)
+- **Agency guide**: for agency owners and staff.
+- **Operations and security guides** await CTO approval.
 
-## Working rules
+The historical feature inventories include hotel work. Confirm product availability with the owner before making commitments.
 
-Documentation changes should cite repository paths and line ranges where practical, distinguish current code from decisions, avoid secret values and customer data, and preserve the web-only boundary. AWS staging is the current deployment environment; Azure and Vercel material is historical and must not be used for deployment. No production environment exists yet. Mobile apps are future work; responsive mobile web is part of the current web surface where implemented.
+## Older documents
 
-Last reconciled: 2026-08-08.
+Some older files in this folder describe earlier setups. Deployments go to AWS; see [AWS deployment](deploy/aws.md). Older files are kept for reference only. Do not follow them for new work.
+
+## Rules for people writing these docs
+
+- **Never put usernames, passwords or other login details in any doc.**
+- Use the status vocabulary from the [living status ledger](status-ledger.md) (for example,
+  **IMPLEMENTED**, **IN PROGRESS**, **PARTIAL**, **PLANNED**, **BLOCKED** and **FUTURE**) when making
+  feature-status claims. "Complete" in an older document is not enough evidence; if another document
+  disagrees, the current status ledger wins until the documents are reconciled.
+- Take screenshots only from the demo pharmacy and the demo admin account on the test system, never from a real customer's account.
+- If you are not sure something is true, write `TODO(confirm)` next to it rather than guessing.
+- Content about DRAP rules and the controlled-drugs register stays marked **DRAFT – pending legal review** until a pharmacist or legal reviewer has checked it.
+- TODO(confirm): which languages the customer guides should also be written in (for example Urdu or Roman Urdu).
+
+## Existing technical and product references
+
+These documents already existed before this guide set and are still useful:
+
+- [Technical overview](technical-overview.md) (**outdated**: describes the retired Azure setup; see [dev/architecture.md](dev/architecture.md)) and [Local setup](LOCAL_SETUP.md)
+- [Admin platform handbook](admin-platform/README.md), including [tenancy/RLS](admin-platform/architecture-tenancy.md), [identity and access](admin-platform/identity-access.md), [data model](admin-platform/data-model.md), [entitlements](admin-platform/entitlements.md), [runbooks](admin-platform/runbooks.md) and the [security threat model](admin-platform/security-threat-model.md)
+- Restaurant owners, managers and cashiers can start with the [restaurant guide](product/restaurant-guide.md) and [restaurant glossary](product/restaurant-glossary.md).
+- [Product and commercial pack](product-pack.md), [pitch-deck source](pitch-deck.md) and the [living status ledger](status-ledger.md)
+- Module PRDs: [POS & terminal](product/modules/pos-terminal.md), [Kitchen Display System](product/modules/kds.md)
+- [Documentation QA](qa.md)
+- [AWS deployment](deploy/aws.md)
+- For CTO review, see the draft [AWS staging overview](ops/aws-staging.md), [runbook](ops/runbook.md), [environment variables](ops/environment-variables.md) and [security overview](ops/security-overview.md). The infrastructure hold remains in effect.

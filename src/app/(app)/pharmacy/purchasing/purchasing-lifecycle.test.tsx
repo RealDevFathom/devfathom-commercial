@@ -15,6 +15,26 @@ vi.mock('server-only', () => ({}));
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: mocks.resolveTenantActor }));
 vi.mock('@/server/trpc', () => ({ createTRPCContext: mocks.createTRPCContext }));
 vi.mock('@/lib/entitlements', () => ({ hasModule: mocks.hasModule }));
+// DEV-753: the owner policy router, at its default (checks on, not the owner).
+vi.mock('@/server/routers/pharmacy-supplier-compliance', () => ({
+  pharmacySupplierComplianceRouter: {
+    createCaller: () => ({
+      policy: async () => ({
+        policy: {
+          checksEnabled: true,
+          version: 0,
+          source: 'DEFAULT',
+          updatedAt: null,
+          updatedByName: null,
+        },
+        canManage: false,
+        warningVersion: 'supplier-compliance-off@1',
+      }),
+      history: async () => [],
+      skips: async () => [],
+    }),
+  },
+}));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 vi.mock('next/navigation', () => ({ redirect: vi.fn(), useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock('@/server/routers/pharmacy-purchasing', () => ({
@@ -37,10 +57,20 @@ function contextStub(enabledModules = ['pharmacy-procurement']) {
     organization: actor.organization,
     entitlements: { organizationId: 'org-1', enabledModules },
     db: {
+      organization: {
+        findFirst: vi.fn().mockResolvedValue({ requireApprovalAuthenticator: false }),
+      },
       user: {
         findUnique: vi.fn().mockResolvedValue({
           organizationRole: {
-            permissions: [{ capability: 'pharmacy.procurement', effect: 'ALLOW' }],
+            permissions: [
+              { capability: 'pharmacy.procurement', effect: 'ALLOW' },
+              // PR J: approving and sending is its own permission (Manager, Owner).
+              { capability: 'pharmacy:procurement-approve', effect: 'ALLOW' },
+              // PR J: the returns board books debit notes and credits, so it
+              // needs financial report access as well (Manager + Finance).
+              { capability: 'reports:financial', effect: 'ALLOW' },
+            ],
           },
           permissionOverrides: [],
         }),
@@ -70,6 +100,7 @@ const licensedSupplier = {
     expiresAt: new Date('2027-01-01T00:00:00.000Z'),
     evidenceUri: null,
     verified: true,
+    recordedByUserId: null,
     superseded: false,
     daysToExpiry: 300,
   },
@@ -134,6 +165,9 @@ const workspace = {
   ],
   suppliers: [licensedSupplier, lapsedSupplier],
   approvers: [{ id: 'user-2', name: 'Bilal', email: 'bilal@example.test' }],
+  procurementApprovers: [
+    { id: 'user-2', name: 'Bilal', email: 'bilal@example.test', branchIds: ['branch-1'] },
+  ],
 };
 
 function callerStub(overrides: Record<string, unknown> = {}) {
@@ -144,7 +178,9 @@ function callerStub(overrides: Record<string, unknown> = {}) {
     purchaseOrders: vi.fn().mockResolvedValue([]),
     goodsReceipts: vi.fn().mockResolvedValue([]),
     receivingExceptionQueue: vi.fn().mockResolvedValue([]),
+    receiptDebitNotes: vi.fn().mockResolvedValue([]),
     purchaseReturns: vi.fn().mockResolvedValue([]),
+    legacySupplierDispatches: vi.fn().mockResolvedValue(null),
     returnableLots: vi.fn().mockResolvedValue([]),
     supplierCredits: vi.fn().mockResolvedValue([]),
     receivedAgainstOrder: vi.fn().mockResolvedValue({}),
@@ -169,6 +205,163 @@ beforeEach(() => {
 });
 
 const params = (query: Record<string, string> = {}) => Promise.resolve(query);
+
+it.each([0, 1_800])(
+  'reconciles supplier identities only for positive input-tax claims (tax basis points: %s)',
+  async (taxBps) => {
+    const receipt = {
+      id: 'gr-tax',
+      reference: 'GR-TAX',
+      status: 'POSTED',
+      supplier: licensedSupplier,
+      supplierInvoiceRef: 'INV-TAX',
+      receivedAt: new Date('2026-09-01'),
+      distributorNtn: null,
+      distributorStrn: '  ',
+      lines: [
+        {
+          receivedPacks: 10,
+          invoicedPricePerPackMinor: 1_000,
+          discountBps: 1_000,
+          taxBps,
+          taxCreditable: true,
+        },
+      ],
+      exceptions: [],
+    };
+    mocks.createCaller.mockReturnValue(
+      callerStub({ goodsReceipts: vi.fn().mockResolvedValue([receipt]) })
+    );
+
+    render(await ReceivingPage({ searchParams: params() }));
+    const report = within(
+      screen
+        .getByRole('heading', { name: 'Purchase bill reconciliation' })
+        .closest('[data-slot="section-card"]')! as HTMLElement
+    );
+
+    if (taxBps > 0) {
+      const row = report.getByRole('listitem');
+      const supplier = within(row).getByText('Karachi Distributors');
+      const references = within(row).getByText('GR-TAX · invoice INV-TAX');
+      expect(supplier).toBeVisible();
+      expect(references).toBeVisible();
+      expect(
+        supplier.compareDocumentPosition(references) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
+      expect(references).toHaveClass('text-text-muted');
+      expect(row).toHaveTextContent(/Missing NTN and STRN · claim.*16\.20/);
+    } else {
+      expect(report.queryByRole('list')).not.toBeInTheDocument();
+      expect(report.queryByText(/Missing NTN and STRN/)).not.toBeInTheDocument();
+      expect(
+        report.getByText('No bills with a positive input-tax claim are missing NTN or STRN.')
+      ).toBeVisible();
+    }
+  }
+);
+
+it('says no bills to check, not all-clear, when nothing was received (DEV-522)', async () => {
+  mocks.createCaller.mockReturnValue(callerStub({ goodsReceipts: vi.fn().mockResolvedValue([]) }));
+  render(await ReceivingPage({ searchParams: params() }));
+  const report = within(
+    screen
+      .getByRole('heading', { name: 'Purchase bill reconciliation' })
+      .closest('[data-slot="section-card"]')! as HTMLElement
+  );
+  expect(report.getByText(/^No bills to check\./)).toBeVisible();
+  expect(report.queryByText(/missing NTN or STRN/)).not.toBeInTheDocument();
+});
+
+it.each([undefined, 'req-other', 'req-source'])(
+  'shows a draft quote ranking from its own requisition with req=%s',
+  async (selectedRequisition) => {
+    const requisition = (id: string, medicine: string) => ({
+      id,
+      reference: id,
+      status: 'SUBMITTED',
+      createdAt: new Date('2026-10-01T00:00:00.000Z'),
+      lines: [
+        {
+          id: `${id}-line`,
+          medicine: { productName: medicine },
+          quantityPacks: 10,
+          canonicalUnitsPerPack: 10,
+          canonicalUnits: 100,
+        },
+      ],
+      quotes: [],
+      purchaseOrders: [],
+    });
+    const compareQuotes = vi.fn().mockImplementation(async ({ requisitionLineId }) => ({
+      ranking:
+        requisitionLineId === 'req-source-line'
+          ? [
+              {
+                quoteId: 'quote-source',
+                rank: 2,
+              },
+              { quoteId: 'quote-better', rank: 1 },
+            ].map((row) => ({
+              ...row,
+              supplierId: 'sup-ok',
+              supplierName: 'Karachi Distributors',
+              comparable: true,
+              pricePerPackMinor: 1000,
+              effectiveUnitCostMicroMinor: 100_000_000,
+              effectiveSellableUnitCostMicroMinor: 100_000_000,
+              forecastSellThroughPacks: 10,
+              atRiskBonusPacks: 0,
+              packsForRequirement: 10,
+              bonusPacks: 0,
+              moqPacks: 1,
+              leadTimeDays: 2,
+              minimumExpiryDays: 365,
+              reasons: ['Lead time 2 days; shortest shelf life offered 365 days.'],
+            }))
+          : [],
+    }));
+    mocks.createCaller.mockReturnValue(
+      callerStub({
+        requisitions: vi
+          .fn()
+          .mockResolvedValue([
+            requisition('req-source', 'Source medicine'),
+            requisition('req-other', 'Other medicine'),
+          ]),
+        purchaseOrders: vi.fn().mockResolvedValue([
+          {
+            id: 'po-quote',
+            reference: 'PO-QUOTE',
+            status: 'DRAFT',
+            quoteId: 'quote-source',
+            supplier: { name: 'Karachi Distributors' },
+            requisition: { id: 'req-source', reference: 'req-source' },
+            createdByUserId: 'user-9',
+            lines: [],
+            approvals: [],
+            goodsReceipts: [],
+          },
+        ]),
+        compareQuotes,
+      })
+    );
+    render(
+      await OrdersPage({
+        searchParams: params({
+          po: 'po-quote',
+          ...(selectedRequisition ? { req: selectedRequisition } : {}),
+        }),
+      })
+    );
+    expect(screen.getByText('Current distributor ranking for this draft')).toBeVisible();
+    expect(screen.getByText(/Source medicine: selected quote ranked #2 of 2/)).toBeVisible();
+    expect(screen.queryByText(/Other medicine: selected quote ranked/)).not.toBeInTheDocument();
+    expect(
+      compareQuotes.mock.calls.filter(([input]) => input.requisitionLineId === 'req-source-line')
+    ).toHaveLength(1);
+  }
+);
 
 it('review: submitted order success remains visible after refreshed status removes the submitting form', async () => {
   const order = {
@@ -406,7 +599,7 @@ it('makes Receiving Reverse a distinct operation after a confirmed Post', async 
     exceptions: [],
   };
   const list = vi.fn().mockResolvedValue([receipt]);
-  const post = vi.fn().mockResolvedValue({});
+  const post = vi.fn().mockResolvedValue({ lines: [{ recallReference: 'SYNTH-RECALL' }] });
   const reverse = vi.fn().mockResolvedValue({});
   mocks.createCaller.mockReturnValue(
     callerStub({ goodsReceipts: list, postGoodsReceipt: post, reverseGoodsReceipt: reverse })
@@ -422,6 +615,10 @@ it('makes Receiving Reverse a distinct operation after a confirmed Post', async 
   const reverseButton = screen.getByRole('button', { name: 'Reverse posting' });
   expect(reverseButton).toBeEnabled();
   expect(screen.getByRole('status')).toHaveTextContent('posted');
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'open DRAP recall was quarantined (SYNTH-RECALL)'
+  );
+  expect(screen.getByRole('status')).not.toHaveTextContent('saleable');
   expect(reverse).not.toHaveBeenCalled();
   fireEvent.change(screen.getByLabelText(/Why is this being reversed/), {
     target: { value: 'Invoice correction' },
@@ -462,6 +659,7 @@ it('keeps Returns success and sibling credit draft when Submit becomes Dispatch'
   list.mockResolvedValue([{ ...row, status: 'SUBMITTED' }]);
   view.rerender(await ReturnsPage({ searchParams: params({ return: 'ret-1' }) }));
   expect(screen.getByRole('button', { name: 'Dispatch to supplier' })).toBeEnabled();
+  expect(screen.queryByLabelText('Witness PIN or approval code')).toBeNull();
   const outcome = screen.getByRole('link', { name: 'View saved record' }).parentElement!;
   expect(within(outcome).getByRole('status')).toHaveTextContent(
     /^Return submitted\. The quantity is reserved and can no longer be sold\. Check the updated record before starting another change\.$/
@@ -476,6 +674,227 @@ it('keeps Returns success and sibling credit draft when Submit becomes Dispatch'
   expect([draft.selectionStart, draft.selectionEnd]).toEqual([1, 5]);
   expect(write).toHaveBeenCalledOnce();
 });
+
+it('keeps historical stock read-only until the owner opens its witnessed action', async () => {
+  const dispatch = vi.fn();
+  const historical = {
+    lineId: 'line-old',
+    purchaseReturnId: 'old-return',
+    batch: 'BATCH-29',
+    quantity: 30,
+    supplier: 'Sindh Supplies',
+    dispatchedAt: new Date('2026-09-03T11:47:00Z'),
+    sender: 'Ayesha Khan',
+  };
+  mocks.createCaller.mockReturnValue(
+    callerStub({
+      legacySupplierDispatches: vi.fn().mockResolvedValue({ rows: [historical], next: null }),
+      dispatchPurchaseReturn: dispatch,
+    })
+  );
+  render(await ReturnsPage({ searchParams: params({}) }));
+  expect(
+    screen.getByRole('heading', {
+      name: 'Controlled stock sent back to a supplier before the register recorded returns',
+    })
+  ).toBeVisible();
+  expect(screen.getByText('Batch BATCH-29 · 30 units · Sindh Supplies')).toBeVisible();
+  expect(screen.getByText(/Sent by Ayesha Khan on/)).toBeVisible();
+  expect(screen.getByRole('link', { name: 'Review late entry' })).toHaveAttribute(
+    'href',
+    expect.stringContaining('legacyLine=line-old')
+  );
+  expect(screen.queryByRole('button', { name: 'Record late entry' })).toBeNull();
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+const controlledReturn = {
+  id: 'controlled-return',
+  reference: 'RET-controlled',
+  status: 'SUBMITTED',
+  kind: 'PURCHASE_RETURN',
+  supplier: licensedSupplier,
+  createdAt: new Date('2026-09-01'),
+  debitNotes: [],
+  lines: [
+    {
+      id: 'line',
+      lot: {
+        batch: {
+          medicine: { productName: 'Controlled medicine', controlled: true },
+          batchNumber: 'B1',
+          expiresAt: new Date('2027-06-01'),
+        },
+      },
+      location: { name: 'Shelf' },
+      quantityUnits: 80,
+      expectedCreditMinor: 80000,
+      reason: 'Return',
+      windowState: 'OPEN',
+      daysToWindowEnd: 20,
+    },
+  ],
+};
+
+it.each([
+  [true, 'Witness approval code'],
+  [false, 'Witness PIN'],
+] as const)(
+  'requires an independent witness in the configured mode (%s)',
+  async (required, label) => {
+    const ctx = contextStub();
+    const witness = {
+      id: 'staff-w',
+      displayName: 'Witness pharmacist',
+      user: { ...actor.session.user, id: 'user-w', status: 'ACTIVE' },
+    };
+    ctx.db.user.findUnique.mockResolvedValue({
+      organizationRole: {
+        permissions: [
+          { capability: 'pharmacy.procurement', effect: 'ALLOW' },
+          { capability: 'reports:financial', effect: 'ALLOW' },
+          { capability: 'pharmacy:dispense', effect: 'ALLOW' },
+        ],
+      },
+      permissionOverrides: [],
+    });
+    mocks.createTRPCContext.mockResolvedValue({
+      ...ctx,
+      db: {
+        ...ctx.db,
+        organization: {
+          findFirst: vi.fn().mockResolvedValue({ requireApprovalAuthenticator: required }),
+        },
+        restaurantStaffProfile: { findMany: vi.fn().mockResolvedValue([witness]) },
+      },
+    });
+    const row = controlledReturn;
+    const dispatch = vi.fn().mockResolvedValue({});
+    mocks.createCaller.mockReturnValue(
+      callerStub({
+        purchaseReturns: vi.fn().mockResolvedValue([row]),
+        dispatchPurchaseReturn: dispatch,
+      })
+    );
+    render(await ReturnsPage({ searchParams: params({ return: row.id }) }));
+    const select = screen.getByRole('combobox', { name: /Dispatch witness/ });
+    const witnessOption = within(select).getByRole<HTMLOptionElement>('option', {
+      name: /^Witness pharmacist$/,
+    });
+    const secret = screen.getByLabelText(label, { exact: true });
+    expect(secret).toHaveAttribute('type', 'password');
+    expect(secret).toBeRequired();
+    fireEvent.change(select, { target: { value: witnessOption.value } });
+    fireEvent.change(secret, { target: { value: '123456' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Dispatch to supplier' }));
+    });
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        purchaseReturnId: row.id,
+        controlledWitness: { staffProfileId: 'staff-w', pin: '123456' },
+      })
+    );
+  }
+);
+
+it.each(['late', 'solo'] as const)(
+  'asks only for the confirming pharmacist’s own approval and reason for %s',
+  async (mode) => {
+    const late = mode === 'late';
+    const ctx = contextStub();
+    ctx.db.user.findUnique.mockResolvedValue({
+      organizationRole: {
+        permissions: [
+          { capability: 'pharmacy.procurement', effect: 'ALLOW' },
+          { capability: 'reports:financial', effect: 'ALLOW' },
+          ...(late ? [] : [{ capability: 'pharmacy:dispense', effect: 'ALLOW' }]),
+        ],
+      },
+      permissionOverrides: [],
+    });
+    const self = {
+      id: 'staff-self',
+      displayName: 'Owner pharmacist',
+      user: { ...actor.session.user, status: 'ACTIVE' },
+    };
+    mocks.createTRPCContext.mockResolvedValue({
+      ...ctx,
+      db: {
+        ...ctx.db,
+        user: { ...ctx.db.user, findMany: vi.fn().mockResolvedValue([]) },
+        organization: {
+          findFirst: vi.fn().mockResolvedValue({ requireApprovalAuthenticator: late }),
+        },
+        restaurantStaffProfile: {
+          findMany: vi
+            .fn()
+            .mockImplementation(async ({ where }) =>
+              typeof where.userId === 'string' ? [self] : []
+            ),
+        },
+      },
+    });
+    const dispatch = vi.fn().mockResolvedValue({});
+    mocks.createCaller.mockReturnValue(
+      callerStub({
+        dispatchPurchaseReturn: dispatch,
+        purchaseReturns: vi.fn().mockResolvedValue(late ? [] : [controlledReturn]),
+        legacySupplierDispatches: vi.fn().mockResolvedValue(
+          late
+            ? {
+                rows: [
+                  {
+                    lineId: 'old-line',
+                    purchaseReturnId: 'old-doc',
+                    batch: 'Old',
+                    quantity: 30,
+                    supplier: 'Supplier',
+                    dispatchedAt: new Date('2026-09-03'),
+                    sender: 'Original sender',
+                  },
+                ],
+                next: null,
+              }
+            : null
+        ),
+      })
+    );
+    render(
+      await ReturnsPage({
+        searchParams: params(late ? { legacyLine: 'old-line' } : { return: controlledReturn.id }),
+      })
+    );
+    expect(screen.queryByRole('combobox', { name: 'Dispatch witness' })).toBeNull();
+    expect(
+      screen.getByText(late ? 'Recorded late, no witness' : 'No second person available', {
+        exact: true,
+      })
+    ).toBeVisible();
+    const secret = screen.getByLabelText(late ? 'Your approval code' : 'Your PIN', { exact: true });
+    expect(secret).toHaveAttribute('type', 'password');
+    expect(secret).toBeRequired();
+    const why = screen.getByLabelText(
+      late ? 'Reason for recording late' : 'Reason for sending without a second person'
+    );
+    expect(why).toBeRequired();
+    fireEvent.change(why, { target: { value: 'Document checked at the pharmacy' } });
+    fireEvent.change(secret, { target: { value: '123456' } });
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: late ? 'Record late entry' : 'Dispatch to supplier' })
+      );
+    });
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        purchaseReturnId: late ? 'old-doc' : controlledReturn.id,
+        ...(late ? { recordLateLineId: 'old-line' } : {}),
+        controlledWitness: { staffProfileId: 'staff-self', pin: '123456' },
+        approvalReason: 'Document checked at the pharmacy',
+      })
+    );
+  }
+);
 
 it('review: same allocation cannot repeat through the credit and debit-note forms after uncertain outcome', async () => {
   const note = {
@@ -766,3 +1185,149 @@ it.each(['pending', 'uncertain'] as const)(
       });
   }
 );
+
+it('collects a fresh independent witness when reversing a controlled receipt', async () => {
+  const receipt = {
+    id: 'gr-controlled',
+    reference: 'GR-CD',
+    status: 'POSTED',
+    supplier: licensedSupplier,
+    supplierInvoiceRef: 'INV-CD',
+    supplierInvoiceDate: new Date('2026-09-01'),
+    receivedAt: new Date('2026-09-01'),
+    qualifiedPersonUserId: 'old-witness',
+    reversalRequiresWitness: true,
+    lines: [],
+    exceptions: [],
+  };
+  const reverse = vi.fn().mockResolvedValue({});
+  const postingWitnesses = vi.fn().mockResolvedValue([]);
+  const reversalWitnesses = vi
+    .fn()
+    .mockResolvedValue([{ id: 'fresh-staff', name: 'Fresh pharmacist' }]);
+  mocks.createCaller.mockReturnValue(
+    callerStub({
+      goodsReceipts: vi.fn().mockResolvedValue([receipt]),
+      reverseGoodsReceipt: reverse,
+      controlledWitnesses: postingWitnesses,
+      controlledReversalWitnesses: reversalWitnesses,
+    })
+  );
+  vi.stubGlobal('window', { document, location: { origin: 'https://workspace.test' } });
+  render(await ReceivingPage({ searchParams: params({ receipt: receipt.id }) }));
+  // Reversal must not reuse the posting query, which only offers the original qualified person.
+  expect(reversalWitnesses).toHaveBeenCalledWith(
+    expect.objectContaining({ goodsReceiptId: receipt.id })
+  );
+  expect(postingWitnesses).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText(/Why is this being reversed/), {
+    target: { value: 'Wrong consignment' },
+  });
+  const witnessPicker = screen.getByRole('combobox', { name: /^Reversal witness$/ });
+  const witnessOption = within(witnessPicker).getByRole<HTMLOptionElement>('option', {
+    name: /^Fresh pharmacist$/,
+  });
+  fireEvent.change(witnessPicker, { target: { value: witnessOption.value } });
+  fireEvent.change(screen.getByLabelText('PIN'), { target: { value: '1234' } });
+  expect(screen.getByLabelText('PIN')).toHaveAttribute('type', 'password');
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Reverse posting' }));
+  });
+  expect(reverse).toHaveBeenCalledWith(
+    expect.objectContaining({
+      goodsReceiptId: receipt.id,
+      reason: 'Wrong consignment',
+      controlledWitness: { staffProfileId: 'fresh-staff', pin: '1234' },
+    })
+  );
+});
+
+it('keeps controlled reversal disabled when witness choices fail to load', async () => {
+  mocks.createCaller.mockReturnValue(
+    callerStub({
+      goodsReceipts: vi.fn().mockResolvedValue([
+        {
+          id: 'gr-controlled',
+          reference: 'GR-CD',
+          status: 'POSTED',
+          supplier: licensedSupplier,
+          supplierInvoiceRef: 'INV-CD',
+          supplierInvoiceDate: new Date('2026-09-01'),
+          receivedAt: new Date('2026-09-01'),
+          qualifiedPersonUserId: 'old-witness',
+          reversalRequiresWitness: true,
+          lines: [],
+          exceptions: [],
+        },
+      ]),
+      controlledReversalWitnesses: vi.fn().mockRejectedValue(new Error('FORBIDDEN')),
+    })
+  );
+  render(await ReceivingPage({ searchParams: params({ receipt: 'gr-controlled' }) }));
+  expect(screen.getByRole('button', { name: 'Reverse posting' })).toBeDisabled();
+  expect(screen.getByText(/Witness choices could not load/)).toBeVisible();
+});
+
+it('allows a wholly quarantined controlled receipt to reverse without safety witness access', async () => {
+  const receipt = {
+    id: 'gr-quarantined',
+    reference: 'GR-Q',
+    status: 'POSTED',
+    supplier: licensedSupplier,
+    supplierInvoiceRef: 'INV-Q',
+    supplierInvoiceDate: new Date('2026-09-01'),
+    receivedAt: new Date('2026-09-01'),
+    qualifiedPersonUserId: 'original-witness',
+    reversalRequiresWitness: false,
+    lines: [
+      {
+        id: 'quarantined-line',
+        medicine: { productName: 'Controlled medicine', controlled: true },
+        unitCostMinor: 100,
+        batchNumber: 'BATCH-Q',
+        printedExpiry: new Date('2027-09-01'),
+        expiryPrecision: 'DAY',
+        printedMrpMinor: 100,
+        receivedPacks: 1,
+        bonusPacks: 0,
+        canonicalUnitsPerPack: 10,
+        receivedCanonicalUnits: 10,
+        bonusCanonicalUnits: 0,
+        acceptedCanonicalUnits: 0,
+        rejectedCanonicalUnits: 10,
+        rejectionReason: 'Damaged',
+        packLevel: { level: 'PACK' },
+        stockLocation: { name: 'Shelf' },
+        quarantineLocation: { name: 'Quarantine' },
+      },
+    ],
+    exceptions: [],
+  };
+  const reverse = vi.fn().mockResolvedValue({});
+  const reversalWitnesses = vi.fn().mockRejectedValue(new Error('FORBIDDEN'));
+  mocks.createCaller.mockReturnValue(
+    callerStub({
+      goodsReceipts: vi.fn().mockResolvedValue([receipt]),
+      reverseGoodsReceipt: reverse,
+      controlledReversalWitnesses: reversalWitnesses,
+    })
+  );
+  vi.stubGlobal('window', { document, location: { origin: 'https://workspace.test' } });
+  render(await ReceivingPage({ searchParams: params({ receipt: receipt.id }) }));
+  expect(reversalWitnesses).not.toHaveBeenCalled();
+  expect(screen.queryByLabelText('Reversal witness')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Reverse posting' })).toBeEnabled();
+  fireEvent.change(screen.getByLabelText(/Why is this being reversed/), {
+    target: { value: 'Wrong quarantined consignment' },
+  });
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Reverse posting' }));
+  });
+  expect(reverse).toHaveBeenCalledWith(
+    expect.objectContaining({
+      goodsReceiptId: receipt.id,
+      reason: 'Wrong quarantined consignment',
+      controlledWitness: undefined,
+    })
+  );
+});

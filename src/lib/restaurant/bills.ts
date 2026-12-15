@@ -6,6 +6,7 @@ import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { buildCoAuthorizationRecord } from './co-authorization';
+import { assertMoneyDayOpen } from './money-day';
 import { accrueLoyaltyForSettledBill, releaseLoyaltyRedemption } from './loyalty';
 import {
   add,
@@ -37,11 +38,11 @@ import { consumeReservations } from './promotion-caps';
  * (`restaurant_money_idempotency_keys`, C11).
  *
  * The four split kinds (C4 / §11.2):
- *   - NONE       one bill for the whole order, every non-voided item on it.
+ *   - NONE       one bill for the whole order, every billable purchased item on it.
  *   - BY_ITEM    an explicit item→bill assignment; the union is asserted to be a
- *                complete partition of the non-voided items (every item on exactly
+ *                complete partition of the billable purchased items (every item on exactly
  *                one bill, no unknown/voided/duplicated item).
- *   - BY_SEAT    group the non-voided items by the M4 `seatNumber` seam; items with
+ *   - BY_SEAT    group the billable purchased items by the M4 `seatNumber` seam; items with
  *                no seat form one designated bill.
  *   - FRACTIONAL divide the ORDER TOTAL across integer fraction weights via the
  *                pinned `money.allocate` largest-remainder rule; each bill records
@@ -74,6 +75,7 @@ export type BillCommandErrorReason =
   | 'BILL_NOT_OPEN'
   | 'LINE_NOT_FOUND'
   | 'ALREADY_COMPED'
+  | 'NOT_COMPED'
   | 'COMP_EXCEEDS_BILL'
   | 'INVALID_SPLIT'
   | 'PARTITION_INCOMPLETE'
@@ -173,6 +175,8 @@ async function persistCoAuth(
 type LoadedBillItem = {
   id: string;
   status: string;
+  /** Linked preparation replacement; the original item remains the purchased line. */
+  remakeOfItemId: string | null;
   seatNumber: number | null;
   name: string;
   unitPrice: Prisma.Decimal;
@@ -203,7 +207,7 @@ function itemLineSubtotal(item: LoadedBillItem): Prisma.Decimal {
 
 /**
  * The DERIVED order total: Σ (unitPrice + Σ modifier deltas) × quantity over the
- * non-voided items. There is no stored order total (C3) — this recomputes it from
+ * billable items. There is no stored order total (C3) — this recomputes it from
  * the frozen snapshots, matching `restaurant-orders.ts` `deriveSubtotal` exactly so
  * governance can reconcile bills ↔ order from durable rows. Tax/service-charge are
  * structurally zero in M5, so the subtotal IS the order total.
@@ -232,6 +236,7 @@ async function loadBillOrder(
         select: {
           id: true,
           status: true,
+          remakeOfItemId: true,
           seatNumber: true,
           name: true,
           unitPrice: true,
@@ -247,8 +252,10 @@ async function loadBillOrder(
   return order as LoadedBillOrder;
 }
 
-function nonVoidedItems(order: LoadedBillOrder): LoadedBillItem[] {
-  return order.items.filter((i) => i.status !== 'VOIDED');
+function billableItems(order: LoadedBillOrder): LoadedBillItem[] {
+  // A remake is operational kitchen history, not a second purchase. The original
+  // line retains the frozen consideration and remains billable unless it is voided.
+  return order.items.filter((i) => i.status !== 'VOIDED' && i.remakeOfItemId === null);
 }
 
 // ── Split planning (pure) ────────────────────────────────────────────────────
@@ -327,9 +334,9 @@ function itemBill(
  * cents across runs (a named check).
  */
 export function planBills(order: LoadedBillOrder, split: SplitSpec): PlannedBill[] {
-  const items = nonVoidedItems(order);
+  const items = billableItems(order);
   if (items.length === 0) {
-    throw new BillCommandError('The order has no non-voided items to bill.', 'NO_ITEMS');
+    throw new BillCommandError('The order has no billable purchased items.', 'NO_ITEMS');
   }
 
   if (split.kind === 'FRACTIONAL' && order.serviceChargePolicyVersion) {
@@ -410,7 +417,7 @@ function planByItem(
       const item = byId.get(itemId);
       if (!item) {
         throw new BillCommandError(
-          `Item ${itemId} is not a billable (non-voided) item on this order.`,
+          `Item ${itemId} is not a billable purchased item on this order.`,
           'PARTITION_INCOMPLETE'
         );
       }
@@ -429,7 +436,7 @@ function planByItem(
   if (seen.size !== items.length) {
     const missing = items.filter((i) => !seen.has(i.id)).map((i) => i.id);
     throw new BillCommandError(
-      `Every non-voided item must be assigned to exactly one bill; unassigned: ${missing.join(', ')}.`,
+      `Every billable purchased item must be assigned to exactly one bill; unassigned: ${missing.join(', ')}.`,
       'PARTITION_INCOMPLETE'
     );
   }
@@ -648,6 +655,11 @@ export async function cutBills(db: ScopedDb, input: CutBillsInput): Promise<CutB
       const billIds = await liveBillIds(tx, input.orderId, input.branchId);
       return { orderId: input.orderId, billIds, replayed: true };
     }
+
+    // A completed command is immutable historical evidence and remains replayable
+    // after close. Only a genuinely new cut shares the branch-day lock with daily
+    // close: if close wins it is rejected; if this cut wins, close sees its OPEN bill.
+    await assertMoneyDayOpen(tx, order.branchId, order.businessDate);
 
     // Serialize every cut of this order on a key that exists BEFORE any bill does.
     // Locking the bill ROWS is not enough, because the dangerous row is the one that is
@@ -933,6 +945,8 @@ export async function compLine(db: ScopedDb, input: CompLineInput): Promise<Comp
         grandTotal: true,
         serviceChargeTotal: true,
         serviceChargeBasis: true,
+        serviceChargePolicyVersionId: true,
+        serviceChargeRate: true,
       },
     });
     if (!bill) {
@@ -978,8 +992,42 @@ export async function compLine(db: ScopedDb, input: CompLineInput): Promise<Comp
       throw new BillCommandError('The line is already comped.', 'ALREADY_COMPED');
     }
 
+    // Policy membership is recorded by the bill's pinned policy and basis, not by a
+    // line's rounded allocation. A participating low-value line can legitimately
+    // have a 0.00 allocation. Re-price the remaining basis at the pinned rate,
+    // capped at this bill's current allocation: cutBills allocates rounding cents
+    // across the order, so independent bill rounding must never add a cent when
+    // comping a line. Reallocate the capped amount over the remaining lines.
+    const participatesInServiceCharge = bill.serviceChargePolicyVersionId !== null;
+    const remainingLines = participatesInServiceCharge
+      ? await tx.restaurantBillLine.findMany({
+          where: { billId: bill.id, id: { not: line.id }, compAmount: ZERO },
+          select: { id: true, lineSubtotal: true },
+          orderBy: { id: 'asc' },
+        })
+      : [];
+    const serviceChargeBasis = participatesInServiceCharge
+      ? sub(bill.serviceChargeBasis, line.lineSubtotal)
+      : bill.serviceChargeBasis;
+    const serviceChargeTotal = participatesInServiceCharge
+      ? serviceChargeBasis.isZero()
+        ? ZERO
+        : Prisma.Decimal.min(
+            bill.serviceChargeTotal,
+            roundMoney(multiply(serviceChargeBasis, bill.serviceChargeRate!))
+          )
+      : bill.serviceChargeTotal;
+    const remainingServiceCharges =
+      participatesInServiceCharge && remainingLines.length > 0
+        ? allocate(
+            serviceChargeTotal,
+            remainingLines.map((remaining) => remaining.lineSubtotal.mul(100).toNumber())
+          )
+        : [];
+    const removedServiceCharge = sub(bill.serviceChargeTotal, serviceChargeTotal);
+
     // What the comp cannot absorb out of the bill's own balance (B3).
-    const compedPayable = add(line.lineSubtotal, line.serviceChargeAmount);
+    const compedPayable = add(line.lineSubtotal, removedServiceCharge);
     const shortfall = sub(compedPayable, bill.grandTotal);
     let releasedDiscount = ZERO;
     if (compare(shortfall, ZERO) > 0 && compare(bill.discountTotal, ZERO) > 0) {
@@ -1027,9 +1075,17 @@ export async function compLine(db: ScopedDb, input: CompLineInput): Promise<Comp
         compCoAuthorizationId: coAuthorizationId,
       },
     });
-    const serviceChargeTotal = sub(bill.serviceChargeTotal, line.serviceChargeAmount);
-    const serviceChargeBasis = sub(bill.serviceChargeBasis, line.lineSubtotal);
-    const clearedServiceCharge = serviceChargeBasis.isZero();
+    for (const [index, remaining] of remainingLines.entries()) {
+      const serviceChargeAmount = remainingServiceCharges[index]!;
+      await tx.restaurantBillLine.update({
+        where: { id: remaining.id },
+        data: {
+          serviceChargeAmount,
+          lineTotal: add(remaining.lineSubtotal, serviceChargeAmount),
+        },
+      });
+    }
+    const clearedServiceCharge = participatesInServiceCharge && serviceChargeBasis.isZero();
     await tx.restaurantBill.update({
       where: { id: bill.id },
       data: {
@@ -1050,6 +1106,163 @@ export async function compLine(db: ScopedDb, input: CompLineInput): Promise<Comp
 
     await recordMoneyIdempotentResult(tx, input.actor, encodeCompResult(line.id, releasedDiscount));
     return { billLineId: line.id, billId: bill.id, releasedDiscount, replayed: false };
+  });
+}
+
+// ── reverseCompLine (correct a retained comp without re-cutting) ──────────────
+
+/** Reverse a comp on an OPEN bill, including one with partial tenders. Tax is
+ * quoted live until settlement; accepted tenders and released loyalty points are
+ * never rewritten. The order's immutable policy restores service even when the
+ * last comp cleared the bill's service-charge sentinel. */
+export async function reverseCompLine(
+  db: ScopedDb,
+  input: CompLineInput
+): Promise<{ billId: string; billLineId: string; replayed: boolean }> {
+  return runInTransaction(db, async (tx) => {
+    // Match tender/re-cut's order → bill lock order before taking the money-day
+    // lock. Otherwise a re-cut holding the day lock could wait on this bill while
+    // reversal waits on that same day lock.
+    await tx.$queryRaw`SELECT o.id FROM restaurant_orders o JOIN restaurant_bills b ON b."orderId" = o.id WHERE b.id = ${input.billId} AND b."branchId" = ${input.branchId} FOR UPDATE OF o`;
+    await tx.$queryRaw`SELECT id FROM restaurant_bills WHERE id = ${input.billId} AND "branchId" = ${input.branchId} FOR UPDATE`;
+    const bill = await tx.restaurantBill.findFirst({
+      where: { id: input.billId, branchId: input.branchId },
+      include: {
+        order: { select: { serviceChargePolicyVersion: { select: { id: true, rate: true } } } },
+        lines: { orderBy: { id: 'asc' } },
+      },
+    });
+    if (!bill) throw new BillCommandError('The bill does not exist.', 'BILL_NOT_FOUND');
+
+    const reason = requireReason(input.reason);
+    const resultRef = JSON.stringify({
+      billId: bill.id,
+      billLineId: input.billLineId,
+      reason,
+      approvingStaffProfileId: input.approvingStaffProfileId,
+      staffProfileId: input.actor.staffProfileId,
+    });
+    const key = {
+      deviceId_key: { deviceId: input.actor.deviceId, key: input.actor.idempotencyKey },
+    };
+    const existing = await tx.restaurantMoneyIdempotencyKey.findUnique({
+      where: key,
+      select: { commandType: true, resultRef: true },
+    });
+    if (existing) {
+      if (existing.commandType !== 'bill.uncomp' || existing.resultRef !== resultRef) {
+        throw new BillCommandError(
+          'This idempotency key belongs to a different money command.',
+          'IDEMPOTENCY_CONFLICT'
+        );
+      }
+      return { billId: bill.id, billLineId: input.billLineId, replayed: true };
+    }
+    if (bill.status !== 'OPEN') {
+      throw new BillCommandError('Only an OPEN bill can have a comp reversed.', 'BILL_NOT_OPEN');
+    }
+    const line = bill.lines.find((candidate) => candidate.id === input.billLineId);
+    if (!line)
+      throw new BillCommandError('The bill line does not belong to this bill.', 'LINE_NOT_FOUND');
+    if (line.compAmount.isZero()) {
+      throw new BillCommandError('The line is not comped.', 'NOT_COMPED');
+    }
+    await assertMoneyDayOpen(tx, bill.branchId, bill.businessDate);
+
+    const policy = bill.order.serviceChargePolicyVersion;
+    const payableLines = bill.lines.filter(
+      (candidate) => candidate.id === line.id || candidate.compAmount.isZero()
+    );
+    const serviceChargeBasis = policy
+      ? sum(payableLines.map((candidate) => candidate.lineSubtotal))
+      : bill.serviceChargeBasis;
+    // cutBills assigns CUIDs sequentially in allocation order. Reconstruct the
+    // original split allocation from immutable line subtotals (a settled sibling's
+    // bill subtotal may already be net of inclusive tax). A reversal must not add
+    // a rounding cent that this bill never received at cut time.
+    const originalBills =
+      policy && bill.splitKind !== 'NONE'
+        ? await tx.restaurantBill.findMany({
+            where: { orderId: bill.orderId, branchId: input.branchId, status: { not: 'VOID' } },
+            orderBy: { id: 'asc' },
+            select: { id: true, lines: { select: { lineSubtotal: true } } },
+          })
+        : [bill];
+    const originalBases = originalBills.map((original) =>
+      sum(original.lines.map((candidate) => candidate.lineSubtotal))
+    );
+    const originalCharges =
+      policy && compare(sum(originalBases), ZERO) > 0
+        ? allocate(
+            roundMoney(multiply(sum(originalBases), policy.rate)),
+            originalBases.map((basis) => basis.mul(100).toNumber())
+          )
+        : originalBills.map(() => ZERO);
+    const originalCharge =
+      originalCharges[originalBills.findIndex((original) => original.id === bill.id)] ?? ZERO;
+    const serviceChargeTotal = policy
+      ? Prisma.Decimal.min(originalCharge, roundMoney(multiply(serviceChargeBasis, policy.rate)))
+      : bill.serviceChargeTotal;
+    const serviceCharges =
+      policy && !serviceChargeBasis.isZero()
+        ? allocate(
+            serviceChargeTotal,
+            payableLines.map((candidate) => candidate.lineSubtotal.mul(100).toNumber())
+          )
+        : payableLines.map((candidate) => candidate.serviceChargeAmount);
+
+    // Keep the original comp reason/approval on the line. Both approvals remain
+    // durable; the reversal records the exact principal and service delta and links
+    // back to the original approval instead of replacing its evidence.
+    await persistCoAuth(tx, {
+      actingStaffProfileId: input.actor.staffProfileId,
+      approvingStaffProfileId: input.approvingStaffProfileId,
+      capability: 'orders:complimentary',
+      reason: `Comp reversal; original approval ${line.compCoAuthorizationId ?? 'legacy'}; principal ${line.compAmount.toFixed(2)}; service delta ${sub(serviceChargeTotal, bill.serviceChargeTotal).toFixed(2)}: ${reason}`,
+      targetType: 'RestaurantBillLine',
+      targetId: line.id,
+      deviceId: input.actor.deviceId,
+      terminalSessionId: input.terminalSessionId,
+    });
+    await tx.restaurantMoneyIdempotencyKey.create({
+      data: {
+        deviceId: input.actor.deviceId,
+        key: input.actor.idempotencyKey,
+        commandType: 'bill.uncomp',
+        resultRef,
+      },
+    });
+    for (const [index, candidate] of payableLines.entries()) {
+      const serviceChargeAmount = serviceCharges[index]!;
+      await tx.restaurantBillLine.update({
+        where: { id: candidate.id },
+        data: {
+          ...(candidate.id === line.id ? { compAmount: ZERO } : {}),
+          serviceChargeAmount,
+          lineTotal: add(candidate.lineSubtotal, serviceChargeAmount),
+        },
+      });
+    }
+    await tx.restaurantBill.update({
+      where: { id: bill.id },
+      data: {
+        compTotal: sub(bill.compTotal, line.compAmount),
+        grandTotal: add(
+          add(bill.grandTotal, line.compAmount),
+          sub(serviceChargeTotal, bill.serviceChargeTotal)
+        ),
+        serviceChargeTotal,
+        serviceChargeBasis,
+        ...(policy && !serviceChargeBasis.isZero()
+          ? {
+              serviceChargePolicyVersionId: policy.id,
+              serviceChargeRate: policy.rate,
+              serviceChargeTaxTreatment: 'NON_TAXABLE',
+            }
+          : {}),
+      },
+    });
+    return { billId: bill.id, billLineId: line.id, replayed: false };
   });
 }
 
@@ -1530,7 +1743,7 @@ export async function finalizeBillSettlement(
           ("id", "organizationId", "snapshotId", "ruleVersionId", "paymentCategory",
            "priceMode", "rate", "taxableAmount", "taxAmount", "grossAmount",
            "preDiscountGrossAmount", "beforeTaxDiscountAmount", "afterTaxDiscountAmount",
-           "evidenceVersion", "allocationKind", "billLineId", "unitOrdinal")
+           "evidenceVersion", "allocationKind", "billLineId", "sourceOrderItemId", "unitOrdinal")
         VALUES
           (${frozenBucket.id}, ${input.organizationId}, ${snapshotId},
            ${bucket.ruleVersionId}, ${bucket.paymentCategory},
@@ -1538,7 +1751,7 @@ export async function finalizeBillSettlement(
            ${bucket.taxableAmount}, ${bucket.taxAmount}, ${bucket.grossAmount},
            ${bucket.preDiscountGrossAmount}, ${bucket.beforeTaxDiscountAmount},
            ${bucket.afterTaxDiscountAmount}, 1, ${line.billLineId ? 'MERCHANDISE' : 'FRACTIONAL_MERCHANDISE'}, ${line.billLineId},
-           ${bucket.unitOrdinal})
+           ${line.billLineId ? null : (line.sourceOrderItemId ?? null)}, ${bucket.unitOrdinal})
       `;
     }
   }
@@ -1652,7 +1865,7 @@ export type OrderSettlement = {
  * Evaluate whether an order is fully settled (C12). The predicate — consumed by the
  * order close guard (`orders.ts`) and the `getOrderSettlement` read — holds when:
  *   1. the order has at least one live (non-void) bill;
- *   2. for item-carrying splits, every non-voided item is on exactly one live bill
+ *   2. for item-carrying splits, every billable purchased item is on exactly one live bill
  *      line (FRACTIONAL bills own fractions, not items, so item coverage is proven
  *      by the money identity instead);
  *   3. every live bill is SETTLED (VOID bills are excluded);
@@ -1780,7 +1993,7 @@ export async function evaluateOrderSettlement(
   orderId: string
 ): Promise<OrderSettlement> {
   const order = await loadBillOrder(tx, orderId);
-  const items = nonVoidedItems(order);
+  const items = billableItems(order);
   const allBills = await tx.restaurantBill.findMany({
     where: { orderId },
     orderBy: { createdAt: 'asc' },

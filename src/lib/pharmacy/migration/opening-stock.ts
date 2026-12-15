@@ -23,18 +23,29 @@ import 'server-only';
  * nullable columns receive `null`, and the matching exception row is written in
  * the SAME transaction. There is no code path in this module that invents a
  * batch number, an expiry, an MRP, a cost, a location or a source ref. The
- * database backs it up — a line cannot reach POSTED while any of them is null.
+ * database backs it up — a line cannot reach POSTED while a required one is null.
+ *
+ * DEV-853 (owner decision): legacy stock often has no batch number and no
+ * expiry. Those two are NOT required: the lot posts with them stored as null
+ * (never invented), stays sellable, and staff record the real values later.
+ * The line still needs a manufacturing batch row to hang the lot on — the
+ * importer creates one whose number and expiry are null.
  */
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
-import { expiryInstant } from '../stock-ledger';
+import { expiryInstant, normalizeExpiryBoundary } from '../stock-ledger';
 import type { LedgerScope } from '../stock-ledger';
+import { holdReceivedDrapUnits, recallForIncomingBatch } from '../drap-recall-stock';
+import { lockReceiptRecallScope } from '../drap-recall-lock';
+import { postOpeningLedgerEntry } from '../finance-postings';
+import { OWNER_IMPORT_LOCATION_KINDS } from './owner-import-input';
 
 export class PharmacyOpeningError extends Error {
   constructor(
     readonly reason:
       | 'NOT_FOUND'
       | 'CROSS_BRANCH_REFERENCE'
+      | 'LOCATION_NOT_SELLABLE'
       | 'INVALID_STATE'
       | 'INVALID_UNITS'
       | 'INVALID_AMOUNT'
@@ -42,6 +53,7 @@ export class PharmacyOpeningError extends Error {
       | 'OPEN_EXCEPTIONS'
       | 'UNEXPLAINED_VARIANCE'
       | 'COAUTH_REQUIRED'
+      | 'BATCH_EXPIRY_CONFLICT'
   ) {
     super(reason);
     this.name = 'PharmacyOpeningError';
@@ -97,8 +109,11 @@ export function missingAttributes(
 ): OpeningExceptionBucket[] {
   const gaps: OpeningExceptionBucket[] = [];
   if (line.sourceRef === null || line.sourceRef.trim() === '') gaps.push('MISSING_SOURCE_REF');
-  if (line.manufacturingBatchId === null || line.batchNumber === null) gaps.push('MISSING_BATCH');
-  if (line.expiryDate === null || line.expiryPrecision === null) gaps.push('MISSING_EXPIRY');
+  // DEV-853: a batch NUMBER and an expiry are optional — legacy stock posts
+  // without them. Only a missing batch ROW (nothing to hang the lot on) or a
+  // half-stated expiry (a date without its precision, or the reverse) is a gap.
+  if (line.manufacturingBatchId === null) gaps.push('MISSING_BATCH');
+  if ((line.expiryDate === null) !== (line.expiryPrecision === null)) gaps.push('MISSING_EXPIRY');
   if (line.printedMrpMinor === null) gaps.push('MISSING_MRP');
   if (line.unitCostMinor === null) gaps.push('MISSING_COST');
   if (line.stockLocationId === null || line.packLevelId === null || line.unitsPerPack === null) {
@@ -110,8 +125,8 @@ export function missingAttributes(
 
 const BUCKET_DETAIL: Record<OpeningExceptionBucket, string> = {
   MISSING_SOURCE_REF: 'The incumbent row supplied no source reference for this opening lot.',
-  MISSING_BATCH: 'The incumbent row supplied no batch number, so no manufacturing batch resolved.',
-  MISSING_EXPIRY: 'The incumbent row supplied no printed expiry.',
+  MISSING_BATCH: 'No manufacturing batch was resolved for this opening lot.',
+  MISSING_EXPIRY: 'The expiry was stated without its precision (or the precision without a date).',
   MISSING_MRP: 'The incumbent row supplied no printed MRP.',
   MISSING_COST: 'The incumbent row supplied no unit cost.',
   MISSING_LOCATION: 'No stock location or pack level was resolved for this opening lot.',
@@ -240,8 +255,11 @@ export async function draftLine(
         branchId: session.branchId,
         id: input.stockLocationId,
       },
+      select: { kind: true },
     });
     if (!location) throw new PharmacyOpeningError('CROSS_BRANCH_REFERENCE');
+    if (!OWNER_IMPORT_LOCATION_KINDS.some((kind) => kind === location.kind))
+      throw new PharmacyOpeningError('LOCATION_NOT_SELLABLE');
   }
 
   const gaps = missingAttributes(input);
@@ -326,6 +344,16 @@ export async function postOpeningSession(
     orderBy: { id: 'asc' },
   });
 
+  const batchIds = lines.flatMap((line) =>
+    line.manufacturingBatchId ? [line.manufacturingBatchId] : []
+  );
+  const batches = await db.pharmacyManufacturingBatch.findMany({
+    where: { organizationId: scope.organizationId, id: { in: batchIds } },
+    select: { id: true, medicineId: true },
+  });
+  for (const medicineId of [...new Set(batches.map((batch) => batch.medicineId))].sort())
+    await lockReceiptRecallScope(db, scope.organizationId, medicineId);
+  const recallHolds: { sourceRef: string; units: number; reference: string }[] = [];
   let totalUnits = 0;
   let totalValueMinor = BigInt(0);
   let postedLineCount = 0;
@@ -335,11 +363,38 @@ export async function postOpeningSession(
     // this predicate, and the lot about to be created cannot be built from nulls.
     if (missingAttributes(line).length > 0) throw new PharmacyOpeningError('INCOMPLETE_LINE');
 
+    // DEV-853: an expiry the old system never had stays null — never invented.
+    const expiryPrecision =
+      line.expiryDate === null ? null : (line.expiryPrecision as 'DAY' | 'MONTH');
+    const expiresAt =
+      line.expiryDate === null || expiryPrecision === null
+        ? null
+        : expiryInstant(line.expiryDate, expiryPrecision);
+    const batch = await db.pharmacyManufacturingBatch.findFirst({
+      where: {
+        id: line.manufacturingBatchId as string,
+        organizationId: scope.organizationId,
+      },
+      select: { id: true, medicineId: true, state: true, expiresAt: true },
+    });
+    if (!batch) throw new PharmacyOpeningError('NOT_FOUND');
+    // A line that states an expiry must agree with its batch. A line with no
+    // expiry may hang off a batch whose expiry is already known.
+    if (
+      expiresAt !== null &&
+      (batch.expiresAt === null ||
+        normalizeExpiryBoundary(batch.expiresAt).getTime() !==
+          normalizeExpiryBoundary(expiresAt).getTime())
+    ) {
+      throw new PharmacyOpeningError('BATCH_EXPIRY_CONFLICT');
+    }
+
     const unitsPerPack = line.unitsPerPack as number;
     const countedUnits = line.countedUnits as number;
     const sealedPacks = Math.floor(countedUnits / unitsPerPack);
     const looseUnits = countedUnits - sealedPacks * unitsPerPack;
 
+    const ingest = await recallForIncomingBatch(db, scope, batch);
     const lot = await db.pharmacyInventoryLot.create({
       data: {
         organizationId: scope.organizationId,
@@ -354,11 +409,8 @@ export async function postOpeningSession(
         supplierInvoiceRef: line.sourceRef as string,
         unitCostMinor: line.unitCostMinor as number,
         printedMrpMinor: line.printedMrpMinor as number,
-        receivedExpiresAt: expiryInstant(
-          line.expiryDate as Date,
-          line.expiryPrecision as 'DAY' | 'MONTH'
-        ),
-        receivedExpiryPrecision: line.expiryPrecision as 'DAY' | 'MONTH',
+        receivedExpiresAt: expiresAt,
+        receivedExpiryPrecision: expiresAt === null ? null : expiryPrecision,
         receivedAt: session.openingAt,
       },
     });
@@ -385,6 +437,14 @@ export async function postOpeningSession(
           occurredAt: session.openingAt,
         },
       });
+      if (ingest?.recallNotice) {
+        await holdReceivedDrapUnits(db, scope, ingest.id, ingest.recallNotice, movement);
+        recallHolds.push({
+          sourceRef: line.sourceRef!,
+          units: countedUnits,
+          reference: ingest.recallNotice.reference,
+        });
+      }
       movementId = movement.id;
     }
 
@@ -424,7 +484,7 @@ export async function postOpeningSession(
     },
   });
 
-  return { total, postedLineCount };
+  return { total, postedLineCount, recallHolds };
 }
 
 export type OpeningLedgerAccount = 'ACCOUNTS_PAYABLE' | 'ACCOUNTS_RECEIVABLE' | 'CASH' | 'BANK';
@@ -457,18 +517,28 @@ export async function postOpeningLedger(
   }
 
   const postedAt = new Date();
-  await db.pharmacyOpeningLedgerEntry.createMany({
-    data: input.balances.map((balance) => ({
-      organizationId: scope.organizationId,
-      branchId: session.branchId,
-      sessionId: session.id,
-      account: balance.account,
-      balanceMinor: balance.balanceMinor,
-      sourceRef: balance.sourceRef.trim(),
-      actorId: scope.actorId,
-      postedAt,
-    })),
-  });
+  for (const balance of input.balances) {
+    const entry = await db.pharmacyOpeningLedgerEntry.create({
+      data: {
+        organizationId: scope.organizationId,
+        branchId: session.branchId,
+        sessionId: session.id,
+        account: balance.account,
+        balanceMinor: balance.balanceMinor,
+        sourceRef: balance.sourceRef.trim(),
+        actorId: scope.actorId,
+        postedAt,
+      },
+    });
+    // FIN-01: the opening balance reaches the GL in the same transaction. A
+    // zero balance is recorded for the cutover trail but has nothing to post.
+    if (balance.balanceMinor !== BigInt(0)) {
+      await postOpeningLedgerEntry(db, scope, {
+        openingLedgerEntryId: entry.id,
+        at: session.openingAt,
+      });
+    }
+  }
 
   return openingLedger(db, scope, session.id);
 }

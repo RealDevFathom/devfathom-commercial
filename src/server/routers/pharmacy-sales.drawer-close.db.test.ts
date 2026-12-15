@@ -10,10 +10,12 @@
  * key stops it being written — but neither stops a DEACTIVATED branch of the
  * caller's own organization: its open drawer could take cash movements and be
  * closed, and it could be cut a daily close. `scopeFor` refuses a branch that is
- * not an active branch of the caller's organization; every one of these
- * procedures must reach that refusal before it reads or writes anything. And the
- * close family's typed refusals (a drawer still open, a second cut without a
- * reason) must reach the caller as typed errors, the way the drawer family's do.
+ * not an active branch of the caller's organization; the drawer mutations and
+ * the cash tender reach it through `branchScopeOrForbidden`, which words it as
+ * FORBIDDEN. Every one of these procedures must reach that refusal before it
+ * reads or writes anything. And the close family's typed refusals (a drawer
+ * still open, a second cut without a reason) must reach the caller as typed
+ * errors, the way the drawer family's do.
  *
  * Requires TEST_DATABASE_URL: a disposable, migrated database reached as the
  * restricted runtime role (neither SUPERUSER nor BYPASSRLS — asserted first).
@@ -24,7 +26,8 @@
  */
 import { randomBytes } from 'node:crypto';
 
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { workspaceToday } from '@/lib/timezone';
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
 // `@/lib/db` reads DATABASE_URL on first use; everything that reaches it is
@@ -51,12 +54,21 @@ const FOREIGN = `harden_branch_foreign_${suffix}`;
 const UNKNOWN = `harden_branch_unknown_${suffix}`;
 const ACTOR = `harden_actor_${suffix}`;
 const DEVICE = 'counter-device-1';
-const businessDate = new Date('2026-10-20T00:00:00.000Z');
+// DEV-630: drawers and tenders book on the workspace's current business day, in its zone.
+const businessDate = new Date(`${workspaceToday('America/Chicago')}T00:00:00.000Z`);
 type Refusal = { code: string; message: string };
 /** `scopeFor`'s refusal. */
 const NOT_IN_WORKSPACE: Refusal = {
   code: 'BAD_REQUEST',
   message: 'That record is not in this workspace.',
+};
+/**
+ * OW5: the close family decides on branch reach first, so a deactivated, foreign or unknown
+ * branch (which nobody reaches) is refused with the day-close refusal, the same for all three.
+ */
+const DAY_CLOSE_REFUSED: Refusal = {
+  code: 'FORBIDDEN',
+  message: 'Day-close permission is required to reconcile and close a day.',
 };
 /** The same refusal, as the counter's receipt-access path words it. */
 const OUTSIDE: Refusal = { code: 'FORBIDDEN', message: 'Branch is outside your scope.' };
@@ -133,11 +145,21 @@ async function rowsFor(branchId: string, organizationId = ORG) {
 }
 
 describeIfDatabase('pharmacy drawer and close procedures, against PostgreSQL', () => {
+  // Rule sets are global and append-only, so the suite closes the ones it seeded.
+  afterAll(async () => {
+    const { pharmacyRegulatoryFixture, retirePharmacyRegulatoryRules } =
+      await import('@/lib/test-support/pharmacy-regulatory');
+    await retirePharmacyRegulatoryRules(
+      (run) => withPlatformDb(run),
+      [ACTIVE, RETIRED].map((id) => pharmacyRegulatoryFixture(id).rules.id)
+    );
+  });
   beforeAll(async () => {
     const scoped = await import('@/lib/tenancy/scoped-db');
     withTenantDb = scoped.withTenantDb;
     withPlatformDb = scoped.withPlatformDb;
     const { assertRlsEnforcingRole } = await import('@/lib/testing/rls-role-guard');
+    const { seedDepartments } = await import('@/lib/test-support/departments');
     await assertRlsEnforcingRole(withPlatformDb);
     await withPlatformDb((db) =>
       db.$executeRawUnsafe(
@@ -148,11 +170,64 @@ describeIfDatabase('pharmacy drawer and close procedures, against PostgreSQL', (
     );
     // A workspace zone other than the default, the runner's and Asia/Karachi.
     await withPlatformDb((db) =>
-      db.organization.update({ where: { id: ORG }, data: { timezone: 'America/Chicago' } })
+      db.organization.update({
+        where: { id: ORG },
+        data: { currency: 'USD', timezone: 'America/Chicago' },
+      })
     );
     await createBranch(ORG, ACTIVE);
     await createBranch(ORG, RETIRED);
     await createBranch(OTHER_ORG, FOREIGN);
+    // A branch that cannot sell cannot open a drawer, so the active branch carries a licence.
+    const { seedPharmacyRegulatoryProfile } =
+      await import('@/lib/test-support/pharmacy-regulatory');
+    for (const branchId of [ACTIVE, RETIRED])
+      await seedPharmacyRegulatoryProfile(
+        (run) => withPlatformDb(run),
+        (run) => withTenantDb(ORG, run),
+        branchId
+      );
+    await withTenantDb(ORG, async (db) => {
+      await seedDepartments(db, [ORG], ['LEADERSHIP']);
+      // The drawers need a counter grant and an assignment (DEV-279). The administrator
+      // stays role-less and gets pharmacy:counter as a user
+      // override. Upsert, so this also works when an earlier step created the row.
+      await db.user.upsert({
+        where: { id: ACTOR },
+        create: {
+          id: ACTOR,
+          name: 'Drawer test administrator',
+          email: `${ACTOR}@example.test`,
+          department: 'LEADERSHIP',
+          title: 'Administrator',
+          role: 'ADMIN',
+        },
+        update: {},
+      });
+      await db.userPermissionOverride.create({
+        data: {
+          userId: ACTOR,
+          capability: 'pharmacy:counter',
+          effect: 'ALLOW',
+          reason: 'DEV-279 drawer test',
+        },
+      });
+      // DEV-31: floats, cash movements and drawer close are manager or owner actions.
+      await db.userPermissionOverride.create({
+        data: {
+          userId: ACTOR,
+          capability: 'pharmacy:manage',
+          effect: 'ALLOW',
+          reason: 'DEV-31 drawer test',
+        },
+      });
+      await db.pharmacyBranchAssignment.createMany({
+        data: [
+          { userId: ACTOR, branchId: ACTIVE },
+          { userId: ACTOR, branchId: RETIRED },
+        ],
+      });
+    });
     // A drawer opened while the branch traded, then the branch was deactivated.
     const drawer = await asAdmin((c) =>
       c.openDrawer({ branchId: RETIRED, deviceId: DEVICE, businessDate, openingFloatMinor: 500 })
@@ -175,27 +250,28 @@ describeIfDatabase('pharmacy drawer and close procedures, against PostgreSQL', (
             businessDate,
             openingFloatMinor: 0,
           }),
-        NOT_IN_WORKSPACE,
+        OUTSIDE,
       ],
       [
         'drawerMovement',
         (c) =>
           c.drawerMovement({
+            idempotencyKey: 'test-key-drawer-close-01',
             branchId,
             drawerSessionId,
             kind: 'PAID_OUT',
             amountMinor: 200,
             reason: 'Courier',
           }),
-        NOT_IN_WORKSPACE,
+        OUTSIDE,
       ],
       [
         'closeDrawer',
         (c) => c.closeDrawer({ branchId, drawerSessionId, countedCashMinor: 500 }),
-        NOT_IN_WORKSPACE,
+        OUTSIDE,
       ],
-      ['dailyClose', (c) => c.dailyClose({ branchId, businessDate }), NOT_IN_WORKSPACE],
-      ['closePreview', (c) => c.closePreview({ branchId, businessDate }), NOT_IN_WORKSPACE],
+      ['dailyClose', (c) => c.dailyClose({ branchId, businessDate }), DAY_CLOSE_REFUSED],
+      ['closePreview', (c) => c.closePreview({ branchId, businessDate }), DAY_CLOSE_REFUSED],
       [
         'closeDay',
         (c) =>
@@ -206,7 +282,7 @@ describeIfDatabase('pharmacy drawer and close procedures, against PostgreSQL', (
             counts: [{ drawerSessionId, countedCashMinor: 500 }],
             varianceNote: 'Counted',
           }),
-        NOT_IN_WORKSPACE,
+        DAY_CLOSE_REFUSED,
       ],
       // The tender and the refund move cash through the same drawer.
       [
@@ -235,8 +311,9 @@ describeIfDatabase('pharmacy drawer and close procedures, against PostgreSQL', (
             amountMinor: 500,
             reason: 'Returned medicine',
             idempotencyKey: `refund-${branchId}`,
+            managerPin: '1234',
           }),
-        NOT_IN_WORKSPACE,
+        OUTSIDE,
       ],
     ] as Array<[string, (c: Awaited<ReturnType<typeof sales>>) => Promise<unknown>, Refusal]>;
 
@@ -275,6 +352,7 @@ describeIfDatabase('pharmacy drawer and close procedures, against PostgreSQL', (
     ).resolves.toMatchObject({ openDrawer: { id: drawer!.id, openingFloatMinor: 1000 } });
     await asAdmin((c) =>
       c.drawerMovement({
+        idempotencyKey: 'test-key-drawer-close-02',
         branchId: ACTIVE,
         drawerSessionId: drawer!.id,
         kind: 'PAID_IN',
@@ -296,14 +374,16 @@ describeIfDatabase('pharmacy drawer and close procedures, against PostgreSQL', (
       timezone: 'America/Chicago',
     });
     await expect(asAdmin((c) => c.counterBranches())).resolves.toMatchObject({
+      currency: 'USD',
       timezone: 'America/Chicago',
     });
     expect(await rowsFor(ACTIVE)).toEqual({ drawers: 1, movements: 3, closed: 1, closes: 0 });
   });
 
   it('answers the daily close’s typed refusals as typed errors, not as a 500', async () => {
-    // A later business day on the active branch, with a drawer still open.
-    const day = new Date('2026-10-21T00:00:00.000Z');
+    // The business day on the active branch, with a fresh drawer still open (the
+    // earlier one is counted and closed). DEV-630: only today takes a new drawer.
+    const day = businessDate;
     const drawer = await asAdmin((c) =>
       c.openDrawer({ branchId: ACTIVE, deviceId: DEVICE, businessDate: day, openingFloatMinor: 0 })
     );
@@ -343,4 +423,53 @@ describeIfDatabase('pharmacy drawer and close procedures, against PostgreSQL', (
       );
     }
   });
+
+  it('does not let an authorized branch move or close another branch’s drawer (DEV-279)', async () => {
+    // The caller is cleared for ACTIVE, but names the drawer still open on RETIRED.
+    const before = await rowsFor(RETIRED);
+    await expect(
+      asAdmin((c) =>
+        c.drawerMovement({
+          idempotencyKey: 'test-key-drawer-close-03',
+          branchId: ACTIVE,
+          drawerSessionId: retiredDrawerId,
+          kind: 'PAID_OUT',
+          amountMinor: 100,
+          reason: 'Cross-branch attempt',
+        })
+      )
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'DRAWER_NOT_OPEN' });
+    await expect(
+      asAdmin((c) =>
+        c.closeDrawer({ branchId: ACTIVE, drawerSessionId: retiredDrawerId, countedCashMinor: 0 })
+      )
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'DRAWER_NOT_OPEN' });
+    expect(await rowsFor(RETIRED)).toEqual(before);
+  });
+  it.each(['+010000-01-01', '+010001-01-01', '0000-01-01', '-000001-01-01', '9999-12-31'])(
+    'refuses unsupported or future date %s without committing a close',
+    async (date) => {
+      const before = await rowsFor(ACTIVE);
+      const input = { branchId: ACTIVE, businessDate: new Date(`${date}T00:00:00.000Z`) };
+      const { computePharmacyClose } = await import('@/lib/pharmacy/settlement');
+      // An otherwise valid empty-day hash: without date validation, closeDay
+      // and dailyClose could both commit these dates before any trading.
+      const { sourceHash } = computePharmacyClose({
+        sales: [],
+        refunds: [],
+        drawers: [],
+        tenders: [],
+      });
+      await expect(asAdmin((c) => c.closePreview(input))).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+      await expect(asAdmin((c) => c.dailyClose(input))).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+      await expect(
+        asAdmin((c) => c.closeDay({ ...input, sourceHash, counts: [], varianceNote: '' }))
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(await rowsFor(ACTIVE)).toEqual(before);
+    }
+  );
 });

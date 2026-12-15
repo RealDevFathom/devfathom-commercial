@@ -1,6 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { cancelMyCustomerOrder, isCustomerOrderableMedicine } from './customer-ordering';
+import {
+  cancelMyCustomerOrder,
+  isCustomerOrderableMedicine,
+  isCustomerOrderReleaseEligible,
+  isCustomerOrderReservationDeadlineEnforced,
+  startCustomerOrderCheckout,
+  transitionCustomerOrder,
+} from './customer-ordering';
 
 const otc = {
   saleable: true,
@@ -98,5 +105,132 @@ describe('MKT-03/MKT-05 reservation lifecycle', () => {
         ],
       ])
     );
+  });
+});
+
+describe('DEV-63 dispatch distance', () => {
+  function orderDb() {
+    const updates: unknown[] = [];
+    const db = {
+      $queryRaw: async () => [],
+      pharmacyCustomerOrder: {
+        findFirst: async () => ({
+          id: 'order-1',
+          status: 'PACKING',
+          fulfillment: 'DELIVER',
+          counterSaleId: null,
+          reservationExpiresAt: new Date(Date.now() + 60_000),
+        }),
+        update: async (input: unknown) => {
+          updates.push(input);
+          return input;
+        },
+      },
+    };
+    return { db: db as never, updates };
+  }
+  const scope = { organizationId: 'org-1', branchId: 'branch-1', actorId: 'staff-1' };
+
+  it('records a distance only on dispatch and only within the stored range', async () => {
+    for (const input of [
+      { action: 'pack' as const, deliveryDistanceMeters: 1200 },
+      { action: 'dispatch' as const, runnerUserId: 'runner-1', deliveryDistanceMeters: -1 },
+      { action: 'dispatch' as const, runnerUserId: 'runner-1', deliveryDistanceMeters: 200_001 },
+      { action: 'dispatch' as const, runnerUserId: 'runner-1', deliveryDistanceMeters: 1.5 },
+    ]) {
+      const { db, updates } = orderDb();
+      await expect(
+        transitionCustomerOrder(db, scope, { orderId: 'order-1', ...input })
+      ).rejects.toMatchObject({ reason: 'INVALID_DELIVERY_DISTANCE' });
+      expect(updates).toEqual([]);
+    }
+  });
+});
+
+describe('DEV-631 customer-order checkout on a closed business day', () => {
+  function checkoutDb(dayClose: { id: string; reopen: { id: string } | null } | null) {
+    const writes: string[] = [];
+    const record = (name: string) => async () => {
+      writes.push(name);
+      return { id: `${name}-1`, count: 1 };
+    };
+    const db = {
+      $queryRaw: vi.fn(async () => []),
+      organization: { findUnique: async () => ({ timezone: 'UTC' }) },
+      // DEV-958A: the branch's "day ends at" hour; none stored reads as midnight.
+      pharmacyBranch: { findFirst: async () => null },
+      pharmacyDailyClose: { findFirst: vi.fn(async () => dayClose) },
+      pharmacyCustomerOrder: {
+        findFirst: async () => ({
+          id: 'order-1',
+          status: 'READY_FOR_COLLECTION',
+          counterSaleId: null,
+          reservationExpiresAt: new Date(Date.now() + 60_000),
+          lines: [],
+          deliveryEvidence: [],
+        }),
+        update: record('order.update'),
+      },
+      pharmacyRestockReservation: {
+        findMany: async () => [],
+        updateMany: record('reservation.updateMany'),
+      },
+      pharmacyRestockInterest: { updateMany: record('interest.updateMany') },
+      pharmacySale: { create: record('sale.create') },
+    };
+    return { db, writes };
+  }
+
+  it("refuses checkout while today's business day is closed, before any hold is released", async () => {
+    const { db, writes } = checkoutDb({ id: 'close-1', reopen: null });
+    const scope = { organizationId: 'org-1', branchId: 'branch-1', actorId: 'cashier-1' };
+    await expect(startCustomerOrderCheckout(db as never, scope, 'order-1')).rejects.toMatchObject({
+      reason: 'DAY_CLOSED',
+    });
+    expect(db.pharmacyDailyClose.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ organizationId: 'org-1', branchId: 'branch-1' }),
+      })
+    );
+    expect(writes).toEqual([]);
+  });
+});
+
+describe('ready customer order release and deadline rules', () => {
+  it('lets an order be cancelled or expired up to and including ready, never after dispatch', () => {
+    for (const status of ['PROPOSED', 'ACCEPTED', 'PACKING', 'READY_FOR_COLLECTION'] as const) {
+      expect(isCustomerOrderReleaseEligible(status)).toBe(true);
+    }
+    for (const status of ['OUT_FOR_DELIVERY', 'COMPLETED', 'CANCELLED', 'EXPIRED', 'RETURNED']) {
+      expect(isCustomerOrderReleaseEligible(status as never)).toBe(false);
+    }
+  });
+
+  it('stops enforcing the original deadline once an order is ready or out for delivery', () => {
+    for (const status of ['PROPOSED', 'ACCEPTED', 'PACKING']) {
+      expect(isCustomerOrderReservationDeadlineEnforced(status as never)).toBe(true);
+    }
+    for (const status of ['READY_FOR_COLLECTION', 'OUT_FOR_DELIVERY']) {
+      expect(isCustomerOrderReservationDeadlineEnforced(status as never)).toBe(false);
+    }
+  });
+
+  it('still refuses to mark ready or dispatch past the deadline', async () => {
+    const db = {
+      $queryRaw: async () => [],
+      pharmacyCustomerOrder: {
+        findFirst: async () => ({
+          id: 'order-1',
+          status: 'PACKING',
+          fulfillment: 'COLLECT',
+          counterSaleId: null,
+          reservationExpiresAt: new Date(Date.now() - 60_000),
+        }),
+      },
+    };
+    const scope = { organizationId: 'org-1', branchId: 'branch-1', actorId: 'staff-1' };
+    await expect(
+      transitionCustomerOrder(db as never, scope, { orderId: 'order-1', action: 'ready' })
+    ).rejects.toMatchObject({ reason: 'RESERVATION_UNAVAILABLE' });
   });
 });

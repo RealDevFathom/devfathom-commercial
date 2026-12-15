@@ -1,10 +1,13 @@
+import { readBoundedBody } from '@/lib/http/read-bounded-body';
 import { z } from 'zod';
 import { recordMarketingCallback } from '@/lib/pharmacy/marketing-delivery';
+import { evaluateMarketingBlockRate } from '@/lib/pharmacy/marketing-send-policy';
 import { withTenantDb } from '@/lib/tenancy/scoped-db';
 import { timingSafeEqual } from 'node:crypto';
 
 import { NextResponse } from 'next/server';
 
+import { parseAccountChanges, recordAccountChanges } from '@/lib/pharmacy/whatsapp/account-quality';
 import { handleInboundWhatsAppMessage } from '@/lib/pharmacy/whatsapp/inbound';
 import { createWhatsAppProvider, readWhatsAppConfig } from '@/lib/pharmacy/whatsapp/provider';
 import { clientIp, rateLimit } from '@/lib/rate-limit';
@@ -25,7 +28,9 @@ import {
  */
 
 const PRIVATE_HEADERS = { 'cache-control': 'no-store' };
+const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const IP_LIMIT = 120;
+const WAHA_IP_LIMIT = 1200;
 const IP_WINDOW_MS = 60_000;
 
 function json(body: unknown, status = 200) {
@@ -59,7 +64,12 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const gate = await rateLimit(`pharmacy-whatsapp:ip:${clientIp(request)}`, IP_LIMIT, IP_WINDOW_MS);
+  const config = readWhatsAppConfig();
+  const gate = await rateLimit(
+    `pharmacy-whatsapp:ip:${clientIp(request)}`,
+    config.provider === 'waha' ? WAHA_IP_LIMIT : IP_LIMIT,
+    IP_WINDOW_MS
+  );
   if (!gate.ok) {
     return NextResponse.json(
       { error: 'Too many requests' },
@@ -67,9 +77,27 @@ export async function POST(request: Request) {
     );
   }
 
-  const config = readWhatsAppConfig();
+  const rawBody = await readBoundedBody(
+    request,
+    config.provider === 'waha' ? 256 * 1024 : MAX_BODY_BYTES
+  );
+  if (rawBody === null) return json({ error: 'Body too large.' }, 413);
+  if (config.provider === 'waha') {
+    const { receiveWahaEvent } = await import('@/lib/pharmacy/whatsapp/waha-webhook');
+    const status = await receiveWahaEvent(
+      rawBody,
+      request.headers,
+      new URL(request.url).searchParams.get('endpoint') ?? '',
+      config
+    );
+    if (status === 429)
+      return NextResponse.json(
+        { error: 'Too many requests' },
+        { status, headers: { ...PRIVATE_HEADERS, 'Retry-After': '60' } }
+      );
+    return json(status === 200 ? { received: true } : { error: 'Webhook rejected.' }, status);
+  }
   const provider = createWhatsAppProvider(config);
-  const rawBody = await request.text();
   if (!provider.verifyWebhook(rawBody, request.headers.get('x-hub-signature-256'))) {
     return json({ error: 'Invalid signature.' }, 401);
   }
@@ -90,7 +118,7 @@ export async function POST(request: Request) {
 
   let payload: unknown;
   try {
-    payload = JSON.parse(rawBody) as unknown;
+    payload = JSON.parse(new TextDecoder().decode(rawBody)) as unknown;
   } catch {
     return json({ error: 'Invalid JSON body.' }, 400);
   }
@@ -150,6 +178,12 @@ export async function POST(request: Request) {
           );
         }
       }
+  // DEV-22: account strikes, restrictions and quality flags for the bound account only.
+  const accountChanges = parseAccountChanges(payload, config.businessAccountId);
+  if (accountChanges.length)
+    await withTenantDb(organization.id, (db) =>
+      recordAccountChanges(db, organization.id, accountChanges)
+    );
   const messages = provider
     .parseInbound(payload)
     .filter(
@@ -159,6 +193,11 @@ export async function POST(request: Request) {
   for (const message of messages) {
     outcomes.push(await handleInboundWhatsAppMessage(organization.id, provider, message));
   }
+  // A STOP is a block signal. Re-check after any handled sender batch, replays
+  // included, so a retried request completes a check an earlier attempt missed.
+  // The check is idempotent and returns early once sending is paused.
+  if (outcomes.length)
+    await withTenantDb(organization.id, (db) => evaluateMarketingBlockRate(db, organization.id));
   // Meta retries non-2xx responses; handled and ignored messages both return 200.
   return json({ received: messages.length, outcomes });
 }

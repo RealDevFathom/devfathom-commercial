@@ -1,4 +1,13 @@
+import { workspaceTimezone } from '@/lib/timezone';
+import { SHOP_SCREEN_COPY as screenCopy } from '@/lib/pharmacy/plain-language';
 import Link from 'next/link';
+import {
+  PHARMACY_COPY as copy,
+  formatShopTime,
+  formatShopPeriod,
+  workPackStateLabel,
+  plainCopy,
+} from '@/lib/pharmacy/plain-language';
 
 import { Button } from '@/components/ui/button';
 import { SectionCard } from '@/components/ui/section-card';
@@ -13,6 +22,7 @@ export type DailyWorkPackProps = {
   filters: Omit<Parameters<Reader>[0], 'asOf'>;
   branches: { id: string; name: string }[];
   refreshFields: Record<string, string>;
+  timeZone?: string | null;
 };
 
 const sourceAnchor = (id: string) => `work-pack-source-${id}`;
@@ -23,22 +33,16 @@ const fieldLabel = (key: string) =>
     .replace(/^./, (letter) => letter.toUpperCase());
 const linkClass =
   'inline-flex min-h-11 items-center break-all text-sm underline focus-visible:outline-2 focus-visible:outline-ring';
-const sourceNames: Record<WorkPack['sources'][number]['kind'], string> = {
-  'stock-dashboard': 'Stock dashboard',
-  'stock-digest': 'Your stock digest',
-  anomalies: 'Recorded anomalies',
-  expiry: 'Expiry advice',
-  'supplier-credit': 'Supplier credit',
-};
+const sourceNames = copy.workPack.sourceNames;
 
 function Refresh({ fields, retry = false }: { fields: Record<string, string>; retry?: boolean }) {
   return (
-    <form action="/pharmacy/reports#daily-work-pack" method="get">
+    <form action="/pharmacy/reports/operations#daily-work-pack" method="get">
       {Object.entries(fields).map(([name, value]) => (
         <input key={name} type="hidden" name={name} value={value} />
       ))}
       <Button variant="outline" className="min-h-11" type="submit">
-        {retry ? 'Retry daily work pack' : 'Refresh daily work pack'}
+        {retry ? copy.workPack.retry : copy.workPack.refresh}
       </Button>
     </form>
   );
@@ -46,12 +50,12 @@ function Refresh({ fields, retry = false }: { fields: Record<string, string>; re
 
 export function DailyWorkPackLoading() {
   return (
-    <SectionCard id="daily-work-pack" title="Daily work pack" titleLevel={2} aria-busy="true">
+    <SectionCard id="daily-work-pack" title={copy.workPack.title} titleLevel={2} aria-busy="true">
       <p role="status" className="mb-4 text-sm text-text-muted">
-        Reading permitted work-pack sources. Other reports remain available.
+        {copy.workPack.loading}
       </p>
       <Button variant="outline" className="min-h-11" disabled>
-        Refresh daily work pack
+        {copy.workPack.refresh}
       </Button>
     </SectionCard>
   );
@@ -63,7 +67,10 @@ export async function DailyWorkPack({
   filters,
   branches,
   refreshFields,
+  timeZone,
 }: DailyWorkPackProps) {
+  const shopTime = (value: string | Date | null | undefined) =>
+    formatShopTime(value, workspaceTimezone(timeZone));
   let pack: WorkPack | null = null;
   try {
     // Generate as-of on every server read, including GET refresh; never trust a URL timestamp.
@@ -73,50 +80,60 @@ export async function DailyWorkPack({
   }
   if (!pack) {
     return (
-      <SectionCard id="daily-work-pack" title="Daily work pack" titleLevel={2}>
+      <SectionCard id="daily-work-pack" title={copy.workPack.title} titleLevel={2}>
         <p role="alert" className="mb-4 text-sm text-text-muted">
-          Daily work pack could not load. Source data or report access may be unavailable. Retry
-          this read, or ask your workspace administrator to check access. No data was changed.
+          {copy.workPack.failed}
         </p>
         <Refresh fields={refreshFields} retry />
       </SectionCard>
     );
   }
-  const branchName = (id: string) => branches.find((branch) => branch.id === id)?.name ?? id;
-  const tasks = pack.groups.flatMap((group) => group.tasks).filter((task) => task.evidence.length);
+  const branchName = (id: string) =>
+    branches.find((branch) => branch.id === id)?.name ?? copy.selectedBranch;
+  const missingSources = pack.sources
+    .filter((source) => source.status === 'unavailable')
+    .map((source) => sourceNames[source.kind].toLowerCase());
+  const tasks = pack.groups
+    .flatMap((group) => group.tasks.map((task) => ({ ...task, group: group.key })))
+    .filter((task) => task.evidence.length);
   return (
     <SectionCard
       id="daily-work-pack"
-      eyebrow="Read-only preparation"
-      title="Daily work pack"
+      eyebrow={copy.workPack.preparation}
+      title={copy.workPack.title}
       titleLevel={2}
     >
       <div className="mb-4 flex flex-wrap items-center gap-3">
-        <StatusPill status={`${pack.completeness.status} coverage`} tone="warning" />
         <Refresh fields={refreshFields} />
       </div>
-      <div className="space-y-2 text-sm text-text-muted">
-        <p>
-          Requested period: {pack.period.from} to {pack.period.to}. Branch scope:{' '}
-          {pack.scope.branchIds.map(branchName).join(', ')}.
+      {missingSources.length ? (
+        <p role="status" className="mb-4 text-sm text-text-body">
+          {screenCopy.workPack.couldNotCheck}
+          {missingSources.join(' or ')}
+          {screenCopy.workPack.justNowRefreshToTryAgainTheRest}
         </p>
-        <p className="break-words">
-          As of: {pack.asOf}. Read at: {pack.readAt}.
-        </p>
-        <p>
-          Each source keeps its own time basis below. Supplier, ingredient and batch filters do not
-          apply to this pack. Current records are not a historical snapshot.
-        </p>
-        <p>{pack.completeness.definition}</p>
-        <p>
-          Refresh rereads existing evidence; it does not refresh domain signals or create drafts. No
-          money or time saved is calculated. Amounts use pharmacy integer minor units, displayed to
-          two decimal places. Source currency is unknown; — means unavailable, not zero.
-        </p>
-        {!pack.permissions.financial ? (
-          <p>Operational evidence only. Financial sources were not queried for your role.</p>
-        ) : null}
-      </div>
+      ) : null}
+      {!pack.permissions.financial ? (
+        <p className="mb-4 text-sm text-text-muted">{copy.workPack.moneyHidden}</p>
+      ) : null}
+      <details className="mb-2 text-sm text-text-muted">
+        <summary className="min-h-11 cursor-pointer py-3 font-medium focus-visible:outline-2 focus-visible:outline-ring">
+          {copy.workPack.prepared}
+        </summary>
+        <div className="space-y-2">
+          <p>
+            {screenCopy.workPack.period}
+            {formatShopPeriod(pack.period.from, pack.period.to)}
+            {screenCopy.workPack.branches} {pack.scope.branchIds.map(branchName).join(', ')}.
+          </p>
+          <p className="break-words">
+            {screenCopy.workPack.preparedAt}
+            {shopTime(pack.readAt)}.
+          </p>
+          <p>{copy.workPack.explanation}</p>
+          <p>{copy.workPack.completeness}</p>
+        </div>
+      </details>
       {tasks.length ? (
         <ol className="mt-5 divide-y divide-border-subtle">
           {tasks.map((task) => (
@@ -124,8 +141,9 @@ export async function DailyWorkPack({
               <h3 className="font-semibold text-text-strong">
                 {task.title} · {branchName(task.branchId)}
               </h3>
+              <p className="mt-1 text-sm text-text-body">{copy.workPack.results[task.group]}</p>
               <div className="flex flex-wrap gap-x-4">
-                {task.nextActions.map((action) => (
+                {task.nextActions.slice(0, 1).map((action) => (
                   <Link key={action.href} href={action.href} prefetch={false} className={linkClass}>
                     {action.label}
                   </Link>
@@ -133,7 +151,7 @@ export async function DailyWorkPack({
               </div>
               <details className="mt-2">
                 <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">
-                  Evidence and missing inputs
+                  {copy.details}
                 </summary>
                 <ul className="space-y-4 text-sm text-text-body">
                   {task.evidence.map((evidence) => (
@@ -144,13 +162,17 @@ export async function DailyWorkPack({
                       <p className="break-all">
                         {evidence.reference.kind}: {evidence.reference.id}
                       </p>
-                      <StatusPill status={evidence.state} tone="neutral" />
+                      <StatusPill
+                        status={evidence.state}
+                        label={workPackStateLabel(evidence.state)}
+                        tone="neutral"
+                      />
                       <div>
                         <a
                           href={`#${encodeURIComponent(sourceAnchor(evidence.sourceId))}`}
                           className={linkClass}
                         >
-                          Source:{' '}
+                          {screenCopy.workPack.sourceLabel}{' '}
                           {
                             sourceNames[
                               pack.sources.find((source) => source.id === evidence.sourceId)!.kind
@@ -170,7 +192,7 @@ export async function DailyWorkPack({
                             <dt className="break-all">{fieldLabel(amount.key)}</dt>
                             <dd className="break-words font-mono tabular-nums">
                               {Number.isSafeInteger(amount.value)
-                                ? `${formatMinor(amount.value)} (currency unknown)`
+                                ? `${formatMinor(amount.value)} (currency not confirmed)`
                                 : '—'}
                             </dd>
                             <dd className="text-text-muted">{amount.definition}</dd>
@@ -178,10 +200,12 @@ export async function DailyWorkPack({
                         ))}
                       </dl>
                       <p className="break-words text-text-muted">
-                        Observed: {evidence.observedAt ?? 'Unavailable'}. Computed:{' '}
-                        {evidence.computedAt ?? 'Unavailable'}. Source freshness seconds:{' '}
-                        {evidence.freshnessSeconds ?? 'Unavailable'}. Source due/expiry time:{' '}
-                        {evidence.dueAt ?? 'Unavailable'}.
+                        {screenCopy.workPack.observed}
+                        {shopTime(evidence.observedAt)}
+                        {screenCopy.workPack.computed} {shopTime(evidence.computedAt)}
+                        {screenCopy.workPack.secondsSinceLastCheck}{' '}
+                        {evidence.freshnessSeconds ?? 'Unavailable'}
+                        {screenCopy.workPack.dueOrExpiryTime} {shopTime(evidence.dueAt)}.
                       </p>
                       {evidence.missingInputs.map((reason) => (
                         <p key={reason} className="text-text-muted">
@@ -202,11 +226,10 @@ export async function DailyWorkPack({
         </ol>
       ) : (
         <p role="status" className="mt-5 text-sm text-text-muted">
-          No review evidence returned from available sources. This is not an all-clear result; check
-          source coverage and unavailable inputs below.
+          {missingSources.length ? copy.workPack.partialEmpty : copy.workPack.nothing}
         </p>
       )}
-      <h3 className="mt-6 font-semibold text-text-strong">Source coverage and freshness</h3>
+      <h3 className="mt-6 font-semibold text-text-strong">{screenCopy.workPack.whatWasChecked}</h3>
       <ul className="mt-3 divide-y divide-border-subtle">
         {pack.sources.map((source) => (
           <li
@@ -221,40 +244,93 @@ export async function DailyWorkPack({
               </span>
               <StatusPill
                 status={source.status}
-                tone={source.status === 'unavailable' ? 'danger' : 'neutral'}
+                label={
+                  source.kind === 'expiry'
+                    ? source.status === 'unavailable'
+                      ? 'Could not load'
+                      : source.returnedRows === 0
+                        ? 'No eligible stock'
+                        : 'Advice ready'
+                    : source.status === 'unavailable'
+                      ? copy.unavailable
+                      : source.returnedRows === 0
+                        ? copy.workPack.checked
+                        : copy.workPack.reviewItems
+                }
+                tone={source.status === 'unavailable' ? 'warning' : 'neutral'}
               />
-              <StatusPill status={`${source.coverage} coverage`} tone="warning" />
             </div>
-            <p className="text-text-muted">{source.timeBasis}</p>
-            <p className="text-text-muted">
-              Returned rows: {source.returnedRows ?? 'Unavailable'}. Row limit:{' '}
-              {source.rowLimit ?? 'Not established'}.{' '}
-              {source.limitReached ? 'Source cap reached; records may be omitted.' : ''}
-            </p>
-            <p className="break-words text-text-muted">
-              Window:{' '}
-              {source.window
-                ? `${source.window.from} to ${source.window.toExclusive} (exclusive end)`
-                : 'Not period-bounded'}
-              . Evaluated as of: {source.evaluatedAsOf ?? 'Unavailable'}. Read at: {source.readAt}.{' '}
-              Freshness:{' '}
-              {source.freshness === 'persisted-unverified'
-                ? 'Persisted; freshness unverified'
-                : 'Live inputs; not historical'}
-              .
-            </p>
-            {Array.from(
-              new Set([
-                ...source.missingInputs,
-                ...pack.missingInputs
-                  .filter((item) => item.sourceId === source.id)
-                  .map((item) => item.reason),
-              ])
-            ).map((reason) => (
-              <p key={reason} className="text-text-muted">
-                {reason}
+            {source.kind === 'expiry' &&
+            source.status === 'available' &&
+            source.returnedRows === 0 ? (
+              <p role="status" className="text-text-muted">
+                {screenCopy.workPack.noAvailableUnexpiredStockWasFoundForExpiry}
               </p>
-            ))}
+            ) : null}
+            {source.kind !== 'expiry' ? (
+              <p role="status" className="text-text-muted">
+                {source.status === 'unavailable'
+                  ? copy.workPack.couldNotCheck
+                  : source.returnedRows === 0
+                    ? copy.workPack.nothingToActOn
+                    : copy.workPack.reviewItems}
+              </p>
+            ) : null}
+            {source.kind === 'expiry' && source.status === 'unavailable' ? (
+              <p role="alert" className="text-text-muted">
+                {copy.workPack.expiryFailure}
+              </p>
+            ) : null}
+            <details className="text-text-muted">
+              <summary className="min-h-11 cursor-pointer py-3 font-medium focus-visible:outline-2 focus-visible:outline-ring">
+                {copy.details}
+              </summary>
+              <StatusPill
+                status={source.coverage}
+                label={
+                  source.coverage === 'partial'
+                    ? plainCopy['workPack.badge.partial']
+                    : plainCopy['workPack.badge.unknown']
+                }
+                tone="warning"
+              />
+              {source.kind === 'expiry' && source.status === 'unavailable' ? (
+                <p className="text-text-muted">{copy.workPack.expiryFailureDetail}</p>
+              ) : null}
+              <p className="text-text-muted">{source.timeBasis}</p>
+              <p className="text-text-muted">
+                {screenCopy.workPack.itemsReturned}
+                {source.returnedRows ?? 'Unavailable'}
+                {screenCopy.workPack.maximumItems} {source.rowLimit ?? 'Not confirmed'}.{' '}
+                {source.limitReached ? screenCopy.workPack.limitReached : ''}
+              </p>
+              <p className="break-words text-text-muted">
+                {screenCopy.workPack.window}{' '}
+                {source.window
+                  ? `${shopTime(source.window.from)} to ${shopTime(source.window.toExclusive)}${screenCopy.workPack.endNotIncluded}`
+                  : screenCopy.workPack.selectedDatesNotApplied}
+                {screenCopy.workPack.evaluatedAsOf}
+                {shopTime(source.evaluatedAsOf)}
+                {screenCopy.workPack.readAt}
+                {shopTime(source.readAt)}
+                {screenCopy.workPack.lastCheck}{' '}
+                {source.freshness === 'persisted-unverified'
+                  ? copy.workPack.savedCheck
+                  : copy.workPack.currentCheck}
+              </p>
+              {Array.from(
+                new Set([
+                  ...source.missingInputs,
+                  ...pack.missingInputs
+                    .filter((item) => item.sourceId === source.id)
+                    .map((item) => item.reason),
+                ])
+              ).map((reason) => (
+                <p key={reason} className="text-text-muted">
+                  {reason}
+                </p>
+              ))}
+            </details>
           </li>
         ))}
       </ul>

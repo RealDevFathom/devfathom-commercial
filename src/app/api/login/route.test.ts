@@ -5,6 +5,7 @@
  * organization information may be emitted before the password is proven, and
  * every failure must be byte-identical.
  */
+import { oversizedRequest } from '../../../../tests/fixtures/bounded-request';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -284,6 +285,24 @@ describe('POST /api/login', () => {
 
     expect(body.callbackUrl).toBe(expected);
   });
+  it('stops reading at the shared login body cap before credential discovery', async () => {
+    const limit = 32 * 1024;
+    const input = oversizedRequest(limit, {
+      url: 'https://www.devfathom.com/api/login',
+      headers: {
+        host: 'www.devfathom.com',
+        origin: 'https://www.devfathom.com',
+        'content-type': 'application/json',
+        'x-forwarded-proto': 'https',
+      },
+      chunkSize: 1024,
+    });
+
+    expect((await POST(input.request)).status).toBe(413);
+    expect(input.cancelled()).toBe(true);
+    expect(input.bytesRead()).toBe(limit + 1024);
+    expect(mocks.resolveSharedLogin).not.toHaveBeenCalled();
+  });
 });
 
 describe('DELETE /api/login', () => {
@@ -305,7 +324,29 @@ describe('DELETE /api/login', () => {
     );
 
     expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true });
     expect(mocks.discardLoginIntent).toHaveBeenCalledWith('t'.repeat(43));
+    expect(response.headers.get('set-cookie')).toContain('df_login_intent=;');
     expect(response.headers.get('set-cookie')).toContain('Max-Age=0');
+    expect(response.headers.get('set-cookie')).not.toContain('Domain=');
   });
+
+  it.each(['acme.devfathom.com', 'admin.devfathom.com', 'unrelated.example.com'])(
+    'is a successful no-op on the non-shared host %s',
+    async (host) => {
+      const response = await DELETE(
+        new Request(`https://${host}/api/login`, {
+          method: 'DELETE',
+          headers: { host, cookie: `df_login_intent=${'t'.repeat(43)}` },
+        })
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ ok: true });
+      expect(mocks.discardLoginIntent).not.toHaveBeenCalled();
+      expect(response.headers.get('set-cookie')).toContain('df_login_intent=;');
+      expect(response.headers.get('set-cookie')).toContain('Max-Age=0');
+      expect(response.headers.get('set-cookie')).not.toContain('Domain=');
+    }
+  );
 });

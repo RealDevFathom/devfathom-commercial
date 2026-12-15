@@ -4,8 +4,9 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 
-const runtimeUrl = process.env.QA144_DATABASE_URL;
-const ownerUrl = process.env.QA144_OWNER_DATABASE_URL;
+// Prefer dedicated overrides, but use the QA gate's restricted runtime/owner pair.
+const runtimeUrl = process.env.QA144_DATABASE_URL ?? process.env.DATABASE_URL;
+const ownerUrl = process.env.QA144_OWNER_DATABASE_URL ?? process.env.OWNER_DATABASE_URL;
 if (runtimeUrl) process.env.DATABASE_URL = runtimeUrl;
 const suite = runtimeUrl && ownerUrl ? describe : describe.skip;
 const prefix = `qa144_${randomUUID().replaceAll('-', '')}`;
@@ -56,7 +57,8 @@ suite('QA #144 real PostgreSQL audits and reports (migrated disposable database)
   }, 30000);
   afterAll(async () => {
     if (owner) {
-      await owner.query('DELETE FROM audit_logs WHERE "organizationId"=$1', [org]);
+      // Audit rows are append-only (DEV-155) and stay behind under this run's
+      // unique organization id; deleting their actor only clears `actorId`.
       await owner.query('DELETE FROM restaurant_daily_closes WHERE "organizationId"=$1', [org]);
       await owner.query('DELETE FROM restaurant_drawer_sessions WHERE "organizationId"=$1', [org]);
       await owner.query('DELETE FROM users WHERE "organizationId"=$1', [org]);

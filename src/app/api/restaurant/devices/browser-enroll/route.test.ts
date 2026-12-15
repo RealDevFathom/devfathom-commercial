@@ -71,11 +71,12 @@ vi.mock('@/server/audit', () => ({
   recordAudit: mocks.recordAudit,
 }));
 
+import { SUPPORT_SESSION_REFUSED_MESSAGE } from '@/lib/tenancy/support-session-rule';
 import { POST } from './route';
 
 const rawSecret = `rdk_${'a'.repeat(43)}`;
 
-function request() {
+function request(cookie?: string) {
   const form = new FormData();
   form.set('name', 'Kitchen screen');
   form.set('branchId', 'branch_1');
@@ -84,7 +85,11 @@ function request() {
   form.set('confirmation', 'confirmed');
   return new Request('https://tenant.test/api/restaurant/devices/browser-enroll', {
     method: 'POST',
-    headers: { origin: 'https://tenant.test', 'user-agent': 'route-test' },
+    headers: {
+      origin: 'https://tenant.test',
+      'user-agent': 'route-test',
+      ...(cookie ? { cookie } : {}),
+    },
     body: form,
   });
 }
@@ -172,11 +177,27 @@ describe('POST browser enrollment', () => {
 
     expect(response.status).toBe(403);
     await expect(response.json()).resolves.toEqual({
-      error: 'Support sessions cannot enroll restaurant terminals.',
+      error: SUPPORT_SESSION_REFUSED_MESSAGE,
     });
     expect(mocks.can).not.toHaveBeenCalled();
     expect(mocks.enrollDevice).not.toHaveBeenCalled();
-    expect(mocks.recordAudit).not.toHaveBeenCalled();
+    // DEV-1053: no success entry; the refusal itself is recorded, naming the operator.
+    expect(mocks.recordAudit).toHaveBeenCalledTimes(1);
+    expect(mocks.recordAudit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org_1',
+        actorId: 'user_admin',
+        source: 'REST_API',
+        action: 'restaurant.devices.browserEnroll',
+        outcome: 'FAILURE',
+        statusCode: 403,
+        metadata: expect.objectContaining({
+          supportSessionRefused: true,
+          platformUserId: 'platform_support_1',
+          actingAsTenantUserId: 'user_admin',
+        }),
+      })
+    );
     expect(response.headers.getSetCookie()).toEqual([]);
   });
 
@@ -234,5 +255,38 @@ describe('POST browser enrollment', () => {
     expect(localAuthDeletion).toContain('Max-Age=0');
     expect(localAuthDeletion).not.toContain('Secure');
     expect(secureAuthDeletion).toContain('Secure');
+  });
+
+  it('expires every Auth.js session cookie chunk supplied by the enrolling browser', async () => {
+    const response = await POST(
+      request(
+        'authjs.session-token.0=local-first; authjs.session-token.1=local-second; ' +
+          '__Secure-authjs.session-token.0=secure-first; ' +
+          '__Secure-authjs.session-token.12=secure-last; authjs.session-token.1=duplicate; ' +
+          'authjs.session-token.invalid=preserved; authjs.session-token.2; ' +
+          'unrelated-cookie=preserved'
+      )
+    );
+    const cookies = response.headers.getSetCookie();
+
+    for (const name of [
+      'authjs.session-token.0',
+      'authjs.session-token.1',
+      '__Secure-authjs.session-token.0',
+      '__Secure-authjs.session-token.12',
+    ]) {
+      const deletion = cookies.find((cookie) => cookie.startsWith(`${name}=`));
+      expect(deletion).toContain('Max-Age=0');
+      expect(deletion).toContain('Expires=Thu, 01 Jan 1970 00:00:00 GMT');
+      expect(deletion?.includes('Secure')).toBe(name.startsWith('__Secure-'));
+    }
+    expect(cookies.filter((cookie) => cookie.startsWith('authjs.session-token.1='))).toHaveLength(
+      1
+    );
+    expect(cookies.some((cookie) => cookie.startsWith('authjs.session-token.invalid='))).toBe(
+      false
+    );
+    expect(cookies.some((cookie) => cookie.startsWith('authjs.session-token.2='))).toBe(false);
+    expect(cookies.some((cookie) => cookie.startsWith('unrelated-cookie='))).toBe(false);
   });
 });

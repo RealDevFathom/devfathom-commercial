@@ -9,12 +9,49 @@ export const PHARMACY_E2E = {
   packageId: 'package_pharmacy_counter_e2e',
   roleId: 'role_pharmacy_counter_e2e_admin',
   adminId: 'user_pharmacy_counter_e2e_admin',
+  /** DEV-621/DEV-501: the administrator's own staff PIN, re-entered for every return and refund. */
+  adminStaffProfileId: 'staff_pharmacy_counter_e2e_admin',
+  adminPinCredentialId: 'credential_pharmacy_counter_e2e_admin_pin',
+  adminPin: '2468',
   cashierRoleId: 'role_pharmacy_counter_e2e_cashier',
   cashierId: 'user_pharmacy_counter_e2e_cashier',
   cashierEmail: 'cashier.counter@pharmacy-counter-e2e.devfathom.invalid',
   cashierCounterPermissionId: 'perm_pharmacy_counter_e2e_cashier_counter',
   cashierOrdersPermissionId: 'perm_pharmacy_counter_e2e_cashier_orders',
+  cashierShiftClosePermissionId: 'perm_pharmacy_counter_e2e_cashier_shift_close',
   cashierAssignmentId: 'pba_pharmacy_counter_e2e_cashier',
+  /** DEV-497: the Pharmacist whose landing the spec proves (dispense + catalogue review). */
+  pharmacistRoleId: 'role_pharmacy_counter_e2e_pharmacist',
+  pharmacistId: 'user_pharmacy_counter_e2e_pharmacist',
+  pharmacistEmail: 'pharmacist.counter@pharmacy-counter-e2e.devfathom.invalid',
+  pharmacistAssignmentId: 'pba_pharmacy_counter_e2e_pharmacist',
+  /**
+   * DEV-1005: the pharmacist's own staff PIN. A controlled line is countersigned by a second
+   * pharmacist with an active PIN, so the counter lane's controlled-medicine steps need one.
+   * Seeded for the disposable counter lane only, never by the staging demo seed.
+   */
+  pharmacistStaffProfileId: 'staff_pharmacy_counter_e2e_pharmacist',
+  pharmacistPinCredentialId: 'credential_pharmacy_counter_e2e_pharmacist_pin',
+  pharmacistPin: '1357',
+  pharmacistName: 'Demo Pharmacist',
+  /**
+   * DEV-751: the procedures (SOP) team the browser lane drives on desktop and phone.
+   * The manager sets procedures up and checks them; the pharmacist does the work.
+   * Two people, so the manager's role grant to the pharmacist is never a self-grant.
+   */
+  sop: {
+    managerRoleId: 'role_pharmacy_counter_e2e_sop_manager',
+    managerId: 'user_pharmacy_counter_e2e_sop_manager',
+    managerEmail: 'sop.manager@pharmacy-counter-e2e.devfathom.invalid',
+    managerAssignmentId: 'pba_pharmacy_counter_e2e_sop_manager',
+    managerCapabilities: ['sop:manage', 'sop:complete', 'sop:verify'],
+    pharmacistRoleId: 'role_pharmacy_counter_e2e_sop_pharmacist',
+    pharmacistId: 'user_pharmacy_counter_e2e_sop_pharmacist',
+    pharmacistEmail: 'sop.pharmacist@pharmacy-counter-e2e.devfathom.invalid',
+    pharmacistAssignmentId: 'pba_pharmacy_counter_e2e_sop_pharmacist',
+    /** The qualified-person procedure role needs the exact dispense grant. */
+    pharmacistCapabilities: ['pharmacy:dispense', 'sop:complete'],
+  },
   branchId: 'branch_pharmacy_counter_e2e',
   branchName: 'Gulberg Counter E2E',
   branchCode: 'PCE-1',
@@ -91,6 +128,32 @@ export const PHARMACY_E2E = {
       unitsPerPack: 80,
       printedMrpMinor: 40_000,
       onHandUnits: 240,
+    },
+    /**
+     * DEV-1005: a controlled capsule for the controlled-medicine authorisation steps
+     * (patient, prescription or emergency supply, approving pharmacist). Disposable lane only.
+     */
+    controlled: {
+      id: 'medicine_pharmacy_counter_e2e_controlled',
+      name: 'Fathomadol E2E',
+      strength: '50 mg',
+      presentationId: 'presentation_pharmacy_counter_e2e_controlled',
+      presentation: 'Capsule',
+      packLevelIds: {
+        box: 'pack_level_pharmacy_counter_e2e_controlled_box',
+        strip: 'pack_level_pharmacy_counter_e2e_controlled_strip',
+        unit: 'pack_level_pharmacy_counter_e2e_controlled_unit',
+      },
+      batchId: 'batch_pharmacy_counter_e2e_controlled',
+      batchNumber: 'FMD-5501',
+      /**
+       * DEV-977 phase 3: the pack's GTIN, so a serialised (GS1) pack scan of this controlled
+       * medicine finds it. Synthetic, check digit valid; disposable lane only.
+       */
+      gtin: '08964000555019',
+      unitsPerPack: 20,
+      printedMrpMinor: 30_000,
+      onHandUnits: 100,
     },
   },
 } as const;

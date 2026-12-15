@@ -41,6 +41,28 @@ describe('CRM-L02 family privacy and khata settlement', () => {
     expect(findMany).not.toHaveBeenCalled();
   });
 
+  it('does not list a fill reversed by a voided sale as a dispensing', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const db = {
+      pharmacyFamilyMember: {
+        findFirst: vi.fn().mockResolvedValue({ customer: { patientId: 'patient_a' } }),
+      },
+      prescription: { findMany },
+    };
+
+    await readFamilyMemberDispensing(db as never, scope, {
+      familyAccountId: 'family_1',
+      memberId: 'member_a',
+      patientId: 'patient_a',
+    });
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        include: { lines: { include: { fills: { where: { reversedAt: null } } } } },
+      })
+    );
+  });
+
   it('settles one family payment oldest-first across charges from multiple members', async () => {
     const create = vi.fn(async ({ data }) => ({
       id: `payment_${create.mock.calls.length}`,
@@ -209,6 +231,102 @@ describe('CRM-L04 explainable health suggestion', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  describe('DEV-290: a manager or owner PIN approval at the till', () => {
+    const pinApproval = {
+      approvedByUserId: 'manager_1',
+      approvalPolicy: 'MANAGER_PIN',
+      selfApproved: false,
+      credentialId: 'cred_manager',
+    };
+    const writes = () => ({
+      update: vi.fn().mockResolvedValue({}),
+      create: vi.fn().mockResolvedValue({}),
+    });
+
+    it('records the PIN approver, the operator and the reason', async () => {
+      const { update, create } = writes();
+      await applyKhataLimitDecision(
+        { pharmacyFamilyAccount: { update }, pharmacyKhataLimitDecision: { create } } as never,
+        scope,
+        {
+          familyAccountId: 'family_1',
+          suggestion,
+          ownerAuthorized: true,
+          ownerAuthorizedByUserId: 'manager_1',
+          pinApproval,
+          overrideLimitMinor: 15_000,
+          overrideReason: 'Paying on Friday',
+        }
+      );
+      expect(create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          kind: 'OVERRIDDEN',
+          ownerActorId: 'manager_1',
+          reasons: {
+            reasons: suggestion.reasons,
+            ownerAuthorizedByUserId: 'manager_1',
+            approvalPolicy: 'MANAGER_PIN',
+            approvalCredentialId: 'cred_manager',
+            selfApproved: false,
+            operatorUserId: scope.actorId,
+            ownerAuthorizedAt: now.toISOString(),
+            overrideReason: 'Paying on Friday',
+          },
+        }),
+      });
+    });
+
+    it.each([
+      ['an approver it does not name', { ownerAuthorizedByUserId: 'someone_else' }, pinApproval],
+      ['an unauthorized caller', { ownerAuthorized: false }, pinApproval],
+      [
+        'the operator approving themselves outside the solo rule',
+        { ownerAuthorizedByUserId: scope.actorId },
+        { ...pinApproval, approvedByUserId: scope.actorId },
+      ],
+    ])('refuses %s before any write', async (_name, change, approval) => {
+      const { update, create } = writes();
+      await expect(
+        applyKhataLimitDecision(
+          { pharmacyFamilyAccount: { update }, pharmacyKhataLimitDecision: { create } } as never,
+          scope,
+          {
+            familyAccountId: 'family_1',
+            suggestion,
+            ownerAuthorized: true,
+            ownerAuthorizedByUserId: 'manager_1',
+            pinApproval: approval,
+            overrideLimitMinor: 15_000,
+            overrideReason: 'Paying on Friday',
+            ...change,
+          }
+        )
+      ).rejects.toMatchObject({ reason: 'OWNER_ACTION_REQUIRED' });
+      expect(update).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it('still refuses a blank reason', async () => {
+      const { update, create } = writes();
+      await expect(
+        applyKhataLimitDecision(
+          { pharmacyFamilyAccount: { update }, pharmacyKhataLimitDecision: { create } } as never,
+          scope,
+          {
+            familyAccountId: 'family_1',
+            suggestion,
+            ownerAuthorized: true,
+            ownerAuthorizedByUserId: 'manager_1',
+            pinApproval,
+            overrideLimitMinor: 15_000,
+            overrideReason: '  ',
+          }
+        )
+      ).rejects.toMatchObject({ reason: 'OVERRIDE_REASON_REQUIRED' });
+      expect(update).not.toHaveBeenCalled();
+    });
+  });
+
   it('accepts reauthentication exactly five minutes old', async () => {
     const update = vi.fn().mockResolvedValue({ creditLimitMinor: 20_000 });
     const create = vi.fn().mockResolvedValue({ kind: 'ACCEPTED' });
@@ -258,6 +376,58 @@ describe('counter Khata ledger gate', () => {
     };
   }
   const input = { saleId: 'sale-a', familyAccountId: 'family-a', amountMinor: 500 };
+  it('returns the sale member account balance and scoped financial statement', async () => {
+    const db = fixture();
+    const entries = [
+      { id: 'charge-a', kind: 'CHARGE', amountMinor: 1200, occurredAt: new Date('2026-10-01') },
+      { id: 'payment-a', kind: 'PAYMENT', amountMinor: 700, occurredAt: new Date('2026-10-02') },
+    ];
+    db.pharmacyKhataEvent.findMany.mockResolvedValue(entries);
+
+    const statement = await readSaleKhataStatement(
+      db as never,
+      scope,
+      input.saleId,
+      input.familyAccountId
+    );
+
+    expect(statement).toEqual({
+      account: {
+        id: 'family-a',
+        displayName: 'Family',
+        creditLimitMinor: 1000,
+        memberId: 'member-a',
+        balanceMinor: 500,
+      },
+      generatedAt: expect.any(Date),
+      truncated: false,
+      entries,
+    });
+    expect(db.pharmacySale.findFirst).toHaveBeenCalledWith({
+      where: { id: input.saleId, organizationId: scope.organizationId, branchId: scope.branchId },
+      select: { customerId: true },
+    });
+    expect(db.pharmacyFamilyAccount.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          organizationId: scope.organizationId,
+          branchId: scope.branchId,
+          active: true,
+          members: { some: { customerId: 'customer-a' } },
+        },
+      })
+    );
+    expect(db.pharmacyKhataEvent.findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+        familyAccountId: input.familyAccountId,
+      },
+      select: { id: true, kind: true, amountMinor: true, occurredAt: true },
+      orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
+      take: 1001,
+    });
+  });
   it('uses all ledger events and accepts the exact limit without owner authorization', async () => {
     const db = fixture();
     expect(await readKhataBalance(db as never, scope, 'family-a')).toBe(500);
@@ -291,23 +461,74 @@ describe('counter Khata ledger gate', () => {
   });
   it('records the freshly reauthenticated owner and raised limit', async () => {
     const db = fixture();
+    db.pharmacyKhataEvent.findMany.mockResolvedValue([
+      {
+        id: 'charge-1',
+        kind: 'CHARGE',
+        amountMinor: 800,
+        occurredAt: new Date(),
+        dueAt: null,
+        settlesChargeId: null,
+      },
+    ]);
     await authorizeKhataCharge(
       db as never,
       scope,
-      { ...input, amountMinor: 600, ownerOverride: true },
+      {
+        ...input,
+        amountMinor: 600,
+        ownerOverride: true,
+        overrideReason: '  Regular family, paying Friday  ',
+      },
       { authorized: true, passwordAuthenticatedAt: Date.now() }
     );
     expect(db.pharmacyKhataLimitDecision.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         appliedLimitMinor: 1100,
+        score: 100,
+        suggestedLimitMinor: 1000,
         ownerActorId: scope.actorId,
         reasons: expect.objectContaining({
+          reasons: expect.arrayContaining(['1 charge(s) in the stated window']),
           ownerAuthorizedByUserId: scope.actorId,
           ownerAuthorizedAt: expect.any(String),
+          overrideReason: 'Regular family, paying Friday',
         }),
       }),
     });
+    expect(db.pharmacyKhataEvent.findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+        familyAccountId: 'family-a',
+        occurredAt: { gte: expect.any(Date), lte: expect.any(Date) },
+      },
+      select: {
+        id: true,
+        kind: true,
+        amountMinor: true,
+        occurredAt: true,
+        dueAt: true,
+        settlesChargeId: true,
+      },
+    });
   });
+  it.each([undefined, '', '   '])(
+    'DEV-290: refuses an authorized over-limit override without a reason (%j)',
+    async (overrideReason) => {
+      const db = fixture();
+      await expect(
+        authorizeKhataCharge(
+          db as never,
+          scope,
+          { ...input, amountMinor: 600, ownerOverride: true, overrideReason },
+          { authorized: true, passwordAuthenticatedAt: Date.now() }
+        )
+      ).rejects.toMatchObject({ reason: 'OVERRIDE_REASON_REQUIRED' });
+      expect(db.pharmacyFamilyAccount.update).not.toHaveBeenCalled();
+      expect(db.pharmacyKhataLimitDecision.create).not.toHaveBeenCalled();
+    }
+  );
   it('denies an account outside the sale customer membership and does not expose its statement', async () => {
     const db = fixture();
     await expect(

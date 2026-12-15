@@ -1,5 +1,7 @@
 # Environment variables
 
+> **Draft for CTO review.** This guide records an earlier repository snapshot. It does not verify live settings or authorize changes. The infrastructure hold remains in effect. See the [CTO handover](../handover/README.md) for the scope of the later review.
+
 > **Names and purposes only. Never put values in this file, in PRs or in chat.**
 > Names come from `.env.example`, the code (`process.env.*` in `src/`, `prisma/`) and the ECS task definitions in `infra/aws/environment.yaml` on `origin/main` 6e425380. No value, hostname, account ID or ARN is copied here.
 

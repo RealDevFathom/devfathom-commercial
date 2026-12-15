@@ -1,3 +1,4 @@
+import { workspaceMonthRange } from '@/lib/timezone';
 /**
  * INSIGHTS / cross-cutting intelligence tools for the DevFathom assistant.
  *
@@ -19,6 +20,7 @@ import { tool } from 'ai';
 import { z } from 'zod';
 import { Prisma } from '@/generated/prisma/client';
 import { matchScore, type AssistantHelpers, type ToolSet } from '@/lib/ai/context';
+import { agencyNoteVisibility } from './notes';
 
 const DAY_MS = 86_400_000;
 
@@ -62,10 +64,7 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
         }),
         h.db.meeting.count({
           where: {
-            OR: [
-              { createdById: h.ctx.userId },
-              { attendees: { some: { userId: h.ctx.userId } } },
-            ],
+            OR: [{ createdById: h.ctx.userId }, { attendees: { some: { userId: h.ctx.userId } } }],
             startTime: { gte: now, lte: weekAhead },
           },
         }),
@@ -133,7 +132,7 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
   // ──────────────────────────── ACTIVITY FEED ───────────────────────────────
   tools.getRecentActivity = tool({
     description:
-      'Recent activity across the hub — what changed lately (tasks created, projects updated, invoices, etc.). Use for "what is happening", "recent updates", "what is new", "latest activity". Employees see their own activity and activity on their projects; admins see everything.',
+      'Recent activity across the hub — what changed lately (tasks created, projects updated, invoices, etc.). Use for "what is happening", "recent updates", "what is new", "latest activity". Employees see their own activity and activity on their projects. Note activity requires current access, even for admins.',
     inputSchema: z.object({
       withinDays: z.number().int().nullish().describe('Default 14'),
     }),
@@ -154,18 +153,33 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
         take: 30,
         orderBy: { createdAt: 'desc' },
         select: {
+          entityType: true,
+          entityId: true,
           type: true,
           message: true,
           createdAt: true,
           user: { select: { name: true } },
         },
       });
-      return activity.map((a) => ({
-        who: a.user.name,
-        what: a.message,
-        type: a.type,
-        when: a.createdAt,
-      }));
+      // Old messages may contain titles from before a share was revoked.
+      const noteIds = activity.flatMap((a) =>
+        a.entityType === 'Note' && a.entityId ? [a.entityId] : []
+      );
+      const readable = noteIds.length
+        ? await h.db.note.findMany({
+            where: { id: { in: noteIds }, ...agencyNoteVisibility(h.ctx.userId) },
+            select: { id: true },
+          })
+        : [];
+      const visible = new Set(readable.map((note) => note.id));
+      return activity
+        .filter((a) => a.entityType !== 'Note' || (a.entityId && visible.has(a.entityId)))
+        .map((a) => ({
+          who: a.user.name,
+          what: a.message,
+          type: a.type,
+          when: a.createdAt,
+        }));
     },
   });
 
@@ -231,13 +245,7 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
           where: {
             AND: [
               { OR: [{ title: insensitive }, { contentText: insensitive }] },
-              {
-                OR: [
-                  { authorId: userId },
-                  { visibility: 'TEAM' },
-                  { visibility: 'SHARED', shares: { some: { userId } } },
-                ],
-              },
+              agencyNoteVisibility(userId),
             ],
           },
           select: {
@@ -481,28 +489,30 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
       const userId = h.ctx.userId;
       const now = h.now();
 
-      const [activeProjects, totalTasks, completedTasksThisWeek, pendingLeaves] = await Promise.all([
-        h.db.project.count({
-          where: isAdmin
-            ? { status: 'ACTIVE' }
-            : { members: { some: { userId } }, status: 'ACTIVE' },
-        }),
-        h.db.task.count({
-          where: isAdmin ? {} : { assignees: { some: { userId } } },
-        }),
-        h.db.task.count({
-          where: {
-            ...(isAdmin ? {} : { assignees: { some: { userId } } }),
-            column: { name: 'Done' },
-            updatedAt: { gte: new Date(now.getTime() - 7 * DAY_MS) },
-          },
-        }),
-        // AI-03: mirror DASH-02 — admins see the company-wide pending-leave count,
-        // everyone else only their own (no company-wide count over the assistant).
-        h.db.leaveRequest.count({
-          where: { status: 'PENDING', ...(isAdmin ? {} : { userId }) },
-        }),
-      ]);
+      const [activeProjects, totalTasks, completedTasksThisWeek, pendingLeaves] = await Promise.all(
+        [
+          h.db.project.count({
+            where: isAdmin
+              ? { status: 'ACTIVE' }
+              : { members: { some: { userId } }, status: 'ACTIVE' },
+          }),
+          h.db.task.count({
+            where: isAdmin ? {} : { assignees: { some: { userId } } },
+          }),
+          h.db.task.count({
+            where: {
+              ...(isAdmin ? {} : { assignees: { some: { userId } } }),
+              column: { name: 'Done' },
+              updatedAt: { gte: new Date(now.getTime() - 7 * DAY_MS) },
+            },
+          }),
+          // AI-03: mirror DASH-02 — admins see the company-wide pending-leave count,
+          // everyone else only their own (no company-wide count over the assistant).
+          h.db.leaveRequest.count({
+            where: { status: 'PENDING', ...(isAdmin ? {} : { userId }) },
+          }),
+        ]
+      );
 
       const result: Record<string, unknown> = {
         activeProjects,
@@ -512,15 +522,19 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
       };
 
       if (isAdmin) {
-        const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+        const org = await h.db.organization.findUnique({
+          where: { id: h.ctx.organizationId },
+          select: { timezone: true },
+        });
+        const startOfMonth = workspaceMonthRange(org?.timezone, now).from;
         const [incomeResult, expenseResult, outstandingResult] = await Promise.all([
           h.db.transaction.aggregate({
             _sum: { amount: true },
-            where: { type: 'INCOME', date: { gte: startOfMonth } },
+            where: { type: 'INCOME', date: { gte: startOfMonth, lte: now } },
           }),
           h.db.transaction.aggregate({
             _sum: { amount: true },
-            where: { type: 'EXPENSE', date: { gte: startOfMonth } },
+            where: { type: 'EXPENSE', date: { gte: startOfMonth, lte: now } },
           }),
           h.db.invoice.count({ where: { status: { in: ['SENT', 'OVERDUE'] } } }),
         ]);
@@ -661,7 +675,7 @@ export function buildInsightsTools(h: AssistantHelpers): ToolSet {
           operation: r.operation,
           category: r.category,
           source: r.source,
-          target: r.targetLabel ?? (r.targetType ?? null),
+          target: r.targetLabel ?? r.targetType ?? null,
           targetType: r.targetType,
           outcome: r.outcome,
           description: r.description,

@@ -1,3 +1,4 @@
+import { chooseSelectField, selectFieldNative } from './fixtures/select-field';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 
 import {
@@ -30,7 +31,10 @@ async function post(
 
 async function unlockPos(page: Page) {
   await expect(page.getByRole('heading', { name: 'Terminal locked' })).toBeVisible();
-  await page.getByLabel('Operator', { exact: true }).selectOption(fixture.operator.staffProfileId);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Operator', exact: true }),
+    fixture.operator.staffProfileId
+  );
   await page.getByLabel('Operator PIN', { exact: true }).fill(fixture.operator.pin);
   const unlockedResponse = page.waitForResponse(
     (response) =>
@@ -94,27 +98,14 @@ test.describe('restaurant POS and KDS core flow', () => {
     });
     expect(switchedBack.status()).toBe(200);
 
-    const approval = await request.post('/api/restaurant/terminal/co-authorize', {
-      headers: pos.headers,
-      data: {
-        approvingStaffProfileId: fixture.manager.staffProfileId,
-        type: 'PIN',
-        secret: fixture.manager.pin,
-        capability: 'orders:void-post-prep',
-        reason: 'E2E manager co-authorization evidence',
-        targetType: 'ORDER',
-        targetId: 'pending-e2e-order',
-      },
-    });
-    expect(approval.status()).toBe(201);
-    expect((await approval.json()).coAuthorization).toMatchObject({
-      actingStaffProfileId: fixture.operator.staffProfileId,
-      approvingStaffProfileId: fixture.manager.staffProfileId,
-    });
-
     await unlockPos(page);
-    await expect(page.getByRole('option', { name: 'Delivery' })).toBeEnabled();
-    await expect(page.getByLabel('Channel')).toHaveValue('DINE_IN');
+    const channel = await selectFieldNative(
+      page.getByRole('combobox', { name: 'Channel', exact: true })
+    );
+    const delivery = channel.locator('option[value="DELIVERY"]');
+    await expect(delivery).toHaveText('Delivery');
+    await expect(delivery).toBeEnabled();
+    await expect(channel).toHaveValue('DINE_IN');
     await expect(page.getByLabel(/table id/i)).toHaveCount(0);
     await expect(page.getByLabel(/modifier option id/i)).toHaveCount(0);
     await page.getByRole('checkbox').first().check();
@@ -132,6 +123,24 @@ test.describe('restaurant POS and KDS core flow', () => {
     await expect(
       page.getByText(`Order ${opened.orderNumber} opened.`, { exact: true })
     ).toBeVisible();
+
+    const approval = await request.post('/api/restaurant/terminal/co-authorize', {
+      headers: pos.headers,
+      data: {
+        approvingStaffProfileId: fixture.manager.staffProfileId,
+        type: 'PIN',
+        secret: fixture.manager.pin,
+        capability: 'orders:void',
+        reason: 'E2E manager co-authorization evidence',
+        targetType: 'Order',
+        targetId: opened.orderId,
+      },
+    });
+    expect(approval.status()).toBe(201);
+    expect((await approval.json()).coAuthorization).toMatchObject({
+      actingStaffProfileId: fixture.operator.staffProfileId,
+      approvingStaffProfileId: fixture.manager.staffProfileId,
+    });
 
     const deliveryPos = await establishDeliveryPosFixture(request);
     const crossBranchDetail = await request.get(
@@ -161,7 +170,7 @@ test.describe('restaurant POS and KDS core flow', () => {
     expect(await branchADetail.json()).toMatchObject({ id: opened.orderId });
 
     await page.getByRole('button', { name: new RegExp(fixture.menuItem.name) }).click();
-    await page.getByLabel('Quantity').fill('2');
+    await page.getByRole('spinbutton', { name: 'Quantity', exact: true }).fill('2');
     await page.getByLabel('Seat').fill('1');
     await page.getByLabel(new RegExp(fixture.modifier.name)).check();
     await page.getByRole('button', { name: 'Add to order' }).click();
@@ -189,7 +198,10 @@ test.describe('restaurant POS and KDS core flow', () => {
     );
     await kdsPage.goto(new URL('/kds', terminalBaseUrl).href);
     expect((await kdsEstablishedResponse).status()).toBe(201);
-    await kdsPage.getByLabel('Acting operator').selectOption(fixture.operator.staffProfileId);
+    await chooseSelectField(
+      kdsPage.getByRole('combobox', { name: 'Acting operator', exact: true }),
+      fixture.operator.staffProfileId
+    );
     await kdsPage.getByLabel('Operator PIN', { exact: true }).fill(fixture.operator.pin);
     const unlockedResponse = kdsPage.waitForResponse(
       (response) =>
@@ -222,7 +234,10 @@ test.describe('restaurant POS and KDS core flow', () => {
     await page.getByRole('button', { name: 'Close order' }).click();
     await expect(page.getByRole('dialog', { name: 'Collect payment' })).toBeVisible();
     await page.getByRole('button', { name: 'Split bill' }).click();
-    await page.getByLabel('Split method').selectOption('FRACTIONAL');
+    await chooseSelectField(
+      page.getByRole('combobox', { name: 'Split method', exact: true }),
+      'FRACTIONAL'
+    );
     await page.getByLabel('Fractional weights').fill('1,1');
     await page.getByRole('button', { name: 'Create split bills' }).click();
     await expect(page.getByText('FRACTIONAL')).toHaveCount(2);
@@ -277,7 +292,10 @@ test.describe('restaurant POS and KDS core flow', () => {
     ]);
 
     await page.getByRole('button', { name: 'Switch operator' }).click();
-    await page.getByLabel('Operator', { exact: true }).selectOption(fixture.manager.staffProfileId);
+    await chooseSelectField(
+      page.getByRole('combobox', { name: 'Operator', exact: true }),
+      fixture.manager.staffProfileId
+    );
     await page.getByLabel('Operator PIN', { exact: true }).fill(fixture.manager.pin);
     const switchResponse = page.waitForResponse(
       (response) =>
@@ -310,15 +328,19 @@ test.describe('restaurant POS and KDS core flow', () => {
     );
     expect(refundableTender).toBeDefined();
     await expect(page.getByRole('dialog', { name: 'Refund settled payment' })).toBeVisible();
-    await page.getByLabel('Settled receipt').selectOption(refundableTender!.tenderId);
+    await chooseSelectField(
+      page.getByRole('combobox', { name: 'Settled receipt', exact: true }),
+      refundableTender!.tenderId
+    );
     await page.getByLabel('Refund amount').fill('1.00');
     await page
       .getByRole('dialog', { name: 'Refund settled payment' })
       .getByLabel('Reason', { exact: true })
       .fill('Guest item quality adjustment');
-    await page
-      .getByLabel('Approving manager')
-      .selectOption({ label: 'Alex Carter — Restaurant E2E Manager' });
+    await chooseSelectField(
+      page.getByRole('combobox', { name: 'Approving manager', exact: true }),
+      { label: 'Alex Carter — Restaurant E2E Manager' }
+    );
     await page.getByLabel('Manager PIN').fill(fixture.manager.pin);
     await page.getByRole('button', { name: 'Review refund' }).click();
     await expect(page.getByText('Confirm destructive refund')).toBeVisible();

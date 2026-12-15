@@ -24,7 +24,7 @@ Interactive platform endpoints are available only on the admin host.
 | `DELETE /api/platform/support` | `support:write`; exact origin | platform-side revocation when cookie is present |
 | `GET                           | POST /api/platform/jobs/process` | `Authorization: Bearer <CRON_SECRET>` | recover/claim/process jobs |
 
-`/api/platform/jobs/process` is a bearer-secret-protected worker endpoint. Azure scheduling/trigger configuration is a production gate; it does not use a platform cookie.
+`/api/platform/jobs/process` is a bearer-secret-protected worker endpoint. AWS scheduling (the `platform-jobs` schedule) is a production gate; it does not use a platform cookie.
 
 ### Platform command envelope
 
@@ -75,15 +75,15 @@ Authentication: `Authorization: Bearer df_<token>`.
 Token authentication resolves the bound organization in platform scope, then returns to a tenant-scoped database. It checks user/organization status, token expiry, rate limits, API module entitlement, scope, and admin role for finance.
 
 | Resource | Paths |
-| --------------------- | ------------------------------------------------------------------ | ---------------------------- | ----- | ----------------------------- |
+| -------- | ----- |
 | API reference | `GET /api/v1/spec` |
-| projects | `GET                                                               | POST /api/v1/projects`, `GET | PATCH | DELETE /api/v1/projects/{id}` |
-| clients | `GET                                                               | POST /api/v1/clients`, `GET  | PATCH | DELETE /api/v1/clients/{id}` |
+| projects | `GET /api/v1/projects`, `POST /api/v1/projects`, `GET /api/v1/projects/{id}`, `DELETE /api/v1/projects/{id}` |
+| clients | `GET /api/v1/clients`, `POST /api/v1/clients`, `GET /api/v1/clients/{id}`, `DELETE /api/v1/clients/{id}` |
 | tasks/boards/comments | `/api/v1/tasks`, `/api/v1/tasks/{id}`, `/comments`, `/boards/{id}` |
 | invoices | `/api/v1/invoices`, `/api/v1/invoices/{id}` |
 | transactions | `/api/v1/transactions`, `/api/v1/transactions/{id}` |
 | finance summary | `GET /api/v1/finance/summary` |
-| meetings | `GET                                                               | POST /api/v1/meetings` |
+| meetings | `GET /api/v1/meetings`, `POST /api/v1/meetings` |
 | team | `GET /api/v1/team` |
 
 Scopes are documented by the live Markdown response at `/api/v1/spec`. Write scope implies read scope for the same resource; `*` grants all token scopes but never bypasses module, tenant, lifecycle, or finance-role checks.

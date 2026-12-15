@@ -1,8 +1,9 @@
+import { selectFieldControl } from '@/lib/testing/select-field';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { EntitlementView } from '@/lib/module-catalog';
+import { verticalForModuleKey, type EntitlementView } from '@/lib/module-catalog';
 
 type MutationOptions = {
   onError?: (error: { message: string; data?: { code?: string } }) => void;
@@ -10,7 +11,13 @@ type MutationOptions = {
 
 const mocks = vi.hoisted(() => ({
   session: {
-    user: { id: 'user_1', organizationId: 'org_1', name: 'Admin', role: 'ADMIN', email: 'admin@example.com' },
+    user: {
+      id: 'user_1',
+      organizationId: 'org_1',
+      name: 'Admin',
+      role: 'ADMIN',
+      email: 'admin@example.com',
+    },
   },
   printingClient: { restaurantDevices: { listPrinters: { query: vi.fn().mockResolvedValue([]) } } },
   apiList: { data: [] as unknown[], error: null as unknown },
@@ -88,7 +95,12 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 import { EntitlementsProvider } from '@/components/entitlements-provider';
-import { ApiTokensSection, PrintRoutingSection, WebhooksSection } from './settings-content';
+import {
+  ApiTokensSection,
+  PrintRoutingSection,
+  ReceiptDesignerLink,
+  WebhooksSection,
+} from './settings-content';
 
 function entitlementView(
   api: boolean,
@@ -270,6 +282,28 @@ describe('Settings entitlement presentation', () => {
   });
 });
 
+describe('Receipt designer link', () => {
+  const name = 'Receipt designer and layout settings';
+
+  it('links to the receipt designer for restaurant organizations', () => {
+    renderSection(<ReceiptDesignerLink />, {
+      ...entitlementView(true, true),
+      vertical: verticalForModuleKey('restaurant-core')!,
+    });
+    expect(screen.getByRole('link', { name })).toHaveAttribute('href', '/settings/receipts');
+  });
+
+  it.each(['PHARMACY', 'HOSPITALITY', 'AGENCY'] as const)('hides the link for %s', (vertical) => {
+    renderSection(<ReceiptDesignerLink />, { ...entitlementView(true, true), vertical });
+    expect(screen.queryByRole('link', { name })).not.toBeInTheDocument();
+  });
+
+  it('hides the link when the vertical is unknown', () => {
+    renderSection(<ReceiptDesignerLink />, entitlementView(true, true));
+    expect(screen.queryByRole('link', { name })).not.toBeInTheDocument();
+  });
+});
+
 describe('Print routing settings', () => {
   it('preserves sibling station routes when editing and saving the first route', async () => {
     const routes = [
@@ -361,14 +395,21 @@ describe('Print routing settings', () => {
     fireEvent.click(button);
     expect(await screen.findByText(/Paper output is not confirmed/)).toBeVisible();
     fireEvent.click(button);
-    await waitFor(() => expect(fetchMock.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(2));
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(
+        2
+      )
+    );
     const posts = fetchMock.mock.calls.filter(([, options]) => options?.method === 'POST');
     const first = JSON.parse(posts[0][1]!.body as string);
-    expect(first).toMatchObject({
+    // The server authors the synthetic receipt; the browser supplies no printable content.
+    expect(first).toEqual({
       branchId: 'branch-1',
-      stationId: null,
-      document: { type: 'RECEIPT', title: 'RECEIPT PRINTER TEST' },
+      idempotencyKey: expect.stringMatching(/^receipt-test:[A-Za-z0-9-]{8,128}$/),
+      expectedDestination: expect.any(Object),
     });
+    expect(first).not.toHaveProperty('document');
+    expect(first).not.toHaveProperty('stationId');
     expect(posts[1][1]!.body).toBe(posts[0][1]!.body);
     fireEvent.change(screen.getByLabelText('Receipts printer ID'), {
       target: { value: 'queue:///Other' },
@@ -411,8 +452,20 @@ describe('Print routing settings', () => {
       )
     );
     renderSection(<PrintRoutingSection />, entitlementView(true, true));
-    await waitFor(() => expect(screen.getByLabelText('Branch')).toHaveValue('branch-1'));
-    expect(screen.getByLabelText('Kitchen printer (KOT) station')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        selectFieldControl(
+          screen.getByLabelText('Branch', {
+            selector: ':not([data-select-field-native][aria-hidden="true"])',
+          })
+        )
+      ).toHaveValue('branch-1')
+    );
+    expect(
+      screen.getByLabelText('Kitchen printer (KOT) station', {
+        selector: ':not([data-select-field-native][aria-hidden="true"])',
+      })
+    ).toBeInTheDocument();
     expect(screen.getByLabelText('Bar tickets printer ID')).toBeInTheDocument();
     expect(screen.getByRole('switch', { name: 'Enable receipts' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save print routes' })).toBeEnabled();

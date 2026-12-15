@@ -16,6 +16,7 @@ import type { Prisma } from '../src/generated/prisma/client';
 import type { ScopedDb } from '../src/lib/tenancy/scoped-db';
 import {
   assertSupplierEligible,
+  ENFORCED_SUPPLIER_COMPLIANCE,
   costPurchaseOrderLine,
   assertApprovalAllowed,
   SEGREGATION_OF_DUTIES_POLICY,
@@ -139,13 +140,18 @@ export function planInventoryDemo(facts: InventoryDemoFacts) {
   if (facts.supplier.licences.some((licence) => !licence.id.trim()))
     unmet.push('LICENCE_REFERENCE_REQUIRED');
   try {
+    // A demo seed always needs a genuinely licensed supplier, whatever the tenant's
+    // owner policy (DEV-753). This is a preflight; the central order write that follows
+    // re-checks the same supplier with supersession read across the register (DEV-466).
     assertSupplierEligible({
       authorized: facts.supplier.authorized,
       at,
       licences: facts.supplier.licences.map((licence) => ({
         verified: licence.verified,
         expiresAt: new Date(licence.expiresAt),
+        superseded: false,
       })),
+      policy: ENFORCED_SUPPLIER_COMPLIANCE,
     });
   } catch {
     unmet.push('APPROVED_SUPPLIER_LICENCE_REQUIRED');
@@ -501,7 +507,7 @@ export async function executePreparedInventoryReceipt(
   const line = receipt.lines[0]!;
   const at = new Date(facts.scenarioAt);
   if (
-    !line.batchNumber.startsWith(facts.namespace) ||
+    !line.batchNumber?.startsWith(facts.namespace) ||
     line.inventoryLotId ||
     line.medicineId !== facts.approvedCatalog.medicineId ||
     line.packLevelId !== facts.approvedCatalog.packLevelId ||
@@ -512,6 +518,10 @@ export async function executePreparedInventoryReceipt(
     line.purchaseOrderLine.packLevelId !== line.packLevelId ||
     !Number.isFinite(receipt.receivedAt.getTime()) ||
     receipt.receivedAt > at ||
+    // UR1: a prepared demo line is always a tracked, dated one.
+    line.untracked ||
+    !line.printedExpiry ||
+    !line.expiryPrecision ||
     !Number.isFinite(line.printedExpiry.getTime()) ||
     expiryInstant(line.printedExpiry, line.expiryPrecision) <= at
   )
@@ -532,7 +542,14 @@ export async function executePreparedInventoryReceipt(
   )
     return refuse('OBSERVED_QUARANTINE_LOCATION_REQUIRED');
   const quantities = receiptLineQuantities(line);
-  const unitCostMinor = receiptLineUnitCostMinor(line);
+  // PUR-03: the stamped cost includes the order line's rebate and its share of
+  // the order's freight and other charges, so re-derive it from the same terms.
+  const { orderReceiptCostTerms } = await import('../src/lib/pharmacy/goods-receipt');
+  const orderCostTerms = (await orderReceiptCostTerms(tx, facts.organizationId, order)).termsFor(
+    line.purchaseOrderLineId,
+    quantities.receivedCanonicalUnits
+  );
+  const unitCostMinor = receiptLineUnitCostMinor({ ...line, ...orderCostTerms });
   if (
     quantities.receivedCanonicalUnits !== line.receivedCanonicalUnits ||
     quantities.bonusCanonicalUnits !== line.bonusCanonicalUnits ||
@@ -587,7 +604,7 @@ export async function executePreparedInventoryReceipt(
     packLevelId: line.packLevelId,
     stockLocationId: line.stockLocationId,
     quarantineLocationId: line.quarantineLocationId,
-    expiresAt: expiryInstant(line.printedExpiry, line.expiryPrecision).toISOString(),
+    expiresAt: expiryInstant(line.printedExpiry!, line.expiryPrecision!).toISOString(),
     exceptionIds: JSON.stringify(posted.exceptions.map((e) => e.id)),
     postedAt: posted.postedAt.toISOString(),
   };
@@ -621,7 +638,7 @@ export function previewInventoryDemoFefo(input: {
     input.candidates.length > 32 ||
     input.candidates.some(
       (lot) =>
-        !Number.isFinite(lot.expiresAt.getTime()) ||
+        (lot.expiresAt !== null && !Number.isFinite(lot.expiresAt.getTime())) ||
         (lot.receivedAt !== null && !Number.isFinite(lot.receivedAt.getTime()))
     )
   ) {

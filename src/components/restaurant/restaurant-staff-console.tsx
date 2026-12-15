@@ -1,6 +1,9 @@
 'use client';
 
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
 import { useMemo, useState, type FormEvent } from 'react';
+import Link from 'next/link';
 import type { inferRouterOutputs } from '@trpc/server';
 import { toast } from 'sonner';
 
@@ -33,6 +36,7 @@ import { trpc } from '@/lib/trpc';
 import type { AppRouter } from '@/server/routers/_app';
 import { RestaurantBranchSelect } from './restaurant-branch-select';
 import { RestaurantDeviceSelect } from './restaurant-device-select';
+import { RestaurantStaffInviteDialog } from './restaurant-staff-invite-dialog';
 
 type RouterOutputs = inferRouterOutputs<AppRouter>;
 type StaffProfile = RouterOutputs['restaurantStaff']['list'][number];
@@ -41,6 +45,7 @@ type Credential = RouterOutputs['restaurantStaff']['listCredentials'][number];
 type UiError = { message: string; data?: { code?: string } | null };
 
 const statuses: StaffStatus[] = ['ACTIVE', 'SUSPENDED', 'ARCHIVED'];
+const linkByEmailValue = '__link_by_email__';
 const labelClass =
   'block font-mono text-[0.6875rem] font-semibold uppercase tracking-wide text-text-muted';
 const selectClass =
@@ -53,6 +58,53 @@ function isPermissionError(error?: UiError | null) {
 
 function formText(data: FormData, name: string) {
   return String(data.get(name) ?? '').trim();
+}
+
+function CredentialFields({
+  linked,
+  confirmPin = false,
+}: {
+  linked: boolean;
+  confirmPin?: boolean;
+}) {
+  return (
+    <>
+      {confirmPin && (
+        <label className="space-y-1.5">
+          <span className={labelClass}>Confirm PIN</span>
+          <Input
+            type="password"
+            name="confirmPin"
+            inputMode="numeric"
+            autoComplete="new-password"
+            required
+            className="h-11"
+          />
+        </label>
+      )}
+      {linked && (
+        <label className="space-y-1.5">
+          <span className={labelClass}>Your current password</span>
+          <Input
+            type="password"
+            name="currentPassword"
+            autoComplete="current-password"
+            required
+            className="h-11"
+          />
+        </label>
+      )}
+    </>
+  );
+}
+
+function takeCredentialFields(form: HTMLFormElement, data: FormData) {
+  for (const input of form.querySelectorAll<HTMLInputElement>('input[type="password"]'))
+    input.value = '';
+  return {
+    ...(data.has('currentPassword') && { currentPassword: String(data.get('currentPassword')) }),
+    ...(data.has('confirmPin') && { confirmPin: String(data.get('confirmPin')) }),
+  };
 }
 
 function StaffTableSkeleton() {
@@ -83,10 +135,16 @@ export function RestaurantStaffConsole() {
   const [statusFilter, setStatusFilter] = useState<'ALL' | StaffStatus>('ALL');
   const [branchFilter, setBranchFilter] = useState('');
   const [staffFormOpen, setStaffFormOpen] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
   const [editingStaff, setEditingStaff] = useState<StaffProfile | null>(null);
+  const [linkByEmail, setLinkByEmail] = useState(false);
   const [selectedStaff, setSelectedStaff] = useState<StaffProfile | null>(null);
   // SOP-1: the job-role multi-select target (separate from the credentials dialog).
   const [jobRolesStaff, setJobRolesStaff] = useState<StaffProfile | null>(null);
+  const [issueType, setIssueType] = useState('PIN');
+  const [issueDevice, setIssueDevice] = useState('');
+  const linked = Boolean(selectedStaff?.userId);
+  const sharedApprovalPin = linked && issueType === 'PIN' && !issueDevice;
   const [credentialError, setCredentialError] = useState('');
   const [revokeCredential, setRevokeCredential] = useState<Pick<Credential, 'id' | 'type'> | null>(
     null
@@ -190,6 +248,7 @@ export function RestaurantStaffConsole() {
 
   const openCreate = () => {
     setEditingStaff(null);
+    setLinkByEmail(false);
     createStaff.reset();
     updateStaff.reset();
     setStaffFormOpen(true);
@@ -197,6 +256,7 @@ export function RestaurantStaffConsole() {
 
   const openEdit = (staff: StaffProfile) => {
     setEditingStaff(staff);
+    setLinkByEmail(false);
     createStaff.reset();
     updateStaff.reset();
     setStaffFormOpen(true);
@@ -208,7 +268,9 @@ export function RestaurantStaffConsole() {
     const payload = {
       displayName: formText(data, 'displayName'),
       email: formText(data, 'email') || null,
-      userId: formText(data, 'userId') || null,
+      ...(formText(data, 'userId') === linkByEmailValue
+        ? { userEmail: formText(data, 'userEmail') }
+        : { userId: formText(data, 'userId') || null }),
       primaryBranchId: formText(data, 'primaryBranchId') || null,
       status: formText(data, 'status') as StaffStatus,
     };
@@ -224,13 +286,16 @@ export function RestaurantStaffConsole() {
     const secret = formText(data, 'secret');
     const type = formText(data, 'type') as 'PIN' | 'BADGE';
     const deviceId = formText(data, 'deviceId') || null;
-    const secretInput = form.elements.namedItem('secret');
-    if (secretInput instanceof HTMLInputElement) secretInput.value = '';
+    const fields = takeCredentialFields(form, data);
     setCredentialError('');
     issueCredential.mutate(
-      { staffProfileId: selectedStaff.id, type, secret, deviceId },
+      { staffProfileId: selectedStaff.id, type, secret, deviceId, ...fields },
       {
-        onSuccess: () => form.reset(),
+        onSuccess: () => {
+          form.reset();
+          setIssueDevice('');
+          setIssueType('PIN');
+        },
         onSettled: () => issueCredential.reset(),
       }
     );
@@ -239,11 +304,13 @@ export function RestaurantStaffConsole() {
   const submitRotation = (event: FormEvent<HTMLFormElement>, credentialId: string) => {
     event.preventDefault();
     const form = event.currentTarget;
-    const secret = formText(new FormData(form), 'secret');
+    const data = new FormData(form);
+    const secret = formText(data, 'secret');
+    const fields = takeCredentialFields(form, data);
     form.reset();
     setCredentialError('');
     rotateCredential.mutate(
-      { credentialId, secret },
+      { credentialId, secret, ...fields },
       { onSettled: () => rotateCredential.reset() }
     );
   };
@@ -256,9 +323,14 @@ export function RestaurantStaffConsole() {
         description="Manage restaurant staff profiles, access status, and operator credentials."
         actions={
           restaurantEnabled && !permissionDenied ? (
-            <Button className="min-h-11" onClick={openCreate}>
-              Add staff member
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" className="min-h-11" onClick={() => setInviteOpen(true)}>
+                Invite staff member
+              </Button>
+              <Button className="min-h-11" onClick={openCreate}>
+                Add staff member
+              </Button>
+            </div>
           ) : null
         }
       />
@@ -302,7 +374,7 @@ export function RestaurantStaffConsole() {
             </label>
             <label className="space-y-1.5">
               <span className={labelClass}>Status</span>
-              <select
+              <StudioSelect
                 className={selectClass}
                 value={statusFilter}
                 onChange={(event) => setStatusFilter(event.target.value as 'ALL' | StaffStatus)}
@@ -313,7 +385,7 @@ export function RestaurantStaffConsole() {
                     {status}
                   </option>
                 ))}
-              </select>
+              </StudioSelect>
             </label>
             <div className="space-y-1.5">
               <label htmlFor="staff-branch-filter" className={labelClass}>
@@ -381,7 +453,7 @@ export function RestaurantStaffConsole() {
                       </span>
                     </TableCell>
                     <TableCell>
-                      <select
+                      <StudioSelect
                         aria-label={`Status for ${staff.displayName}`}
                         className="h-8 rounded-md border border-input bg-surface-raised px-2 text-xs text-text-strong outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50"
                         value={staff.status}
@@ -398,7 +470,7 @@ export function RestaurantStaffConsole() {
                             {status}
                           </option>
                         ))}
-                      </select>
+                      </StudioSelect>
                     </TableCell>
                     <TableCell className="text-text-muted">
                       {dateFormat.format(new Date(staff.createdAt))}
@@ -431,6 +503,17 @@ export function RestaurantStaffConsole() {
         </SectionCard>
       )}
 
+      {/* DEV-253: mounted only while open, so closing resets the invite form. */}
+      {inviteOpen ? (
+        <RestaurantStaffInviteDialog
+          onOpenChange={setInviteOpen}
+          branches={branches}
+          branchesLoading={branchesQuery.isLoading}
+          branchesError={Boolean(branchesQuery.error)}
+          onInvited={refreshStaff}
+        />
+      ) : null}
+
       {/* Mounted only while open, so closing resets its draft state with no effect. */}
       {jobRolesStaff ? (
         <StaffJobRolesDialog
@@ -451,13 +534,32 @@ export function RestaurantStaffConsole() {
           if (!staffFormPending) setStaffFormOpen(open);
         }}
       >
-        <DialogContent className="sm:max-w-xl">
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>{editingStaff ? 'Edit staff member' : 'Add staff member'}</DialogTitle>
             <DialogDescription>
               Profile details control restaurant access and branch assignment.
             </DialogDescription>
           </DialogHeader>
+          {!editingStaff && (
+            <div className="space-y-2 rounded-md bg-surface-sunken p-4">
+              <p className="text-sm text-text-strong">New waiter or manager?</p>
+              <p className="text-sm text-text-muted">
+                An organization administrator can send their invitation from Team. After they
+                accept, return here to link their organization account, save the staff member, and
+                use Job roles to assign their restaurant access.
+              </p>
+              <Button
+                variant="outline"
+                className="min-h-11"
+                nativeButton={false}
+                role="link"
+                render={<Link href="/team" />}
+              >
+                Invite from Team
+              </Button>
+            </div>
+          )}
           <form key={editingStaff?.id ?? 'new-staff'} className="space-y-4" onSubmit={submitStaff}>
             {(createStaff.error || updateStaff.error) && (
               <p role="alert" className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
@@ -488,10 +590,11 @@ export function RestaurantStaffConsole() {
                 <label htmlFor="staff-organization-user" className={labelClass}>
                   Organization user
                 </label>
-                <select
+                <StudioSelect
                   id="staff-organization-user"
                   name="userId"
                   defaultValue={editingStaff?.userId ?? ''}
+                  onChange={(event) => setLinkByEmail(event.target.value === linkByEmailValue)}
                   className={selectClass}
                   disabled={eligibleUsersQuery.isLoading || Boolean(eligibleUsersQuery.error)}
                   aria-describedby="staff-user-help"
@@ -505,6 +608,7 @@ export function RestaurantStaffConsole() {
                           : 'User directory unavailable'
                         : 'No linked organization user'}
                   </option>
+                  <option value={linkByEmailValue}>Link an unlisted user by email…</option>
                   {(eligibleUsersQuery.data ?? []).map((user) => {
                     const linkedProfile = user.restaurantStaffProfiles[0];
                     const isCurrent = user.id === editingStaff?.userId;
@@ -524,16 +628,36 @@ export function RestaurantStaffConsole() {
                       </option>
                     );
                   })}
-                </select>
+                </StudioSelect>
                 <span id="staff-user-help" className="block text-xs text-text-muted">
                   {eligibleUsersQuery.data?.every(
                     (user) =>
                       user.status !== 'ACTIVE' ||
                       (user.restaurantStaffProfiles.length > 0 && user.id !== editingStaff?.userId)
                   )
-                    ? 'No active, unlinked organization users are available.'
+                    ? 'No selectable users are listed. Link an unlisted user by exact email.'
                     : 'Unavailable users remain visible for context but cannot be selected.'}
                 </span>
+                {linkByEmail && (
+                  <div className="space-y-1.5">
+                    <label htmlFor="staff-account-email" className={labelClass}>
+                      Organization account email
+                    </label>
+                    <Input
+                      id="staff-account-email"
+                      name="userEmail"
+                      type="email"
+                      required
+                      maxLength={320}
+                      className="h-11"
+                      aria-describedby="staff-account-email-help"
+                    />
+                    <span id="staff-account-email-help" className="block text-xs text-text-muted">
+                      Enter the full email of an active, unlinked organization account. The link is
+                      checked when you save.
+                    </span>
+                  </div>
+                )}
               </div>
               <div className="space-y-1.5">
                 <label htmlFor="staff-primary-branch" className={labelClass}>
@@ -552,7 +676,7 @@ export function RestaurantStaffConsole() {
               </div>
               <label className="space-y-1.5">
                 <span className={labelClass}>Status</span>
-                <select
+                <StudioSelect
                   name="status"
                   defaultValue={editingStaff?.status ?? 'ACTIVE'}
                   className={selectClass}
@@ -562,7 +686,7 @@ export function RestaurantStaffConsole() {
                       {status}
                     </option>
                   ))}
-                </select>
+                </StudioSelect>
               </label>
             </div>
             <DialogFooter>
@@ -588,6 +712,8 @@ export function RestaurantStaffConsole() {
         onOpenChange={(open) => {
           if (!open && !credentialsPending) {
             setSelectedStaff(null);
+            setIssueType('PIN');
+            setIssueDevice('');
             setRevokeCredential(null);
             setCredentialError('');
           }
@@ -613,10 +739,15 @@ export function RestaurantStaffConsole() {
           >
             <label className="space-y-1.5">
               <span className={labelClass}>Credential type</span>
-              <select name="type" className={selectClass} defaultValue="PIN">
+              <StudioSelect
+                name="type"
+                className={selectClass}
+                value={issueType}
+                onChange={(event) => setIssueType(event.target.value)}
+              >
                 <option value="PIN">PIN</option>
                 <option value="BADGE">Badge</option>
-              </select>
+              </StudioSelect>
             </label>
             <label className="space-y-1.5">
               <span className={labelClass}>Device restriction (optional)</span>
@@ -626,6 +757,8 @@ export function RestaurantStaffConsole() {
                 loading={devicesQuery.isLoading}
                 error={Boolean(devicesQuery.error)}
                 allowEmpty
+                value={issueDevice}
+                onChange={setIssueDevice}
                 label="Device restriction"
               />
             </label>
@@ -640,7 +773,21 @@ export function RestaurantStaffConsole() {
                 className="h-11"
               />
             </label>
-            <Button type="submit" className="min-h-11 sm:col-span-2" disabled={credentialsPending}>
+            <CredentialFields linked={linked} confirmPin={issueType === 'PIN' && !!issueDevice} />
+            {sharedApprovalPin && (
+              <p className="sm:col-span-2 text-sm text-text-muted">
+                Choose a device for a terminal PIN. The member sets their own approval PIN in{' '}
+                <Link href="/settings/pin" className="underline">
+                  Settings, Your PIN
+                </Link>
+                .
+              </p>
+            )}
+            <Button
+              type="submit"
+              className="min-h-11 sm:col-span-2"
+              disabled={credentialsPending || sharedApprovalPin}
+            >
               {issueCredential.isPending ? 'Issuing…' : 'Issue credential'}
             </Button>
           </form>
@@ -703,7 +850,8 @@ export function RestaurantStaffConsole() {
                             : ''}
                         </p>
                       </div>
-                      {!credential.revokedAt ? (
+                      {!credential.revokedAt &&
+                      !(linked && credential.type === 'PIN' && !credential.deviceId) ? (
                         <Button
                           type="button"
                           variant="destructive"
@@ -718,9 +866,10 @@ export function RestaurantStaffConsole() {
                         </Button>
                       ) : null}
                     </div>
-                    {!credential.revokedAt ? (
+                    {!credential.revokedAt &&
+                    !(linked && credential.type === 'PIN' && !credential.deviceId) ? (
                       <form
-                        className="mt-4 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end"
+                        className="mt-4 grid gap-3 sm:grid-cols-2 sm:items-end"
                         onSubmit={(event) => submitRotation(event, credential.id)}
                       >
                         <label className="space-y-1.5">
@@ -734,6 +883,10 @@ export function RestaurantStaffConsole() {
                             className="h-11"
                           />
                         </label>
+                        <CredentialFields
+                          linked={linked}
+                          confirmPin={credential.type === 'PIN' && !!credential.deviceId}
+                        />
                         <Button
                           type="submit"
                           variant="outline"
@@ -775,30 +928,37 @@ export function RestaurantStaffConsole() {
               {revokeCredentialMutation.error.message}
             </p>
           ) : null}
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              className="min-h-11"
-              disabled={revokeCredentialMutation.isPending}
-              onClick={() => setRevokeCredential(null)}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              className="min-h-11"
-              disabled={revokeCredentialMutation.isPending}
-              onClick={() => {
-                if (revokeCredential) {
-                  revokeCredentialMutation.mutate({ credentialId: revokeCredential.id });
-                }
-              }}
-            >
-              {revokeCredentialMutation.isPending ? 'Revoking…' : 'Revoke credential'}
-            </Button>
-          </DialogFooter>
+          <form
+            className="grid gap-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const data = new FormData(event.currentTarget);
+              const fields = takeCredentialFields(event.currentTarget, data);
+              if (revokeCredential)
+                revokeCredentialMutation.mutate({ credentialId: revokeCredential.id, ...fields });
+            }}
+          >
+            <CredentialFields linked={linked} />
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                disabled={revokeCredentialMutation.isPending}
+                onClick={() => setRevokeCredential(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="destructive"
+                className="min-h-11"
+                disabled={revokeCredentialMutation.isPending}
+              >
+                {revokeCredentialMutation.isPending ? 'Revoking…' : 'Revoke credential'}
+              </Button>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </div>

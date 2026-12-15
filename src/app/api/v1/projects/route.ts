@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { withApiAuth } from '@/lib/api-auth';
 import { readJson } from '@/lib/api-json';
 import { logActivity } from '@/server/activity';
+import { PROJECT_DATE_ORDER_MESSAGE, projectDatesAreOrdered } from '@/lib/project-dates';
 
 export const GET = withApiAuth('projects:read', async (ctx, request) => {
   const url = new URL(request.url);
@@ -23,17 +24,22 @@ export const GET = withApiAuth('projects:read', async (ctx, request) => {
   return NextResponse.json({ data: projects });
 });
 
-const createProjectSchema = z.object({
-  name: z.string().min(1),
-  description: z.string().optional(),
-  type: z.enum(['CLIENT', 'INTERNAL']),
-  status: z.enum(['ACTIVE', 'IN_DEVELOPMENT', 'ON_HOLD', 'COMPLETED']).default('ACTIVE'),
-  clientId: z.string().optional(),
-  startDate: z.string().datetime().optional(),
-  endDate: z.string().datetime().optional(),
-  techStack: z.array(z.string()).default([]),
-  memberIds: z.array(z.string()).default([]),
-});
+const createProjectSchema = z
+  .object({
+    name: z.string().min(1),
+    description: z.string().optional(),
+    type: z.enum(['CLIENT', 'INTERNAL']),
+    status: z.enum(['ACTIVE', 'IN_DEVELOPMENT', 'ON_HOLD', 'COMPLETED']).default('ACTIVE'),
+    clientId: z.string().optional(),
+    startDate: z.string().datetime().optional(),
+    endDate: z.string().datetime().optional(),
+    techStack: z.array(z.string()).default([]),
+    memberIds: z.array(z.string()).default([]),
+  })
+  .refine((data) => projectDatesAreOrdered(data.startDate, data.endDate), {
+    message: PROJECT_DATE_ORDER_MESSAGE,
+    path: ['endDate'],
+  });
 
 export const POST = withApiAuth('projects:write', async (ctx, request) => {
   const __j = await readJson(request); // REST-05
@@ -49,9 +55,29 @@ export const POST = withApiAuth('projects:write', async (ctx, request) => {
   const { memberIds, startDate, endDate, ...data } = parsed.data;
   const allMembers = [...new Set([ctx.userId, ...memberIds])];
 
+  // Foreign-key constraints bypass row level security, so an existing id is
+  // not proof it belongs to this workspace. Scope every supplied reference.
+  if (
+    data.clientId &&
+    !(await ctx.db.client.findFirst({
+      where: { id: data.clientId, organizationId: ctx.organizationId },
+      select: { id: true },
+    }))
+  ) {
+    return NextResponse.json({ error: 'clientId does not exist.' }, { status: 400 });
+  }
+  const orgMembers = await ctx.db.user.findMany({
+    where: { id: { in: allMembers }, organizationId: ctx.organizationId },
+    select: { id: true },
+  });
+  if (orgMembers.length !== allMembers.length) {
+    return NextResponse.json({ error: 'memberIds contains an unknown user.' }, { status: 400 });
+  }
+
   const project = await ctx.db.project.create({
     data: {
       ...data,
+      clientId: data.clientId || null,
       startDate: startDate ? new Date(startDate) : null,
       endDate: endDate ? new Date(endDate) : null,
       members: {

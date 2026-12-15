@@ -6,6 +6,10 @@ vi.mock('@/lib/pharmacy/finance-postings', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/pharmacy/finance-postings')>()),
   postTenderEntry: vi.fn(),
 }));
+vi.mock('@/lib/pharmacy/regulatory', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/pharmacy/regulatory')>()),
+  assertStoredPharmacyMayOperate: vi.fn(async () => undefined),
+}));
 
 import { applyPharmacyTender } from '@/lib/pharmacy/settlement';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
@@ -21,6 +25,7 @@ const input = {
   deviceId: 'device-1',
   businessDate: new Date('2026-09-29'),
   type: 'BANK_TRANSFER' as const,
+  providerRef: 'BANK-001',
   amountMinor: 100,
   idempotencyKey: 'tender-attempt',
 };

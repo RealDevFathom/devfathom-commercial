@@ -1,22 +1,61 @@
-import { DefaultAzureCredential } from '@azure/identity';
-import { BlobServiceClient } from '@azure/storage-blob';
 import {
   DeleteObjectCommand,
   GetObjectCommand,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createReadStream, realpathSync } from 'node:fs';
+import { Readable } from 'node:stream';
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 
-const localRoot = join(process.cwd(), 'private-uploads');
-let blobService: BlobServiceClient | undefined;
+// Resolve existing ancestors too: a not-yet-created directory can have a
+// symlinked parent. Fail closed on filesystem errors other than absence.
+function canonicalLocalPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    const parent = dirname(path);
+    if (parent === path) throw error;
+    return join(canonicalLocalPath(parent), relative(parent, path));
+  }
+}
+
+function localUploadRoot(env: Readonly<Record<string, string | undefined>>): string | null {
+  const configured = env.LOCAL_UPLOADS_DIR;
+  const root = configured === undefined ? resolve('private-uploads') : configured.trim();
+  if (
+    !root ||
+    !isAbsolute(root) ||
+    Array.from(root).some((character) => {
+      const code = character.charCodeAt(0);
+      return code < 32 || code === 127;
+    }) ||
+    root.split(/[\\/]/).includes('public')
+  )
+    return null;
+  try {
+    const canonical = canonicalLocalPath(resolve(root));
+    if (canonical === parse(canonical).root || canonical.split(sep).includes('public')) return null;
+    for (const path of ['public', '.next/standalone/public']) {
+      const fromPublic = relative(canonicalLocalPath(resolve(path)), canonical);
+      if (
+        !fromPublic ||
+        (!fromPublic.startsWith(`..${sep}`) && fromPublic !== '..' && !isAbsolute(fromPublic))
+      )
+        return null;
+    }
+    return canonical;
+  } catch {
+    return null;
+  }
+}
 let s3Client: S3Client | undefined;
 
 export type StorageUnavailableReason = 'disabled' | 'invalid_configuration';
 export type StorageAvailability =
-  | { available: true; adapter: 'local' }
-  | { available: true; adapter: 'azure'; account: string; container: string }
+  | { available: true; adapter: 'local'; root: string }
   | { available: true; adapter: 's3'; bucket: string; region: string }
   | { available: false; reason: StorageUnavailableReason };
 
@@ -29,19 +68,17 @@ export class StorageUnavailableError extends Error {
   }
 }
 
-/** Pure preflight; availability does not certify provider connectivity. */
+/** Local roots are validated on disk; preflight does not certify provider connectivity. */
 export function getStorageAvailability(
   env: Readonly<Record<string, string | undefined>> = process.env
 ): StorageAvailability {
   const adapter = env.STORAGE_ADAPTER?.trim();
   if (!adapter || adapter === 'disabled') return { available: false, reason: 'disabled' };
   if (adapter === 'local' && (env.NODE_ENV === 'test' || env.NODE_ENV === 'development')) {
-    return { available: true, adapter: 'local' };
-  }
-  if (adapter === 'azure') {
-    const account = env.AZURE_STORAGE_ACCOUNT_NAME?.trim();
-    const container = env.AZURE_STORAGE_CONTAINER?.trim();
-    if (account && container) return { available: true, adapter, account, container };
+    const root = localUploadRoot(env);
+    return root
+      ? { available: true, adapter: 'local', root }
+      : { available: false, reason: 'invalid_configuration' };
   }
   if (adapter === 's3') {
     // Credentials come from the runtime (an ECS task role); only the bucket and
@@ -67,13 +104,17 @@ type ObjectStore = {
   put(key: string, data: Buffer, contentType: string): Promise<void>;
   /** A missing object rejects with an error whose `statusCode` is 404, as readers expect. */
   get(key: string): Promise<Buffer>;
+  /** Upload a file from disk as a stream, so it is never read into memory whole. */
+  putFile(key: string, path: string, contentType: string): Promise<void>;
+  /** A streamed read; a missing object rejects like `get`. */
+  stream(key: string): Promise<StoredObjectStream>;
   /** Idempotent: removing an object that is already gone succeeds. */
   remove(key: string): Promise<void>;
 };
 
 /**
  * A missing S3 object, in the shape the readers of getUpload already test for:
- * the local adapter's `ENOENT`, Azure's `BlobNotFound`, or any `statusCode` of 404.
+ * the local adapter's `ENOENT` or any `statusCode` of 404.
  * The S3 SDK's own error carries neither a `code` nor a `statusCode`, only its
  * `name` and `$metadata.httpStatusCode`, so without this a missing prescription
  * image would read as a server failure instead of "unavailable".
@@ -101,30 +142,10 @@ function isMissingS3Object(error: unknown): boolean {
   return name === 'NoSuchKey' || name === 'NotFound' || $metadata?.httpStatusCode === 404;
 }
 
-let blobAccount: string | undefined;
 let s3Region: string | undefined;
 
-function azureStore(account: string, name: string): ObjectStore {
-  if (!blobService || blobAccount !== account) {
-    blobService = new BlobServiceClient(
-      `https://${account}.blob.core.windows.net`,
-      new DefaultAzureCredential()
-    );
-    blobAccount = account;
-  }
-  const blobs = blobService.getContainerClient(name);
-  return {
-    async put(key, data, contentType) {
-      await blobs.getBlockBlobClient(key).uploadData(data, {
-        blobHTTPHeaders: { blobContentType: contentType },
-      });
-    },
-    get: (key) => blobs.getBlockBlobClient(key).downloadToBuffer(),
-    async remove(key) {
-      await blobs.getBlockBlobClient(key).deleteIfExists();
-    },
-  };
-}
+/** A stored object read as a stream, with its size when the store reports one. */
+export type StoredObjectStream = { body: ReadableStream<Uint8Array>; size: number | null };
 
 function s3Store(bucket: string, region: string): ObjectStore {
   if (!s3Client || s3Region !== region) {
@@ -149,18 +170,43 @@ function s3Store(bucket: string, region: string): ObjectStore {
       if (!response.Body) throw new Error('Stored object has no body.');
       return Buffer.from(await response.Body.transformToByteArray());
     },
+    async putFile(key, path, contentType) {
+      const { size } = await stat(path);
+      await client.send(
+        new PutObjectCommand({
+          Bucket: bucket,
+          Key: key,
+          Body: createReadStream(path),
+          ContentLength: size,
+          ContentType: contentType,
+        })
+      );
+    },
+    async stream(key) {
+      let response;
+      try {
+        response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+      } catch (error) {
+        if (isMissingS3Object(error)) throw new StoredObjectMissingError({ cause: error });
+        throw error;
+      }
+      if (!response.Body) throw new Error('Stored object has no body.');
+      return {
+        body: response.Body.transformToWebStream() as ReadableStream<Uint8Array>,
+        size: typeof response.ContentLength === 'number' ? response.ContentLength : null,
+      };
+    },
     async remove(key) {
-      // S3 answers a delete of a missing key with success, like deleteIfExists.
+      // S3 answers a delete of a missing key with success.
       await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
     },
   };
 }
 
-function objectStore(): ObjectStore | null {
+function objectStore(): ObjectStore | string {
   const availability = assertStorageAvailable();
-  if (availability.adapter === 'local') return null;
-  if (availability.adapter === 's3') return s3Store(availability.bucket, availability.region);
-  return azureStore(availability.account, availability.container);
+  if (availability.adapter === 'local') return availability.root;
+  return s3Store(availability.bucket, availability.region);
 }
 
 export async function putUpload(
@@ -170,20 +216,53 @@ export async function putUpload(
   contentType: string
 ) {
   const store = objectStore();
-  if (store) {
+  if (typeof store !== 'string') {
     await store.put(`${organizationId}/${filename}`, data, contentType);
     return;
   }
 
-  const directory = join(localRoot, organizationId);
+  const directory = join(store, organizationId);
   await mkdir(directory, { recursive: true });
   await writeFile(join(directory, filename), data);
 }
 
 export async function getUpload(organizationId: string, filename: string): Promise<Buffer> {
   const store = objectStore();
-  if (store) return store.get(`${organizationId}/${filename}`);
-  return readFile(join(localRoot, organizationId, filename));
+  if (typeof store !== 'string') return store.get(`${organizationId}/${filename}`);
+  return readFile(join(store, organizationId, filename));
+}
+
+/** `putUpload` for a file already on disk: streamed, never buffered whole. */
+export async function putUploadFile(
+  organizationId: string,
+  filename: string,
+  path: string,
+  contentType: string
+): Promise<void> {
+  const store = objectStore();
+  if (typeof store !== 'string') {
+    await store.putFile(`${organizationId}/${filename}`, path, contentType);
+    return;
+  }
+  const directory = join(store, organizationId);
+  await mkdir(directory, { recursive: true });
+  await copyFile(path, join(directory, filename));
+}
+
+/** `getUpload` as a stream, so a large object is never held in memory whole. */
+export async function getUploadStream(
+  organizationId: string,
+  filename: string
+): Promise<StoredObjectStream> {
+  const store = objectStore();
+  if (typeof store !== 'string') return store.stream(`${organizationId}/${filename}`);
+  const path = join(store, organizationId, filename);
+  // stat first: a missing file rejects with ENOENT before any stream is opened.
+  const { size } = await stat(path);
+  return {
+    body: Readable.toWeb(createReadStream(path)) as ReadableStream<Uint8Array>,
+    size,
+  };
 }
 
 /**
@@ -195,9 +274,9 @@ export async function getUpload(organizationId: string, filename: string): Promi
  */
 export async function deleteUpload(organizationId: string, filename: string): Promise<void> {
   const store = objectStore();
-  if (store) {
+  if (typeof store !== 'string') {
     await store.remove(`${organizationId}/${filename}`);
     return;
   }
-  await rm(join(localRoot, organizationId, filename), { force: true });
+  await rm(join(store, organizationId, filename), { force: true });
 }

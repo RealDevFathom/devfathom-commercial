@@ -163,6 +163,25 @@ async function cardTender(
   return { billId, tenderId: result.tenderId, paymentId: result.paymentId! };
 }
 
+/** Settle a single-item (12.50) bill with a cashier-confirmed MANUAL card tender. */
+async function manualCardTender(
+  tip = '0.00'
+): Promise<{ billId: string; tenderId: string; paymentId: string }> {
+  const billId = await openBill(1);
+  const result = await deps.tenders.applyTender(deps.createTenantDb(orgId), {
+    billId,
+    tender: {
+      type: 'CARD',
+      amount: '12.50',
+      tipAmount: tip,
+      manualConfirmation: { approvalCode: 'AB12CD', reference: '4242' },
+    },
+    actor: actor(),
+    now: AT,
+  });
+  return { billId, tenderId: result.tenderId, paymentId: result.paymentId! };
+}
+
 /** Settle a single-item bill with cash on `device` (which must have an open drawer). */
 async function cashTender(device: string): Promise<{ billId: string; tenderId: string }> {
   const billId = await openBill(1);
@@ -171,6 +190,44 @@ async function cashTender(device: string): Promise<{ billId: string; tenderId: s
     tender: { type: 'CASH', amount: '12.50', cashReceived: '12.50' },
     actor: actor(device),
     now: AT,
+  });
+  return { billId, tenderId: result.tenderId };
+}
+
+/** Cash tips are stored separately from bill principal, just like card tips. The
+ * current terminal cash form does not collect one, and captured tenders are
+ * append-only under the restricted runtime role, so this seeds the tip on the
+ * tender row as it is created to exercise refunds of historical/imported tipped
+ * cash tenders. Everything else runs through the real tender path. */
+async function tippedCashTender(
+  device: string,
+  tipAmount: string
+): Promise<{ billId: string; tenderId: string }> {
+  const billId = await openBill(1);
+  const result = await read((tx) => {
+    const seeding = new Proxy(tx, {
+      get(target, property, receiver) {
+        const value = Reflect.get(target, property, receiver);
+        if (property !== 'restaurantTender') return value;
+        return new Proxy(value as object, {
+          get(model, method, modelReceiver) {
+            const original = Reflect.get(model, method, modelReceiver);
+            if (method !== 'create') return original;
+            return (args: { data: Record<string, unknown> }) =>
+              (original as (args: unknown) => unknown).call(model, {
+                ...args,
+                data: { ...args.data, tipAmount },
+              });
+          },
+        });
+      },
+    }) as ScopedDb;
+    return deps.tenders.applyTenderInTransaction(seeding, {
+      billId,
+      tender: { type: 'CASH', amount: '12.50', cashReceived: '12.50' },
+      actor: actor(device),
+      now: AT,
+    });
   });
   return { billId, tenderId: result.tenderId };
 }
@@ -590,6 +647,68 @@ describeIfDatabase('card refunds (real DB)', () => {
     ).rejects.toMatchObject({ reason: 'REFUND_EXCEEDS_TENDER' });
   });
 
+  it('keeps a card partial until its tip is refunded and permits a tip-only refund', async () => {
+    const { tenderId, paymentId } = await cardTender('2.00');
+
+    const principal = await deps.refunds.refundTender(deps.createTenantDb(orgId), {
+      originalTenderId: tenderId,
+      amount: '12.50',
+      tipRefundAmount: '0.00',
+      reason: 'return principal first',
+      approvingStaffProfileId: ids.manager,
+      actor: actor(),
+      now: AT,
+    });
+    expect(principal.paymentStatus).toBe('PARTIALLY_REFUNDED');
+
+    const tip = await deps.refunds.refundTender(deps.createTenantDb(orgId), {
+      originalTenderId: tenderId,
+      amount: '0.00',
+      tipRefundAmount: '2.00',
+      reason: 'return remaining tip',
+      approvingStaffProfileId: ids.manager,
+      actor: actor(),
+      now: AT,
+    });
+    expect(tip.paymentStatus).toBe('REFUNDED');
+    const persisted = await read(async (tx) => ({
+      payment: await tx.restaurantPayment.findUnique({
+        where: { id: paymentId },
+        select: {
+          status: true,
+          events: {
+            where: { capability: 'REFUND' },
+            orderBy: { createdAt: 'asc' },
+            select: { amount: true, payload: true },
+          },
+        },
+      }),
+      refunds: await tx.restaurantRefund.findMany({
+        where: { originalTenderId: tenderId },
+        orderBy: { createdAt: 'asc' },
+        select: { amount: true, tipRefundAmount: true },
+      }),
+    }));
+    expect(persisted.payment?.status).toBe('REFUNDED');
+    expect(persisted.payment?.events.map((event) => event.amount?.toString())).toEqual([
+      '12.5',
+      '0',
+    ]);
+    expect(persisted.payment?.events.map((event) => event.payload)).toEqual([
+      expect.objectContaining({ amount: '12.5', tipAmount: '0' }),
+      expect.objectContaining({ amount: '0', tipAmount: '2' }),
+    ]);
+    expect(
+      persisted.refunds.map((refund) => ({
+        amount: refund.amount.toString(),
+        tipRefundAmount: refund.tipRefundAmount.toString(),
+      }))
+    ).toEqual([
+      { amount: '12.5', tipRefundAmount: '0' },
+      { amount: '0', tipRefundAmount: '2' },
+    ]);
+  });
+
   it('a same-day full VOID_REVERSAL voids the payment via the adapter VOID', async () => {
     const { tenderId, paymentId } = await cardTender();
     const reversal = await deps.refunds.refundTender(deps.createTenantDb(orgId), {
@@ -614,6 +733,41 @@ describeIfDatabase('card refunds (real DB)', () => {
     expect(payment?.events.map((e) => e.eventType)).toContain('VOID_APPROVED');
   });
 
+  it('allows a same-day full VOID_REVERSAL when principal and tip are both returned', async () => {
+    const { tenderId, paymentId } = await cardTender('2.00');
+
+    const reversal = await deps.refunds.refundTender(deps.createTenantDb(orgId), {
+      originalTenderId: tenderId,
+      amount: '12.50',
+      tipRefundAmount: '2.00',
+      kind: 'VOID_REVERSAL',
+      reason: 'wrong card including tip',
+      approvingStaffProfileId: ids.manager,
+      actor: actor(),
+      now: AT,
+    });
+
+    expect(reversal.paymentStatus).toBe('VOIDED');
+    const payment = await read((tx) =>
+      tx.restaurantPayment.findUniqueOrThrow({
+        where: { id: paymentId },
+        select: {
+          status: true,
+          events: {
+            where: { capability: 'VOID' },
+            select: { amount: true, payload: true },
+          },
+        },
+      })
+    );
+    expect(payment.status).toBe('VOIDED');
+    expect(payment.events).toHaveLength(1);
+    expect(payment.events[0]!.amount?.toString()).toBe('12.5');
+    expect(payment.events[0]!.payload).toEqual(
+      expect.objectContaining({ amount: '12.5', tipAmount: '2' })
+    );
+  });
+
   it('rejects a VOID_REVERSAL that is not a same-day full reversal', async () => {
     const { tenderId } = await cardTender();
     // Partial amount → cannot be a VOID_REVERSAL.
@@ -628,6 +782,30 @@ describeIfDatabase('card refunds (real DB)', () => {
         now: AT,
       })
     ).rejects.toMatchObject({ reason: 'INVALID_REVERSAL' });
+  });
+
+  it('rejects a full-principal VOID_REVERSAL that would strand a captured tip', async () => {
+    const { tenderId, paymentId } = await cardTender('2.00');
+
+    await expect(
+      deps.refunds.refundTender(deps.createTenantDb(orgId), {
+        originalTenderId: tenderId,
+        amount: '12.50',
+        tipRefundAmount: '0.00',
+        kind: 'VOID_REVERSAL',
+        reason: 'cannot leave captured tip behind',
+        approvingStaffProfileId: ids.manager,
+        actor: actor(),
+        now: AT,
+      })
+    ).rejects.toMatchObject({ reason: 'INVALID_REVERSAL' });
+
+    const state = await read(async (tx) => ({
+      refundCount: await tx.restaurantRefund.count({ where: { originalTenderId: tenderId } }),
+      payment: await tx.restaurantPayment.findUniqueOrThrow({ where: { id: paymentId } }),
+    }));
+    expect(state.refundCount).toBe(0);
+    expect(state.payment.status).toBe('CAPTURED');
   });
 
   it('posts a cross-business-date correction to the processing day, not the tender day', async () => {
@@ -645,6 +823,102 @@ describeIfDatabase('card refunds (real DB)', () => {
       tx.restaurantTender.findUnique({ where: { id: tenderId }, select: { businessDate: true } })
     );
     expect(tender?.businessDate.toISOString().slice(0, 10)).toBe('2026-08-19');
+  });
+});
+
+describeIfDatabase('MANUAL card refunds (real DB)', () => {
+  async function paymentOf(paymentId: string) {
+    return read((tx) =>
+      tx.restaurantPayment.findUnique({
+        where: { id: paymentId },
+        select: {
+          provider: true,
+          status: true,
+          events: {
+            orderBy: { createdAt: 'asc' },
+            select: { capability: true, eventType: true, payload: true },
+          },
+        },
+      })
+    );
+  }
+
+  it('records partial then full refunds with manager co-authorization, tip included', async () => {
+    const { tenderId, paymentId } = await manualCardTender('2.00');
+    const partial = await deps.refunds.refundTender(deps.createTenantDb(orgId), {
+      originalTenderId: tenderId,
+      amount: '5.00',
+      tipRefundAmount: '0.00',
+      reason: 'partial return',
+      approvingStaffProfileId: ids.manager,
+      actor: actor(),
+      now: AT,
+    });
+    expect(partial.paymentStatus).toBe('PARTIALLY_REFUNDED');
+    const rest = await deps.refunds.refundTender(deps.createTenantDb(orgId), {
+      originalTenderId: tenderId,
+      amount: '7.50',
+      tipRefundAmount: '2.00',
+      reason: 'rest and tip returned',
+      approvingStaffProfileId: ids.manager,
+      actor: actor(),
+      now: AT,
+    });
+    expect(rest.paymentStatus).toBe('REFUNDED');
+
+    const payment = await paymentOf(paymentId);
+    expect(payment?.provider).toBe('MANUAL');
+    expect(payment?.status).toBe('REFUNDED');
+    // Only recorded events: the MOCK adapter (which writes REFUND_APPROVED) was never used.
+    expect(payment?.events.map((e) => e.eventType)).toEqual([
+      'MANUAL_CONFIRMED',
+      'REFUND_MANUALLY_RECORDED',
+      'REFUND_MANUALLY_RECORDED',
+    ]);
+    expect(payment?.events[2]?.payload).toMatchObject({
+      provider: 'MANUAL',
+      manuallyConfirmed: true,
+      amount: '7.5',
+      tipAmount: '2',
+      recordedByStaffProfileId: ids.operator,
+    });
+  });
+
+  it('refuses a MANUAL refund without a distinct approving manager and records nothing', async () => {
+    const { tenderId, paymentId } = await manualCardTender();
+    await expect(
+      deps.refunds.refundTender(deps.createTenantDb(orgId), {
+        originalTenderId: tenderId,
+        amount: '5.00',
+        reason: 'self approval',
+        approvingStaffProfileId: ids.operator, // same as the actor
+        actor: actor(),
+        now: AT,
+      })
+    ).rejects.toThrow(/second identity/);
+    const payment = await paymentOf(paymentId);
+    expect(payment?.status).toBe('CAPTURED');
+    expect(payment?.events.map((e) => e.eventType)).toEqual(['MANUAL_CONFIRMED']);
+  });
+
+  it('records a same-day full VOID_REVERSAL of a MANUAL payment', async () => {
+    const { tenderId, paymentId } = await manualCardTender();
+    const reversal = await deps.refunds.refundTender(deps.createTenantDb(orgId), {
+      originalTenderId: tenderId,
+      amount: '12.50',
+      kind: 'VOID_REVERSAL',
+      reason: 'wrong card',
+      approvingStaffProfileId: ids.manager,
+      actor: actor(),
+      now: AT,
+    });
+    expect(reversal.paymentStatus).toBe('VOIDED');
+    const payment = await paymentOf(paymentId);
+    expect(payment?.status).toBe('VOIDED');
+    expect(payment?.events.map((e) => e.eventType)).toEqual([
+      'MANUAL_CONFIRMED',
+      'VOID_MANUALLY_RECORDED',
+    ]);
   });
 });
 
@@ -673,6 +947,56 @@ describeIfDatabase('cash refunds + co-authorization (real DB)', () => {
     );
     expect(movements).toHaveLength(1);
     expect(movements[0]!.amount.toString()).toBe('12.5');
+  });
+
+  it('includes tip-only and combined tip refunds in exact-cent drawer movements', async () => {
+    const device = await newDevice('POS-cash-tip-refund');
+    await openDrawer(device);
+    const tipOnlyTender = await tippedCashTender(device, '0.03');
+
+    const tipOnlyRefundIds: string[] = [];
+    for (let cent = 0; cent < 3; cent += 1) {
+      const refund = await deps.refunds.refundTender(deps.createTenantDb(orgId), {
+        originalTenderId: tipOnlyTender.tenderId,
+        amount: '0.00',
+        tipRefundAmount: '0.01',
+        reason: 'return cash tip one cent at a time',
+        approvingStaffProfileId: ids.manager,
+        actor: actor(device),
+        now: AT,
+      });
+      tipOnlyRefundIds.push(refund.refundId);
+    }
+
+    const combinedTender = await tippedCashTender(device, '0.07');
+    const combined = await deps.refunds.refundTender(deps.createTenantDb(orgId), {
+      originalTenderId: combinedTender.tenderId,
+      amount: '12.50',
+      tipRefundAmount: '0.07',
+      reason: 'return principal and cash tip',
+      approvingStaffProfileId: ids.manager,
+      actor: actor(device),
+      now: AT,
+    });
+
+    const movements = await read((tx) =>
+      tx.restaurantDrawerMovement.findMany({
+        where: { refundId: { in: [...tipOnlyRefundIds, combined.refundId] } },
+        orderBy: { createdAt: 'asc' },
+        select: { amount: true },
+      })
+    );
+    expect(movements.map((movement) => movement.amount.toFixed(2))).toEqual([
+      '0.01',
+      '0.01',
+      '0.01',
+      '12.57',
+    ]);
+    expect(
+      movements
+        .reduce((total, movement) => total.plus(movement.amount), movements[0]!.amount.mul(0))
+        .toFixed(2)
+    ).toBe('12.60');
   });
 
   it('rejects a cash refund with no open drawer', async () => {
@@ -1129,5 +1453,109 @@ describeIfDatabase('WHA-333 per-original-tender refund evidence (restricted real
     expect(
       evidence.taxAllocations.reduce((total, row) => total + row.cents, BigInt(0))
     ).toBeGreaterThan(BigInt(0));
+  });
+
+  it('serializes concurrent tip-only refunds against the captured tip balance', async () => {
+    const { tenderId, paymentId } = await cardTender('2.00');
+    const contenders = ['tip race one', 'tip race two'].map((reason) => ({
+      reason,
+      actor: actor(),
+    }));
+    const attempts = await Promise.allSettled(
+      contenders.map((contender) =>
+        deps.refunds.refundTender(deps.createTenantDb(orgId), {
+          originalTenderId: tenderId,
+          amount: '0.00',
+          tipRefundAmount: '1.50',
+          reason: contender.reason,
+          approvingStaffProfileId: ids.manager,
+          actor: contender.actor,
+          now: AT,
+        })
+      )
+    );
+
+    expect(attempts.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    const rejected = attempts.filter((result) => result.status === 'rejected');
+    expect(rejected).toHaveLength(1);
+    expect((rejected[0] as PromiseRejectedResult).reason).toMatchObject({
+      reason: 'TIP_REFUND_EXCEEDS_TENDER',
+    });
+
+    const evidence = await read(async (tx) => ({
+      refunds: await tx.restaurantRefund.findMany({ where: { originalTenderId: tenderId } }),
+      refundEvents: await tx.restaurantPaymentEvent.count({
+        where: { paymentId, capability: 'REFUND' },
+      }),
+      payment: await tx.restaurantPayment.findUnique({
+        where: { id: paymentId },
+        select: { status: true },
+      }),
+      idempotencyKeys: await tx.restaurantMoneyIdempotencyKey.count({
+        where: {
+          key: { in: contenders.map((contender) => contender.actor.idempotencyKey) },
+        },
+      }),
+    }));
+    expect(evidence.refunds).toHaveLength(1);
+    expect(evidence.refunds[0]!.amount.toString()).toBe('0');
+    expect(evidence.refunds[0]!.tipRefundAmount.toString()).toBe('1.5');
+    expect(evidence.refundEvents).toBe(1);
+    expect(evidence.payment?.status).toBe('PARTIALLY_REFUNDED');
+    expect(evidence.idempotencyKeys).toBe(1);
+  });
+});
+
+describeIfDatabase('DEV-402 refunds require a settled bill (real DB)', () => {
+  it('refuses a partial-tender refund on an OPEN bill before any write; settlement stays whole', async () => {
+    const device = await newDevice('POS-open-bill-refund');
+    await openDrawer(device);
+    const billId = await openBill(1);
+    const db = deps.createTenantDb(orgId);
+    const partial = await deps.tenders.applyTender(db, {
+      billId,
+      tender: { type: 'CASH', amount: '5.00', cashReceived: '5.00' },
+      actor: actor(device),
+      now: AT,
+    });
+    expect(partial.settled).toBe(false);
+
+    const before = await sideEffectTotals(orgId);
+    await expect(
+      deps.refunds.refundTender(db, {
+        originalTenderId: partial.tenderId,
+        amount: '5.00',
+        reason: 'refund before settlement',
+        approvingStaffProfileId: ids.manager,
+        actor: actor(device),
+        now: AT,
+      })
+    ).rejects.toMatchObject({ name: 'RefundError', reason: 'BILL_NOT_SETTLED' });
+    expect(await sideEffectTotals(orgId)).toEqual(before);
+
+    // The 5.00 is still retained, so exactly the remaining 7.50 settles the bill.
+    const final = await deps.tenders.applyTender(db, {
+      billId,
+      tender: { type: 'CASH', amount: '7.50', cashReceived: '7.50' },
+      actor: actor(device),
+      now: AT,
+    });
+    expect(final.settled).toBe(true);
+    expect(
+      await read((tx) =>
+        tx.restaurantBill.findUniqueOrThrow({ where: { id: billId }, select: { status: true } })
+      )
+    ).toEqual({ status: 'SETTLED' });
+
+    // Once SETTLED, the same tender is refundable as before.
+    const refund = await deps.refunds.refundTender(db, {
+      originalTenderId: partial.tenderId,
+      amount: '5.00',
+      reason: 'refund after settlement',
+      approvingStaffProfileId: ids.manager,
+      actor: actor(device),
+      now: AT,
+    });
+    expect(refund.amount.toString()).toBe('5');
   });
 });

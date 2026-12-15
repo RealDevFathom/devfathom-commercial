@@ -196,12 +196,20 @@ describe('margin explanation (finance-reports.ts explainGrossMargin)', () => {
 });
 
 describe('metric contract (reports.ts PHARMACY_METRIC_CONTRACT)', () => {
-  it('publishes 23 metrics; sales and margin are on different date bases', () => {
-    expect(PHARMACY_METRIC_CONTRACT).toHaveLength(23);
+  it('publishes 24 metrics; sales and margin are on different date bases', () => {
+    expect(PHARMACY_METRIC_CONTRACT).toHaveLength(24);
     const byKey = Object.fromEntries(PHARMACY_METRIC_CONTRACT.map((m) => [m.key, m]));
     expect(byKey.salesMinor?.scope).toBe('selected branches and business dates');
-    expect(byKey.marginMinor?.scope).toBe('selected branches and UTC posting dates');
+    expect(byKey.marginMinor?.scope).toBe(
+      'selected branches and posting times within workspace dates'
+    );
     expect(byKey.refundsMinor?.source).toBe('pharmacy_refunds');
+    expect(byKey.lostDemandEvents).toMatchObject({
+      source: 'pharmacy_unfulfilled_demand_events',
+      scope: 'selected branches and event creation dates',
+      permission: 'reports:operational',
+      drillThrough: '/pharmacy/reports?section=demand',
+    });
   });
 
   it('marks exactly three metrics as having no source', () => {
@@ -255,9 +263,11 @@ describe('owner command centre (reports.ts readPharmacyOwnerCommandCentre)', () 
       },
     ],
     [{ open: 3, recommended: 1 }],
+    [{ value: 7 }], // Recorded lost demand precedes expiry, safety and fiscal reads.
     [{ d30: 100, d60: 250, d90: 250, d180: 900, quarantine: 4 }],
     [{ value: 2 }],
     [{ aging: 1, rejected: 2 }],
+    [{ evaluatedBranches: 1 }], // DEV-729: stock signals have been evaluated for the branch.
   ];
   const populatedCounts = { recalls: 1, claims: 0, receiving: 5, coverage: 1 };
 
@@ -279,6 +289,7 @@ describe('owner command centre (reports.ts readPharmacyOwnerCommandCentre)', () 
       refundsMinor: 700,
       cashVarianceMinor: -50,
       openStockSignals: 3,
+      lostDemandEvents: 7,
       recommendedOrders: 1,
       expiryValueMinor30: 100,
       expiryValueMinor60: 250,
@@ -313,10 +324,10 @@ describe('owner command centre (reports.ts readPharmacyOwnerCommandCentre)', () 
     expect(where.effectiveFrom.lte.toISOString()).toBe('2026-03-10T12:00:00.000Z');
   });
 
-  it('issues branch-context Khata reads in addition to five aggregate reads', async () => {
+  it('issues branch-context Khata reads in addition to six aggregate reads and the signal-evidence read', async () => {
     const { db, calls } = makeDb(populated, populatedCounts);
     await readPharmacyOwnerCommandCentre(db, filters);
-    expect(calls).toHaveLength(9);
+    expect(calls).toHaveLength(11);
     const money = calls[0];
     expect(money?.sql).toContain('s."businessDate">=');
     expect(money?.sql).toContain('entry."occurredAt" >=');
@@ -324,13 +335,45 @@ describe('owner command centre (reports.ts readPharmacyOwnerCommandCentre)', () 
       '2026-03-01T00:00:00.000Z',
       '2026-03-02T00:00:00.000Z',
     ]);
+    const lostDemand = calls[2];
+    expect(lostDemand?.sql).toContain('FROM "pharmacy_unfulfilled_demand_events"');
+    expect(lostDemand?.sql).toContain('"organizationId"=current_setting(');
+    expect(lostDemand?.sql).toContain('"branchId" IN (?)');
+    expect(lostDemand?.sql).toContain('"createdAt">=? AND "createdAt"<?');
+    expect(lostDemand?.values).toEqual([
+      BRANCH,
+      new Date('2026-03-01T00:00:00.000Z'),
+      new Date('2026-03-02T00:00:00.000Z'),
+    ]);
     // Expiry and fiscal aging use the database clock, not the JS clock used for freshness.
-    expect(calls[2]?.sql).toContain('CURRENT_TIMESTAMP');
-    expect(calls[4]?.sql).toContain('CURRENT_TIMESTAMP');
-    expect(calls[5]?.sql).toContain("current_setting('app.current_branch_id'");
-    expect(calls[6]?.sql).toContain("set_config('app.current_branch_id'");
-    expect(calls[7]?.sql).toContain('FROM "pharmacy_khata_events" charge');
-    expect(calls[8]?.sql).toContain("set_config('app.current_branch_id'");
+    expect(calls[3]?.sql).toContain('CURRENT_TIMESTAMP');
+    expect(calls[5]?.sql).toContain('CURRENT_TIMESTAMP');
+    expect(calls[6]?.sql).toContain("current_setting('app.current_branch_id'");
+    expect(calls[7]?.sql).toContain("set_config('app.current_branch_id'");
+    expect(calls[8]?.sql).toContain('FROM "pharmacy_khata_events" charge');
+    expect(calls[9]?.sql).toContain("set_config('app.current_branch_id'");
+    expect(calls[10]?.sql).toContain('COUNT(DISTINCT h."branchId")');
+    expect(calls[10]?.values).toEqual([BRANCH]);
+  });
+
+  it('bounds lost demand and margin postings by workspace midnights; business dates stay calendar dates', async () => {
+    const { db, calls } = makeDb(populated, populatedCounts);
+    await readPharmacyOwnerCommandCentre(db, { ...filters, timeZone: 'Asia/Karachi' });
+    // 1 March on the Karachi clock: 19:00 UTC on 28 February to 19:00 UTC on 1 March.
+    expect(calls[2]?.values).toEqual([
+      BRANCH,
+      new Date('2026-02-28T19:00:00.000Z'),
+      new Date('2026-03-01T19:00:00.000Z'),
+    ]);
+    expect(calls[0]?.sql).toContain('s."businessDate">=');
+    expect(calls[0]?.sql).toContain('entry."occurredAt" >=');
+    // Business-date columns keep calendar dates; journal postings use the Karachi day.
+    expect(isoDates(calls[0]?.values ?? [])).toEqual([
+      '2026-02-28T19:00:00.000Z',
+      '2026-03-01T00:00:00.000Z',
+      '2026-03-01T19:00:00.000Z',
+      '2026-03-02T00:00:00.000Z',
+    ]);
   });
 
   it('salesMinor is gross of returns: no return-line or refund term in the sales expression', async () => {
@@ -351,7 +394,9 @@ describe('owner command centre (reports.ts readPharmacyOwnerCommandCentre)', () 
     const { db, calls } = makeDb(populated, populatedCounts);
     await readPharmacyOwnerCommandCentre(db, filters);
     const { sql, values } = calls[0]!;
-    const closeSql = sql.slice(sql.indexOf('COALESCE((SELECT SUM(c."cashVarianceMinor")'));
+    const closeStart = sql.indexOf('(SELECT SUM(c."cashVarianceMinor")');
+    expect(closeStart).toBeGreaterThan(-1);
+    const closeSql = sql.slice(closeStart);
     expect(closeSql).toContain('c."branchId" IN (?)');
     expect(closeSql).toContain('c."businessDate">=? AND c."businessDate"<?');
     expect(closeSql).toContain('c."isFinal"=true');
@@ -361,7 +406,12 @@ describe('owner command centre (reports.ts readPharmacyOwnerCommandCentre)', () 
     expect(closeSql).toContain('newer."businessDate"=c."businessDate"');
     expect(closeSql).toContain('newer."sequence">c."sequence"');
     expect(closeSql).not.toContain('newer."isFinal"');
-    expect(closeSql).toContain('),0)::int AS "cashVarianceMinor"');
+    // DEV-733: no final close in the period means "not computed" (null), never a coalesced 0.
+    // A reopened close is no longer final; a 32-bit cast would overflow on a big pharmacy.
+    expect(closeSql).toContain(
+      'NOT EXISTS (SELECT 1 FROM "pharmacy_day_reopens" reopen WHERE reopen."organizationId"=c."organizationId" AND reopen."closeId"=c."id"))::bigint AS "cashVarianceMinor"'
+    );
+    expect(sql).not.toContain('COALESCE((SELECT SUM(c."cashVarianceMinor")');
     expect(values.slice(-3)).toEqual([
       BRANCH,
       new Date('2026-03-01T00:00:00.000Z'),
@@ -377,7 +427,7 @@ describe('owner command centre (reports.ts readPharmacyOwnerCommandCentre)', () 
 });
 
 describe('financial statements (financial-statements.ts financialStatements)', () => {
-  it('derives closing and net cashflow as exact bigint strings and pages by 25', async () => {
+  it('preserves balanced debit and credit totals, derives exact bigint strings, and pages by 25', async () => {
     const raw = [
       [
         {
@@ -391,8 +441,8 @@ describe('financial statements (financial-statements.ts financialStatements)', (
           accountCode: 'SALES_REVENUE',
           currency: 'PKR',
           opening: BigInt(0),
-          debit: BigInt(700),
-          credit: BigInt(700),
+          debit: BigInt(0),
+          credit: BigInt(300),
         },
       ],
       [
@@ -430,9 +480,9 @@ describe('financial statements (financial-statements.ts financialStatements)', (
         accountCode: 'SALES_REVENUE',
         currency: 'PKR',
         openingMinor: '0',
-        debitMinor: '700',
-        creditMinor: '700',
-        closingMinor: '0',
+        debitMinor: '0',
+        creditMinor: '300',
+        closingMinor: '-300',
       },
     ]);
     expect(result.cashflow).toEqual([
@@ -444,6 +494,9 @@ describe('financial statements (financial-statements.ts financialStatements)', (
         netMinor: '300',
       },
     ]);
+    expect(
+      result.accounts.reduce((sum, account) => sum + BigInt(account.debitMinor), BigInt(0))
+    ).toBe(result.accounts.reduce((sum, account) => sum + BigInt(account.creditMinor), BigInt(0)));
     expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ take: 25, skip: 25 }));
   });
 });

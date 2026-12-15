@@ -4,11 +4,47 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
   appendControlledCorrection,
   appendControlledPurchaseEntries,
+  appendControlledPurchaseReversals,
   appendControlledSaleEntries,
+  appendControlledSupplierReturn,
+  DEFAULT_EMERGENCY_SUPPLY_POLICY,
   derivedCorrectionDelta,
   emergencyNoRxDecision,
   registerBalanceAfter,
+  resolveEmergencySupplyPolicy,
 } from './controlled-register';
+
+describe('controlled supplier return refusals', () => {
+  const message =
+    'The register could not confirm this supplier return. Check the original dispatch and register before trying again.';
+  it.each([
+    ['PostgreSQL', { code: '23514' }],
+    ['Prisma adapter', { meta: { driverAdapterError: { cause: { originalCode: '23514' } } } }],
+    [
+      'Prisma database error',
+      new Error('Database error. Code: `23514`. Message: `check constraint failed`'),
+    ],
+  ])('translates a %s check violation into a plain refusal', async (_source, failure) => {
+    const { db, create } = correctionDb({ sellable: 8 });
+    db.$queryRaw = vi.fn().mockResolvedValue([{ id: 'purchase', medicineId: 'medicine' }]);
+    create.mockRejectedValueOnce(failure);
+    await expect(
+      appendControlledSupplierReturn(
+        db,
+        { organizationId: 'org', branchId: 'branch', actorId: 'sender' },
+        {
+          supplierId: 'supplier',
+          supplierName: 'Supplier',
+          lineId: 'line',
+          inventoryLotId: 'lot',
+          movementId: 'movement',
+          quantity: 1,
+          witness: { witnessedByUserId: 'witness', signatureRef: 'pin:fixture' },
+        }
+      )
+    ).rejects.toMatchObject({ reason: 'REGISTER_REFUSED', message });
+  });
+});
 
 describe('registerBalanceAfter', () => {
   it('adds a signed delta and refuses a negative balance', () => {
@@ -32,16 +68,118 @@ describe('derivedCorrectionDelta', () => {
 
 describe('emergencyNoRxDecision', () => {
   it('caps quantity and refuses a repeat while a follow-up is open', () => {
-    expect(emergencyNoRxDecision({ units: 10, recentSupplies: 0, openFollowUp: false })).toBeNull();
-    expect(emergencyNoRxDecision({ units: 11, recentSupplies: 0, openFollowUp: false })).toMatch(
-      /limited to 10/
-    );
-    expect(emergencyNoRxDecision({ units: 1, recentSupplies: 1, openFollowUp: false })).toMatch(
-      /missing prescription/
-    );
-    expect(emergencyNoRxDecision({ units: 1, recentSupplies: 0, openFollowUp: true })).toMatch(
-      /missing prescription/
-    );
+    const policy = resolveEmergencySupplyPolicy(null);
+    expect(
+      emergencyNoRxDecision({ units: 10, recentSupplies: 0, openFollowUp: false, policy })
+    ).toBeNull();
+    expect(
+      emergencyNoRxDecision({ units: 11, recentSupplies: 0, openFollowUp: false, policy })
+    ).toMatch(/limited to 10/);
+    expect(
+      emergencyNoRxDecision({ units: 1, recentSupplies: 1, openFollowUp: false, policy })
+    ).toMatch(/missing prescription/);
+    expect(
+      emergencyNoRxDecision({ units: 1, recentSupplies: 0, openFollowUp: true, policy })
+    ).toMatch(/missing prescription/);
+  });
+});
+
+describe('resolveEmergencySupplyPolicy', () => {
+  it.each([
+    { id: 'pk_pb_v2', maxUnits: 4, repeatWindowHours: 24 },
+    { id: 'pk_sd_v2', maxUnits: 20, repeatWindowHours: 48 },
+  ])('uses the configured cap and repeat window for $id', ({ id, ...configured }) => {
+    const policy = resolveEmergencySupplyPolicy({
+      id,
+      controlledRegisterFlags: { values: { emergencySupply: configured } },
+    });
+    expect(policy).toEqual({
+      ...configured,
+      source: 'JURISDICTION_RULE_SET',
+      ruleSetId: id,
+      repeatWindowMs: configured.repeatWindowHours * 60 * 60 * 1000,
+    });
+    expect(
+      emergencyNoRxDecision({
+        units: configured.maxUnits,
+        recentSupplies: 0,
+        openFollowUp: false,
+        policy,
+      })
+    ).toBeNull();
+    expect(
+      emergencyNoRxDecision({
+        units: configured.maxUnits + 1,
+        recentSupplies: 0,
+        openFollowUp: false,
+        policy,
+      })
+    ).toContain(`limited to ${configured.maxUnits} units`);
+    expect(
+      emergencyNoRxDecision({ units: 1, recentSupplies: 1, openFollowUp: false, policy })
+    ).toMatch(/missing prescription/);
+    expect(
+      emergencyNoRxDecision({ units: 1, recentSupplies: 0, openFollowUp: true, policy })
+    ).toMatch(/missing prescription/);
+  });
+
+  it.each([
+    undefined,
+    null,
+    { maxUnits: [], repeatWindowHours: 72 },
+    {},
+    { maxUnits: 0, repeatWindowHours: 72 },
+    { maxUnits: -1, repeatWindowHours: 72 },
+    { maxUnits: 1.5, repeatWindowHours: 72 },
+    { maxUnits: Number.MAX_SAFE_INTEGER + 1, repeatWindowHours: 72 },
+    { maxUnits: '20', repeatWindowHours: 72 },
+    { maxUnits: 20, repeatWindowHours: 0 },
+    { maxUnits: 20, repeatWindowHours: -1 },
+    { maxUnits: 20, repeatWindowHours: 1.5 },
+    { maxUnits: 20, repeatWindowHours: Infinity },
+    { maxUnits: 20, repeatWindowHours: 2_400_000_001 },
+    { maxUnits: 20, repeatWindowHours: 72, source: 'UNKNOWN' },
+  ])('falls back safely for malformed or absent policy %j', (emergencySupply) => {
+    const policy = resolveEmergencySupplyPolicy({
+      id: 'legacy',
+      controlledRegisterFlags: { values: { emergencySupply } },
+    });
+    expect(policy).toEqual({
+      ...DEFAULT_EMERGENCY_SUPPLY_POLICY,
+      ruleSetId: 'legacy',
+      repeatWindowMs: 72 * 60 * 60 * 1000,
+    });
+    expect(
+      emergencyNoRxDecision({ units: 11, recentSupplies: 0, openFollowUp: false, policy })
+    ).toMatch(/limited to 10/);
+  });
+
+  it.each([null, {}, { values: [] }, { values: null }])(
+    'falls back safely for malformed rule fields %j',
+    (controlledRegisterFlags) => {
+      expect(resolveEmergencySupplyPolicy({ id: 'legacy', controlledRegisterFlags })).toEqual({
+        ...DEFAULT_EMERGENCY_SUPPLY_POLICY,
+        ruleSetId: 'legacy',
+        repeatWindowMs: 72 * 60 * 60 * 1000,
+      });
+    }
+  );
+
+  it('identifies defaults explicitly, including backfilled and placeholder policies', () => {
+    expect(resolveEmergencySupplyPolicy(null)).toEqual({
+      ...DEFAULT_EMERGENCY_SUPPLY_POLICY,
+      ruleSetId: null,
+      repeatWindowMs: 72 * 60 * 60 * 1000,
+    });
+    expect(
+      resolveEmergencySupplyPolicy({
+        id: 'placeholder',
+        controlledRegisterFlags: {
+          values: { recordEverySale: true, emergencySupply: DEFAULT_EMERGENCY_SUPPLY_POLICY },
+          provisional: false,
+        },
+      }).source
+    ).toBe('DEFAULT_POLICY');
   });
 });
 
@@ -90,7 +228,7 @@ function correctionDb(options: {
       }),
       aggregate: vi.fn(async () => {
         calls.push('serial');
-        return { _max: { serial: 4 } };
+        return { _sum: { quantityCanonicalUnits: null }, _max: { serial: 4 } };
       }),
       create,
       update: vi.fn(),
@@ -226,6 +364,61 @@ describe('appendControlledCorrection', () => {
   });
 });
 
+describe('appendControlledPurchaseReversals', () => {
+  it('appends a movement-backed zero-quantity correction with a fresh witness', async () => {
+    const create = vi.fn().mockResolvedValue({ id: 'correction' });
+    const purchase = {
+      ...original,
+      entryKind: 'PURCHASE' as const,
+      quantityCanonicalUnits: 2,
+      witnessedByUserId: 'pharmacist',
+      signatureRef: 'pin:pharmacist',
+      stockMovementId: 'receipt-movement',
+    };
+    const db = {
+      $queryRaw: vi.fn(),
+      pharmacyControlledRegisterEntry: {
+        findMany: vi.fn().mockResolvedValue([purchase]),
+        findFirst: vi.fn().mockResolvedValue({ runningBalance: 2 }),
+        aggregate: vi
+          .fn()
+          .mockResolvedValue({ _sum: { quantityCanonicalUnits: null }, _max: { serial: 1 } }),
+        create,
+      },
+      pharmacyStockBalance: {
+        aggregate: vi.fn().mockResolvedValue({ _sum: { onHandUnits: 0 } }),
+      },
+      pharmacyStockMovement: {
+        findFirst: vi.fn().mockResolvedValue({ id: 'reversal-movement', quantityUnits: -2 }),
+      },
+    } as unknown as ScopedDb;
+
+    await appendControlledPurchaseReversals(db, {
+      organizationId: 'org',
+      branchId: 'branch',
+      recordedByUserId: 'receiver',
+      reason: 'Supplier sent the wrong consignment.',
+      reversedMovementIds: Object.freeze(['receipt-movement']),
+      witness: { witnessedByUserId: 'fresh-witness', signatureRef: 'pin:fresh-verification' },
+    });
+
+    expect(create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        entryKind: 'CORRECTION',
+        correctsEntryId: 'entry_1',
+        quantityCanonicalUnits: 0,
+        balanceDelta: -2,
+        runningBalance: 0,
+        restorationMovementId: 'reversal-movement',
+        recordedByUserId: 'receiver',
+        witnessedByUserId: 'fresh-witness',
+        signatureRef: 'pin:fresh-verification',
+        correctionReason: 'Supplier sent the wrong consignment.',
+      }),
+    });
+  });
+});
+
 describe('appendControlledSaleEntries', () => {
   it('locks, stores the real negative delta, and ignores quarantine stock', async () => {
     const calls: string[] = [];
@@ -242,7 +435,7 @@ describe('appendControlledSaleEntries', () => {
       pharmacyControlledRegisterEntry: {
         aggregate: vi.fn(async () => {
           calls.push('serial');
-          return { _max: { serial: 3 } };
+          return { _sum: { quantityCanonicalUnits: null }, _max: { serial: 3 } };
         }),
         findFirst: vi.fn(async () => null),
         create,
@@ -303,7 +496,9 @@ describe('appendControlledSaleEntries', () => {
     const db = {
       $queryRaw: vi.fn(),
       pharmacyControlledRegisterEntry: {
-        aggregate: vi.fn().mockResolvedValue({ _max: { serial: 1 } }),
+        aggregate: vi
+          .fn()
+          .mockResolvedValue({ _sum: { quantityCanonicalUnits: null }, _max: { serial: 1 } }),
         findFirst: vi.fn(async ({ where }: { where: { medicineId?: string } }) => {
           expect(where.medicineId).toBe('med');
           return { runningBalance: 10 };
@@ -357,7 +552,9 @@ describe('appendControlledPurchaseEntries', () => {
     const db = {
       $queryRaw: vi.fn(),
       pharmacyControlledRegisterEntry: {
-        aggregate: vi.fn().mockResolvedValue({ _max: { serial: 0 } }),
+        aggregate: vi
+          .fn()
+          .mockResolvedValue({ _sum: { quantityCanonicalUnits: null }, _max: { serial: 0 } }),
         findFirst: vi.fn(async () => ({ runningBalance: 3 })),
         create,
       },
