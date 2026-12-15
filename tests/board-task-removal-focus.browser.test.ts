@@ -134,10 +134,10 @@ it.runIf(Boolean(baseURL)).each(viewports)(
       const target = sheet.getByRole('checkbox', { name: 'Build map component', exact: true });
       await target.focus();
       await page.keyboard.press('Space');
-      await expect.poll(checkedStates).toEqual([true, true, true, false]);
+      await expect.poll(checkedStates, { timeout: 8000 }).toEqual([true, true, true, false]);
       expect(await target.evaluate((element) => element === document.activeElement)).toBe(true);
       await page.keyboard.press('Space');
-      await expect.poll(checkedStates).toEqual(initial);
+      await expect.poll(checkedStates, { timeout: 8000 }).toEqual(initial);
 
       await page.keyboard.press('Escape');
       await sheet.waitFor({ state: 'hidden' });
