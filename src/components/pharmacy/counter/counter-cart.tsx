@@ -108,6 +108,8 @@ const UNIT_WORD: Record<SaleUnitKind, string> = { PACK: 'Pack', STRIP: 'Strip', 
 function smallestSizeNote(line: CounterCartLine, options: readonly SaleUnitOption[]) {
   if (line.saleUnit === 'PACK' && line.canonicalUnitsPerSaleUnit === 1)
     return 'One pack contains one unit.';
+  if (line.saleUnit === 'PACK' && line.wholePackOnly)
+    return 'Not sold loose. The smallest sellable size is one pack.';
   if (!options.length || options.some((option) => option.kind === 'UNIT')) return null;
   const smallest = options.reduce((smallest, option) =>
     option.canonicalUnitsPerSaleUnit < smallest.canonicalUnitsPerSaleUnit ? option : smallest

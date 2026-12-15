@@ -899,7 +899,13 @@ describeIfDatabase('DEV-1049 counter pack opening', () => {
     await expect(bill(ids.cashier, [(id) => loose(whole, id, 1)])).rejects.toThrow(
       'This item is sold only as a whole pack.'
     );
-    await bill(ids.cashier, [(id) => ({ ...strip(whole, id, 1), saleUnit: 'PACK' })]);
+    const { saleId } = await bill(ids.cashier, [
+      (id) => ({ ...strip(whole, id, 1), saleUnit: 'PACK' }),
+    ]);
+    // A different session reopens this bill without the cashier's search results.
+    expect((await cartOf(saleId)).lines).toMatchObject([
+      { medicineId: whole.medicineId, saleUnit: 'PACK', wholePackOnly: true },
+    ]);
     expect(await balance(whole)).toMatchObject({ onHandUnits: 10, sealedPacks: 1, looseUnits: 0 });
     expect((await history(whole)).filter((m) => m.kind === 'BREAK_PACK')).toHaveLength(0);
   });

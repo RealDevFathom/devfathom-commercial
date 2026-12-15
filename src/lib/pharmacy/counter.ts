@@ -1098,6 +1098,7 @@ async function hydrateCounterRows(
 
 export type CounterCartLine = {
   packCheckBlocked?: boolean;
+  wholePackOnly?: boolean;
   saleLineId: string;
   medicineId: string;
   medicineName: string;
@@ -1243,6 +1244,7 @@ export async function readCounterCart(
     }, null);
     return {
       ...(line.packCheckBlocked ? { packCheckBlocked: true } : {}),
+      ...(line.medicine.wholePackOnly ? { wholePackOnly: true } : {}),
       saleLineId: line.id,
       medicineId: line.medicineId,
       medicineName: line.medicine.productName,
