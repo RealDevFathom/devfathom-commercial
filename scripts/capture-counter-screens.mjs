@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import postcss from 'postcss';
 import tailwind from '@tailwindcss/postcss';
-import { chromium } from '@playwright/test';
+import { chromium, expect } from '@playwright/test';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const artifacts = resolve(process.argv[2] ?? resolve(root, 'playwright-artifacts/counter-screens'));
@@ -88,6 +88,9 @@ const SHOTS = [
   ['c3-search-375', 'search', 375, 812, { type: 'amox' }],
   ['c3-picked-375', 'search', 375, 812, { type: 'amox', pick: true }],
   ['c3-sale-375-dark', 'sale', 375, 812, { theme: 'dark' }],
+  ['repeat-one', 'search', 375, 812, { lines: 1 }],
+  ['repeat-twenty', 'search', 375, 812, { lines: 20, theme: 'dark', reduced: true }],
+  ['repeat-desktop', 'search', 1440, 900, { lines: 1 }],
   ['more-menu-1024', 'sale', 1024, 768, { more: true }],
   ['keyboard-focus-1440', 'sale', 1440, 900, { tabs: 3 }],
   ['reduced-motion-1440', 'search', 1440, 900, { type: 'amox', reduced: true }],
@@ -106,6 +109,7 @@ try {
     const context = await browser.newContext({
       viewport: { width, height },
       deviceScaleFactor: 2,
+      hasTouch: width === 375 && Boolean(options.lines),
       reducedMotion: options.reduced ? 'reduce' : 'no-preference',
       colorScheme: options.theme === 'dark' ? 'dark' : 'light',
     });
@@ -116,7 +120,7 @@ try {
       if (message.type() === 'error') errors.push(message.text());
     });
     await page.goto(
-      `http://127.0.0.1:${port}/?scenario=${scenario}&theme=${options.theme ?? 'light'}`
+      `http://127.0.0.1:${port}/?scenario=${scenario}&theme=${options.theme ?? 'light'}&lines=${options.lines ?? 0}`
     );
     await page.waitForTimeout(800);
     if (options.type) {
@@ -145,6 +149,51 @@ try {
       await page.keyboard.press('Shift+Tab');
       for (let index = 0; index < options.tabs; index += 1) await page.keyboard.press('Tab');
       await page.waitForTimeout(200);
+    }
+    if (options.lines) {
+      const field = page.getByLabel('Scan or search');
+      const bill = page.getByLabel('Bill status');
+      await expect(bill).toContainText(`${options.lines} line`);
+      await field.fill('amox');
+      await page.getByRole('list', { name: 'Search results' }).waitFor();
+      await field.press('ArrowDown');
+      await field.press('Shift+Enter');
+      const add = page.getByRole('button', { name: /Add to cart/ });
+      await expect(add).toBeEnabled();
+      await page.keyboard.press('F6');
+      await expect(bill).toContainText(`${options.lines + 1} lines`);
+      const notice = page.getByRole('status').filter({ hasText: /Amoxicillin.*added/ });
+      await expect(notice).toBeVisible();
+      // Tap the center directly. Locator.tap() can retry or scroll away from an obstruction.
+      const point = await add.evaluate((button) => {
+        const rect = button.getBoundingClientRect();
+        const x = rect.left + rect.width / 2;
+        const y = rect.top + rect.height / 2;
+        return { x, y, receivesTap: button.contains(document.elementFromPoint(x, y)) };
+      });
+      expect(point.receivesTap).toBe(true);
+      if (width === 375) await page.touchscreen.tap(point.x, point.y);
+      else await page.mouse.click(point.x, point.y);
+      await expect(bill).toContainText(`${options.lines + 2} lines`);
+    }
+    if (width === 375) {
+      const status = page.locator('[data-counter-status-line]');
+      await expect(status).toBeVisible();
+      await expect(status).toContainText('Online');
+      const readable = () =>
+        status.evaluate(
+          (el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight
+        );
+      expect(await readable()).toBe(true);
+      if (options.lines) {
+        await context.setOffline(true);
+        await expect(status).toContainText('Offline');
+        expect(await readable()).toBe(true);
+        await context.setOffline(false);
+        await expect(status).toContainText('Online');
+        await page.keyboard.press('F2');
+        await expect(page.getByLabel('Scan or search')).toBeFocused();
+      }
     }
     const facts = await page.evaluate(() => {
       const visible = (element) => {
