@@ -2,7 +2,7 @@ import { request as httpsRequest } from 'node:https';
 import { isIPv4 } from 'node:net';
 
 import type { CameraGatewayAdapter } from './camera-gateway';
-import { recordingMoment } from './recording-moment';
+import { AFTER_MS, BEFORE_MS, recordingMoment } from './recording-moment';
 import { isH265Codec } from './diagnostic-messages';
 
 /**
@@ -28,6 +28,7 @@ type Binding = Omit<CameraBindingScope, 'vertical'> & {
   vertical: CameraBindingVertical;
   counterDeviceId?: string;
   recordingClockOffsetSeconds?: number;
+  recordingRetentionDays?: number;
   address: string;
   path: string;
   username?: string;
@@ -50,6 +51,8 @@ export class CameraTransportError extends Error {
   }
 }
 
+// A 90 s view at 4 Mb/s. Cap in-flight playback separately from small live segments.
+const MAX_PLAYBACK_BYTES = 48 * 1024 * 1024;
 const MAX_MANIFEST_BYTES = 256 * 1024;
 const MAX_SEGMENT_BYTES = 16 * 1024 * 1024;
 /**
@@ -119,7 +122,16 @@ function parseBindings(raw: string): Binding[] {
       ];
       if (
         Object.keys(row).some(
-          (key) => ![...required, 'vertical', 'username', 'password', 'counterDeviceId', 'recordingClockOffsetSeconds'].includes(key)
+          (key) =>
+            ![
+              ...required,
+              'vertical',
+              'username',
+              'password',
+              'counterDeviceId',
+              'recordingClockOffsetSeconds',
+              'recordingRetentionDays',
+            ].includes(key)
         )
       )
         throw new Error();
@@ -133,11 +145,27 @@ function parseBindings(raw: string): Binding[] {
           (typeof row[key] !== 'string' || row[key].length > 1024 || /[\r\n]/.test(row[key]))
         )
           throw new Error();
-      if (row.counterDeviceId !== undefined &&
-          (typeof row.counterDeviceId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(row.counterDeviceId))) throw new Error();
-      if (row.recordingClockOffsetSeconds !== undefined &&
-          (typeof row.recordingClockOffsetSeconds !== 'number' || !Number.isFinite(row.recordingClockOffsetSeconds) ||
-           Math.abs(row.recordingClockOffsetSeconds) > 86400)) throw new Error();
+      if (
+        row.counterDeviceId !== undefined &&
+        (typeof row.counterDeviceId !== 'string' ||
+          !/^[a-zA-Z0-9_-]{1,128}$/.test(row.counterDeviceId))
+      )
+        throw new Error();
+      if (
+        row.recordingRetentionDays !== undefined &&
+        (typeof row.recordingRetentionDays !== 'number' ||
+          !Number.isInteger(row.recordingRetentionDays) ||
+          row.recordingRetentionDays < 1 ||
+          row.recordingRetentionDays > 3650)
+      )
+        throw new Error();
+      if (
+        row.recordingClockOffsetSeconds !== undefined &&
+        (typeof row.recordingClockOffsetSeconds !== 'number' ||
+          !Number.isFinite(row.recordingClockOffsetSeconds) ||
+          Math.abs(row.recordingClockOffsetSeconds) > 86400)
+      )
+        throw new Error();
       const binding = {
         ...(row as Omit<Binding, 'vertical'>),
         vertical: (row.vertical ?? 'restaurant') as CameraBindingVertical,
@@ -293,6 +321,7 @@ function withoutSessionSecret(bytes: Buffer, known?: string) {
 export function createMediaMtxTransport(raw: string, request = httpsRequest) {
   const bindings = parseBindings(raw);
   let active = 0;
+  let playbackReads = 0;
   // Latest relay session per binding: at most one entry per configured binding.
   // Server-side only; never returned, logged or sent anywhere but its own relay.
   const sessions = new Map<Binding, string>();
@@ -390,7 +419,12 @@ export function createMediaMtxTransport(raw: string, request = httpsRequest) {
     if (res.status === 302 || res.status === 303 || res.status === 307) {
       if (res.location !== `/${binding.path}/index.m3u8?${COOKIE_CHECK}`)
         throw new CameraTransportError('relay-unsupported');
-      res = await get(binding, `${binding.path}/index.m3u8?${COOKIE_CHECK}`, MAX_MANIFEST_BYTES, deadline);
+      res = await get(
+        binding,
+        `${binding.path}/index.m3u8?${COOKIE_CHECK}`,
+        MAX_MANIFEST_BYTES,
+        deadline
+      );
       if (res.status >= 300 && res.status < 400)
         throw new CameraTransportError('relay-unsupported');
     }
@@ -507,45 +541,87 @@ export function createMediaMtxTransport(raw: string, request = httpsRequest) {
     }
   }
 
-  function recordings(scope: CameraBindingScope, at: Date): Pick<CameraGatewayAdapter, 'listRecordings' | 'getRecordingSegment'> {
+  function recordings(
+    scope: CameraBindingScope,
+    at: Date
+  ): Pick<CameraGatewayAdapter, 'listRecordings' | 'getRecordingSegment'> {
     const binding = requireBinding(scope);
     const offset = (binding.recordingClockOffsetSeconds ?? 0) * 1000;
     let window: ReturnType<typeof recordingMoment> = null;
     async function playback(endpoint: 'list' | 'get', params: Record<string, string>, max: number) {
-      if (active >= 16) throw new CameraTransportError('gateway-unreachable');
+      if (active >= 16 || playbackReads >= 4) throw new CameraTransportError('gateway-unreachable');
       active++;
+      playbackReads++;
       try {
         const query = new URLSearchParams({ path: binding.path, ...params });
-        const result = await get(binding, endpoint + '?' + query, max, Date.now() + CAMERA_READ_DEADLINE_MS);
+        const result = await get(
+          binding,
+          endpoint + '?' + query,
+          max,
+          Date.now() + CAMERA_READ_DEADLINE_MS
+        );
         if (result.status !== 200) refuse(result.status);
         return result.bytes;
-      } finally { active--; }
+      } finally {
+        active--;
+        playbackReads--;
+      }
     }
     return {
       async listRecordings(cameraId) {
+        window = null;
         if (cameraId !== scope.cameraId) throw new CameraTransportError('not-configured');
         const recorderTime = at.getTime() + offset;
-        const bytes = await playback('list', {
-          start: new Date(recorderTime - 15000).toISOString(),
-          end: new Date(recorderTime + 60000).toISOString(),
-        }, MAX_MANIFEST_BYTES);
-        const list: unknown = JSON.parse(bytes.toString('utf8'));
+        const bytes = await playback(
+          'list',
+          {
+            start: new Date(recorderTime - BEFORE_MS).toISOString(),
+            end: new Date(recorderTime + AFTER_MS).toISOString(),
+          },
+          MAX_MANIFEST_BYTES
+        );
+        let list: unknown;
+        try {
+          list = JSON.parse(bytes.toString('utf8'));
+        } catch {
+          throw new CameraTransportError('unsupported-stream');
+        }
         if (!Array.isArray(list)) throw new CameraTransportError('unsupported-stream');
-        const rows = list.map(row => {
-          if (typeof row?.start !== 'string' || !Number.isFinite(Date.parse(row.start)) ||
-              typeof row.duration !== 'number' || !(row.duration > 0)) throw new CameraTransportError('unsupported-stream');
-          return { id: row.start, startedAt: new Date(Date.parse(row.start) - offset).toISOString(), durationSeconds: row.duration };
+        const rows = list.map((row) => {
+          if (
+            typeof row?.start !== 'string' ||
+            !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(
+              row.start
+            ) ||
+            !Number.isFinite(Date.parse(row.start)) ||
+            typeof row.duration !== 'number' ||
+            !Number.isFinite(row.duration) ||
+            !(row.duration > 0)
+          )
+            throw new CameraTransportError('unsupported-stream');
+          return {
+            id: row.start,
+            startedAt: new Date(Date.parse(row.start) - offset).toISOString(),
+            durationSeconds: row.duration,
+          };
         });
         window = recordingMoment(rows, at);
         return rows;
       },
       async getRecordingSegment(id, segment) {
-        if (!window || window.recordingId !== id || segment !== 'moment.mp4') throw new CameraTransportError('unsupported-stream');
-        const bytes = await playback('get', {
-          start: new Date(Date.parse(window.start) + offset).toISOString(),
-          duration: String(window.seconds), format: 'fmp4',
-        }, MAX_SEGMENT_BYTES);
-        if (bytes.toString('ascii',4,8) !== 'ftyp') throw new CameraTransportError('unsupported-stream');
+        if (!window || window.recordingId !== id || segment !== 'moment.mp4')
+          throw new CameraTransportError('unsupported-stream');
+        const bytes = await playback(
+          'get',
+          {
+            start: new Date(Date.parse(window.start) + offset).toISOString(),
+            duration: String(window.seconds),
+            format: 'fmp4',
+          },
+          MAX_PLAYBACK_BYTES
+        );
+        if (bytes.toString('ascii', 4, 8) !== 'ftyp')
+          throw new CameraTransportError('unsupported-stream');
         return bytes;
       },
     };
@@ -556,7 +632,12 @@ export function createMediaMtxTransport(raw: string, request = httpsRequest) {
     recordings,
     recordingSettings(scope: CameraBindingScope) {
       const binding = findBinding(scope);
-      return { counterDeviceId: binding?.counterDeviceId, clockOffsetSeconds: binding?.recordingClockOffsetSeconds ?? 0 };
+      return {
+        configured: Boolean(binding?.username && binding?.password),
+        retentionDays: binding?.recordingRetentionDays,
+        counterDeviceId: binding?.counterDeviceId,
+        clockOffsetSeconds: binding?.recordingClockOffsetSeconds ?? 0,
+      };
     },
     /**
      * Reads the master playlist and its first media playlist, so `ok` also proves

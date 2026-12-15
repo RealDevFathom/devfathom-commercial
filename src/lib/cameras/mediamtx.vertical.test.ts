@@ -274,14 +274,20 @@ describe('shared validators', () => {
 describe('recorded moment transport', () => {
   const pharmacy = scope({ vertical: 'pharmacy' });
   const event = new Date('2026-11-01T10:00:30Z');
-  const listed = JSON.stringify([{ start: '2026-11-01T10:00:00Z', duration: 140, url: 'https://ignored.invalid/get' }]);
+  const listed = JSON.stringify([
+    { start: '2026-11-01T10:00:00Z', duration: 140, url: 'https://ignored.invalid/get' },
+  ]);
 
   it('keeps recorder requests on the bound path and applies the configured recorder clock offset', async () => {
     const list = fakeRequest(listed);
     const media = fakeRequest('0000ftypisom');
-    list.request.mockImplementationOnce(list.request.getMockImplementation()!)
+    list.request
+      .mockImplementationOnce(list.request.getMockImplementation()!)
       .mockImplementationOnce(media.request.getMockImplementation()!);
-    const gateway = transportWith([binding({ vertical: 'pharmacy', recordingClockOffsetSeconds: 5 })], list.request);
+    const gateway = transportWith(
+      [binding({ vertical: 'pharmacy', recordingClockOffsetSeconds: 5 })],
+      list.request
+    );
     const adapter = gateway.recordings(pharmacy, event);
     const [row] = await adapter.listRecordings('cam_1');
     expect(row.startedAt).toBe('2026-11-01T09:59:55.000Z');
@@ -291,17 +297,59 @@ describe('recorded moment transport', () => {
     expect(mediaUrl.origin).toBe(new URL(BASE).origin);
     expect(mediaUrl.pathname).toBe('/get');
     expect(Object.fromEntries(mediaUrl.searchParams)).toEqual({
-      path: 'pharmacy-counter-1', start: '2026-11-01T10:00:20.000Z', duration: '75', format: 'fmp4',
+      path: 'pharmacy-counter-1',
+      start: '2026-11-01T10:00:05.000Z',
+      duration: '90',
+      format: 'fmp4',
+    });
+  });
+
+  it('rejects local times without a recorder zone and never returns upstream parsing errors', async () => {
+    for (const data of [
+      'private recorder error',
+      JSON.stringify([{ start: '2026-11-01T10:00:00', duration: 140 }]),
+    ]) {
+      const fake = fakeRequest(data);
+      const reader = transportWith([binding({ vertical: 'pharmacy' })], fake.request).recordings(
+        pharmacy,
+        event
+      );
+      await expect(reader.listRecordings('cam_1')).rejects.toMatchObject({
+        message: 'unsupported-stream',
+      });
+      expect(fake.calls).toHaveLength(1);
+    }
+  });
+
+  it('refuses a reader response that is not MP4 and validates recorder settings at startup', async () => {
+    for (const invalid of [
+      { recordingClockOffsetSeconds: 90000 },
+      { counterDeviceId: 'https://invalid.test/' },
+      { recordingRetentionDays: -1 },
+    ])
+      expect(() => transportWith([binding(invalid)])).toThrow(CameraTransportError);
+    const list = fakeRequest(listed);
+    const reader = transportWith([binding({ vertical: 'pharmacy' })], list.request).recordings(
+      pharmacy,
+      event
+    );
+    const [recording] = await reader.listRecordings('cam_1');
+    await expect(reader.getRecordingSegment(recording.id, 'moment.mp4')).rejects.toMatchObject({
+      code: 'unsupported-stream',
     });
   });
 
   it('refuses a different business and a recording outside the returned list', async () => {
     const { request } = fakeRequest('[]');
     const gateway = transportWith([binding({ vertical: 'pharmacy' })], request);
-    expect(() => gateway.recordings({ ...pharmacy, organizationId: 'org_b' }, event)).toThrow(CameraTransportError);
+    expect(() => gateway.recordings({ ...pharmacy, organizationId: 'org_b' }, event)).toThrow(
+      CameraTransportError
+    );
     const adapter = gateway.recordings(pharmacy, event);
     expect(await adapter.listRecordings('cam_1')).toEqual([]);
-    await expect(adapter.getRecordingSegment('other', 'moment.mp4')).rejects.toThrow(CameraTransportError);
+    await expect(adapter.getRecordingSegment('other', 'moment.mp4')).rejects.toThrow(
+      CameraTransportError
+    );
     expect(request).toHaveBeenCalledTimes(1);
   });
 });
