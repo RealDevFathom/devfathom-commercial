@@ -60,7 +60,9 @@ const labelClass =
 const selectClass =
   'mt-1 min-h-11 w-full rounded-md border border-border-strong bg-surface px-3 py-2 text-sm focus-visible:outline-ring disabled:opacity-50 aria-invalid:border-destructive';
 
-const statusSelectClass = cn(selectClass, 'border-text-muted dark:border-input');
+// Keep room editors inside the visible table width, allowing for the cell's px-3 on each side.
+const roomEditorClass = 'sticky left-3 grid max-w-[calc(100cqi-1.5rem)] gap-3';
+const roomEditorSelectClass = cn(selectClass, 'border-text-muted dark:border-input');
 
 const STATUS_TONE: Record<
   HotelRoomStatusValue,
@@ -1322,10 +1324,9 @@ function StatusEditor({
     if (!status) return;
     onSubmit(bed, status.value, String(form.get('reason') ?? '').trim());
   };
-  // Keep the editor inside the visible table width, allowing for the cell's px-3 on each side.
   return (
     <form
-      className="sticky left-3 grid max-w-[calc(100cqi-1.5rem)] gap-3 sm:grid-cols-[auto_1fr_2fr_auto] sm:items-end"
+      className={cn(roomEditorClass, 'sm:grid-cols-[auto_1fr_2fr_auto] sm:items-end')}
       onSubmit={submit}
       onKeyDown={closeOnEscape(onCancel)}
       aria-label={`Change status of room ${room.number}`}
@@ -1337,7 +1338,7 @@ function StatusEditor({
             ref={first}
             value={target}
             onChange={(event) => setTarget(event.target.value)}
-            className={statusSelectClass}
+            className={roomEditorSelectClass}
             wrapLabels
             disabled={busy}
           >
@@ -1360,7 +1361,7 @@ function StatusEditor({
           id={`${prefix}-status`}
           ref={isDorm ? undefined : first}
           name="status"
-          className={statusSelectClass}
+          className={roomEditorSelectClass}
           wrapLabels
           disabled={busy || moves.length === 0}
           aria-invalid={Boolean(errors.status)}
@@ -1450,7 +1451,7 @@ function BlockEditor({
   };
   return (
     <form
-      className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5 lg:items-end"
+      className={cn(roomEditorClass, 'sm:grid-cols-2 lg:grid-cols-5 lg:items-end')}
       onSubmit={submit}
       onKeyDown={closeOnEscape(onCancel)}
       aria-label={`Withhold room ${room.number}`}
@@ -1465,7 +1466,8 @@ function BlockEditor({
           id={`${prefix}-kind`}
           ref={first}
           name="kind"
-          className={selectClass}
+          className={roomEditorSelectClass}
+          wrapLabels
           disabled={busy}
           defaultValue={blockKindOptions[0]?.value}
         >

@@ -411,13 +411,20 @@ describe('HotelInventoryPanel', () => {
     ).not.toBeInTheDocument();
   });
 
-  it.each(['101', '201'])('keeps room %s status fields within the visible table width', (room) => {
+  it.each([
+    { action: 'Status of room 101', form: 'Change status of room 101', labels: ['New status'] },
+    {
+      action: 'Status of room 201',
+      form: 'Change status of room 201',
+      labels: ['Change', 'New status'],
+    },
+    { action: 'Block room 101', form: 'Withhold room 101', labels: ['Why it is withheld'] },
+  ])('keeps $action fields within the visible table width', ({ action, form, labels }) => {
     mount();
-    fireEvent.click(screen.getByRole('button', { name: `Status of room ${room}` }));
-    const editor = screen.getByRole('form', { name: `Change status of room ${room}` });
+    fireEvent.click(screen.getByRole('button', { name: action }));
+    const editor = screen.getByRole('form', { name: form });
     expect(editor.closest('table')?.parentElement).toHaveClass('@container', 'overflow-x-auto');
     expect(editor).toHaveClass('sticky', 'left-3', 'max-w-[calc(100cqi-1.5rem)]');
-    const labels = room === '201' ? ['Change', 'New status'] : ['New status'];
     for (const name of labels) {
       expect(within(editor).getByRole('combobox', { name })).toHaveClass('whitespace-normal');
     }
