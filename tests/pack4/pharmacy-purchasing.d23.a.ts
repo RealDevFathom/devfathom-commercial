@@ -29,6 +29,19 @@ export function targets(prefix: string) {
   };
 }
 export function calls(ids: ReturnType<typeof targets>) {
+  const transfer = {
+    fromBranchId: ids.branchId,
+    toBranchId: ids.otherBranchId,
+    destinationStockLocationId: ids.locationId,
+    medicineId: ids.medicineId,
+    windowDays: 14,
+    policy: {
+      shortageCoverDays: 3,
+      targetCoverDays: 7,
+      surplusReserveDays: 10,
+      minimumShelfLifeDays: 2,
+    },
+  };
   const receiptLine = {
     medicineId: ids.medicineId,
     packLevelId: ids.packId,
@@ -227,6 +240,9 @@ export function calls(ids: ReturnType<typeof targets>) {
           },
         ],
       }),
+    suggestCentralTransfer: (c: Caller) => c.suggestCentralTransfer(transfer),
+    draftCentralTransfer: (c: Caller) =>
+      c.draftCentralTransfer({ ...transfer, fingerprint: 'a'.repeat(64) }),
     allocateCentralReceipt: (c: Caller) =>
       c.allocateCentralReceipt({
         goodsReceiptId: ids.receiptId,

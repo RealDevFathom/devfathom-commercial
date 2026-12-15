@@ -181,9 +181,11 @@ describe.skipIf(!runtimeUrl)('D23 purchasing through the tenant caller on Postgr
           const before = await writeCount(db);
           // Hold the shared supplier constant so the ordinary PO reaches its branch check.
           // Keep the source visible when testing the destination branch separately.
+          const transfer = name === 'suggestCentralTransfer' || name === 'draftCentralTransfer';
           const input = {
             ...subject,
             supplierId: own.supplierId,
+            ...(transfer ? { otherBranchId: own.branchId, locationId: own.locationId } : {}),
             ...(name === 'allocateCentralReceipt' ? { receiptId: own.receiptId } : {}),
           };
           const missing = { ...input, branchId: absent.branchId };
@@ -193,6 +195,17 @@ describe.skipIf(!runtimeUrl)('D23 purchasing through the tenant caller on Postgr
             message: name === 'centralDemand' ? 'FORBIDDEN' : branchMessage,
           });
           expect(await refusal(calls(missing)[name](caller))).toEqual(denied);
+          if (transfer) {
+            // Also exercise the destination check with an assigned source.
+            for (const destination of [subject, absent]) {
+              const target = {
+                ...own,
+                otherBranchId: destination.branchId,
+                locationId: destination.locationId,
+              };
+              expect(await refusal(calls(target)[name](caller))).toEqual(denied);
+            }
+          }
           expect(await writeCount(db)).toBe(before);
         });
       }
