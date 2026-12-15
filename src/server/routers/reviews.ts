@@ -248,11 +248,27 @@ export const reviewsRouter = router({
 
         // Both participants must exist (clean error instead of an FK 500).
         const people = await tx.user.findMany({
-          where: { ...member, id: { in: [input.subjectId, input.reviewerId] } },
-          select: { id: true, name: true },
+          where: { AND: [member, { id: { in: [input.subjectId, input.reviewerId] } }] },
+          select: { id: true, name: true, role: true, department: true, status: true },
         });
         const byId = new Map(people.map((p) => [p.id, p]));
-        if (!byId.has(input.subjectId) || !byId.has(input.reviewerId)) {
+        const reviewer = byId.get(input.reviewerId);
+        if (!byId.has(input.subjectId) || !reviewer) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Subject or reviewer not found.' });
+        }
+
+        // A manager may span branches that the reviewer cannot read. Use the
+        // same live participant scope that submitReview will use for this draft.
+        const reviewerScope = await memberScope({
+          ...ctx,
+          db: tx as ScopedDb,
+          session: { ...ctx.session, user: { ...ctx.session.user, ...reviewer } },
+        });
+        const subject = await tx.user.findFirst({
+          where: { AND: [reviewerScope, { id: input.subjectId }] },
+          select: { id: true },
+        });
+        if (!subject) {
           throw new TRPCError({ code: 'NOT_FOUND', message: 'Subject or reviewer not found.' });
         }
 

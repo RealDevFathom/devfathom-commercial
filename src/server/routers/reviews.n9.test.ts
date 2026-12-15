@@ -103,7 +103,7 @@ describe('reviews router refusals', () => {
       review: { findMany },
       reviewCycle: { findMany: cycles },
       user: {
-        findFirst: vi.fn().mockResolvedValue(null),
+        findFirst: vi.fn().mockResolvedValue({ ...user, ...userRecord('ALLOW') }),
         findUnique: vi.fn().mockResolvedValue(userRecord('ALLOW')),
       },
       pharmacyBranchAssignment: { findMany: vi.fn().mockResolvedValue([{ branchId: 'north' }]) },

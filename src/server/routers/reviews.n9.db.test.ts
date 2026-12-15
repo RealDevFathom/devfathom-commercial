@@ -24,7 +24,7 @@ const reviewId = org + '_review';
 const owner = new Client({ connectionString: ownerUrl });
 const monitor = new Client({ connectionString: runtimeUrl });
 
-function caller(id: string, scoped = createTenantDb(org, id)) {
+function caller(id: string, scoped = createTenantDb(org, id), vertical = 'AGENCY') {
   return reviewsRouter.createCaller({
     db: scoped,
     session: {
@@ -35,7 +35,7 @@ function caller(id: string, scoped = createTenantDb(org, id)) {
         role: id === reviewer ? 'EMPLOYEE' : 'HR',
       },
     },
-    entitlements: { organizationId: org, vertical: 'AGENCY', enabledModules: ['reviews'] },
+    entitlements: { organizationId: org, vertical, enabledModules: ['reviews'] },
     requestMeta: { ip: null, userAgent: null },
     audit: { detail: {} },
   } as never);
@@ -91,6 +91,47 @@ describe.skipIf(!ownerUrl || !runtimeUrl)(
       } finally {
         await Promise.all([owner.end(), monitor.end(), db.$disconnect()]);
       }
+    });
+
+    it('checks the reviewer’s own branch access before assigning a draft', async () => {
+      const scoped = createTenantDb(org, hr);
+      const manager = caller(hr, scoped, 'PHARMACY');
+      const cycle = await manager.createCycle({
+        name: 'Branch assignments',
+        startDate: new Date(0),
+        endDate: new Date(1000),
+      });
+      const branches = await Promise.all(
+        ['North', 'South'].map((name) =>
+          scoped.pharmacyBranch.create({
+            data: {
+              name,
+              code: name,
+              city: 'Fixture',
+              addressLine: 'Test street',
+              provinceCode: 'PB',
+            },
+          })
+        )
+      );
+      const [north, south] = branches.map(({ id }) => id);
+      await scoped.pharmacyBranchAssignment.createMany({
+        data: [
+          { userId: hr, branchId: north },
+          { userId: hr, branchId: south },
+          { userId: reviewer, branchId: north },
+          { userId: deniedHr, branchId: south },
+        ],
+      });
+      const assignment = { cycleId: cycle.id, reviewerId: reviewer, subjectId: deniedHr };
+      await expect(manager.addReview(assignment)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect(await scoped.review.count({ where: assignment })).toBe(0);
+      await scoped.pharmacyBranchAssignment.create({ data: { userId: reviewer, branchId: south } });
+      const draft = await manager.addReview(assignment);
+      const employee = caller(reviewer, createTenantDb(org, reviewer), 'PHARMACY');
+      await expect(employee.submitReview({ id: draft!.id, rating: 4 })).resolves.toMatchObject({
+        status: 'SUBMITTED',
+      });
     });
 
     it('keeps personal visibility after an explicit HR deny', async () => {
