@@ -107,17 +107,16 @@ export async function saveSeasonalWindow(
   const parsed = seasonalWindowInput.parse(input);
   if (parsed.branchId !== scope.branchId) throw new RangeError('Branch scope mismatch');
   validateSeasonalWindows([parsed]);
-  const data = {
+  const occurrence = {
     kind: parsed.kind,
     label: parsed.label,
     startDate: new Date(demandDateMs(parsed.startDate)),
     endDate: new Date(demandDateMs(parsed.endDateExclusive)),
-    updatedByUserId: scope.actorId,
   };
   if (parsed.id) {
     const updated = await db.pharmacySeasonalWindow.updateMany({
       where: { id: parsed.id, organizationId: scope.organizationId, branchId: scope.branchId },
-      data,
+      data: { ...occurrence, updatedByUserId: scope.actorId },
     });
     if (updated.count !== 1) throw new RangeError('Seasonal window not found');
     const row = await db.pharmacySeasonalWindow.findFirstOrThrow({
@@ -126,20 +125,32 @@ export async function saveSeasonalWindow(
     });
     return toRecord(row);
   }
-  const count = await db.pharmacySeasonalWindow.count({
-    where: { organizationId: scope.organizationId, branchId: scope.branchId },
-  });
-  if (count >= MAX_WINDOWS_PER_BRANCH) throw new RangeError('Seasonal window limit reached');
-  const row = await db.pharmacySeasonalWindow.create({
-    data: {
-      ...data,
+  return db.$transaction(async (tx) => {
+    // Serialize branch creates so retries also respect the calendar's capacity.
+    const key = JSON.stringify(['seasonal-calendar', scope.organizationId, scope.branchId]);
+    await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
+    const created = {
+      ...occurrence,
       organizationId: scope.organizationId,
       branchId: scope.branchId,
       createdByUserId: scope.actorId,
-    },
-    select: windowSelect,
+    };
+    const previous = await tx.pharmacySeasonalWindow.findFirst({
+      where: created,
+      select: windowSelect,
+      orderBy: { id: 'asc' },
+    });
+    if (previous) return toRecord(previous);
+    const count = await tx.pharmacySeasonalWindow.count({
+      where: { organizationId: scope.organizationId, branchId: scope.branchId },
+    });
+    if (count >= MAX_WINDOWS_PER_BRANCH) throw new RangeError('Seasonal window limit reached');
+    const row = await tx.pharmacySeasonalWindow.create({
+      data: { ...created, updatedByUserId: scope.actorId },
+      select: windowSelect,
+    });
+    return toRecord(row);
   });
-  return toRecord(row);
 }
 
 export async function deleteSeasonalWindow(

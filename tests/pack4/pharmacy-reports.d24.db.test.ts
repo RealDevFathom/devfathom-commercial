@@ -90,7 +90,9 @@ const matrix = {
     gate: 'filing',
     mode: 'explicit',
     mutation: true,
-    run: (api, e) => api.createPharmacovigilanceReport(filing(e)),
+    // X11b: the same attempt reuses its key. Two unkeyed filings represent separate reports.
+    run: (api, e) =>
+      api.createPharmacovigilanceReport({ ...filing(e), clientRequestKey: 'd24-filing-attempt' }),
   },
   transitionPharmacovigilanceReport: {
     gate: 'safety',
@@ -475,24 +477,83 @@ suite('D24 pharmacy Reports caller under runtime RLS', () => {
     });
   }
 
-  const retries: Record<Mutation, 'stable' | 'rewrites'> = {
+  it('keeps different seasonal occurrences distinct even when their dates overlap', async () => {
+    await fixture(async ({ target, withApi }) => {
+      const occurrence = calendar(target.assigned);
+      const save = (input: typeof occurrence) =>
+        withApi(target, target.member, {}, (api) => api.saveSeasonalWindow(input));
+      const first = await save(occurrence);
+      const other = await save({ ...occurrence, label: 'Another season' });
+      expect(other.id).not.toBe(first.id);
+      expect(await save(occurrence)).toEqual(first);
+    });
+  });
+
+  it('leaves an already due digest for the scheduler and applies explicit schedule changes', async () => {
+    await fixture(async ({ target, withApi, seed }) => {
+      const branchId = target.assigned.branchId;
+      const save = (enabled: boolean, time: string) =>
+        withApi(target, target.member, {}, (api) =>
+          api.updateDigestSetting({ branchId, enabled, time })
+        );
+      await save(true, '08:30');
+      const due = dates.from;
+      await seed((db) =>
+        db.pharmacyOwnerDigestSetting.update({
+          where: {
+            organizationId_userId_branchId: {
+              organizationId: target.id,
+              userId: target.member,
+              branchId,
+            },
+          },
+          data: { nextDueAt: due },
+        })
+      );
+      expect((await save(true, '08:30')).nextDueAt).toEqual(due);
+      expect(await save(true, '11:15')).toMatchObject({
+        timeMinutes: 675,
+        nextDueAt: expect.any(Date),
+      });
+      expect(await save(false, '11:15')).toMatchObject({ enabled: false, nextDueAt: null });
+    });
+  });
+
+  it('updates a changed dashboard without losing other preferences', async () => {
+    await fixture(async ({ target, withApi, seed, state }) => {
+      await seed((db) =>
+        db.user.update({
+          where: { id: target.member },
+          data: { preferences: { unrelated: true, pharmacyDashboard: layout } },
+        })
+      );
+      const next = pharmacyDashboardDefault('ADMIN');
+      await withApi(target, target.member, {}, (api) => api.updatePreferences(next));
+      expect(
+        (await state(target)).users.find((user) => user.id === target.member)?.preferences
+      ).toEqual({ unrelated: true, pharmacyDashboard: next });
+    });
+  });
+
+  // These three event-producing actions have no attempt key. Equal inputs alone cannot
+  // distinguish a network retry from a new evaluation or an intentional human decision.
+  const retries: Record<Mutation, 'stable' | 'same-result' | 'rewrites'> = {
     acknowledgeAnomaly: 'rewrites', // Retry appends another acknowledgement event.
     acknowledgePackAuthenticationFlag: 'stable',
-    createPharmacovigilanceReport: 'rewrites', // Retry files a second report.
+    createPharmacovigilanceReport: 'same-result',
     deleteSeasonalWindow: 'stable',
     proposeExpiryReturn: 'stable',
     recordPharmacovigilanceSubmission: 'stable',
     refreshAnomalies: 'rewrites', // Retry refreshes the same signal and appends a second event.
-    saveSeasonalWindow: 'rewrites', // Retry of a create inserts a duplicate window.
+    saveSeasonalWindow: 'same-result',
     snoozeAnomaly: 'rewrites', // Retry appends another snooze event.
     transitionPharmacovigilanceReport: 'stable',
-    updateDigestSetting: 'rewrites', // Retry rewrites the setting and advances updatedAt.
-    updatePreferences: 'rewrites', // Retry rewrites the caller’s preferences and advances updatedAt.
+    updateDigestSetting: 'same-result',
+    updatePreferences: 'same-result',
   };
 
   for (const [name, entry] of mutations) {
     const replay = retries[name as Mutation];
-    // Known replay defects create another row/event or rewrite the saved row, including its revision timestamp.
     const check = replay === 'rewrites' ? it.fails : it;
     check(`${name}: identical retry does not change persisted data twice`, async () => {
       await fixture(async ({ target, withApi, state, seed }) => {
@@ -508,7 +569,8 @@ suite('D24 pharmacy Reports caller under runtime RLS', () => {
         expect(first).toBeDefined();
         const afterFirst = await state(target);
         expect(afterFirst).not.toEqual(before);
-        await withApi(target, target.member, {}, (api) => outcome(run(api)));
+        const retry = await withApi(target, target.member, {}, (api) => outcome(run(api)));
+        if (replay === 'same-result') expect(retry).toEqual({ ok: true, value: first });
         expect(await state(target)).toEqual(afterFirst);
       });
     });

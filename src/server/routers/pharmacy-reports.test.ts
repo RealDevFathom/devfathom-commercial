@@ -39,6 +39,7 @@ const mocks = vi.hoisted(() => ({
   comparisonTx: {},
   transaction: vi.fn(),
   windowCreate: vi.fn(),
+  windowFindFirst: vi.fn(),
   windowCount: vi.fn(),
   windowFindMany: vi.fn(),
   windowDeleteMany: vi.fn(),
@@ -192,6 +193,7 @@ function context(role = 'ADMIN', audit: TRPCContext['audit'] = { detail: {} }) {
     pharmacyOwnerDigestCapture: { findMany: async () => [] },
     pharmacySeasonalWindow: {
       create: mocks.windowCreate,
+      findFirst: mocks.windowFindFirst,
       count: mocks.windowCount,
       findMany: mocks.windowFindMany,
       deleteMany: mocks.windowDeleteMany,

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { dashboardPeriodInput } from '@/lib/pharmacy/dashboard-period';
 import { readDashboardTrade } from '@/lib/pharmacy/dashboard-trade';
 import { readDashboardApprovals } from '../pharmacy-dashboard-approvals';
@@ -42,11 +43,7 @@ import {
   readPharmacyDailyWorkPack,
   validateDailyWorkPackInput,
 } from '@/lib/pharmacy/daily-work-pack';
-import {
-  PHARMACY_WIDGET_KEYS,
-  pharmacyDashboardDefault,
-  type PharmacyDashboardPreference,
-} from '@/lib/pharmacy/dashboard';
+import { PHARMACY_WIDGET_KEYS, pharmacyDashboardDefault } from '@/lib/pharmacy/dashboard';
 import {
   PHARMACY_METRIC_CONTRACT,
   MAX_PHARMACY_REPORT_DAYS,
@@ -1819,32 +1816,39 @@ export const pharmacyReportsRouter = router({
       select: { timezone: true },
     });
     if (!organization) throw new TRPCError({ code: 'NOT_FOUND', message: 'Workspace not found.' });
-    return ctx.db.pharmacyOwnerDigestSetting.upsert({
-      where: {
-        organizationId_userId_branchId: {
-          organizationId: available.organizationId,
-          userId: ctx.session!.user.id,
-          branchId: input.branchId,
-        },
-      },
-      update: {
+    const scope = {
+      organizationId: available.organizationId,
+      userId: ctx.session.user.id,
+      branchId: input.branchId,
+    };
+    return ctx.db.$transaction(async (tx) => {
+      const key = JSON.stringify(['owner-digest', scope]);
+      await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
+      const where = { organizationId_userId_branchId: scope };
+      const select = { branchId: true, enabled: true, timeMinutes: true, nextDueAt: true } as const;
+      const current = await tx.pharmacyOwnerDigestSetting.findUnique({ where, select });
+      // The scheduler owns an existing due time. Resubmitting the same schedule
+      // must never move a pending delivery to tomorrow.
+      if (
+        current &&
+        current.enabled === input.enabled &&
+        current.timeMinutes === timeMinutes &&
+        (current.nextDueAt !== null) === input.enabled
+      )
+        return current;
+      const schedule = {
         enabled: input.enabled,
         timeMinutes,
         nextDueAt: input.enabled
           ? nextDigestDueAt(new Date(), organization.timezone, timeMinutes)
           : null,
-      },
-      create: {
-        organizationId: available.organizationId,
-        userId: ctx.session!.user.id,
-        branchId: input.branchId,
-        enabled: input.enabled,
-        timeMinutes,
-        nextDueAt: input.enabled
-          ? nextDigestDueAt(new Date(), organization.timezone, timeMinutes)
-          : null,
-      },
-      select: { branchId: true, enabled: true, timeMinutes: true, nextDueAt: true },
+      };
+      return tx.pharmacyOwnerDigestSetting.upsert({
+        where,
+        update: schedule,
+        create: { ...scope, ...schedule },
+        select,
+      });
     });
   }),
   getPreferences: branchReports.query(async ({ ctx }) => {
@@ -1861,18 +1865,25 @@ export const pharmacyReportsRouter = router({
     return parsed.success ? parsed.data : fallback;
   }),
   updatePreferences: branchReports.input(preference).mutation(async ({ ctx, input }) => {
-    const user = await ctx.db.user.findUnique({
-      where: { id: ctx.session!.user.id },
-      select: { preferences: true },
+    const userId = ctx.session.user.id;
+    const organizationId = ctx.entitlements.organizationId;
+    return ctx.db.$transaction(async (tx) => {
+      // Compare and merge on the locked row so concurrent retries see the saved layout.
+      const [user] = await tx.$queryRaw<{ preferences: unknown }[]>`
+        SELECT preferences FROM users
+        WHERE id=${userId} AND "organizationId"=${organizationId} FOR NO KEY UPDATE`;
+      if (!user) throw new TRPCError({ code: 'NOT_FOUND', message: 'User not found.' });
+      const base =
+        user.preferences && typeof user.preferences === 'object' && !Array.isArray(user.preferences)
+          ? (user.preferences as Record<string, unknown>)
+          : {};
+      if (!isDeepStrictEqual(base.pharmacyDashboard, input)) {
+        await tx.user.update({
+          where: { id: userId, organizationId },
+          data: { preferences: { ...base, pharmacyDashboard: input } },
+        });
+      }
+      return input;
     });
-    const base =
-      user?.preferences && typeof user.preferences === 'object' && !Array.isArray(user.preferences)
-        ? (user.preferences as Record<string, unknown>)
-        : {};
-    await ctx.db.user.update({
-      where: { id: ctx.session!.user.id },
-      data: { preferences: { ...base, pharmacyDashboard: input } },
-    });
-    return input as PharmacyDashboardPreference;
   }),
 });
