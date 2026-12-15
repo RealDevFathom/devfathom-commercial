@@ -4,6 +4,8 @@
 
 The tested build saved incorrect invoice balances, a settlement against the wrong receipt exception and a billable order line from an invalid quantity. Platform sign-out could leave a privileged session usable following a service error. Correct and replay these cases before release. This review changes tests, the agency CI count check and QA documentation only.
 
+**Historical context · 15 December 2026.** The release hold and findings here describe the 13 December test of `91d7df9a`. By `41b510e88`, `develop` included fixes for platform payment settlement (`065c29dee`), agency invoice edits (`b4d673229`), receiving exception notes (`9e060cc4e`), POS quantity entry (`eac61bd83`) and platform sign-out recovery (`4630d7bf5`). This archive records no retest of those fixes and grants no release approval.
+
 [Roadmap](roadmap.md) · [41 journeys](journeys.csv) · [416 source entries](surface-inventory.csv) · [Reproductions and screenshots](evidence/index.md) · [Layout measurements](evidence/layouts.csv) · [Database results](evidence/database-checks.csv)
 
 ## Coverage at this checkpoint

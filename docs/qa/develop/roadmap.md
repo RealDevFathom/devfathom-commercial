@@ -2,6 +2,8 @@
 
 **Test target** · `develop` at `91d7df9a6839246b69432fa307fbbb9c1f37edff` · 13 December 2026
 
+**Historical context · 15 December 2026.** The decision and priorities below refer to the release hold on `91d7df9a`. For a candidate that includes `develop` at `41b510e88`, replay the settlement, invoice edit, receiving exception, quantity and sign-out checks against the [subsequent fixes listed in the report](report.md). Keep the other findings open until independently verified. This roadmap does not establish release readiness.
+
 **Current decision** · Hold release. The first pass reproduced incorrect invoice, receipt-exception and order records. Recheck those first on each candidate.
 
 [QA report](report.md) · [Journey register](journeys.csv) · [Evidence](evidence/index.md) · [Local replays](replays.md)
