@@ -14,7 +14,9 @@ vi.mock('@/lib/abac', () => ({
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: mocks.resolveTenantActor }));
 vi.mock('@/server/trpc', () => ({ createTRPCContext: mocks.createTRPCContext }));
 vi.mock('@/components/pharmacy/owner-import-wizard', () => ({
-  OwnerImportWizard: () => <div data-testid="wizard" />,
+  OwnerImportWizard: ({ initialBranchId }: { initialBranchId?: string }) => (
+    <div data-testid="wizard" data-branch={initialBranchId} />
+  ),
 }));
 
 import OwnerOpeningStockImportPage from './page';
@@ -48,9 +50,21 @@ describe('opening stock import page guard', () => {
     );
   });
 
+  it('forwards a single branch hint and requires a choice on repeated parameters', async () => {
+    mocks.can.mockResolvedValue(true);
+    const show = async (branch: string | string[]) =>
+      OwnerOpeningStockImportPage({ searchParams: Promise.resolve({ branch }) });
+    const view = render(await show('north & west'));
+    expect(screen.getByTestId('wizard')).toHaveAttribute('data-branch', 'north & west');
+    view.rerender(await show(['north', 'west']));
+    expect(screen.getByTestId('wizard')).toHaveAttribute('data-branch', '');
+  });
+
   it('refuses a person without admin:access and shows no wizard', async () => {
     mocks.can.mockResolvedValue(false);
-    render(await OwnerOpeningStockImportPage());
+    render(
+      await OwnerOpeningStockImportPage({ searchParams: Promise.resolve({ branch: 'north' }) })
+    );
     expect(screen.queryByTestId('wizard')).not.toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('access to import opening stock');
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Import opening stock');
