@@ -11,6 +11,11 @@ import { SUPPORT_SESSION_REFUSED_MESSAGE } from '@/lib/tenancy/support-session-r
 import { pharmacyCamerasRouter } from '@/server/routers/pharmacy-cameras';
 import { createTRPCContext, router, type TRPCContext } from '@/server/trpc';
 
+// The Prisma client reads its URL as the module loads.
+vi.hoisted(() => {
+  if (process.env.TEST_DATABASE_URL) vi.stubEnv('DATABASE_URL', process.env.TEST_DATABASE_URL);
+});
+
 const gateway = vi.hoisted(() => ({
   mode: 'mediamtx' as 'mediamtx' | 'simulated',
   available: true,
@@ -110,10 +115,17 @@ async function seedBusiness(tx: ScopedDb, id: string): Promise<TenantOrganizatio
 async function seedActor(tx: ScopedDb, organization: TenantOrganization, type: string, role: Role) {
   await setScope(tx, organization.id);
   const id = `${organization.id}-${type}`;
+  const owner =
+    type === 'owner'
+      ? await tx.organizationRole.create({
+          data: { organizationId: organization.id, key: 'owner', isSystem: true, name: 'Owner' },
+        })
+      : null;
   await tx.user.create({
     data: {
       id,
       organizationId: organization.id,
+      organizationRoleId: owner?.id,
       name: 'Synthetic staff',
       email: `${id}@example.test`,
       role,
@@ -209,7 +221,7 @@ async function fixtures(tx: ScopedDb, key: string) {
   const noRight = await seedActor(tx, org, 'without-right', 'EMPLOYEE');
 
   // Both employees have precisely the same assignment. Only one has admin:access,
-  // and that grant does not turn its holder into the literal ADMIN branch exception.
+  // and that grant does not turn its holder into a system owner.
   const assigned = await seedBranch(tx, org.id, 'assigned', restricted.id);
   const unassigned = await seedBranch(tx, org.id, 'unassigned', owner.id);
   await tx.pharmacyBranchAssignment.createMany({
@@ -346,10 +358,12 @@ async function outcome(promise: Promise<unknown>) {
 const notFound = { code: 'NOT_FOUND', message: 'NOT_FOUND' };
 const branchUnavailable = { code: 'FORBIDDEN', message: 'Branch unavailable.' };
 const noPermission = { code: 'FORBIDDEN', message: 'You do not have permission for this action.' };
+const outsideScope = { code: 'FORBIDDEN', message: 'Branch is outside your scope.' };
 const scoped = [
   'enrollGateway',
   'register',
   'configure',
+  'setRetention',
   'issueViewerGrant',
   'evidence',
   'configuredConnectionDiagnostics',
@@ -360,10 +374,9 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
   'D4 pharmacy cameras through the PostgreSQL runtime role',
   () => {
     beforeAll(async () => {
-      vi.stubEnv('DATABASE_URL', process.env.TEST_DATABASE_URL);
       vi.stubEnv('CAMERA_CREDENTIAL_KEY', randomBytes(32).toString('base64'));
       const [identity] = await db.$queryRaw<Record<string, boolean>[]>`
-      SELECT current_setting('server_version_num')::int / 10000 = 16 AS "postgres16",
+      SELECT current_setting('server_version_num')::int / 10000 IN (16,17) AS "supportedVersion",
              NOT runtime.rolsuper AND NOT runtime.rolbypassrls AS "runtimeIsRestricted",
              NOT owner.rolsuper AND NOT owner.rolbypassrls AS "ownerIsRestricted",
              NOT pg_has_role(runtime.oid, owner.oid, 'MEMBER') AS "separateRoles",
@@ -373,7 +386,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       JOIN pg_roles runtime ON runtime.rolname = current_user
       WHERE t.oid = 'cameras'::regclass`;
       expect(identity).toEqual({
-        postgres16: true,
+        supportedVersion: true,
         runtimeIsRestricted: true,
         ownerIsRestricted: true,
         separateRoles: true,
@@ -411,6 +424,10 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         expect(result.gateways.map(({ id }) => id)).toEqual([f.otherBranch.gatewayId]);
         expect(result.cameras.map(({ id }) => id)).toEqual([f.otherBranch.cameraId]);
         expect(result.zones.map(({ id }) => id)).toEqual([f.otherBranch.zoneId]);
+        const limited = await f.run(f.restricted, (c) => c.workspace());
+        expect(limited.branches.map(({ id }) => id)).toEqual([f.assigned.branchId]);
+        expect(limited.gateways.map(({ id }) => id)).toEqual([f.assigned.gatewayId]);
+        expect(limited.cameras.map(({ id }) => id)).toEqual([f.assigned.cameraId]);
         expect(await f.both()).toEqual(before);
       }));
 
@@ -424,9 +441,11 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
             const expected =
               key === 'revokeViewerGrant'
                 ? { result: { revoked: 0 } }
-                : ['enrollGateway', 'register', 'testConnection', 'setRetention'].includes(key)
+                : key === 'testConnection'
                   ? branchUnavailable
-                  : notFound;
+                  : ['enrollGateway', 'register', 'setRetention'].includes(key)
+                    ? outsideScope
+                    : notFound;
             for (const target of [f.assigned, f.missing]) {
               expect(await outcome(f.run(f.other, (c) => invoke(c, target, gateway.mode)))).toEqual(
                 expected
@@ -451,11 +470,16 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       it(`${key}: configured mode refuses a branch-limited principal outside its assignment`, () =>
         inDatabase(async (f) => {
           const before = await f.read();
-          expect(
-            await outcome(
-              f.run<unknown>(f.restricted, (c) => tests[key](c, f.unassigned, gateway.mode))
-            )
-          ).toMatchObject({ code: 'FORBIDDEN' });
+          const expected = ['enrollGateway', 'register', 'setRetention'].includes(key)
+            ? outsideScope
+            : notFound;
+          for (const target of [f.unassigned, f.missing]) {
+            expect(
+              await outcome(
+                f.run<unknown>(f.restricted, (c) => tests[key](c, target, gateway.mode))
+              )
+            ).toEqual(expected);
+          }
           expect(await f.read()).toEqual(before);
           expect(gateway.transport.diagnose).not.toHaveBeenCalled();
         }));
@@ -505,11 +529,13 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
           const refusal = await outcome(
             f.run<unknown>(f.owner, (c) => tests[key](c, f.missing), f.support)
           );
-          expect([
-            notFound,
-            branchUnavailable,
-            { code: 'FORBIDDEN', message: SUPPORT_SESSION_REFUSED_MESSAGE },
-          ]).toContainEqual(refusal);
+          expect(refusal).toEqual(
+            key === 'setRetention'
+              ? { code: 'FORBIDDEN', message: 'FORBIDDEN' }
+              : key === 'testConnection'
+                ? branchUnavailable
+                : notFound
+          );
           expect(await f.both()).toEqual(before);
           expect(gateway.adapter.getSnapshot).not.toHaveBeenCalled();
         }));
@@ -666,20 +692,26 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
     }
 
     for (const key of ['configure', 'setRetention'] as const) {
-      // State setters rewrite updatedAt on an identical authorized retry.
-      it.fails(
-        `${key}: retry preserves the exact domain rows created or updated by the first call`,
-        () =>
+      describe(key, () => {
+        let once: Awaited<ReturnType<Fixture['read']>>;
+        let replay: typeof once;
+        beforeAll(() =>
           inDatabase(async (f, tx) => {
+            gateway.mode = 'mediamtx';
             const invoke: Invoke = tests[key];
             const request = () => f.run(f.owner, (c) => invoke(c, f.unassigned, gateway.mode));
             await request();
-            const once = await f.read();
-            await tx.$queryRaw`SELECT 1 FROM pg_sleep(0.02)`;
+            once = await f.read();
+            await tx.$executeRaw`SELECT pg_sleep(0.02)`;
             await request();
-            expect(await f.read()).toEqual(once);
+            replay = await f.read();
           })
-      );
+        );
+        // State setters rewrite updatedAt on an identical authorized retry.
+        it.fails('retry preserves the exact domain rows from the first call', () => {
+          expect(replay).toEqual(once);
+        });
+      });
     }
   }
 );

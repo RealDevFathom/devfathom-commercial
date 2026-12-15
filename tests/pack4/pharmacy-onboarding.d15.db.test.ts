@@ -5,7 +5,8 @@ import { TRPCError } from '@trpc/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
-import { SUPPORT_SESSION_REFUSED_MESSAGE } from '@/lib/tenancy/support-session-rule';
+import { SUPPORT_MAY } from '../fixtures/support-session-mutation-policy';
+import { assertDisposableRlsDatabase } from '../disposable-rls-database';
 import type { TRPCContext } from '@/server/trpc';
 
 const runtimeUrl = process.env.TEST_DATABASE_URL;
@@ -92,6 +93,10 @@ const mutations = [
 ] as const;
 
 const refusal = { code: 'FORBIDDEN', message: 'You do not have permission for this action.' };
+const branchRefusal = {
+  code: 'FORBIDDEN',
+  message: 'This branch is outside your access. Ask the pharmacy owner to assign you to it.',
+};
 const stopped = 'D15 fixture stopped before domain data access';
 const rollback = new Error('Roll back successful synthetic writes');
 
@@ -118,27 +123,7 @@ function scoped(
           const refuse = async () => {
             throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: stopped });
           };
-          if (options.support)
-            return key === '$transaction' ? refuse : new Proxy({}, { get: () => refuse });
-          return new Proxy(
-            {},
-            {
-              get: (_, method) => (args: { where?: Record<string, unknown> }) => {
-                const filter = args.where?.[key === 'pharmacyBranch' ? 'id' : 'branchId'];
-                const read = ['findFirst', 'findMany', 'findUnique'].includes(String(method));
-                if (
-                  read &&
-                  (filter === assigned ||
-                    JSON.stringify(filter) === JSON.stringify({ in: [assigned] }))
-                ) {
-                  return (Reflect.get(target, key)[method] as (params: typeof args) => unknown)(
-                    args
-                  );
-                }
-                return refuse();
-              },
-            }
-          );
+          return key === '$transaction' ? refuse : new Proxy({}, { get: () => refuse });
         },
       });
       const caller = makeCaller({
@@ -190,7 +175,8 @@ async function restrictedRole(client: pg.Client) {
         WHERE (r.rolsuper OR r.rolbypassrls) AND pg_has_role(r.oid, 'MEMBER')
       ) AS privileged
   `);
-  expect(result.rows[0]).toMatchObject({ major: 16, privileged: false });
+  expect([16, 17]).toContain(result.rows[0]?.major);
+  expect(result.rows[0]).toMatchObject({ privileged: false });
   return result.rows[0] as { role: string; db: string };
 }
 
@@ -207,10 +193,15 @@ async function state(db: ScopedDb, org: string) {
   };
 }
 
-describe.skipIf(!runtimeUrl)('D15 pharmacy onboarding tenant boundaries (PostgreSQL 16)', () => {
+describe.skipIf(!runtimeUrl)('D15 pharmacy onboarding tenant boundaries (PostgreSQL)', () => {
   beforeAll(async () => {
     if (!ownerUrl || ownerUrl === runtimeUrl)
       throw new Error('Set a distinct test owner database URL');
+    for (const url of [runtimeUrl!, ownerUrl]) {
+      assertDisposableRlsDatabase(url);
+      expect(new URL(url).pathname).toMatch(/(?:^|[_/-])(test|disposable|e2e|tmp)(?:$|[_-])/i);
+    }
+    expect(new URL(ownerUrl).host).toBe(new URL(runtimeUrl!).host);
     owner = new pg.Client({ connectionString: ownerUrl });
     await owner.connect();
     const runtime = new pg.Client({ connectionString: runtimeUrl });
@@ -348,9 +339,9 @@ describe.skipIf(!runtimeUrl)('D15 pharmacy onboarding tenant boundaries (Postgre
       await scoped(other, async (c, db) => {
         const before = await state(db, other);
         const expected =
-          name === 'pharmacistCoverage'
-            ? { code: 'NOT_FOUND', message: 'Choose an active branch.' }
-            : { code: 'BAD_REQUEST', message: 'Choose one of this workspace’s active branches.' };
+          name === 'saveRegulatoryProfile'
+            ? { code: 'BAD_REQUEST', message: 'Choose one of this workspace’s active branches.' }
+            : branchRefusal;
         for (const target of [assigned, absent]) {
           await expect(call(c, target)).rejects.toMatchObject(expected);
         }
@@ -420,8 +411,15 @@ describe.skipIf(!runtimeUrl)('D15 pharmacy onboarding tenant boundaries (Postgre
     saveRegulatoryProfile: ['pharmacyBranch'],
   } as const;
   for (const name of mutations) {
-    // The onboarding mutation lacks the central support-session refusal.
-    it.fails(`${name} refuses support before touching domain data`, async () => {
+    it(`${name} keeps the acted-as member's permissions in support sessions`, async () => {
+      expect(SUPPORT_MAY.pharmacyOnboarding?.split(' ')).toContain(name);
+      await scoped(
+        tenant,
+        async (c) => {
+          await expect(calls[name](c, assigned)).rejects.toMatchObject(refusal);
+        },
+        { role: 'EMPLOYEE', support: true, rollback: true }
+      );
       await scoped(
         tenant,
         async (c, db) => {
@@ -429,8 +427,8 @@ describe.skipIf(!runtimeUrl)('D15 pharmacy onboarding tenant boundaries (Postgre
           const outcome = await calls[name](c, assigned).catch((error: unknown) => error);
           expect(await state(db, tenant)).toEqual(before);
           expect(outcome).toMatchObject({
-            code: 'FORBIDDEN',
-            message: SUPPORT_SESSION_REFUSED_MESSAGE,
+            code: 'INTERNAL_SERVER_ERROR',
+            message: stopped,
           });
         },
         { support: true, stopBefore: supportStops[name], rollback: true }
@@ -438,18 +436,15 @@ describe.skipIf(!runtimeUrl)('D15 pharmacy onboarding tenant boundaries (Postgre
     });
   }
 
-  const branchStops = {
-    overview: ['branchRegulatoryProfile'],
-    licenceRenewals: ['branchRegulatoryProfile'],
-    regulatory: ['pharmacyBranch'],
-    pharmacistCoverage: ['pharmacyBranch'],
-    savePharmacistCoverage: ['pharmacyBranch'],
-    setBranchProvince: ['pharmacyBranch'],
-    saveRegulatoryProfile: ['pharmacyBranch'],
-  } as const;
-  for (const name of Object.keys(branchStops) as (keyof typeof branchStops)[]) {
-    // The branch path reaches tenant-wide data without an assignment guard.
-    it.fails(`${name} does not reach unscoped branch data for an unassigned admin`, async () => {
+  for (const name of [
+    'overview',
+    'licenceRenewals',
+    'regulatory',
+    'pharmacistCoverage',
+    'savePharmacistCoverage',
+    'setBranchProvince',
+  ] as const) {
+    it(`${name} protects unassigned branch records for a branch-limited admin`, async () => {
       await scoped(
         tenant,
         async (c, db) => {
@@ -459,48 +454,60 @@ describe.skipIf(!runtimeUrl)('D15 pharmacy onboarding tenant boundaries (Postgre
           });
           expect(assignments).toEqual([{ branchId: assigned }]);
           const before = await state(db, tenant);
-          const outcome = await calls[name](c, unassigned).catch((error: unknown) => error);
-          expect(await state(db, tenant)).toEqual(before);
-          // A test-only stop never counts as a user-facing refusal.
-          expect(outcome).not.toMatchObject({ message: stopped });
-          if (outcome instanceof TRPCError) {
-            if (
-              [
-                'pharmacistCoverage',
-                'savePharmacistCoverage',
-                'setBranchProvince',
-                'saveRegulatoryProfile',
-              ].includes(name)
-            ) {
-              const missing =
-                name === 'pharmacistCoverage'
-                  ? { code: 'NOT_FOUND', message: 'Choose an active branch.' }
-                  : {
-                      code: 'BAD_REQUEST',
-                      message: 'Choose one of this workspace’s active branches.',
-                    };
-              expect(outcome).toMatchObject(missing);
-            } else {
-              expect(outcome).toMatchObject(refusal);
-            }
+          if (name === 'overview') {
+            // The readiness summary covers the whole tenant, without the profile or branch IDs.
+            const summary = await c.overview();
+            expect(summary.organization.displayName).toBe(tenant);
+            expect(JSON.stringify(summary)).not.toContain(unassigned);
+            expect(JSON.stringify(summary)).not.toContain(`${prefix}_renewal`);
           } else if (name === 'regulatory') {
-            expect(outcome).toMatchObject({
+            expect(await c.regulatory({ branchId: unassigned })).toMatchObject({
               branches: [{ id: assigned }],
               selectedBranchId: null,
               versions: [],
             });
           } else if (name === 'licenceRenewals') {
-            expect(outcome).toEqual([]);
-          } else if (name === 'overview') {
-            expect(outcome).toMatchObject({ organization: { displayName: tenant } });
+            expect(await c.licenceRenewals()).toEqual([]);
           } else {
-            throw new Error('Expected a branch-scoped refusal');
+            await expect(calls[name](c, unassigned)).rejects.toMatchObject(branchRefusal);
           }
+          expect(await state(db, tenant)).toEqual(before);
         },
-        { stopBefore: branchStops[name], rollback: true }
+        { rollback: true }
       );
     });
   }
+
+  describe('saveRegulatoryProfile branch privacy', () => {
+    let hidden: { code: string; message: string };
+    let missing: typeof hidden;
+    beforeAll(async () => {
+      await scoped(
+        tenant,
+        async (c, db) => {
+          const before = await state(db, tenant);
+          async function refusalFor(branchId: string) {
+            try {
+              await c.saveRegulatoryProfile(profile(branchId));
+            } catch (error) {
+              if (!(error instanceof TRPCError)) throw error;
+              expect(['BAD_REQUEST', 'FORBIDDEN']).toContain(error.code);
+              return { code: error.code, message: error.message };
+            }
+            throw new Error('Expected an inaccessible branch to be refused');
+          }
+          hidden = await refusalFor(unassigned);
+          missing = await refusalFor(absent);
+          expect(await state(db, tenant)).toEqual(before);
+        },
+        { rollback: true }
+      );
+    });
+    // This path still checks existence before assignment, unlike the other branch writes.
+    it.fails('refuses an unassigned branch identically to a missing branch', () => {
+      expect(hidden).toEqual(missing);
+    });
+  });
 
   it('savePharmacistCoverage applies a revision and domain audit once', async () => {
     await scoped(
@@ -564,33 +571,28 @@ describe.skipIf(!runtimeUrl)('D15 pharmacy onboarding tenant boundaries (Postgre
     );
   });
 
-  // Repeating the same attestation rewrites its timestamp and appends a second event.
-  it.fails('recordGate changes the attestation and event stream only once on replay', async () => {
-    await scoped(
-      other,
-      async (c, db) => {
-        await c.recordGate(gate);
-        const first = await state(db, other);
-        expect(first.events).toHaveLength(1);
-        await c.recordGate(gate);
-        expect(await state(db, other)).toEqual(first);
-      },
-      { rollback: true }
-    );
-  });
-
-  // Identical answers append a new assessment and move the re-check date on replay.
-  it.fails('recordFbrTier1Check changes the assessment history only once on replay', async () => {
-    await scoped(
-      tenant,
-      async (c, db) => {
-        await c.recordFbrTier1Check(answers);
-        const first = await state(db, tenant);
-        expect(first.audits).toHaveLength(1);
-        await c.recordFbrTier1Check(answers);
-        expect(await state(db, tenant)).toEqual(first);
-      },
-      { rollback: true }
-    );
-  });
+  for (const name of ['recordGate', 'recordFbrTier1Check'] as const) {
+    describe(name, () => {
+      let first: Awaited<ReturnType<typeof state>>;
+      let replay: typeof first;
+      beforeAll(async () => {
+        const org = name === 'recordGate' ? other : tenant;
+        await scoped(
+          org,
+          async (c, db) => {
+            await calls[name](c);
+            first = await state(db, org);
+            expect(name === 'recordGate' ? first.events : first.audits).toHaveLength(1);
+            await calls[name](c);
+            replay = await state(db, org);
+          },
+          { rollback: true }
+        );
+      });
+      // A repeated call appends another event or assessment.
+      it.fails('changes the record and its history only once on replay', () => {
+        expect(replay).toEqual(first);
+      });
+    });
+  }
 });

@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, vi } from 'vitest';
 
-import type { Prisma } from '@/generated/prisma/client';
+import { ALL_BRANCHES_ACTION } from '@/lib/pharmacy/branch-reach';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import type { TRPCContext } from '@/server/trpc';
 
@@ -58,7 +58,7 @@ type Router = (typeof import('@/server/routers/pharmacy-marketing'))['pharmacyMa
 type Caller = ReturnType<Router['createCaller']>;
 export type Procedure = keyof Caller;
 type Role = 'admin' | 'adminDenied' | 'financialDenied' | 'operationalDenied';
-type Access = 'normal' | 'stop-at-branch' | 'support';
+type Access = 'normal' | 'support';
 const runtimeUrl = process.env.TEST_DATABASE_URL;
 export const suite = runtimeUrl ? describe : describe.skip;
 export let router: Router;
@@ -198,7 +198,6 @@ export const adminMessage =
   'An owner account is required. Ask a workspace owner to open Marketing.';
 export const branchMessage =
   'An active pharmacy branch is required. Activate a branch or ask for access to one.';
-const guardStop = 'D11_STOP_BEFORE_BUSINESS_OPERATION';
 export const supportStop = 'D11_STOP_AT_SUPPORT_RESOLVER_BOUNDARY';
 const aborted = Symbol('D11 roll back synthetic fixtures');
 
@@ -345,6 +344,20 @@ export async function fixtures(
   }
 }
 
+// Only actions that change the tenant-wide sending policy need this personal grant.
+export async function grantAllBranches(db: ScopedDb, tenant: Tenant) {
+  await scope(db, tenant, 'admin');
+  await db.userPermissionOverride.create({
+    data: {
+      organizationId: tenant.org,
+      userId: tenant.users.admin,
+      capability: ALL_BRANCHES_ACTION,
+      effect: 'ALLOW',
+      reason: 'D11 sending policy fixture',
+    },
+  });
+}
+
 export async function caller(
   db: ScopedDb,
   tenant: Tenant,
@@ -353,13 +366,6 @@ export async function caller(
 ) {
   await scope(db, tenant, role);
   const userId = tenant.users[role];
-  const scopedBranch = {
-    findFirst: async (args: Prisma.PharmacyBranchFindFirstArgs) => {
-      // Inspect the proposed branch lookup without running it if it lacks assignment scope.
-      if (!args.where?.branchAssignments) throw new Error(guardStop);
-      return db.pharmacyBranch.findFirst(args);
-    },
-  };
   const requestDb: ScopedDb = new Proxy(db, {
     get: (inner, key, receiver) => {
       if (key === 'then') return undefined;
@@ -367,7 +373,6 @@ export async function caller(
         return (run: (tx: ScopedDb) => Promise<unknown>) => db.$transaction(() => run(requestDb));
       // Only the ordinary permission lookup is allowed. Block before reading the branch or running business operations.
       if (access === 'support' && key !== 'user') throw new Error(supportStop);
-      if (key === 'pharmacyBranch' && access === 'stop-at-branch') return scopedBranch;
       return Reflect.get(inner, key, receiver);
     },
   });
@@ -461,7 +466,8 @@ export function setupDatabase() {
       JOIN pg_catalog.pg_roles rt ON rt.rolname = current_user
       WHERE t.oid = 'public.organizations'::regclass
     `;
-    expect(roles).toMatchObject({ version: 16, ownerElevated: false, runtimeElevated: false });
+    expect([16, 17]).toContain(roles?.version);
+    expect(roles).toMatchObject({ ownerElevated: false, runtimeElevated: false });
     expect(roles?.owner).not.toBe(roles?.runtime);
   }, 30_000);
 

@@ -9,6 +9,7 @@ import {
   cases,
   fixtures,
   growth,
+  grantAllBranches,
   type Procedure,
   queries,
   refusal,
@@ -44,7 +45,7 @@ suite('D11 pharmacy marketing authorization through the restricted runtime calle
         const request = await caller(db, outsider, 'admin', 'normal');
         if (name === 'branches') {
           const ids = (await request.branches()).map(({ id }) => id);
-          expect(ids.sort()).toEqual([outsider.assigned.branchId, outsider.other.branchId].sort());
+          expect(ids).toEqual([outsider.assigned.branchId]);
         } else {
           await refusal(() => run(request, home.assigned), branchMessage);
           await refusal(() => run(request, target()), branchMessage);
@@ -80,6 +81,8 @@ suite('D11 pharmacy marketing authorization through the restricted runtime calle
         await fixtures(async (db, home, outsider) => {
           const before = await snapshot(db, home, outsider);
           const request = await caller(db, home, 'admin', 'normal');
+          await refusal(() => run(request, home.other), branchMessage);
+          await grantAllBranches(db, home);
           await refusal(
             () => run(request, home.other),
             'Current owner and branch access are required.'
@@ -118,21 +121,32 @@ suite('D11 pharmacy marketing authorization through the restricted runtime calle
         });
       });
       if (name === 'branches') {
-        it('branches lists the workspace administrator’s active branches regardless of assignment', async () => {
+        it('branches lists assigned active branches and honors a personal all-branches grant', async () => {
           await fixtures(async (db, home, outsider) => {
             const before = await snapshot(db, home, outsider);
             const request = await caller(db, home, 'admin', 'normal');
             const ids = (await request.branches()).map(({ id }) => id);
-            expect(ids.sort()).toEqual([home.assigned.branchId, home.other.branchId].sort());
+            expect(ids).toEqual([home.assigned.branchId]);
+            await grantAllBranches(db, home);
+            expect((await request.branches()).map(({ id }) => id).sort()).toEqual(
+              [home.assigned.branchId, home.other.branchId].sort()
+            );
             expect(await snapshot(db, home, outsider)).toEqual(before);
           });
         });
       } else {
-        // Keep the assignment assertion isolated from business operations.
-        it.fails(`${name} enforces branch assignment before proceeding`, async () => {
-          await fixtures(async (db, home) => {
-            const request = await caller(db, home, 'admin', 'stop-at-branch');
+        it(`${name} enforces branch assignment before proceeding`, async () => {
+          await fixtures(async (db, home, outsider) => {
+            const before = await snapshot(db, home, outsider);
+            const request = await caller(db, home);
             await refusal(() => run(request, home.other), branchMessage);
+            if (name === 'updateSendPolicy' || name === 'resumeSending') {
+              await refusal(
+                () => run(request, home.assigned),
+                'These send limits apply to every branch. Ask the owner to change them or to give you access to all branches.'
+              );
+            }
+            expect(await snapshot(db, home, outsider)).toEqual(before);
           });
         });
       }

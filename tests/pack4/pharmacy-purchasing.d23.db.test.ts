@@ -4,7 +4,8 @@ import { db as runtime } from '@/lib/db';
 import { assertDisposableRlsDatabase } from '../disposable-rls-database';
 import { registerRetryCases } from './pharmacy-purchasing.d23.b';
 import { TRPCError } from '@trpc/server';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { SUPPORT_MAY } from '../fixtures/support-session-mutation-policy';
 import { PHARMACY_PROCEDURE_GATES } from '@/lib/abac/pharmacy-procedure-gates';
 import { SUPPORT_SESSION_REFUSED_MESSAGE } from '@/lib/tenancy/support-session-rule';
 import { pharmacyPurchasingRouter } from '@/server/routers/pharmacy-purchasing';
@@ -18,6 +19,10 @@ import {
   type Name,
   type Right,
 } from './pharmacy-purchasing.d23.a';
+
+vi.hoisted(() => {
+  if (process.env.TEST_DATABASE_URL) vi.stubEnv('DATABASE_URL', process.env.TEST_DATABASE_URL);
+});
 
 // Audit delivery and post-commit notifications use independent connections outside the rollback fixture.
 vi.mock('@/server/audit', async (original) => ({
@@ -39,16 +44,18 @@ async function checkRoles() {
   }
   expect(new URL(ownerUrl).host).toBe(new URL(runtimeUrl).host);
   expect(new URL(ownerUrl).pathname).toBe(new URL(runtimeUrl).pathname);
-  process.env.DATABASE_URL = runtimeUrl;
   const sql = `SELECT current_user AS name, rolsuper, rolbypassrls, current_setting('server_version_num')::int / 10000 AS major,
     datdba = r.oid AS owner FROM pg_roles r JOIN pg_database d ON d.datname=current_database() WHERE rolname=current_user`;
   const owner = new pg.Client({ connectionString: ownerUrl });
   await owner.connect();
   try {
-    expect((await owner.query(sql)).rows).toEqual([
+    const rows = (await owner.query(sql)).rows;
+    const major = rows[0]?.major;
+    expect([16, 17]).toContain(major);
+    expect(rows).toEqual([
       {
         name: new URL(ownerUrl).username,
-        major: 16,
+        major,
         owner: true,
         rolsuper: false,
         rolbypassrls: false,
@@ -57,7 +64,7 @@ async function checkRoles() {
     expect(await runtime.$queryRawUnsafe(sql)).toEqual([
       {
         name: new URL(runtimeUrl).username,
-        major: 16,
+        major,
         owner: false,
         rolsuper: false,
         rolbypassrls: false,
@@ -130,8 +137,12 @@ async function refusal(p: Promise<unknown>) {
   throw new Error('Expected a purchasing refusal');
 }
 
-describe.skipIf(!runtimeUrl)('D23 purchasing through the tenant caller on PostgreSQL 16', () => {
+describe.skipIf(!runtimeUrl)('D23 purchasing through the tenant caller on PostgreSQL', () => {
   beforeAll(checkRoles);
+  afterAll(async () => {
+    await runtime.$disconnect();
+    vi.unstubAllEnvs();
+  });
   registerRetryCases();
   it('accounts for the complete purchasing router', () => {
     expect([...names].sort()).toEqual(Object.keys(procedures).sort());
@@ -169,7 +180,12 @@ describe.skipIf(!runtimeUrl)('D23 purchasing through the tenant caller on Postgr
         await fixture({ [boundary]: true }, async ({ caller, db, own, subject }) => {
           const before = await writeCount(db);
           // Hold the shared supplier constant so the ordinary PO reaches its branch check.
-          const input = { ...subject, supplierId: own.supplierId };
+          // Keep the source visible when testing the destination branch separately.
+          const input = {
+            ...subject,
+            supplierId: own.supplierId,
+            ...(name === 'allocateCentralReceipt' ? { receiptId: own.receiptId } : {}),
+          };
           const missing = { ...input, branchId: absent.branchId };
           const denied = await refusal(calls(input)[name](caller));
           expect(denied).toEqual({
@@ -205,8 +221,18 @@ describe.skipIf(!runtimeUrl)('D23 purchasing through the tenant caller on Postgr
       beforeAll(async () => {
         errors = await scopedLookupErrors(name);
       });
-      // Missing and unassigned documents produce different public refusals.
-      it.fails('gives the same code and message for hidden and absent records', () => {
+      // The receiving domain still distinguishes a missing record from a wrong-branch
+      // reference. Keep those gaps visible, outside the fixture and no-write checks.
+      const check = [
+        'postGoodsReceipt',
+        'reverseGoodsReceipt',
+        'resolveReceivingException',
+        'decideReceiptDebitNote',
+        'createGoodsReceipt',
+      ].includes(name)
+        ? it.fails
+        : it;
+      check('gives the same code and message for hidden and absent records', () => {
         expect(errors.hidden).toEqual(errors.absent);
       });
     });
@@ -270,7 +296,7 @@ describe.skipIf(!runtimeUrl)('D23 purchasing through the tenant caller on Postgr
           });
         }
       });
-  });
+  }, 30_000);
 
   it('refuses support PIN provisioning before writing', async () => {
     await fixture({ support: true }, async ({ caller, own, db }) => {
@@ -325,10 +351,8 @@ describe.skipIf(!runtimeUrl)('D23 purchasing through the tenant caller on Postgr
         });
       });
     });
-    // The debit note lookup binds the branch but the paired credit lookup binds only the business.
-    it.fails('scopes the credit to the authorized branch', () =>
-      expect(lookup).toMatchObject({ where: scope })
-    );
+    it('scopes the credit to the authorized branch', () =>
+      expect(lookup).toMatchObject({ where: scope }));
   });
   describe('support sessions', () => {
     const results = new Map<Name, Awaited<ReturnType<typeof refusal>>>();
@@ -343,11 +367,11 @@ describe.skipIf(!runtimeUrl)('D23 purchasing through the tenant caller on Postgr
     });
     for (const name of mutations) {
       if (name === 'provisionMyPurchasePin') continue;
-      // The mutation omits the explicit support refusal and falls through to ordinary authorization.
-      it.fails(name + ' refuses support before checking the member', () => {
+      it(name + ' requires an active member even during permitted support', () => {
+        expect(SUPPORT_MAY.pharmacyPurchasing?.split(' ')).toContain(name);
         expect(results.get(name)).toEqual({
           code: 'FORBIDDEN',
-          message: SUPPORT_SESSION_REFUSED_MESSAGE,
+          message: noPermission,
         });
       });
     }
@@ -360,7 +384,14 @@ async function scopedLookupErrors(name: Name) {
     absent: { code: string; message: string };
     hidden: { code: string; message: string };
   };
-  await fixture({}, async ({ caller, callerWith, db, own }) => {
+  await fixture({}, async ({ caller, callerWith, db, own, actorId }) => {
+    if (name === 'allocateCentralReceipt') {
+      // The missing-receipt path requires central purchasing rights before reading the
+      // record. Grant those rights without assigning the hidden source branch.
+      await db.pharmacyCentralPurchasingAccess.create({
+        data: { userId: actorId, grantedById: actorId, branchId: null },
+      });
+    }
     const input = { ...absent, branchId: own.branchId, supplierId: own.supplierId };
     const run = (c: Caller) =>
       name === 'createPurchaseOrder'

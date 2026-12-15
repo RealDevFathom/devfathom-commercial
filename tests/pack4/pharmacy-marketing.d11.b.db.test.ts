@@ -1,12 +1,13 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto';
-import { expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import {
   caller,
   cases,
   cutoff,
   fixtures,
   from,
+  grantAllBranches,
   future,
   replayDb,
   scope,
@@ -36,6 +37,7 @@ suite('D11 pharmacy marketing replay through the restricted runtime caller', () 
 
   it('resumeSending clears a pause once', async () => {
     await fixtures(async (db, home, outsider) => {
+      await grantAllBranches(db, home);
       const request = await caller(db, home);
       await db.pharmacyMarketingSendPolicy.create({
         data: { organizationId: home.org, pausedAt: cutoff, pauseReason: 'Synthetic pause' },
@@ -108,6 +110,7 @@ suite('D11 pharmacy marketing replay through the restricted runtime caller', () 
 
   it('capture transitions the authorized campaign once and reports replay', async () => {
     await fixtures(async (db, home, outsider) => {
+      await grantAllBranches(db, home);
       const request = await caller(db, home);
       const { branchId, campaignId } = home.assigned;
       const organization = await db.organization.findUniqueOrThrow({ where: { id: home.org } });
@@ -449,36 +452,36 @@ suite('D11 pharmacy marketing replay through the restricted runtime caller', () 
     'generateGrowth',
     'updateSendPolicy',
   ] as const) {
-    it(`${name} persists the first authorized call`, async () => {
-      await fixtures(async (db, home, outsider) => {
-        const before = await snapshot(db, home, outsider);
-        const request = await caller(db, home);
-        if (name === 'generateGrowth')
-          await db.organization.update({
-            where: { id: home.org },
-            data: { askFathomEnabled: true },
-          });
-        expect(await cases[name](request, home.assigned)).toBeDefined();
-        expect(await snapshot(db, home, outsider)).not.toEqual(before);
+    describe(name, () => {
+      let before: Awaited<ReturnType<typeof snapshot>>;
+      let once: typeof before;
+      let replay: typeof before;
+      // A rejected request or failed setup must never count as the expected replay defect.
+      beforeAll(async () => {
+        await fixtures(async (db, home, outsider) => {
+          const request = await caller(db, home);
+          if (name === 'updateSendPolicy') await grantAllBranches(db, home);
+          if (name === 'generateGrowth')
+            await db.organization.update({
+              where: { id: home.org },
+              data: { askFathomEnabled: true },
+            });
+          before = await snapshot(db, home, outsider);
+          await scope(db, home, 'admin');
+          expect(await cases[name](request, home.assigned)).toBeDefined();
+          once = await snapshot(db, home, outsider);
+          await scope(db, home, 'admin');
+          expect(await cases[name](request, home.assigned)).toBeDefined();
+          replay = await snapshot(db, home, outsider);
+          expect(replay[1]).toEqual(before[1]);
+        });
       });
-    });
-    // Defect: the unkeyed write creates a duplicate or rewrites the policy timestamp on replay.
-    it.fails(`${name} changes business state only on the first identical call`, async () => {
-      await fixtures(async (db, home, outsider) => {
-        const request = await caller(db, home);
-        if (name === 'generateGrowth')
-          await db.organization.update({
-            where: { id: home.org },
-            data: { askFathomEnabled: true },
-          });
-        const before = await snapshot(db, home, outsider);
-        await scope(db, home, 'admin');
-        expect(await cases[name](request, home.assigned)).toBeDefined();
-        const once = await snapshot(db, home, outsider);
-        expect(once).not.toEqual(before);
-        await scope(db, home, 'admin');
-        expect(await cases[name](request, home.assigned)).toBeDefined();
-        expect(await snapshot(db, home, outsider)).toEqual(once);
+      it('persists the first authorized call', () => {
+        expect(once[0]).not.toEqual(before[0]);
+        expect(once[1]).toEqual(before[1]);
+      });
+      it.fails('changes business state only on the first identical call', () => {
+        expect(replay[0]).toEqual(once[0]);
       });
     });
   }

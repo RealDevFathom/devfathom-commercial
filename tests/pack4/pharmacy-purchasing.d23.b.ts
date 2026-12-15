@@ -51,7 +51,7 @@ async function stock(f: Fixture, branchId = f.own.branchId, stockLocationId = f.
         packLevelId: f.own.packId,
         stockLocationId,
         unitsPerPack: 1,
-        supplierName: 'Fixture distributor',
+        supplierName: f.own.supplierId,
         supplierInvoiceRef: 'D23-LOT',
         unitCostMinor: 100,
         printedMrpMinor: 1000,
@@ -175,7 +175,7 @@ export function registerRetryCases() {
           () => call.createGoodsReceipt(caller),
           read,
           'CONFLICT',
-          'DUPLICATE_SUPPLIER_INVOICE'
+          'Supplier invoice INV-1 is already filed as receipt GR-1. A bill is received once.'
         );
         assert.ok(!('blocked' in receipt), 'Expected an authorized receipt draft');
         const scope = { branchId: own.branchId, goodsReceiptId: receipt.id };

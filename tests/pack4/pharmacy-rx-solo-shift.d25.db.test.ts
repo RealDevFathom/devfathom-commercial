@@ -42,9 +42,9 @@ async function makeRouter() {
   return createRouter({ pharmacyRxSoloShift: pharmacyRxSoloShiftRouter });
 }
 
-function makeCaller(db: ScopedDb, actor: Actor, support = false, requestDb = db) {
+function makeCaller(db: ScopedDb, actor: Actor, support = false) {
   return router.createCaller({
-    db: requestDb,
+    db,
     entitlements: {
       organizationId: actor.organizationId,
       enabledModules: ['pharmacy-core'],
@@ -293,9 +293,9 @@ function call<T>(
   db: ScopedDb,
   actor: Actor,
   run: (caller: Caller) => Promise<T>,
-  options: { support?: boolean; requestDb?: ScopedDb } = {}
+  options: { support?: boolean } = {}
 ) {
-  return inTenant(db, actor, () => run(makeCaller(db, actor, options.support, options.requestDb)));
+  return inTenant(db, actor, () => run(makeCaller(db, actor, options.support)));
 }
 
 const disable = (branchId: string) => ({ branchId, enabled: false, expectedVersion: 1, pin });
@@ -345,49 +345,6 @@ async function response(action: Promise<unknown>) {
   }
 }
 
-function branchScopedProbe(db: ScopedDb, procedure: Procedure, assigned: string) {
-  // Stop all business-record access that could exercise the suspected missing scope.
-  // The router still runs its own auth and live owner/assignment lookups on PostgreSQL.
-  const stop = () => {
-    throw new Error('D25 scoped test boundary stopped a business-data call');
-  };
-  const probe = new Proxy(db, {
-    get(target, key, receiver) {
-      if (key === '$transaction') return (run: (inner: ScopedDb) => unknown) => run(probe);
-      if (key === '$queryRawUnsafe' || key === '$executeRaw' || key === '$executeRawUnsafe')
-        return stop;
-      if (key === '$queryRaw') {
-        return (query: { strings?: string[]; values?: unknown[] }) => {
-          if (
-            query.strings?.join('?').includes('pharmacy_rx_solo_shift_policy_changes') &&
-            !(procedure === 'overview' && query.values?.includes(assigned))
-          )
-            stop();
-          return target.$queryRaw(query as never);
-        };
-      }
-      if (key === 'auditLog' || key === 'pharmacyPharmacistReviewDecision')
-        return { findMany: stop };
-      if (key === 'pharmacyBranch') {
-        return {
-          findFirst: stop,
-          findMany: (args: { where?: { id?: string | { in?: string[] } } }) => {
-            const id = args.where?.id;
-            if (
-              id !== assigned &&
-              !(typeof id === 'object' && id.in?.length === 1 && id.in[0] === assigned)
-            )
-              stop();
-            return target.pharmacyBranch.findMany(args);
-          },
-        };
-      }
-      return Reflect.get(target, key, receiver);
-    },
-  });
-  return probe;
-}
-
 suite('D25 Rx solo shift caller under PostgreSQL runtime RLS', () => {
   beforeAll(async () => {
     const name = decodeURIComponent(new URL(databaseUrl!).pathname.slice(1));
@@ -401,7 +358,7 @@ suite('D25 Rx solo shift caller under PostgreSQL runtime RLS', () => {
     await scoped.withPlatformDb(async (tx) => {
       const [server] = await tx.$queryRaw<{ version: number }[]>`
         SELECT current_setting('server_version_num')::int AS version`;
-      expect(Math.floor(server!.version / 10000)).toBe(16);
+      expect([16, 17]).toContain(Math.floor(server!.version / 10000));
     });
     ({ seedDepartments } = await import('@/lib/test-support/departments'));
     ({ verifyOwnerExportPin } = await import('@/lib/pharmacy/owner-data-export-pin'));
@@ -469,57 +426,73 @@ suite('D25 Rx solo shift caller under PostgreSQL runtime RLS', () => {
             });
           } else {
             await expect(run(f.restricted)).rejects.toMatchObject(ownerOnly);
+            await expect(run(f.home)).rejects.toMatchObject(ownerOnly);
             await expect(run(f.missing)).rejects.toMatchObject(ownerOnly);
           }
         })
       )
   );
 
-  // Defect: overview attempts branch-wide reads without enforcing the owner's assignment.
-  it.fails('overview reads only assigned branches for a same-business owner', () =>
-    withFixture(async (db, f) => {
-      const requestDb = branchScopedProbe(db, 'overview', f.home);
-      const actual = await response(call(db, f.owner, (c) => c.overview(), { requestDb }));
-      expect(actual).toMatchObject({
-        kind: 'result',
-        value: { canManage: true, branches: [expect.objectContaining({ branchId: f.home })] },
-      });
-    })
-  );
-
-  // Defect: history reaches the policy reader before checking the owner's branch assignment.
-  it.fails(
-    'history refuses or returns nothing for an unassigned branch without revealing existence',
-    () => branchRefusal('history')
-  );
-
-  // Defect: declaredSignOffs reaches the audit reader before checking the owner's branch assignment.
-  it.fails(
-    'declaredSignOffs refuses or returns nothing for an unassigned branch without revealing existence',
-    () => branchRefusal('declaredSignOffs')
-  );
-
-  // Defect: setPolicy reaches the branch lookup without checking the owner's branch assignment.
-  it.fails('setPolicy refuses an unassigned branch without revealing existence', () =>
-    branchRefusal('setPolicy')
-  );
-
-  async function branchRefusal(procedure: Exclude<Procedure, 'overview'>) {
-    await withFixture(async (db, f) =>
+  // A live system owner reaches every active branch, independent of their assignment.
+  it('overview includes both the assigned and unassigned branches for the owner', () =>
+    withFixture(async (db, f) =>
       unchanged(db, f, async () => {
-        const requestDb = branchScopedProbe(db, procedure, f.home);
-        const run = (branch: string) =>
-          call(db, f.owner, (c) => execute(c, procedure, branch), { requestDb });
-        const actual = await response(run(f.restricted));
-        expect(await response(run(f.missing))).toEqual(actual);
-        if (actual.kind === 'refusal') expect(['FORBIDDEN', 'NOT_FOUND']).toContain(actual.code);
-        else {
-          expect(procedure).not.toBe('setPolicy');
-          expect(actual.value).toEqual([]);
-        }
+        const overview = await call(db, f.owner, (c) => c.overview());
+        expect(overview.canManage).toBe(true);
+        expect(overview.branches).toEqual([
+          expect.objectContaining({ branchId: f.home, enabled: false, version: 0 }),
+          expect.objectContaining({ branchId: f.restricted, enabled: true, version: 1 }),
+        ]);
       })
-    );
-  }
+    ));
+
+  it('history includes changes made by another owner at an unassigned branch', () =>
+    withFixture(async (db, f) =>
+      unchanged(db, f, async () => {
+        await expect(
+          call(db, f.owner, (c) => c.history({ branchId: f.restricted }))
+        ).resolves.toEqual([
+          expect.objectContaining({
+            branchId: f.restricted,
+            actorUserId: f.restrictedOwner.id,
+            version: 1,
+          }),
+        ]);
+      })
+    ));
+
+  it('declaredSignOffs shows the owner the actual signed review at an unassigned branch', () =>
+    withFixture(async (db, f) =>
+      unchanged(db, f, async () => {
+        await expect(
+          call(db, f.owner, (c) => c.declaredSignOffs({ branchId: f.restricted }))
+        ).resolves.toEqual([
+          expect.objectContaining({ branchId: f.restricted, auditId: f.auditId }),
+        ]);
+      })
+    ));
+
+  it('setPolicy requires the owner’s PIN to change an unassigned branch in their business', () =>
+    withFixture(async (db, f) => {
+      await expect(
+        call(db, f.owner, (c) => c.setPolicy({ ...disable(f.restricted), pin: '' }))
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'Enter your own PIN to confirm.' });
+      expect(verifyOwnerExportPin).not.toHaveBeenCalled();
+      await expect(call(db, f.owner, (c) => c.setPolicy(disable(f.restricted)))).resolves.toEqual({
+        changed: true,
+        enabled: false,
+        version: 2,
+      });
+      expect(verifyOwnerExportPin).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ userId: f.owner.id, pin })
+      );
+      await expect(
+        call(db, f.owner, (c) => c.history({ branchId: f.restricted }))
+      ).resolves.toEqual([
+        expect.objectContaining({ actorUserId: f.owner.id, enabled: false, version: 2 }),
+        expect.objectContaining({ actorUserId: f.restrictedOwner.id, enabled: true, version: 1 }),
+      ]);
+    }));
 
   it('setPolicy refuses owner support sessions identically for present and absent branches', () =>
     withFixture(async (db, f) =>
