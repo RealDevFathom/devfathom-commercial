@@ -56,6 +56,14 @@ describe('windowMatches — same-day windows', () => {
     expect(windowMatches(win({ startMinutes: 600, endMinutes: 720 }), noon)).toBe(false); // end excl
   });
 
+  it('includes the final local minute through 1440 and stops at the next midnight', () => {
+    const monday = win({ daysOfWeek: [1], startMinutes: 0, endMinutes: 1440 });
+    const lastMinute = resolveLocalWallClock(NY, new Date('2026-06-16T03:59:00Z'));
+    const nextMidnight = resolveLocalWallClock(NY, new Date('2026-06-16T04:00:00Z'));
+    expect(windowMatches(monday, lastMinute)).toBe(true);
+    expect(windowMatches(monday, nextMidnight)).toBe(false);
+  });
+
   it('rejects a day not in the day-of-week set', () => {
     expect(windowMatches(win({ daysOfWeek: [2], startMinutes: 660, endMinutes: 900 }), local)).toBe(
       false
@@ -149,7 +157,7 @@ describe('isItemAvailableAt — DST transitions (America/New_York)', () => {
 });
 
 describe('isItemAvailableAt — exceptions override windows', () => {
-  const openWindows = [win({ startMinutes: 0, endMinutes: 1439 })]; // effectively all day
+  const openWindows = [win({ startMinutes: 0, endMinutes: 1440 })];
 
   it('a closed exception closes an otherwise-open date', () => {
     expect(
