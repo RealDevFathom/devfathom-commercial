@@ -179,6 +179,7 @@ function makeDb(options: Options = {}) {
         .mockResolvedValue({ onHandUnits: 1100, sealedPacks: 100, looseUnits: 100 }),
     },
     pharmacyStockMovement: {
+      findMany: vi.fn().mockResolvedValue([]),
       create: vi.fn(async ({ data }: { data: object }) => ({
         id: 'movement',
         occurredAt: new Date(NOW),
@@ -190,7 +191,16 @@ function makeDb(options: Options = {}) {
     $queryRaw: vi.fn(async (query?: { sql?: string }) =>
       query?.sql?.includes('"counterName"')
         ? []
-        : [{ onHandUnits: 40, unitsPerPack: 10, state: 'ACTIVE', expiresAt: new Date(NOW + 1e10) }]
+        : [
+            {
+              onHandUnits: 40,
+              sealedPacks: 4,
+              looseUnits: 0,
+              unitsPerPack: 10,
+              state: 'ACTIVE',
+              expiresAt: new Date(NOW + 1e10),
+            },
+          ]
     ),
   };
   return Object.assign(db, {

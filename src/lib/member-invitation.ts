@@ -65,8 +65,8 @@ export async function createMemberInvitation(
     invitedById: string;
     profile: MemberInviteProfile;
     refreshPendingInvite?: boolean;
-    /** Runs under the lock before a pending invite is refreshed; throw to refuse. */
-    onRefresh?: (existing: { id: string }) => Promise<void>;
+    /** Runs under the lock before the invitation is issued or refreshed. */
+    authorize?: (existing: { id: string } | null) => Promise<void>;
   }
 ) {
   const { token, tokenHash } = generateInviteToken();
@@ -111,7 +111,7 @@ export async function createMemberInvitation(
         });
       }
     }
-    if (existing && input.onRefresh) await input.onRefresh(existing);
+    if (input.authorize) await input.authorize(existing);
     if (!existing) {
       const occupiedSeats = await tx.user.count({
         where: { status: { in: [...OCCUPIED_SEAT_STATUSES] } },
