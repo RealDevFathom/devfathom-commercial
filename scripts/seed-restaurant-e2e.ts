@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 import { PrismaPg } from '@prisma/adapter-pg';
 import { hashSync } from 'bcryptjs';
@@ -144,6 +145,7 @@ const IDS = {
   routingRule: 'routing_restaurant_e2e_burger',
   deliveryRoutingRule: 'routing_restaurant_e2e_delivery_burger',
   customer: 'customer_restaurant_e2e',
+  customerInteraction: 'customer_interaction_restaurant_e2e',
   customerAddress: 'customer_address_restaurant_e2e',
   deliveryZone: 'delivery_zone_restaurant_e2e',
   isolatedDeliveryZone: 'delivery_zone_restaurant_e2e_isolated',
@@ -331,6 +333,7 @@ export const RESTAURANT_E2E_OWNED_FIXTURES = [
   ],
   ['restaurant_station_routing_rules', [IDS.routingRule, IDS.deliveryRoutingRule]],
   ['restaurant_customers', [IDS.customer]],
+  ['restaurant_customer_interactions', [IDS.customerInteraction]],
   ['restaurant_customer_addresses', [IDS.customerAddress]],
   ['restaurant_delivery_zones', [IDS.deliveryZone, IDS.isolatedDeliveryZone]],
   ['restaurant_tax_official_sources', [IDS.deliveryTaxSource]],
@@ -2417,6 +2420,30 @@ async function main() {
             updatedAt: FIXED_AT,
           },
         });
+        // Match createCustomer: branch-scoped pickers only expose customers with
+        // an order, catering order or interaction in an accessible branch.
+        const customerInteraction = {
+          id: IDS.customerInteraction,
+          organizationId: RESTAURANT_E2E.organizationId,
+          customerId: IDS.customer,
+          branchId: RESTAURANT_E2E.branchA2Id,
+          orderId: null,
+          type: 'PROFILE_CREATED',
+          payload: {},
+          idempotencyKey: `profile-created:${IDS.customer}`,
+          occurredAt: FIXED_AT,
+          createdAt: FIXED_AT,
+        };
+        const existingInteraction = await tx.customerInteraction.findUnique({
+          where: { id: IDS.customerInteraction },
+        });
+        if (!existingInteraction) {
+          await tx.customerInteraction.create({ data: customerInteraction });
+        } else if (!isDeepStrictEqual(existingInteraction, customerInteraction)) {
+          throw new Error(
+            'Immutable restaurant guest interaction does not match the canonical fixture.'
+          );
+        }
         await tx.restaurantCustomerAddress.upsert({
           where: { id: IDS.customerAddress },
           update: {
