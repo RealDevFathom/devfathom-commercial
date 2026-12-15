@@ -1668,7 +1668,7 @@ it.each([true, false])(
         expiredMinor: BigInt(0),
         heldMinor: BigInt(0),
         missingCost: { count: 1, page: 1, lastPage: 1, rows: [{ id: 'soap', name: 'Hand soap' }] },
-        unpostedProductCount: 0,
+        unpostedProductCount: 1,
         missingPriceCount: 1,
         unassignedCostMinor: BigInt(0),
         unreceived: {
@@ -1690,6 +1690,8 @@ it.each([true, false])(
       },
     });
     await show({ missingCost: '1' });
+    expect(screen.getByText('Cost recorded and reflected in Finance for 1 product')).toBeVisible();
+    expect(screen.getByText(/1 product has some stock with a cost on file/)).toBeVisible();
     expect(screen.getByText('1 product has no cost recorded.')).toBeVisible();
     expect(screen.getByText('PKR 165.00')).toBeVisible();
     expect(screen.getByText(/1 product has stock without a selling price/)).toBeVisible();

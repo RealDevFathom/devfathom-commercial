@@ -27,6 +27,14 @@ function amount(minor: bigint | null, currency: string | null) {
   return formatOrderMoney(minor, currency);
 }
 
+function products(count: number) {
+  return `${count.toLocaleString('en-PK')} ${count === 1 ? 'product' : 'products'}`;
+}
+
+function productsHave(count: number) {
+  return `${products(count)} ${count === 1 ? 'has' : 'have'}`;
+}
+
 const valueClasses = 'break-words text-xl';
 const linkClass = buttonVariants({ variant: 'outline', className: 'min-h-11' });
 const disclosureClass =
@@ -166,7 +174,7 @@ function StockValueFigures({
                 <span className="block min-h-8 sm:min-h-0">
                   {loading
                     ? 'Checking which product costs are recorded in Finance'
-                    : `Cost recorded and reflected in Finance for ${(money?.coveredProductCount ?? 0).toLocaleString('en-PK')} products`}
+                    : `Cost recorded and reflected in Finance for ${products(money?.coveredProductCount ?? 0)}`}
                 </span>
               }
             />
@@ -317,9 +325,7 @@ export function StockValueSummary({
               ) : null}
               {money.missingCost.count > 0 ? (
                 <p>
-                  {money.missingCost.count.toLocaleString('en-PK')}{' '}
-                  {money.missingCost.count === 1 ? 'product has' : 'products have'} no cost
-                  recorded.{' '}
+                  {productsHave(money.missingCost.count)} no cost recorded.{' '}
                   <Link
                     className="underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring"
                     href={missingHref(1)}
@@ -330,15 +336,14 @@ export function StockValueSummary({
               ) : null}
               {money.unpostedProductCount > 0 ? (
                 <p>
-                  {money.unpostedProductCount.toLocaleString('en-PK')} products have some stock with
-                  a cost on file but no positive value recorded against that stock in Finance.
+                  {productsHave(money.unpostedProductCount)} some stock with a cost on file but no
+                  positive value recorded against that stock in Finance.
                 </p>
               ) : null}
               {money.missingPriceCount > 0 ? (
                 <p>
-                  {money.missingPriceCount.toLocaleString('en-PK')}{' '}
-                  {money.missingPriceCount === 1 ? 'product has' : 'products have'} stock without a
-                  selling price. That stock is not included in the selling-price total.
+                  {productsHave(money.missingPriceCount)} stock without a selling price. That stock
+                  is not included in the selling-price total.
                 </p>
               ) : null}
               {showBreakdown && money.unreceived.count > 0 ? (
