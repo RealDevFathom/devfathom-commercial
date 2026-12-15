@@ -1,5 +1,10 @@
 import { expect, type Page } from '@playwright/test';
 import pg from 'pg';
+import {
+  assertAcceptanceBrowser,
+  assertAcceptanceDatabase,
+  readAcceptanceReceipt,
+} from '../../../scripts/restaurant-acceptance-target';
 import { restaurantE2eEnvironment } from '../../../scripts/restaurant-e2e-database';
 import { fixtureTotp, signInPlatformActor } from './restaurant-platform-auth';
 
@@ -194,7 +199,7 @@ export async function signInAs(page: Page, key: ActorKey) {
 
 /**
  * DEV-961 requires the seeded approver to enroll once per disposable database.
- * Only the acceptance spec with trace, video and screenshots off uses this fixture.
+ * Use only in suites with trace, video and automatic screenshots disabled.
  */
 export async function signInRestaurantAdmin(page: Page) {
   const env = restaurantE2eEnvironment();
@@ -207,6 +212,28 @@ export async function signInRestaurantAdmin(page: Page) {
   ) {
     throw new Error('Restaurant admin setup requires the local Chai Chowk fixture.');
   }
+  return signInSeededApprover(page, origin);
+}
+
+/** This runner owns a separate app and requires its own private acceptance receipt. */
+export async function signInCateringAdmin(page: Page) {
+  const receipt = readAcceptanceReceipt();
+  const origin = assertAcceptanceBrowser(process.env.PLAYWRIGHT_BASE_URL, receipt);
+  const database = assertAcceptanceDatabase(process.env.DATABASE_URL, receipt);
+  if (
+    process.env.RESTAURANT_INTEGRATED_E2E !== '1' ||
+    !receipt.database.startsWith('restaurant_growth_test_catering_') ||
+    database !== process.env.RESTAURANT_E2E_DATABASE_URL ||
+    database !== process.env.RESTAURANT_ACTOR_RUNTIME_DATABASE_URL ||
+    actorFixture.restaurantAdmin.password !== process.env.SEED_PASSWORD ||
+    origin !== actorBaseUrl('chai-chowk.localhost').origin
+  ) {
+    throw new Error('Catering admin setup requires the local Chai Chowk acceptance fixture.');
+  }
+  return signInSeededApprover(page, origin);
+}
+
+async function signInSeededApprover(page: Page, origin: string) {
   await signInAs(page, 'restaurantAdmin');
   // A returning admin passes through /dashboard?landing=1 and /restaurant.
   // Opening a disclosure during that redirect closes it under the test's keyboard focus.

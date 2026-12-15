@@ -2,7 +2,7 @@ import { chooseSelectField, selectFieldNative } from './fixtures/select-field';
 import { expect, test, type Page } from '@playwright/test';
 import pg from 'pg';
 
-import { signInAs } from './fixtures/restaurant-actor-accessibility';
+import { signInAs, signInCateringAdmin } from './fixtures/restaurant-actor-accessibility';
 import { restaurantE2eCredentials as fixture } from './restaurant-fixture';
 import {
   assertAcceptanceBrowser,
@@ -213,7 +213,7 @@ async function waitForMutation(page: Page, procedure: string, action: () => Prom
 }
 
 async function openCatering(page: Page) {
-  const origin = await signInAs(page, 'restaurantAdmin');
+  const origin = await signInCateringAdmin(page);
   await page.goto(new URL('/restaurant/catering', origin).href);
   await expect(page.getByRole('heading', { name: 'Catering', exact: true })).toBeVisible();
 }
@@ -569,7 +569,7 @@ async function enrollBrowser(page: Page, branch: string = fixture.branchId) {
   const origin = new URL(process.env.PLAYWRIGHT_BASE_URL!).origin;
   await page.goto(new URL('/restaurant/devices', origin).href);
   if (new URL(page.url()).pathname === '/login') {
-    await signInAs(page, 'restaurantAdmin');
+    await signInCateringAdmin(page);
     await page.goto(new URL('/restaurant/devices', origin).href);
   }
   await page.getByRole('button', { name: 'Enroll device', exact: true }).click();
