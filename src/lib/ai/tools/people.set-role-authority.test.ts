@@ -52,7 +52,7 @@ const db: any = {
       domains: [{ host: 'team.acme.test' }],
     })),
   },
-  invitation: { upsert: vi.fn() },
+  invitation: { create: vi.fn() },
   $transaction: async (run: (tx: unknown) => Promise<unknown>) => run(db),
 };
 

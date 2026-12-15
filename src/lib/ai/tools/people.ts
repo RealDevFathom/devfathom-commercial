@@ -43,7 +43,7 @@ import {
   PASSWORD_RESET_TTL_MS,
   unusablePasswordHash,
 } from '@/lib/auth/admin-password-reset';
-import { emailChangeDenial } from '@/lib/auth/member-email-change';
+import { InvitationReissueError, reissueMemberInvitation } from '@/lib/member-invitation';
 
 // "LEADERSHIP" → "Leadership", "ADMIN" → "Admin"; the acronym role stays as-is.
 const titleCase = (s: string) => (s === 'HR' ? 'HR' : s.charAt(0) + s.slice(1).toLowerCase());
@@ -967,16 +967,6 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
         if (existing && existing.status !== 'INVITED') {
           return { error: 'A user with this email already exists.' };
         }
-        // DEV-974: a refresh rewrites a pending account and re-issues its sign-in link.
-        // A pending account can be a member confirming a changed email, so it follows
-        // the same hierarchy as an email change (as team.inviteMember does).
-        if (existing) {
-          const denial = await emailChangeDenial(h.db, {
-            actorId: ctx.userId,
-            targetId: existing.id,
-          });
-          if (denial) return { error: 'Only the owner can re-send this invitation.' };
-        }
         // A pending invite already occupies a seat, so refreshing it is safe.
         // A new invite must use the same effective entitlement snapshot as the
         // by-hand team router before it creates another seat-occupying user.
@@ -1015,24 +1005,34 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
           (person) => `Invited ${person} with their role`,
           async (_db, atomically) => {
             const value = await atomically(async (tx) => {
-              const u = existing
-                ? await tx.user.update({
-                    where: { id: existing.id },
-                    data: { ...profile, password: null, status: 'INVITED' },
-                  })
-                : await tx.user.create({
-                    data: { ...profile, email: lowerEmail, password: null, status: 'INVITED' },
-                  });
-              await tx.invitation.upsert({
-                where: { userId: u.id },
-                create: {
+              if (existing) {
+                // The assistant can run outside the pharmacy access guard.
+                // Lock before relying on the earlier lookup, as acceptance does.
+                await tx.$queryRaw`SELECT "id" FROM "organizations" WHERE "id" = ${ctx.organizationId} FOR UPDATE`;
+                await reissueMemberInvitation(tx, {
+                  organizationId: ctx.organizationId,
+                  actorId: ctx.userId,
+                  targetId: existing.id,
+                  email: lowerEmail,
+                  tokenHash,
+                  expiresAt,
+                });
+                return tx.user.update({
+                  where: { id: existing.id, status: 'INVITED', email: lowerEmail },
+                  data: { ...profile, password: null, status: 'INVITED' },
+                });
+              }
+              const u = await tx.user.create({
+                data: { ...profile, email: lowerEmail, password: null, status: 'INVITED' },
+              });
+              await tx.invitation.create({
+                data: {
                   userId: u.id,
                   email: lowerEmail,
                   tokenHash,
                   invitedById: ctx.userId,
                   expiresAt,
                 },
-                update: { tokenHash, expiresAt, acceptedAt: null, invitedById: ctx.userId },
               });
               return u;
             });
@@ -1040,7 +1040,10 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
           },
           // Re-sending gives everything again: no earlier approval is carried forward.
           { reissue: true }
-        );
+        ).catch((error: unknown) => {
+          if (error instanceof InvitationReissueError) return { error: error.message };
+          throw error;
+        });
         if ('error' in invited) return { error: invited.error };
         const user = invited.value;
 
