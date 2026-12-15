@@ -42,7 +42,7 @@ import { DailyWorkPack, DailyWorkPackLoading } from './daily-work-pack';
 import { ReportDetails } from '@/components/pharmacy/report-details';
 import { LostSalesRecovery } from './lost-sales-recovery';
 import { CategoryGrowth } from './category-growth';
-import { WinBackPreviewView } from './win-back-preview';
+import { PROJECTION_MONTHS, WinBackPreviewView } from './win-back-preview';
 import { MarketingSummary } from './marketing-summary';
 import { ObservedDemand } from './observed-demand';
 import { plainReportPermission, plainReportSource } from '@/lib/pharmacy/report-labels';
@@ -68,6 +68,7 @@ type SearchParams = Promise<
       | 'to'
       | 'section'
       | 'page'
+      | 'projectionMonths'
       | 'supplier'
       | 'ingredient'
       | 'batch'
@@ -336,18 +337,29 @@ export default async function PharmacyReportsPage({
   }
   if (section === 'win-back-preview') {
     const permitted = catalog.permissions.owner && catalog.permissions.financial;
+    const projectionMonths = PROJECTION_MONTHS.find(
+      (months) => String(months) === query.projectionMonths
+    );
+    const invalidProjection =
+      query.projectionMonths !== undefined && projectionMonths === undefined;
     const validScope = ![query.branch, query.page].some(Array.isArray);
     const available = permitted && validScope ? await caller.branches({ dashboard: true }) : null;
     const selected = available?.branches.find((item) => item.id === branch);
     const pageNumber = Number(value(query.page) ?? 1);
-    const preview = selected
-      ? await caller.winBackPreview({
-          branchId: selected.id,
-          page: Number.isInteger(pageNumber) && pageNumber >= 1 ? pageNumber : 1,
-        })
-      : null;
-    const scope = (id: string, page = 1) =>
-      `/pharmacy/reports?${new URLSearchParams({ branch: id, from, to, section: 'win-back-preview', ...(page > 1 ? { page: String(page) } : {}) })}`;
+    const preview =
+      selected && !invalidProjection
+        ? await caller.winBackPreview({
+            branchId: selected.id,
+            page: Number.isInteger(pageNumber) && pageNumber >= 1 ? pageNumber : 1,
+            ...(projectionMonths !== undefined ? { projectionMonths } : {}),
+          })
+        : null;
+    const scope = (id: string, page = 1, months: number | undefined = projectionMonths) => {
+      const params = new URLSearchParams({ branch: id, from, to, section: 'win-back-preview' });
+      if (page > 1) params.set('page', String(page));
+      if (months !== undefined) params.set('projectionMonths', String(months));
+      return `/pharmacy/reports?${params}`;
+    };
     return (
       <WinBackPreviewView
         preview={preview ?? undefined}
@@ -355,12 +367,14 @@ export default async function PharmacyReportsPage({
         choices={available?.branches ?? []}
         money={money}
         backHref={`/pharmacy/reports?${growthScope}`}
-        pageHref={(next) => scope(selected?.id ?? '', next)}
+        pageHref={(next, months) => scope(selected?.id ?? '', next, months)}
         choiceHref={(id) => scope(id)}
         notice={
           !permitted
             ? 'The win-back preview is unavailable with your report permissions.'
-            : 'Choose an available branch to preview.'
+            : invalidProjection && available
+              ? 'Invalid projection period. Choose a branch to use the default projection.'
+              : 'Choose an available branch to preview.'
         }
       />
     );

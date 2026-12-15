@@ -6,6 +6,9 @@ import { Stat } from '@/components/ui/stat';
 import { StatusPill } from '@/components/ui/status-pill';
 import type { WinBackPreview } from '@/lib/pharmacy/winback-preview';
 
+export const PROJECTION_MONTHS = [1, 3, 6, 12] as const;
+const monthLabel = (months: number) => (months === 1 ? '1 month' : `${months} months`);
+
 const SEGMENT_LABELS: Record<keyof WinBackPreview['segmentCounts'], string> = {
   CHAMPION: 'Champions',
   LOYAL: 'Loyal',
@@ -32,12 +35,13 @@ export function WinBackPreviewView({
   branchName?: string;
   money: (minor: number | null) => string;
   backHref: string;
-  /** Link to another page of the same branch's list. */
-  pageHref: (page: number) => string;
+  /** Keep the current projection when paging unless a different period is selected. */
+  pageHref: (page: number, projectionMonths?: number) => string;
   notice: string;
   choices: { id: string; name: string }[];
   choiceHref: (branchId: string) => string;
 }) {
+  const amount = (minor: number | null) => (minor === null ? 'Unavailable' : money(minor));
   return (
     <div className="min-w-0 space-y-6">
       <PageHeader
@@ -73,6 +77,28 @@ export function WinBackPreviewView({
               {preview.total} in total · {preview.kindCounts.REFILL_DUE_UTILITY} refill reminders ·{' '}
               {preview.kindCounts.NON_DRUG_MARKETING} non-drug offers
             </p>
+            <nav aria-label="Projection period" className="mb-2 flex flex-wrap items-center gap-2">
+              <span className="text-sm font-medium">Project ahead</span>
+              {PROJECTION_MONTHS.map((months) => (
+                <Link
+                  key={months}
+                  href={pageHref(preview.page, months)}
+                  prefetch={false}
+                  aria-current={preview.projectionMonths === months ? 'true' : undefined}
+                  className={buttonVariants({
+                    variant: preview.projectionMonths === months ? 'default' : 'outline',
+                    size: 'touch',
+                  })}
+                >
+                  {monthLabel(months)}
+                </Link>
+              ))}
+            </nav>
+            <p className="mb-4 text-sm text-text-muted">
+              Estimated customer lifetime value combines actual spending over the last 12 months
+              with projected spending for {monthLabel(preview.projectionMonths)} at each customer’s
+              current monthly average. Future income is not guaranteed.
+            </p>
             {!preview.offerTemplateAvailable ? (
               <p role="status" className="mb-4 text-sm text-text-muted">
                 No approved non-drug WhatsApp template is set up for this branch, so no offers are
@@ -104,11 +130,14 @@ export function WinBackPreviewView({
                         {[
                           ['Segment', SEGMENT_LABELS[item.segment]],
                           ['Last purchase', item.lastPurchaseDate ?? '—'],
-                          ['Spent, 12 months', money(item.observedValueMinor)],
+                          ['Spent, 12 months', amount(item.observedValueMinor)],
+                          ['Estimated lifetime value', amount(item.estimatedClvMinor)],
                         ].map(([label, value]) => (
                           <div key={label} className="grid grid-cols-2 gap-3">
                             <dt className="font-mono text-xs uppercase text-text-muted">{label}</dt>
-                            <dd className="text-right font-mono text-sm tabular-nums">{value}</dd>
+                            <dd className="text-right font-mono text-sm tabular-nums wrap-anywhere">
+                              {value}
+                            </dd>
                           </div>
                         ))}
                       </dl>
@@ -136,6 +165,9 @@ export function WinBackPreviewView({
                         <th scope="col" className="p-2 text-right">
                           Spent, 12 months
                         </th>
+                        <th scope="col" className="p-2 text-right">
+                          Estimated lifetime value
+                        </th>
                       </tr>
                     </thead>
                     <tbody>
@@ -160,7 +192,10 @@ export function WinBackPreviewView({
                           </td>
                           <td className="min-w-64 p-2 text-text-body">{item.text}</td>
                           <td className="whitespace-nowrap p-2 text-right font-mono tabular-nums">
-                            {money(item.observedValueMinor)}
+                            {amount(item.observedValueMinor)}
+                          </td>
+                          <td className="whitespace-nowrap p-2 text-right font-mono tabular-nums">
+                            {amount(item.estimatedClvMinor)}
                           </td>
                         </tr>
                       ))}

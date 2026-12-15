@@ -432,6 +432,39 @@ describe('handleInboundWhatsAppMessage consent gate', () => {
     expect(provider.calls).toEqual([]);
   });
 
+  it.each([
+    ['STOP', 'OPT_OUT'],
+    ['START', 'OPT_IN'],
+  ])(
+    'ignores an unknown %s exactly once, even if the sender later becomes known',
+    async (keyword, kind) => {
+      const incoming = message(keyword);
+      await expect(handleInboundWhatsAppMessage('org_a', provider, incoming)).resolves.toBe(
+        'UNKNOWN_SENDER'
+      );
+      expect(store.customers).toEqual([]);
+      knownCustomer(keyword === 'STOP');
+      await expect(handleInboundWhatsAppMessage('org_a', provider, incoming)).resolves.toBe(
+        'DUPLICATE'
+      );
+      expect(store.logs).toEqual([
+        expect.objectContaining({
+          organizationId: 'org_a',
+          customerId: null,
+          status: 'IGNORED',
+          kind,
+          dedupeKey: `in:${incoming.providerMessageId}`,
+        }),
+      ]);
+      expect(store.customers[0]).toMatchObject({
+        whatsappOptIn: keyword === 'STOP',
+        whatsappOptInChangedAt: null,
+      });
+      expect(store.consents).toEqual([]);
+      expect(provider.calls).toEqual([]);
+    }
+  );
+
   it('STOP opts the customer out and later orders are not answered', async () => {
     knownCustomer(true);
     await expect(handleInboundWhatsAppMessage('org_a', provider, message('STOP'))).resolves.toBe(

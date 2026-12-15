@@ -72,6 +72,32 @@ describe('RFM segmentation', () => {
     ]);
   });
 
+  it.each<[number, number, number, number | null, number | null]>([
+    // 1.25 times the observed amount lands on a half-paisa above 2^52.
+    [4_503_599_627_370_498, 12, 3, 4_503_599_627_370_498, 5_629_499_534_213_123],
+    [5, 12, 3, 5, 6],
+    [6, 12, 3, 6, 8],
+    [50, 0, 12, 50, 50],
+    [100.4, 2.5, 1.5, 100, 161],
+    [Number.MAX_SAFE_INTEGER, 12, 1, Number.MAX_SAFE_INTEGER, null],
+    [Number.MAX_SAFE_INTEGER + 1, 12, 3, null, null],
+  ])(
+    'rounds the total once for %s over %s periods plus %s and withholds unsafe amounts',
+    (
+      completedSalesMinor,
+      observedPeriods,
+      clvProjectionPeriods,
+      observedValueMinor,
+      estimatedClvMinor
+    ) => {
+      const [result] = computeRfmSegments([fixture({ completedSalesMinor, observedPeriods })], {
+        ...config,
+        clvProjectionPeriods,
+      });
+      expect(result).toMatchObject({ observedValueMinor, estimatedClvMinor, clvIsEstimate: true });
+    }
+  );
+
   it('uses only configurable boundaries and an existing churn score', () => {
     const [result] = computeRfmSegments(
       [fixture({ daysSinceLastReceipt: 7, churnScore: 0.73 })],

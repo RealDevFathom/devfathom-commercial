@@ -328,11 +328,12 @@ describe.skipIf(!url)('win-back preview on restricted PostgreSQL', () => {
     });
   }, 60_000);
 
-  const preview = (organizationId: string, branchId: string, page = 1) =>
+  const preview = (organizationId: string, branchId: string, page = 1, projectionMonths?: number) =>
     scoped.withTenantDb(organizationId, (db) =>
       reader.readWinBackPreview(db, organizationId, {
         branchId,
         page,
+        ...(projectionMonths !== undefined && { projectionMonths }),
         now,
         timeZone: 'Asia/Karachi',
       })
@@ -346,11 +347,15 @@ describe.skipIf(!url)('win-back preview on restricted PostgreSQL', () => {
       ['offer', 'NON_DRUG_MARKETING'],
       ['refill', 'REFILL_DUE_UTILITY'],
     ]);
+    expect(result.projectionMonths).toBe(3);
     const offer = result.items.find((item) => item.kind === 'NON_DRUG_MARKETING')!;
     expect(offer).toMatchObject({
       text: OFFER,
       includesOffer: true,
       lastPurchaseDate: '2026-08-10',
+      observedValueMinor: 250_000,
+      estimatedClvMinor: 312_500,
+      clvIsEstimate: true,
     });
     const refill = result.items.find((item) => item.kind === 'REFILL_DUE_UTILITY')!;
     expect(refill.includesOffer).toBe(false);
@@ -458,7 +463,16 @@ describe.skipIf(!url)('win-back preview on restricted PostgreSQL', () => {
         churn: await db.pharmacyCustomerChurnScore.count({ where: { organizationId: org } }),
       }));
     const before = await count();
-    await preview(org, branchA);
+    const result = await preview(org, branchA, 1, 6);
+    expect(result.projectionMonths).toBe(6);
+    expect(result.items).toHaveLength(2);
+    for (const item of result.items)
+      expect(item).toMatchObject({
+        churnScore: 80,
+        observedValueMinor: 250_000,
+        estimatedClvMinor: 375_000,
+        clvIsEstimate: true,
+      });
     await preview(org, branchB);
     expect(await count()).toEqual(before);
     expect(before.messages).toBe(0);

@@ -16,3 +16,16 @@ The first row covers `public.similarity_op(text,text)`, the current target of `p
 - `migrator_can_grant_now` requires schema usage and the effective EXECUTE grant option, including ownership rights. `migrator_can_set_role_to_owner` reports the separate option of assuming the function owner's role. It does not establish that the migration assumes that role or that the owner has schema usage.
 
 This read-only catalog check never calls the extension, assumes another role or changes privileges. A successful command means the report ran. **Production verification remains pending** until an authorized operator reviews the target database's results for the actual roles.
+
+## Runtime setup
+
+PostgreSQL can finish a grant with warning `01007` while leaving the function privileges unchanged.
+The setup script checks that the function belongs to `pg_trgm` and verifies schema usage and effective
+execution for `devfathom_app` independently of PUBLIC. This matters because extension preparation
+revokes PUBLIC execution. A successful check can reflect a previous grant.
+
+If the migration connection cannot grant execution, the script can use the configured extension
+administrator for that one function. It verifies access again after the transaction commits. Setup
+fails if the function is missing, belongs to a different extension, the role cannot use the schema,
+or execution still depends on PUBLIC. Inspect the catalog report above before retrying. The local
+[disposable server test](../LOCAL_SETUP.md#runtime-role-database-test) covers the warning and fallback.

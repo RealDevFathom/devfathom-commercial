@@ -38,8 +38,9 @@ export type RfmCustomerResult = {
   frequencyScore: number;
   monetaryScore: number;
   segment: RfmSegment;
-  observedValueMinor: number;
-  estimatedClvMinor: number;
+  /** A value outside the safe integer range cannot be reported in minor units. */
+  observedValueMinor: number | null;
+  estimatedClvMinor: number | null;
   clvIsEstimate: true;
   churnScore: number;
 };
@@ -74,6 +75,35 @@ function segmentFor(recency: number, frequency: number, monetary: number): RfmSe
   return 'NEEDS_ATTENTION';
 }
 
+/** Project the observed total plus a further share at its average rate. */
+function projectValue(amount: number, observed: number, projected: number) {
+  const observedValueMinor = Math.round(amount);
+  if (!Number.isSafeInteger(observedValueMinor))
+    return { observedValueMinor: null, estimatedClvMinor: null };
+
+  let estimate = observedValueMinor;
+  if (observed > 0) {
+    if (
+      Number.isInteger(amount) &&
+      Number.isSafeInteger(observed) &&
+      Number.isSafeInteger(projected)
+    ) {
+      // Round the non-negative fractional part once, half up. Floating point
+      // addition can lose the half-paisa even when the total is a safe integer.
+      const periods = BigInt(observed);
+      const extra = (BigInt(amount) * BigInt(projected) + periods / BigInt(2)) / periods;
+      estimate = Number(BigInt(amount) + extra);
+    } else {
+      // The general RFM API also allows fractional observations and periods.
+      estimate = Math.round(amount + (amount / observed) * projected);
+    }
+  }
+  return {
+    observedValueMinor,
+    estimatedClvMinor: Number.isSafeInteger(estimate) ? estimate : null,
+  };
+}
+
 export function computeRfmSegments(
   customers: readonly RfmCustomerFacts[],
   config: RfmWinBackConfig
@@ -97,9 +127,6 @@ export function computeRfmSegments(
       config.recencyDays.filter((threshold) => customer.daysSinceLastReceipt >= threshold).length;
     const frequencyScore = ascendingScore(customer.receiptCount, config.frequencyReceipts);
     const monetaryScore = ascendingScore(customer.completedSalesMinor, config.monetaryMinor);
-    const averagePerPeriod = customer.observedPeriods
-      ? customer.completedSalesMinor / customer.observedPeriods
-      : 0;
 
     return {
       customerId: customer.customerId,
@@ -107,9 +134,10 @@ export function computeRfmSegments(
       frequencyScore,
       monetaryScore,
       segment: segmentFor(recencyScore, frequencyScore, monetaryScore),
-      observedValueMinor: Math.round(customer.completedSalesMinor),
-      estimatedClvMinor: Math.round(
-        customer.completedSalesMinor + averagePerPeriod * config.clvProjectionPeriods
+      ...projectValue(
+        customer.completedSalesMinor,
+        customer.observedPeriods,
+        config.clvProjectionPeriods
       ),
       clvIsEstimate: true,
       churnScore: customer.churnScore,

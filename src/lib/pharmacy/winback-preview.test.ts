@@ -281,6 +281,7 @@ describe('readWinBackPreview', () => {
   it('pages the list 50 at a time from the server and counts RFM segments', async () => {
     const { db } = fixture();
     const first = await readWinBackPreview(db, 'org_1', { branchId: 'b1', page: 1, now: NOW });
+    expect(first.projectionMonths).toBe(3);
     expect(first.pageSize).toBe(WINBACK_PREVIEW_PAGE_SIZE);
     expect(WINBACK_PREVIEW_PAGE_SIZE).toBe(50);
     expect(first.total).toBe(120);
@@ -292,6 +293,8 @@ describe('readWinBackPreview', () => {
       text: OFFER.body,
       lastPurchaseDate: '2026-08-10',
       observedValueMinor: 250_000,
+      estimatedClvMinor: 312_500,
+      clvIsEstimate: true,
     });
     const last = await readWinBackPreview(db, 'org_1', { branchId: 'b1', page: 3, now: NOW });
     expect(last.items).toHaveLength(20);
@@ -300,6 +303,59 @@ describe('readWinBackPreview', () => {
     expect(beyond.page).toBe(3);
     expect(Object.values(first.segmentCounts).reduce((a, b) => a + b, 0)).toBe(120);
     expect(first.scoredCustomers).toBe(120);
+  });
+
+  it('changes only the estimate and projection period, preserving every listed action and score', async () => {
+    const { db } = fixture();
+    const input = { branchId: 'b1', page: 2, now: NOW };
+    const baseline = await readWinBackPreview(db, 'org_1', input);
+    expect(baseline.items).toHaveLength(50);
+    for (const [projectionMonths, estimatedClvMinor] of [
+      [1, 270_833],
+      [6, 375_000],
+      [12, 500_000],
+    ]) {
+      const projected = await readWinBackPreview(db, 'org_1', { ...input, projectionMonths });
+      expect(projected).toEqual({
+        ...baseline,
+        projectionMonths,
+        items: baseline.items.map((item) => ({ ...item, estimatedClvMinor })),
+      });
+    }
+  });
+
+  it('keeps customers listed when a stored value or its projection exceeds safe integer paisa', async () => {
+    const amounts = [
+      BigInt(Number.MAX_SAFE_INTEGER) + BigInt(2),
+      BigInt(Number.MAX_SAFE_INTEGER),
+      BigInt(0),
+    ];
+    const customers = amounts.map((_, i) => ({
+      id: ids[i]!,
+      active: true,
+      patientId: `p-${ids[i]}`,
+      whatsappOptIn: true,
+    }));
+    const { db } = readOnlyDb({
+      churn: customers.map(({ id }, i) => ({ ...churn(id), monetaryMinor: amounts[i]! })),
+      customers,
+      eligible: customers.map(({ id }) => ({ customerId: id, kind: 'NON_DRUG_MARKETING' })),
+      consents: customers.map(({ patientId }) => consent(patientId, 'MARKETING')),
+      templates: [OFFER],
+    });
+    const preview = await readWinBackPreview(db, 'org_1', { branchId: 'b1', page: 1, now: NOW });
+    expect(
+      preview.items.map((item) => [
+        item.customerId,
+        item.observedValueMinor,
+        item.estimatedClvMinor,
+        item.clvIsEstimate,
+      ])
+    ).toEqual([
+      [ids[0], null, null, true],
+      [ids[1], Number.MAX_SAFE_INTEGER, null, true],
+      [ids[2], 0, 0, true],
+    ]);
   });
 
   it('is organisation and branch scoped in every read, and reads only', async () => {
