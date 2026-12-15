@@ -1,12 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-/**
- * At 1024px and up the auth hero sits beside the form. When the hero is taller
- * than the viewport it must not clip its own content behind an internal
- * scroller: the page grows, the hero stays pinned beside long forms, and the
- * hero's bottom block (receipt card / setup guide) is reachable.
- */
-const routes = ['/login?vertical=pharmacy', '/login/register?vertical=pharmacy'] as const;
+const viewport = { width: 1024, height: 520 };
 
 async function heroRect(hero: Locator) {
   return hero.evaluate((el) => {
@@ -19,49 +13,75 @@ async function scrollTo(page: Page, y: number) {
   await page.evaluate((top) => window.scrollTo(0, top), y);
 }
 
-for (const route of routes) {
-  test(`auth hero is fully reachable at 1024x520: ${route}`, async ({ page, isMobile }) => {
-    test.skip(isMobile, 'Desktop split layout only');
-    await page.setViewportSize({ width: 1024, height: 520 });
-    await page.goto(route);
-    const hero = page.locator('.studio-auth-hero');
-    await expect(hero).toBeVisible();
-    await page.evaluate(() => document.fonts.ready);
+test.use({ viewport });
 
-    // The old layout clamped the hero to 100dvh with overflow:auto, hiding its
-    // lower content inside a nested scroller. The hero must hold all of it.
-    const heroBox = await hero.evaluate((el) => ({
-      scrollHeight: el.scrollHeight,
-      clientHeight: el.clientHeight,
-    }));
-    expect(heroBox.scrollHeight).toBeLessThanOrEqual(heroBox.clientHeight + 1);
+test('sign-in hero and form are reachable at 1024x520', async ({ page }) => {
+  await page.goto('/login?vertical=pharmacy');
+  const hero = page.locator('.studio-auth-hero');
+  await expect(hero).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
 
-    const { scrollHeight, innerHeight } = await page.evaluate(() => ({
-      scrollHeight: document.documentElement.scrollHeight,
-      innerHeight: window.innerHeight,
-    }));
-    expect(scrollHeight).toBeGreaterThan(innerHeight);
+  const heroOverflow = await hero.evaluate((el) => el.scrollHeight - el.clientHeight);
+  expect(heroOverflow).toBeLessThanOrEqual(1);
+  await expect(hero.locator(':scope > :last-child')).toBeInViewport({ ratio: 1 });
 
-    // Mid-scroll the hero still covers the viewport beside the form: no blank
-    // ink panel, and the sticky behaviour beside long forms is preserved.
-    await scrollTo(page, Math.floor((scrollHeight - innerHeight) / 2));
-    const mid = await heroRect(hero);
-    expect(mid.top).toBeLessThanOrEqual(1);
-    expect(mid.bottom).toBeGreaterThanOrEqual(innerHeight - 1);
+  const formPanel = page.locator('.studio-auth-main');
+  const signIn = formPanel.getByRole('button', { name: 'Sign in', exact: true });
+  await formPanel.hover();
+  await page.mouse.wheel(0, viewport.height);
+  await expect.poll(() => formPanel.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await expect(signIn).toBeInViewport({ ratio: 1 });
+  await signIn.click({ trial: true });
 
-    // At the end of the page the hero's bottom edge and its last block are on
-    // screen.
-    await scrollTo(page, scrollHeight);
-    const end = await heroRect(hero);
-    expect(end.bottom).toBeLessThanOrEqual(innerHeight + 1);
-    expect(end.bottom).toBeGreaterThan(0);
-
-    const last = await hero.evaluate((el) => {
-      const child = el.lastElementChild;
-      if (!child) throw new Error('auth hero has no children');
-      return { bottom: child.getBoundingClientRect().bottom };
-    });
-    expect(last.bottom).toBeLessThanOrEqual(innerHeight + 1);
-    expect(last.bottom).toBeGreaterThan(0);
+  await formPanel.evaluate((el) => {
+    el.scrollTop = 0;
   });
-}
+  await formPanel.getByRole('link', { name: 'Forgot password?' }).focus();
+  await page.keyboard.press('Tab');
+  await expect(signIn).toBeFocused();
+  // Tab can place the focus indicator at the edge of the scrolling panel.
+  await expect(signIn).toBeInViewport({ ratio: 0.95 });
+  const documentOverflow = await page.evaluate(
+    () => document.documentElement.scrollHeight - window.innerHeight
+  );
+  expect(documentOverflow).toBeLessThanOrEqual(1);
+});
+
+test('registration hero is fully reachable at 1024x520', async ({ page }) => {
+  await page.goto('/login/register?vertical=pharmacy');
+  const hero = page.locator('.studio-auth-hero');
+  await expect(hero).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+
+  // The long form scrolls with the document while the hero stays alongside it.
+  const heroBox = await hero.evaluate((el) => ({
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight,
+  }));
+  expect(heroBox.scrollHeight).toBeLessThanOrEqual(heroBox.clientHeight + 1);
+
+  const { scrollHeight, innerHeight } = await page.evaluate(() => ({
+    scrollHeight: document.documentElement.scrollHeight,
+    innerHeight: window.innerHeight,
+  }));
+  expect(scrollHeight).toBeGreaterThan(innerHeight);
+
+  await scrollTo(page, Math.floor((scrollHeight - innerHeight) / 2));
+  const mid = await heroRect(hero);
+  expect(mid.top).toBeLessThanOrEqual(1);
+  expect(mid.bottom).toBeGreaterThanOrEqual(innerHeight - 1);
+
+  // At the end of the page the hero's bottom edge and setup guide are on screen.
+  await scrollTo(page, scrollHeight);
+  const end = await heroRect(hero);
+  expect(end.bottom).toBeLessThanOrEqual(innerHeight + 1);
+  expect(end.bottom).toBeGreaterThan(0);
+
+  const last = await hero.evaluate((el) => {
+    const child = el.lastElementChild;
+    if (!child) throw new Error('auth hero has no children');
+    return { bottom: child.getBoundingClientRect().bottom };
+  });
+  expect(last.bottom).toBeLessThanOrEqual(innerHeight + 1);
+  expect(last.bottom).toBeGreaterThan(0);
+});

@@ -1,0 +1,36 @@
+{
+  "employee": {
+    "width": 375,
+    "hrDeepLinkDestination": "/dashboard",
+    "profileRequestControl": false,
+    "profileWithdrawalControl": false,
+    "authenticatedApi": {
+      "create": "PENDING",
+      "overlap": "BAD_REQUEST",
+      "selfApproval": "FORBIDDEN",
+      "cancelApproved": "BAD_REQUEST",
+      "withdrawSeparatePending": "deleted"
+    }
+  },
+  "hr": {
+    "uiMessage": "No leave requests",
+    "authenticatedListingCount": 7,
+    "pendingRequestsPresent": true
+  },
+  "administratorApproval": {
+    "storedStatus": "APPROVED",
+    "approverMatchesAdministrator": true,
+    "notificationType": "leave_status",
+    "daysUsedAfterEmployeeReload": 2,
+    "calendarDaysShown": 2
+  },
+  "review": {
+    "draftVisibleToSubject": false,
+    "subjectSubmission": "FORBIDDEN",
+    "reviewerDuringClosedCycle": "BAD_REQUEST",
+    "reviewerAfterReopening": "SUBMITTED",
+    "storedRating": 4,
+    "feedbackMatched": true,
+    "unrelatedEmployeeSawFeedback": false
+  }
+}
