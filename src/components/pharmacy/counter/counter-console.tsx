@@ -864,12 +864,15 @@ function ScopedPharmacyCounterConsole({
   } | null>(null);
   const autoPrintRef = useRef<HTMLInputElement>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const floatingNotice = notice?.tone === 'success' || notice?.tone === 'info';
+  // Passive confirmations can overlap the next Add target. Dismiss and setup links stay clickable.
+  const passiveNotice =
+    floatingNotice && !notice.persistent && !notice.setup && !notice.inventoryBranchId;
   useEffect(() => {
-    if (!notice || notice.persistent) return;
-    if (notice.tone !== 'success' && notice.tone !== 'info') return;
+    if (!floatingNotice || notice.persistent) return;
     const timer = window.setTimeout(() => setNotice(null), 5000);
     return () => window.clearTimeout(timer);
-  }, [notice]);
+  }, [floatingNotice, notice]);
   const [pending, setPending] = useState<string | null>(null);
   // DEV-508: Void and Shift+F4 open a reason-and-confirm dialog; nothing is voided until confirmed.
   const [voidOpen, setVoidOpen] = useState(false);
@@ -4702,9 +4705,9 @@ function ScopedPharmacyCounterConsole({
             <div className="space-y-2.5">
               {notice && !receiptPrintNotice ? (
                 <div
-                  role={notice.tone === 'success' || notice.tone === 'info' ? 'status' : 'alert'}
+                  role={floatingNotice ? 'status' : 'alert'}
                   aria-live="polite"
-                  className={`flex items-center gap-3 rounded-lg border p-3 ${notice.tone === 'success' || notice.tone === 'info' ? 'fixed inset-x-4 bottom-24 z-50 mx-auto max-w-lg bg-surface-card shadow-sm lg:start-11 lg:end-auto lg:bottom-11 lg:mx-0 lg:w-[35rem]' : ''} ${
+                  className={`flex items-center gap-3 rounded-lg border p-3 ${passiveNotice ? 'pointer-events-none' : ''} ${floatingNotice ? 'fixed inset-x-4 bottom-24 z-50 mx-auto max-w-lg bg-surface-card shadow-sm lg:start-11 lg:end-auto lg:bottom-11 lg:mx-0 lg:w-[35rem]' : ''} ${
                     notice.tone === 'danger'
                       ? 'border-destructive/30 bg-destructive/10'
                       : notice.tone === 'warning'
