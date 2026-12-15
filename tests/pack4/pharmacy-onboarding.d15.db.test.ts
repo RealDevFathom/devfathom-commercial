@@ -338,12 +338,8 @@ describe.skipIf(!runtimeUrl)('D15 pharmacy onboarding tenant boundaries (Postgre
       const targetBefore = await snapshot(tenant);
       await scoped(other, async (c, db) => {
         const before = await state(db, other);
-        const expected =
-          name === 'saveRegulatoryProfile'
-            ? { code: 'BAD_REQUEST', message: 'Choose one of this workspace’s active branches.' }
-            : branchRefusal;
         for (const target of [assigned, absent]) {
-          await expect(call(c, target)).rejects.toMatchObject(expected);
+          await expect(call(c, target)).rejects.toMatchObject(branchRefusal);
         }
         expect(await state(db, other)).toEqual(before);
       });
@@ -491,7 +487,7 @@ describe.skipIf(!runtimeUrl)('D15 pharmacy onboarding tenant boundaries (Postgre
               await c.saveRegulatoryProfile(profile(branchId));
             } catch (error) {
               if (!(error instanceof TRPCError)) throw error;
-              expect(['BAD_REQUEST', 'FORBIDDEN']).toContain(error.code);
+              expect(error).toMatchObject(branchRefusal);
               return { code: error.code, message: error.message };
             }
             throw new Error('Expected an inaccessible branch to be refused');
@@ -503,8 +499,7 @@ describe.skipIf(!runtimeUrl)('D15 pharmacy onboarding tenant boundaries (Postgre
         { rollback: true }
       );
     });
-    // This path still checks existence before assignment, unlike the other branch writes.
-    it.fails('refuses an unassigned branch identically to a missing branch', () => {
+    it('refuses an unassigned branch identically to a missing branch', () => {
       expect(hidden).toEqual(missing);
     });
   });
@@ -580,17 +575,30 @@ describe.skipIf(!runtimeUrl)('D15 pharmacy onboarding tenant boundaries (Postgre
         await scoped(
           org,
           async (c, db) => {
-            await calls[name](c);
+            const requestId = randomUUID();
+            const submit = (id: string) =>
+              name === 'recordGate'
+                ? c.recordGate({ ...gate, requestId: id })
+                : c.recordFbrTier1Check({ ...answers, requestId: id });
+            await submit(requestId);
             first = await state(db, org);
             expect(name === 'recordGate' ? first.events : first.audits).toHaveLength(1);
-            await calls[name](c);
+            await submit(requestId);
             replay = await state(db, org);
+            const changed =
+              name === 'recordGate'
+                ? c.recordGate({ ...gate, note: 'Revised evidence', requestId })
+                : c.recordFbrTier1Check({ ...answers, chainOutlet: 'YES', requestId });
+            await expect(changed).rejects.toMatchObject({ code: 'CONFLICT' });
+            expect(await state(db, org)).toEqual(first);
+            await submit(randomUUID());
+            const next = await state(db, org);
+            expect(name === 'recordGate' ? next.events : next.audits).toHaveLength(2);
           },
           { rollback: true }
         );
       });
-      // A repeated call appends another event or assessment.
-      it.fails('changes the record and its history only once on replay', () => {
+      it('changes the record and its history only once on replay', () => {
         expect(replay).toEqual(first);
       });
     });
