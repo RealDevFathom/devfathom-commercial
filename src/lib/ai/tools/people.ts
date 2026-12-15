@@ -24,6 +24,7 @@ import { INVITE_HOST_UNAVAILABLE, tenantInviteOrigin } from '@/lib/tenancy/invit
 import { normalizeEmail } from '@/lib/email-address';
 import { assertSeatAvailable, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { generateInviteToken } from '@/lib/invite-token';
+import { lockOrganizationSeat, OrganizationSeatLimitError } from '@/lib/organization-seat';
 import {
   allowedCapabilities,
   expandGrantedActions,
@@ -87,15 +88,15 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
     const pharmacy = vertical
       ? vertical === 'PHARMACY'
       : await isPharmacyOrganization(h.db, ctx.organizationId);
-    if (!pharmacy)
-      return {
-        value: (
-          await write(h.db, (run) =>
-            h.db.$transaction((transaction) => run(transaction as unknown as ScopedDb))
-          )
-        ).value,
-      };
     try {
+      if (!pharmacy)
+        return {
+          value: (
+            await write(h.db, (run) =>
+              h.db.$transaction((transaction) => run(transaction as unknown as ScopedDb))
+            )
+          ).value,
+        };
       const value = await h.db.$transaction(async (transaction) => {
         const tx = transaction as unknown as ScopedDb;
         const { value } = await guardPharmacyAccessChange(
@@ -117,6 +118,8 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
       });
       return { value };
     } catch (error) {
+      if (error instanceof OrganizationSeatLimitError) return { error: error.message };
+      if (!pharmacy) throw error;
       if (error instanceof AccessChangeError) return { error: error.message };
       if (error instanceof Error && 'code' in error && error.code === 'FORBIDDEN')
         return { error: error.message };
@@ -799,16 +802,22 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
           return { name: before.name, status, message: `${before.name} is already ${status}.` };
         }
 
+        // Both allowed statuses occupy a seat. Resolve commercial terms before
+        // locking, then let the live member decide whether another seat is needed.
+        const { seatLimit } = await resolveOrganizationEntitlements(ctx.organizationId, h.db);
         const written = await guardedMemberWrite(
           before.id,
           'setMemberStatus',
           (person) => `Set ${person}'s status to ${status}`,
-          async (db) => ({
+          async (_db, atomically) => ({
             targetId: before.id,
-            value: await db.user.update({
-              where: { id: before.id },
-              data: { status },
-              select: { id: true, name: true, status: true },
+            value: await atomically(async (tx) => {
+              await lockOrganizationSeat(tx, ctx.organizationId, seatLimit, before.id);
+              return tx.user.update({
+                where: { id: before.id },
+                data: { status },
+                select: { id: true, name: true, status: true },
+              });
             }),
           })
         );
@@ -967,13 +976,17 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
         if (existing && existing.status !== 'INVITED') {
           return { error: 'A user with this email already exists.' };
         }
-        // A pending invite already occupies a seat, so refreshing it is safe.
-        // A new invite must use the same effective entitlement snapshot as the
-        // by-hand team router before it creates another seat-occupying user.
-        if (!existing) {
-          const entitlements = await resolveOrganizationEntitlements(ctx.organizationId, h.db);
+        // Keep the early refusal, but never rely on this snapshot to claim a seat.
+        // Reissues verify the same still-INVITED account under the organization lock.
+        const admission = existing
+          ? { kind: 'reissue' as const, id: existing.id }
+          : {
+              kind: 'create' as const,
+              entitlements: await resolveOrganizationEntitlements(ctx.organizationId, h.db),
+            };
+        if (admission.kind === 'create') {
           try {
-            assertSeatAvailable(entitlements);
+            assertSeatAvailable(admission.entitlements);
           } catch (error) {
             return {
               error: error instanceof Error ? error.message : 'Seat limit reached.',
@@ -1005,23 +1018,24 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
           (person) => `Invited ${person} with their role`,
           async (_db, atomically) => {
             const value = await atomically(async (tx) => {
-              if (existing) {
+              if (admission.kind === 'reissue') {
                 // The assistant can run outside the pharmacy access guard.
                 // Lock before relying on the earlier lookup, as acceptance does.
                 await tx.$queryRaw`SELECT "id" FROM "organizations" WHERE "id" = ${ctx.organizationId} FOR UPDATE`;
                 await reissueMemberInvitation(tx, {
                   organizationId: ctx.organizationId,
                   actorId: ctx.userId,
-                  targetId: existing.id,
+                  targetId: admission.id,
                   email: lowerEmail,
                   tokenHash,
                   expiresAt,
                 });
                 return tx.user.update({
-                  where: { id: existing.id, status: 'INVITED', email: lowerEmail },
+                  where: { id: admission.id, status: 'INVITED', email: lowerEmail },
                   data: { ...profile, password: null, status: 'INVITED' },
                 });
               }
+              await lockOrganizationSeat(tx, ctx.organizationId, admission.entitlements.seatLimit);
               const u = await tx.user.create({
                 data: { ...profile, email: lowerEmail, password: null, status: 'INVITED' },
               });
