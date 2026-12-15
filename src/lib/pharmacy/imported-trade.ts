@@ -1,8 +1,8 @@
 import 'server-only';
 import { TRPCError } from '@trpc/server';
-import { readFile } from 'node:fs/promises';
+import { open, readFile, type FileHandle } from 'node:fs/promises';
 import { z } from 'zod';
-import { dashboardDay } from './dashboard-period';
+import { dashboardDay, dashboardRangeTooLong } from './dashboard-period';
 
 const amount = z.number().int().nonnegative().safe();
 export const importedTradeSchema = z
@@ -35,32 +35,116 @@ export const importedTradeSchema = z
   });
 export type ImportedTrade = z.infer<typeof importedTradeSchema>;
 
+type Binding = { path: string; organizationId: string; branchId: string };
+
+function configuredTrade(organizationId: string): Binding | null {
+  const path = process.env.PHARMACY_IMPORTED_TRADE_FILE;
+  const branchId = process.env.PHARMACY_IMPORTED_TRADE_BRANCH_ID;
+  // Independent binding prevents a misplaced file from choosing its own tenant.
+  if (
+    !path ||
+    !organizationId ||
+    !branchId ||
+    process.env.PHARMACY_IMPORTED_TRADE_ORGANIZATION_ID !== organizationId
+  )
+    return null;
+  return { path, organizationId, branchId };
+}
+
+function validateTrade(content: string, binding: Binding) {
+  const file = importedTradeSchema.parse(JSON.parse(content));
+  if (file.organizationId !== binding.organizationId || file.branchId !== binding.branchId)
+    throw new Error('Scope mismatch');
+  return file;
+}
+
+function unavailable() {
+  return new TRPCError({
+    code: 'PRECONDITION_FAILED',
+    message:
+      'Imported sales history could not be loaded. Ask an administrator to check the import file.',
+  });
+}
+
 /** Read only after dashboard and financial authorization; never expose the path or source errors. */
 export async function readImportedTrade(
   organizationId: string,
   branchIds: string[]
 ): Promise<ImportedTrade | null> {
-  const path = process.env.PHARMACY_IMPORTED_TRADE_FILE;
-  if (!path) return null;
-  // Independent binding prevents a misplaced file from choosing its own tenant.
-  if (
-    process.env.PHARMACY_IMPORTED_TRADE_ORGANIZATION_ID !== organizationId ||
-    !branchIds.includes(process.env.PHARMACY_IMPORTED_TRADE_BRANCH_ID ?? '')
-  )
-    return null;
+  const binding = configuredTrade(organizationId);
+  if (!binding || !branchIds.includes(binding.branchId)) return null;
   try {
-    const file = importedTradeSchema.parse(JSON.parse(await readFile(path, 'utf8')));
-    if (
-      file.organizationId !== organizationId ||
-      file.branchId !== process.env.PHARMACY_IMPORTED_TRADE_BRANCH_ID
-    )
-      throw new Error('Scope mismatch');
-    return file;
+    return validateTrade(await readFile(binding.path, 'utf8'), binding);
   } catch {
-    throw new TRPCError({
-      code: 'PRECONDITION_FAILED',
-      message:
-        'Imported sales history could not be loaded. Ask an administrator to check the import file.',
-    });
+    throw unavailable();
+  }
+}
+
+async function fingerprint(handle: FileHandle) {
+  const { dev, ino, size, mtimeNs, ctimeNs } = await handle.stat({ bigint: true });
+  return [dev, ino, size, mtimeNs, ctimeNs].join(':');
+}
+
+async function buildIndex(handle: FileHandle, binding: Binding, version: string) {
+  const file = validateTrade(await handle.readFile('utf8'), binding);
+  file.days.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  if ((await fingerprint(handle)) !== version) throw new Error('Archive changed during read');
+  return file;
+}
+
+// One generation per worker. Concurrent readers share validation only after opening
+// the file themselves and matching its scope and identity on their own descriptor.
+let index: { key: string; ready: Promise<ImportedTrade> } | undefined;
+
+async function reportIndex(binding: Binding) {
+  const handle = await open(binding.path, 'r');
+  try {
+    const version = await fingerprint(handle);
+    const key = JSON.stringify([binding.path, binding.organizationId, binding.branchId, version]);
+    if (index?.key !== key) index = { key, ready: buildIndex(handle, binding, version) };
+    const current = index;
+    try {
+      return await current.ready;
+    } catch (error) {
+      if (index === current) index = undefined;
+      throw error;
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+const calendarDay = z.iso.date();
+
+export async function readImportedTradeWindow(
+  organizationId: string,
+  windows: readonly { id: string; first: string; last: string }[]
+): Promise<{ days: ImportedTrade['days']; coverage: { from: string; to: string } | null } | null> {
+  const binding = configuredTrade(organizationId);
+  if (!binding) return null;
+  const window = windows.find((w) => w.id === binding.branchId);
+  if (!window) return null;
+  const { first, last } = window;
+  try {
+    calendarDay.parse(first);
+    calendarDay.parse(last);
+    if (first > last || dashboardRangeTooLong(first, last)) throw new RangeError('Invalid period');
+    const { days, lastImportedDay } = await reportIndex(binding);
+    let start = 0;
+    let end = days.length;
+    while (start < end) {
+      const mid = Math.floor((start + end) / 2);
+      if (days[mid]!.date < first) start = mid + 1;
+      else end = mid;
+    }
+    const selected: ImportedTrade['days'] = [];
+    for (let i = start; i < days.length && days[i]!.date <= last; i++)
+      selected.push({ ...days[i]! });
+    return {
+      days: selected,
+      coverage: days[0] ? { from: days[0].date, to: lastImportedDay } : null,
+    };
+  } catch {
+    throw unavailable();
   }
 }
