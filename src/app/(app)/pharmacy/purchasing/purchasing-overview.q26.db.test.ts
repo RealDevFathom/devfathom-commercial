@@ -93,6 +93,9 @@ describe.skipIf(!databaseUrl)('Q26 overview with real procurement branch assignm
             provinceCode: 'PB',
           },
         });
+        await tx.pharmacyStockLocation.create({
+          data: { branchId: id, code: code + '-STORE', name: name + ' store', kind: 'STORE' },
+        });
       }
       await tx.pharmacyBranchAssignment.create({ data: { userId: buyer, branchId: west } });
     });
@@ -139,14 +142,28 @@ describe.skipIf(!databaseUrl)('Q26 overview with real procurement branch assignm
           ctx as Parameters<typeof pharmacyPurchasingRouter.createCaller>[0]
         );
         const workspace = await caller.workspace();
-        expect(workspace.branches.map(({ id }) => id)).toEqual([east, west]);
         expect(workspace.reachableBranchIds).toEqual([west]);
+        expect(workspace.branches).toEqual([
+          expect.objectContaining({ id: west, name: 'West Test Pharmacy' }),
+        ]);
+        expect(workspace.stockLocations).toEqual([
+          expect.objectContaining({ branchId: west, code: 'WEST-STORE' }),
+        ]);
+        expect(JSON.stringify(workspace)).not.toContain(east);
         request.context.mockResolvedValue(ctx);
         request.caller.mockResolvedValue(caller);
         const html = renderToStaticMarkup(await Overview({ searchParams: Promise.resolve({}) }));
         expect(html).toContain('West Test Pharmacy · Current open receiving exceptions');
         expect(html).not.toContain('East Test Pharmacy');
+        expect(html).not.toContain(east);
         expect(html).not.toContain('Unselected');
+
+        const denied = renderToStaticMarkup(
+          await Overview({ searchParams: Promise.resolve({ branch: east }) })
+        );
+        expect(denied).toContain('The requested branch is not available in this workspace.');
+        expect(denied).not.toContain('East Test Pharmacy');
+        expect(denied).not.toContain('West Test Pharmacy · Current open receiving exceptions');
       },
       { userId: buyer }
     );
