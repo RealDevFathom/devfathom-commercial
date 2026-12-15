@@ -27,17 +27,12 @@ import {
   currenciesPresent,
   moneyLabel,
 } from '@/lib/finance/currency';
+import { positiveMoney, nonNegativeMoney, storedMoney } from '@/lib/finance/money-input';
 import { invoiceTotals, invoiceTotalsError } from '@/lib/finance/invoice-totals';
 import { createWithNextInvoiceNumber } from '@/lib/finance/invoice-number';
 import { invoiceStatusTransitionError, invoiceStatusUpdate } from '@/lib/finance/invoice-status';
 import { paymentLedgerDeleteError, paymentLedgerUpdateError } from '@/lib/finance/payment-ledger';
-import {
-  isPersistableMoney,
-  MAX_MONEY,
-  multiplyMoney,
-  roundMoney,
-  sumMoney,
-} from '@/lib/finance/money';
+import { isPersistableMoney, multiplyMoney, roundMoney, sumMoney } from '@/lib/finance/money';
 
 type OutstandingInvoiceGroup = {
   currency: string;
@@ -61,18 +56,6 @@ export function getOutstandingInvoiceGroups(db: { $queryRaw<T>(query: Prisma.Sql
      ORDER BY i.currency
   `);
 }
-
-// Money columns (transaction.amount, invoice totals, etc.) are Decimal(12,2), so the
-// largest value Postgres will accept is 9,999,999,999.99. Bound amounts here so an
-// oversized input fails as a clean validation error instead of a raw DB 500.
-const MONEY_MAX_MESSAGE = 'Amount must be 9,999,999,999.99 or less';
-const positiveMoney = () => z.number().positive().max(MAX_MONEY, MONEY_MAX_MESSAGE);
-const nonNegativeMoney = () => z.number().nonnegative().max(MAX_MONEY, MONEY_MAX_MESSAGE);
-// An amount stored as entered (a transaction, payment or recurring charge) must be
-// whole cents: Postgres would silently round 0.001 to a stored 0.00 (N9.8). Invoice
-// unit rates, tax and discount keep positiveMoney/nonNegativeMoney because the
-// server derives and rounds the stored invoice figures from them.
-const storedMoney = () => positiveMoney().multipleOf(0.01, 'Amount must be in whole cents');
 
 function assertDerivedInvoiceMoney(
   items: Array<{ amount: number }>,
@@ -672,13 +655,19 @@ export const financeRouter = router({
         // Same-invoice retries serialize on the row lock above; a key reused on
         // another invoice meets the unique index and is refused below.
         const replay = await tx.payment.findFirst({
-          where: {organizationId: ctx.entitlements.organizationId, idempotencyKey: input.idempotencyKey },
+          where: {
+            organizationId: ctx.entitlements.organizationId,
+            idempotencyKey: input.idempotencyKey,
+          },
         });
         if (replay) {
-          if (replay.invoiceId !== invoice.id || round2(Number(replay.amount)) !== amount ||
+          if (
+            replay.invoiceId !== invoice.id ||
+            round2(Number(replay.amount)) !== amount ||
             replay.method !== (input.method?.trim() || null) ||
             replay.note !== (input.note?.trim() || null) ||
-            (input.paidAt && replay.paidAt.getTime() !== input.paidAt.getTime())) {
+            (input.paidAt && replay.paidAt.getTime() !== input.paidAt.getTime())
+          ) {
             throw idempotencyConflict();
           }
           const paid = await tx.payment.aggregate({

@@ -346,7 +346,13 @@ describe('finance.addPayment', () => {
       currency: 'USD',
       clientId: 'client-1',
     });
-    const recorded = { id: 'payment-1', invoiceId: 'invoice-1', amount: 60, note:null, method:null };
+    const recorded = {
+      id: 'payment-1',
+      invoiceId: 'invoice-1',
+      amount: 60,
+      note: null,
+      method: null,
+    };
     mocks.paymentFindFirst.mockResolvedValueOnce(recorded);
     mocks.paymentAggregate.mockResolvedValue({ _sum: { amount: 100 } });
 
@@ -356,7 +362,9 @@ describe('finance.addPayment', () => {
       idempotencyKey: KEY,
     });
 
-    expect(mocks.paymentFindFirst).toHaveBeenCalledWith({ where: {organizationId:'org-1', idempotencyKey: KEY } });
+    expect(mocks.paymentFindFirst).toHaveBeenCalledWith({
+      where: { organizationId: 'org-1', idempotencyKey: KEY },
+    });
     expect(result).toEqual({ payment: recorded, amountPaid: 100, balance: 0, status: 'PAID' });
     expect(mocks.paymentCreate).not.toHaveBeenCalled();
     expect(mocks.ledgerCreate).not.toHaveBeenCalled();
@@ -366,12 +374,12 @@ describe('finance.addPayment', () => {
   });
 
   it.each([
-    ['a different method', { invoiceId: 'invoice-1', amount: 60, method:'Wire' }],
-    ['a different note', { invoiceId: 'invoice-1', amount: 60, note:'One' }],
+    ['a different method', { invoiceId: 'invoice-1', amount: 60, method: 'Wire', note: null }],
+    ['a different note', { invoiceId: 'invoice-1', amount: 60, method: null, note: 'One' }],
     ['a different amount', { invoiceId: 'invoice-1', amount: 59 }],
     ['a different invoice', { invoiceId: 'invoice-2', amount: 60 }],
   ])('refuses a key already used for %s', async (_label, recorded) => {
-    mocks.paymentFindFirst.mockResolvedValueOnce({ id: 'payment-1', method:null,note:null, ...recorded });
+    mocks.paymentFindFirst.mockResolvedValueOnce({ id: 'payment-1', ...recorded });
 
     await expect(
       caller().addPayment({ invoiceId: 'invoice-1', amount: 60, idempotencyKey: KEY })
