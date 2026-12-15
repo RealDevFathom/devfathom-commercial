@@ -2026,6 +2026,10 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
       'operational-reports/run-seasonal-calendar-demandspike',
     ],
   },
+  'pharmacyReports.exportCsv': {
+    gate: "capabilityProcedure('reports:operational') + requireFinancialReports (reports:financial) + admitted active branches; branch comparison and expiry also require role ADMIN",
+    lines: ['financial-reports/see-sales-margin-cash'],
+  },
   'pharmacyReports.exportPharmacovigilanceDrap': {
     gate: "capabilityProcedure('pharmacy:safety') + assigned register branch",
     lines: ['controlled-medicines/review-mark-ready-submit'],
