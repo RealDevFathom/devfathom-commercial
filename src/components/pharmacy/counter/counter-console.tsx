@@ -906,8 +906,7 @@ function ScopedPharmacyCounterConsole({
   const [notice, setNotice] = useState<Notice | null>(null);
   const floatingNotice = notice?.tone === 'success' || notice?.tone === 'info';
   // Passive confirmations can overlap the next Add target. Dismiss and setup links stay clickable.
-  const passiveNotice =
-    floatingNotice && !notice.persistent && !notice.setup && !notice.inventoryBranchId;
+  const passiveNotice = floatingNotice && !notice.persistent && !notice.setup;
   useEffect(() => {
     if (!floatingNotice || notice.persistent) return;
     const timer = window.setTimeout(() => setNotice(null), 5000);
