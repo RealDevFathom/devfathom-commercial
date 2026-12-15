@@ -48,6 +48,14 @@ test.beforeAll(async () => {
       "SELECT set_config('app.is_platform_admin', 'true', true), set_config('app.current_organization_id', $1, true)",
       [PHARMACY_E2E.organizationId]
     );
+    // The synthetic admin needs an explicit assignment to work at this counter.
+    await db.query(
+      `INSERT INTO pharmacy_branch_assignments
+         (id, "organizationId", "branchId", "userId", "updatedAt")
+       VALUES ('pba_pharmacy_counter_e2e_admin', $1, $2, $3, now())
+       ON CONFLICT ("organizationId", "branchId", "userId") DO NOTHING`,
+      [PHARMACY_E2E.organizationId, PHARMACY_E2E.branchId, PHARMACY_E2E.adminId]
+    );
     await db.query(`INSERT INTO pharmacy_jurisdiction_rule_sets
       (id,code,version,"effectiveFrom","licenceCategories","permittedSchedules","prescriptionOnlyClasses","prescriptionRetentionDays","controlledRegisterFlags","pharmacistCoverageRule","recordRetentionByClass")
       VALUES ('jurisdiction_pharmacy_counter_e2e','PHARMACY-COUNTER-E2E',1,'2026-09-01',
@@ -352,7 +360,8 @@ test('a11y — counter targets, names, skip destinations and full-page axe acros
   await pressControl(page.getByRole('button', { name: 'Shortcuts', exact: true }));
   await expectCounterTargets(page);
   await page.keyboard.press('Escape');
-  await pressControl(page.getByRole('button', { name: 'Open bills', exact: true }));
+  await pressControl(page.getByRole('button', { name: 'More', exact: true }));
+  await pressControl(page.getByRole('button', { name: /^Open bills(?: \(\d+\))?$/ }));
   await expectCounterTargets(page);
   await page.keyboard.press('Escape');
 });
@@ -1618,6 +1627,35 @@ test('Counter v2 — cash with change, the paid bill and its receipt, and a prin
   await holdPrintDialogsOpen(page);
   await openCounter(page);
   await openDrawer(page);
+
+  // Several seeded medicines share this prefix. Both ways of closing results keep the
+  // search ready for the next key, and Down starts again at the first match.
+  const query = 'Fathom';
+  await search(page, query);
+  const field = page.getByLabel('Scan or search');
+  const results = page.locator('[data-counter-results]');
+  const rows = results.getByRole('list', { name: 'Search results' }).locator(':scope > li');
+  const first = rows.first().getByRole('button').first();
+  const second = rows.nth(1).getByRole('button').first();
+  await pressControl(results.getByRole('button', { name: 'Close search results' }));
+  await expect(results).toBeHidden();
+  await expect(field).toHaveValue(query);
+  await expect(field).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(first).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('ArrowDown');
+  await expect(second).toHaveAttribute('aria-pressed', 'true');
+  await expect(field).toBeFocused();
+  await second.focus();
+  await expect(second).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(results).toBeHidden();
+  await expect(field).toHaveValue(query);
+  await expect(field).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(first).toHaveAttribute('aria-pressed', 'true');
+  await expect(field).toBeFocused();
+
   await search(page, otc.brandName);
   await addFirstResult(page, otc.name);
   await expect(billLine(page, otc.name)).toContainText('2.50', { timeout: 15_000 });
@@ -1666,6 +1704,18 @@ test('Counter v2 — cash with change, the paid bill and its receipt, and a prin
   const totals = page.getByRole('complementary', { name: 'Bill total' });
   await expect(totals).toContainText(`Paid · receipt ${receiptNumber}`);
   await expect(totals).toContainText('497.50');
+  const desktopViewport = page.viewportSize()!;
+  await page.setViewportSize({ width: 375, height: 812 });
+  const phonePayment = page.getByLabel('Phone payment');
+  await expect(
+    phonePayment.getByText(`Paid · receipt ${receiptNumber}`, { exact: true })
+  ).toBeVisible();
+  await expect(phonePayment.getByText('2.50', { exact: true })).toBeVisible();
+  const nextBill = phonePayment.getByRole('button', { name: 'Start next bill', exact: true });
+  await expect(nextBill).toBeVisible();
+  await expect(nextBill).toBeEnabled();
+  await expect(phonePayment.getByRole('button', { name: /^Take payment/ })).toHaveCount(0);
+  await page.setViewportSize(desktopViewport);
   await qaShots(page, 'paid', {
     focus: totals.getByRole('button', { name: 'Start next bill', exact: true }),
   });

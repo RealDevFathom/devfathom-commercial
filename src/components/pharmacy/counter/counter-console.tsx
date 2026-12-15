@@ -8,6 +8,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -28,6 +29,7 @@ import {
   Star,
   UserRound,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { signIn, useSession } from 'next-auth/react';
 import { useEntitlements } from '@/components/entitlements-provider';
@@ -698,6 +700,24 @@ function isRetryablePrintAuditError(error: unknown): boolean {
   );
 }
 
+// Never scroll the whole counter. Only top-level results are stops for the arrow keys,
+// even if a nested alternative repeats the highlighted medicine.
+function revealHighlightedResult(list: HTMLDivElement) {
+  const row = list.querySelector(
+    '[data-counter-result-rows] > ul > li > div > button[aria-pressed="true"]'
+  );
+  const heading = list.querySelector('[data-counter-results-heading]');
+  if (!row || !heading) return;
+  const top = heading.getBoundingClientRect().bottom;
+  const bottom = list.getBoundingClientRect().top + list.clientTop + list.clientHeight;
+  const bounds = row.getBoundingClientRect();
+  if (bounds.top < top || bounds.height > bottom - top) {
+    list.scrollTop += Math.floor(bounds.top - top);
+  } else if (bounds.bottom > bottom) {
+    list.scrollTop += Math.ceil(bounds.bottom - bottom);
+  }
+}
+
 /**
  * PH-POS counter — POS-01, POS-02, POS-08 and POS-09 in one keyboard-first
  * surface.
@@ -904,6 +924,8 @@ function ScopedPharmacyCounterConsole({
   const discardedTenderKeys = useRef(new Set<string>());
 
   const searchRef = useRef<HTMLInputElement>(null);
+  const resultScrollRef = useRef<HTMLDivElement>(null);
+  const phonePaymentRef = useRef<HTMLDivElement>(null);
   const quantityRef = useRef<HTMLInputElement>(null);
   const focusQuantityOnStage = useRef(false);
   // The default quantity of 1 is a proposal until the cashier has looked at it (DEV-633).
@@ -924,6 +946,11 @@ function ScopedPharmacyCounterConsole({
   // DEV-977B (Counter v2, A6): the result the arrows are on. Moving through results no longer
   // stages a line; Enter adds the highlighted one in one step.
   const [highlightId, setHighlightId] = useState<string | null>(null);
+  const dismissResults = () => {
+    setResultsDismissed(true);
+    setHighlightId(null);
+    searchRef.current?.focus({ preventScroll: true });
+  };
   // DEV-977B: "Adds as" (F3 pack, F4 strip, F5 unit), chosen before or while searching. Null
   // adds each medicine in its usual unit.
   const [addUnit, setAddUnit] = useState<SaleUnitKind | null>(null);
@@ -1209,6 +1236,52 @@ function ScopedPharmacyCounterConsole({
         : searchQuery.isError
           ? 'error'
           : 'ready';
+  const resultsShown = searchState !== 'idle' && !resultsDismissed;
+  // The search toolbar and fixed phone payment bar can both change height. Keep the
+  // results inside the visible part of the counter, including with the keyboard open.
+  useLayoutEffect(() => {
+    const list = resultScrollRef.current;
+    const footer = phonePaymentRef.current;
+    const counter = list?.closest('[data-counter-console]');
+    if (!resultsShown || !list || !counter) return;
+    const viewport = window.visualViewport;
+    const fit = () => {
+      if (!counter.clientHeight) return;
+      const visibleBottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight;
+      const bar = footer?.getBoundingClientRect();
+      const bottom = Math.min(
+        visibleBottom,
+        counter.getBoundingClientRect().top + counter.clientTop + counter.clientHeight,
+        bar?.height ? bar.top : visibleBottom
+      );
+      const available = Math.floor(bottom - list.getBoundingClientRect().top);
+      list.style.setProperty('--counter-results-space', `${Math.max(0, available)}px`);
+      revealHighlightedResult(list);
+    };
+    fit();
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
+    resize?.observe(counter);
+    if (list.parentElement) resize?.observe(list.parentElement);
+    if (footer) resize?.observe(footer);
+    counter.addEventListener('scroll', fit);
+    window.addEventListener('resize', fit);
+    viewport?.addEventListener('resize', fit);
+    viewport?.addEventListener('scroll', fit);
+    return () => {
+      resize?.disconnect();
+      counter.removeEventListener('scroll', fit);
+      window.removeEventListener('resize', fit);
+      viewport?.removeEventListener('resize', fit);
+      viewport?.removeEventListener('scroll', fit);
+      list.style.removeProperty('--counter-results-space');
+    };
+  }, [resultsShown]);
+
+  useLayoutEffect(() => {
+    const list = resultScrollRef.current;
+    if (resultsShown && searchState === 'ready' && list) revealHighlightedResult(list);
+  }, [resultsShown, searchState, highlightId, activeRow?.medicineId, searchQuery.data?.rows]);
+
   // DEV-977B (Counter v2): a search still running after a moment says so.
   const [slowQuery, setSlowQuery] = useState<string | null>(null);
   useEffect(() => {
@@ -2243,6 +2316,8 @@ function ScopedPharmacyCounterConsole({
   // its first result; nothing is added until the cashier presses Enter on what they see.
   const searchAndHighlight = useCallback(
     async (text: string) => {
+      // A later dismissal must survive the completion of this search.
+      setResultsDismissed(false);
       const search = await runSearch(text);
       if (!search || search.blocked) return;
       try {
@@ -2252,10 +2327,7 @@ function ScopedPharmacyCounterConsole({
         );
         // A changed query, branch or scanner invalidates the in-flight selection.
         if (search.revision !== scannerRevision.current) return;
-        if (result.rows[0]) {
-          setResultsDismissed(false);
-          setHighlightId(result.rows[0].medicineId);
-        }
+        if (result.rows[0]) setHighlightId(result.rows[0].medicineId);
       } catch (error) {
         if (search.revision === scannerRevision.current)
           setNotice({ tone: counterErrorTone(error), message: messageFrom(error) });
@@ -4940,6 +5012,8 @@ function ScopedPharmacyCounterConsole({
                       <CounterScanInput
                         id="counter-search"
                         ref={searchRef}
+                        aria-controls="counter-search-results"
+                        onClick={() => setResultsDismissed(false)}
                         // POS-01: focus rests here for the whole bill, so F-keys stay live in this field.
                         data-counter-scan=""
                         autoFocus
@@ -4988,7 +5062,6 @@ function ScopedPharmacyCounterConsole({
                             !searchQuery.isPlaceholderData
                               ? (searchQuery.data?.rows ?? [])
                               : [];
-                          const resultsShown = searchState !== 'idle' && !resultsDismissed;
                           // DEV-977B (Counter v2): Escape closes the results over the bill.
                           if (
                             event.key === 'Escape' &&
@@ -4996,8 +5069,7 @@ function ScopedPharmacyCounterConsole({
                             !event.nativeEvent.isComposing
                           ) {
                             event.preventDefault();
-                            setResultsDismissed(true);
-                            setHighlightId(null);
+                            dismissResults();
                             return;
                           }
                           // DEV-977B: Shift+Enter opens the line form for the highlighted result
@@ -5013,7 +5085,7 @@ function ScopedPharmacyCounterConsole({
                             const target =
                               readyRows.find((row) => row.medicineId === highlightId) ??
                               readyRows[0];
-                            if (!target) return;
+                            if (!resultsShown || !target) return;
                             event.preventDefault();
                             stageWithOptions(target);
                             return;
@@ -5038,9 +5110,11 @@ function ScopedPharmacyCounterConsole({
                             )
                               return;
                             event.preventDefault();
-                            const index = rows.findIndex(
-                              (row) => row.medicineId === (highlightId ?? activeRow?.medicineId)
-                            );
+                            const index = resultsShown
+                              ? rows.findIndex(
+                                  (row) => row.medicineId === (highlightId ?? activeRow?.medicineId)
+                                )
+                              : -1;
                             const next =
                               event.key === 'ArrowDown'
                                 ? (index + 1) % rows.length
@@ -5071,9 +5145,10 @@ function ScopedPharmacyCounterConsole({
                           }
                           // DEV-977B (Counter v2, A6): Enter adds the highlighted result (the
                           // first one until the arrows move) in one step.
-                          const highlighted = highlightId
-                            ? readyRows.find((row) => row.medicineId === highlightId)
-                            : undefined;
+                          const highlighted =
+                            resultsShown && highlightId
+                              ? readyRows.find((row) => row.medicineId === highlightId)
+                              : undefined;
                           if (highlighted) {
                             addRowNow(highlighted);
                             return;
@@ -5189,25 +5264,53 @@ function ScopedPharmacyCounterConsole({
             {/* DEV-977 (Counter v2, A6 and B5): results drop over the bill. While the
                 field is too short to search they stay in place for screen readers only. */}
             <div
+              id="counter-search-results"
+              ref={resultScrollRef}
               data-counter-results=""
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  dismissResults();
+                }
+              }}
               className={
                 searchState === 'idle'
                   ? 'sr-only'
                   : resultsDismissed
                     ? 'hidden'
-                    : 'absolute inset-x-3 top-full z-20 -mt-1 max-h-[min(35rem,calc(100dvh-12.5rem))] overflow-y-auto rounded-2xl border border-border-default bg-surface-card shadow-lg lg:inset-x-6 lg:max-h-[calc(100dvh-18.75rem)]'
+                    : 'absolute inset-x-3 top-full z-20 -mt-1 max-h-[min(35rem,calc(100dvh-12.5rem),var(--counter-results-space,100dvh))] overflow-y-auto rounded-2xl border border-border-default bg-surface-card shadow-lg lg:inset-x-6 lg:max-h-[min(calc(100dvh-18.75rem),var(--counter-results-space,100dvh))]'
               }
             >
-              {searchState === 'ready' && searchRows.length > 0 ? (
-                <div className="sticky top-0 z-10 flex flex-wrap justify-between gap-x-3 gap-y-1 border-b border-border-subtle bg-surface-card px-4 py-2.5 text-xs text-text-muted">
-                  <span>
-                    {searchRows.length} {searchRows.length === 1 ? 'result' : 'results'}
-                    {searchQuery.data?.truncated ? ' (more match: keep typing)' : ''}
+              {resultsShown ? (
+                <div
+                  data-counter-results-heading=""
+                  className="sticky top-0 z-10 flex items-center gap-2 border-b border-border-subtle bg-surface-card ps-4 pe-1 text-xs text-text-muted"
+                >
+                  <span className="me-auto">
+                    {searchState === 'ready'
+                      ? `${searchRows.length} ${searchRows.length === 1 ? 'result' : 'results'}${searchQuery.data?.truncated ? ' (more match: keep typing)' : ''}`
+                      : 'Search results'}
                   </span>
-                  <span aria-hidden="true">↑ ↓ move · Enter adds · Esc closes</span>
+                  {searchState === 'ready' && searchRows.length > 0 ? (
+                    <span aria-hidden="true" className="hidden sm:inline">
+                      ↑ ↓ move · Enter adds · Esc closes
+                    </span>
+                  ) : null}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="touch"
+                    aria-label="Close search results"
+                    onClick={dismissResults}
+                  >
+                    <X aria-hidden="true" /> Close
+                  </Button>
                 </div>
               ) : null}
-              <div className={searchState === 'ready' && searchRows.length > 0 ? '' : 'p-4'}>
+              <div
+                data-counter-result-rows=""
+                className={searchState === 'ready' && searchRows.length > 0 ? '' : 'p-4'}
+              >
                 <CounterSearchResults
                   rows={
                     searchCurrent && !searchQuery.isPlaceholderData
@@ -5843,17 +5946,24 @@ function ScopedPharmacyCounterConsole({
         </aside>
       </div>
       <div
+        ref={phonePaymentRef}
         aria-label="Phone payment"
         className="fixed inset-x-0 bottom-0 z-30 flex items-center gap-3 border-t border-border-default bg-surface-card px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:hidden"
       >
         <div className="min-w-0 flex-1">
           <p id="counter-phone-pay-reason" className="text-xs text-text-muted">
-            {canSettlePayments || settlementDenied
-              ? (payDisabledReason ?? 'Balance due')
-              : 'Balance due'}
+            {billState === 'settled'
+              ? `Paid · receipt ${cart?.receiptNumber}`
+              : canSettlePayments || settlementDenied
+                ? (payDisabledReason ?? 'Balance due')
+                : 'Balance due'}
           </p>
-          <p className="text-2xl leading-tight font-semibold text-text-strong tabular-nums">
-            {balanceMinor === null ? '—' : formatMinor(balanceMinor)}
+          <p className="break-words text-2xl leading-tight font-semibold text-text-strong tabular-nums">
+            {billState === 'settled'
+              ? formatMinor(paidMinor)
+              : balanceMinor === null
+                ? '—'
+                : formatMinor(balanceMinor)}
           </p>
         </div>
         <Button
@@ -5865,20 +5975,26 @@ function ScopedPharmacyCounterConsole({
         >
           Bill
         </Button>
-        <Button
-          className="h-14 min-w-36 rounded-[var(--radius-sm)] text-[17px]"
-          disabled={!canSettlePayments || billState !== 'ready' || blocked || busy}
-          // While payment access is unresolved, the reason (with its retry) sits in the bill panel.
-          aria-describedby={
-            canSettlePayments || settlementDenied
-              ? 'counter-phone-pay-reason'
-              : 'counter-pay-reason'
-          }
-          onClick={openPayment}
-        >
-          Take payment{' '}
-          <span className="sr-only">· {formatBinding(keymap.bindings.openTender)}</span>
-        </Button>
+        {billState === 'settled' ? (
+          <Button className="h-14 text-base" disabled={busy} onClick={startNextBill}>
+            Start next bill
+          </Button>
+        ) : (
+          <Button
+            className="h-14 min-w-36 rounded-[var(--radius-sm)] text-[17px]"
+            disabled={!canSettlePayments || billState !== 'ready' || blocked || busy}
+            // While payment access is unresolved, the reason (with its retry) sits in the bill panel.
+            aria-describedby={
+              canSettlePayments || settlementDenied
+                ? 'counter-phone-pay-reason'
+                : 'counter-pay-reason'
+            }
+            onClick={openPayment}
+          >
+            Take payment{' '}
+            <span className="sr-only">· {formatBinding(keymap.bindings.openTender)}</span>
+          </Button>
+        )}
       </div>
       <CounterOverlay
         title="Take payment"

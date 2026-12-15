@@ -277,7 +277,10 @@ test('cashier charges one strip to Khata, refuses an over-limit bill, and record
     });
 
     await test.step('Refuse the second strip without manager approval, then void the bill', async () => {
-      await page.getByRole('button', { name: 'Start next bill', exact: true }).click();
+      await page
+        .getByLabel(isMobile ? 'Phone payment' : 'Bill total', { exact: true })
+        .getByRole('button', { name: 'Start next bill', exact: true })
+        .click();
       const payment = await startStripSale(page, familyId, familyName);
       await expect(payment.getByText(/Ledger balance 25\.00/)).toBeVisible();
       await expect(payment.getByText(/This charge exceeds the family credit limit/)).toBeVisible();
