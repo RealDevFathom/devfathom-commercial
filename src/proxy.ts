@@ -214,5 +214,5 @@ export async function proxy(request: Request) {
 // original stream, without Next first buffering it in proxy.
 export const config = {
   matcher:
-    '/((?!api/(?:upload|trpc/[^/]+|pharmacy/(?:supplier-documents/upload|portal/prescription-upload)|(?:restaurant|pharmacy)/sop/evidence)/?$).*)',
+    '/((?!api/(?:upload|trpc/[^/]+|pharmacy/(?:supplier-documents/upload|portal/prescription-upload)|restaurant/menu-import/upload|(?:restaurant|pharmacy)/sop/evidence)/?$).*)',
 };
