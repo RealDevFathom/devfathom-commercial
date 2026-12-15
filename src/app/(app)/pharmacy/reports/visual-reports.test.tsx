@@ -350,3 +350,136 @@ it('carries both edited dates through 90 inclusive days, and prevents invalid or
     '/pharmacy/reports/operations?branch=east&from=2026-11-01&to=2026-11-30'
   );
 });
+it('keeps the selected chart day on every page of details after a branch closes', () => {
+  const periodAnchor = '2026-11-30T23:30:00.000Z';
+  read.mockImplementation(({ bucket, previous, offset }) => ({
+    data: {
+      periodAnchor,
+      period: { from: '2026-11-30', to: '2026-11-30' },
+      rows:
+        previous || bucket
+          ? []
+          : [
+              {
+                key: '2026-11-30',
+                label: '2026-11-30',
+                amount: 20000,
+                value: 20000,
+                base: 0,
+                excluded: 0,
+              },
+            ],
+      more: !!bucket && offset === 0,
+    },
+  }));
+  render(
+    <VisualReports
+      initialReport="Sales"
+      today="2026-11-30"
+      branches={[{ id: 'late', name: 'Late' }]}
+      currency="PKR"
+    />
+  );
+  const figure = within(screen.getByRole('figure', { name: 'Sales by day' }));
+  fireEvent.click(figure.getByText('Chart values and details'));
+  fireEvent.click(figure.getByRole('button', { name: '2026-11-30' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Next records' }));
+  for (const offset of [0, 50]) {
+    expect(read).toHaveBeenCalledWith(
+      expect.objectContaining({ chart: 'salesDay', bucket: '2026-11-30', periodAnchor, offset }),
+      expect.anything()
+    );
+  }
+});
+
+it('preserves the last comparison point across disjoint previous branch months', () => {
+  const periodAnchor = '2026-11-30T23:30:00.000Z';
+  const comparisonDates = [
+    ...Array.from({ length: 30 }, (_, i) => '2026-10-' + String(i + 2).padStart(2, '0')),
+    '2026-11-30',
+  ];
+  read.mockImplementation(({ previous, bucket }) => ({
+    data: {
+      periodAnchor: previous ? periodAnchor : '2026-11-30T23:30:01.000Z',
+      period: previous
+        ? { from: '2026-10-02', to: '2026-11-30' }
+        : { from: '2026-11-01', to: '2026-12-01' },
+      comparisonDates: previous ? comparisonDates : undefined,
+      rows:
+        previous && !bucket
+          ? [
+              {
+                key: '2026-11-30',
+                label: '2026-11-30',
+                amount: 20000,
+                value: 20000,
+                base: 0,
+                excluded: 0,
+              },
+            ]
+          : [],
+    },
+  }));
+  render(
+    <VisualReports
+      initialReport="Sales"
+      today="2026-12-01"
+      branches={[
+        { id: 'east', name: 'East' },
+        { id: 'late', name: 'Late' },
+      ]}
+      currency="PKR"
+    />
+  );
+  const figure = within(screen.getByRole('figure', { name: 'Sales by day' }));
+  fireEvent.click(figure.getByText('Chart values and details'));
+  const button = figure.getByRole('button', { name: 'Previous period, 2026-11-30' });
+  expect(button).toHaveTextContent('PKR 200.00');
+  expect(figure.queryByRole('button', { name: 'Previous period, 2026-11-01' })).toBeNull();
+  fireEvent.click(button);
+  expect(read).toHaveBeenCalledWith(
+    expect.objectContaining({ previous: true, bucket: '2026-11-30', periodAnchor }),
+    expect.anything()
+  );
+});
+
+it('aligns previous stock by last close and opens the figures with the current clock', () => {
+  const periodAnchor = '2026-11-30T23:30:00.000Z';
+  read.mockImplementation(({ chart, previous, bucket }) => {
+    const key = previous ? '2026-11-30' : '2026-12-01';
+    return {
+      data: {
+        periodAnchor,
+        period: previous ? { from: '2026-10-02', to: key } : { from: '2026-11-01', to: key },
+        rows:
+          chart === 'stockDay' && !bucket
+            ? [{ key, label: key, amount: 400, value: 400, base: 0, excluded: 0 }]
+            : [],
+      },
+    };
+  });
+  render(
+    <VisualReports
+      initialReport="Stock"
+      access={{ Stock: true }}
+      today="2026-12-01"
+      branches={[
+        { id: 'east', name: 'East' },
+        { id: 'late', name: 'Late' },
+      ]}
+      currency="PKR"
+    />
+  );
+  const figure = within(screen.getByRole('figure', { name: 'Stock value by day' }));
+  fireEvent.click(figure.getByText('Chart values and details'));
+  const last = figure.getByRole('button', { name: '2026-12-01' }).closest('tr')!;
+  expect(
+    within(last).getByRole('button', { name: 'Previous period, 2026-11-30' })
+  ).toHaveTextContent('PKR 4.00');
+  const figures = within(screen.getByRole('region', { name: 'Stock value by day · figures' }));
+  fireEvent.click(figures.getByRole('button', { name: '2026-12-01' }));
+  expect(read).toHaveBeenCalledWith(
+    expect.objectContaining({ chart: 'stockDay', bucket: '2026-12-01', periodAnchor }),
+    expect.anything()
+  );
+});

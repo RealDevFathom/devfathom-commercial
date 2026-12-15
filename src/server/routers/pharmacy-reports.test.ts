@@ -2585,6 +2585,28 @@ describe('OW4 owner-level report gates reach only the branches the person reache
 describe('visual chart read boundary', () => {
   const input = { chart: 'salesDay' as const, preset: 'today' as const };
 
+  it('keeps details on their displayed business day while rechecking access', async () => {
+    mocks.can.mockResolvedValue(true);
+    vi.mocked(hasModule).mockReturnValue(true);
+    mocks.branchFindMany.mockResolvedValue([{ id: 'b1', name: 'Main' }]);
+    mocks.queryRaw.mockResolvedValue([]);
+    const request = { ...input, periodAnchor: '2025-11-24T12:00:00.000Z', bucket: '2025-11-24' };
+    await expect(caller().visualChart(request)).resolves.toMatchObject({
+      periodAnchor: request.periodAnchor,
+      period: { from: '2025-11-24', to: '2025-11-24' },
+    });
+    await expect(caller().visualChart({ ...request, branchId: 'foreign' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    for (const invalid of [
+      { ...request, bucket: undefined },
+      { ...request, periodAnchor: 'not-a-date' },
+      { ...request, periodAnchor: '9999-12-31T00:00:00.000Z' },
+    ])
+      await expect(caller().visualChart(invalid)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mocks.queryRaw).toHaveBeenCalledOnce();
+  });
+
   describe('visual report role templates (#2399)', () => {
     beforeEach(async () => {
       // Exercise the real policy with a single assigned branch and all source modules licensed.
