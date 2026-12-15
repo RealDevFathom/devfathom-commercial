@@ -168,7 +168,14 @@ describe('transfers take stock locks in the global order', () => {
 
   it('locks every dispatched line, sorted, before the first line is read or written', async () => {
     const trace = recorder(() => [
-      { onHandUnits: 10, unitsPerPack: 1, state: 'ACTIVE', expiresAt: new Date('2100-01-01') },
+      {
+        onHandUnits: 10,
+        sealedPacks: 10,
+        looseUnits: 0,
+        unitsPerPack: 1,
+        state: 'ACTIVE',
+        expiresAt: new Date('2100-01-01'),
+      },
     ]);
     const db = {
       $queryRaw: trace.$queryRaw,

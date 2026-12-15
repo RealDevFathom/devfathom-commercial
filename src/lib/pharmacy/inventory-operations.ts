@@ -5,6 +5,7 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
   postCountAdjustmentEntry,
   postInterbranchTransferEntry,
+  postInterbranchTransferLossEntry,
   postInterbranchTransferReceiptEntry,
 } from './finance-postings';
 import {
@@ -17,7 +18,8 @@ import {
 } from './counter-stock-holds';
 import { lockClosingDrapRecall, lockConfirmingDrapRecall } from './drap-recall-lock';
 import { medicineHasOpenAllBatchesRecall } from './drap-recall-stock';
-import { arrangementFor, PharmacyInventoryError } from './inventory';
+import { planRemovalArrangement, PharmacyInventoryError } from './inventory';
+import { authorizeWriteOffWitness, recordWriteOffWitnessEvidence } from './write-off-witness';
 import {
   planQuarantineRelease,
   QUARANTINE_RECALLED_RELEASE_REFUSED,
@@ -232,7 +234,7 @@ async function removalArrangement(
   stockLocationId: string,
   units: number,
   unitsPerPack: number,
-  disposition: 'AVAILABLE' | 'QUARANTINE' | 'DAMAGED' | 'IN_TRANSIT' = 'AVAILABLE',
+  disposition: 'AVAILABLE' | 'QUARANTINE' | 'DAMAGED' = 'AVAILABLE',
   balancesLocked = false
 ) {
   const balance =
@@ -1166,6 +1168,11 @@ export async function dispatchTransfer(
   transferId: string,
   key: string
 ) {
+  // Serialize repeat dispatches before reading the status or acquiring balance locks.
+  const [locked] = await db.$queryRaw<Array<{ id: string }>>(
+    Prisma.sql`SELECT id FROM "pharmacy_interbranch_transfers" WHERE id=${transferId} AND "organizationId"=${scope.organizationId} AND "fromBranchId"=${scope.branchId} FOR UPDATE`
+  );
+  if (!locked) throw new PharmacyInventoryError('INVALID_STATE');
   const transfer = await db.pharmacyInterbranchTransfer.findFirst({
     where: { id: transferId, organizationId: scope.organizationId, fromBranchId: scope.branchId },
     include: { lines: true },
@@ -1188,9 +1195,16 @@ export async function dispatchTransfer(
   );
   for (const [i, line] of transfer.lines.entries()) {
     const balances = await db.$queryRaw<
-      Array<{ onHandUnits: number; unitsPerPack: number; state: string; expiresAt: Date | null }>
+      Array<{
+        onHandUnits: number;
+        sealedPacks: number;
+        looseUnits: number;
+        unitsPerPack: number;
+        state: string;
+        expiresAt: Date | null;
+      }>
     >(
-      Prisma.sql`SELECT (b."onHandUnits"-COALESCE((SELECT SUM(c."reservedUnits") FROM "pharmacy_supplier_claims" c WHERE c."organizationId"=b."organizationId" AND c."inventoryLotId"=b."inventoryLotId" AND c.status='RESERVED'),0))::int AS "onHandUnits",l."unitsPerPack",mb.state::text,mb."expiresAt" FROM "pharmacy_stock_balances" b JOIN "pharmacy_inventory_lots" l ON l.id=b."inventoryLotId" JOIN "pharmacy_manufacturing_batches" mb ON mb.id=l."manufacturingBatchId" WHERE b."organizationId"=${scope.organizationId} AND b."branchId"=${scope.branchId} AND b."inventoryLotId"=${line.sourceLotId} AND b."stockLocationId"=${line.sourceStockLocationId} AND b."disposition"='AVAILABLE'`
+      Prisma.sql`SELECT (b."onHandUnits"-COALESCE((SELECT SUM(c."reservedUnits") FROM "pharmacy_supplier_claims" c WHERE c."organizationId"=b."organizationId" AND c."inventoryLotId"=b."inventoryLotId" AND c.status='RESERVED'),0))::int AS "onHandUnits",b."sealedPacks",b."looseUnits",l."unitsPerPack",mb.state::text,mb."expiresAt" FROM "pharmacy_stock_balances" b JOIN "pharmacy_inventory_lots" l ON l.id=b."inventoryLotId" JOIN "pharmacy_manufacturing_batches" mb ON mb.id=l."manufacturingBatchId" WHERE b."organizationId"=${scope.organizationId} AND b."branchId"=${scope.branchId} AND b."inventoryLotId"=${line.sourceLotId} AND b."stockLocationId"=${line.sourceStockLocationId} AND b."disposition"='AVAILABLE'`
     );
     const balance = balances[0];
     if (!balance || Number(balance.onHandUnits) < line.quantityUnits)
@@ -1205,16 +1219,12 @@ export async function dispatchTransfer(
       { inventoryLotId: line.sourceLotId, stockLocationId: line.sourceStockLocationId },
       { freeUnits: Number(balance.onHandUnits), units: line.quantityUnits, action: 'dispatched' }
     );
-    // The units leave the shelf the way the shelf actually holds them (loose first, whole
-    // packs for the rest), so the sealed and loose counts never go below zero.
-    const a = await removalArrangement(
-      db,
-      scope,
-      line.sourceLotId,
-      line.sourceStockLocationId,
-      line.quantityUnits,
-      balance.unitsPerPack
-    );
+    const arrangement = planRemovalArrangement({
+      sealedPacks: balance.sealedPacks,
+      looseUnits: balance.looseUnits,
+      unitsPerPack: balance.unitsPerPack,
+      quantityUnits: line.quantityUnits,
+    });
     const common = {
       organizationId: scope.organizationId,
       branchId: scope.branchId,
@@ -1222,14 +1232,27 @@ export async function dispatchTransfer(
       stockLocationId: line.sourceStockLocationId,
       actorId: scope.actorId,
     };
+    if (arrangement.breakPack.packsToBreak > 0) {
+      await db.pharmacyStockMovement.create({
+        data: {
+          ...common,
+          kind: 'BREAK_PACK',
+          disposition: 'AVAILABLE',
+          quantityUnits: 0,
+          sealedPackDelta: arrangement.breakPack.sealedPackDelta,
+          looseUnitDelta: arrangement.breakPack.looseUnitDelta,
+          idempotencyKey: `${key}:${i}:break-pack`,
+        },
+      });
+    }
     await db.pharmacyStockMovement.create({
       data: {
         ...common,
         kind: 'TRANSFER_OUT',
         disposition: 'AVAILABLE',
         quantityUnits: -line.quantityUnits,
-        sealedPackDelta: -a.sealedPacks,
-        looseUnitDelta: -a.looseUnits,
+        sealedPackDelta: -arrangement.sealedPacks,
+        looseUnitDelta: -arrangement.looseUnits,
         idempotencyKey: `${key}:${i}:out`,
       },
     });
@@ -1239,8 +1262,9 @@ export async function dispatchTransfer(
         kind: 'TRANSFER_IN',
         disposition: 'IN_TRANSIT',
         quantityUnits: line.quantityUnits,
-        sealedPackDelta: a.sealedPacks,
-        looseUnitDelta: a.looseUnits,
+        sealedPackDelta: arrangement.sealedPacks,
+        looseUnitDelta: arrangement.looseUnits,
+        reason: transferLineTransitReason(line.id),
         idempotencyKey: `${key}:${i}:transit`,
       },
     });
@@ -1260,44 +1284,231 @@ export async function dispatchTransfer(
   return dispatched;
 }
 
+const TRANSFER_VARIANCE_KEY_PREFIX = 'transfer-variance:';
+const TRANSFER_LINE_PREFIX = 'Interbranch transfer line ';
+
+/** Dispatch, receipt and pack breaks identify their transfer line in the ledger. */
+function transferLineTransitReason(lineId: string): string {
+  return `${TRANSFER_LINE_PREFIX}${lineId}`;
+}
+
+/** One receipt variance per transfer line, whatever the caller's retry key. */
+export function transferVarianceKey(transferId: string, lineId: string): string {
+  return `${TRANSFER_VARIANCE_KEY_PREFIX}${transferId}:${lineId}`;
+}
+
+/**
+ * The packaging of one transfer line still sitting in the shared IN_TRANSIT
+ * bucket. Attributed lines (dispatched with a line reason) own exactly what
+ * their dispatch put in, less what their receipts and receipt-variance
+ * write-offs took out. Legacy lines have no attribution: they get the physical
+ * bucket less the packaging still owed to attributed lines. Caller holds the
+ * transit balance row lock.
+ */
+async function transitPackagingForLine(
+  db: ScopedDb,
+  input: {
+    organizationId: string;
+    fromBranchId: string;
+    inventoryLotId: string;
+    stockLocationId: string;
+    lineId: string;
+    transit: { sealedPacks: number; looseUnits: number };
+  }
+): Promise<{ sealedPacks: number; looseUnits: number }> {
+  const bucket = {
+    organizationId: input.organizationId,
+    branchId: input.fromBranchId,
+    inventoryLotId: input.inventoryLotId,
+    stockLocationId: input.stockLocationId,
+    disposition: 'IN_TRANSIT' as const,
+  };
+  const movements = await db.pharmacyStockMovement.findMany({
+    where: {
+      ...bucket,
+      OR: [
+        {
+          kind: { in: ['TRANSFER_IN', 'TRANSFER_OUT', 'BREAK_PACK'] },
+          reason: { startsWith: TRANSFER_LINE_PREFIX },
+        },
+        { kind: 'WRITE_OFF', idempotencyKey: { startsWith: TRANSFER_VARIANCE_KEY_PREFIX } },
+      ],
+    },
+    select: {
+      reason: true,
+      kind: true,
+      idempotencyKey: true,
+      sealedPackDelta: true,
+      looseUnitDelta: true,
+    },
+  });
+  const attributedLines = new Set(
+    movements
+      .filter((movement) => movement.kind === 'TRANSFER_IN')
+      .map((movement) => movement.reason)
+  );
+  const reason = transferLineTransitReason(input.lineId);
+  const attributed = attributedLines.has(reason);
+  let sealedPacks = attributed ? 0 : Number(input.transit.sealedPacks);
+  let looseUnits = attributed ? 0 : Number(input.transit.looseUnits);
+  for (const movement of movements) {
+    // Variances preserve the operator's reason, with the line ID in the key.
+    const owner =
+      movement.kind === 'WRITE_OFF'
+        ? transferLineTransitReason(movement.idempotencyKey.split(':').at(-1)!)
+        : movement.reason;
+    if (attributed ? owner === reason : attributedLines.has(owner)) {
+      const sign = attributed ? 1 : -1;
+      sealedPacks += sign * movement.sealedPackDelta;
+      looseUnits += sign * movement.looseUnitDelta;
+    }
+  }
+  return { sealedPacks, looseUnits };
+}
+
+const RECEIVABLE_TRANSFER_STATUSES = ['DISPATCHED', 'PARTIALLY_RECEIVED', 'EXCEPTION'];
+
+async function lockReceivingTransfer(db: ScopedDb, scope: LedgerScope, transferId: string) {
+  // Serialize receipts of one transfer: the outstanding balances read below
+  // must be the ones the postings land on.
+  const locked = await db.$queryRaw<Array<{ id: string }>>(
+    Prisma.sql`SELECT id FROM "pharmacy_interbranch_transfers" WHERE "organizationId"=${scope.organizationId} AND id=${transferId} AND "toBranchId"=${scope.branchId} FOR UPDATE`
+  );
+  const transfer = locked[0]
+    ? await db.pharmacyInterbranchTransfer.findFirst({
+        where: {
+          id: transferId,
+          organizationId: scope.organizationId,
+          toBranchId: scope.branchId,
+        },
+        include: { lines: true },
+      })
+    : null;
+  if (!transfer) throw new PharmacyInventoryError('CROSS_BRANCH_REFERENCE');
+  return transfer;
+}
+
+type ReceivingTransfer = Awaited<ReturnType<typeof lockReceivingTransfer>>;
+type ReceivingLine = ReceivingTransfer['lines'][number];
+
+/** The caller locks the transfer, then all source transit balances in global order. */
+async function removeTransitPackaging(
+  db: ScopedDb,
+  scope: LedgerScope,
+  fromBranchId: string,
+  line: ReceivingLine,
+  quantityUnits: number,
+  breakKey: string
+) {
+  const balances = await db.$queryRaw<
+    Array<{ onHandUnits: number; sealedPacks: number; looseUnits: number; unitsPerPack: number }>
+  >(
+    Prisma.sql`SELECT b."onHandUnits",b."sealedPacks",b."looseUnits",l."unitsPerPack" FROM "pharmacy_stock_balances" b JOIN "pharmacy_inventory_lots" l ON l.id=b."inventoryLotId" AND l."organizationId"=b."organizationId" AND l."branchId"=b."branchId" WHERE b."organizationId"=${scope.organizationId} AND b."branchId"=${fromBranchId} AND b."inventoryLotId"=${line.sourceLotId} AND b."stockLocationId"=${line.sourceStockLocationId} AND b."disposition"='IN_TRANSIT'`
+  );
+  const transit = balances[0];
+  if (!transit || Number(transit.onHandUnits) < quantityUnits)
+    throw new PharmacyInventoryError('INSUFFICIENT_STOCK');
+
+  const owned = await transitPackagingForLine(db, {
+    organizationId: scope.organizationId,
+    fromBranchId,
+    inventoryLotId: line.sourceLotId,
+    stockLocationId: line.sourceStockLocationId,
+    lineId: line.id,
+    transit,
+  });
+  const arrangement = planRemovalArrangement({
+    ...owned,
+    unitsPerPack: Number(transit.unitsPerPack),
+    quantityUnits,
+  });
+  if (arrangement.breakPack.packsToBreak) {
+    await db.pharmacyStockMovement.create({
+      data: {
+        organizationId: scope.organizationId,
+        branchId: fromBranchId,
+        inventoryLotId: line.sourceLotId,
+        stockLocationId: line.sourceStockLocationId,
+        kind: 'BREAK_PACK',
+        disposition: 'IN_TRANSIT',
+        quantityUnits: 0,
+        sealedPackDelta: arrangement.breakPack.sealedPackDelta,
+        looseUnitDelta: arrangement.breakPack.looseUnitDelta,
+        actorId: scope.actorId,
+        reason: transferLineTransitReason(line.id),
+        idempotencyKey: breakKey,
+      },
+    });
+  }
+  return arrangement;
+}
+
 export async function receiveTransferLine(
   db: ScopedDb,
   scope: LedgerScope,
   input: { transferId: string; lineId: string; receivedUnits: number; idempotencyKeyPrefix: string }
 ) {
   assertPositive(input.receivedUnits);
-  const transfer = await db.pharmacyInterbranchTransfer.findFirst({
-    where: {
-      id: input.transferId,
-      organizationId: scope.organizationId,
-      toBranchId: scope.branchId,
-    },
-    include: { lines: true },
-  });
-  const line = transfer?.lines.find((one) => one.id === input.lineId);
-  if (
-    !transfer ||
-    !line ||
-    !['DISPATCHED', 'PARTIALLY_RECEIVED', 'EXCEPTION'].includes(transfer.status)
-  )
+  const transfer = await lockReceivingTransfer(db, scope, input.transferId);
+  const line = transfer.lines.find((one) => one.id === input.lineId);
+  if (!line || !RECEIVABLE_TRANSFER_STATUSES.includes(transfer.status))
     throw new PharmacyInventoryError('CROSS_BRANCH_REFERENCE');
   if (line.receivedUnits + input.receivedUnits > line.quantityUnits)
     throw new PharmacyInventoryError('INVALID_UNITS');
+  await lockStockBalances(
+    db,
+    { organizationId: scope.organizationId, branchId: transfer.fromBranchId },
+    [
+      {
+        inventoryLotId: line.sourceLotId,
+        stockLocationId: line.sourceStockLocationId,
+        disposition: 'IN_TRANSIT',
+      },
+    ]
+  );
+  await receiveLockedTransferLine(db, scope, transfer, line, input);
+  const totalReceived =
+    transfer.lines.reduce((n, one) => n + one.receivedUnits, 0) + input.receivedUnits;
+  const totalExpected = transfer.lines.reduce((n, one) => n + one.quantityUnits, 0);
+  return db.pharmacyInterbranchTransfer.update({
+    where: { id: transfer.id },
+    data: {
+      status:
+        totalReceived === totalExpected
+          ? 'RECEIVED'
+          : input.receivedUnits + line.receivedUnits === line.quantityUnits
+            ? 'PARTIALLY_RECEIVED'
+            : 'EXCEPTION',
+      receivedAt: totalReceived === totalExpected ? new Date() : null,
+      // DEV-908: the receiving side names who closed the receipt.
+      receivedById: totalReceived === totalExpected ? scope.actorId : null,
+    },
+  });
+}
+
+async function receiveLockedTransferLine(
+  db: ScopedDb,
+  scope: LedgerScope,
+  transfer: ReceivingTransfer,
+  line: ReceivingLine,
+  input: { receivedUnits: number; idempotencyKeyPrefix: string }
+) {
   const source = await db.pharmacyInventoryLot.findFirstOrThrow({
-    where: { id: line.sourceLotId },
+    where: {
+      id: line.sourceLotId,
+      organizationId: scope.organizationId,
+      branchId: transfer.fromBranchId,
+    },
     include: { batch: true },
   });
-  // What leaves transit is taken from the split the transit bucket really holds.
-  const out = await removalArrangement(
+  const a = await removeTransitPackaging(
     db,
-    { ...scope, branchId: transfer.fromBranchId },
-    source.id,
-    line.sourceStockLocationId,
+    scope,
+    transfer.fromBranchId,
+    line,
     input.receivedUnits,
-    source.unitsPerPack,
-    'IN_TRANSIT'
+    `${input.idempotencyKeyPrefix}:transit-break-pack`
   );
-  const a = arrangementFor(input.receivedUnits, source.unitsPerPack);
   await db.pharmacyStockMovement.create({
     data: {
       organizationId: scope.organizationId,
@@ -1305,10 +1516,11 @@ export async function receiveTransferLine(
       inventoryLotId: source.id,
       stockLocationId: line.sourceStockLocationId,
       kind: 'TRANSFER_OUT',
+      reason: transferLineTransitReason(line.id),
       disposition: 'IN_TRANSIT',
       quantityUnits: -input.receivedUnits,
-      sealedPackDelta: -out.sealedPacks,
-      looseUnitDelta: -out.looseUnits,
+      sealedPackDelta: -a.sealedPacks,
+      looseUnitDelta: -a.looseUnits,
       actorId: scope.actorId,
       idempotencyKey: `${input.idempotencyKeyPrefix}:transit-out`,
     },
@@ -1354,23 +1566,138 @@ export async function receiveTransferLine(
     where: { id: line.id },
     data: { receivedUnits: { increment: input.receivedUnits } },
   });
-  const totalReceived =
-    transfer.lines.reduce((n, one) => n + one.receivedUnits, 0) + input.receivedUnits;
-  const totalExpected = transfer.lines.reduce((n, one) => n + one.quantityUnits, 0);
-  return db.pharmacyInterbranchTransfer.update({
+}
+
+type VarianceReceiptInput = {
+  transferId: string;
+  lines: ReadonlyArray<{ lineId: string; receivedUnits: number }>;
+  variance?: { reason: string; witnessId: string; witnessPin: string; evidenceRef: string };
+  idempotencyKeyPrefix: string;
+};
+
+/**
+ * The closing receipt of a transfer. Every open line is answered with what
+ * physically arrived; what did not is written off out of IN_TRANSIT at the
+ * source branch, where dispatch left it. The transfer then closes RECEIVED, so
+ * the line-by-line receipt path can never draw written-off units back out of
+ * transit. Runs inside the caller's transaction.
+ */
+export async function receiveTransferWithVariance(
+  db: ScopedDb,
+  scope: LedgerScope,
+  input: VarianceReceiptInput
+) {
+  const transfer = await lockReceivingTransfer(db, scope, input.transferId);
+  if (!RECEIVABLE_TRANSFER_STATUSES.includes(transfer.status))
+    throw new PharmacyInventoryError('INVALID_STATE');
+
+  const answered = new Map(input.lines.map((line) => [line.lineId, line.receivedUnits]));
+  if (answered.size !== input.lines.length) throw new PharmacyInventoryError('INVALID_UNITS');
+  for (const [lineId, units] of answered) {
+    const line = transfer.lines.find((one) => one.id === lineId);
+    if (!line) throw new PharmacyInventoryError('CROSS_BRANCH_REFERENCE');
+    if (
+      !Number.isSafeInteger(units) ||
+      units < 0 ||
+      units > line.quantityUnits - line.receivedUnits
+    )
+      throw new PharmacyInventoryError('INVALID_UNITS');
+  }
+  const open = transfer.lines.filter((line) => line.receivedUnits < line.quantityUnits);
+  // A closing receipt answers every open line; silence is not a count.
+  if (open.some((line) => !answered.has(line.id)))
+    throw new PharmacyInventoryError('INVALID_UNITS');
+
+  // DEV-628: a shortfall is a stock loss, so it takes the same two-person
+  // control as a write-off: a witness assigned to this branch, confirming with
+  // their own PIN (or a solo owner/pharmacist's own fresh PIN). DEV-825: the
+  // shortfall is known from the answers alone, so the witness credential (a
+  // document-class lock) is taken before any stock row (stock-lock-order.ts).
+  const short = open.some(
+    (line) => line.quantityUnits - line.receivedUnits > answered.get(line.id)!
+  );
+  let witness: Awaited<ReturnType<typeof authorizeWriteOffWitness>> | null = null;
+  if (short) {
+    if (!input.variance) throw new PharmacyInventoryError('COAUTH_REQUIRED');
+    witness = await authorizeWriteOffWitness(db, scope, input.variance);
+  }
+
+  // DEV-825: lock every IN_TRANSIT balance this receipt writes, in the global
+  // key order (stock-lock-order.ts), before reading or writing any line.
+  await lockStockBalances(
+    db,
+    { organizationId: scope.organizationId, branchId: transfer.fromBranchId },
+    open.map((line) => ({
+      inventoryLotId: line.sourceLotId,
+      stockLocationId: line.sourceStockLocationId,
+      disposition: 'IN_TRANSIT',
+    }))
+  );
+  const postedVariances = [];
+  for (const line of open) {
+    const receivedUnits = answered.get(line.id)!;
+    const varianceUnits = line.quantityUnits - line.receivedUnits - receivedUnits;
+    if (receivedUnits > 0) {
+      await receiveLockedTransferLine(db, scope, transfer, line, {
+        receivedUnits,
+        idempotencyKeyPrefix: `${input.idempotencyKeyPrefix}:${line.id}`,
+      });
+    }
+    if (!varianceUnits) continue;
+    const evidence = input.variance!;
+    // Read after the receipt so the loss takes only what this shipment still owns.
+    const variance = await removeTransitPackaging(
+      db,
+      scope,
+      transfer.fromBranchId,
+      line,
+      varianceUnits,
+      `${input.idempotencyKeyPrefix}:${line.id}:variance-break-pack`
+    );
+    const movement = await db.pharmacyStockMovement.create({
+      data: {
+        organizationId: scope.organizationId,
+        branchId: transfer.fromBranchId,
+        inventoryLotId: line.sourceLotId,
+        stockLocationId: line.sourceStockLocationId,
+        kind: 'WRITE_OFF',
+        disposition: 'IN_TRANSIT',
+        quantityUnits: -varianceUnits,
+        sealedPackDelta: -variance.sealedPacks,
+        looseUnitDelta: -variance.looseUnits,
+        actorId: scope.actorId,
+        reason: `Transfer ${transfer.id} receipt variance: ${evidence.reason}`,
+        idempotencyKey: transferVarianceKey(transfer.id, line.id),
+      },
+    });
+    // FIN-01: the missing units' value leaves transit as a loss in the same
+    // transaction, or a short-closed transfer keeps a phantom transit asset.
+    await postInterbranchTransferLossEntry(db, scope, {
+      transferLineId: line.id,
+      stockMovementId: movement.id,
+      at: movement.occurredAt,
+    });
+    const custody = await db.pharmacyCustodyRecord.create({
+      data: {
+        organizationId: scope.organizationId,
+        branchId: transfer.fromBranchId,
+        movementId: movement.id,
+        actorId: scope.actorId,
+        witnessId: evidence.witnessId,
+        reason: evidence.reason,
+        evidenceRef: evidence.evidenceRef,
+      },
+    });
+    await recordWriteOffWitnessEvidence(db, scope, witness!, movement.id);
+    postedVariances.push({ lineId: line.id, units: varianceUnits, movement, custody });
+  }
+
+  const closed = await db.pharmacyInterbranchTransfer.update({
     where: { id: transfer.id },
-    data: {
-      status:
-        totalReceived === totalExpected
-          ? 'RECEIVED'
-          : input.receivedUnits + line.receivedUnits === line.quantityUnits
-            ? 'PARTIALLY_RECEIVED'
-            : 'EXCEPTION',
-      receivedAt: totalReceived === totalExpected ? new Date() : null,
-      // DEV-908: the receiving side names who closed the receipt.
-      receivedById: totalReceived === totalExpected ? scope.actorId : null,
-    },
+    // DEV-908: the receiving side names who closed the receipt.
+    data: { status: 'RECEIVED', receivedAt: new Date(), receivedById: scope.actorId },
   });
+  return { transfer: closed, variances: postedVariances };
 }
 
 export async function createRecall(
