@@ -4,7 +4,6 @@ import type { LanguageModelV3CallOptions, LanguageModelV3StreamPart } from '@ai-
 import { convertArrayToReadableStream } from 'ai/test';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createAIModel } from '@/lib/ai/provider';
-import { LANGUAGE_REJECTED_TEXT } from '@/lib/ai/grounding';
 import { __setRouterDependenciesForTests } from '@/lib/ai/router';
 import { generateGrowthRecommendations } from '@/lib/ai/growth-recommendations';
 import { candidates, profiles, type CaseId } from '../scripts/assistant-benchmark-budget';
@@ -179,15 +178,7 @@ it('runs each synthetic case through both candidate configurations with identica
     for (const scenario of benchmarkCases) {
       const prompts: string[] = [];
       const { row, error, tokens } = await measure(scenario, modelId, prompts);
-      // The current resolver reads “Roman Urdu mein” as an explicit request
-      // for Urdu script. The guarded Latin reply fails the original task.
-      if (scenario.id === 'report-roman-ur') {
-        expect(error).toBeInstanceOf(ReportLanguageRejected);
-        expect(error).toMatchObject({ message: LANGUAGE_REJECTED_TEXT.ur });
-        expect(row.passed).toBe(false);
-      } else {
-        expect.soft(error, modelId + ' ' + scenario.id).toBeUndefined();
-      }
+      expect.soft(error, modelId + ' ' + scenario.id).toBeUndefined();
       expect.soft(row.answerer).toEqual({ provider: 'openai', modelId });
       expect.soft(tokens).toBeGreaterThan(0);
       if (baseline.has(row.id)) expect(prompts).toEqual(baseline.get(row.id));
@@ -205,7 +196,7 @@ it('runs each synthetic case through both candidate configurations with identica
       );
     }
     expect(summarizeCases(rows)).toMatchObject({
-      successes: 11,
+      successes: 12,
       total: 12,
       fallbackRate: 0,
       costPerSuccessUsd: 0,

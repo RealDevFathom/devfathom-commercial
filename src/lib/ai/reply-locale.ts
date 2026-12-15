@@ -26,6 +26,13 @@ export function resolveReplyLocale(
   const text = latestUserText?.trim() ?? '';
   if (/\b(?:in english|english (?:please|only))\b|انگریزی میں|انگلش میں/iu.test(text))
     return { locale: 'en', workspaceDefault: false };
+  // The Latin mode covers Roman Urdu. Match a language instruction before
+  // the shorter "Urdu mein" rule, leaving bare mentions to the usual fallback.
+  if (
+    /\b(?:in\s+roman\s+urdu|roman\s+urdu\s+(?:please|only|mein|main))\b/iu.test(text) ||
+    /(?:\broman\s+urdu|رومن\s+اردو)\s+میں/iu.test(text)
+  )
+    return { locale: 'en', workspaceDefault: false };
   if (/\b(?:in urdu|urdu (?:please|only|mein|main))\b|اردو میں/iu.test(text))
     return { locale: 'ur', workspaceDefault: false };
   if (detectReplyLocale(latestUserText) === 'ur') return { locale: 'ur', workspaceDefault: false };
