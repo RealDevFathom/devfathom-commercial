@@ -4,8 +4,13 @@ import { lockCustomerConsent } from '@/lib/pharmacy/consent-writer';
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { WahaDeferredClaimLost, WahaHold, WahaOptedOut, WahaStaleDelivery } from './waha-hold';
+import { smsLanguage } from '../sms/messages';
 import { SmsProviderError } from '../sms/provider';
-import { WhatsAppProviderError, type WhatsAppSendResult } from './provider';
+import {
+  WhatsAppProviderError,
+  type WhatsAppSendResult,
+  type WhatsAppTemplateLanguage,
+} from './provider';
 
 // PENDING alone is ambiguous (a crashed sender, an old row, an unknown outcome). Only a fresh,
 // unattempted reservation carries this marker. It is consumed by a committed compare-and-set
@@ -191,15 +196,16 @@ async function takeSendAuthority(entry: MessageLogEntry, logId: string): Promise
 }
 
 /**
- * Records an opt-out for a row this caller already holds the send authority for. Conditional on
+ * Records suppression for a row this caller already holds the send authority for. Conditional on
  * the row still being in the "outcome unknown" state that authority set, so it can never
  * overwrite a row someone else has since moved on (for example to SENT).
  */
-async function ignoreOptedOut(
+async function suppressBeforeSend(
   db: ScopedDb,
   entry: MessageLogEntry,
   logId: string,
-  deferred: boolean
+  deferred: boolean,
+  reason: 'OPTED_OUT_BEFORE_SEND' | 'LANGUAGE_CHANGED_BEFORE_SEND'
 ) {
   await db.pharmacyMessageLog.updateMany({
     where: {
@@ -208,14 +214,21 @@ async function ignoreOptedOut(
       status: deferred ? 'DEFERRED' : 'PENDING',
       error: UNKNOWN_PROVIDER_OUTCOME,
     },
-    data: { status: 'IGNORED', error: 'OPTED_OUT_BEFORE_SEND' },
+    data: {
+      status: reason === 'OPTED_OUT_BEFORE_SEND' ? 'IGNORED' : 'CANCELLED_STALE',
+      error: reason,
+    },
   });
 }
+
+type ImmediateSendOutcome = SendOutcome | 'OPTED_OUT' | 'LANGUAGE_CHANGED';
 
 /**
  * Reservation has already committed with its eligibility checks. Every caller claims the row in
  * the same request, so a row claimed by an earlier release (PENDING, no marker) is never passed
  * here and keeps its earlier behaviour: its dedupe key stays taken and nothing resends it.
+ * Pass the language used to prepare an immediate Khata reminder separately from the persisted
+ * claim. A queued WAHA retry instead renders fresh wording under the customer lock.
  */
 export function sendClaimedMessage(
   entry: MessageLogEntry,
@@ -228,17 +241,25 @@ export function sendClaimedMessage(
   send: () => Promise<WhatsAppSendResult>,
   reportOptOut: boolean
 ): Promise<SendOutcome | 'OPTED_OUT'>;
+export function sendClaimedMessage(
+  entry: MessageLogEntry,
+  logId: string,
+  send: () => Promise<WhatsAppSendResult>,
+  reportOptOut: boolean,
+  expectedKhataLanguage: WhatsAppTemplateLanguage | undefined
+): Promise<ImmediateSendOutcome>;
 export async function sendClaimedMessage(
   entry: MessageLogEntry,
   logId: string,
   send: () => Promise<WhatsAppSendResult>,
-  reportOptOut = false
-): Promise<SendOutcome | 'OPTED_OUT'> {
+  reportOptOut = false,
+  expectedKhataLanguage?: WhatsAppTemplateLanguage
+): Promise<ImmediateSendOutcome> {
   // Taken and committed on its own connection BEFORE the consent transaction opens, so no
   // transaction ever holds a connection while waiting for a second one from the pool, and a
   // late caller can never touch a row someone else already moved on.
   if (!(await takeSendAuthority(entry, logId))) return 'DUPLICATE';
-  return sendWithConsent(entry, logId, send, reportOptOut);
+  return sendWithConsent(entry, logId, send, reportOptOut, false, expectedKhataLanguage);
 }
 
 /** A deferred attempt has its own single-use lease, distinct from an initial claim.
@@ -266,25 +287,49 @@ export async function sendLeasedWahaMessage(
   return sendWithConsent(entry, logId, send, true, true);
 }
 
+type ConsentSendArgs = [
+  entry: MessageLogEntry,
+  logId: string,
+  send: () => Promise<WhatsAppSendResult>,
+  reportOptOut: boolean,
+];
+function sendWithConsent(
+  ...args: [...ConsentSendArgs, deferred: true]
+): Promise<SendOutcome | 'OPTED_OUT'>;
+function sendWithConsent(
+  ...args: [
+    ...ConsentSendArgs,
+    deferred: false,
+    expectedKhataLanguage: WhatsAppTemplateLanguage | undefined,
+  ]
+): Promise<ImmediateSendOutcome>;
 async function sendWithConsent(
   entry: MessageLogEntry,
   logId: string,
   send: () => Promise<WhatsAppSendResult>,
   reportOptOut: boolean,
-  deferred = false
-): Promise<SendOutcome | 'OPTED_OUT'> {
+  deferred: boolean,
+  expectedKhataLanguage?: WhatsAppTemplateLanguage
+): Promise<ImmediateSendOutcome> {
+  const checkLanguage = entry.kind === 'KHATA_REMINDER' && expectedKhataLanguage !== undefined;
   // SMS utility sends recheck the customer's SMS reminder consent under the
   // same patient-then-customer lock STOP takes, so a STOP that commits after
   // the claim still wins. STOP acknowledgements must still send.
   if (entry.channel === 'SMS' && entry.kind !== 'CONSENT_ACK') {
     return withTenantDb(entry.organizationId, async (db) => {
       let eligible = false;
+      let preferredLanguage: string | undefined;
       if (entry.customerId) {
         await lockCustomerConsent(db, entry.organizationId, entry.customerId);
         const customer = await db.pharmacyCustomer.findFirst({
           where: { organizationId: entry.organizationId, id: entry.customerId },
-          select: { active: true, patientId: true },
+          select: {
+            active: true,
+            patientId: true,
+            ...(checkLanguage && { preferredLanguage: true }),
+          },
         });
+        preferredLanguage = customer?.preferredLanguage;
         const consent = customer
           ? await db.patientConsent.findFirst({
               where: {
@@ -300,8 +345,12 @@ async function sendWithConsent(
         eligible = Boolean(customer?.active && consent?.granted && !consent.revokedAt);
       }
       if (!eligible) {
-        await ignoreOptedOut(db, entry, logId, deferred);
+        await suppressBeforeSend(db, entry, logId, deferred, 'OPTED_OUT_BEFORE_SEND');
         return reportOptOut ? 'OPTED_OUT' : 'PREPARED';
+      }
+      if (checkLanguage && smsLanguage(preferredLanguage) !== expectedKhataLanguage) {
+        await suppressBeforeSend(db, entry, logId, deferred, 'LANGUAGE_CHANGED_BEFORE_SEND');
+        return 'LANGUAGE_CHANGED';
       }
       return sendAndRecord(db, entry, logId, send, reportOptOut);
     });
@@ -320,12 +369,20 @@ async function sendWithConsent(
         await lockCustomerConsent(db, entry.organizationId, entry.customerId);
         customer = await db.pharmacyCustomer.findFirst({
           where: { organizationId: entry.organizationId, id: entry.customerId },
-          select: { active: true, whatsappOptIn: true },
+          select: {
+            active: true,
+            whatsappOptIn: true,
+            ...(checkLanguage && { preferredLanguage: true }),
+          },
         });
       }
       if (!customer?.active || customer.whatsappOptIn !== true) {
-        await ignoreOptedOut(db, entry, logId, deferred);
+        await suppressBeforeSend(db, entry, logId, deferred, 'OPTED_OUT_BEFORE_SEND');
         return reportOptOut ? 'OPTED_OUT' : 'PREPARED';
+      }
+      if (checkLanguage && customer.preferredLanguage !== expectedKhataLanguage) {
+        await suppressBeforeSend(db, entry, logId, deferred, 'LANGUAGE_CHANGED_BEFORE_SEND');
+        return 'LANGUAGE_CHANGED';
       }
       return sendAndRecord(db, entry, logId, send, reportOptOut);
     });

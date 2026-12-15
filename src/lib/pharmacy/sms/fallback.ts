@@ -126,11 +126,13 @@ export async function sendUtilitySmsFallback(
       },
       aliases
     );
+    const language = smsLanguage(customer.preferredLanguage);
     return {
       logId,
       to,
       patientId: customer.patientId,
-      body: utilitySmsBody(request.content, smsLanguage(customer.preferredLanguage)),
+      language,
+      body: utilitySmsBody(request.content, language),
     };
   });
   if (!claim) return null;
@@ -150,9 +152,12 @@ export async function sendUtilitySmsFallback(
       dueDate: request.dueDate ?? null,
     },
     claim.logId,
-    () => provider.send({ to: claim.to, body: claim.body })
+    () => provider.send({ to: claim.to, body: claim.body }),
+    false,
+    request.content.kind === 'KHATA_REMINDER' ? claim.language : undefined
   );
-  return outcome === 'DEFERRED' ? null : outcome;
+  if (outcome === 'LANGUAGE_CHANGED') return 'FAILED';
+  return outcome === 'DEFERRED' || outcome === 'OPTED_OUT' ? null : outcome;
 }
 
 export function tallySms(
