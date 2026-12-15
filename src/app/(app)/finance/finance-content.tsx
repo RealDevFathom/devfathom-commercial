@@ -3,7 +3,7 @@
 import { browserUuid } from '@/lib/browser-uuid';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { memo, useCallback, useMemo, useState } from 'react';
+import { memo, useCallback, useId, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import {
   DollarSign,
@@ -228,6 +228,7 @@ function TransactionsTab({
 }) {
   const utils = trpc.useUtils();
   const [showAdd, setShowAdd] = useState(false);
+  const addTransactionTrigger = useRef<HTMLButtonElement>(null);
   const timeZone = useWorkspaceTimeZone();
   const [filter, setFilter] = useState<'ALL' | 'INCOME' | 'EXPENSE'>('ALL');
 
@@ -302,6 +303,7 @@ function TransactionsTab({
             Export CSV
           </button>
           <button
+            ref={addTransactionTrigger}
             onClick={() => setShowAdd(true)}
             className="flex items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground transition-all hover:bg-primary-hover active:scale-[0.98]"
           >
@@ -311,7 +313,15 @@ function TransactionsTab({
         </div>
       </div>
 
-      {showAdd && <AddTransactionForm onClose={() => setShowAdd(false)} />}
+      {showAdd && (
+        <AddTransactionForm
+          onDismiss={() => {
+            setShowAdd(false);
+            addTransactionTrigger.current?.focus();
+          }}
+          onSaved={() => setShowAdd(false)}
+        />
+      )}
 
       <Card className="border-border/60">
         <CardContent className="p-0">
@@ -349,6 +359,7 @@ const TransactionRow = memo(function TransactionRow({
   t: TransactionData;
   onInvalidate: () => void;
 }) {
+  const dateId = useId();
   const [isEditing, setIsEditing] = useState(false);
   const timeZone = useWorkspaceTimeZone();
   const [eDesc, setEDesc] = useState('');
@@ -389,7 +400,11 @@ const TransactionRow = memo(function TransactionRow({
             />
           </div>
           <div>
+            <label htmlFor={dateId} className="sr-only">
+              Date
+            </label>
             <input
+              id={dateId}
               type="date"
               value={eDate}
               onChange={(e) => setEDate(e.target.value)}
@@ -400,6 +415,7 @@ const TransactionRow = memo(function TransactionRow({
         {t.type === 'EXPENSE' && (
           <div className="mt-2">
             <StudioSelect
+              aria-label="Category"
               value={eCategory}
               onChange={(e) => setECategory(e.target.value)}
               className="rounded-lg border border-border bg-background px-2 py-1 text-xs text-foreground focus:border-primary focus:outline-none"
@@ -495,8 +511,9 @@ const TransactionRow = memo(function TransactionRow({
             <Pencil className="h-3.5 w-3.5" />
           </button>
           <button
+            aria-label={`Delete transaction: ${t.description}`}
             onClick={() => deleteTransaction.mutate({ id: t.id })}
-            className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground/0 group-hover:text-muted-foreground hover:!text-red-500 hover:!bg-red-500/10 transition-all shrink-0"
+            className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground/0 group-hover:text-muted-foreground focus-visible:text-destructive hover:!text-red-500 hover:!bg-red-500/10 transition-all shrink-0"
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
@@ -513,7 +530,14 @@ const MAX_MONEY = 9_999_999_999.99;
 /* ============================================
    Add Transaction Form
    ============================================ */
-function AddTransactionForm({ onClose }: { onClose: () => void }) {
+function AddTransactionForm({
+  onDismiss,
+  onSaved,
+}: {
+  onDismiss: () => void;
+  onSaved: () => void;
+}) {
+  const fieldId = useId();
   const timeZone = useWorkspaceTimeZone();
   const utils = trpc.useUtils();
   const { data: projects } = trpc.projects.getAll.useQuery();
@@ -523,7 +547,7 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
     onSuccess: () => {
       utils.finance.getTransactions.invalidate();
       utils.finance.getFinancialSummary.invalidate();
-      onClose();
+      onSaved();
     },
   });
 
@@ -558,7 +582,11 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
       <CardContent className="p-5 space-y-4">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold text-foreground">New Transaction</h3>
-          <button onClick={onClose} className="text-muted-foreground hover:text-foreground">
+          <button
+            aria-label="Close new transaction"
+            onClick={onDismiss}
+            className="text-muted-foreground hover:text-foreground"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -585,8 +613,14 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Amount *</label>
+            <label
+              htmlFor={`${fieldId}-amount`}
+              className="block text-xs font-medium text-foreground mb-1"
+            >
+              Amount *
+            </label>
             <input
+              id={`${fieldId}-amount`}
               type="number"
               step="0.01"
               min="0"
@@ -606,8 +640,14 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
             )}
           </div>
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Date</label>
+            <label
+              htmlFor={`${fieldId}-date`}
+              className="block text-xs font-medium text-foreground mb-1"
+            >
+              Date
+            </label>
             <input
+              id={`${fieldId}-date`}
               type="date"
               value={date}
               onChange={(e) => setDate(e.target.value)}
@@ -617,8 +657,14 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-foreground mb-1">Description *</label>
+          <label
+            htmlFor={`${fieldId}-description`}
+            className="block text-xs font-medium text-foreground mb-1"
+          >
+            Description *
+          </label>
           <input
+            id={`${fieldId}-description`}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="Payment for..."
@@ -629,8 +675,14 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {type === 'EXPENSE' && (
             <div>
-              <label className="block text-xs font-medium text-foreground mb-1">Category</label>
+              <label
+                htmlFor={`${fieldId}-category`}
+                className="block text-xs font-medium text-foreground mb-1"
+              >
+                Category
+              </label>
               <StudioSelect
+                id={`${fieldId}-category`}
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
                 className="w-full rounded-xl border border-border bg-background px-2 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -645,8 +697,14 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
             </div>
           )}
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Project</label>
+            <label
+              htmlFor={`${fieldId}-project`}
+              className="block text-xs font-medium text-foreground mb-1"
+            >
+              Project
+            </label>
             <StudioSelect
+              id={`${fieldId}-project`}
               value={projectId}
               onChange={(e) => setProjectId(e.target.value)}
               className="w-full rounded-xl border border-border bg-background px-2 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -660,8 +718,14 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
             </StudioSelect>
           </div>
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Client</label>
+            <label
+              htmlFor={`${fieldId}-client`}
+              className="block text-xs font-medium text-foreground mb-1"
+            >
+              Client
+            </label>
             <StudioSelect
+              id={`${fieldId}-client`}
               value={clientId}
               onChange={(e) => setClientId(e.target.value)}
               className="w-full rounded-xl border border-border bg-background px-2 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -682,7 +746,7 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
 
         <div className="flex justify-end gap-2 pt-1">
           <button
-            onClick={onClose}
+            onClick={onDismiss}
             className="rounded-xl px-4 py-2 text-xs font-medium text-muted-foreground hover:text-foreground"
           >
             Cancel
@@ -713,6 +777,7 @@ function AddTransactionForm({ onClose }: { onClose: () => void }) {
    Recurring Expenses Tab
    ============================================ */
 function RecurringTab() {
+  const fieldId = useId();
   const timeZone = useWorkspaceTimeZone();
   const utils = trpc.useUtils();
   // Query lives here so it only fires when the Recurring tab mounts.
@@ -866,6 +931,7 @@ function RecurringTab() {
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-foreground">New Recurring Expense</h3>
               <button
+                aria-label="Close new recurring expense"
                 onClick={() => setShowAdd(false)}
                 className="text-muted-foreground hover:text-foreground"
               >
@@ -874,8 +940,14 @@ function RecurringTab() {
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Name *</label>
+                <label
+                  htmlFor={`${fieldId}-name`}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Name *
+                </label>
                 <input
+                  id={`${fieldId}-name`}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="e.g. AWS Cloud Services"
@@ -883,8 +955,14 @@ function RecurringTab() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Vendor</label>
+                <label
+                  htmlFor={`${fieldId}-vendor`}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Vendor
+                </label>
                 <input
+                  id={`${fieldId}-vendor`}
                   value={vendorName}
                   onChange={(e) => setVendorName(e.target.value)}
                   placeholder="e.g. Amazon"
@@ -894,8 +972,14 @@ function RecurringTab() {
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Amount *</label>
+                <label
+                  htmlFor={`${fieldId}-amount`}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Amount *
+                </label>
                 <input
+                  id={`${fieldId}-amount`}
                   type="number"
                   step="0.01"
                   value={amount}
@@ -905,8 +989,14 @@ function RecurringTab() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Category</label>
+                <label
+                  htmlFor={`${fieldId}-category`}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Category
+                </label>
                 <StudioSelect
+                  id={`${fieldId}-category`}
                   value={category}
                   onChange={(e) => setCategory(e.target.value)}
                   className="w-full rounded-xl border border-border bg-background px-2 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -919,8 +1009,14 @@ function RecurringTab() {
                 </StudioSelect>
               </div>
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Interval</label>
+                <label
+                  htmlFor={`${fieldId}-interval`}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Interval
+                </label>
                 <StudioSelect
+                  id={`${fieldId}-interval`}
                   value={interval}
                   onChange={(e) => setInterval(e.target.value)}
                   className="w-full rounded-xl border border-border bg-background px-2 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -931,8 +1027,14 @@ function RecurringTab() {
                 </StudioSelect>
               </div>
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Next Due *</label>
+                <label
+                  htmlFor={`${fieldId}-next-due`}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Next Due *
+                </label>
                 <input
+                  id={`${fieldId}-next-due`}
                   type="date"
                   value={nextDueDate}
                   onChange={(e) => setNextDueDate(e.target.value)}
@@ -1128,7 +1230,7 @@ function InvoicePaymentsPanel() {
         </div>
 
         {overdueMsg && (
-          <p className="border-b border-border/60 bg-amber-500/10 px-6 py-2.5 text-xs text-amber-600 dark:text-amber-400">
+          <p className="border-b border-border/60 bg-warning/10 px-6 py-2.5 text-xs text-warning">
             {overdueMsg}
           </p>
         )}
@@ -1192,10 +1294,10 @@ const InvoicePaymentRow = memo(function InvoicePaymentRow({
           className={cn(
             'inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium',
             isOverdue
-              ? 'bg-red-500/10 text-red-500'
+              ? 'bg-destructive/10 text-destructive'
               : isPaid
-                ? 'bg-emerald-500/10 text-emerald-500'
-                : 'bg-blue-500/10 text-blue-500'
+                ? 'bg-success/10 text-success'
+                : 'bg-muted text-foreground'
           )}
         >
           {isOverdue && <AlertTriangle className="h-3 w-3" />}
@@ -1208,7 +1310,7 @@ const InvoicePaymentRow = memo(function InvoicePaymentRow({
           <p
             className={cn(
               'text-sm font-semibold tabular-nums',
-              fullyPaid ? 'text-emerald-500' : isOverdue ? 'text-red-500' : 'text-foreground'
+              fullyPaid ? 'text-success' : isOverdue ? 'text-destructive' : 'text-foreground'
             )}
           >
             {fullyPaid ? 'Paid in full' : `${moneyLabel(inv.balance, inv.currency)} due`}
@@ -1272,9 +1374,9 @@ function PaymentStat({
         className={cn(
           'mt-0.5 text-sm font-semibold tabular-nums',
           tone === 'emerald'
-            ? 'text-emerald-500'
+            ? 'text-success'
             : tone === 'red'
-              ? 'text-red-500'
+              ? 'text-destructive'
               : 'text-foreground'
         )}
       >
@@ -1289,8 +1391,8 @@ function PaymentLine({ p, onInvalidate }: { p: PaymentItem; onInvalidate: () => 
   const deletePayment = trpc.finance.deletePayment.useMutation({ onSuccess: onInvalidate });
   return (
     <div className="group flex items-center gap-3 rounded-lg border border-border/60 bg-background px-3 py-2">
-      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10">
-        <ArrowDownLeft className="h-3.5 w-3.5 text-emerald-500" />
+      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-success/10">
+        <ArrowDownLeft className="h-3.5 w-3.5 text-success" />
       </div>
       <div className="min-w-0 flex-1">
         <p className="text-sm font-medium text-foreground tabular-nums">
@@ -1307,7 +1409,7 @@ function PaymentLine({ p, onInvalidate }: { p: PaymentItem; onInvalidate: () => 
       <button
         onClick={() => deletePayment.mutate({ id: p.id })}
         disabled={deletePayment.isPending}
-        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/0 transition-all hover:!bg-red-500/10 hover:!text-red-500 group-hover:text-muted-foreground disabled:opacity-50"
+        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
         title="Delete payment"
       >
         {deletePayment.isPending ? (
@@ -1334,6 +1436,7 @@ function AddPaymentForm({
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState('');
   const [note, setNote] = useState('');
+  const fieldId = useId();
   const timeZone = useWorkspaceTimeZone();
   const [paidAt, setPaidAt] = useState(() => workspaceToday(timeZone));
   // One key per payment attempt: resending an unchanged form (a retry after a lost
@@ -1381,10 +1484,14 @@ function AddPaymentForm({
       </div>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <div>
-          <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
+          <label
+            htmlFor={`${fieldId}-amount`}
+            className="mb-1 block text-[11px] font-medium text-muted-foreground"
+          >
             Amount ({currency}) *
           </label>
           <input
+            id={`${fieldId}-amount`}
             type="number"
             step="0.01"
             min="0"
@@ -1395,14 +1502,20 @@ function AddPaymentForm({
             className={cn(
               'w-full rounded-lg border bg-background px-2.5 py-1.5 text-right text-sm text-foreground focus:outline-none focus:ring-2',
               overpay
-                ? 'border-red-500 focus:border-red-500 focus:ring-red-500/20'
+                ? 'border-destructive focus:border-destructive focus:ring-destructive/20'
                 : 'border-border focus:border-primary focus:ring-primary/20'
             )}
           />
         </div>
         <div>
-          <label className="mb-1 block text-[11px] font-medium text-muted-foreground">Method</label>
+          <label
+            htmlFor={`${fieldId}-method`}
+            className="mb-1 block text-[11px] font-medium text-muted-foreground"
+          >
+            Method
+          </label>
           <input
+            id={`${fieldId}-method`}
             value={method}
             onChange={(e) => edit(setMethod)(e.target.value)}
             placeholder="Bank transfer"
@@ -1410,8 +1523,14 @@ function AddPaymentForm({
           />
         </div>
         <div>
-          <label className="mb-1 block text-[11px] font-medium text-muted-foreground">Date</label>
+          <label
+            htmlFor={`${fieldId}-date`}
+            className="mb-1 block text-[11px] font-medium text-muted-foreground"
+          >
+            Date
+          </label>
           <input
+            id={`${fieldId}-date`}
             type="date"
             value={paidAt}
             onChange={(e) => edit(setPaidAt)(e.target.value)}
@@ -1441,12 +1560,12 @@ function AddPaymentForm({
         <p className="mt-1.5 text-xs text-destructive">Enter the amount in whole cents.</p>
       )}
       {overpay && (
-        <p className="mt-1.5 text-xs text-red-500">
+        <p className="mt-1.5 text-xs text-destructive">
           Amount exceeds the {moneyLabel(balance, currency)} balance.
         </p>
       )}
       {addPayment.error && (
-        <p className="mt-1.5 text-xs text-red-500">{addPayment.error.message}</p>
+        <p className="mt-1.5 text-xs text-destructive">{addPayment.error.message}</p>
       )}
     </div>
   );
