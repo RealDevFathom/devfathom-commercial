@@ -8,7 +8,7 @@
  * and the append-only hold entries back. Skipped unless TEST_DATABASE_URL names that role on
  * a migrated disposable database.
  */
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -130,7 +130,13 @@ function tag(label: string) {
 type Stock = { lotId: string; locationId: string };
 
 /** A private medicine, shelf and received lot of `units`, expiring in `days`. */
-async function stock(label: string, units: number, days = 60, branchId = ids.branchA) {
+async function stock(
+  label: string,
+  units: number,
+  days = 60,
+  branchId = ids.branchA,
+  unitCostMinor = 1200
+) {
   return withTenantDb(ids.orgA, async (db): Promise<Stock> => {
     const medicine = await db.medicine.create({
       data: {
@@ -181,7 +187,7 @@ async function stock(label: string, units: number, days = 60, branchId = ids.bra
         unitsPerPack: 1,
         supplierName: 'Distributor Ltd',
         supplierInvoiceRef: `INV-${tag(label)}`,
-        unitCostMinor: 1200,
+        unitCostMinor,
         printedMrpMinor: 2000,
         receivedExpiresAt: expiresAt,
         receivedExpiryPrecision: 'DAY',
@@ -768,6 +774,91 @@ describeIfDatabase('DEV-1052 only safety staff release a safety quarantine', () 
     ]);
     await act(clerk, (api) => api.releaseQuarantinedPart(release(held, 3)));
     expect(await units(held)).toEqual({ saleable: 8, held: 0 });
+  });
+
+  it('records witnessed disposal of free held stock without a monetary journal', async ({
+    onTestFinished,
+  }) => {
+    const { hashOperatorCredential } = await import('@/lib/restaurant/operator-credentials');
+    const { generateTotpSecret } = await import('@/lib/totp');
+    const { encryptSecret } = await import('@/lib/secret-crypto');
+    const { fixtureTotp } = await import('../../../tests/fixtures/restaurant-totp');
+    vi.stubEnv('PLATFORM_ENCRYPTION_KEY', randomBytes(32).toString('base64'));
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const secret = generateTotpSecret();
+    const pin = String(randomInt(1000, 10000));
+    const credentialHash = await hashOperatorCredential('PIN', pin);
+    await withTenantDb(ids.orgA, async (db) => {
+      await db.restaurantStaffProfile.create({
+        data: {
+          userId: ids.witness,
+          displayName: 'Disposal witness',
+          credentials: { create: { type: 'PIN', credentialHash } },
+        },
+      });
+      await db.approvalAuthenticator.create({
+        data: {
+          userId: ids.witness,
+          encryptedSecret: encryptSecret(secret),
+          enabledAt: new Date(),
+        },
+      });
+    });
+
+    const at = await stock('free-stock', 10, 60, ids.branchA, 0);
+    await inventoryHold(at, 10);
+    const input = {
+      ...position(at),
+      disposition: 'QUARANTINE' as const,
+      units: 10,
+      witnessId: ids.witness,
+      reason: 'Damaged free stock',
+      evidenceRef: 'Disposal certificate',
+      idempotencyKey: tag('disposal'),
+    };
+    const dispose = (witnessPin: string) =>
+      act(clerk, (api) => api.writeOff({ ...input, witnessPin }));
+    // This tenant requires the witness's authenticator, even for stock with no book value.
+    await expect(dispose(pin)).rejects.toMatchObject({ message: 'COAUTH_REQUIRED' });
+    expect(await units(at)).toEqual({ saleable: 0, held: 10 });
+    const code = fixtureTotp(secret);
+    const { movement, custody } = await dispose(code);
+    expect(movement).toMatchObject({
+      kind: 'WRITE_OFF',
+      disposition: 'QUARANTINE',
+      quantityUnits: -10,
+    });
+    expect(custody).toMatchObject({
+      movementId: movement.id,
+      witnessId: ids.witness,
+      evidenceRef: input.evidenceRef,
+    });
+    await expect(dispose(code)).rejects.toMatchObject({ message: 'COAUTH_REQUIRED' });
+    expect(await units(at)).toEqual({ saleable: 0, held: 0 });
+    expect((await entries(at)).at(-1)).toMatchObject({
+      origin: 'REMOVED',
+      quantityUnits: -10,
+      movementId: movement.id,
+    });
+    await withTenantDb(ids.orgA, async (db) => {
+      expect(
+        await db.pharmacyStockMovement.count({
+          where: { inventoryLotId: at.lotId, kind: 'WRITE_OFF' },
+        })
+      ).toBe(1);
+      expect(await db.pharmacyCustodyRecord.count({ where: { movementId: movement.id } })).toBe(1);
+      expect(
+        await db.financeJournalEntry.count({
+          where: { sourceKind: 'PHARMACY_STOCK_WRITE_OFF', sourceId: movement.id },
+        })
+      ).toBe(0);
+      const audit = await db.auditLog.findFirstOrThrow({
+        where: { targetId: movement.id, action: 'pharmacy.writeOffWitnessConfirmed' },
+      });
+      expect(audit.metadata).toMatchObject({ witnessId: ids.witness, pinVerified: true });
+    });
   });
 
   it('never lets a write-off turn what is left of a safety hold into an inventory hold', async () => {

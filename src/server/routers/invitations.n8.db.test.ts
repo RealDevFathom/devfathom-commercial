@@ -51,7 +51,12 @@ describe.skipIf(!databaseUrl)('N8 invitation acceptance', () => {
   const issuer = () => `${organizationId}_issuer`;
   const invitee = () => `${organizationId}_invitee`;
 
-  beforeEach(async () => {
+  beforeEach(async ({ onTestFinished }) => {
+    // Exercise host resolution even when the test runner has no deployment domain.
+    vi.stubEnv('PLATFORM_BASE_DOMAIN', 'localhost');
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     const client = new pg.Client({ connectionString: databaseUrl });
     await client.connect();
     try {
@@ -190,7 +195,12 @@ describe.skipIf(!databaseUrl)('N8 invitation acceptance', () => {
             updateMany: guard,
           };
         if (property === 'invitation')
-          return { findUnique: target.invitation.findUnique, updateMany: guard, upsert: guard };
+          return {
+            findUnique: target.invitation.findUnique,
+            create: guard,
+            updateMany: guard,
+            upsert: guard,
+          };
         return Reflect.get(target, property, receiver);
       },
     });
@@ -234,6 +244,49 @@ describe.skipIf(!databaseUrl)('N8 invitation acceptance', () => {
     const freshToken = new URL(fresh.inviteUrl).pathname.split('/').pop()!;
     await expect(caller().accept({ ...input(), token: freshToken })).resolves.toEqual({
       email: 'invitee@example.test',
+    });
+  });
+
+  it('reissues an expired mixed-case invitation only to the canonical account', async () => {
+    const db = createTenantDb(organizationId, issuer());
+    const email = 'invitee@example.test';
+    const legacy = await db.invitation.update({
+      where: { userId: invitee() },
+      data: { email: 'Invitee@EXAMPLE.test', expiresAt: new Date(0) },
+      select: { id: true },
+    });
+
+    const fresh = await admin(db).team.inviteMember({
+      name: 'Invitee',
+      email: 'INVITEE@example.test',
+      role: 'EMPLOYEE',
+      title: 'Operations',
+      department: 'OPERATIONS',
+    });
+    expect(fresh.id).toBe(invitee());
+    const emailedToken = mails
+      .find((mail) => mail.to.email === email)
+      ?.text.match(/\/invite\/([A-Za-z0-9_-]+)/)?.[1];
+    expect(emailedToken).toBeDefined();
+    expect(emailedToken).toBe(new URL(fresh.inviteUrl).pathname.split('/').pop());
+    await expect(caller().accept(input())).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: INVITATION_GENERIC_MESSAGE,
+    });
+    await expect(caller().accept({ ...input(), token: emailedToken! })).resolves.toEqual({ email });
+    expect(
+      await db.invitation.findUniqueOrThrow({
+        where: { id: legacy.id },
+        select: {
+          email: true,
+          acceptedAt: true,
+          user: { select: { id: true, organizationId: true, email: true, status: true } },
+        },
+      })
+    ).toEqual({
+      email,
+      acceptedAt: expect.any(Date),
+      user: { id: invitee(), organizationId, email, status: 'ACTIVE' },
     });
   });
 

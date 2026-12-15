@@ -5,6 +5,8 @@ import { publicRequestOrigin } from '@/lib/http-origin';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { withPlatformDb, withTenantDb } from '@/lib/tenancy/scoped-db';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
+import type { EntitlementView } from '@/lib/module-catalog';
+import { OrganizationSeatLimitError } from '@/lib/organization-seat';
 import {
   AccessChangeError,
   guardPharmacyAccessChanges,
@@ -49,7 +51,7 @@ export function scimJson(body: unknown, status = 200, headers?: HeadersInit): Re
 
 export async function withScimAuth(
   request: Request,
-  run: (ctx: ScimContext) => Promise<Response>
+  run: (ctx: ScimContext & { entitlements: EntitlementView }) => Promise<Response>
 ): Promise<Response> {
   const authorization = request.headers.get('authorization');
   if (!authorization?.startsWith('Bearer ')) {
@@ -98,12 +100,17 @@ export async function withScimAuth(
           organizationId: credential.organizationId,
           tokenId: credential.id,
           db,
+          entitlements,
         });
       },
       { timeout: 60_000 }
     );
   } catch (error) {
-    if (error instanceof AccessChangeError) {
+    if (error instanceof AccessChangeError || error instanceof OrganizationSeatLimitError) {
+      const detail =
+        error instanceof OrganizationSeatLimitError
+          ? 'The organization seat limit has been reached.'
+          : error.message;
       // DEV-1004: the refused request rolled back, its event with it. Keep the FAILED event in a
       // transaction of its own, as every other refused SCIM request keeps one. The refusal stands
       // whether or not that record can be written.
@@ -115,7 +122,7 @@ export async function withScimAuth(
             {
               ...scimRequestResource(request),
               status: 'FAILED',
-              error: error.message,
+              error: detail,
             }
           )
         );
@@ -125,7 +132,7 @@ export async function withScimAuth(
           errorName: recordError instanceof Error ? recordError.name : null,
         });
       }
-      return scimError(403, error.message);
+      return scimError(403, detail);
     }
     throw error;
   }

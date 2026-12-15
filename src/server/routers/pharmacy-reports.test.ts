@@ -168,7 +168,8 @@ import { hasModule } from '@/lib/entitlements';
 import type { TRPCContext } from '../trpc';
 import * as ownerTrading from '@/lib/pharmacy/owner-trading';
 import * as dashboardTrade from '@/lib/pharmacy/dashboard-trade';
-import { pharmacyReportsRouter } from './pharmacy-reports';
+import { PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
+import { pharmacyReportAccessDetail, pharmacyReportsRouter } from './pharmacy-reports';
 
 function context(role = 'ADMIN', audit: TRPCContext['audit'] = { detail: {} }) {
   const db = {
@@ -2583,6 +2584,78 @@ describe('OW4 owner-level report gates reach only the branches the person reache
 
 describe('visual chart read boundary', () => {
   const input = { chart: 'salesDay' as const, preset: 'today' as const };
+
+  describe('visual report role templates (#2399)', () => {
+    beforeEach(async () => {
+      // Exercise the real policy with a single assigned branch and all source modules licensed.
+      const abac = await vi.importActual<typeof import('@/lib/abac')>('@/lib/abac');
+      mocks.can.mockImplementation(abac.can);
+      vi.mocked(hasModule).mockReturnValue(true);
+      reachOnly('branch_1');
+      mocks.branchFindMany.mockResolvedValue([{ id: 'branch_1', name: 'Main' }]);
+    });
+
+    afterEach(() => {
+      mocks.can.mockReset();
+      mocks.userFindUnique.mockReset();
+    });
+
+    function employee(key: string) {
+      const template = PHARMACY_ROLE_TEMPLATES.find((role) => role.key === key)!;
+      mocks.userFindUnique.mockResolvedValue({
+        role: 'EMPLOYEE',
+        status: 'ACTIVE',
+        organization: { vertical: 'PHARMACY' },
+        organizationRole: {
+          key,
+          isSystem: template.isSystem,
+          permissions: template.capabilities.map((capability) => ({ capability, effect: 'ALLOW' })),
+        },
+        permissionOverrides: [],
+      });
+      return context('EMPLOYEE');
+    }
+
+    it.each(['cashier', 'pharmacist'])(
+      'keeps %s out of visual reports before any chart read',
+      async (key) => {
+        const ctx = employee(key);
+        await expect(pharmacyReportAccessDetail(ctx)).resolves.toEqual({
+          granted: false,
+          branches: [],
+        });
+        const api = pharmacyReportsRouter.createCaller(ctx);
+        await expect(api.catalog()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        await expect(api.visualChart(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect(mocks.branchFindMany).not.toHaveBeenCalled();
+        expect(mocks.queryRaw).not.toHaveBeenCalled();
+      }
+    );
+
+    it('admits finance to purchasing and counter reports but keeps stock ledger charts private', async () => {
+      const api = pharmacyReportsRouter.createCaller(employee('finance'));
+      await expect(api.catalog()).resolves.toMatchObject({
+        permissions: { operational: true, financial: true, owner: false },
+        visualModules: {
+          Purchasing: true,
+          Stock: false,
+          'Cash and shifts': true,
+          'Customers and credit': true,
+        },
+      });
+      await expect(api.visualChart({ ...input, chart: 'stockExpiry' })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'This report requires additional access.',
+      });
+      expect(mocks.queryRaw).not.toHaveBeenCalled();
+      mocks.queryRaw.mockResolvedValueOnce([]);
+      await expect(api.visualChart({ ...input, chart: 'purchaseSupplier' })).resolves.toMatchObject(
+        { rows: [] }
+      );
+      expect(mocks.queryRaw).toHaveBeenCalledOnce();
+    });
+  });
+
   it('refuses money and drilldown records without reports:financial', async () => {
     mocks.can.mockImplementation(async (_subject, action) => action === 'reports:operational');
     for (const selection of [{}, { bucket: '2026-11-26' }]) {

@@ -88,6 +88,9 @@ const mocks = vi.hoisted(() => ({
   tenantAuditCreate: vi.fn(),
   regulatoryProfileFindFirst: vi.fn(),
   organizationExists: vi.fn(),
+  seatLock: vi.fn(),
+  seatContracts: vi.fn(),
+  seatCount: vi.fn(),
   gateStateFindMany: vi.fn(),
   roleCount: vi.fn(),
   publicationEntryCount: vi.fn(),
@@ -118,6 +121,8 @@ function record() {
 
 const platformDb = {
   $queryRawUnsafe: mocks.organizationExists,
+  $queryRaw: mocks.seatLock,
+  platformContract: { aggregate: mocks.seatContracts },
   platformPackage: {
     findUnique: mocks.pkgFindUnique,
     create: mocks.pkgCreate,
@@ -140,6 +145,7 @@ const platformDb = {
   },
   user: {
     findUnique: mocks.userFindUnique,
+    count: mocks.seatCount,
     update: mocks.userUpdate,
     findFirst: mocks.userFindFirst,
     create: mocks.userCreate,
@@ -1903,9 +1909,11 @@ describe('pharmacy approval by a super admin (DEV-905)', () => {
   });
 });
 
-describe('organization.user tenant-configured departments', () => {
+describe('organization.user', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // Failure audits resolve any submitted organization id independently.
+    mocks.organizationExists.mockResolvedValue([]);
     // DEV-959B: the pharmacy access guard on this command runs on a real database in
     // tests/pharmacy-member-sub-roles.db.test.ts; these department checks use a non-pharmacy tenant.
     mocks.orgFindUnique.mockResolvedValue({ id: 'org_1', vertical: 'AGENCY' });
@@ -1942,13 +1950,19 @@ describe('organization.user tenant-configured departments', () => {
     async (department) => {
       mocks.departmentFindFirst.mockResolvedValue(null);
       await expect(
-        run('organization.user', { id: 'user_1', department, organizationId: 'foreign_org' })
+        run('organization.user', {
+          id: 'user_1',
+          department,
+          status: 'ACTIVE',
+          organizationId: 'foreign_org',
+        })
       ).rejects.toThrow('Invalid organization department.');
       expect(mocks.departmentFindFirst).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { organizationId: 'org_1', key: department, active: true },
         })
       );
+      expect(mocks.seatLock).not.toHaveBeenCalled();
       expect(mocks.userUpdate).not.toHaveBeenCalled();
     }
   );
@@ -1956,6 +1970,95 @@ describe('organization.user tenant-configured departments', () => {
   it('preserves department when omitted', async () => {
     await run('organization.user', { id: 'user_1', title: 'Manager' });
     expect(mocks.departmentFindFirst).not.toHaveBeenCalled();
+    expect(mocks.seatLock).not.toHaveBeenCalled();
     expect(mocks.userUpdate).toHaveBeenCalled();
+  });
+
+  describe('seat reservations', () => {
+    beforeEach(() => {
+      mocks.seatLock.mockResolvedValue([{ id: 'org_1', seatLimit: 1, platformAdmin: 'true' }]);
+      mocks.userFindFirst.mockResolvedValue({ status: 'INACTIVE' });
+      mocks.seatContracts.mockResolvedValue({ _max: { seatLimit: null } });
+      mocks.seatCount.mockResolvedValue(1);
+    });
+
+    it.each(['ACTIVE', 'ON_LEAVE', 'INVITED'])(
+      'refuses a new %s seat at capacity even when the pre-lock read was active',
+      async (status) => {
+        mocks.userFindUnique.mockResolvedValueOnce({
+          id: 'user_1',
+          organizationId: 'org_1',
+          status: 'ACTIVE',
+        });
+        await expect(run('organization.user', { id: 'user_1', status })).rejects.toMatchObject({
+          name: 'PlatformSecurityError',
+          status: 409,
+          message: 'Seat limit reached (1/1).',
+        });
+        expect(mocks.userUpdate).not.toHaveBeenCalled();
+        expect(mocks.auditCreate).toHaveBeenCalledExactlyOnceWith({
+          data: expect.objectContaining({
+            action: 'organization.user',
+            success: false,
+            error: 'Platform command transaction failed.',
+          }),
+        });
+      }
+    );
+
+    it('uses the stored tenant and its higher contract limit before activating and auditing', async () => {
+      mocks.seatContracts.mockResolvedValueOnce({ _max: { seatLimit: 2 } });
+      await run('organization.user', {
+        id: 'user_1',
+        status: 'ACTIVE',
+        organizationId: 'other_org',
+      });
+      expect(mocks.seatLock).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'org_1');
+      expect(mocks.seatLock).toHaveBeenCalledBefore(mocks.userFindFirst);
+      expect(mocks.userFindFirst).toHaveBeenCalledWith({
+        where: { id: 'user_1', organizationId: 'org_1' },
+        select: { status: true },
+      });
+      expect(mocks.seatCount).toHaveBeenCalledBefore(mocks.userUpdate);
+      expect(mocks.userUpdate).toHaveBeenCalledBefore(mocks.auditCreate);
+      expect(mocks.auditCreate).toHaveBeenCalledExactlyOnceWith({
+        data: expect.objectContaining({
+          action: 'organization.user',
+          organizationId: 'org_1',
+          targetId: 'user_1',
+          success: true,
+          after: expect.objectContaining({ status: 'ACTIVE' }),
+        }),
+      });
+    });
+
+    it('reuses the occupied invitation when activating at the limit', async () => {
+      mocks.userFindFirst.mockResolvedValueOnce({ status: 'INVITED' });
+      await run('organization.user', { id: 'user_1', status: 'ACTIVE' });
+      expect(mocks.seatLock).toHaveBeenCalledBefore(mocks.userUpdate);
+      expect(mocks.seatCount).not.toHaveBeenCalled();
+      expect(mocks.userUpdate).toHaveBeenCalledWith({
+        where: { id: 'user_1' },
+        data: { status: 'ACTIVE', tokenVersion: undefined },
+      });
+    });
+
+    it('keeps deactivation available and revokes sessions even when full', async () => {
+      await run('organization.user', { id: 'user_1', status: 'INACTIVE' });
+      expect(mocks.seatLock).not.toHaveBeenCalled();
+      expect(mocks.userUpdate).toHaveBeenCalledWith({
+        where: { id: 'user_1' },
+        data: { status: 'INACTIVE', tokenVersion: { increment: 1 } },
+      });
+    });
+
+    it('does not turn an unexpected lock failure into a seat-limit refusal', async () => {
+      const failure = new Error('Lock failed');
+      mocks.seatLock.mockRejectedValueOnce(failure);
+      await expect(run('organization.user', { id: 'user_1', status: 'ACTIVE' })).rejects.toBe(
+        failure
+      );
+      expect(mocks.userUpdate).not.toHaveBeenCalled();
+    });
   });
 });
