@@ -694,25 +694,24 @@ export interface NavSection {
 }
 
 /**
- * DEV-497: a pharmacy workspace's destinations, in a handful of task menus
- * instead of one numbered row that overflows. Each menu lists entries by href;
- * an entry the member cannot open is already filtered out, so a menu holds only
+ * Each workspace groups admitted destinations into task menus by href.
+ * An entry the member cannot open is already filtered out, so a menu holds only
  * pages the member can use, and a menu left with none is not shown.
  */
-type PharmacyMenu = Omit<NavSection, 'items'> & { hrefs: readonly string[] };
+type TaskMenu = Omit<NavSection, 'items'> & { hrefs: readonly string[] };
 
 /**
  * DEV-930: while the pharmacy is still onboarding, setup is the owner's own entry
  * in the bar, one click away. Once the pharmacy is active it moves back into
  * Settings, so an established pharmacy's bar does not grow (DEV-497 / DEV-44).
  */
-const PHARMACY_ONBOARDING_MENU: PharmacyMenu = {
+const PHARMACY_ONBOARDING_MENU: TaskMenu = {
   label: 'Onboarding',
   icon: ListChecks,
   hrefs: ['/pharmacy'],
 };
 
-const PHARMACY_MENUS: readonly PharmacyMenu[] = [
+const PHARMACY_MENUS: readonly TaskMenu[] = [
   {
     label: 'Sell',
     icon: Monitor,
@@ -762,6 +761,46 @@ const PHARMACY_MENUS: readonly PharmacyMenu[] = [
   },
 ];
 
+const RESTAURANT_MENUS: readonly TaskMenu[] = [
+  {
+    label: 'Sell',
+    icon: Monitor,
+    hrefs: [
+      '/dashboard',
+      '/pos',
+      '/kds',
+      '/restaurant/floor',
+      '/restaurant/orders',
+      '/restaurant/catering',
+      '/restaurant/delivery',
+      '/restaurant/promotions',
+      '/restaurant/loyalty',
+    ],
+  },
+  {
+    label: 'Stock',
+    icon: PackageSearch,
+    hrefs: [
+      '/restaurant/inventory',
+      '/restaurant/catalog',
+      '/restaurant/menus',
+      '/restaurant/menu-import',
+    ],
+  },
+  { label: 'Buy', icon: ShoppingCart, hrefs: ['/restaurant/purchasing'] },
+  {
+    label: 'Reports',
+    icon: BarChart3,
+    hrefs: [
+      '/restaurant/money',
+      '/restaurant/reports',
+      '/restaurant/insights',
+      '/restaurant/sop/reports',
+      '/restaurant/sop/oversight',
+    ],
+  },
+];
+
 /**
  * Dashboard first, then the pharmacy menus in task order, then everything else
  * the member can open under More. A section with one entry is shown as that
@@ -770,6 +809,23 @@ const PHARMACY_MENUS: readonly PharmacyMenu[] = [
 export function groupPharmacyNavigation(
   items: readonly VisibleNavItem[],
   { onboarding = false }: { onboarding?: boolean } = {}
+): NavSection[] {
+  return groupTaskNavigation(
+    items,
+    [
+      { label: 'Dashboard', icon: LayoutDashboard, hrefs: ['/dashboard'] },
+      // The first menu to claim a destination wins, so setup leaves Settings during onboarding.
+      ...(onboarding ? [PHARMACY_ONBOARDING_MENU] : []),
+      ...PHARMACY_MENUS,
+    ],
+    { label: 'More', icon: LayoutGrid }
+  );
+}
+
+function groupTaskNavigation(
+  items: readonly VisibleNavItem[],
+  menus: readonly TaskMenu[],
+  fallback: Omit<NavSection, 'items'>
 ): NavSection[] {
   const byHref = new Map(items.map((item) => [item.href, item]));
   const placed = new Set<string>();
@@ -780,18 +836,12 @@ export function groupPharmacyNavigation(
     return [item];
   };
   const sections: NavSection[] = [];
-  const dashboard = take('/dashboard');
-  if (dashboard.length)
-    sections.push({ label: 'Dashboard', icon: LayoutDashboard, items: dashboard });
-  // `take` places each entry once, so the onboarding entry leaves Settings without it.
-  for (const { hrefs, ...menu } of onboarding
-    ? [PHARMACY_ONBOARDING_MENU, ...PHARMACY_MENUS]
-    : PHARMACY_MENUS) {
+  for (const { hrefs, ...menu } of menus) {
     const menuItems = hrefs.flatMap(take);
     if (menuItems.length) sections.push({ ...menu, items: menuItems });
   }
   const rest = items.filter((item) => !placed.has(item.href));
-  if (rest.length) sections.push({ label: 'More', icon: LayoutGrid, items: rest });
+  if (rest.length) sections.push({ ...fallback, items: rest });
   return sections;
 }
 
@@ -1249,11 +1299,20 @@ export function Sidebar({
 
 export function TopNavigation({ pharmacyOnboarding = false }: { pharmacyOnboarding?: boolean }) {
   const { vertical } = useEntitlements();
-  return vertical === 'PHARMACY' ? (
-    <GroupedTopNavigation onboarding={pharmacyOnboarding} />
-  ) : (
-    <FlatTopNavigation />
-  );
+  const visible = useVisibleNavigation();
+  const { bestMatch, filteredNav } = visible;
+  if (vertical === 'PHARMACY') {
+    const sections = groupPharmacyNavigation(filteredNav, { onboarding: pharmacyOnboarding });
+    return <GroupedTopNavigation sections={sections} bestMatch={bestMatch} />;
+  }
+  if (vertical === 'RESTAURANT' && filteredNav.some((item) => item.group === 'Restaurant')) {
+    const sections = groupTaskNavigation(filteredNav, RESTAURANT_MENUS, {
+      label: 'Settings',
+      icon: Settings,
+    });
+    return <GroupedTopNavigation sections={sections} bestMatch={bestMatch} />;
+  }
+  return <FlatTopNavigation {...visible} />;
 }
 
 const topNavigationPill =
@@ -1270,16 +1329,20 @@ function ActivePill() {
 }
 
 /**
- * DEV-497: the pharmacy workspace's primary navigation. Destinations sit in a
+ * Pharmacy and restaurant desktop navigation. Destinations sit in a
  * handful of task menus (disclosure buttons, so links keep their own keyboard
  * and `aria-current` semantics); the bar wraps rather than scrolls, so no entry
  * is ever cut off. The menu holding the current page wears the active pill and
  * the page itself is the one link marked `aria-current`.
  */
-function GroupedTopNavigation({ onboarding }: { onboarding: boolean }) {
+function GroupedTopNavigation({
+  sections,
+  bestMatch,
+}: {
+  sections: NavSection[];
+  bestMatch: string;
+}) {
   const pathname = usePathname();
-  const { bestMatch, filteredNav } = useVisibleNavigation();
-  const sections = groupPharmacyNavigation(filteredNav, { onboarding });
   const navRef = useRef<HTMLElement>(null);
   const baseId = useId();
   // Remembered with the route it was opened on, so navigating closes it.
@@ -1324,6 +1387,7 @@ function GroupedTopNavigation({ onboarding }: { onboarding: boolean }) {
               <Link
                 key={item.href}
                 href={item.href}
+                scroll={false}
                 aria-current={active ? 'page' : undefined}
                 className={cn(
                   topNavigationPill,
@@ -1374,7 +1438,7 @@ function GroupedTopNavigation({ onboarding }: { onboarding: boolean }) {
                 id={panelId(section.label)}
                 aria-labelledby={triggerId(section.label)}
                 className={cn(
-                  'absolute top-full z-50 mt-2 min-w-60 space-y-0.5 rounded-2xl border border-border-subtle bg-popover p-1.5 text-popover-foreground shadow-md',
+                  'absolute top-full z-50 mt-2 max-h-[60dvh] min-w-60 space-y-0.5 overflow-y-auto rounded-2xl border border-border-subtle bg-popover p-1.5 text-popover-foreground shadow-md',
                   // The shell clips overflow, so a menu in the bar's trailing half
                   // opens toward the shell rather than past its edge.
                   index < sections.length / 2 ? 'start-0' : 'end-0',
@@ -1388,6 +1452,7 @@ function GroupedTopNavigation({ onboarding }: { onboarding: boolean }) {
                     <li key={item.href}>
                       <Link
                         href={item.href}
+                        scroll={false}
                         aria-current={current ? 'page' : undefined}
                         onClick={() => setOpened(null)}
                         className={cn(
@@ -1415,9 +1480,12 @@ function GroupedTopNavigation({ onboarding }: { onboarding: boolean }) {
   );
 }
 
-function FlatTopNavigation() {
+function FlatTopNavigation({
+  bestMatch,
+  filteredNav,
+  indexByHref,
+}: ReturnType<typeof useVisibleNavigation>) {
   const { icons } = usePreferences();
-  const { bestMatch, filteredNav, indexByHref } = useVisibleNavigation();
   const numbered = icons !== 'architectural';
 
   return (

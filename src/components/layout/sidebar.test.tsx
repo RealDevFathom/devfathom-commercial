@@ -8,7 +8,7 @@ import { EntitlementsProvider } from '@/components/entitlements-provider';
 import type { EntitlementView } from '@/lib/module-catalog';
 import { PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
 import { pharmacyReportsMenuName } from '@/lib/pharmacy/plain-language';
-import { Sidebar, TopNavigation } from './sidebar';
+import { Sidebar, TopNavigation, visibleNavigation } from './sidebar';
 
 const useSessionMock = vi.hoisted(() =>
   vi.fn(() => ({ data: { user: { role: 'ADMIN', name: 'Test operator' } } }))
@@ -36,9 +36,16 @@ const railQuery = vi.hoisted(() => ({
 }));
 
 vi.mock('next/link', () => ({
-  default: ({ href, children, onClick, ...props }: React.ComponentProps<'a'>) => (
+  default: ({
+    href,
+    children,
+    onClick,
+    scroll,
+    ...props
+  }: React.ComponentProps<'a'> & { scroll?: boolean }) => (
     <a
       href={String(href)}
+      data-preserve-scroll={scroll === false || undefined}
       {...props}
       onClick={(event) => {
         event.preventDefault();
@@ -116,7 +123,7 @@ const enabledModules = [
   'audit',
 ];
 
-function restaurantLinks(role = 'ADMIN') {
+function restaurantLinks(role = 'ADMIN', granted = ['restaurant-core']) {
   vi.mocked(useSessionMock).mockReturnValue({ data: { user: { role, name: 'Test operator' } } });
   render(
     <EntitlementsProvider
@@ -125,7 +132,7 @@ function restaurantLinks(role = 'ADMIN') {
         vertical: 'RESTAURANT',
         seatLimit: 10,
         activeSeats: 1,
-        enabledModules: ['restaurant-core'],
+        enabledModules: granted,
         modules: [],
         limits: {},
       }}
@@ -133,7 +140,7 @@ function restaurantLinks(role = 'ADMIN') {
       <TopNavigation />
     </EntitlementsProvider>
   );
-  return screen.getAllByRole('link').map((link) => link.getAttribute('href'));
+  return screen.getAllByRole('link', { hidden: true }).map((link) => link.getAttribute('href'));
 }
 
 function links(vertical?: EntitlementView['vertical'], granted: string[] = enabledModules) {
@@ -200,6 +207,85 @@ describe('TopNavigation vertical visibility', () => {
     expect(links('RESTAURANT', ['notes'])).toContain('/notes');
     cleanup();
     expect(links('RESTAURANT', [])).not.toContain('/notes');
+  });
+});
+
+describe('Restaurant desktop navigation groups', () => {
+  const modules = [
+    'restaurant-core',
+    'restaurant-pos',
+    'restaurant-menu',
+    'restaurant-inventory',
+    'restaurant-purchasing',
+    'restaurant-sop',
+    'restaurant-loyalty',
+    'restaurant-insights',
+    'restaurant-integrations',
+    'notes',
+  ];
+
+  beforeEach(() => {
+    usePathnameMock.mockReturnValue('/restaurant/inventory/items');
+  });
+
+  it.each(['ADMIN', 'MEMBER'])(
+    'groups every admitted destination once for %s without changing permissions',
+    (role) => {
+      const hrefs = restaurantLinks(role, modules);
+      const expected = visibleNavigation(
+        { vertical: 'RESTAURANT', enabledModules: modules },
+        role
+      ).map((item) => item.href);
+      expect(hrefs.sort()).toEqual(expected.sort());
+      expect(new Set(hrefs).size).toBe(hrefs.length);
+      const nav = screen.getByRole('navigation', { name: 'Primary navigation' });
+      expect(nav).toHaveClass('flex-wrap');
+      expect(nav).not.toHaveClass('overflow-x-auto');
+      const triggers = within(nav).getAllByRole('button');
+      expect(triggers.map((button) => button.textContent)).toEqual([
+        'Sell',
+        'Stock',
+        'Reports',
+        'Settings',
+      ]);
+      // Buy has one admitted page, so the page opens directly.
+      expect(within(nav).getByRole('link', { name: 'Purchasing' }).parentElement).toBe(nav);
+      for (const trigger of triggers) expect(trigger).toHaveClass('min-h-11');
+      for (const link of within(nav).getAllByRole('link', { hidden: true })) {
+        expect(link).toHaveClass('min-h-11');
+        expect(link).toHaveAttribute('data-preserve-scroll', 'true');
+      }
+      fireEvent.click(within(nav).getByRole('button', { name: 'Settings' }));
+      expect(within(nav).getByRole('list', { name: 'Settings' })).toHaveTextContent('Notes');
+    }
+  );
+
+  it('marks the active group and destination and returns focus on Escape', () => {
+    restaurantLinks('ADMIN', modules);
+    const trigger = screen.getByRole('button', { name: 'Stock' });
+    expect(trigger).toHaveAttribute('data-active', 'true');
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    const inventory = screen.getByRole('link', { name: 'Inventory' });
+    expect(inventory).toHaveAttribute('href', '/restaurant/inventory');
+    expect(screen.getAllByRole('link', { current: 'page', hidden: true })).toEqual([inventory]);
+    inventory.focus();
+    fireEvent.keyDown(inventory, { key: 'Escape' });
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('omits empty groups and module-disabled destinations', () => {
+    const hrefs = restaurantLinks();
+    expect(screen.queryByRole('button', { name: 'Stock' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Buy' })).toBeNull();
+    expect(hrefs).not.toContain('/restaurant/purchasing');
+    expect(hrefs).not.toContain('/restaurant/inventory');
+    expect(hrefs).not.toContain('/restaurant/insights');
+    expect(screen.getByRole('link', { name: 'Reports' })).toHaveAttribute(
+      'href',
+      '/restaurant/reports'
+    );
   });
 });
 
@@ -811,6 +897,12 @@ describe('Pharmacy grouped top navigation (DEV-497)', () => {
   const menu = (label: string) => screen.getByRole('button', { name: label });
   const panel = (label: string) =>
     document.getElementById(menu(label).getAttribute('aria-controls')!)!;
+
+  it('preserves scroll for direct links and links inside the pharmacy menus', () => {
+    for (const link of within(renderBar()).getAllByRole('link', { hidden: true })) {
+      expect(link).toHaveAttribute('data-preserve-scroll', 'true');
+    }
+  });
 
   it('gives every menu-bar entry a 44px touch target (QA pack 12)', () => {
     const nav = renderBar();

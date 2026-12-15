@@ -212,11 +212,17 @@ test.describe('accepted manifest: final actor and accessibility acceptance', () 
       const actorOrigin = await signInAs(page, 'restaurantAdmin');
 
       const navigation = page.getByRole('navigation', { name: 'Primary navigation' });
+      const sell = navigation.getByRole('button', { name: 'Sell', exact: true });
+      await sell.press('Enter');
+      await expect(sell).toHaveAttribute('aria-expanded', 'true');
       await expect(navigation.getByRole('link', { name: 'Point of sale' })).toBeVisible();
       await expect(navigation.getByRole('link', { name: 'Kitchen display' })).toBeVisible();
-      await expect(navigation.getByRole('link', { name: 'Onboarding' })).toHaveCount(0);
-      await expect(navigation.getByRole('link', { name: 'Counter' })).toHaveCount(0);
-      await expect(navigation.getByRole('link', { name: 'Regulatory profile' })).toHaveCount(0);
+      await page.keyboard.press('Escape');
+      await expect(sell).toBeFocused();
+      await expect(sell).toHaveAttribute('aria-expanded', 'false');
+      for (const name of ['Onboarding', 'Counter', 'Regulatory profile']) {
+        await expect(navigation.getByRole('link', { name, includeHidden: true })).toHaveCount(0);
+      }
 
       for (const surface of tenantAdminSurfaces) {
         await page.goto(new URL(surface.path, actorOrigin).href);

@@ -323,9 +323,13 @@ Dashboard, so a new owner reaches setup in one click; once it is active, Onboard
 Settings. Each menu is a disclosure button in the same pill grammar, with plain labels and 16px icons, never numeric
 prefixes; a menu holding one destination renders as that destination. The menu holding the
 current page wears the active pill, and the page's own link carries `aria-current`. The bar wraps
-rather than scrolls, menus close on Escape, outside press and navigation, and the mobile drawer
+rather than scrolls, menus close on Escape, outside press and navigation, and the pharmacy mobile drawer
 uses the same menus as its section headings. Exactly one destination is current on every route:
 the longest route an entry claims, including routes an entry adopts (`activePrefixes`).
+
+Restaurant desktop navigation groups admitted destinations under Sell, Stock, Buy, Reports and
+Settings. Settings includes the remaining workspace links. Restaurant and pharmacy desktop links
+preserve workspace scroll. The restaurant mobile drawer keeps its existing groups.
 
 ## 7. Page recipes
 
