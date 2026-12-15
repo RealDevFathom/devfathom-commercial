@@ -2,7 +2,7 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { CalendarClock, Plus, Upload } from 'lucide-react';
 import { trpc } from '@/lib/trpc';
 import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
@@ -865,21 +865,7 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
                           <StatusPill status="draft" label="Needs capture" />
                         </div>
                         <div className="mt-5 grid gap-4 md:grid-cols-[12rem_minmax(18rem,1fr)_auto] md:items-end">
-                          <Field
-                            label="Reminder channel"
-                            hint="Consent is checked for this channel."
-                          >
-                            <StudioSelect
-                              name="channel"
-                              className={fieldClass}
-                              defaultValue="WHATSAPP"
-                            >
-                              <option value="WHATSAPP">WhatsApp</option>
-                              <option value="SMS">SMS</option>
-                              <option value="PHONE">Phone</option>
-                              <option value="EMAIL">Email</option>
-                            </StudioSelect>
-                          </Field>
+                          <ReminderChannel />
                           <Field
                             label="Urdu directions"
                             hint="Enter the pharmacist-reviewed wording printed on the card."
@@ -938,5 +924,29 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
         </>
       ) : null}
     </div>
+  );
+}
+
+function ReminderChannel() {
+  const hintId = useId();
+  const label = 'Reminder channel';
+  return (
+    <Field label={label}>
+      <StudioSelect
+        name="channel"
+        aria-label={label}
+        aria-describedby={hintId}
+        className={fieldClass}
+        defaultValue="WHATSAPP"
+      >
+        <option value="WHATSAPP">WhatsApp</option>
+        <option value="SMS">SMS</option>
+        <option value="PHONE">Phone</option>
+        <option value="EMAIL">Email</option>
+      </StudioSelect>
+      <span id={hintId} className="text-xs font-normal text-text-muted">
+        Consent is checked for this channel.
+      </span>
+    </Field>
   );
 }
