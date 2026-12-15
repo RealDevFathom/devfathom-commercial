@@ -15,6 +15,8 @@ export function targets(prefix: string) {
     branchId: prefix + '_branch',
     otherBranchId: prefix + '_other',
     receiptId: prefix + '_receipt',
+    exceptionId: prefix + '_exception',
+    receiptDebitNoteId: prefix + '_receipt_note',
     orderId: prefix + '_order',
     locationId: prefix + '_location',
     reqId: prefix + '_req',
@@ -134,14 +136,14 @@ export function calls(ids: ReturnType<typeof targets>) {
     resolveReceivingException: (c: Caller) =>
       c.resolveReceivingException({
         branchId: ids.branchId,
-        receivingExceptionId: 'exc_a',
+        receivingExceptionId: ids.exceptionId,
         resolutionNote: 'Checked',
       }),
     receiptDebitNotes: (c: Caller) => c.receiptDebitNotes({ branchId: ids.branchId }),
     decideReceiptDebitNote: (c: Caller) =>
       c.decideReceiptDebitNote({
         branchId: ids.branchId,
-        debitNoteId: 'rdn_a',
+        debitNoteId: ids.receiptDebitNoteId,
         decision: 'CONFIRMED',
       }),
     createPurchaseReturn: (c: Caller) =>

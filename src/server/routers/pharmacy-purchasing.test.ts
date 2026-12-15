@@ -2288,7 +2288,10 @@ describe('PUR-02 receiving / PUR-05 — drafting a goods receipt', () => {
   });
 
   it('refuses a receipt when the purchase order belongs to another supplier', async () => {
-    db.pharmacyPurchaseOrder.findFirst.mockResolvedValue(null);
+    // Visible order, but the subsequent supplier-scoped lookup has no match.
+    db.pharmacyPurchaseOrder.findFirst
+      .mockResolvedValueOnce({ branchId: 'branch_a', requisitionId: null })
+      .mockResolvedValue(null);
     await expect(caller().createGoodsReceipt(RECEIPT)).rejects.toMatchObject({
       code: 'FORBIDDEN',
       message: 'CROSS_TENANT_REFERENCE',

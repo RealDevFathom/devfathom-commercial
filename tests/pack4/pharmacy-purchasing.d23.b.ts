@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { TRPCError } from '@trpc/server';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { receiveLot } from '@/lib/pharmacy/stock-ledger';
 import {
@@ -8,8 +8,7 @@ import {
   FUTURE,
   PAST,
   fixture,
-  intercept,
-  type Name,
+  writeCount,
   type Fixture,
 } from './pharmacy-purchasing.d23.a';
 
@@ -430,48 +429,60 @@ export function registerRetryCases() {
     });
   });
 
-  const replayGaps = [
-    ['recordSupplierLicence', 'pharmacySupplierLicence', 'create'],
-    ['authenticatePack', 'pharmacyPackAuthenticationScan', 'create'],
-    ['ignoreLostDemandAdvice', 'pharmacyLostDemandAdviceDecision', 'create'],
-    ['setSupplierAuthorization', 'pharmacySupplier', 'update'],
-    ['setLostDemandTriggerSettings', 'pharmacyLostDemandTriggerSetting', 'upsert'],
-  ] as const satisfies readonly [Name, keyof ScopedDb, string][];
-  describe('retry writes identified in source', () => {
-    for (const [name, model, method] of replayGaps)
-      describe(name, () => {
-        let writes: number;
-        beforeAll(async () => {
-          await fixture({}, async ({ db, callerWith, own, caller }) => {
-            if (name === 'setSupplierAuthorization')
-              await db.pharmacySupplier.update({
-                where: { id: own.supplierId },
-                data: { authorized: false },
-              });
-            const call = calls(own)[name];
-            await call(caller);
-            writes = 1;
-            // Count a replay write at the persistence boundary without appending evidence or updating the row again.
-            const stopped = new Error('D23 replay write stopped');
-            const scoped = intercept(db, model, method, () => {
-              writes++;
-              throw stopped;
+  describe('identical request retries', () => {
+    for (const name of [
+      'recordSupplierLicence',
+      'ignoreLostDemandAdvice',
+      'setSupplierAuthorization',
+      'setLostDemandTriggerSettings',
+    ] as const) {
+      it(name + ' returns the same result without a second write', async () => {
+        await fixture({}, async ({ db, own, caller }) => {
+          if (name === 'setSupplierAuthorization') {
+            await db.pharmacySupplier.update({
+              where: { id: own.supplierId },
+              data: { authorized: false },
             });
-            try {
-              await call(callerWith(scoped));
-            } catch (error) {
-              if (
-                !(error instanceof Error && (error.cause === stopped || error === stopped)) &&
-                !(error instanceof TRPCError && ['CONFLICT', 'BAD_REQUEST'].includes(error.code))
-              )
-                throw error;
-            }
-          });
-        });
-        // Repeating this operation reaches an unconditional insert or update after the first successful write.
-        it.fails('changes the data only once for an identical request', () => {
-          expect(writes).toBe(1);
+          }
+          const call = calls(own)[name];
+          const before = await writeCount(db);
+          const first = await call(caller);
+          const once = await writeCount(db);
+          expect(once).toBeGreaterThan(before);
+          expect(await call(caller)).toEqual(first);
+          expect(await writeCount(db)).toBe(once);
+          if (name === 'setSupplierAuthorization') {
+            expect(
+              await caller.setSupplierAuthorization({
+                supplierId: own.supplierId,
+                authorized: false,
+              })
+            ).toMatchObject({ authorized: false });
+          }
         });
       });
+    }
+
+    it('authenticatePack retries one request without suppressing a fresh physical scan', async () => {
+      await fixture({}, async ({ db, own, caller }) => {
+        const scan = { branchId: own.branchId, payload: '(01)09506000134352(21)D23S1' };
+        const request = { ...scan, requestId: randomUUID() };
+        const first = await caller.authenticatePack(request);
+        const once = await writeCount(db);
+        expect(await caller.authenticatePack(request)).toEqual(first);
+        await expect(
+          caller.authenticatePack({ ...request, payload: 'changed' })
+        ).rejects.toMatchObject({ code: 'CONFLICT' });
+        expect(await writeCount(db)).toBe(once);
+        expect((await caller.authenticatePack({ ...scan, requestId: randomUUID() })).id).not.toBe(
+          first.id
+        );
+        expect((await caller.authenticatePack(scan)).id).not.toBe(first.id);
+        expect(await db.pharmacyPackAuthenticationScan.count()).toBe(3);
+        expect(await db.pharmacyPackAuthenticationEvent.count({ where: { kind: 'SCANNED' } })).toBe(
+          3
+        );
+      });
+    });
   });
 }

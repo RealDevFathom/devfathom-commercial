@@ -15,7 +15,7 @@ import {
   fixture,
   writeCount,
   intercept,
-  type Caller,
+  FUTURE,
   type Name,
   type Right,
 } from './pharmacy-purchasing.d23.a';
@@ -105,15 +105,15 @@ const byId: Name[] = [
   'landedCost',
   'receivedAgainstOrder',
 ];
-const relatedModels = {
-  postGoodsReceipt: 'pharmacyGoodsReceipt',
-  reverseGoodsReceipt: 'pharmacyGoodsReceipt',
-  resolveReceivingException: 'pharmacyReceivingException',
-  decideReceiptDebitNote: 'pharmacyReceiptDebitNote',
-  createGoodsReceipt: 'pharmacyPurchaseOrder',
-  allocateCentralReceipt: 'pharmacyGoodsReceipt',
-  createPurchaseOrder: 'pharmacyRequisition',
-} as const;
+const related: Name[] = [
+  'postGoodsReceipt',
+  'reverseGoodsReceipt',
+  'resolveReceivingException',
+  'decideReceiptDebitNote',
+  'createGoodsReceipt',
+  'allocateCentralReceipt',
+  'createPurchaseOrder',
+];
 const shared: Name[] = [
   'provisionMyPurchasePin',
   'createSupplier',
@@ -215,28 +215,87 @@ describe.skipIf(!runtimeUrl)('D23 purchasing through the tenant caller on Postgr
     });
   });
 
-  for (const name of [...byId, ...(Object.keys(relatedModels) as Name[])]) {
-    describe(name + ' document lookup', () => {
-      let errors: Awaited<ReturnType<typeof scopedLookupErrors>>;
-      beforeAll(async () => {
-        errors = await scopedLookupErrors(name);
+  it.each([...byId, ...related])(
+    '%s gives the same code and message for hidden and absent records',
+    async (name) => {
+      await fixture({ unassigned: true }, async ({ caller, db, own, subject, actorId }) => {
+        if (name === 'allocateCentralReceipt') {
+          // Grant central purchasing without assigning the hidden source branch.
+          await db.pharmacyCentralPurchasingAccess.create({
+            data: { userId: actorId, grantedById: actorId, branchId: null },
+          });
+        }
+        if (name === 'decideReceiptDebitNote') {
+          await db.pharmacyReceiptDebitNote.create({
+            data: {
+              id: subject.receiptDebitNoteId,
+              goodsReceiptId: subject.receiptId,
+              branchId: subject.branchId,
+              supplierId: subject.supplierId,
+              totalMinor: 100,
+            },
+          });
+        }
+        if (name === 'resolveReceivingException') {
+          const line = await db.pharmacyGoodsReceiptLine.create({
+            data: {
+              goodsReceiptId: subject.receiptId,
+              branchId: subject.branchId,
+              lineNumber: 1,
+              medicineId: subject.medicineId,
+              packLevelId: subject.packId,
+              stockLocationId: subject.locationId,
+              batchNumber: 'D23-HIDDEN',
+              printedExpiry: FUTURE,
+              expiryPrecision: 'DAY',
+              printedMrpMinor: 1000,
+              canonicalUnitsPerPack: 1,
+              receivedPacks: 1,
+              receivedCanonicalUnits: 1,
+              acceptedCanonicalUnits: 1,
+              invoicedPricePerPackMinor: 500,
+              unitCostMinor: 500,
+            },
+          });
+          await db.pharmacyReceivingException.create({
+            data: {
+              id: subject.exceptionId,
+              branchId: subject.branchId,
+              goodsReceiptId: subject.receiptId,
+              goodsReceiptLineId: line.id,
+              kind: 'DAMAGE',
+              detail: 'D23 fixture',
+            },
+          });
+        }
+        const run = (target: typeof subject) =>
+          name === 'createPurchaseOrder'
+            ? caller.createPurchaseOrder({
+                branchId: own.branchId,
+                requisitionId: target.reqId,
+                supplierId: own.supplierId,
+                reference: 'D23-RELATED',
+                lines: [
+                  {
+                    medicineId: own.medicineId,
+                    packLevelId: own.packId,
+                    orderedPacks: 1,
+                    canonicalUnitsPerPack: 1,
+                    listPricePerPackMinor: 100,
+                  },
+                ],
+              })
+            : calls({ ...target, branchId: own.branchId, supplierId: own.supplierId })[name](
+                caller
+              );
+        const before = await writeCount(db);
+        const missing = await refusal(run(absent));
+        expect(missing.code).toBe('NOT_FOUND');
+        expect(await refusal(run(subject))).toEqual(missing);
+        expect(await writeCount(db)).toBe(before);
       });
-      // The receiving domain still distinguishes a missing record from a wrong-branch
-      // reference. Keep those gaps visible, outside the fixture and no-write checks.
-      const check = [
-        'postGoodsReceipt',
-        'reverseGoodsReceipt',
-        'resolveReceivingException',
-        'decideReceiptDebitNote',
-        'createGoodsReceipt',
-      ].includes(name)
-        ? it.fails
-        : it;
-      check('gives the same code and message for hidden and absent records', () => {
-        expect(errors.hidden).toEqual(errors.absent);
-      });
-    });
-  }
+    }
+  );
 
   it('limits branch-owned lists to assigned rows and isolates all workspace data by tenant', async () => {
     for (const options of [{ foreign: true }, { unassigned: true }])
@@ -309,31 +368,23 @@ describe.skipIf(!runtimeUrl)('D23 purchasing through the tenant caller on Postgr
     });
   });
   describe('workspace branch projections', () => {
-    let branchIds: string[], locationBranches: string[], allowed: string;
+    let branchIds: string[], locationIds: string[], allowedBranch: string, allowedLocation: string;
     beforeAll(async () => {
-      await fixture({}, async ({ db, callerWith, own }) => {
-        allowed = own.branchId;
-        // Only synthetic projections reach the resolver; no unassigned branch or location is read.
-        const branches = intercept(db, 'pharmacyBranch', 'findMany', () => [
-          { id: allowed },
-          { id: absent.branchId },
-        ]);
-        const locations = intercept(branches, 'pharmacyStockLocation', 'findMany', () => [
-          { branchId: allowed },
-          { branchId: absent.branchId },
-        ]);
-        const result = await callerWith(locations).workspace();
-        expect(result.reachableBranchIds).toEqual([allowed]);
-        branchIds = result.branches.map((row) => row.id);
-        locationBranches = result.stockLocations.map((row) => row.branchId);
+      await fixture({ unassigned: true }, async ({ caller, own, subject, db }) => {
+        const before = await writeCount(db);
+        const workspace = await caller.workspace();
+        allowedBranch = own.branchId;
+        allowedLocation = own.locationId;
+        expect(workspace.reachableBranchIds).toEqual([allowedBranch]);
+        expect(JSON.stringify(workspace)).not.toContain(subject.branchId);
+        expect(await writeCount(db)).toBe(before);
+        branchIds = workspace.branches.map((row) => row.id);
+        locationIds = workspace.stockLocations.map((row) => row.id);
       });
     });
-    // The workspace returns the full branch picker alongside its filtered reachable IDs.
-    it.fails('returns only assigned branches', () => expect(branchIds).toEqual([allowed]));
-    // The workspace returns stock locations from outside the reachable branch list.
-    it.fails('returns only stock locations in assigned branches', () =>
-      expect(locationBranches).toEqual([allowed])
-    );
+    it('returns only assigned branches', () => expect(branchIds).toEqual([allowedBranch]));
+    it('returns only stock locations in assigned branches', () =>
+      expect(locationIds).toEqual([allowedLocation]));
   });
   describe('supplier credit allocation', () => {
     let lookup: unknown, scope: { organizationId: string; branchId: string };
@@ -377,58 +428,3 @@ describe.skipIf(!runtimeUrl)('D23 purchasing through the tenant caller on Postgr
     }
   });
 });
-
-// Stand in for the stored document at the lookup only. Both paths run the real caller, branch guard and error mapper.
-async function scopedLookupErrors(name: Name) {
-  let errors!: {
-    absent: { code: string; message: string };
-    hidden: { code: string; message: string };
-  };
-  await fixture({}, async ({ caller, callerWith, db, own, actorId }) => {
-    if (name === 'allocateCentralReceipt') {
-      // The missing-receipt path requires central purchasing rights before reading the
-      // record. Grant those rights without assigning the hidden source branch.
-      await db.pharmacyCentralPurchasingAccess.create({
-        data: { userId: actorId, grantedById: actorId, branchId: null },
-      });
-    }
-    const input = { ...absent, branchId: own.branchId, supplierId: own.supplierId };
-    const run = (c: Caller) =>
-      name === 'createPurchaseOrder'
-        ? c.createPurchaseOrder({
-            branchId: own.branchId,
-            requisitionId: absent.reqId,
-            supplierId: own.supplierId,
-            reference: 'D23-RELATED',
-            lines: [
-              {
-                medicineId: own.medicineId,
-                packLevelId: own.packId,
-                orderedPacks: 1,
-                canonicalUnitsPerPack: 1,
-                listPricePerPackMinor: 100,
-              },
-            ],
-          })
-        : calls(input)[name](c);
-    const before = await writeCount(db);
-    const missing = await refusal(run(caller));
-    const record = { branchId: absent.branchId, requisition: null };
-    const model =
-      relatedModels[name as keyof typeof relatedModels] ??
-      (name === 'submitRequisition' || name === 'recordQuote'
-        ? 'pharmacyRequisition'
-        : name === 'compareQuotes'
-          ? 'pharmacyRequisitionLine'
-          : 'pharmacyPurchaseOrder');
-    const scoped = intercept(db, model, 'findFirst', (args) => {
-      const { where } = args as { where: { branchId?: string } };
-      if (where.branchId === own.branchId) return null;
-      return name === 'compareQuotes' ? { requisition: record } : record;
-    });
-    const hidden = await refusal(run(callerWith(scoped)));
-    expect(await writeCount(db)).toBe(before);
-    errors = { absent: missing, hidden };
-  });
-  return errors;
-}
