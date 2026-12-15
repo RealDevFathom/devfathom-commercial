@@ -81,6 +81,7 @@ const caption: Record<ChartId, string> = {
   creditAge: 'Unpaid charges by time past due, including dishonoured cheques',
   importedDay: 'Daily summary totals, separate from live sales',
   importedRate: 'Imported refunds as a share of imported sales',
+  importedWeekday: 'Daily summaries grouped by weekday, separate from live sales',
   salesDay: 'Completed sales after discounts',
   salesHour: 'Sales by the local hour of payment',
   salesWeekday: 'Sales by business weekday',
@@ -108,6 +109,7 @@ const secondary: Partial<Record<ChartId, string>> = {
   creditDay: 'Collected',
   returnsDay: 'Completed sales',
   importedDay: 'Refunds',
+  importedWeekday: 'Refunds',
 };
 const extraLabel = (chart: ChartId) =>
   isProfit(chart)
@@ -369,7 +371,7 @@ function ChartPanel({
             empty={
               snapshot(chart)
                 ? 'No current records for the selected branches.'
-                : chart === 'importedDay' || chart === 'importedRate'
+                : REPORT_CHARTS['Imported history'].some((id) => id === chart)
                   ? 'No imported activity for these dates and branches. Check the import range or select another branch.'
                   : 'No matching activity. Try a different branch or a wider period.'
             }

@@ -10,7 +10,7 @@ import {
 } from './visual-report-period';
 import { receiptLabel } from './visual-report-receipt';
 import { physicalReturnLines } from './visual-report-returns';
-import { readImportedTrade } from './imported-trade';
+import { readImportedTradeWindow } from './imported-trade';
 import { creditFacts } from './visual-credit-query';
 import {
   purchaseFacts,
@@ -176,19 +176,17 @@ export async function readVisualChart(
     if (chart === 'purchaseDay')
       return sql`${purchaseFacts(chart)} UNION ALL SELECT sales.*,NULL::text AS currency FROM (${saleFacts(chart, zone)}) sales`;
     if (chart === 'purchaseSupplier' || chart === 'supplierReturn') return purchaseFacts(chart);
-    if (chart === 'importedDay' || chart === 'importedRate') {
+    if (REPORT_CHARTS['Imported history'].some((id) => id === chart)) {
       if (!organizationId) throw new RangeError('Choose an authorized workspace.');
-      const archive = await readImportedTrade(
-        organizationId,
-        branches.map((b) => b.id)
-      );
-      const w = windows.find((w) => w.id === archive?.branchId);
-      const first = archive?.days.map((d) => d.date).sort()[0];
-      if (first && archive) coverage = { from: first, to: archive.lastImportedDay };
-      const rows =
-        archive && w ? archive.days.filter((d) => d.date >= w.first && d.date <= w.last) : [];
+      const archive = await readImportedTradeWindow(organizationId, windows);
+      coverage = archive?.coverage ?? null;
+      const rows = archive?.days ?? [];
       const rate = chart === 'importedRate';
-      return sql`SELECT date AS key,date AS label,date AS ref,concat('Abuzar daily summary · ',date) AS detail,
+      // Imported dates already represent branch business days. Keep the date as the drill reference.
+      const weekday = chart === 'importedWeekday';
+      const key = weekday ? sql`EXTRACT(ISODOW FROM d.date::date)::int::text` : sql`d.date`;
+      const label = weekday ? sql`to_char(d.date::timestamp, 'FMDay')` : key;
+      return sql`SELECT ${key} AS key,${label} AS label,d.date AS ref,concat('Abuzar daily summary · ',d.date) AS detail,
         ${rate ? sql`"refundsMinor"` : sql`"salesMinor"`} AS amount,${rate ? sql`"salesMinor"` : sql`"refundsMinor"`} AS base,0 AS excluded
         FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS d(date text,"salesMinor" bigint,"refundsMinor" bigint)`;
     }
