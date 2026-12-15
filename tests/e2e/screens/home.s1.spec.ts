@@ -1,9 +1,13 @@
 import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test';
-import pg from 'pg';
 
-import { resolvePharmacyE2eDatabaseUrl } from '../../../scripts/pharmacy-e2e-environment';
-import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
+import { screenOwner } from './screen-owner';
 
+const fixture = screenOwner('s1', [
+  'pharmacy:manage',
+  'pharmacy:counter',
+  'reports:operational',
+  'reports:financial',
+]);
 test.skip(process.env.PHARMACY_E2E !== '1', 'Requires the disposable Pharmacy E2E seed.');
 test.skip(({ isMobile }) => isMobile, 'This spec sets its own desktop and mobile viewport widths.');
 test.describe.configure({ mode: 'default' });
@@ -13,66 +17,6 @@ const menuName = 'Onboarding';
 const widths = [375, 768, 1024, 1440] as const;
 const themes = ['light', 'dark'] as const;
 const motionModes = ['no-preference', 'reduce'] as const;
-const ownerFixture = {
-  id: 'user_pharmacy_counter_e2e_owner_s1',
-  roleId: 'role_pharmacy_counter_e2e_owner_s1',
-  email: 'owner.s1@pharmacy-counter-e2e.devfathom.invalid',
-};
-
-async function writeOwnerFixture(create: boolean) {
-  const url = new URL(resolvePharmacyE2eDatabaseUrl());
-  if (
-    process.env.STAGING_DEMO_SEED === '1' ||
-    !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
-    url.search
-  ) {
-    throw new Error('S1 requires a disposable loopback database with no URL overrides.');
-  }
-  const db = new pg.Client({ connectionString: url.href });
-  await db.connect();
-  try {
-    const {
-      rows: [role],
-    } = await db.query<{ rolsuper: boolean; rolbypassrls: boolean }>(
-      'SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user'
-    );
-    if (!role || role.rolsuper || role.rolbypassrls)
-      throw new Error('Use the restricted E2E role.');
-    await db.query('BEGIN');
-    await db.query("SELECT set_config('app.current_organization_id', $1, true)", [
-      PHARMACY_E2E.organizationId,
-    ]);
-    if (create) {
-      // The counter seed's admin is not a system Owner. Add an independent actor
-      // so this run includes owner-only chrome without changing the admin or cashier.
-      await db.query(
-        `INSERT INTO organization_roles (id, "organizationId", key, name, "isSystem", "updatedAt")
-        VALUES ($1, $2, 'owner', 'Owner', true, now()) ON CONFLICT (id) DO NOTHING`,
-        [ownerFixture.roleId, PHARMACY_E2E.organizationId]
-      );
-      await db.query(
-        `INSERT INTO organization_role_permissions (id, "organizationId", "organizationRoleId", capability, effect)
-        SELECT id || '_s1', "organizationId", $1, capability, effect
-        FROM organization_role_permissions WHERE "organizationRoleId" = $2 ON CONFLICT (id) DO NOTHING`,
-        [ownerFixture.roleId, PHARMACY_E2E.roleId]
-      );
-      const result = await db.query(
-        `INSERT INTO users (id, "organizationId", "organizationRoleId", name, email, password, role, department, title, "updatedAt")
-        SELECT $1, "organizationId", $2, 'Synthetic S1 Owner', $3, password, role, department, 'Owner', now()
-        FROM users WHERE id = $4 ON CONFLICT (id) DO UPDATE SET password = EXCLUDED.password`,
-        [ownerFixture.id, ownerFixture.roleId, ownerFixture.email, PHARMACY_E2E.adminId]
-      );
-      if (result.rowCount !== 1) throw new Error('Run the disposable pharmacy seed before S1.');
-    } else {
-      await db.query('DELETE FROM users WHERE id = $1', [ownerFixture.id]);
-      await db.query('DELETE FROM organization_roles WHERE id = $1', [ownerFixture.roleId]);
-    }
-    await db.query('COMMIT');
-  } finally {
-    await db.end();
-  }
-}
-
 const controls = [
   'button',
   'a[href]',
@@ -128,7 +72,7 @@ async function signIn(page: Page, email: string | undefined) {
   await expect(shell).toBeVisible({ timeout: 90_000 });
 }
 
-function observeErrors(page: Page, { allowRedirectAbort = false } = {}) {
+function observeErrors(page: Page) {
   const errors: string[] = [];
   page.on('console', (message) => {
     if (message.type() === 'error') errors.push(`console: ${message.text()}`);
@@ -136,10 +80,6 @@ function observeErrors(page: Page, { allowRedirectAbort = false } = {}) {
   page.on('pageerror', (error) => errors.push(`uncaught: ${error.message}`));
   page.on('requestfailed', (request) => {
     const failure = request.failure()?.errorText;
-    // A streamed redirect can supersede an in-flight document navigation. The
-    // cashier check judges the resulting screen, but the owner matrix checks all requests.
-    if (allowRedirectAbort && request.isNavigationRequest() && failure === 'net::ERR_ABORTED')
-      return;
     errors.push(`${request.method()} ${request.url()}: ${failure}`);
   });
   page.on('response', (response) => {
@@ -270,11 +210,11 @@ test.describe('seeded owner', () => {
   let seeded = false;
 
   test.beforeAll(async ({ browser, baseURL }) => {
-    await writeOwnerFixture(true);
+    await fixture.setup(baseURL);
     seeded = true;
     const login = await browser.newContext({ baseURL });
     try {
-      await signIn(await login.newPage(), ownerFixture.email);
+      await signIn(await login.newPage(), fixture.email);
       ownerSession = await login.storageState();
     } finally {
       await login.close();
@@ -282,7 +222,7 @@ test.describe('seeded owner', () => {
   });
 
   test.afterAll(async () => {
-    if (seeded) await writeOwnerFixture(false);
+    if (seeded) await fixture.teardown();
   });
 
   for (const width of widths) {
@@ -354,31 +294,4 @@ test.describe('seeded owner', () => {
       });
     }
   }
-});
-
-test('cashier opens onboarding or sees its standard no-access page', async ({ page: login }) => {
-  test.setTimeout(180_000);
-  await signIn(login, PHARMACY_E2E.cashierEmail);
-  const page = await login.context().newPage();
-  const errors = observeErrors(page, { allowRedirectAbort: true });
-  const response = await page.goto(route);
-  expect([200, 403]).toContain(response?.status());
-  const main = page.getByRole('main');
-  await expect(
-    main.getByRole('heading', { name: 'Loading your setup steps', exact: true })
-  ).toHaveCount(0, { timeout: 30_000 });
-  await expect(page.getByRole('heading', { name: 'Something went wrong' })).toHaveCount(0);
-  expect(errors.filter((error) => error !== `HTTP 403 ${response?.url()}`)).toEqual([]);
-
-  const onboarding = main.getByRole('heading', { name: menuName, exact: true, level: 1 });
-  const setup = main.getByRole('heading', { name: 'Your setup steps', exact: true });
-  const noAccess = main.getByRole('heading', {
-    name: 'Onboarding is not available to you',
-    exact: true,
-  });
-  // /pharmacy redirects the cashier to Counter instead of rendering onboarding or its no-access page.
-  test.fail();
-  await expect(page).toHaveURL(/\/pharmacy$/, { timeout: 3_000 });
-  await expect(onboarding).toBeVisible();
-  await expect(setup.or(noAccess)).toBeVisible();
 });

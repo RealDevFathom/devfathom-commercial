@@ -1,12 +1,10 @@
 import { resolve } from 'node:path';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
-import pg from 'pg';
 
-import { resolvePharmacyE2eDatabaseUrl } from '../../../scripts/pharmacy-e2e-environment';
-import { moduleDefinitionForKey } from '../../../src/lib/module-catalog';
-import { roleTemplatesForVertical } from '../../../src/lib/vertical-catalog';
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
+import { screenOwner } from './screen-owner';
 
+const fixture = screenOwner('s7', 'template');
 test.skip(process.env.PHARMACY_E2E !== '1', 'Requires the disposable pharmacy E2E seed.');
 // This spec owns the viewport matrix, so the separate emulated-mobile project would duplicate it.
 test.skip(({ isMobile }) => Boolean(isMobile), 'The finance width matrix is defined in this spec.');
@@ -15,92 +13,17 @@ test.describe.configure({ mode: 'default', timeout: 120_000 });
 const route = '/pharmacy/finance';
 // The single-destination Accounts group renders its destination label, Finance.
 const menuName = 'Finance';
-const ownerEmail = 'owner.s7@pharmacy-counter-e2e.devfathom.invalid';
 let ownerCookies: Awaited<ReturnType<BrowserContext['cookies']>>;
 
 const widths = [375, 768, 1024, 1440] as const;
 const themes = ['light', 'dark'] as const;
-const loopback = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
+test.afterAll(() => fixture.teardown());
 test.beforeAll(async ({ baseURL, browser }) => {
-  const connectionString = resolvePharmacyE2eDatabaseUrl();
-  if (
-    process.env.STAGING_DEMO_SEED === '1' ||
-    !baseURL ||
-    !loopback.has(new URL(baseURL).hostname) ||
-    !loopback.has(new URL(connectionString).hostname)
-  ) {
-    throw new Error('S7 requires a loopback app and disposable loopback database.');
-  }
-
-  // The counter seed provides the branch and cashier, but has neither a system Owner
-  // nor Finance and Reports in its package. Add those only to its disposable fixture.
-  const db = new pg.Client({ connectionString });
-  await db.connect();
-  try {
-    const role = await db.query(
-      'SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user'
-    );
-    expect(role.rows).toEqual([{ rolsuper: false, rolbypassrls: false }]);
-    await db.query('BEGIN');
-    await db.query("SELECT set_config('app.is_platform_admin', 'true', true)");
-    const organization = PHARMACY_E2E.organizationId;
-    const ownerRole = roleTemplatesForVertical('PHARMACY').find(({ key }) => key === 'owner')!;
-    await db.query(
-      `INSERT INTO organization_roles (id, "organizationId", key, name, "isSystem", "updatedAt")
-       VALUES ('role_s7_owner', $1, $2, $3, $4, now())
-       ON CONFLICT (id) DO NOTHING`,
-      [organization, ownerRole.key, ownerRole.name, ownerRole.isSystem]
-    );
-    const owner = await db.query(
-      `INSERT INTO users (id, "organizationId", "organizationRoleId", name, email,
-                          password, role, department, title, "updatedAt")
-       SELECT 'user_s7_owner', "organizationId", 'role_s7_owner', 'Synthetic Owner', $1,
-              password, 'ADMIN', department, 'Owner', now()
-       FROM users WHERE id = $2 AND "organizationId" = $3
-       ON CONFLICT (id) DO UPDATE SET password = EXCLUDED.password`,
-      [ownerEmail, PHARMACY_E2E.adminId, organization]
-    );
-    expect(owner.rowCount, 'Run the pharmacy counter seed first').toBe(1);
-    await db.query(
-      `INSERT INTO organization_role_permissions
-         (id, "organizationId", "organizationRoleId", capability, effect)
-       SELECT 'permission_s7_' || ordinality, $1, 'role_s7_owner', capability, 'ALLOW'
-       FROM unnest($2::text[]) WITH ORDINALITY AS grants(capability, ordinality)
-       ON CONFLICT ("organizationRoleId", capability) DO NOTHING`,
-      [organization, ownerRole.capabilities]
-    );
-    for (const key of ['pharmacy-finance', 'pharmacy-reports'] as const) {
-      const definition = moduleDefinitionForKey(key)!;
-      await db.query(
-        `INSERT INTO platform_modules (id, key, name, category, "routePrefix", band, vertical, "updatedAt")
-         VALUES ($1, $2, $3, $4, $5, $6, $7, now())
-         ON CONFLICT (key) DO NOTHING`,
-        [
-          `module_s7_${key}`,
-          key,
-          definition.name,
-          definition.category,
-          definition.routePrefix,
-          definition.band,
-          definition.vertical,
-        ]
-      );
-      await db.query(
-        `INSERT INTO platform_package_modules (id, "packageId", "moduleId", enabled)
-         SELECT $1, $2, id, true FROM platform_modules WHERE key = $3
-         ON CONFLICT ("packageId", "moduleId") DO NOTHING`,
-        [`package_module_s7_${key}`, PHARMACY_E2E.packageId, key]
-      );
-    }
-    await db.query('COMMIT');
-  } finally {
-    await db.end();
-  }
-
+  await fixture.setup(baseURL);
   const signInPage = await browser.newPage({ baseURL });
   try {
-    await signIn(signInPage, ownerEmail);
+    await signIn(signInPage, fixture.email);
     ownerCookies = await signInPage.context().cookies();
   } finally {
     await signInPage.close();
@@ -335,10 +258,7 @@ test('cashier gets Finance or its standard no-access state, never an error', asy
   await signInPage.close();
   const page = await context.newPage();
   const failures = await openFinance(page);
-  const refusal = page.getByText(
-    'An organization administrator must perform financial postings and approve tax versions.',
-    { exact: true }
-  );
+  const refusal = page.getByText('Ask your workspace owner for finance access.', { exact: true });
   await expect(postTransaction(page).or(refusal)).toBeVisible();
   if (await refusal.isVisible()) await expect(postTransaction(page)).toHaveCount(0);
   else await readyFinance(page);
@@ -351,7 +271,7 @@ test('cashier gets Finance or its standard no-access state, never an error', asy
 const copyFindings = {
   'permission key': {
     pattern: /\b[a-z][a-z0-9-]*:(?:[a-zA-Z][a-zA-Z0-9-]*|\*)(?=$|[\s.,;:?!)}\]])/g,
-    known: ['pharmacy:discount'],
+    known: [] as string[],
   },
   'raw enum': {
     pattern:
@@ -385,11 +305,8 @@ for (const [kind, { pattern, known }] of Object.entries(copyFindings)) {
         }
       }
     }
-    if (kind === 'permission key') {
-      // The Maximum discount help prints the raw pharmacy:discount permission key.
-      test.fail();
-    } else {
-      // The financial statements explanation prints the raw CASH and BANK account codes.
+    if (kind === 'raw enum') {
+      // The financial statements explanation still prints CASH and BANK.
       test.fail();
     }
     for (const { width, theme, matches } of observations) {

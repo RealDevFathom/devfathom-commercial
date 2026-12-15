@@ -1,10 +1,13 @@
 import { resolve } from 'node:path';
 import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test';
-import pg from 'pg';
-import { resolvePharmacyE2eDatabaseUrl } from '../../../scripts/pharmacy-e2e-environment';
-import { moduleDefinitionForKey } from '../../../src/lib/module-catalog';
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
+import { screenOwner } from './screen-owner';
 
+const fixture = screenOwner('s18', [
+  'reports:operational',
+  'reports:financial',
+  'pharmacy:procurement',
+]);
 test.skip(process.env.PHARMACY_E2E !== '1', 'Requires the disposable pharmacy E2E seed.');
 test.skip(({ isMobile }) => Boolean(isMobile), 'The spec sets its own viewport matrix.');
 test.describe.configure({ mode: 'default', timeout: 120_000 });
@@ -12,9 +15,7 @@ test.describe.configure({ mode: 'default', timeout: 120_000 });
 const widths = [375, 768, 1024, 1440] as const;
 const themes = ['light', 'dark'] as const;
 const root = '/pharmacy/reports';
-const loopback = ['127.0.0.1', 'localhost', '[::1]'];
-const reportDenied =
-  'You need the operational reports permission to view pharmacy reports. Ask your workspace administrator to grant it.';
+const reportDenied = 'You do not have access to Reports. To get it, ask the owner.';
 const screens = [
   {
     slug: 'reports',
@@ -72,71 +73,12 @@ const screens = [
 type Screen = (typeof screens)[number];
 let ownerCookies: Awaited<ReturnType<BrowserContext['cookies']>>;
 
+test.afterAll(() => fixture.teardown());
 test.beforeAll(async ({ baseURL, browser }) => {
-  test.setTimeout(120_000);
-  const ownerEmail = process.env.PHARMACY_E2E_ADMIN_EMAIL;
-  if (
-    process.env.STAGING_DEMO_SEED === '1' ||
-    !ownerEmail ||
-    !/@[^@]+\.(?:test|invalid)$/.test(ownerEmail) ||
-    !baseURL ||
-    !loopback.includes(new URL(baseURL).hostname)
-  ) {
-    throw new Error('S18 requires a loopback app and a synthetic pharmacy seed email.');
-  }
-  const connectionString = resolvePharmacyE2eDatabaseUrl();
-  if (!loopback.includes(new URL(connectionString).hostname)) {
-    throw new Error('S18 requires disposable loopback PostgreSQL.');
-  }
-  const db = new pg.Client({ connectionString });
-  await db.connect();
-  try {
-    const role = await db.query(
-      'SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user'
-    );
-    expect(role.rows).toEqual([{ rolsuper: false, rolbypassrls: false }]);
-    await db.query('BEGIN');
-    await db.query("SELECT set_config('app.is_platform_admin', 'true', true)");
-    // The counter seed gives this synthetic admin the Reports capabilities but not
-    // the system Owner role or the Reports module needed for these screens.
-    const owner = await db.query(
-      `UPDATE organization_roles r SET key = 'owner', name = 'Owner', "updatedAt" = now()
-       FROM users u WHERE r.id = $1 AND r."organizationId" = $2 AND r."isSystem"
-       AND r.key IN ('administrator', 'owner') AND u.id = $3 AND u.email = $4
-       AND u."organizationId" = r."organizationId" AND u."organizationRoleId" = r.id
-       AND u.role = 'ADMIN'`,
-      [PHARMACY_E2E.roleId, PHARMACY_E2E.organizationId, PHARMACY_E2E.adminId, ownerEmail]
-    );
-    expect(owner.rowCount, 'Run the pharmacy counter seed first').toBe(1);
-    const reportModule = moduleDefinitionForKey('pharmacy-reports')!;
-    await db.query(
-      `INSERT INTO platform_modules (id, key, name, category, "routePrefix", band, vertical, "updatedAt")
-       VALUES ('module_s18_reports', $1, $2, $3, $4, $5, $6, now())
-       ON CONFLICT (key) DO NOTHING`,
-      [
-        reportModule.key,
-        reportModule.name,
-        reportModule.category,
-        reportModule.routePrefix,
-        reportModule.band,
-        reportModule.vertical,
-      ]
-    );
-    const license = await db.query(
-      `INSERT INTO platform_package_modules (id, "packageId", "moduleId", enabled)
-       SELECT 'package_module_s18_reports', $1, id, true FROM platform_modules WHERE key = $2
-       ON CONFLICT ("packageId", "moduleId") DO UPDATE SET enabled = true`,
-      [PHARMACY_E2E.packageId, reportModule.key]
-    );
-    expect(license.rowCount).toBe(1);
-    await db.query('COMMIT');
-  } finally {
-    await db.end();
-  }
-
+  await fixture.setup(baseURL);
   const page = await browser.newPage({ baseURL });
   try {
-    await signIn(page, ownerEmail);
+    await signIn(page, fixture.email);
     ownerCookies = await page.context().cookies();
   } finally {
     await page.close();
@@ -381,54 +323,27 @@ for (const screen of screens) {
           kind,
           hits: copy.split('\n').filter((line) => pattern.test(line)),
         }));
-        const coverageTimes: string[] = [];
-        if (screen.slug === 'supplier-credit-follow-up') {
-          const title = page.getByRole('heading', { name: 'Source coverage', exact: true });
-          await expect(title).toBeVisible();
-          const coverage = page.locator('[data-slot="section-card"]').filter({ has: title });
-          const rows = await coverage.getByText(/Observed:/).allTextContents();
-          for (const row of rows) {
-            const match = /Observed:\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)\.$/.exec(
-              row.trim()
-            );
-            if (match) coverageTimes.push(match[1]!);
-          }
-        }
         for (const { kind, hits } of scans) {
           const newLeaks = hits.filter((line) => {
-            if (kind === 'UTC time') {
-              const index = coverageTimes.indexOf(line);
-              if (index !== -1) {
-                coverageTimes.splice(index, 1);
-                return false;
-              }
-            }
             return !(
               overview &&
-              ((kind === 'missing value' &&
-                /^\. Estimates sum recorded non-null values; missing estimates are excluded, coverage is unknown\. They are neither sales nor realized losses\. Excludes$/.test(
-                  line
-                )) ||
-                (kind === 'raw enum' &&
-                  /^On-hand units in AVAILABLE disposition and ACTIVE batches, expiring after read time and before (30|60|90|180) days, multiplied by frozen unit cost\.$/.test(
-                    line
-                  )))
+              kind === 'raw enum' &&
+              /^On-hand units in AVAILABLE disposition and ACTIVE batches, expiring after read time and before (30|60|90|180) days, multiplied by frozen unit cost\.$/.test(
+                line
+              )
             );
           });
           expect(newLeaks, `Additional visible ${kind}`).toEqual([]);
         }
         if (!test.info().errors.length) {
           if (overview && [screen.menu, 'Reports'].includes(headingText)) {
-            // The overview heading differs from the menu, and its definitions expose non-null, AVAILABLE and ACTIVE.
+            // The overview heading differs from the menu, and its definitions expose AVAILABLE and ACTIVE.
             test.fail();
           } else if (
             screen.slug === 'branch-comparison' &&
             [screen.menu, 'Branch comparison'].includes(headingText)
           ) {
             // The Branch comparison heading differs from its Compare branches menu link.
-            test.fail();
-          } else if (screen.slug === 'supplier-credit-follow-up' && headingText === screen.menu) {
-            // The Source coverage cards display raw UTC observation times.
             test.fail();
           }
         }

@@ -2,24 +2,17 @@ import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test';
-import pg from 'pg';
 
-import { resolvePharmacyE2eDatabaseUrl } from '../../../scripts/pharmacy-e2e-environment';
-import { moduleDefinitionForKey } from '../../../src/lib/module-catalog';
 import { chooseSelectField, selectFieldNative } from '../fixtures/select-field';
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
+import { screenOwner } from './screen-owner';
 
+const fixture = screenOwner('s20', ['pharmacy:counter', 'pharmacy:manage']);
 test.skip(process.env.PHARMACY_E2E !== '1', 'Requires a fresh, disposable pharmacy seed.');
 test.describe.configure({ mode: 'default', timeout: 120_000 });
 
 const widths = [375, 768, 1024, 1440];
 const themes = ['light', 'dark'] as const;
-const ownerId = 'user_pharmacy_settings_s20';
-const ownerRoleId = 'role_pharmacy_settings_s20';
-const ownerEmail = 'owner.s20@pharmacy-e2e.invalid';
-const financeModuleId = 'module_pharmacy_finance_s20';
-const financePackageModuleId = 'package_pharmacy_finance_s20';
-
 type Screen = {
   path: string;
   menu: string;
@@ -93,87 +86,15 @@ const internalText = [
 const errorCopy =
   /application error|something went wrong|this page could not be found|could not (?:be loaded|be shown|be read)|failed to load|internal server error/i;
 
-const originIsLocal = (url: URL) => ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
-
-function fixtureUrl(baseURL: string | undefined) {
-  const app = baseURL ? new URL(baseURL) : null;
-  if (!app || !originIsLocal(app) || app.protocol !== 'http:' || process.env.STAGING_DEMO_SEED) {
-    throw new Error('S20 requires an isolated local browser and seed.');
-  }
-  const database = new URL(resolvePharmacyE2eDatabaseUrl());
-  if (!originIsLocal(database)) throw new Error('S20 requires a local disposable database.');
-  return database.href;
-}
-
-async function settingsFixture(url: string, create: boolean) {
-  const db = new pg.Client({ connectionString: url });
-  await db.connect();
-  try {
-    await db.query('BEGIN');
-    await db.query(
-      "SELECT set_config('app.current_organization_id', $1, true), set_config('app.is_platform_admin', 'true', true)",
-      [PHARMACY_E2E.organizationId]
-    );
-    if (create) {
-      // The stock counter seed has an administrator, not the distinct system Owner role.
-      // Add an owner with the seeded password hash. Neither stock test actor is modified.
-      await db.query(
-        `INSERT INTO organization_roles (id,"organizationId",key,name,"isSystem","updatedAt")
-         VALUES ($1,$2,'owner','Owner',true,now()) ON CONFLICT ("organizationId",key) DO NOTHING`,
-        [ownerRoleId, PHARMACY_E2E.organizationId]
-      );
-      // Receipt reads require the same explicit counter grant as the stock seeded administrator.
-      // Add it only for the synthetic owner role created above.
-      await db.query(
-        `INSERT INTO organization_role_permissions (id,"organizationId","organizationRoleId",capability,effect)
-         SELECT 'permission_pharmacy_settings_s20',$1,$2,capability,effect
-         FROM organization_role_permissions WHERE "organizationRoleId"=$3 AND capability='pharmacy:counter'
-         AND EXISTS (SELECT 1 FROM organization_roles WHERE id=$2)
-         ON CONFLICT ("organizationRoleId",capability) DO NOTHING`,
-        [PHARMACY_E2E.organizationId, ownerRoleId, PHARMACY_E2E.roleId]
-      );
-      const seed = await db.query(
-        `INSERT INTO users (id,"organizationId","organizationRoleId",name,email,password,role,department,title,"updatedAt")
-         SELECT $1,r."organizationId",r.id,'S20 Fixture Owner',$2,u.password,'ADMIN',u.department,'Owner',now()
-         FROM organization_roles r JOIN users u ON u."organizationId"=r."organizationId"
-         WHERE u.id=$3 AND r.key='owner' AND r."isSystem"
-         ON CONFLICT (id) DO UPDATE SET password=EXCLUDED.password`,
-        [ownerId, ownerEmail, PHARMACY_E2E.adminId]
-      );
-      expect(seed.rowCount, 'Run the disposable pharmacy seed first').toBe(1);
-      if (screens.some(({ path }) => path === 'provider-refunds')) {
-        // Use the real catalog module with the synthetic package, not extra cashier grants.
-        const definition = moduleDefinitionForKey('pharmacy-finance');
-        if (!definition) throw new Error('Pharmacy finance is missing from the catalog.');
-        await db.query(
-          `INSERT INTO platform_modules (id,key,name,category,band,vertical,"routePrefix","updatedAt")
-           VALUES ($1,$2,$3,$4,$5,$6,$7,now()) ON CONFLICT (key) DO NOTHING`,
-          [
-            financeModuleId,
-            definition.key,
-            definition.name,
-            definition.category,
-            definition.band,
-            definition.vertical,
-            definition.routePrefix,
-          ]
-        );
-        await db.query(
-          `INSERT INTO platform_package_modules (id,"packageId","moduleId")
-           SELECT $1,$2,id FROM platform_modules WHERE key='pharmacy-finance'
-           ON CONFLICT ("packageId","moduleId") DO NOTHING`,
-          [financePackageModuleId, PHARMACY_E2E.packageId]
-        );
-      }
-    } else {
-      await db.query('DELETE FROM platform_package_modules WHERE id=$1', [financePackageModuleId]);
-      await db.query('DELETE FROM platform_modules WHERE id=$1', [financeModuleId]);
-      await db.query('DELETE FROM users WHERE id=$1', [ownerId]);
-      await db.query('DELETE FROM organization_roles WHERE id=$1', [ownerRoleId]);
-    }
-    await db.query('COMMIT');
-  } finally {
-    await db.end();
+async function waitForPin(main: Locator, owner: boolean) {
+  await expect(main.getByLabel('Your current password', { exact: true })).toBeVisible();
+  await expect(main.getByLabel('Type the PIN again', { exact: true })).toBeVisible();
+  if (owner) {
+    await expect(main.getByRole('heading', { name: 'Staff PINs', exact: true })).toBeVisible();
+    await expect(
+      main.getByText(PHARMACY_E2E.pharmacistName, { exact: true }).first()
+    ).toBeVisible();
+    await expect(main.getByText('Loading staff…')).toHaveCount(0);
   }
 }
 
@@ -303,16 +224,16 @@ function knownDefects(screen: Screen): KnownDefects {
 
 let ownerCookies: Awaited<ReturnType<BrowserContext['cookies']>>;
 let cashierCookies: typeof ownerCookies;
-let seedUrl: string | undefined;
+let prepared = false;
 
 test.beforeAll(async ({ browser, baseURL }, info) => {
   test.setTimeout(120_000);
   test.skip(info.project.name === 'mobile-chromium', 'The S20 suite runs its own viewport matrix.');
-  seedUrl = fixtureUrl(baseURL);
-  await settingsFixture(seedUrl, true);
+  await fixture.setup(baseURL);
+  prepared = true;
   const context = await browser.newContext({ baseURL });
   try {
-    await signIn(await context.newPage(), ownerEmail);
+    await signIn(await context.newPage(), fixture.email);
     ownerCookies = await context.cookies();
   } finally {
     await context.close();
@@ -320,7 +241,7 @@ test.beforeAll(async ({ browser, baseURL }, info) => {
 });
 
 test.afterAll(async () => {
-  if (seedUrl) await settingsFixture(seedUrl, false);
+  if (prepared) await fixture.teardown();
 });
 
 for (const screen of screens) {
@@ -349,6 +270,7 @@ for (const screen of screens) {
           const main = page.locator('#main-content');
           await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
           await expect(main.getByText(screen.ready, { exact: true }).first()).toBeVisible();
+          if (screen.path === 'pin') await waitForPin(main, true);
           // The ready label waits for the screen data. Background shell work can outlive it.
           await page.waitForLoadState('load');
           await page.evaluate(() => document.fonts.ready.then(() => undefined));
@@ -517,7 +439,7 @@ for (const screen of screens) {
       const heading = main.getByRole('heading', { name: screen.menu, level: 1, exact: true });
       const refused = main.getByText(
         screen.noAccess ??
-          /permission required|this page is not available to you|not included in your plan/i,
+          /permission required|this screen is not open to your role|not included in your plan/i,
         { exact: true }
       );
       await expect(heading.or(refused).first()).toBeVisible();
@@ -525,6 +447,7 @@ for (const screen of screens) {
       await expect(ready.or(refused).first()).toBeVisible();
       await page.waitForLoadState('load');
       const denied = await refused.first().isVisible();
+      if (!denied && screen.path === 'pin') await waitForPin(main, false);
       expect([200, ...(denied ? [403] : [])]).toContain(response?.status());
       expect(await main.innerText()).not.toMatch(errorCopy);
       const consoleErrors = errors.consoleErrors.filter(

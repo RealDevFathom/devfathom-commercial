@@ -1,18 +1,17 @@
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test';
-import pg from 'pg';
 
-import { resolvePharmacyE2eDatabaseUrl } from '../../../scripts/pharmacy-e2e-environment';
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
+import { screenOwner } from './screen-owner';
 
+const fixture = screenOwner('s10', []);
 test.skip(process.env.PHARMACY_E2E !== '1', 'Requires a fresh, disposable pharmacy seed.');
 
 const widths = [375, 768, 1024, 1440] as const;
 const themes = ['light', 'dark'] as const;
 const evidence = resolve('qa/pack4/s10');
-const ownerEmail = 'owner.loyalty-s10@pharmacy-counter-e2e.devfathom.invalid';
-const ownerId = 'user_pharmacy_loyalty_s10';
+
 const customerId = 'customer_pharmacy_loyalty_s10';
 const customerName = 'Synthetic Loyalty Customer';
 const entryId = 'prepaid_entry_pharmacy_loyalty_s10';
@@ -23,8 +22,8 @@ const screens = [
     route: '/pharmacy/loyalty',
     heading: 'Loyalty points',
     action: 'Save earning rate',
-    denialHeading: 'Loyalty access required',
-    denialText: 'An authorized owner and Pharmacy CRM package are required.',
+    denialHeading: 'This screen is not open to your role',
+    denialText: 'You do not have access to Loyalty settings. To get it, ask the owner.',
   },
   {
     slug: 'prepaid',
@@ -40,64 +39,12 @@ type Screen = (typeof screens)[number];
 type Theme = (typeof themes)[number];
 type StorageState = Awaited<ReturnType<BrowserContext['storageState']>>;
 
-function isLoopback(url: URL) {
-  return ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
-}
-
-async function seedLoyalty() {
-  if (process.env.STAGING_DEMO_SEED === '1') throw new Error('S10 does not run against staging.');
-  const databaseUrl = resolvePharmacyE2eDatabaseUrl();
-  if (!isLoopback(new URL(databaseUrl))) throw new Error('S10 requires a loopback database.');
-  const db = new pg.Client({ connectionString: databaseUrl });
-  await db.connect();
-  const org = PHARMACY_E2E.organizationId;
-  const tier = 'prepaid_tier_pharmacy_loyalty_s10';
-  const account = 'prepaid_account_pharmacy_loyalty_s10';
-  try {
-    const role = await db.query(
-      'SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user'
-    );
-    expect(role.rows).toEqual([{ rolsuper: false, rolbypassrls: false }]);
-    await db.query('BEGIN');
-    await db.query("SELECT set_config('app.current_organization_id', $1, true)", [org]);
-    // License CRM in the synthetic package the counter seed created. The platform
-    // catalog setup uses the same transaction context as the existing seed.
-    await db.query("SELECT set_config('app.is_platform_admin', 'true', true)");
-    await db.query(
-      `INSERT INTO platform_modules (id, key, name, category, band, vertical, "routePrefix", "updatedAt")
-       VALUES ('module_pharmacy_loyalty_s10', 'pharmacy-crm', 'Pharmacy CRM', 'Customers',
-               'VERTICAL_OPTIONAL', 'PHARMACY', '/pharmacy/loyalty', NOW())
-       ON CONFLICT (key) DO NOTHING`
-    );
-    const license = await db.query(
-      `INSERT INTO platform_package_modules (id, "packageId", "moduleId", enabled)
-       SELECT 'license_pharmacy_loyalty_s10', $1, id, true
-       FROM platform_modules WHERE key = 'pharmacy-crm'
-       ON CONFLICT ("packageId", "moduleId") DO UPDATE SET enabled = true`,
-      [PHARMACY_E2E.packageId]
-    );
-    expect(license.rowCount).toBe(1);
-    await db.query("SELECT set_config('app.is_platform_admin', 'false', true)");
-    // The seeded counter administrator is not an owner. Create a separate
-    // synthetic system Owner with the disposable seed's login password.
-    await db.query(
-      `INSERT INTO organization_roles (id, "organizationId", key, name, "isSystem", "updatedAt")
-       VALUES ('role_pharmacy_loyalty_s10', $1, 'owner', 'Owner', true, NOW())
-       ON CONFLICT ("organizationId", key) DO NOTHING`,
-      [org]
-    );
-    const owner = await db.query(
-      `INSERT INTO users (id, "organizationId", "organizationRoleId", name, email, password,
-                          role, department, title, "updatedAt")
-       SELECT $1, u."organizationId", r.id, 'Synthetic Loyalty Owner', $2, u.password,
-              'ADMIN', u.department, 'Owner', NOW()
-       FROM users u
-       JOIN organization_roles r ON r."organizationId" = u."organizationId" AND r.key = 'owner'
-       WHERE u.id = $3 AND u."organizationId" = $4
-       ON CONFLICT (id) DO UPDATE SET password = EXCLUDED.password`,
-      [ownerId, ownerEmail, PHARMACY_E2E.adminId, org]
-    );
-    expect(owner.rowCount).toBe(1);
+async function seedLoyalty(baseURL: string | undefined) {
+  await fixture.setup(baseURL, async (db) => {
+    const org = PHARMACY_E2E.organizationId;
+    const tier = 'prepaid_tier_pharmacy_loyalty_s10';
+    const account = 'prepaid_account_pharmacy_loyalty_s10';
+    // Immutable ledger entries stay with the disposable seed, not the temporary owner.
     await db.query(
       `INSERT INTO pharmacy_patients (id, "organizationId", "displayName", "updatedAt")
        VALUES ('patient_pharmacy_loyalty_s10', $1, $2, NOW()) ON CONFLICT (id) DO NOTHING`,
@@ -113,7 +60,7 @@ async function seedLoyalty() {
          (id, "organizationId", version, tiers, refundable, "effectiveFrom", "actorId")
        VALUES ($1, $2, 1, '[]', false, TIMESTAMP '2026-09-01 10:15:00', $3)
        ON CONFLICT (id) DO NOTHING`,
-      [tier, org, ownerId]
+      [tier, org, PHARMACY_E2E.adminId]
     );
     await db.query(
       `INSERT INTO pharmacy_prepaid_accounts
@@ -130,13 +77,9 @@ async function seedLoyalty() {
        VALUES ($1, $2, $3, $4, 1, 'PAYMENT', 10000, 0, 10000, 0, 10000, 0, false,
                $5, 'fixture_pharmacy_loyalty_s10', TIMESTAMP '2026-09-01 10:30:00')
        ON CONFLICT (id) DO NOTHING`,
-      [entryId, org, PHARMACY_E2E.branchId, account, ownerId]
+      [entryId, org, PHARMACY_E2E.branchId, account, PHARMACY_E2E.adminId]
     );
-    await db.query('COMMIT');
-  } finally {
-    // The fixture includes immutable entries. Dispose the entire test database after the run.
-    await db.end();
-  }
+  });
 }
 
 async function signIn(page: Page, email: string) {
@@ -297,13 +240,13 @@ test.describe('Pharmacy loyalty screen QA', () => {
 
   test.describe.configure({ mode: 'default', timeout: 120_000 });
 
+  test.afterAll(() => fixture.teardown());
   test.beforeAll(async ({ browser, baseURL }) => {
     test.setTimeout(120_000);
-    if (!baseURL || !isLoopback(new URL(baseURL))) throw new Error('S10 requires a loopback app.');
-    await seedLoyalty();
+    await seedLoyalty(baseURL);
     const context = await browser.newContext({ baseURL });
     try {
-      await signIn(await context.newPage(), ownerEmail);
+      await signIn(await context.newPage(), fixture.email);
       owner = await context.storageState();
     } finally {
       await context.close();
@@ -359,7 +302,7 @@ test.describe('Pharmacy loyalty screen QA', () => {
       isMobile,
     }) => {
       test.skip(isMobile, 'Run the explicit width sweep in the desktop Chromium project.');
-      const views: { label: string; visible: string }[] = [];
+
       for (const width of widths) {
         for (const theme of themes) {
           const label = `${width}px, ${theme}`;
@@ -374,46 +317,20 @@ test.describe('Pharmacy loyalty screen QA', () => {
               const page = await context.newPage();
               await openOwnerScreen(page, screen, theme);
               const visible = await page.locator('body').innerText();
-              views.push({ label, visible });
+
               expect(visible, label).not.toMatch(permissionKey);
               expect(visible, label).not.toMatch(placeholder);
               expect(visible, label).not.toMatch(generatedId);
               expect(visible, label).not.toContain(PHARMACY_E2E.branchId);
               expect(visible, label).not.toContain(PHARMACY_E2E.organizationId);
-              if (screen.slug === 'loyalty') {
-                expect(visible, label).not.toMatch(uppercaseEnum);
-                expect(visible, label).not.toMatch(utcTime);
-                expect(visible, label).not.toContain(entryId);
-              } else {
-                expect(visible, label).not.toContain(customerId);
-                // The exact known matches are asserted separately below. New leaks still fail.
-                expect(
-                  visible.match(uppercaseEnum)?.filter((value) => value !== 'PAYMENT') ?? [],
-                  label
-                ).toEqual([]);
-                expect(
-                  visible.match(utcTime)?.filter((value) => value !== 'UTC') ?? [],
-                  label
-                ).toEqual([]);
-              }
+              expect(visible, label).not.toMatch(uppercaseEnum);
+              expect(visible, label).not.toMatch(utcTime);
+              expect(visible, label).not.toContain(customerId);
+              expect(visible, label).not.toContain(entryId);
             } finally {
               await context.close();
             }
           });
-        }
-      }
-      if (screen.slug === 'loyalty') {
-        // The "Loyalty no." column displays the customer's internal ID.
-        test.fail();
-        for (const { label, visible } of views)
-          expect.soft(visible, label).not.toContain(customerId);
-      } else {
-        // Prepaid exposes UTC timestamps, the raw PAYMENT enum, and the internal ledger entry ID.
-        test.fail();
-        for (const { label, visible } of views) {
-          expect.soft(visible, label).not.toMatch(utcTime);
-          expect.soft(visible, label).not.toMatch(uppercaseEnum);
-          expect.soft(visible, label).not.toContain(entryId);
         }
       }
     });

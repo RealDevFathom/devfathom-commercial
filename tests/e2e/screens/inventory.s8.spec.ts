@@ -10,6 +10,7 @@ import {
 } from '@playwright/test';
 
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
+import { screenOwner } from './screen-owner';
 
 type StorageState = Awaited<ReturnType<BrowserContext['storageState']>>;
 type Theme = 'light' | 'dark';
@@ -17,6 +18,7 @@ type Theme = 'light' | 'dark';
 const inventory = '/pharmacy/inventory';
 const screenshotDirectory = resolve('qa/pack4/s8');
 
+const fixture = screenOwner('s8', 'template');
 const test = base.extend<
   Record<never, never>,
   { ownerSession: StorageState; cashierSession: StorageState; inventoryOrigin: string }
@@ -31,9 +33,42 @@ const test = base.extend<
   ],
   ownerSession: [
     async ({ browser, inventoryOrigin }, provide) => {
-      const email = process.env.PHARMACY_E2E_ADMIN_EMAIL;
-      if (!email) throw new Error('Set PHARMACY_E2E_ADMIN_EMAIL to the seeded owner email.');
-      await provide(await actorSession(browser, inventoryOrigin, email, 'Owner command centre'));
+      await fixture.setup(inventoryOrigin, async (db) => {
+        // The counter seed has stock but no pending alert. Seed a single, retained
+        // review item for the keyboard check. Never confirm or dismiss it.
+        const drug = PHARMACY_E2E.medicines.otc;
+        await db.query(
+          `INSERT INTO pharmacy_drap_ingests
+           (id,"organizationId","sourceReference",adapter,kind,"payloadHash","recallPayload",
+            "matchStatus","matchDetails","reviewStatus","ingestedById")
+           VALUES ('ingest_pharmacy_s8',$1,'S8 review fixture','MANUAL','RECALL','s8-review',$2::jsonb,
+                   'MATCHED',$3::jsonb,'PENDING_REVIEW',$4)
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            PHARMACY_E2E.organizationId,
+            JSON.stringify({
+              productName: drug.name,
+              drapRegistrationNumber: 'DRAP-' + drug.batchNumber,
+              batchNumbers: [drug.batchNumber],
+              reason: 'Synthetic review fixture',
+            }),
+            JSON.stringify({
+              medicineId: drug.id,
+              batchesNamed: true,
+              batchIds: [drug.batchId],
+              batches: [{ id: drug.batchId, batchNumber: drug.batchNumber }],
+            }),
+            PHARMACY_E2E.adminId,
+          ]
+        );
+      });
+      try {
+        await provide(
+          await actorSession(browser, inventoryOrigin, fixture.email, 'Owner command centre')
+        );
+      } finally {
+        await fixture.teardown();
+      }
     },
     { scope: 'worker', timeout: 150_000 },
   ],
@@ -80,7 +115,7 @@ const screens = [
     suffix: '/drap-recalls',
     title: 'DRAP recall alerts',
     ready: 'Alerts waiting for review',
-    noAccess: 'Recall review permission required',
+    noAccess: 'Permission required',
     action: { role: 'button', name: 'Review recall and quarantine' },
     clientRead: 'pharmacyInventory.drapRecallQueue',
   },
@@ -98,7 +133,7 @@ const screens = [
     title: 'Import opening stock',
     ready: '1. Upload the opening count',
     empty: { title: 'Set up a branch and stock location first', action: 'Pharmacy setup' },
-    noAccess: 'Owner access required',
+    noAccess: 'Permission required',
     action: { label: 'CSV or XLSX file' },
     clientRead: 'pharmacyOwnerImport.options',
   },
@@ -113,7 +148,7 @@ const screens = [
   {
     name: 'labels',
     suffix: '/labels',
-    title: 'Shelf and price labels',
+    title: 'Print labels',
     ready: 'Choose what to label',
     noAccess: 'Permission required',
     action: { role: 'button', name: 'Search' },
@@ -335,7 +370,6 @@ function focusStyle(element: Element) {
 }
 
 async function mainAction(main: Locator, screen: Screen) {
-  // The fresh counter seed names an admin, not an owner or assigned importer.
   // Its setup screen's action is a link. An admitted seed sees the file input.
   if (
     'empty' in screen &&
@@ -430,31 +464,6 @@ const ownerChecks = {
 };
 
 type OwnerCheck = keyof typeof ownerChecks;
-// Each reproduced defect gets its own expected-failing assertion, leaving
-// every other assertion at that viewport and theme as a normal test.
-const findings: {
-  screen: Screen['name'];
-  check: OwnerCheck;
-  widths?: readonly Viewport['width'][];
-  reason: string;
-}[] = [
-  // The standard owner seed omits the exact pharmacy:safety grant needed to load the queue.
-  { screen: 'drap-recalls', check: 'load', reason: 'Seeded owner receives a recall queue refusal' },
-  // The owner refusal has no keyboard action to start a recall review.
-  {
-    screen: 'drap-recalls',
-    check: 'keyboard',
-    reason: 'Recall review action is absent for the seeded owner',
-  },
-  // The hydrated Physical count form widens the inventory canvas at 375px.
-  {
-    screen: 'inventory',
-    check: 'layout',
-    widths: [375],
-    reason: 'Physical count causes inventory canvas overflow at 375px',
-  },
-];
-
 async function visitOwner(
   { browser, inventoryOrigin, ownerSession }: OwnerFixtures,
   screen: Screen,
@@ -484,11 +493,6 @@ for (const screen of screens) {
   for (const viewport of viewports) {
     for (const theme of ['light', 'dark'] as const) {
       const title = `owner · ${screen.name} · ${viewport.width} · ${theme}`;
-      const reproduced = findings.filter(
-        (finding) =>
-          finding.screen === screen.name &&
-          (!finding.widths || finding.widths.includes(viewport.width))
-      );
       test(title, async ({ browser, inventoryOrigin, ownerSession }) => {
         await visitOwner(
           { browser, inventoryOrigin, ownerSession },
@@ -498,9 +502,7 @@ for (const screen of screens) {
           async (view) => {
             try {
               for (const key of Object.keys(ownerChecks) as OwnerCheck[]) {
-                if (!reproduced.some(({ check }) => check === key)) {
-                  await test.step(key, () => ownerChecks[key](view));
-                }
+                await test.step(key, () => ownerChecks[key](view));
               }
             } finally {
               await screenshot(view.page, screen, viewport.width, theme);
@@ -508,23 +510,37 @@ for (const screen of screens) {
           }
         );
       });
-      for (const { check, reason } of reproduced) {
-        test(`${title} · ${check}`, async ({ browser, inventoryOrigin, ownerSession }) => {
-          await visitOwner(
-            { browser, inventoryOrigin, ownerSession },
-            screen,
-            viewport,
-            theme,
-            async (view) => {
-              test.fail(true, reason);
-              await ownerChecks[check](view);
-            }
-          );
-        });
-      }
     }
   }
 }
+
+test('administrator without the safety grant sees a recall refusal, not the review queue', async ({
+  browser,
+  inventoryOrigin,
+}) => {
+  const email = process.env.PHARMACY_E2E_ADMIN_EMAIL;
+  if (!email) throw new Error('Set the disposable pharmacy administrator email.');
+  const storageState = await actorSession(browser, inventoryOrigin, email, 'Owner command centre');
+  const page = await browser.newPage({ baseURL: inventoryOrigin, storageState });
+  try {
+    const screen = screens.find((screen) => screen.name === 'drap-recalls')!;
+    const issues = observePage(page);
+    const { main, noAccess } = await openScreen(page, screen);
+    await expect(noAccess).toBeVisible();
+    await expect(main.getByRole('alert')).toHaveText(
+      'Ask your administrator for pharmacy safety access to review recall alerts.'
+    );
+    await expect(main.getByRole('button', { name: screen.action.name })).toHaveCount(0);
+    expect(issues).toEqual({
+      consoleErrors: [],
+      pageErrors: [],
+      failedRequests: [],
+      failedResponses: [],
+    });
+  } finally {
+    await page.close();
+  }
+});
 
 for (const screen of screens) {
   test(`cashier · ${screen.name} has content or the standard access refusal`, async ({

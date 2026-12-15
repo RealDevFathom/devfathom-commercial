@@ -2,21 +2,24 @@ import { expect, test, type BrowserContext, type Locator, type Page } from '@pla
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { Client } from 'pg';
 
-import { resolvePharmacyE2eDatabaseUrl } from '../../../scripts/pharmacy-e2e-environment';
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
+import { screenOwner, screenOrigin } from './screen-owner';
 
+const fixture = screenOwner('s19', [
+  'pharmacy:manage',
+  'pharmacy:counter',
+  'reports:operational',
+  'reports:financial',
+]);
 test.skip(process.env.PHARMACY_E2E !== '1', 'Requires the disposable pharmacy E2E seed.');
 
-// Run with the root config and --project=chromium-desktop against the local
-// pharmacy-counter-e2e tenant after scripts/seed-pharmacy-e2e.ts.
 const screens = [
   {
     path: 'branches',
     name: 'Branch assignments',
     action: 'Assign',
-    denied: 'This page is not available to you',
+    denied: 'This screen is not open to your role',
   },
   {
     path: 'cameras/privacy',
@@ -81,13 +84,6 @@ const enumToken = new RegExp(
   `\\b(?:${[...new Set(enums)].join('|')}|[A-Z][A-Z\\d]*(?:_[A-Z\\d]+)+)\\b`
 );
 
-function localTenant(baseURL: string | undefined) {
-  const url = new URL(baseURL ?? '');
-  expect(url.hostname).toBe('pharmacy-counter-e2e.localhost');
-  expect(url.protocol).toBe('http:');
-  return url.origin;
-}
-
 async function login(page: Page, origin: string, email: string | undefined) {
   const password = process.env.PHARMACY_E2E_ADMIN_PASSWORD;
   if (!email || !password) throw new Error('Set the disposable pharmacy E2E login variables.');
@@ -149,52 +145,16 @@ async function tabTo(page: Page, action: Locator) {
   ).toBeFocused();
 }
 
-async function configureOwnerFixture(id: string, create: boolean) {
-  const url = resolvePharmacyE2eDatabaseUrl();
-  expect(['localhost', '127.0.0.1', '[::1]']).toContain(new URL(url).hostname);
-  const client = new Client({ connectionString: url });
-  await client.connect();
-  try {
-    const { rows } = await client.query(
-      'SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user'
-    );
-    expect(rows).toEqual([{ rolsuper: false, rolbypassrls: false }]);
-    await client.query('BEGIN');
-    await client.query("SELECT set_config('app.current_organization_id', $1, true)", [
-      PHARMACY_E2E.organizationId,
-    ]);
-    // The shared seed signs its admin in as a system administrator. For these
-    // owner-only screens, classify that synthetic account as the system owner
-    // for this suite, without changing grants or touching the cashier's role.
-    const role = await client.query(
-      `UPDATE organization_roles SET key = $1
-       WHERE id = $2 AND "organizationId" = $3 AND "isSystem" AND key = $4`,
-      [
-        create ? 'owner' : 'administrator',
-        PHARMACY_E2E.roleId,
-        PHARMACY_E2E.organizationId,
-        create ? 'administrator' : 'owner',
-      ]
-    );
-    expect(role.rowCount).toBe(1);
-    if (create) {
-      // Fresh seeds have no camera hardware. Enroll an inert row so the owner can Tab to
-      // Save retention. This spec never clicks it or connects to a gateway.
-      await client.query(
-        `INSERT INTO camera_gateways (id, "organizationId", "branchId", name, "gatewaySecretHash", "baseUrl", "updatedAt")
+async function configureOwnerFixture(origin: string, id: string) {
+  await fixture.setup(origin, async (client) => {
+    // Fresh seeds have no camera hardware. Enroll an inert row so the owner can Tab to
+    // Save retention. This spec never clicks it or connects to a gateway.
+    await client.query(
+      `INSERT INTO camera_gateways (id, "organizationId", "branchId", name, "gatewaySecretHash", "baseUrl", "updatedAt")
          VALUES ($1, $2, $3, 'Synthetic camera gateway', $1, 'https://gateway.invalid', now())`,
-        [id, PHARMACY_E2E.organizationId, PHARMACY_E2E.branchId]
-      );
-    } else {
-      await client.query('DELETE FROM camera_gateways WHERE id = $1 AND "organizationId" = $2', [
-        id,
-        PHARMACY_E2E.organizationId,
-      ]);
-    }
-    await client.query('COMMIT');
-  } finally {
-    await client.end();
-  }
+      [id, PHARMACY_E2E.organizationId, PHARMACY_E2E.branchId]
+    );
+  });
 }
 
 test.describe('S19 settings', () => {
@@ -213,12 +173,12 @@ test.describe('S19 settings', () => {
 
     test.beforeAll(async ({ browser, baseURL }) => {
       test.setTimeout(120_000);
-      const origin = localTenant(baseURL);
-      await configureOwnerFixture(gateway, true);
+      const origin = screenOrigin(baseURL, true);
+      await configureOwnerFixture(origin, gateway);
       fixtureCreated = true;
       const context = await browser.newContext({ baseURL: origin });
       try {
-        await login(await context.newPage(), origin, process.env.PHARMACY_E2E_ADMIN_EMAIL);
+        await login(await context.newPage(), origin, fixture.email);
         storageState = await context.storageState();
       } finally {
         await context.close();
@@ -226,7 +186,13 @@ test.describe('S19 settings', () => {
     });
 
     test.afterAll(async () => {
-      if (fixtureCreated) await configureOwnerFixture(gateway, false);
+      if (fixtureCreated)
+        await fixture.teardown(async (client) => {
+          await client.query(
+            'DELETE FROM camera_gateways WHERE id = $1 AND "organizationId" = $2',
+            [gateway, PHARMACY_E2E.organizationId]
+          );
+        });
     });
 
     for (const screen of screens) {
@@ -246,7 +212,7 @@ test.describe('S19 settings', () => {
               await context.addInitScript((theme) => localStorage.setItem('theme', theme), theme);
               const page = await context.newPage();
               const errors = observeErrors(page);
-              const target = `${localTenant(baseURL)}/pharmacy/settings/${screen.path}`;
+              const target = `${screenOrigin(baseURL, true)}/pharmacy/settings/${screen.path}`;
               const response = await page.goto(target);
               expect(response?.ok()).toBe(true);
               await expect(page).toHaveURL(target);
@@ -350,7 +316,7 @@ test.describe('S19 settings', () => {
     baseURL,
   }) => {
     test.setTimeout(150_000);
-    const origin = localTenant(baseURL);
+    const origin = screenOrigin(baseURL, true);
     await login(page, origin, PHARMACY_E2E.cashierEmail);
     for (const screen of screens) {
       await test.step(screen.path, async () => {

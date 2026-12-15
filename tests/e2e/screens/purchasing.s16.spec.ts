@@ -9,12 +9,11 @@ import {
   type Request,
   type Response,
 } from '@playwright/test';
-import pg from 'pg';
 
-import { resolvePharmacyE2eDatabaseUrl } from '../../../scripts/pharmacy-e2e-environment';
-import { PHARMACY_ROLE_TEMPLATES } from '../../../src/lib/vertical-catalog';
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
+import { screenOwner, screenOrigin } from './screen-owner';
 
+const fixture = screenOwner('s16', 'template');
 test.skip(process.env.PHARMACY_E2E !== '1', 'Requires the disposable pharmacy E2E seed.');
 test.skip(({ isMobile }) => Boolean(isMobile), 'This spec drives its own viewport matrix.');
 test.describe.configure({ mode: 'default', timeout: 120_000, retries: 0 });
@@ -22,7 +21,6 @@ test.describe.configure({ mode: 'default', timeout: 120_000, retries: 0 });
 const root = '/pharmacy/purchasing';
 const widths = [375, 768, 1024, 1440];
 const themes = ['light', 'dark'] as const;
-const ownerEmail = 'owner.s16@pharmacy-counter-e2e.devfathom.invalid';
 // Use the purchasing tab labels, and the primary workflow available on the fresh seed.
 const screens = [
   {
@@ -73,57 +71,6 @@ type Screen = (typeof screens)[number];
 type State = Awaited<ReturnType<BrowserContext['storageState']>>;
 let origin: string;
 
-// The counter seed includes the cashier and procurement package, but its administrator
-// is not an owner. Add a distinct synthetic actor with the canonical Owner template.
-async function seedOwner(connectionString: string) {
-  const template = PHARMACY_ROLE_TEMPLATES.find(({ key }) => key === 'owner');
-  if (!template) throw new Error('The pharmacy Owner template is missing.');
-  const db = new pg.Client({ connectionString });
-  await db.connect();
-  try {
-    const role = await db.query(
-      'SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user'
-    );
-    expect(role.rows).toEqual([{ rolsuper: false, rolbypassrls: false }]);
-    const organization = PHARMACY_E2E.organizationId;
-    await db.query('BEGIN');
-    await db.query(
-      "SELECT set_config('app.current_organization_id', $1, true), set_config('app.is_platform_admin', 'false', true)",
-      [organization]
-    );
-    const ownerRole = await db.query<{ id: string }>(
-      `INSERT INTO organization_roles (id, "organizationId", key, name, "isSystem", "updatedAt")
-       VALUES ('role_s16_owner', $1, $2, $3, $4, now())
-       ON CONFLICT ("organizationId", key) DO UPDATE SET key = EXCLUDED.key
-       RETURNING id`,
-      [organization, template.key, template.name, template.isSystem]
-    );
-    const roleId = ownerRole.rows[0]!.id;
-    await db.query(
-      `INSERT INTO organization_role_permissions
-         (id, "organizationId", "organizationRoleId", capability, effect)
-       SELECT 'permission_s16_owner_' || ordinality, $1, $2, capability, 'ALLOW'
-       FROM unnest($3::text[]) WITH ORDINALITY AS grants(capability, ordinality)
-       ON CONFLICT ("organizationRoleId", capability) DO NOTHING`,
-      [organization, roleId, template.capabilities]
-    );
-    const actor = await db.query(
-      `INSERT INTO users (id, "organizationId", "organizationRoleId", name, email, password,
-                           role, department, title, "updatedAt")
-       SELECT 'user_s16_owner', "organizationId", $1, 'Synthetic Owner', $2, password,
-              'ADMIN', department, 'Owner', now()
-       FROM users WHERE id = $3 AND "organizationId" = $4
-       ON CONFLICT (id) DO UPDATE SET "organizationRoleId" = EXCLUDED."organizationRoleId",
-                                      password = EXCLUDED.password`,
-      [roleId, ownerEmail, PHARMACY_E2E.adminId, organization]
-    );
-    expect(actor.rowCount, 'Run scripts/seed-pharmacy-e2e.ts first').toBe(1);
-    await db.query('COMMIT');
-  } finally {
-    await db.end();
-  }
-}
-
 async function signIn(page: Page, email: string) {
   const password = process.env.PHARMACY_E2E_ADMIN_PASSWORD;
   if (!password) throw new Error('PHARMACY_E2E_ADMIN_PASSWORD is required.');
@@ -153,20 +100,10 @@ async function signIn(page: Page, email: string) {
 
 test.beforeAll(async ({ baseURL }) => {
   test.setTimeout(180_000);
-  const connectionString = resolvePharmacyE2eDatabaseUrl();
-  const local = ['localhost', '127.0.0.1', '[::1]'];
-  const target = new URL(baseURL ?? 'http://localhost:4319');
-  if (
-    process.env.STAGING_DEMO_SEED === '1' ||
-    !local.includes(new URL(connectionString).hostname) ||
-    !(local.includes(target.hostname) || target.hostname.endsWith('.localhost'))
-  ) {
-    throw new Error('S16 requires a disposable loopback app and database.');
-  }
-  target.hostname = 'pharmacy-counter-e2e.localhost';
-  origin = target.origin;
-  await seedOwner(connectionString);
+  origin = screenOrigin(baseURL, true);
+  await fixture.setup(origin);
 });
+test.afterAll(() => fixture.teardown());
 
 const noAccess = 'You do not have purchasing access';
 const loadingPriceLists = /Loading imported lists|Loading suppliers and imported lists/;
@@ -500,7 +437,7 @@ test.describe('seeded owner', () => {
   let owner: State;
   test.beforeAll(async ({ browser }) => {
     test.setTimeout(120_000);
-    owner = await newSession(browser, ownerEmail);
+    owner = await newSession(browser, fixture.email);
   });
 
   for (const screen of screens) {
@@ -533,7 +470,6 @@ test.describe('seeded owner', () => {
       const findings: Check[] = [];
       if (screen.slug === 'overview') findings.push('heading');
       if (screen.slug === 'price-lists') findings.push('heading', 'rawEnums');
-      if (screen.slug === 'returns') findings.push('utcTimes');
       const cases = Object.keys(checks) as Check[];
 
       test('viewport and theme matrix', () => {
@@ -556,12 +492,6 @@ test.describe('seeded owner', () => {
         // The price-list help exposes raw pack-level enums.
         test.fail('does not show raw enums', () => {
           for (const view of matrix) checks.rawEnums(view, screen);
-        });
-      }
-      if (findings.includes('utcTimes')) {
-        // The returns follow-up queue renders its "As of" time in UTC.
-        test.fail('does not show UTC times', () => {
-          for (const view of matrix) checks.utcTimes(view, screen);
         });
       }
     });
