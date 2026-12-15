@@ -545,7 +545,7 @@ describe('Google Business Profile health and review replies (DEV-13)', () => {
     await caller().reviewReply({ ...input, rating: 2, tone: 'FORMAL', reviewerFirstName: 'Sara' });
     expect(mocks.reviewReply).toHaveBeenCalledWith(
       { rating: 2, tone: 'FORMAL', reviewerFirstName: 'Sara' },
-      { organizationId: 'org-a', branchId: 'branch-a', aiEnabled: false }
+      { organizationId: 'org-a', branchId: 'branch-a', aiEnabled: false, locale: 'en' }
     );
     expect(Object.keys(pharmacyMarketingRouter._def.procedures)).not.toEqual(
       expect.arrayContaining([expect.stringMatching(/post|publish/i)])

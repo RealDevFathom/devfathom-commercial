@@ -1,3 +1,4 @@
+import { readAskFathomAvailability } from '@/lib/ai/ask-fathom-settings';
 import { approvalSecretKindFor } from '@/lib/approval-authenticator';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { browserUuid } from '@/lib/browser-uuid';
@@ -45,6 +46,16 @@ async function loadWorkspace(params: Record<string, string | string[] | undefine
   } catch {
     growthUnavailable = true;
   }
+  // Readiness is advisory. A policy read failure must never hide saved evidence or manual drafts.
+  const readiness = growth
+    ? await readAskFathomAvailability(ctx.db, ctx.entitlements.organizationId)
+        .then(
+          (check) =>
+            check?.availability.unavailableReason ??
+            (check?.availability.available ? null : ('UNKNOWN' as const))
+        )
+        .catch(() => 'UNKNOWN' as const)
+    : undefined;
   let baskets = null;
   let basketsUnavailable = false;
   try {
@@ -76,6 +87,7 @@ async function loadWorkspace(params: Record<string, string | string[] | undefine
     delivery,
     growth,
     growthUnavailable,
+    readiness,
     baskets,
     basketsUnavailable,
   };
@@ -172,6 +184,7 @@ export default async function PharmacyMarketingPage({
     delivery,
     growth,
     growthUnavailable,
+    readiness,
     baskets,
     basketsUnavailable,
     vouchers,
@@ -233,6 +246,8 @@ export default async function PharmacyMarketingPage({
       <GrowthPanel
         branchId={branchId}
         history={growth}
+        readiness={readiness}
+        locale={growth?.locale}
         unavailable={growthUnavailable}
         templates={history.templates}
         timeZone={zone}
