@@ -459,6 +459,153 @@ describeIfDatabase('DEV-936 central purchasing branch assignment (runtime role, 
     });
   });
 
+  describe('#746 forecast transfer request', () => {
+    const input = {
+      fromBranchId: X.central,
+      toBranchId: X.north,
+      destinationStockLocationId: storeOf(X.north),
+      medicineId: X.medicine,
+      windowDays: 10,
+      policy: {
+        shortageCoverDays: 3,
+        targetCoverDays: 7,
+        surplusReserveDays: 10,
+        minimumShelfLifeDays: 2,
+      },
+    };
+
+    it.each(['fromBranchId', 'toBranchId'] as const)(
+      'checks %s on both preview and confirmation',
+      async (field) => {
+        const outside = { ...input, [field]: X.south };
+        await expect(as(BUYER, (api) => api.suggestCentralTransfer(outside))).rejects.toMatchObject(
+          OUTSIDE_SCOPE
+        );
+        await expect(
+          as(BUYER, (api) => api.draftCentralTransfer({ ...outside, fingerprint: 'a'.repeat(64) }))
+        ).rejects.toMatchObject(OUTSIDE_SCOPE);
+      }
+    );
+
+    it('rechecks live evidence, accepts one concurrent confirmation, and stops at a non-approvable DRAFT', async () => {
+      await setBranchTransfers(false);
+      await postedCentralReceipt('forecast');
+      await read(async (db) => {
+        const ruleSet = await db.jurisdictionRuleSet.findUniqueOrThrow({
+          where: { code_version: { code: 'PK-PB', version: 1 } },
+        });
+        const pack = await db.packLevel.findFirstOrThrow({ where: { id: X.packLevel } });
+        const validFrom = new Date(Date.now() - 30 * 86_400_000);
+        const validTo = new Date(Date.now() + 30 * 86_400_000);
+        for (const [branchId, units] of [
+          [X.central, 10],
+          [X.north, 20],
+        ] as const) {
+          await db.branchRegulatoryProfile.create({
+            data: {
+              branchId,
+              version: 1,
+              effectiveFrom: validFrom,
+              provinceCode: 'PB',
+              jurisdictionRuleSetId: ruleSet.id,
+              premises: { addressLine: '1 Mall Road', city: 'Lahore' },
+              licenceCategory: 'PHARMACY',
+              licenceNumber: 'SYNTHETIC-' + branchId,
+              licenceValidFrom: validFrom,
+              licenceValidTo: validTo,
+              licenceEvidenceFileRef: 'evidence://746/licence',
+              permittedSchedules: ['RX'],
+              qualifiedPersonRegistration: 'SYNTHETIC-QP',
+              qualifiedPersonValidFrom: validFrom,
+              qualifiedPersonValidTo: validTo,
+              qualifiedPersonCoverageRosterRef: 'evidence://746/roster',
+              fiscalStatus: 'REGISTERED',
+              retentionPolicy: {},
+            },
+          });
+          const sale = await db.pharmacySale.create({
+            data: {
+              branchId,
+              createdByUserId: X.buyer,
+              status: 'COMPLETED',
+              receiptNumber: 1,
+              completedAt: new Date(Date.now() - 86_400_000),
+            },
+          });
+          await db.pharmacySaleLine.create({
+            data: {
+              branchId,
+              saleId: sale.id,
+              medicineId: X.medicine,
+              presentationId: pack.presentationId,
+              packLevelId: X.packLevel,
+              saleUnit: 'STRIP',
+              quantity: units / 10,
+              canonicalUnitsPerSaleUnit: 10,
+              canonicalUnits: units,
+              unitPriceMinor: 2000,
+              grossMinor: units * 200,
+              proRataCeilingMinor: units * 200,
+              unitCostMinor: 100,
+              idempotencyKey: sale.id,
+            },
+          });
+        }
+      });
+      const preview = () => as(BUYER, (api) => api.suggestCentralTransfer(input));
+      await expect(preview()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await setBranchTransfers(true);
+      const reviewed = await preview();
+      expect(reviewed?.suggestion).toMatchObject({
+        sourceCoverDays: 20,
+        destinationCoverDays: 0,
+        quantityUnits: 10,
+      });
+      const confirm = () =>
+        as(BUYER, (api) =>
+          api.draftCentralTransfer({ ...input, fingerprint: reviewed!.fingerprint })
+        );
+      await postedCentralReceipt('restocked');
+      await expect(confirm()).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      const current = await preview();
+      expect(current?.suggestion.quantityUnits).toBe(14);
+      const submit = () =>
+        as(BUYER, (api) =>
+          api.draftCentralTransfer({ ...input, fingerprint: current!.fingerprint })
+        );
+      const movements = () =>
+        read((db) => db.pharmacyStockMovement.count({ where: { organizationId: X.org } }));
+      const before = await movements();
+      const outcomes = await Promise.all([settle(submit()), settle(submit())]);
+      expect(outcomes.filter((o) => o.ok)).toHaveLength(1);
+      expect(outcomes.find((o) => !o.ok)).toMatchObject({ error: { code: 'BAD_REQUEST' } });
+      const draft = await read((db) =>
+        db.pharmacyInterbranchTransfer.findFirstOrThrow({
+          where: { fromBranchId: X.central, toBranchId: X.north },
+          include: { lines: true },
+        })
+      );
+      expect(draft).toMatchObject({
+        status: 'DRAFT',
+        approvedById: null,
+        dispatchedById: null,
+        lines: [{ quantityUnits: 14, destinationStockLocationId: storeOf(X.north) }],
+      });
+      await expect(preview()).resolves.toBeNull();
+      const { approveTransfer } = await import('@/lib/pharmacy/inventory-operations');
+      await expect(
+        read((db) =>
+          approveTransfer(
+            db,
+            { organizationId: X.org, branchId: X.central, actorId: X.approver },
+            draft.id
+          )
+        )
+      ).rejects.toMatchObject({ reason: 'COAUTH_REQUIRED' });
+      expect(await movements()).toBe(before);
+    });
+  });
+
   describe('allocateCentralReceipt', () => {
     it('refuses when any destination branch is unassigned and moves no stock', async () => {
       const receipt = await postedCentralReceipt('refused');

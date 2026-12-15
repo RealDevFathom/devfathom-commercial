@@ -1026,6 +1026,8 @@ export async function allocateTransfer(
   db: ScopedDb,
   scope: LedgerScope,
   input: {
+    /** A forecast request must first be taken up by someone at the source branch. */
+    requestOnly?: true;
     toBranchId: string;
     lines: ReadonlyArray<{
       sourceLotId: string;
@@ -1062,6 +1064,7 @@ export async function allocateTransfer(
       organizationId: scope.organizationId,
       fromBranchId: scope.branchId,
       toBranchId: input.toBranchId,
+      ...(input.requestOnly ? { status: 'DRAFT' as const } : {}),
       allocatedById: scope.actorId,
     },
   });

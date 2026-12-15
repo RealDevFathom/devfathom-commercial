@@ -6,6 +6,8 @@
  * explainable segment and a policy-safe next action.
  */
 
+import { lintWhatsAppMessage } from './whatsapp/compliance-linter';
+
 export type RfmWinBackConfig = {
   recencyDays: readonly [number, number, number, number];
   frequencyReceipts: readonly [number, number, number, number];
@@ -160,7 +162,10 @@ export function validateNonDrugOffer(offer: ReviewedNonDrugOffer): string {
   if (!body) throw new Error('A non-drug offer is required.');
   if (!offer.approvedByUserId || !(offer.approvedAt instanceof Date))
     throw new Error('The non-drug offer must be a reviewed, owner-approved template.');
-  if (PROHIBITED_OFFER_CONTENT.test(body))
+  if (
+    PROHIBITED_OFFER_CONTENT.test(body) ||
+    lintWhatsAppMessage({ purpose: 'MARKETING', template: body }).outcome === 'BLOCK'
+  )
     throw new Error('Use generic retail copy without drug, salt or medicine content.');
   if (!/\bSTOP\b/.test(body.toUpperCase()))
     throw new Error('Include STOP opt-out instructions in the non-drug offer.');

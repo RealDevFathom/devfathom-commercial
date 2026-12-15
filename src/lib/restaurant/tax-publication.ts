@@ -1,3 +1,5 @@
+import { TRPCError } from '@trpc/server';
+
 import type { Prisma } from '@/generated/prisma/client';
 
 export type PublishTaxRule = {
@@ -32,8 +34,7 @@ export type PublishTaxProfile = {
   replaceOpenProfile?: boolean;
 };
 
-/** Shared, lock-serialized publication path for curated and customer-supplied profiles. */
-export async function publishTaxProfile(tx: Prisma.TransactionClient, input: PublishTaxProfile) {
+async function lockBranchAndFindReplay(tx: Prisma.TransactionClient, input: PublishTaxProfile) {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${input.organizationId}:${input.branchId}`}, 0))`;
 
   const replay = await tx.restaurantTaxProfileVersion.findUnique({
@@ -45,10 +46,63 @@ export async function publishTaxProfile(tx: Prisma.TransactionClient, input: Pub
     },
     include: { rules: true },
   });
-  if (replay)
-    return replay.activationPayloadHash === input.payloadHash
-      ? ({ kind: 'replay' as const, profile: replay } as const)
-      : ({ kind: 'idempotency-conflict' as const } as const);
+  if (!replay) return null;
+  return replay.activationPayloadHash === input.payloadHash
+    ? ({ kind: 'replay' as const, profile: replay } as const)
+    : ({ kind: 'idempotency-conflict' as const } as const);
+}
+
+/** Only the synthetic history bootstrap can initialize a historical first version. */
+export async function initializeDemoTaxProfile(
+  tx: Prisma.TransactionClient,
+  input: Omit<PublishTaxProfile, 'replaceOpenProfile' | 'effectiveTo' | 'presetId'>
+) {
+  const demo = await tx.organization.findFirst({
+    where: { id: input.organizationId, isDemo: true },
+    select: { id: true },
+  });
+  const branch =
+    demo &&
+    (await tx.restaurantBranch.findFirst({
+      where: { id: input.branchId, organizationId: input.organizationId, active: true },
+      select: { id: true },
+    }));
+  if (!branch)
+    throw new Error('Historical initialization requires an active branch in the demo tenant.');
+  const replay = await lockBranchAndFindReplay(tx, input);
+  if (replay) {
+    if (
+      replay.kind === 'replay' &&
+      (replay.profile.branchId !== branch.id || replay.profile.versionNumber !== 1)
+    )
+      return { kind: 'idempotency-conflict' as const };
+    return replay;
+  }
+  const existing = await tx.restaurantTaxProfileVersion.findFirst({
+    where: { organizationId: input.organizationId, branchId: branch.id },
+    select: { id: true },
+  });
+  if (existing) return { kind: 'occupied' as const };
+  return createTaxProfile(tx, input, 1);
+}
+
+/** Shared, lock-serialized publication path for curated and customer-supplied profiles. */
+export async function publishTaxProfile(tx: Prisma.TransactionClient, input: PublishTaxProfile) {
+  const replay = await lockBranchAndFindReplay(tx, input);
+  if (replay) return replay;
+  if (input.effectiveFrom < new Date()) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message:
+        'The selected start is already past. Choose tomorrow or a later date in the branch’s time zone.',
+    });
+  }
+  if (input.effectiveTo && input.effectiveTo <= input.effectiveFrom) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'The end date must be after the start date.',
+    });
+  }
 
   const current = await tx.restaurantTaxProfileVersion.findFirst({
     where: {
@@ -84,6 +138,19 @@ export async function publishTaxProfile(tx: Prisma.TransactionClient, input: Pub
     });
   }
 
+  const latest = await tx.restaurantTaxProfileVersion.findFirst({
+    where: { branchId: input.branchId },
+    orderBy: { versionNumber: 'desc' },
+    select: { versionNumber: true },
+  });
+  return createTaxProfile(tx, input, (latest?.versionNumber ?? 0) + 1);
+}
+
+async function createTaxProfile(
+  tx: Prisma.TransactionClient,
+  input: PublishTaxProfile,
+  versionNumber: number
+) {
   const source = await tx.restaurantTaxOfficialSource.upsert({
     where: {
       organizationId_contentHash: {
@@ -94,16 +161,11 @@ export async function publishTaxProfile(tx: Prisma.TransactionClient, input: Pub
     update: {},
     create: input.source,
   });
-  const latest = await tx.restaurantTaxProfileVersion.findFirst({
-    where: { branchId: input.branchId },
-    orderBy: { versionNumber: 'desc' },
-    select: { versionNumber: true },
-  });
   const now = new Date();
   const profile = await tx.restaurantTaxProfileVersion.create({
     data: {
       branchId: input.branchId,
-      versionNumber: (latest?.versionNumber ?? 0) + 1,
+      versionNumber,
       status: 'PUBLISHED',
       effectiveFrom: input.effectiveFrom,
       effectiveTo: input.effectiveTo,

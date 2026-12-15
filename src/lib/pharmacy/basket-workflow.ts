@@ -218,7 +218,7 @@ export async function reviewBasketInsight(
   if (input.decision === 'APPROVE') {
     if (
       !input.scheduledAt ||
-      input.scheduledAt < now ||
+      input.scheduledAt <= now ||
       now.getTime() - insight.createdAt.getTime() > 7 * 86400000
     )
       throw new MarketingWorkflowError(

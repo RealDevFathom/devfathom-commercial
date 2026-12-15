@@ -1,8 +1,8 @@
 import { z } from 'zod';
-import { Prisma } from '@/generated/prisma/client';
 import { can, subjectFromSession } from '@/lib/abac';
 import { getSearchCategoryAccess } from '@/lib/search-access';
 import { router, protectedProcedure } from '../trpc';
+import { resolveNoteAccess } from './notes';
 
 /**
  * Cross-entity search powering the Cmd+K palette.
@@ -28,6 +28,7 @@ export const searchRouter = router({
       const isAdmin = ctx.session.user.role === 'ADMIN';
       const insensitive = { contains: q, mode: 'insensitive' as const };
       const access = getSearchCategoryAccess(ctx.entitlements);
+      const noteAccess = access.notes ? await resolveNoteAccess(ctx) : null;
       // A custom role or override that denies `team:view` takes the directory
       // away in team.getAll/getRoster/getById; search must not be a side door.
       const directory =
@@ -94,20 +95,14 @@ export const searchRouter = router({
           : [],
 
         // NOTES — only those visible to the user
-        access.notes
-          ? (ctx.db.note.findMany({
+        noteAccess
+          ? ctx.db.note.findMany({
               where: {
                 AND: [
                   {
                     OR: [{ title: insensitive }, { contentText: insensitive }],
                   },
-                  {
-                    OR: [
-                      { authorId: userId },
-                      { visibility: 'TEAM' },
-                      { visibility: 'SHARED', shares: { some: { userId } } },
-                    ],
-                  },
+                  noteAccess.where,
                 ],
               },
               select: {
@@ -118,7 +113,7 @@ export const searchRouter = router({
               },
               take: 6,
               orderBy: { updatedAt: 'desc' },
-            }) satisfies Prisma.PrismaPromise<unknown>)
+            })
           : [],
 
         // TEAM — the licensed directory, unless `team:view` is denied

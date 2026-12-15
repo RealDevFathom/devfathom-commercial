@@ -508,6 +508,32 @@ describe('Ask Fathom request and result states', () => {
     ).toBeVisible();
     expect(screen.queryByText('Done')).not.toBeInTheDocument();
   });
+  it('asks to prepare a resignation proposal and keeps the decision pending for HR', async () => {
+    tool({
+      type: 'tool-reviewResignation',
+      input: { person: 'Alex', decision: 'APPROVED' },
+      state: 'approval-requested',
+      approval: { id: 'approval' },
+    });
+    pendingFetch();
+    render(panel());
+    expect(screen.getByText(/will stay pending until HR/)).toBeVisible();
+    expect(screen.queryByText('APPROVED')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare proposal' }));
+    expect(await screen.findByText('Preparing proposal…')).toBeVisible();
+  });
+
+  it('reports a prepared proposal without claiming a final resignation decision', () => {
+    tool({
+      type: 'tool-reviewResignation',
+      state: 'output-available',
+      output: { status: 'PENDING', proposedDecision: 'DECLINED' },
+    });
+    render(panel());
+    expect(screen.getByText(/HR must finalize the decision/)).toBeVisible();
+    expect(screen.queryByText('Done')).not.toBeInTheDocument();
+  });
+
   it('keeps a failed write visible even beside a successful answer and other tool result', () => {
     tool(
       { state: 'output-error', errorText: 'Synthetic write was denied' },

@@ -48,9 +48,15 @@ const consent = (
   recordedAt: new Date('2026-01-01T00:00:00Z'),
   ...over,
 });
-// Names the shared content policy recognises; a brand it does not know is still kept out of the
-// preview because drug customers get fixed text and offers come only from reviewed templates.
-const DRUG_NAMES = ['Panadol', 'paracetamol', 'amoxicillin', 'insulin'];
+const DRUG_NAMES = [
+  'Panadol',
+  'paracetamol',
+  'amoxicillin',
+  'insulin',
+  'MS Contin',
+  'Xan ax',
+  'دوائی',
+];
 
 describe('buildWinBackList', () => {
   it('sends non-drug customers with marketing consent the reviewed offer, nothing else', () => {
@@ -117,6 +123,15 @@ describe('buildWinBackList', () => {
     ).toEqual([]);
   });
 
+  it('excludes known minors from offers until their local eighteenth birthday', () => {
+    const entry = customer('a', { dateOfBirth: new Date('2008-12-07') });
+    const rows = [consent('p-a', 'MARKETING')];
+    const preview = (time: string) =>
+      buildWinBackList([entry], rows, OFFER, new Date(time), 'Asia/Karachi');
+    expect(preview('2026-12-06T18:59:59Z')).toEqual([]);
+    expect(preview('2026-12-06T19:00:00Z')).toHaveLength(1);
+  });
+
   it('lists no offers when the branch has no reviewed template', () => {
     expect(buildWinBackList([customer('a')], [consent('p-a', 'MARKETING')], null, NOW)).toEqual([]);
     const drug = customer('d', { hasDrugPurchase: true, refillDue: true });
@@ -171,6 +186,7 @@ function readOnlyDb(options: {
   customers: Record<string, unknown>[];
   consents: Record<string, unknown>[];
   templates: Record<string, unknown>[];
+  catalog?: Record<string, unknown>[];
   drugCustomerIds?: string[];
   /** What the database pager returns, already filtered and ordered: (customerId, kind). */
   eligible: { customerId: string; kind: 'REFILL_DUE_UTILITY' | 'NON_DRUG_MARKETING' }[];
@@ -201,6 +217,9 @@ function readOnlyDb(options: {
   const bound: string[] = [];
   const db = {
     pharmacyCustomerChurnScore: delegate('churn', () => options.churn),
+    medicine: delegate('medicine', () => options.catalog ?? []),
+    medicineAlias: delegate('medicineAlias', () => []),
+    ingredient: delegate('ingredient', () => []),
     pharmacyMarketingTemplate: delegate('template', () => options.templates),
     pharmacyCustomer: delegate('customer', () => options.customers),
     patientConsent: delegate('consent', () => options.consents),
@@ -306,6 +325,26 @@ describe('readWinBackPreview', () => {
     const preview = await readWinBackPreview(db, 'org_1', { branchId: 'b1', page: 1, now: NOW });
     expect(preview.offerTemplateAvailable).toBe(true);
     expect(preview.items.every((item) => !/panadol/i.test(item.text))).toBe(true);
+  });
+
+  it('skips approved copy naming a new catalogue brand and reclassified featured products', async () => {
+    const { db } = readOnlyDb({
+      churn: [churn('a')],
+      eligible: [{ customerId: 'a', kind: 'NON_DRUG_MARKETING' }],
+      customers: [{ id: 'a', active: true, patientId: 'p-a', whatsappOptIn: true }],
+      consents: [consent('p-a', 'MARKETING')],
+      templates: [
+        { ...OFFER, body: 'Visit us for Glo wmax. Reply STOP.' },
+        { ...OFFER, body: 'Weekly discount. Reply STOP.', featuredMedicineIds: ['new-rx'] },
+        { ...OFFER, body: 'Seasonal discount. Reply STOP.', featuredMedicineIds: ['missing'] },
+        OFFER,
+      ],
+      catalog: [
+        { id: 'new-rx', productName: 'Glowmax Cream', productFamily: 'FRONT_SHOP', rx: true },
+      ],
+    });
+    const preview = await readWinBackPreview(db, 'org_1', { branchId: 'b1', page: 1, now: NOW });
+    expect(preview.items.map((item) => item.text)).toEqual([OFFER.body]);
   });
 
   it('excludes drug customers from offers using sale-line history', async () => {

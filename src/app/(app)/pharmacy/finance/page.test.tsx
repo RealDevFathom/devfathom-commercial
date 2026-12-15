@@ -754,3 +754,16 @@ describe('OW4b: a person who reaches no branch', () => {
     expect(html).not.toContain('not assigned to any branch');
   });
 });
+
+it('DEV-1044 opens Finance valuation at the exact instant sent from Inventory', async () => {
+  const instant = '2026-09-12T07:08:09.123Z';
+  const page = await PharmacyFinancePage({
+    searchParams: Promise.resolve({ branch: 'branch_2', ledgerInstant: instant }),
+  });
+  const view = await LedgerReportsSection(sectionProps(page, LedgerReportsSection));
+  expect(renderToStaticMarkup(view)).toContain('id="stock-valuation"');
+  expect(mocks.perpetualValuation).toHaveBeenCalledExactlyOnceWith({
+    branchId: 'branch_2',
+    at: instant,
+  });
+});

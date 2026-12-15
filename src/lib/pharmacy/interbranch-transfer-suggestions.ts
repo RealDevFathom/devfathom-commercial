@@ -87,6 +87,8 @@ export function suggestInterbranchTransfers(
     ...position,
     lots: position.lots.filter((lot) => lot.expiresAt.getTime() > asOf.getTime()),
   }));
+  // A low reserve must never turn a short branch into a donor or create a new shortage.
+  const reserveDays = Math.max(policy.surplusReserveDays, policy.shortageCoverDays);
   const suggestions: InterbranchTransferSuggestion[] = [];
   const remaining = new Map<string, number>();
   for (const position of usablePositions)
@@ -121,7 +123,7 @@ export function suggestInterbranchTransfers(
               (remaining.get(`${candidate.branchId}:${lot.lotId}:${lot.stockLocationId}`) ?? 0),
             0
           );
-          return units > candidate.forecastDailyUnits * policy.surplusReserveDays;
+          return units > candidate.forecastDailyUnits * reserveDays;
         })
         .sort((a, b) => a.branchId.localeCompare(b.branchId));
 
@@ -139,7 +141,7 @@ export function suggestInterbranchTransfers(
         );
         let sourceSurplus = Math.max(
           0,
-          Math.floor(sourceUnits - source.forecastDailyUnits * policy.surplusReserveDays)
+          Math.floor(sourceUnits - source.forecastDailyUnits * reserveDays)
         );
 
         for (const lot of [...source.lots].sort(
@@ -184,7 +186,10 @@ export function suggestInterbranchTransfers(
           fromBranchId: source.branchId,
           toBranchId: destination.branchId,
           sourceCoverDays:
-            source.forecastDailyUnits > 0 ? sourceUnits / source.forecastDailyUnits : null,
+            source.forecastDailyUnits > 0
+              ? source.lots.reduce((sum, lot) => sum + lot.availableUnits, 0) /
+                source.forecastDailyUnits
+              : null,
           destinationCoverDays: destinationUnits / destination.forecastDailyUnits,
           quantityUnits,
           lines,

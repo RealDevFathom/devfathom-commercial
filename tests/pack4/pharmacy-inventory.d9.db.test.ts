@@ -67,6 +67,7 @@ const safety: Name[] = [
 const reads: Name[] = [
   'nearExpiryBoard',
   'inventoryLotPage',
+  'stockValuation',
   'onHand',
   'temperatureZoneStatuses',
   'expiryBoardLots',
@@ -332,6 +333,7 @@ describe.skipIf(!url)('D9 inventory procedure boundaries on PostgreSQL', () => {
   it.each([
     'nearExpiryBoard',
     'inventoryLotPage',
+    'stockValuation',
     'expiryBoardLots',
     'temperatureZoneStatuses',
   ] as const)(

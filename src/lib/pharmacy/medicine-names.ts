@@ -162,11 +162,15 @@ async function readAllPages<T extends { id: string }>(
 const afterIdWhere = (afterId: string | undefined) => (afterId ? { id: { gt: afterId } } : {});
 
 /** Read the tenant's medicine names. `db` must be tenant-scoped (RLS). */
-export async function readTenantMedicineNames(db: ScopedDb): Promise<Set<string>> {
+export async function readTenantMedicineNames(
+  db: ScopedDb,
+  organizationId?: string
+): Promise<Set<string>> {
+  const scope = organizationId ? { organizationId } : {};
   const [medicines, aliases, ingredients] = await Promise.all([
     readAllPages('medicine', (afterId) =>
       db.medicine.findMany({
-        where: afterIdWhere(afterId),
+        where: { ...scope, ...afterIdWhere(afterId) },
         select: { id: true, productName: true, brandName: true },
         orderBy: { id: 'asc' },
         take: MEDICINE_NAME_QUERY_LIMIT,
@@ -174,7 +178,7 @@ export async function readTenantMedicineNames(db: ScopedDb): Promise<Set<string>
     ),
     readAllPages('medicineAlias', (afterId) =>
       db.medicineAlias.findMany({
-        where: { type: { not: 'LEGACY_CODE' }, ...afterIdWhere(afterId) },
+        where: { ...scope, type: { not: 'LEGACY_CODE' }, ...afterIdWhere(afterId) },
         select: { id: true, value: true },
         orderBy: { id: 'asc' },
         take: MEDICINE_NAME_QUERY_LIMIT,
@@ -182,7 +186,7 @@ export async function readTenantMedicineNames(db: ScopedDb): Promise<Set<string>
     ),
     readAllPages('ingredient', (afterId) =>
       db.ingredient.findMany({
-        where: afterIdWhere(afterId),
+        where: { ...scope, ...afterIdWhere(afterId) },
         select: { id: true, name: true },
         orderBy: { id: 'asc' },
         take: MEDICINE_NAME_QUERY_LIMIT,
