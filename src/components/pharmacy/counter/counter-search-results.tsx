@@ -31,6 +31,8 @@ export type CounterSearchResultsProps = {
    * the unit chosen under "Adds as". Without it a press stages the row (the line form).
    */
   onAdd?: (row: CounterSearchRow) => void;
+  /** The quantity or batch action on a main result. Alternatives still use onSelect. */
+  onStageWithOptions?: (row: CounterSearchRow) => void;
   /** DEV-977B: the search has been waiting long enough to say so. */
   slow?: boolean;
   onCaptureDemand: () => void;
@@ -113,6 +115,7 @@ export function CounterSearchResults({
   disabledReasonId,
   onSelect,
   onAdd,
+  onStageWithOptions = onSelect,
   slow = false,
   onCaptureDemand,
   onRetry,
@@ -363,7 +366,7 @@ export function CounterSearchResults({
                     disabled={disabled}
                     aria-describedby={reason ? reasonId : undefined}
                     aria-label={`Quantity or batch first: ${counterMedicineDisplayName(row)}`}
-                    onClick={() => onSelect(row)}
+                    onClick={() => onStageWithOptions(row)}
                     className="grid w-12 shrink-0 place-items-center border-s border-border-subtle text-text-muted hover:bg-surface-sunken hover:text-text-strong focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <SlidersHorizontal aria-hidden="true" className="size-[18px]" />

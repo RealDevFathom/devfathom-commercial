@@ -619,7 +619,14 @@ test('DEV-498 keeps cart and payment visible while searching across the Studio v
     idempotencyKey: 'pharmacy-counter-layout-open-stock',
   });
   await search(page, otc.brandName);
+  // "Quantity or batch first" must carry the strip chosen under "Adds as" into the preview.
+  await page.keyboard.press('F4');
+  const addsAs = page.getByRole('radiogroup', { name: 'Adds as' });
+  await expect(addsAs.getByRole('radio', { name: /Strip/ })).toBeChecked();
   await stageFirstResult(page, otc.name);
+  await expect(saleUnits(page).getByRole('radio', { name: /Strip/ })).toBeChecked();
+  const unitPrice = nextLine(page).getByText('Unit price', { exact: true }).locator('..');
+  await expect(unitPrice.locator('dd')).toHaveText(PHARMACY_E2E_EXPECTED.otcStripPrice);
   await page.keyboard.press('F5');
   await setQuantity(page, 1);
   for (let line = 1; line <= 20; line++) {

@@ -2278,29 +2278,32 @@ function ScopedPharmacyCounterConsole({
     [authenticatePack, branchAuthorized, branchId, busy, query]
   );
 
-  const stageRow = useCallback((row: CounterSearchRow, focusQuantity = true) => {
-    const label = counterLabelScanDecision(row);
-    if (label.kind === 'BLOCKED') {
-      setActiveRow(null);
-      setQuantityText('');
-      setSaleUnit(null);
-      setLotOverride(null);
-      setNotice({ tone: 'danger', message: label.message });
-      return;
-    }
-    // DEV-977 phase 3: staging another medicine replaces a pack waiting for authorisation.
-    setPendingPack(null);
-    focusQuantityOnStage.current = focusQuantity;
-    quantityReviewed.current = false;
-    setHighlightId(null);
-    if (focusQuantity) setResultsDismissed(true);
-    setActiveRow(row);
-    setQuantityText('1');
-    setSaleUnit(preferredSaleUnitOption(row.saleUnits, row.dosageForm)?.kind ?? null);
-    setLotOverride(
-      label.kind === 'OVERRIDE' ? { inventoryLotId: label.inventoryLotId, reason: '' } : null
-    );
-  }, []);
+  const stageRow = useCallback(
+    (row: CounterSearchRow, focusQuantity = true, unit?: SaleUnitKind) => {
+      const label = counterLabelScanDecision(row);
+      if (label.kind === 'BLOCKED') {
+        setActiveRow(null);
+        setQuantityText('');
+        setSaleUnit(null);
+        setLotOverride(null);
+        setNotice({ tone: 'danger', message: label.message });
+        return;
+      }
+      // DEV-977 phase 3: staging another medicine replaces a pack waiting for authorisation.
+      setPendingPack(null);
+      focusQuantityOnStage.current = focusQuantity;
+      quantityReviewed.current = false;
+      setHighlightId(null);
+      if (focusQuantity) setResultsDismissed(true);
+      setActiveRow(row);
+      setQuantityText('1');
+      setSaleUnit(unit ?? preferredSaleUnitOption(row.saleUnits, row.dosageForm)?.kind ?? null);
+      setLotOverride(
+        label.kind === 'OVERRIDE' ? { inventoryLotId: label.inventoryLotId, reason: '' } : null
+      );
+    },
+    []
+  );
 
   const changeQuantity = useCallback((text: string) => {
     quantityReviewed.current = true;
@@ -2957,8 +2960,7 @@ function ScopedPharmacyCounterConsole({
         !option ||
         !rowPreview?.sufficient
       ) {
-        stageRow(row);
-        if (option) setSaleUnit(option.kind);
+        stageRow(row, true, option?.kind);
         if (label.kind === 'OVERRIDE') setNotice({ tone: 'warning', message: label.message });
         return;
       }
@@ -2972,9 +2974,7 @@ function ScopedPharmacyCounterConsole({
   const stageWithOptions = useCallback(
     (row: CounterSearchRow) => {
       setHighlightId(null);
-      stageRow(row);
-      const option = addUnitFor(row);
-      if (option) setSaleUnit(option.kind);
+      stageRow(row, true, addUnitFor(row)?.kind);
     },
     [addUnitFor, stageRow]
   );
@@ -5329,6 +5329,7 @@ function ScopedPharmacyCounterConsole({
                   error={searchQuery.error ? messageFrom(searchQuery.error) : null}
                   errorCode={searchQuery.error?.data?.code ?? null}
                   onSelect={stageRow}
+                  onStageWithOptions={stageWithOptions}
                   onAdd={addRowNow}
                   slow={slowSearch}
                   onCaptureDemand={() => void captureShortfall()}

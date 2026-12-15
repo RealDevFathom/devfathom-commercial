@@ -9175,6 +9175,52 @@ describe('DEV-977B Counter v2 phase 2A: one-step add, quantity and unit on the b
     );
   });
 
+  it.each([
+    ['Quantity or batch first', 'Strip', STRIP, /Strip of 10.*PKR 100\.00/, '200.00'],
+    ['Shift+Enter', 'Strip', STRIP, /Strip of 10.*PKR 100\.00/, '200.00'],
+    // This medicine has no pack option. Its usual sale unit is a loose tablet.
+    ['Quantity or batch first', 'Pack', LOOSE, /Tablet.*PKR 10\.00/, '20.00'],
+  ] as const)(
+    '%s reviews the Adds as choice of %s before F6 adds the edited quantity',
+    async (action, choice, expected, price, total) => {
+      mocks.renderSearchResults = true;
+      mocks.queries.counterSearch = query({ rows: [twoUnitRow()], truncated: false });
+      mocks.mutations.addLine!.mockResolvedValue({});
+      render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+      const addsAs = within(screen.getByRole('radiogroup', { name: 'Adds as' }));
+      fireEvent.click(addsAs.getByRole('radio', { name: new RegExp(choice) }));
+      const search = screen.getByLabelText('Scan or search');
+      fireEvent.change(search, { target: { value: 'para' } });
+      const results = await screen.findByRole('list', { name: 'Search results' });
+      if (action === 'Shift+Enter') {
+        fireEvent.keyDown(search, { key: 'Enter', shiftKey: true });
+      } else {
+        fireEvent.click(
+          within(results).getByRole('button', { name: 'Quantity or batch first: Paracetamol' })
+        );
+      }
+
+      const review = within(screen.getByRole('region', { name: 'Next line' }));
+      expect(review.getByRole('radio', { checked: true })).toHaveAccessibleName(price);
+      const quantity = review.getByLabelText('Quantity');
+      expect(quantity).toHaveFocus();
+      fireEvent.change(quantity, { target: { value: '2' } });
+      expect(review.getByText('Line total').nextElementSibling).toHaveTextContent(total);
+      expect(mocks.mutations.addLine).not.toHaveBeenCalled();
+      fireEvent.keyDown(quantity, { key: 'F6' });
+      await waitFor(() =>
+        expect(mocks.mutations.addLine).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            medicineId: 'med-barcode',
+            quantity: 2,
+            saleUnit: expected.kind,
+            canonicalUnitsPerSaleUnit: expected.canonicalUnitsPerSaleUnit,
+          })
+        )
+      );
+    }
+  );
+
   it('opens the line form instead of adding when the stock cannot cover one', () => {
     render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
     act(() =>
