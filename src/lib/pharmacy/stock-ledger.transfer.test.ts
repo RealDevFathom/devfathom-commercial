@@ -12,7 +12,8 @@ type Leg = Record<string, unknown>;
 
 function fakeDb(
   destination: Destination = { id: 'loc_back', kind: 'RACK_BIN', coldChain: false },
-  medicineColdChain = false
+  medicineColdChain = false,
+  stock = { sealedPacks: 10, looseUnits: 0 }
 ) {
   const source = {
     inventoryLotId: 'lot_1',
@@ -23,10 +24,9 @@ function fakeDb(
     disposition: 'AVAILABLE',
     expiresAt: new Date('2028-01-01T00:00:00.000Z'),
     receivedAt: new Date('2026-12-01T00:00:00.000Z'),
-    availableUnits: 100,
+    availableUnits: stock.sealedPacks * 10 + stock.looseUnits,
     unitsPerPack: 10,
-    sealedPacks: 10,
-    looseUnits: 0,
+    ...stock,
   };
   const db = {
     $queryRaw: vi.fn().mockResolvedValue([source]),
@@ -79,6 +79,27 @@ const run = (db: ReturnType<typeof fakeDb>, input = INPUT) =>
   transferStock(db as unknown as ScopedDb, SCOPE, input);
 
 describe('same-branch location transfer (DEV-608)', () => {
+  it('keeps more than a pack of loose units loose on both legs of a mixed bin move', async () => {
+    const db = fakeDb(undefined, false, { sealedPacks: 1, looseUnits: 13 });
+    const { out, received } = await run(db, { ...INPUT, units: 23 });
+
+    expect(db.pharmacyStockMovement.create).toHaveBeenCalledTimes(2);
+    expect(out).toMatchObject({
+      kind: 'TRANSFER_OUT',
+      stockLocationId: INPUT.fromStockLocationId,
+      quantityUnits: -23,
+      sealedPackDelta: -1,
+      looseUnitDelta: -13,
+    });
+    expect(received).toMatchObject({
+      kind: 'TRANSFER_IN',
+      stockLocationId: INPUT.toStockLocationId,
+      quantityUnits: 23,
+      sealedPackDelta: 1,
+      looseUnitDelta: 13,
+    });
+  });
+
   it('lands the moved units AVAILABLE at the destination, not stranded IN_TRANSIT', async () => {
     const db = fakeDb();
     const { out, received } = await run(db);
