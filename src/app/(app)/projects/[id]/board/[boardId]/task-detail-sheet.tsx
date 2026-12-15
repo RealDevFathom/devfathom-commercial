@@ -35,6 +35,7 @@ import {
   DialogPortal,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { browserUuid } from '@/lib/browser-uuid';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { format, formatDistanceToNow } from 'date-fns';
@@ -1202,8 +1203,7 @@ function TimeSection({
       return;
     }
     const draft = JSON.stringify([taskId, projectId, h, description.trim(), date]);
-    if (submission.current?.draft !== draft)
-      submission.current = { draft, key: crypto.randomUUID() };
+    if (submission.current?.draft !== draft) submission.current = { draft, key: browserUuid() };
     logTime.mutate({
       idempotencyKey: submission.current.key,
       taskId,
