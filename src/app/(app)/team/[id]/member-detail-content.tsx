@@ -2,7 +2,7 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { useState, memo } from 'react';
+import { useId, useState, memo } from 'react';
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
 import {
@@ -659,6 +659,8 @@ function EditMemberForm({
   // owner's own PIN, checked on the server by the shared verifier.
   const [pin, setPin] = useState('');
   const pinInput = vertical === 'PHARMACY' && pin ? { pin } : {};
+  const departmentId = useId();
+  const statusId = useId();
   const departmentQuery = trpc.organizationAdmin.departments.useQuery(undefined, { retry: false });
   const [editName, setEditName] = useState(member.name);
   const [editTitle, setEditTitle] = useState(member.title);
@@ -709,8 +711,14 @@ function EditMemberForm({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Department</label>
+            <label
+              htmlFor={departmentId}
+              className="block text-xs font-medium text-foreground mb-1"
+            >
+              Department
+            </label>
             <StudioSelect
+              id={departmentId}
               value={editDept}
               onChange={(e) => setEditDept(e.target.value)}
               className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -750,8 +758,11 @@ function EditMemberForm({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Status</label>
+            <label htmlFor={statusId} className="block text-xs font-medium text-foreground mb-1">
+              Status
+            </label>
             <StudioSelect
+              id={statusId}
               defaultValue={member.status}
               onChange={(e) =>
                 updateMember.mutate({
