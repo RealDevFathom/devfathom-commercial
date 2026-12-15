@@ -413,6 +413,7 @@ export const PHARMACY_PROCEDURE_ENFORCED_GATES: Readonly<Record<string, readonly
   'pharmacyReports.deleteSeasonalWindow': ['reports:operational'],
   'pharmacyReports.digestOverview': ['reports:operational'],
   'pharmacyReports.expiryAdvice': ['reports:operational'],
+  'pharmacyReports.exportCsv': ['reports:operational'],
   'pharmacyReports.exportPharmacovigilanceDrap': ['pharmacy:safety'],
   'pharmacyReports.getPreferences': ['signed-in'],
   'pharmacyReports.lostSalesRecovery': ['reports:operational'],
