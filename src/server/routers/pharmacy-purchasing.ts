@@ -52,6 +52,10 @@ import {
   createCentralPurchaseOrder,
 } from '@/lib/pharmacy/central-purchasing';
 import {
+  draftCentralTransfer,
+  suggestCentralTransfer,
+} from '@/lib/pharmacy/central-transfer-planning';
+import {
   listGoodsReceipts,
   listPurchaseOrders,
   listPurchaseReturns,
@@ -171,6 +175,26 @@ import {
 
 const bps = z.number().int().min(0).max(10_000);
 const branchId = z.string().trim().min(1).max(128);
+const coverDays = z.number().finite().nonnegative().max(3650);
+const centralTransferInput = z
+  .object({
+    fromBranchId: branchId,
+    toBranchId: branchId,
+    medicineId: z.string().trim().min(1).max(200),
+    destinationStockLocationId: z.string().trim().min(1).max(200),
+    windowDays: z.number().int().min(1).max(90),
+    policy: z
+      .object({
+        shortageCoverDays: coverDays,
+        targetCoverDays: coverDays,
+        surplusReserveDays: coverDays,
+        minimumShelfLifeDays: coverDays,
+      })
+      .strict()
+      .refine((p) => p.targetCoverDays >= p.shortageCoverDays),
+  })
+  .strict();
+
 // DEV-145: hard ceilings checked before any DB work, each sized so the server's own
 // drafting and receiving flows can never exceed it.
 // A requisition, quote (lines of one requisition) or return is a hand-entered document.
@@ -2973,6 +2997,37 @@ const purchasingRouter = router({
           },
           input.branchId
         );
+      } catch (error) {
+        domainError(error);
+      }
+    }),
+
+  /** #746 — forecast cover from completed sales and net stock at both premises. */
+  suggestCentralTransfer: purchasing
+    .meta(PROCUREMENT)
+    .input(centralTransferInput)
+    .query(async ({ ctx, input }) => {
+      try {
+        const scope = await assertProcurementBranch(ctx, input.fromBranchId);
+        await assertProcurementBranch(ctx, input.toBranchId);
+        return await suggestCentralTransfer(ctx.db, scope, input);
+      } catch (error) {
+        domainError(error);
+      }
+    }),
+
+  draftCentralTransfer: purchasing
+    .meta(PROCUREMENT)
+    .input(centralTransferInput.extend({ fingerprint: z.string().regex(/^[0-9a-f]{64}$/) }))
+    .mutation(async ({ ctx, input }) => {
+      try {
+        return await ctx.db.$transaction(async (tx) => {
+          const db = txDb(tx);
+          const scope = await assertProcurementBranch(ctx, input.fromBranchId, db);
+          await assertProcurementBranch(ctx, input.toBranchId, db);
+          annotateAuditBranch(ctx, input.fromBranchId);
+          return draftCentralTransfer(db, scope, input);
+        });
       } catch (error) {
         domainError(error);
       }

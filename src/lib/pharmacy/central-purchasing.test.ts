@@ -99,7 +99,7 @@ describe('INV-10 central purchasing access', () => {
 });
 
 describe('growth #746 suggested transfer draft', () => {
-  it('creates an ALLOCATED draft and never approves it', async () => {
+  it('creates only a DRAFT request requiring allocation and approval', async () => {
     let created: Record<string, unknown> | undefined;
     const db = fakeDb({
       pharmacyCentralPurchasingAccess: { findMany: async () => [{ branchId: null }] },
@@ -112,7 +112,7 @@ describe('growth #746 suggested transfer draft', () => {
         },
         findFirstOrThrow: async () => ({
           id: 'draft',
-          status: 'ALLOCATED',
+          status: 'DRAFT',
           approvedById: null,
           lines: [{ id: 'line' }],
         }),
@@ -141,8 +141,8 @@ describe('growth #746 suggested transfer draft', () => {
       ],
     });
 
-    expect(created).not.toHaveProperty('status', 'APPROVED');
-    expect(draft).toMatchObject({ status: 'ALLOCATED', approvedById: null });
+    expect(created).toHaveProperty('status', 'DRAFT');
+    expect(draft).toMatchObject({ status: 'DRAFT', approvedById: null });
   });
 
   it('rejects a suggestion whose source lot is not bound to its medicine and source branch', async () => {

@@ -134,6 +134,20 @@ function caller(userId = 'user_a', enabledModules = ['pharmacy-procurement']) {
   } as unknown as TRPCContext);
 }
 
+const transferPreview = {
+  fromBranchId: 'branch_a',
+  toBranchId: 'branch_b',
+  medicineId: 'medicine_a',
+  destinationStockLocationId: 'location_b',
+  windowDays: 14,
+  policy: {
+    shortageCoverDays: 3,
+    targetCoverDays: 7,
+    surplusReserveDays: 10,
+    minimumShelfLifeDays: 2,
+  },
+};
+
 /** An authorized supplier holding one unexpired verified licence. */
 function orderableSupplier() {
   db.pharmacySupplier.findFirst.mockResolvedValue({
@@ -430,6 +444,14 @@ describe('procurement write authorization', () => {
           supplierId: 'supplier_a',
           receivingBranchId: 'branch_a',
           lines: [ORDER_LINE],
+        }),
+    },
+    {
+      procedure: 'draftCentralTransfer',
+      act: () =>
+        caller('counter_user').draftCentralTransfer({
+          ...transferPreview,
+          fingerprint: 'a'.repeat(64),
         }),
     },
     {
@@ -3267,6 +3289,7 @@ const sensitiveReads = {
   debitNotePositions: () => caller().debitNotePositions({ branchId: 'branch_a' }),
   resolveScan: () => caller().resolveScan({ term: 'medicine' }),
   centralDemand: () => caller().centralDemand({}),
+  suggestCentralTransfer: () => caller().suggestCentralTransfer(transferPreview),
   reorderDrafts: () => caller().reorderDrafts({ branchId: 'branch_a' }),
 };
 describe.each(Object.keys(sensitiveReads) as (keyof typeof sensitiveReads)[])(
@@ -3637,11 +3660,35 @@ const readActions = {
   returnableLots: () => caller().returnableLots({ branchId: 'branch_a' }),
   resolveScan: () => caller().resolveScan({ term: 'scan' }),
   centralDemand: () => caller().centralDemand({}),
+  suggestCentralTransfer: () => caller().suggestCentralTransfer(transferPreview),
   lostDemandAdvice: () => caller().lostDemandAdvice({ branchId: 'branch_a' }),
   lostDemandTriggerSettings: () => caller().lostDemandTriggerSettings({ branchId: 'branch_a' }),
   reorderDrafts: () => caller().reorderDrafts({ branchId: 'branch_a' }),
 };
 describe('every purchasing read boundary', () => {
+  it('requires an organization-wide grant even for a buyer assigned to both branches', async () => {
+    db.pharmacyBranchAssignment.findFirst.mockResolvedValue({ id: 'assigned' });
+    db.pharmacyCentralPurchasingAccess.findMany.mockResolvedValue([
+      { branchId: 'branch_a' },
+      { branchId: 'branch_b' },
+    ]);
+    await expect(readActions.suggestCentralTransfer()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      caller().draftCentralTransfer({ ...transferPreview, fingerprint: 'a'.repeat(64) })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(db.medicine.findFirst).not.toHaveBeenCalled();
+  });
+  it('refuses client-selected transfer quantities and lots', async () => {
+    const forged = {
+      ...transferPreview,
+      fingerprint: 'a'.repeat(64),
+      lines: [{ sourceLotId: 'lot', quantityUnits: 100 }],
+    };
+    await expect(caller().draftCentralTransfer(forged)).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect(db.medicine.findFirst).not.toHaveBeenCalled();
+  });
   it('inventories every query so a new read cannot silently omit the authorization matrix', () => {
     const queries = Object.entries(pharmacyPurchasingRouter._def.procedures)
       .filter(([, procedure]) => procedure._def.type === 'query')

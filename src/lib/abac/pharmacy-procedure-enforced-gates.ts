@@ -332,6 +332,8 @@ export const PHARMACY_PROCEDURE_ENFORCED_GATES: Readonly<Record<string, readonly
   'pharmacyPrinting.retryJob': ['signed-in'],
   'pharmacyPrinting.revokeBridge': ['admin:access'],
   'pharmacyPurchasing.allocateCentralReceipt': ['pharmacy:procurement'],
+  'pharmacyPurchasing.draftCentralTransfer': ['pharmacy:procurement'],
+  'pharmacyPurchasing.suggestCentralTransfer': ['pharmacy:procurement'],
   'pharmacyPurchasing.allocateSupplierCredit': ['pharmacy:procurement', 'reports:financial'],
   'pharmacyPurchasing.approvePurchaseOrder': ['pharmacy:procurement-approve'],
   'pharmacyPurchasing.authenticatePack': ['pharmacy:procurement'],
