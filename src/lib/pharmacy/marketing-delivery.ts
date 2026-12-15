@@ -6,6 +6,7 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { lockCustomerConsent } from './consent-writer';
 import { whatsappMarketingPause } from './whatsapp/account-quality';
 import {
+  lintMarketingBody,
   marketingConsent,
   requireCaptureWindow,
   reviewMarketingCampaign,
@@ -258,6 +259,12 @@ export async function dispatchSandboxCampaign(
       take: 501,
     });
     if (rows.length > 500) throw new MarketingWorkflowError('Sandbox audience exceeds the limit.');
+    // Capture may predate a catalogue update. Check the immutable copy once
+    // per dispatch (including retries), before reserving any recipient attempt.
+    if (rows.length) {
+      const { template } = await reviewMarketingCampaign(db, scope, input.campaignId);
+      await lintMarketingBody(db, template.body, 'MARKETING_CAMPAIGN', input.campaignId);
+    }
     return rows;
   });
   for (const capture of captures) {
