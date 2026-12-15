@@ -16,6 +16,7 @@
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
+import ts from 'typescript';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -135,6 +136,64 @@ function sourceFiles(dir: string): string[] {
     if (statSync(full).isDirectory()) return entry === 'generated' ? [] : sourceFiles(full);
     return /\.tsx?$/.test(entry) && !/\.test\.tsx?$/.test(entry) ? [full] : [];
   });
+}
+
+/**
+ * The assistant rebuilds a qualified caller so the existing resignations
+ * procedures run under their mounted paths. Verify its imports and sole mount
+ * structurally. No path exemption: a second router or a procedure of its own
+ * must still trigger the coverage check.
+ */
+function wrapsMountedResignations(source: string): boolean {
+  const file = ts.createSourceFile('caller.ts', source, ts.ScriptTarget.Latest, true);
+  const references: string[] = [];
+  const imports: string[] = [];
+  const mounts: string[] = [];
+  function visit(node: ts.Node) {
+    if (
+      ts.isIdentifier(node) &&
+      ['router', 'resignationsRouter', 'query', 'mutation', 'subscription'].includes(node.text)
+    ) {
+      references.push(node.text);
+    }
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isObjectBindingPattern(node.name) &&
+      node.initializer &&
+      ts.isAwaitExpression(node.initializer)
+    ) {
+      const call = node.initializer.expression;
+      if (
+        ts.isCallExpression(call) &&
+        call.expression.kind === ts.SyntaxKind.ImportKeyword &&
+        call.arguments.length === 1 &&
+        ts.isStringLiteral(call.arguments[0])
+      ) {
+        for (const binding of node.name.elements) {
+          if (
+            ts.isIdentifier(binding.name) &&
+            !binding.propertyName &&
+            !binding.initializer &&
+            !binding.dotDotDotToken
+          )
+            imports.push(call.arguments[0].text + '#' + binding.name.text);
+        }
+      }
+    }
+    if (ts.isReturnStatement(node) && node.expression) {
+      const expression = node.expression.getText(file).replace(/\s+/g, '');
+      if (expression.startsWith('router(')) mounts.push(expression);
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(file);
+  return (
+    imports.includes('@/server/trpc#router') &&
+    imports.includes('@/server/routers/resignations#resignationsRouter') &&
+    references.join(',') === 'router,resignationsRouter,router,resignationsRouter' &&
+    mounts.length === 1 &&
+    mounts[0] === 'router({resignations:resignationsRouter}).createCaller(ctx).resignations'
+  );
 }
 
 /** A context whose database refuses every use: a refused call must never reach it. */
@@ -296,7 +355,28 @@ describe('DEV-1053 every mutation has a support-session decision', () => {
     expect(email.filter((name) => !refused.includes(name))).toEqual(['email.providers']);
   });
 
-  it('covers every router file: mounted in the app router or listed as standalone', () => {
+  it('the assistant calls the same classified procedures under the mounted resignations namespace', async () => {
+    const { resignationsRouter } = await import('@/server/routers/resignations');
+    const mounted = Object.entries((resignationsRouter as unknown as RouterLike)._def.procedures);
+    expect(mounted.length).toBeGreaterThan(0);
+    for (const [name, procedure] of mounted)
+      expect(procedures.get('resignations.' + name)?.procedure, name).toBe(procedure);
+    const source = readFileSync(
+      path.resolve(__dirname, '../src/lib/ai/tools/resignations.ts'),
+      'utf8'
+    );
+    expect(wrapsMountedResignations(source)).toBe(true);
+    expect(
+      wrapsMountedResignations(
+        source.replace('resignations: resignationsRouter', 'other: resignationsRouter')
+      )
+    ).toBe(false);
+    expect(wrapsMountedResignations(source + '\nrouter({extra: procedure.mutation(run)})')).toBe(
+      false
+    );
+  });
+
+  it('covers every router file: mounted, an exact caller of a mounted router, or listed as standalone', () => {
     const root = path.resolve(__dirname, '..');
     const routerFiles = sourceFiles(path.join(root, 'src'))
       .filter((file) => /\brouter\(\{/.test(readFileSync(file, 'utf8')))
@@ -308,7 +388,8 @@ describe('DEV-1053 every mutation has a support-session decision', () => {
     const standaloneFiles = new Set(Object.values(STANDALONE).map((entry) => entry.file));
     const uncovered = routerFiles.filter((file) => {
       if (standaloneFiles.has(file) || NOT_A_SESSION_ROUTER.has(file)) return false;
-      if (!file.startsWith(routersDir)) return true;
+      if (!file.startsWith(routersDir))
+        return !wrapsMountedResignations(readFileSync(path.join(root, file), 'utf8'));
       // Mounted: another router file imports it (the app router, or a parent router).
       const base = path.basename(file).replace(/\.ts$/, '');
       return !mountedSources.some((source) => source.includes(`from './${base}'`));

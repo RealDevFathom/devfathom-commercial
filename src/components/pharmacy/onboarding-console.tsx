@@ -14,6 +14,7 @@
  * immediate: it disables and says "Saving…" for the one row being saved, and
  * nothing else on the page freezes.
  */
+import { browserUuid } from '@/lib/browser-uuid';
 import { useState } from 'react';
 import Link from 'next/link';
 import type { inferRouterOutputs } from '@trpc/server';
@@ -147,6 +148,7 @@ export function PharmacyOnboardingConsole({ initial }: { initial: Overview }) {
                 }
                 setSavingGate(item.key);
                 recordGate.mutate({
+                  requestId: browserUuid(),
                   // The row's key IS the gate — the checklist type keeps it a
                   // plain string so the shared component stays vertical-free.
                   gate: item.key as PharmacyOnboardingGate,

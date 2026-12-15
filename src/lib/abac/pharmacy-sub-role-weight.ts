@@ -8,6 +8,7 @@
  * holds that, and each line to the sub-role's own description.
  */
 export const PHARMACY_WEIGHTY_SUB_ROLES: Readonly<Record<string, string>> = {
+  'watch-recordings': 'Watches recordings for audit entries and receipts at their branches.',
   'all-branches': 'Works at every branch, like the owner, including branches added later.',
   'give-discounts':
     "Gives counter discounts without a manager's PIN, within your maximum discount and minimum margin.",

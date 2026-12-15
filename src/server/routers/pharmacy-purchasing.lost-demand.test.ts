@@ -450,6 +450,20 @@ describe('Ignore and per-branch settings', () => {
     expect(m('pharmacyInterbranchTransfer').create).not.toHaveBeenCalled();
   });
 
+  it('records another Ignore when new demand has brought the same card back', async () => {
+    const input = { branchId: 'branch_a', demandKey: 'sku:medicine_a' };
+    const decisions = m('pharmacyLostDemandAdviceDecision');
+    decisions.findFirst.mockResolvedValue({
+      ...input,
+      decision: 'IGNORED',
+      reason: null,
+      actorUserId: 'buyer',
+    });
+    withAdvice(advice());
+    await caller('buyer').ignoreLostDemandAdvice(input);
+    expect(decisions.create).toHaveBeenCalledOnce();
+  });
+
   it('lets a manager change thresholds but not a buyer', async () => {
     const settings = { ...DEFAULT_LOST_DEMAND_TRIGGERS, requestCountThreshold: 5 };
     await caller('manager').setLostDemandTriggerSettings({ branchId: 'branch_a', settings });
