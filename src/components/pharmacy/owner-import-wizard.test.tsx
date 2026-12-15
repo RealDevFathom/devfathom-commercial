@@ -156,6 +156,28 @@ describe('opening stock destination', () => {
     expect(choose('Stock location')).toHaveValue('location');
   });
 
+  it('keeps the new branch default after choosing a shelf in the previous branch menu', async () => {
+    twoBranches();
+    mocks.options.data.locations.push({ id: 'second', branchId: 'branch', name: 'Shelf 2' });
+    render(<OwnerImportWizard initialBranchId="branch" />);
+    const select = async (name: string, optionName: string) => {
+      const trigger = screen.getByRole('combobox', { name });
+      act(() => trigger.focus());
+      fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+      const option = await screen.findByRole('option', { name: optionName });
+      act(() => option.focus());
+      fireEvent.keyDown(option, { key: 'Enter' });
+      fireEvent.click(option, { detail: 0 });
+      await waitFor(() => expect(trigger).toHaveAttribute('aria-expanded', 'false'));
+    };
+    await select('Stock location', 'Shelf 2');
+    expect(choose('Stock location')).toHaveValue('second');
+    await select('Branch', 'North');
+    expect(choose('Branch')).toHaveValue('north & west');
+    expect(choose('Stock location')).toHaveValue('preferred');
+    expect(screen.getByRole('combobox', { name: 'Stock location' })).toHaveTextContent('Shelf');
+  });
+
   it('honours a valid branch hint once after retry and preserves later edits on refresh', () => {
     twoBranches();
     mocks.options.error = { data: { code: 'INTERNAL_SERVER_ERROR' } };

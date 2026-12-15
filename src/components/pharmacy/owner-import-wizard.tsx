@@ -293,7 +293,9 @@ export function OwnerImportWizard({ initialBranchId }: { initialBranchId?: strin
               </label>
               <div className="space-y-2 text-sm text-text-body">
                 <label htmlFor="opening-stock-location">Stock location</label>
+                {/* Discard the old menu before it can emit a reset for the previous branch's shelf. */}
                 <StudioSelect
+                  key={branchId}
                   className={control}
                   id="opening-stock-location"
                   aria-describedby={
