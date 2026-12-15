@@ -315,6 +315,42 @@ describe.each(['ltr', 'rtl'])('%s mobile drawer placement', (dir) => {
   });
 });
 
+describe('Restaurant drawer accessibility', () => {
+  it.each([false, true])(
+    'keeps a single named landmark with named links (collapsed: %s)',
+    (collapsed) => {
+      useSessionMock.mockReturnValue({ data: { user: { role: 'ADMIN', name: 'Test operator' } } });
+      usePathnameMock.mockReturnValue('/pos');
+      render(
+        <EntitlementsProvider
+          value={{
+            organizationId: 'org-1',
+            vertical: 'RESTAURANT',
+            seatLimit: 10,
+            activeSeats: 1,
+            enabledModules: ['restaurant-core', 'restaurant-pos'],
+            modules: [],
+            limits: {},
+          }}
+        >
+          <Sidebar collapsible={false} collapsed={collapsed} />
+        </EntitlementsProvider>
+      );
+      const drawer = screen.getByRole('navigation');
+      expect(drawer.tagName).toBe('NAV');
+      expect(drawer).toHaveAccessibleName('Main navigation');
+      const pos = within(drawer).getByRole('link', { name: 'Point of sale', current: 'page' });
+      expect(pos).toHaveAttribute('href', '/pos');
+      expect(within(drawer).getByRole('link', { name: 'Kitchen display' })).toHaveAttribute(
+        'href',
+        '/kds'
+      );
+      expect(drawer.querySelector('[class*="text-sidebar-foreground/"]')).toBeNull();
+      expect(within(drawer).getByText('TO')).toHaveClass('bg-muted', 'text-foreground');
+    }
+  );
+});
+
 describe.each(['mobile', 'desktop'] as const)('%s Pharmacy navigation', (surface) => {
   const pharmacyModules = [
     'pharmacy-core',
