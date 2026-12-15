@@ -10,24 +10,25 @@ This is the starting point for all DevFathom documentation. Find the row that de
 | A pharmacist or counter staff member         | [Pharmacy guide](product/pharmacy-guide.md) | [Glossary](product/glossary.md)                                                                  |
 | In sales, or running a pilot with a customer | [Product overview](product/overview.md)     | [Pharmacy guide](product/pharmacy-guide.md)                                                      |
 | New to the words we use                      | [Glossary](product/glossary.md)             |                                                                                                  |
-| An engineer or coding agent                  | Coming soon: developer onboarding guide     | For now, use [LOCAL_SETUP.md](LOCAL_SETUP.md) and [technical-overview.md](technical-overview.md) |
+| An engineer or coding agent                  | [Developer handbook](dev/README.md)         | [Local setup](LOCAL_SETUP.md), then [auth and permissions](dev/auth-and-permissions.md)          |
 
 ## What is in this folder today
 
 - **[product/overview.md](product/overview.md)**: what DevFathom is and what it does, in plain words.
 - **[product/pharmacy-guide.md](product/pharmacy-guide.md)**: a feature-by-feature guide for pharmacy owners and counter staff, including who is allowed to do what.
 - **[product/glossary.md](product/glossary.md)**: short meanings of the words you will see in the app and in these guides.
+- **[dev/README.md](dev/README.md)**: the developer handbook (architecture, repo map, setup, data model, auth and permissions, branching, migrations and seeds, testing and CI, known issues).
+- Compare the [business guide](features/devfathom-all-features-plain.md) with its [technical edition](features/devfathom-all-features.md), and the [SuperAdmin guide](features/devfathom-superadmin-features-plain.md) with its [technical edition](features/devfathom-superadmin-features.md). Check the snapshot date before relying on feature status.
+- The [CTO handover](handover/README.md) covers infrastructure, access, running costs and security.
 
 ## Coming next
 
 These guides are planned but not written yet:
 
-- **Restaurant guide**: for restaurant owners, managers and cashiers. Older restaurant notes already live in `product/` and will be brought together into this guide.
 - **Agency guide**: for agency owners and staff.
-- **Developer guides**: setup, how the system is built, roles and permissions, testing, and how to contribute.
-- **Deploy, operations and security guides**: for the technical team and security reviewers.
+- **Operations and security guides** await CTO approval.
 
-Hotel features are **not** covered by these docs. They are not part of the current product.
+The historical feature inventories include hotel work. Confirm product availability with the owner before making commitments.
 
 ## Older documents
 
@@ -49,8 +50,9 @@ Some older files in this folder describe earlier setups. Deployments go to AWS; 
 
 These documents already existed before this guide set and are still useful:
 
-- [Technical overview](technical-overview.md) and [Local setup](LOCAL_SETUP.md)
+- [Technical overview](technical-overview.md) (**outdated**: describes the retired Azure setup; see [dev/architecture.md](dev/architecture.md)) and [Local setup](LOCAL_SETUP.md)
 - [Admin platform handbook](admin-platform/README.md), including [tenancy/RLS](admin-platform/architecture-tenancy.md), [identity and access](admin-platform/identity-access.md), [data model](admin-platform/data-model.md), [entitlements](admin-platform/entitlements.md), [runbooks](admin-platform/runbooks.md) and the [security threat model](admin-platform/security-threat-model.md)
+- Restaurant owners, managers and cashiers can start with the [restaurant guide](product/restaurant-guide.md) and [restaurant glossary](product/restaurant-glossary.md).
 - [Product and commercial pack](product-pack.md), [pitch-deck source](pitch-deck.md) and the [living status ledger](status-ledger.md)
 - Module PRDs: [POS & terminal](product/modules/pos-terminal.md), [Kitchen Display System](product/modules/kds.md)
 - [Documentation QA](qa.md)
