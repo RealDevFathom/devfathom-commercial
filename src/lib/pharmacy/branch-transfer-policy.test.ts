@@ -149,7 +149,7 @@ describe('assertBranchTransferAllowed', () => {
     mock.pharmacyInventoryLot.findMany.mockResolvedValue([lot]);
     mock.branchRegulatoryProfile.findFirst.mockResolvedValue(null);
     await expect(assertBranchTransferAllowed(db, dispatch)).rejects.toMatchObject({
-      reason: 'PREMISES_NOT_LICENSED',
+      reason: 'SENDING_PREMISES_NOT_LICENSED',
     });
   });
 
@@ -211,15 +211,15 @@ describe('assertBranchTransferAllowed', () => {
       .mockResolvedValueOnce(state);
     await expect(assertBranchTransferAllowed(db, input)).rejects.toMatchObject({
       name: 'BranchTransferPolicyError',
-      reason: 'PREMISES_NOT_LICENSED',
+      reason: 'RECEIVING_PREMISES_NOT_LICENSED',
     });
   });
 
-  it('accepts an expiry one millisecond later than the real instant, even before the UTC date encoding', async () => {
+  it('accepts a licence through its final business date', async () => {
     const { mock, db } = fixture();
     mock.branchRegulatoryProfile.findFirst.mockResolvedValue({
       ...profile,
-      licenceValidTo: new Date(at.getTime() + 1),
+      licenceValidTo: start,
     });
     await expect(assertBranchTransferAllowed(db, input)).resolves.toMatchObject({
       to: { licenceNumber: 'SYN-A' },

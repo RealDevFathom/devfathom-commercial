@@ -182,7 +182,7 @@ describe.skipIf(!testUrl)('branch transfer policy with restricted PostgreSQL acc
       });
       await expect(
         assertBranchTransferAllowed(db, { ...input, at: new Date(at.getTime() - 1) })
-      ).rejects.toMatchObject({ reason: 'PREMISES_NOT_LICENSED' });
+      ).rejects.toMatchObject({ reason: 'SENDING_PREMISES_NOT_LICENSED' });
       await expect(assertBranchTransferAllowed(db, { ...input, at: expiry })).resolves.toEqual({
         from: { branchId: fromBranchId, licenceNumber: 'SYN-FROM-RENEWED' },
         to: { branchId: toBranchId, licenceNumber: 'SYN-TO-RENEWED' },

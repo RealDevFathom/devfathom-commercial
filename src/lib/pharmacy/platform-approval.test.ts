@@ -103,8 +103,7 @@ describe('readPlatformApprovalChecks', () => {
     ]);
   });
 
-  // Known bug: blank strings pass the type check and render as blank list items or keys.
-  it.fails('drops checks that have a blank key or label', () => {
+  it('drops checks that have a blank key or label', () => {
     expect(
       readPlatformApprovalChecks([
         { key: '', label: 'No key' },

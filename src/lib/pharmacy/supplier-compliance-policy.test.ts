@@ -23,7 +23,7 @@ import {
 
 vi.mock('@/lib/abac', () => ({ can: vi.fn() }));
 
-const now = new Date('2030-06-01T12:00:00.000Z');
+const now = new Date('2030-06-01T23:59:59.999Z');
 const scope = { organizationId: 'test-org', actorId: 'test-actor' };
 const row = { checksEnabled: false, version: 1, updatedAt: now, updatedByUserId: scope.actorId };
 const acknowledgement = { accepted: true, warningVersion: SUPPLIER_COMPLIANCE_WARNING.version };
@@ -46,6 +46,7 @@ function fixture() {
   const findUser = vi.fn();
   const findLicences = vi.fn();
   const db = {
+    organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'UTC' }) },
     $queryRaw: query,
     $executeRaw: execute,
     user: { findFirst: findUser },
@@ -237,8 +238,8 @@ describe('policy-aware supplier gate', () => {
     await expect(
       strictLicenceEvidence(db, scope.organizationId, [licence, unverified])
     ).resolves.toEqual([
-      { expiresAt: now, verified: true, superseded: true },
-      { expiresAt: now, verified: false, superseded: false },
+      { timeZone: 'UTC', expiresAt: now, verified: true, superseded: true },
+      { timeZone: 'UTC', expiresAt: now, verified: false, superseded: false },
     ]);
     expect(findLicences).toHaveBeenCalledExactlyOnceWith({
       where: {
@@ -249,7 +250,7 @@ describe('policy-aware supplier gate', () => {
     });
   });
 
-  it('checks at the exact expiration instant under a shared policy lock without appending evidence', async () => {
+  it('checks at the last millisecond of the expiry day under a shared policy lock without appending evidence', async () => {
     const { db, query, execute, findLicences } = fixture();
     query.mockResolvedValue([]);
     findLicences.mockResolvedValue([]);

@@ -17,7 +17,16 @@ const actor = { organization, session: { user }, support: null };
 const context = {
   ...actor,
   entitlements: { organizationId: organization.id, enabledModules: ['pharmacy-inventory'] },
-  db: { $queryRaw: queryRaw },
+  requestMeta: { ip: null },
+  db: {
+    $queryRaw: queryRaw,
+    user: {
+      findUnique: vi.fn().mockResolvedValue({
+        organizationRole: null,
+        permissionOverrides: [{ capability: 'pharmacy:inventory', effect: 'ALLOW' }],
+      }),
+    },
+  },
 };
 const totals = { importedRows: 104, reportedStockRows: 2, matchingRows: 101 };
 

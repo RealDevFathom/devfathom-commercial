@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { seedDepartments } from '@/lib/test-support/departments';
 import { assertRlsEnforcingRole } from '@/lib/testing/rls-role-guard';
 
 const { resolveTenantActor, createTRPCContext } = vi.hoisted(() => ({
@@ -28,12 +29,13 @@ let createTenantDb: typeof import('@/lib/tenancy/scoped-db').createTenantDb;
 
 function asBusiness(organizationId: string) {
   const organization = { id: organizationId };
-  const session = { user: { id: 'synthetic-user', organizationId, status: 'ACTIVE' } };
+  const session = { user: { id: 'user-' + organizationId, organizationId, status: 'ACTIVE' } };
   resolveTenantActor.mockResolvedValue({ organization, session, support: null });
   createTRPCContext.mockResolvedValue({
     organization,
     session,
     entitlements: { organizationId, enabledModules: ['pharmacy-inventory'] },
+    requestMeta: { ip: null },
     db: createTenantDb(organizationId),
   });
 }
@@ -61,6 +63,29 @@ describe.skipIf(!url)(
       });
       for (const organizationId of [org, otherOrg]) {
         await scoped.withTenantDb(organizationId, async (db) => {
+          const userId = 'user-' + organizationId;
+          await seedDepartments(db, [organizationId], ['LEADERSHIP']);
+          await db.user.create({
+            data: {
+              organizationId,
+              id: userId,
+              name: 'Synthetic Reader',
+              email: userId + '@example.invalid',
+              role: 'EMPLOYEE',
+              status: 'ACTIVE',
+              title: 'Reader',
+              department: 'LEADERSHIP',
+            },
+          });
+          await db.userPermissionOverride.create({
+            data: {
+              organizationId,
+              userId,
+              capability: 'pharmacy:inventory',
+              effect: 'ALLOW',
+              reason: 'Synthetic inventory reader',
+            },
+          });
           const ownSourceId = organizationId === org ? sourceId : `other-${sourceId}`;
           const ownBatchId = organizationId === org ? batchId : `other-${batchId}`;
           await db.pharmacyMigrationSource.create({
@@ -227,16 +252,11 @@ describe.skipIf(!url)(
       expect(view?.rows[0]?.originalQty).toBe(nonbreakingQty);
     });
 
-    // Known mismatch: PostgreSQL's source-decimal regex does not recognize all of
-    // the whitespace removed by JavaScript trim(), so this displayed value is not tallied.
-    it.fails(
-      'counts a positive quantity when the same source text is accepted for display',
-      async () => {
-        asBusiness(otherOrg);
-        const view = await readImportedStock({});
-        expect(view?.rows[0]?.originalQty).toBe(nonbreakingQty);
-        expect(view?.reportedStockRows).toBe(1);
-      }
-    );
+    it('counts a positive quantity when the same source text is accepted for display', async () => {
+      asBusiness(otherOrg);
+      const view = await readImportedStock({});
+      expect(view?.rows[0]?.originalQty).toBe(nonbreakingQty);
+      expect(view?.reportedStockRows).toBe(1);
+    });
   }
 );

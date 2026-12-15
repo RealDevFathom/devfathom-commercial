@@ -15,7 +15,7 @@ describeDb('supplier invoice duplicate lookup in PostgreSQL', () => {
     await assertRlsEnforcingRole(scoped.withPlatformDb);
   }, 120_000);
 
-  it('matches exact references across branches, orders case variants, and isolates suppliers and businesses', async () => {
+  it('matches exact references, rejects case variants across branches, and isolates suppliers and businesses', async () => {
     const rollback = new Error('rollback synthetic invoice fixtures');
     const suffix = randomUUID();
     await expect(
@@ -32,7 +32,7 @@ describeDb('supplier invoice duplicate lookup in PostgreSQL', () => {
           });
         const first = await makeOrganization('a');
         const second = await makeOrganization('b');
-        const seed = (organizationId: string, variants: boolean) =>
+        const seed = (organizationId: string, local: boolean) =>
           scoped.withOrganizationDefaults(db, organizationId, async (tenant) => {
             const branch = (code: string) =>
               tenant.pharmacyBranch.create({
@@ -81,16 +81,22 @@ describeDb('supplier invoice duplicate lookup in PostgreSQL', () => {
                 },
                 select: { id: true, reference: true, status: true },
               });
-            await receipt(
-              'INV-42',
+            const expected = await receipt(
+              'Inv-42',
               vendor.id,
-              main.id,
-              new Date('2026-02-01T00:00:00Z'),
-              variants ? 'a-later' : 'foreign'
+              annex.id,
+              date,
+              local ? 'local' : 'foreign'
             );
-            if (!variants) return { vendor, other, expected: null };
-            await receipt('inv-42', vendor.id, main.id, date, 'z-tie');
-            const expected = await receipt('Inv-42', vendor.id, annex.id, date, 'b-winner');
+            if (local) {
+              // The normalized invoice index now prevents new case variants. The
+              // unit test checks the lookup order for pre-index duplicates.
+              await tenant.$executeRawUnsafe('SAVEPOINT case_variant');
+              await expect(
+                receipt('inv-42', vendor.id, main.id, date, 'duplicate')
+              ).rejects.toMatchObject({ code: 'P2002' });
+              await tenant.$executeRawUnsafe('ROLLBACK TO SAVEPOINT case_variant');
+            }
             return { vendor, other, expected };
           });
 

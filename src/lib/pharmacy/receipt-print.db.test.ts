@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import { DEFAULT_RECEIPT_LAYOUT } from '@/lib/receipts/configuration';
+import { seedDepartments } from '@/lib/test-support/departments';
 import { assertRlsEnforcingRole } from '@/lib/testing/rls-role-guard';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
@@ -99,7 +100,20 @@ describe.skipIf(!databaseUrl)(
       await fixture(async ({ db, scope, sibling }) => {
         const defaults = { layout: DEFAULT_RECEIPT_LAYOUT, revision: 0 };
         await expect(readPharmacyReceiptFormat(db, scope)).resolves.toEqual(defaults);
-        const change = { branchId: scope.branchId, revision: 0, layout };
+        const organizationId = scope.organizationId;
+        await seedDepartments(db, [organizationId], ['LEADERSHIP']);
+        const { id: actorId } = await db.user.create({
+          data: {
+            organizationId,
+            name: 'Synthetic Manager',
+            email: organizationId + '@example.invalid',
+            role: 'EMPLOYEE',
+            status: 'ACTIVE',
+            title: 'Manager',
+            department: 'LEADERSHIP',
+          },
+        });
+        const change = { actorId, branchId: scope.branchId, revision: 0, layout };
         await expect(savePharmacyReceiptFormat(db, scope.organizationId, change)).resolves.toEqual({
           layout,
           revision: 1,
@@ -127,6 +141,7 @@ describe.skipIf(!databaseUrl)(
           });
           await expect(
             savePharmacyReceiptFormat(db, blocked.organizationId, {
+              actorId: 'synthetic-user',
               branchId: blocked.branchId,
               revision: 0,
               layout,
@@ -150,6 +165,7 @@ describe.skipIf(!databaseUrl)(
           ).rejects.toMatchObject({ code: 'NOT_FOUND' });
           await expect(
             savePharmacyReceiptFormat(foreignDb, foreignScope.organizationId, {
+              actorId: 'synthetic-user',
               branchId: scope.branchId,
               revision: 0,
               layout,

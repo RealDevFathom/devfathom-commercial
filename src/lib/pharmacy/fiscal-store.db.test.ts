@@ -291,9 +291,7 @@ describe.skipIf(!url)('fiscal store on migrated PostgreSQL', { timeout: 30_000 }
     );
   });
 
-  // Known bug: linkage validation treats whitespace as absent, but enqueue sends
-  // it unnormalized and PostgreSQL rejects the invoice at the linkage check.
-  it.fails('stores a whitespace-only invoice original as absent', async () => {
+  it('stores a whitespace-only invoice original as absent', async () => {
     const scope = whitespaceFixture;
     const id = await enqueue({ ...invoice(scope, 'SYN-blank-original'), originalDocumentId: '  ' });
     expect(await readDocument(scope.organizationId, id)).toMatchObject({

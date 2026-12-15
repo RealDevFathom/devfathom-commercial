@@ -143,8 +143,7 @@ describe('publishPharmacyTaxProfile', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
-  it.fails('refuses a different publication under an already-used idempotency key', async () => {
-    // The replay path returns the saved row without checking whether the requested name changed.
+  it('refuses a different publication under an already-used idempotency key', async () => {
     const { db, findFirst } = fixture();
     findFirst.mockResolvedValueOnce({ ...input, id: 'original-profile', branchId: scope.branchId });
     await expect(
@@ -155,9 +154,9 @@ describe('publishPharmacyTaxProfile', () => {
   it('uses Karachi midnight for date labels and preserves both approved legacy cutovers', async () => {
     const { db, findFirst, create } = fixture();
     findFirst
-      .mockResolvedValueOnce(null)
       .mockResolvedValueOnce({ effectiveTo: start })
-      .mockResolvedValueOnce({ effectiveFrom: end });
+      .mockResolvedValueOnce({ effectiveFrom: end })
+      .mockResolvedValueOnce(null);
     await publishPharmacyTaxProfile(
       db,
       scope,
@@ -173,11 +172,11 @@ describe('publishPharmacyTaxProfile', () => {
       branchId: scope.branchId,
       status: 'PUBLISHED',
     };
-    expect(findFirst).toHaveBeenNthCalledWith(2, {
+    expect(findFirst).toHaveBeenNthCalledWith(1, {
       where: { ...branch, effectiveTo: start },
       select: { effectiveTo: true },
     });
-    expect(findFirst).toHaveBeenNthCalledWith(3, {
+    expect(findFirst).toHaveBeenNthCalledWith(2, {
       where: { ...branch, effectiveFrom: end },
       select: { effectiveFrom: true },
     });
@@ -186,7 +185,7 @@ describe('publishPharmacyTaxProfile', () => {
 
   it('rejects a mixed-boundary range that becomes empty after joining the previous end', async () => {
     const { db, findFirst, create } = fixture();
-    findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ effectiveTo: start });
+    findFirst.mockResolvedValueOnce({ effectiveTo: start }).mockResolvedValueOnce(null);
     await expect(
       publishPharmacyTaxProfile(
         db,

@@ -107,8 +107,7 @@ describe('prepaidLineDiscount', () => {
     expect(prepaidLineDiscount(line(), 9999, 0)).toEqual({ amountMinor: 0, allocations: [0] });
   });
 
-  // Known bug: a negative computed bill share is not clamped before allocation.
-  it.fails('does not turn a negative apportioned share into a surcharge', () => {
+  it('does not turn a negative apportioned share into a surcharge', () => {
     expect(prepaidLineDiscount(line(), 1000, -1)).toEqual({
       amountMinor: 0,
       allocations: [0],

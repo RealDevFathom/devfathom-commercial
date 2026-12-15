@@ -309,8 +309,7 @@ describe('forecastDemandEvidence', () => {
     expect(() => forecast(patch)).toThrow(error);
   });
 
-  // Recent mean does not need a weekly lag, but the forecast computes one unconditionally.
-  it.fails('can forecast within the first supported calendar week using recent mean', () => {
+  it('can forecast within the first supported calendar week using recent mean', () => {
     expect(
       forecast({
         historyStartDate: '0000-01-01',

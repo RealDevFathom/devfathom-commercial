@@ -65,7 +65,7 @@ describe('pharmacy ESC/POS receipt', () => {
       createdAt: '2026-06-01T19:01:59.900Z',
       lines: [{ quantity: 1, label: 'Synthetic tablet - 50 mg - Box' }],
       receiptSnapshot: {
-        layout,
+        layout: { ...layout, headerText: 'Original' },
         facts: {
           invoiceNumber: '42',
           issuedAt: 'Date: 2026-06-02 00:01 PKT',
@@ -236,7 +236,7 @@ describe('pharmacy ESC/POS receipt', () => {
     ]);
     expect(document.receiptSnapshot?.facts.lines[1]?.split('\n')[0]).toBe(overflowLabel);
     expect(document.receiptSnapshot?.facts.totals).toEqual(
-      expect.arrayContaining(['Gross: 90071992547409.91', 'Change: -0.01'])
+      expect.arrayContaining(['Gross: 90,071,992,547,409.91', 'Change: -0.01'])
     );
   });
 });
@@ -247,11 +247,13 @@ describe('pharmacy receipt configuration and identity queries', () => {
   const findProfile = vi.fn();
   const updateMany = vi.fn();
   const db = {
+    $transaction: async (run: (tx: unknown) => Promise<unknown>) => run(db),
+    auditLog: { create: vi.fn() },
     pharmacyBranch: { findFirst: findBranch, updateMany },
     branchRegulatoryProfile: { findFirst: findProfile },
-  } as unknown as Parameters<typeof readPharmacyReceiptFormat>[0];
+  } as unknown as Parameters<typeof savePharmacyReceiptFormat>[0];
 
-  it('uses defaults only for null configuration and refuses corrupt and unavailable branches', async () => {
+  it('uses defaults for absent and invalid layouts and refuses unavailable branches', async () => {
     findBranch.mockResolvedValueOnce({ receiptLayout: null, receiptLayoutRevision: 0 });
     await expect(readPharmacyReceiptFormat(db, scope)).resolves.toEqual({
       layout: DEFAULT_RECEIPT_LAYOUT,
@@ -266,7 +268,10 @@ describe('pharmacy receipt configuration and identity queries', () => {
       receiptLayout: { ...layout, paperWidth: 61 },
       receiptLayoutRevision: 1,
     });
-    await expect(readPharmacyReceiptFormat(db, scope)).rejects.toBeInstanceOf(ZodError);
+    await expect(readPharmacyReceiptFormat(db, scope)).resolves.toEqual({
+      layout: DEFAULT_RECEIPT_LAYOUT,
+      revision: 1,
+    });
 
     findBranch.mockResolvedValueOnce(null);
     await expect(readPharmacyReceiptFormat(db, scope)).rejects.toMatchObject({ code: 'NOT_FOUND' });
@@ -320,6 +325,7 @@ describe('pharmacy receipt configuration and identity queries', () => {
     updateMany.mockClear();
     await expect(
       savePharmacyReceiptFormat(db, scope.organizationId, {
+        actorId: 'synthetic-user',
         branchId: scope.branchId,
         revision: 0,
         layout,
@@ -331,6 +337,7 @@ describe('pharmacy receipt configuration and identity queries', () => {
 
   it('scopes a maximum-revision write and refuses when the match count is not exactly one', async () => {
     const input = {
+      actorId: 'synthetic-user',
       branchId: 'X'.repeat(128),
       revision: 2_147_483_646,
       layout: { ...layout, footerText: 'X'.repeat(500) },
