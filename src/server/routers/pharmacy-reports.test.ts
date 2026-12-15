@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   can: vi.fn<typeof import('@/lib/abac').can>(async () => false),
   branchFindMany: vi.fn(),
   supplierFindMany: vi.fn(),
+  ingredientFindMany: vi.fn(),
+  batchFindMany: vi.fn(),
   settingUpsert: vi.fn(),
   userFindUnique: vi.fn(),
   branchFindFirst: vi.fn(),
@@ -185,6 +187,8 @@ function context(role = 'ADMIN', audit: TRPCContext['audit'] = { detail: {} }) {
     },
     pharmacyBranch: { findMany: mocks.branchFindMany, findFirst: mocks.branchFindFirst },
     pharmacySupplier: { findMany: mocks.supplierFindMany },
+    ingredient: { findMany: mocks.ingredientFindMany },
+    pharmacyManufacturingBatch: { findMany: mocks.batchFindMany },
     pharmacyPharmacovigilanceReport: {
       findFirst: mocks.reportFindFirst,
       findMany: mocks.reportFindMany,
@@ -614,6 +618,134 @@ describe('Reports supplier filter names', () => {
     await expect(caller().suppliers()).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(mocks.supplierFindMany).not.toHaveBeenCalled();
   });
+});
+
+describe('Reports ingredient and batch options', () => {
+  beforeEach(() => {
+    mocks.can.mockResolvedValue(true);
+    vi.mocked(hasModule).mockReturnValue(true);
+    mocks.branchFindMany.mockResolvedValue([
+      { id: 'branch_1', name: 'Main' },
+      { id: 'branch_2', name: 'Second' },
+    ]);
+    mocks.ingredientFindMany.mockReset().mockResolvedValue([]);
+    mocks.batchFindMany.mockReset().mockResolvedValue([]);
+  });
+  afterEach(() => {
+    vi.mocked(hasModule).mockReturnValue(true);
+  });
+
+  it('limits the tenant catalogue search and resolves a selected ingredient outside the results', async () => {
+    mocks.ingredientFindMany
+      .mockResolvedValueOnce(
+        Array.from({ length: 21 }, (_, i) => ({ id: 'i' + i, name: 'Salt ' + i }))
+      )
+      .mockResolvedValueOnce([{ id: 'retained', name: 'Other ingredient' }]);
+    const result = await caller().filterOptions({
+      dimension: 'ingredient',
+      search: '  Salt  ',
+      selectedId: 'retained',
+    });
+    expect(mocks.ingredientFindMany).toHaveBeenNthCalledWith(1, {
+      where: { organizationId: 'org_1', name: { contains: 'Salt', mode: 'insensitive' } },
+      orderBy: { name: 'asc' },
+      select: { id: true, name: true },
+      take: 21,
+    });
+    expect(mocks.ingredientFindMany).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: { organizationId: 'org_1', id: 'retained' },
+        take: 1,
+      })
+    );
+    expect(result.more).toBe(true);
+    expect(result.options).toHaveLength(21);
+    expect(result.options[0]).toEqual({ id: 'retained', label: 'Other ingredient' });
+    expect(result.options.at(-1)?.id).toBe('i19');
+    expect(mocks.batchFindMany).not.toHaveBeenCalled();
+  });
+
+  it('searches medicine or literal batch text across historical lots in the chosen branch', async () => {
+    const medicine = { productName: 'Tablet' };
+    mocks.batchFindMany.mockResolvedValue([
+      {
+        id: 'historic',
+        batchNumber: 'B_5%',
+        expiresAt: new Date('2022-10-08T00:00:00Z'),
+        medicine,
+      },
+      { id: 'opening', batchNumber: null, expiresAt: null, medicine },
+    ]);
+    const result = await caller().filterOptions({
+      dimension: 'batch',
+      branchId: 'branch_2',
+      search: 'B_5%',
+      selectedId: 'historic',
+    });
+    const match = { contains: 'B\\_5\\%', mode: 'insensitive' };
+    expect(mocks.batchFindMany).toHaveBeenCalledExactlyOnceWith({
+      where: {
+        organizationId: 'org_1',
+        lots: { some: { organizationId: 'org_1', branchId: { in: ['branch_2'] } } },
+        OR: [{ batchNumber: match }, { medicine: { productName: match } }],
+      },
+      select: {
+        id: true,
+        batchNumber: true,
+        expiresAt: true,
+        medicine: { select: { productName: true } },
+      },
+      orderBy: [{ medicine: { productName: 'asc' } }, { batchNumber: 'asc' }, { id: 'asc' }],
+      take: 21,
+    });
+    expect(result.options).toEqual([
+      { id: 'historic', label: 'Tablet · Batch B_5% · Expires 2022-10-08' },
+      { id: 'opening', label: 'Tablet · Batch not recorded · Expiry not recorded' },
+    ]);
+  });
+
+  it('restricts both search and retained labels to reachable active branches when All is chosen', async () => {
+    reachOnly('branch_1', 'inactive');
+    const result = await caller().filterOptions({
+      dimension: 'batch',
+      search: '',
+      selectedId: 'outside',
+    });
+    const where = {
+      organizationId: 'org_1',
+      lots: { some: { organizationId: 'org_1', branchId: { in: ['branch_1'] } } },
+    };
+    expect(mocks.batchFindMany).toHaveBeenNthCalledWith(1, expect.objectContaining({ where }));
+    expect(mocks.batchFindMany).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: { ...where, id: 'outside' },
+        take: 1,
+      })
+    );
+    expect(result).toEqual({ options: [], more: false, hasMatches: false });
+  });
+
+  it.each(['ingredient', 'batch'] as const)(
+    'refuses %s before reading names for an inadmissible scope',
+    async (dimension) => {
+      const lookup = (branchId?: string) =>
+        caller().filterOptions({ dimension, branchId, search: '' });
+      reachOnly('branch_1');
+      await expect(lookup('branch_2')).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      reachOnly('inactive');
+      await expect(lookup()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      reachEverything();
+      vi.mocked(hasModule).mockReturnValue(false);
+      await expect(lookup()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      vi.mocked(hasModule).mockReturnValue(true);
+      mocks.can.mockResolvedValue(false);
+      await expect(lookup()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(mocks.batchFindMany).not.toHaveBeenCalled();
+      expect(mocks.ingredientFindMany).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('pharmacy owner digest capability boundary', () => {

@@ -104,7 +104,23 @@ vi.mock('@/server/routers/pharmacy-sales', () => ({
 }));
 // Render the real visual header while its independent chart requests are pending.
 vi.mock('@/lib/trpc', () => ({
-  trpc: { pharmacyReports: { visualChart: { useQuery: () => ({ data: undefined }) } } },
+  trpc: {
+    pharmacyReports: {
+      visualChart: { useQuery: () => ({ data: undefined }) },
+      filterOptions: {
+        useQuery: ({ dimension }: { dimension: string }) => ({
+          data: {
+            options:
+              dimension === 'ingredient'
+                ? [{ id: 'ing1', label: 'Paracetamol' }]
+                : [{ id: 'lot1', label: 'Tablet · Batch B1 · Expiry not recorded' }],
+            more: false,
+            hasMatches: true,
+          },
+        }),
+      },
+    },
+  },
 }));
 vi.mock('./daily-work-pack', () => ({
   DailyWorkPack: () => null,
@@ -712,8 +728,12 @@ describe('pharmacy report catalog filters', () => {
       true
     );
     expect(screen.getByRole('option', { hidden: true, name: 'All suppliers' })).toHaveValue('');
-    expect(screen.getByLabelText('Ingredient ID')).toHaveValue('ing1');
-    expect(screen.getByLabelText('Batch ID')).toHaveValue('lot1');
+    const ingredient = screen.getByRole('combobox', { name: 'Ingredient' });
+    const batch = screen.getByRole('combobox', { name: 'Batch' });
+    expect(selectFieldControl(ingredient)).toHaveValue('ing1');
+    expect(selectFieldControl(batch)).toHaveValue('lot1');
+    expect(ingredient).toHaveTextContent('Paracetamol');
+    expect(batch).toHaveTextContent('Tablet · Batch B1 · Expiry not recorded');
     expect(commandCentre).toHaveBeenCalledWith(
       expect.objectContaining({ supplierId: 'sup1', ingredientId: 'ing1', batchId: 'lot1' })
     );
