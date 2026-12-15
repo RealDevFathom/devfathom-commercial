@@ -2,7 +2,7 @@
 import { Checkbox } from '@/components/ui/checkbox';
 import { WALLET_ATTRIBUTION } from '@/lib/wallet/attribution';
 import Image from 'next/image';
-import { useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { Input } from '@/components/ui/input';
@@ -48,6 +48,7 @@ function WalletQr({ text, label, className }: { text: string; label: string; cla
   );
 }
 export function WalletEditor({ design, mode, branches, onSave, onPoster }: Props) {
+  const enableLabel = useId();
   const [draft, setDraft] = useState(design),
     [saved, setSaved] = useState(design);
   const [busy, setBusy] = useState(false),
@@ -141,6 +142,7 @@ export function WalletEditor({ design, mode, branches, onSave, onPoster }: Props
               <label className="grid gap-2 text-sm font-medium">
                 Programme name
                 <Input
+                  className="h-11 rounded-control!"
                   required
                   maxLength={64}
                   value={draft.programDisplayName}
@@ -150,13 +152,19 @@ export function WalletEditor({ design, mode, branches, onSave, onPoster }: Props
               <label className="grid gap-2 text-sm font-medium">
                 Logo (PNG, up to 256 KB)
                 <Input
+                  className="h-11 rounded-control!"
                   type="file"
                   accept="image/png"
                   onChange={(e) => void upload(e.target.files?.[0])}
                 />
               </label>
               {draft.logo && (
-                <Button type="button" variant="outline" onClick={() => edit('logo', null)}>
+                <Button
+                  size="touch"
+                  type="button"
+                  variant="outline"
+                  onClick={() => edit('logo', null)}
+                >
                   Remove logo
                 </Button>
               )}
@@ -166,7 +174,7 @@ export function WalletEditor({ design, mode, branches, onSave, onPoster }: Props
                     {key === 'backgroundColor' ? 'Background colour' : 'Text colour'}
                     <Input
                       type="color"
-                      className="h-11"
+                      className="h-11 rounded-control!"
                       value={draft[key]}
                       onChange={(e) => edit(key, e.target.value)}
                     />
@@ -175,10 +183,11 @@ export function WalletEditor({ design, mode, branches, onSave, onPoster }: Props
               </div>
               <label className="flex min-h-11 items-center gap-3 text-sm font-medium">
                 <Checkbox
+                  aria-labelledby={enableLabel}
                   checked={draft.enabled}
                   onCheckedChange={(checked) => edit('enabled', checked)}
                 />
-                Enable card programme
+                <span id={enableLabel}>Enable card programme</span>
               </label>
               <Button className="min-h-11" type="submit">
                 {busy ? 'Please wait…' : 'Save design'}
@@ -239,6 +248,7 @@ export function WalletEditor({ design, mode, branches, onSave, onPoster }: Props
                 <Button
                   disabled={busy}
                   key={branch.id}
+                  className="h-auto min-h-11 max-w-full py-2 whitespace-normal wrap-anywhere"
                   variant="outline"
                   onClick={() => void showPoster(branch)}
                 >
@@ -256,7 +266,7 @@ export function WalletEditor({ design, mode, branches, onSave, onPoster }: Props
           <>
             <section
               id="wallet-branch-poster"
-              className="mt-6 space-y-4 border-t border-border-default pt-6 text-center"
+              className="mt-6 space-y-4 border-t border-border-default pt-6 text-center wrap-anywhere"
             >
               <h3 className="text-2xl font-semibold">{saved.programDisplayName}</h3>
               <p>Scan to join at {poster.branch.name}</p>
@@ -267,7 +277,12 @@ export function WalletEditor({ design, mode, branches, onSave, onPoster }: Props
               />
               <small>{WALLET_ATTRIBUTION}</small>
             </section>
-            <Button className="mt-4" variant="outline" onClick={() => void printPoster()}>
+            <Button
+              className="mt-4"
+              size="touch"
+              variant="outline"
+              onClick={() => void printPoster()}
+            >
               Print poster
             </Button>
           </>
