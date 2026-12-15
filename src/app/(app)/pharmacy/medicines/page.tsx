@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { buttonVariants } from '@/components/ui/button';
 import { StagedMedicineCatalogue } from '@/components/pharmacy/staged-medicine-catalogue';
 
-import { MedicineReferenceWorkbench } from '@/components/pharmacy/medicine-reference-workbench';
+import { MedicineReferenceDisclosure } from '@/components/pharmacy/medicine-reference-disclosure';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { medicineConnectorHealth } from '@/lib/pharmacy/licensed-reference-connectors';
@@ -71,12 +71,7 @@ export default async function MedicineReferencePage({
       {await StagedMedicineCatalogue({ searchParams, ctx })}
       <CatalogueApprovalQueue />
       <AddMedicineForm />
-      <details className="rounded-md border border-border bg-surface-card p-6">
-        <summary className="min-h-11 cursor-pointer font-semibold focus-visible:outline-2 focus-visible:outline-ring">
-          Medicine reference connectors
-        </summary>
-        <MedicineReferenceWorkbench health={medicineConnectorHealth()} />
-      </details>
+      <MedicineReferenceDisclosure health={medicineConnectorHealth()} />
     </div>
   );
 }
