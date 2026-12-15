@@ -140,6 +140,7 @@ describe('pricePrepaidSale', () => {
     spendPinHash: null,
     pinFailedAttempts: 0,
     pinLockedUntil: null,
+    pinVersion: 0,
   };
   const findVersion = vi.fn();
   const update = vi.fn();

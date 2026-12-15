@@ -5,12 +5,16 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/notifications', () => ({ notify: vi.fn() }));
 vi.mock('@/server/audit', () => ({
+  recordAudit: vi.fn(),
   annotateAudit: vi.fn(),
   ipFromHeaders: vi.fn(() => null),
   isAuditExcludedPath: vi.fn(() => true),
   recordTrpcAudit: vi.fn(),
 }));
 
+import { createAssistantHelpers } from '@/lib/ai/context';
+import { buildInsightsTools } from '@/lib/ai/tools/insights';
+import { buildNotesTools } from '@/lib/ai/tools/notes';
 import { verticalForModuleKey } from '@/lib/module-catalog';
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 import { dashboardRouter } from './dashboard';
@@ -265,6 +269,81 @@ describe.skipIf(!url)('N12 note visibility and versions', () => {
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
+  it('rejects a stale browser save after the assistant revokes a share', async () => {
+    const title = randomUUID();
+    const original = await asUser(author, (n) => n.create({ title, visibility: 'SHARED' }));
+    const shares = [{ userId: viewer, permission: 'EDIT' as const }];
+    const saved = await asUser(author, (n) =>
+      n.setShares({ id: original.id, expectedUpdatedAt: original.updatedAt, shares })
+    );
+    const tools = buildNotesTools(
+      createAssistantHelpers({
+        organizationId: org,
+        userId: author,
+        role: 'EMPLOYEE',
+        vertical: 'AGENCY',
+      })
+    );
+    await expect(
+      tools.setNoteShares.execute!(
+        { title, shares: [] },
+        { toolCallId: 'revoke', messages: [], context: {} }
+      )
+    ).resolves.toMatchObject({ sharedWith: [] });
+    await expect(
+      asUser(author, (n) =>
+        n.setShares({ id: original.id, expectedUpdatedAt: saved.updatedAt, shares })
+      )
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    await expect(asUser(viewer, (n) => n.getById({ id: original.id }))).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+  });
+
+  it('only notifies assistant share recipients who can read the note', async () => {
+    const helpers = createAssistantHelpers({
+      organizationId: org,
+      userId: author,
+      role: 'EMPLOYEE',
+      vertical: 'AGENCY',
+    });
+    const person = {
+      id: viewer,
+      name: 'Recipient',
+      title: 'Fixture',
+      department: 'ENGINEERING',
+      role: 'EMPLOYEE',
+      status: 'ACTIVE',
+    };
+    helpers.resolvePerson = async () => ({ kind: 'resolved', value: person });
+    const notifyUsers = vi.fn();
+    const activity = vi.fn();
+    const tools = buildNotesTools({ ...helpers, notifyUsers, activity });
+    for (const visibility of ['PRIVATE', 'SHARED'] as const) {
+      const title = randomUUID();
+      const note = await asUser(author, (n) => n.create({ title, visibility }));
+      await expect(
+        tools.setNoteShares.execute!(
+          { title, shares: [{ person: person.name, permission: 'VIEW' }] },
+          { toolCallId: 'share', messages: [], context: {} }
+        )
+      ).resolves.toMatchObject({ sharedWith: [{ name: person.name, permission: 'VIEW' }] });
+      if (visibility === 'PRIVATE') {
+        expect(notifyUsers).not.toHaveBeenCalled();
+        expect(activity).not.toHaveBeenCalled();
+      } else {
+        expect(notifyUsers).toHaveBeenCalledWith(
+          [viewer],
+          expect.objectContaining({
+            entityId: note.id,
+            message: expect.not.stringContaining(title),
+          })
+        );
+        expect(activity).toHaveBeenCalledWith(expect.objectContaining({ entityId: note.id }));
+      }
+    }
+  });
+
   it('accepts only one replacement based on the same share list', async () => {
     const note = await createNote('SHARED');
     const save = (userId: string) =>
@@ -399,7 +478,7 @@ describe.skipIf(!url)('N12 note visibility and versions', () => {
     });
   });
 
-  it('applies current note visibility to stored messages in both feeds, including own activity', async () => {
+  it('applies current note visibility to stored messages in the dashboard and assistant, including own activity', async () => {
     const note = await createNote('PRIVATE');
     const allowed = await createNote('TEAM');
     await asUser(author, async (_n, _d, tx) => {
@@ -413,11 +492,36 @@ describe.skipIf(!url)('N12 note visibility and versions', () => {
           message: 'Historical fixture title',
         },
       });
+      await tx.activity.create({
+        data: {
+          userId: viewer,
+          type: 'note_created',
+          entityType: 'Note',
+          entityId: allowed.id,
+          message: 'Readable fixture title',
+        },
+      });
     });
     for (const id of [viewer, admin]) {
       const feed = await asUser(id, (_n, d) => d.getRecentActivity());
       expect(feed.map((r) => r.entityId)).not.toContain(note.id);
       expect(feed.map((r) => r.entityId)).toContain(allowed.id);
+      const tools = buildInsightsTools(
+        createAssistantHelpers({
+          organizationId: org,
+          userId: id,
+          role: id === admin ? 'ADMIN' : 'EMPLOYEE',
+          vertical: 'AGENCY',
+        })
+      );
+      const activity = await tools.getRecentActivity.execute!(
+        {},
+        { toolCallId: 'activity', messages: [], context: {} }
+      );
+      expect(activity).not.toContainEqual(
+        expect.objectContaining({ what: 'Historical fixture title' })
+      );
+      expect(activity).toContainEqual(expect.objectContaining({ what: 'Readable fixture title' }));
     }
   });
 });
