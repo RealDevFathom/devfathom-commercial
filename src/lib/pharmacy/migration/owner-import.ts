@@ -203,9 +203,7 @@ export async function previewOwnerImport(
         'Cost must be a PKR amount of zero or more with at most two decimals, within the supported range.'
       );
     if (expectedUnits === null || countedUnits === null)
-      errors.push(
-        'Exported and physical counts must be explicit nonnegative whole base units, within the supported range.'
-      );
+      errors.push(`Enter both quantities in single units. Use whole numbers from 0 to ${INT_MAX}.`);
     if (
       expectedUnits !== null &&
       countedUnits !== null &&
@@ -257,7 +255,7 @@ export async function previewOwnerImport(
       BigInt(unitCostMinor) * BigInt(unitsPerPack) >= BigInt(printedMrpMinor)
     ) {
       warnings.push(
-        'Cost per tablet/unit is greater than or equal to MRP per tablet/unit. Check that cost uses individual base units, not the selected pack.'
+        'Cost per tablet/unit is greater than or equal to MRP per tablet/unit. Check that you entered the cost of one unit and the printed MRP of the whole pack.'
       );
     }
     if (pack?.presentation.medicine.coldChain && !location.coldChain)
@@ -416,7 +414,7 @@ export async function previewOwnerImport(
   }
   if (totalUnits > INT_MAX || totalValueMinor > BigInt(INT_MAX))
     blockers.push(
-      'The total exceeds the supported stock or journal amount range. Arrange the handover with staff assistance.'
+      'The total quantity or stock value exceeds the import limit. Ask support for help importing this stock.'
     );
   const canCommit = blockers.length === 0 && lines.every((line) => line.errors.length === 0);
   const previewHash = digest({
