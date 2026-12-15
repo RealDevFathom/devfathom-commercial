@@ -54,6 +54,7 @@ import { PrintRoutingSection } from '@/components/restaurant/print-routing-secti
 export { PrintRoutingSection };
 import { useEntitlements } from '@/components/entitlements-provider';
 import { supportsRestaurantPrintSettings, type EntitlementView } from '@/lib/module-catalog';
+import { walletModuleForVertical } from '@/lib/vertical-catalog';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@/server/routers/_app';
 import { cn } from '@/lib/utils';
@@ -123,12 +124,7 @@ export function SettingsContent({
 }: { providerRefundSettings?: React.ReactNode } = {}) {
   const { data: session } = useSession();
   const walletEntitlements = useEntitlements();
-  const walletModule =
-    walletEntitlements.vertical === 'PHARMACY'
-      ? 'pharmacy-crm'
-      : walletEntitlements.vertical === 'RESTAURANT'
-        ? 'restaurant-loyalty'
-        : null;
+  const walletModule = walletModuleForVertical(walletEntitlements.vertical);
   const isAdmin = session?.user?.role === 'ADMIN';
 
   return (

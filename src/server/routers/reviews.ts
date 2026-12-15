@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import type { Prisma } from '@/generated/prisma/client';
 import { can, subjectFromSession } from '@/lib/abac';
+import { isRestaurantVertical } from '@/lib/vertical-catalog';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { admittedBranchIdsFor } from '../pharmacy-access';
 import { resolveRestaurantReadBranchIds } from '../restaurant-actor';
@@ -55,6 +56,22 @@ type ReviewContext = TRPCContext & { session: NonNullable<TRPCContext['session']
 // live memberships. Both names and the feedback are returned by each review read.
 async function memberScope(ctx: ReviewContext): Promise<Prisma.UserWhereInput> {
   const { organizationId, vertical } = ctx.entitlements;
+  if (isRestaurantVertical(vertical)) {
+    const ids = await resolveRestaurantReadBranchIds(ctx);
+    const branch = { organizationId, active: true, id: { in: ids } };
+    return {
+      organizationId,
+      OR: [
+        { id: ctx.session.user.id },
+        { restaurantBranchAssignments: { some: { organizationId, branch } } },
+        {
+          restaurantStaffProfiles: {
+            some: { organizationId, status: 'ACTIVE', primaryBranch: branch },
+          },
+        },
+      ],
+    };
+  }
   switch (vertical) {
     case 'AGENCY':
       return { organizationId };
@@ -73,22 +90,6 @@ async function memberScope(ctx: ReviewContext): Promise<Prisma.UserWhereInput> {
                 branchId: { in: ids },
                 branch: { organizationId, active: true },
               },
-            },
-          },
-        ],
-      };
-    }
-    case 'RESTAURANT': {
-      const ids = await resolveRestaurantReadBranchIds(ctx);
-      const branch = { organizationId, active: true, id: { in: ids } };
-      return {
-        organizationId,
-        OR: [
-          { id: ctx.session.user.id },
-          { restaurantBranchAssignments: { some: { organizationId, branch } } },
-          {
-            restaurantStaffProfiles: {
-              some: { organizationId, status: 'ACTIVE', primaryBranch: branch },
             },
           },
         ],

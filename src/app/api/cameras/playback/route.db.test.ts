@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { verticalForModuleKey } from '@/lib/module-catalog';
 import { seedDepartments } from '@/lib/test-support/departments';
 import { assertRlsEnforcingRole } from '@/lib/testing/rls-role-guard';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
@@ -280,6 +281,7 @@ describe.skipIf(!url)('recorded moments on disposable PostgreSQL, synthetic reco
     expect(mocks.recordings).not.toHaveBeenCalled();
   });
   it('keeps restaurant audit playback on its own branch and gateway tables', async () => {
+    const vertical = verticalForModuleKey('restaurant-integrations')!;
     const org = randomUUID(),
       branch = randomUUID(),
       viewer = randomUUID(),
@@ -293,7 +295,7 @@ describe.skipIf(!url)('recorded moments on disposable PostgreSQL, synthetic reco
             slug: org,
             legalName: 'Synthetic',
             displayName: 'Synthetic',
-            vertical: 'RESTAURANT',
+            vertical,
           },
         });
         await seedDepartments(db, [org], ['LEADERSHIP']);
@@ -357,12 +359,12 @@ describe.skipIf(!url)('recorded moments on disposable PostgreSQL, synthetic reco
       { skipDrain: true }
     );
     mocks.actor.mockResolvedValue({
-      organization: { ...organization, id: org, vertical: 'RESTAURANT' },
+      organization: { ...organization, id: org, vertical },
       session: { user: { id: viewer, organizationId: org, role: 'ADMIN', name: 'Owner' } },
     });
     mocks.modules.mockResolvedValue({
       organizationId: org,
-      vertical: 'RESTAURANT',
+      vertical,
       enabledModules: ['restaurant-integrations', 'audit'],
     });
     expect((await post({ source: 'audit', id: entry })).status).toBe(200);

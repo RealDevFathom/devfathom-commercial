@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
+import { verticalForModuleKey } from '@/lib/module-catalog';
 import { reviewsRouter } from './reviews';
 import { router } from '../trpc';
 
@@ -147,6 +148,16 @@ describe('reviews router refusals', () => {
     ]);
   });
 
+  it.each(['', 'UNKNOWN', 'restaurant-core'])(
+    'refuses an invalid review scope %j',
+    async (vertical) => {
+      const findMany = vi.fn();
+      const c = caller({ user }, { review: { findMany } }, vertical);
+      await expect(c.myReviews()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(findMany).not.toHaveBeenCalled();
+    }
+  );
+
   it('constrains restaurant participants to active primary or assigned branches', async () => {
     const findMany = vi.fn().mockResolvedValue([]);
     const c = caller(
@@ -160,7 +171,7 @@ describe('reviews router refusals', () => {
         restaurantBranch: { findMany: vi.fn().mockResolvedValue([{ id: 'north' }]) },
         review: { findMany },
       },
-      'RESTAURANT'
+      verticalForModuleKey('restaurant-core')!
     );
     const branch = { organizationId: org, active: true, id: { in: ['north'] } };
     const member = {
