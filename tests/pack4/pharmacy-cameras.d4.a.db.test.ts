@@ -700,15 +700,27 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
             gateway.mode = 'mediamtx';
             const invoke: Invoke = tests[key];
             const request = () => f.run(f.owner, (c) => invoke(c, f.unassigned, gateway.mode));
-            await request();
+            const first = await request();
             once = await f.read();
+            if (key === 'configure') {
+              expect(once.cameras.find(({ id }) => id === f.unassigned.cameraId)).toMatchObject({
+                enabled: false,
+                preset: null,
+                counterEvidence: false,
+              });
+            } else {
+              expect(first).toEqual({ days: 23, gateways: 1 });
+              expect(
+                once.gateways.find(({ branchId }) => branchId === f.unassigned.branchId)
+                  ?.retentionDays
+              ).toBe(23);
+            }
             await tx.$executeRaw`SELECT pg_sleep(0.02)`;
-            await request();
+            expect(await request()).toEqual(first);
             replay = await f.read();
           })
         );
-        // State setters rewrite updatedAt on an identical authorized retry.
-        it.fails('retry preserves the exact domain rows from the first call', () => {
+        it('retry preserves the exact domain rows from the first call', () => {
           expect(replay).toEqual(once);
         });
       });
