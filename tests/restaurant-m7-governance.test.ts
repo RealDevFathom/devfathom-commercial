@@ -161,7 +161,7 @@ const M7_COLUMNS = {
     'uploaderStaffProfileId',
     'capturedAt',
     'createdAt',
-    'serverCaptured', // #1850
+    'serverCaptured', // 8ae08810b
   ],
   restaurant_sop_verifications: [
     'id',

@@ -25,6 +25,8 @@ export const REST_TENANT_ACTOR: Readonly<Record<string, string>> = {
   'pharmacy/prescription-files':
     'Runs a pharmacyPrescriptions procedure with the support identity in the context.',
   'pharmacy/sop/evidence': 'Runs a pharmacySop procedure with the support identity in the context.',
+  'restaurant/menu-import/upload':
+    'Queues a menu import for the member after checking the branch and capability, and audits the support identity.',
   'restaurant/sop/evidence':
     'Runs a restaurantSopExecution procedure with the support identity in the context.',
   'pharmacy/supplier-documents/[id]':

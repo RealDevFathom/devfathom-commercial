@@ -289,6 +289,19 @@ window.__counterScenario = {
   rows: chosen.rows,
   loading: chosen.loading,
 };
+// Replay rapid additions against a short or long bill, with no server-side writes.
+const initialLines = Number(new URLSearchParams(location.search).get('lines'));
+if (initialLines === 1 || initialLines === 20) {
+  const cart: CounterCart = { ...saleCart, lines: [], totals: { ...saleCart.totals } };
+  const addLine = () => {
+    const entry = line({ saleLineId: String(cart.lines.length + 1), medicineName: 'Amoxicillin' });
+    cart.lines.push(entry);
+    cart.totals.grossMinor = cart.totals.netMinor = cart.lines.length * entry.lineTotalMinor;
+  };
+  for (let index = 0; index < initialLines; index++) addLine();
+  window.__counterScenario.data.counterCart = cart;
+  window.__counterScenario.addLine = addLine;
+}
 document.documentElement.dataset.theme =
   new URLSearchParams(location.search).get('theme') === 'dark' ? 'dark' : 'light';
 if (document.documentElement.dataset.theme === 'dark')

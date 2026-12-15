@@ -28,7 +28,16 @@ function dbWith(stored: Stored, extra: Record<string, unknown> = {}) {
     };
   });
   return {
-    db: { pharmacyOwnerPolicy: { findUnique }, ...extra } as unknown as ScopedDb,
+    // No prescription line is refused unless a case says so (DEV-1071).
+    db: {
+      pharmacyOwnerPolicy: { findUnique },
+      $executeRaw: vi.fn(async () => 0),
+      ...extra,
+      pharmacyPharmacistReviewDecision: {
+        findMany: vi.fn(async () => []),
+        ...(extra.pharmacyPharmacistReviewDecision as object | undefined),
+      },
+    } as unknown as ScopedDb,
     findUnique,
   };
 }
@@ -106,6 +115,71 @@ describe('assertRxLinesPrescribed reads the owner setting', () => {
     }
   );
 
+  it('holds a prescription line refused on another bill, even while the check is off (DEV-1071)', async () => {
+    const $executeRaw = vi.fn(async () => 1);
+    const findMany = vi.fn(async () => [
+      {
+        id: 'refusal-1',
+        kind: 'REFUSE',
+        actorUserId: 'pharmacist-2',
+        reviewItem: { prescriptionLineId: 'rx-line-1' },
+      },
+    ]);
+    const signed = {
+      pharmacyPharmacistReviewDecision: {
+        // This sale line's own review is signed; the refusal was given on another bill.
+        findFirst: vi.fn(async () => ({ id: 'sign-1', kind: 'SIGN', signedAt: new Date() })),
+        findMany,
+      },
+      $executeRaw,
+    };
+    for (const stored of ['OFF', 'ON'] as const)
+      await expect(
+        assertRxLinesPrescribed(dbWith(stored, signed).db, unsigned, CASHIER)
+      ).rejects.toMatchObject({ code: 'PHARMACIST_APPROVAL_REQUIRED', refused: true });
+    // Read under the prescription line's lock, so a refusal being written now is seen.
+    const [lock] = $executeRaw.mock.calls[0] as unknown as [{ sql: string; values: unknown[] }];
+    expect(lock.sql).toContain('pharmacy_prescription_lines');
+    expect(lock.sql).toContain('FOR UPDATE');
+    expect(lock.values).toEqual(['org-1', 'rx-line-1']);
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          organizationId: 'org-1',
+          reviewItem: { prescriptionLineId: { in: ['rx-line-1'] } },
+        }),
+        orderBy: [{ createdAt: 'desc' }, { kind: 'asc' }, { id: 'desc' }],
+      })
+    );
+  });
+
+  it('releases a line whose prescription line was refused and then overridden (DEV-1071)', async () => {
+    const db = dbWith('ON', {
+      pharmacyPharmacistReviewDecision: {
+        findFirst: vi.fn(async () => ({
+          id: 'override-1',
+          kind: 'OVERRIDE',
+          overrideSignedAt: new Date(),
+        })),
+        findMany: vi.fn(async () => [
+          {
+            id: 'override-1',
+            kind: 'OVERRIDE',
+            actorUserId: 'pharmacist-3',
+            reviewItem: { prescriptionLineId: 'rx-line-1' },
+          },
+          {
+            id: 'refusal-1',
+            kind: 'REFUSE',
+            actorUserId: 'pharmacist-2',
+            reviewItem: { prescriptionLineId: 'rx-line-1' },
+          },
+        ]),
+      },
+    }).db;
+    await expect(assertRxLinesPrescribed(db, unsigned, CASHIER)).resolves.toBeUndefined();
+  });
+
   it('keeps the gate on when the caller passes no organization', async () => {
     await expect(
       assertRxLinesPrescribed(dbWith('OFF', noSignature).db, unprescribed)
@@ -138,7 +212,10 @@ describe('a controlled line added while the check was off', () => {
   ];
   function registerDb(stored: Stored, marked: boolean) {
     const findFirst = vi.fn(async () => (marked ? { id: 'entry-1' } : null));
-    const { db } = dbWith(stored, { pharmacyControlledRegisterEntry: { findFirst } });
+    const { db } = dbWith(stored, {
+      pharmacyControlledRegisterEntry: { findFirst },
+      pharmacyPharmacistReviewItem: { findMany: vi.fn(async () => []) },
+    });
     return { db, findFirst };
   }
 

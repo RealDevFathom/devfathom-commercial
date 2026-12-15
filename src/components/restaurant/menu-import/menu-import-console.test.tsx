@@ -1,8 +1,13 @@
 import { selectFieldControl } from '@/lib/testing/select-field';
-import { fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { inferRouterOutputs } from '@trpc/server';
 
+import {
+  MAX_UPLOAD_BYTES,
+  MENU_IMPORT_SIZE_MESSAGE,
+  MENU_IMPORT_UPLOAD_URL,
+} from '@/lib/restaurant/menu-import-upload-contract';
 import type { EntitlementView } from '@/lib/module-catalog';
 import type { AppRouter } from '@/server/routers/_app';
 import type { MenuImportSnapshot } from './menu-import-console';
@@ -17,7 +22,7 @@ const mocks = vi.hoisted(() => ({
   uploadLimits: vi.fn(),
   get: vi.fn(),
   summary: vi.fn(),
-  upload: vi.fn(),
+  upload: vi.fn<typeof fetch>(),
   reviewLine: vi.fn(),
   commit: vi.fn(),
   discard: vi.fn(),
@@ -31,7 +36,6 @@ vi.mock('@/lib/trpc', () => ({
       uploadLimits: { useQuery: mocks.uploadLimits },
       get: { useQuery: mocks.get },
       summary: { useQuery: mocks.summary },
-      upload: { useMutation: () => ({ mutate: mocks.upload, isPending: false }) },
       reviewLine: { useMutation: () => ({ mutate: mocks.reviewLine, isPending: false }) },
       commit: { useMutation: () => ({ mutate: mocks.commit, isPending: false }) },
       discard: { useMutation: () => ({ mutate: mocks.discard, isPending: false }) },
@@ -234,11 +238,12 @@ function renderConsole(
 describe('Restaurant menu-import console', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubGlobal('fetch', mocks.upload);
     mocks.uploadLimits.mockReturnValue({
       data: {
         available: true,
         explanation: null,
-        maxBytes: 10 * 1024 * 1024,
+        maxBytes: MAX_UPLOAD_BYTES,
         allowedMimeTypes: ['application/pdf', 'image/png'],
       },
       error: null,
@@ -258,6 +263,8 @@ describe('Restaurant menu-import console', () => {
       refetch: vi.fn(),
     });
   });
+
+  afterEach(() => vi.unstubAllGlobals());
 
   describe('gating', () => {
     it('shows the module gate and no upload control when restaurant-menu is disabled', () => {
@@ -746,7 +753,7 @@ describe('Restaurant menu-import console', () => {
         data: {
           available: true,
           explanation: null,
-          maxBytes: 16,
+          maxBytes: MAX_UPLOAD_BYTES,
           allowedMimeTypes: ['application/pdf'],
         },
         error: null,
@@ -755,11 +762,58 @@ describe('Restaurant menu-import console', () => {
       });
       renderConsole();
 
-      const file = new File(['x'.repeat(64)], 'big-menu.pdf', { type: 'application/pdf' });
+      const file = new File([new Uint8Array(MAX_UPLOAD_BYTES + 1)], 'big-menu.pdf', {
+        type: 'application/pdf',
+      });
       fireEvent.change(screen.getByLabelText('Menu file'), { target: { files: [file] } });
 
-      expect(screen.getByText(/maximum upload size/i)).toBeInTheDocument();
+      expect(screen.getByText(/maximum upload size/i)).toHaveTextContent(MENU_IMPORT_SIZE_MESSAGE);
+      expect(screen.getByText('Max 25 MB')).toBeInTheDocument();
       expect(mocks.upload).not.toHaveBeenCalled();
+    });
+
+    it('sends the original file as multipart and opens the queued import on success', async () => {
+      let finish!: (response: Response) => void;
+      mocks.upload.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        })
+      );
+      renderConsole();
+      const file = new File(['synthetic menu'], 'menu.png', { type: 'image/png' });
+      const input = screen.getByLabelText('Menu file');
+      fireEvent.change(input, { target: { files: [file] } });
+
+      expect(mocks.upload).toHaveBeenCalledWith(MENU_IMPORT_UPLOAD_URL, {
+        method: 'POST',
+        body: expect.any(FormData),
+      });
+      expect((mocks.upload.mock.calls[0]![1]!.body as FormData).get('file')).toBe(file);
+      expect(input).toBeDisabled();
+      expect(screen.getByText('Uploading…')).toBeInTheDocument();
+      fireEvent.drop(screen.getByText('Drop a menu file here'), {
+        dataTransfer: { files: [file] },
+      });
+      expect(mocks.upload).toHaveBeenCalledTimes(1);
+
+      finish(Response.json({ importId: 'new-import', pageCount: 1, deduplicated: false }));
+      await waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(1));
+      expect(mocks.get).toHaveBeenLastCalledWith({ importId: 'new-import' }, { enabled: true });
+      expect(screen.getByText('Uploaded 1 page(s). Extraction is queued.')).toBeInTheDocument();
+      expect(input).toBeEnabled();
+    });
+
+    it('shows the server size refusal and re-enables the file input', async () => {
+      mocks.upload.mockResolvedValueOnce(new Response(MENU_IMPORT_SIZE_MESSAGE, { status: 413 }));
+      renderConsole();
+      const input = screen.getByLabelText('Menu file');
+      const file = new File(['synthetic menu'], 'menu.png', { type: 'image/png' });
+      fireEvent.change(input, { target: { files: [file] } });
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(MENU_IMPORT_SIZE_MESSAGE);
+      expect(input).toHaveAccessibleDescription(MENU_IMPORT_SIZE_MESSAGE);
+      expect(input).toBeEnabled();
+      expect(mocks.refresh).not.toHaveBeenCalled();
     });
 
     it('rejects a disallowed file type client-side without calling upload', () => {

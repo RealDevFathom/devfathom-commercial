@@ -373,6 +373,25 @@ describe('approvalAuthenticator recovery and the owner setting (DEV-879)', () =>
     );
   });
 
+  it('refuses recovery through a support session before checking the target', async () => {
+    const { caller, db } = setup('owner', { isSupportSession: true });
+    await expect(caller.beginEnrollment({ currentPassword: PASSWORD })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(caller.confirmEnrollment({ token: '555555' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      caller.useRecoveryCode({ code: 'fixture', currentPassword: PASSWORD })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(db.approvalAuthenticator.upsert).not.toHaveBeenCalled();
+    await expect(
+      caller.resetForMember({ userId: 'manager', currentPassword: PASSWORD })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(db.approvalAuthenticator.deleteMany).not.toHaveBeenCalled();
+    expect(db.notification.createMany).not.toHaveBeenCalled();
+  });
+
   it('refuses an owner reset without the owner’s current password', async () => {
     const { caller, rows, db } = setup('owner');
     rows.set('owner', {
@@ -1087,6 +1106,7 @@ describe('QA pack 04: approval authenticator set-up and sign-in messages', () =>
     expect(db.notification.createMany).toHaveBeenCalledWith({
       data: [
         expect.objectContaining({
+          organizationId: 'org',
           userId: 'manager',
           type: 'approval_authenticator_reset',
           message: expect.stringContaining('An administrator reset your authenticator'),

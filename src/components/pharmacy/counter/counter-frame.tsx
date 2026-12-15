@@ -61,7 +61,7 @@ export function CounterTopBar({ statusLine }: { statusLine?: ReactNode }) {
       <div aria-hidden="true" className="min-w-0 flex-1 leading-tight md:hidden">
         <p className="text-[17px] font-semibold text-text-strong">Counter</p>
         {statusLine ? (
-          <p className="truncate text-xs text-text-muted" data-counter-status-line="">
+          <p className="text-xs wrap-anywhere text-text-muted" data-counter-status-line="">
             {statusLine}
           </p>
         ) : null}

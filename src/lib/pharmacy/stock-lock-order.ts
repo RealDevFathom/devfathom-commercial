@@ -16,7 +16,10 @@
  *      the PIN credential approving it (goods-in, receipt reversal, return,
  *      transfer receipt), while the credential comes before the sale row
  *      (controlled dispensing, void) and before dispensing's own prescription
- *      line and emergency-supply key;
+ *      line and emergency-supply key. DEV-1071: the sale row comes before a
+ *      pharmacist review item, which comes before its prescription line, on
+ *      every path (controlled dispensing, tender and completion, every
+ *      pharmacist decision and its trigger);
  *   1. `register` — the branch controlled-register advisory lock
  *      (`lockControlledRegister`), taken BEFORE any stock row whenever the
  *      transaction will write a controlled-register row;

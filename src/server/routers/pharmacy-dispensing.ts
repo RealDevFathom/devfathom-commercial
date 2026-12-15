@@ -23,9 +23,20 @@ import {
   RxSelfSignError,
   selfSignRxReview,
 } from '@/lib/pharmacy/rx-review-self-sign';
+import {
+  latestGatingDecision,
+  latestGatingOf,
+  lockReviewItem,
+  readLineReviewRelease,
+  readOverrideBarred,
+  readPrescriptionLineRefusals,
+  reviewRelease,
+  reviewReleaseState,
+} from '@/lib/pharmacy/review-release';
 import { RX_ON_DUTY_DECLARATION } from '@/lib/pharmacy/rx-solo-shift';
 import { readRxSoloShiftPolicy } from '@/lib/pharmacy/rx-solo-shift-policy';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { refuseSupportSessionClinical } from '@/lib/tenancy/support-session-rule';
 
 const dispense = capabilityProcedure('pharmacy:dispense');
 
@@ -110,12 +121,16 @@ export async function clinicalReviewScope(ctx: TRPCContext, pendingBranches?: st
       ${
         pendingBranches
           ? Prisma.sql`AND branch.id IN (${Prisma.join(pendingBranches)})
-        AND NOT EXISTS (SELECT 1 FROM pharmacy_pharmacist_review_decisions done WHERE done."organizationId"=review."organizationId" AND done."reviewItemId"=review.id AND done.kind='SIGN')`
+        AND pharmacy_rx_review_pending(review."organizationId", review.id)`
           : Prisma.empty
       }
   `;
   return { organizationId, id: { in: reviews.map((review) => review.id) } };
 }
+
+/** DEV-1071: who may overturn a pharmacist's refusal, in plain words. */
+export const REFUSAL_OVERRIDE_NEEDS_SAFETY =
+  'Overriding a pharmacist’s refusal needs the Controlled medicines and safety permission at this branch.';
 
 const RX_SELF_SIGN_CODES: Record<RxSelfSignError['reason'], TRPCError['code']> = {
   NOT_FOUND: 'NOT_FOUND',
@@ -123,6 +138,7 @@ const RX_SELF_SIGN_CODES: Record<RxSelfSignError['reason'], TRPCError['code']> =
   NOT_ALLOWED: 'FORBIDDEN',
   CONTROLLED: 'FORBIDDEN',
   ALREADY_SIGNED: 'CONFLICT',
+  REFUSED: 'FORBIDDEN',
   SECOND_PHARMACIST: 'FORBIDDEN',
   STALE_DECLARATION: 'BAD_REQUEST',
 };
@@ -199,10 +215,20 @@ export const pharmacyDispensingRouter = router({
         decisions: { orderBy: { createdAt: 'asc' } },
       },
     });
+    // DEV-1071: the pill shows the decision in force: a signed line refused later is refused,
+    // also when the refusal was given on another bill of the same prescription line.
+    const lineRefusals = await readPrescriptionLineRefusals(
+      ctx.db as unknown as ScopedDb,
+      ctx.entitlements?.organizationId,
+      items.map((item) => item.prescriptionLineId)
+    );
     return {
       currentUserId: user.id,
       items: items.map((item) => ({
         ...item,
+        release: reviewReleaseState(
+          reviewRelease(latestGatingOf(item.decisions), lineRefusals.get(item.prescriptionLineId))
+        ),
         line: {
           ...item.line,
           prescription: {
@@ -311,7 +337,10 @@ export const pharmacyDispensingRouter = router({
         data: { ...input, requestedByUserId: ctx.session!.user.id },
       });
     }),
+  // DEV-1071: a pharmacist's clinical decision, an override included, is never made by a
+  // platform support session acting as that pharmacist.
   decideReview: dispense
+    .meta(refuseSupportSessionClinical)
     .input(
       z
         .object({
@@ -326,7 +355,7 @@ export const pharmacyDispensingRouter = router({
       if (!organizationId) throw new TRPCError({ code: 'UNAUTHORIZED' });
       const item = await ctx.db.pharmacyPharmacistReviewItem.findFirst({
         where: { id: input.reviewItemId, organizationId },
-        select: { saleLineId: true },
+        select: { saleLineId: true, prescriptionLineId: true },
       });
       const line = item
         ? await ctx.db.pharmacySaleLine.findFirst({
@@ -335,14 +364,14 @@ export const pharmacyDispensingRouter = router({
           })
         : null;
       annotateAuditBranch(ctx, line?.branchId);
-      if (!line)
+      if (!item || !line)
         throw new TRPCError({
           code: 'NOT_FOUND',
           message: 'This prescription review was not found.',
         });
       // DEV-955: the decider must be allowed to sign at the sale's branch, by the same rule the
       // solo rule counts other signers with (`otherRxReviewSigners`): ACTIVE (not on leave), the
-      // dispensing right, and an active assignment to the branch or organization ADMIN.
+      // dispensing right, and branch reach through an assignment, ownership or all-branch access.
       const denial = await rxReviewSignerDenial(ctx.db as unknown as ScopedDb, {
         organizationId,
         branchId: line.branchId,
@@ -350,12 +379,51 @@ export const pharmacyDispensingRouter = router({
       });
       if (denial)
         throw new TRPCError({ code: 'FORBIDDEN', message: RX_REVIEW_SIGNER_MESSAGES[denial] });
-      // X7: a retried request (same actor, same decision, same review) returns the decision
-      // already recorded instead of appending a second one.
-      // The lock serializes truly concurrent identical requests (organisation, review, actor,
-      // decision kind) so the lookup below sees the first one's committed row.
+      // X7: serialize identical requests. Recheck the current refusal under the same row
+      // locks as a new decision before returning any previously recorded signature.
       await ctx.db
         .$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`rx-review-decision:${organizationId}:${input.reviewItemId}:${ctx.session!.user.id}:${input.kind}`}, 0))`;
+      const db = ctx.db as unknown as ScopedDb;
+      await lockReviewItem(db, organizationId, input.reviewItemId);
+      // DEV-1071: the refusal this override was approved against. The database refuses the
+      // override if another refusal is in force when it is written.
+      let overturnedRefusalId: string | null = null;
+      if (input.kind === 'SIGN' || input.kind === 'OVERRIDE') {
+        // DEV-1071: the refusal that holds this item may have been given on another bill or
+        // branch of the same prescription line; it binds the line until an override clears it.
+        const { refusal, inForce } = await readLineReviewRelease(db, {
+          organizationId,
+          reviewItemId: input.reviewItemId,
+        });
+        if (refusal) {
+          // Not anyone who opened, rang up or completed this bill or any bill of the line refused
+          // since its last override, nor anyone who refused it since then.
+          if (
+            input.kind !== 'OVERRIDE' ||
+            !input.reason ||
+            (await readOverrideBarred(db, organizationId, input.reviewItemId)).has(
+              ctx.session!.user.id
+            )
+          )
+            throw new TRPCError({
+              code: 'FORBIDDEN',
+              message:
+                'A refused review requires an override with a reason from a different pharmacist.',
+            });
+          // DEV-1071: overturning a refusal releases a medicine a pharmacist judged unsafe, so it
+          // also needs the safety right. The decider is already admitted to the sale's branch
+          // (rxReviewSignerDenial above).
+          if (
+            !(await can(subjectFromSession(ctx.session!.user), 'pharmacy:safety', undefined, {
+              db: ctx.db,
+              source: 'TRPC',
+              ip: ctx.requestMeta.ip,
+            }))
+          )
+            throw new TRPCError({ code: 'FORBIDDEN', message: REFUSAL_OVERRIDE_NEEDS_SAFETY });
+          overturnedRefusalId = inForce!.id;
+        }
+      }
       const existing = await ctx.db.pharmacyPharmacistReviewDecision.findFirst({
         where: {
           organizationId,
@@ -364,12 +432,31 @@ export const pharmacyDispensingRouter = router({
           kind: input.kind,
           reason: input.reason ?? null,
         },
-        orderBy: { createdAt: 'asc' },
+        orderBy: { createdAt: 'desc' },
       });
-      if (existing) return existing;
+      if (existing) {
+        // A retry cannot authorize a new refusal with the reason from an old override.
+        if (input.kind === 'OVERRIDE' && overturnedRefusalId)
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'This refusal needs a fresh review. Enter a new override reason.',
+          });
+        if (input.kind !== 'REFUSE') return existing;
+        // An override on any bill clears the line-wide hold. A repeat refusal must
+        // reinstate it even if this item's own latest decision is still REFUSE.
+        const refusals = await readPrescriptionLineRefusals(db, organizationId, [
+          item.prescriptionLineId,
+        ]);
+        if (refusals.get(item.prescriptionLineId)?.id === existing.id) return existing;
+      }
+      if (overturnedRefusalId)
+        annotateAudit(ctx, {
+          metadata: { reviewItemId: input.reviewItemId, overturnedRefusalId },
+        });
       return ctx.db.pharmacyPharmacistReviewDecision.create({
         data: {
           ...input,
+          ...(input.kind === 'OVERRIDE' && { overturnedRefusalId }),
           actorUserId: ctx.session!.user.id,
           signedAt: input.kind === 'SIGN' ? new Date() : undefined,
         },
@@ -398,15 +485,23 @@ export const pharmacyDispensingRouter = router({
         select: {
           id: true,
           saleLineId: true,
+          prescriptionLineId: true,
           requestedByUserId: true,
-          decisions: {
-            where: { kind: 'SIGN', signedAt: { not: null } },
-            select: { id: true },
-            take: 1,
-          },
+          decisions: latestGatingDecision,
         },
       });
-      const waiting = items.filter((item) => item.decisions.length === 0);
+      // DEV-1071: a refusal of the prescription line on any bill holds these lines too.
+      const lineRefusals = await readPrescriptionLineRefusals(
+        db,
+        organizationId,
+        items.map((item) => item.prescriptionLineId)
+      );
+      const waiting = items
+        .map((item) => ({
+          ...item,
+          release: reviewRelease(item.decisions[0], lineRefusals.get(item.prescriptionLineId)),
+        }))
+        .filter((item) => !item.release.signature);
       if (waiting.length === 0) return { lines: [], pin: null };
       const [other] = await otherRxReviewSigners(db, {
         organizationId,
@@ -420,6 +515,7 @@ export const pharmacyDispensingRouter = router({
         Boolean(other) &&
         waiting.some(
           (item) =>
+            !item.release.refusal &&
             item.requestedByUserId === user.id &&
             !saleLines.find((saleLine) => saleLine.id === item.saleLineId)!.medicine.controlled
         ) &&
@@ -434,9 +530,14 @@ export const pharmacyDispensingRouter = router({
           controlled: line.medicine.controlled,
           rungUpByYou: mine,
           // The solo rule: nobody else at this branch could sign it, and it is not controlled.
-          maySelfSign: mine && !line.medicine.controlled && !other,
+          maySelfSign: !item.release.refusal && mine && !line.medicine.controlled && !other,
           // DEV-960: others are on the staff list, but the owner allows a declared solo sign-off.
-          mayDeclareSolo: mine && !line.medicine.controlled && Boolean(other) && declarable,
+          mayDeclareSolo:
+            !item.release.refusal &&
+            mine &&
+            !line.medicine.controlled &&
+            Boolean(other) &&
+            declarable,
           askName: mine && other ? other.name : null,
         };
       });
@@ -452,7 +553,9 @@ export const pharmacyDispensingRouter = router({
   // DEV-950: the requester signs their own review under the solo rule, with their own PIN
   // re-entered now. Everything is refused before the PIN is checked when the rule does not apply,
   // so no lockout strike is spent on it.
+  // DEV-1071: signing is a pharmacist's clinical decision; a support session may not make it.
   selfSignReview: dispense
+    .meta(refuseSupportSessionClinical)
     .input(
       z
         .object({

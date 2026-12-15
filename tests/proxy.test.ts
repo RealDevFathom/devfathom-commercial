@@ -157,7 +157,7 @@ it('bounds the Next proxy body clone before requests reach route-specific reader
   expect(config.experimental?.proxyClientMaxBodySize).toBe('4mb');
 });
 
-it('excludes exactly the three multipart routes from body cloning', async () => {
+it('excludes bounded multipart routes from body cloning', async () => {
   const { unstable_doesMiddlewareMatch } = await import('next/experimental/testing/server');
   const { config } = await import('@/proxy');
   const matches = (url: string) => unstable_doesMiddlewareMatch({ config, nextConfig: {}, url });
@@ -165,6 +165,7 @@ it('excludes exactly the three multipart routes from body cloning', async () => 
     '/api/upload',
     '/api/pharmacy/sop/evidence',
     '/api/restaurant/sop/evidence',
+    '/api/restaurant/menu-import/upload',
   ]) {
     expect(matches(path)).toBe(false);
     expect(matches(path + '/')).toBe(false);

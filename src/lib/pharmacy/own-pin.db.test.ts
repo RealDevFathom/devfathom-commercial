@@ -192,6 +192,54 @@ suite('own PIN persistence with the restricted pharmacy runtime role', () => {
     await expect(state()).resolves.toEqual({ state: 'SET', locked: false, lockedUntil: null });
   }, 60_000);
 
+  it('lets a first PIN finish before a concurrent relink checks for credentials', async () => {
+    const { assertStaffRelinkAllowed } =
+      await import('@/lib/restaurant/staff-branch-authorization');
+    const account = await makeAccount('relink');
+    const { organizationId, userId } = account;
+    const profile = await tenant(organizationId, (db) =>
+      db.restaurantStaffProfile.create({
+        data: { organizationId, userId, displayName: 'Synthetic cashier', status: 'ACTIVE' },
+      })
+    );
+    let relinkPid: number | undefined;
+    const locked = Promise.withResolvers<void>();
+    const saving = tenant(organizationId, async (db) => {
+      await db.$queryRaw`SELECT id FROM users WHERE id=${userId} AND "organizationId"=${organizationId} FOR UPDATE`;
+      locked.resolve();
+      // Start the insert only once the other transaction is actually waiting for this row.
+      await vi.waitFor(
+        async () => {
+          expect(relinkPid).toBeDefined();
+          const [row] = await db.$queryRaw<Array<{ waiting: boolean }>>`
+            SELECT pg_backend_pid() = ANY(pg_blocking_pids(${relinkPid}::int)) AS waiting`;
+          expect(row?.waiting).toBe(true);
+        },
+        { timeout: 10_000 }
+      );
+      return ownPin.saveOwnPin(db, { ...account, pin: firstPin });
+    });
+    await Promise.race([locked.promise, saving]);
+    const relinking = tenant(organizationId, async (db) => {
+      const [session] = await db.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+      relinkPid = session!.pid;
+      return assertStaffRelinkAllowed(db, organizationId, profile.id, null);
+    });
+    const [saved, relinked] = await Promise.allSettled([saving, relinking]);
+    if (saved.status === 'rejected') throw saved.reason;
+    expect(saved).toMatchObject({
+      status: 'fulfilled',
+      value: { action: 'created', staffProfileId: profile.id },
+    });
+    expect(relinked).toMatchObject({
+      status: 'rejected',
+      reason: {
+        code: 'FORBIDDEN',
+        message: 'Reset the existing credentials before changing the linked account.',
+      },
+    });
+  }, 60_000);
+
   it('serializes two saves for a member without a profile or credential', async () => {
     const account = await makeAccount('concurrent');
     const { organizationId, userId } = account;

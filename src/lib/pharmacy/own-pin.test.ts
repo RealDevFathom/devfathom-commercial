@@ -87,7 +87,7 @@ describe('read own PIN state', () => {
     expect(credentials.findFirst).toHaveBeenNthCalledWith(1, {
       where: activePinScope,
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      select: { failedAttempts: true, lockedUntil: true },
+      select: { failedAttempts: true, lockedUntil: true, approvalPinMustChange: true },
     });
     expect(credentials.findFirst).toHaveBeenNthCalledWith(2, {
       where: {
@@ -130,17 +130,17 @@ describe('save own PIN', () => {
     expect(raw.mock.calls[0]?.[0].join('?')).toContain(
       'WHERE id=? AND "organizationId"=? FOR UPDATE'
     );
-    expect(credentials.findFirst).not.toHaveBeenCalled();
+    expect(credentials.findMany).not.toHaveBeenCalled();
     expect(profiles.create).not.toHaveBeenCalled();
     expect(issueOperatorCredential).not.toHaveBeenCalled();
   });
 
-  it('rotates the active PIN without issuing or changing the staff profile', async () => {
+  it('rotates the active PIN on each linked profile without issuing or changing any profile', async () => {
     const { db, raw, credentials, profiles } = fakeDb();
-    credentials.findFirst.mockResolvedValue({
-      id: 'current-pin',
-      staffProfileId: 'current-profile',
-    });
+    credentials.findMany.mockResolvedValue([
+      { id: 'current-pin', staffProfileId: 'current-profile' },
+      { id: 'other-pin', staffProfileId: 'other-profile' },
+    ]);
     vi.mocked(rotateOperatorCredential).mockResolvedValue({ id: 'current-pin' } as Awaited<
       ReturnType<typeof rotateOperatorCredential>
     >);
@@ -150,12 +150,21 @@ describe('save own PIN', () => {
       staffProfileId: 'current-profile',
     });
     expect(raw.mock.invocationCallOrder[0]).toBeLessThan(
-      credentials.findFirst.mock.invocationCallOrder[0]!
+      credentials.findMany.mock.invocationCallOrder[0]!
     );
-    expect(rotateOperatorCredential).toHaveBeenCalledExactlyOnceWith(db, {
-      credentialId: 'current-pin',
-      secret: pin,
+    expect(credentials.findMany).toHaveBeenCalledExactlyOnceWith({
+      where: activePinScope,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { id: true, staffProfileId: true },
     });
+    expect(rotateOperatorCredential).toHaveBeenCalledTimes(2);
+    for (const credentialId of ['current-pin', 'other-pin']) {
+      expect(rotateOperatorCredential).toHaveBeenCalledWith(db, {
+        credentialId,
+        secret: pin,
+        memberSelectedApprovalPin: true,
+      });
+    }
     expect(profiles.findFirst).not.toHaveBeenCalled();
     expect(issueOperatorCredential).not.toHaveBeenCalled();
   });
@@ -180,6 +189,7 @@ describe('save own PIN', () => {
     expect(issueOperatorCredential).toHaveBeenCalledExactlyOnceWith(db, {
       staffProfileId: 'existing-profile',
       type: 'PIN',
+      memberSelectedApprovalPin: true,
       secret: pin,
     });
   });
@@ -292,6 +302,7 @@ describe('set own PIN with password', () => {
       expect(issueOperatorCredential).toHaveBeenCalledExactlyOnceWith(tx, {
         staffProfileId: 'created-profile',
         type: 'PIN',
+        memberSelectedApprovalPin: true,
         secret: value,
       });
     }
