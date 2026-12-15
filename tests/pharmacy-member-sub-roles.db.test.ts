@@ -380,8 +380,11 @@ const member = (key: string) => MEMBERS.find((candidate) => candidate.key === ke
       );
     });
 
-    it('edits all twenty-two pharmacy sub-roles as the default owner without personal grants', async () => {
-      expect(PHARMACY_SUB_ROLES).toHaveLength(22);
+    it('checks the pharmacy sub-role catalogue for the default owner without personal grants', async () => {
+      expect(PHARMACY_SUB_ROLES).toHaveLength(23);
+      expect(ROLE_SUB_ROLES.find(({ key }) => key === 'watch-recordings')?.actions).toEqual([
+        'camera:playback',
+      ]);
       const { decideFromRules } = await import('@/lib/abac/capabilities');
       const impliedPairs = PHARMACY_SUB_ROLES.flatMap((parent) =>
         PHARMACY_SUB_ROLES.filter(
@@ -398,6 +401,7 @@ const member = (key: string) => MEMBERS.find((candidate) => candidate.key === ke
       );
       expect(impliedPairs).toEqual([['dispense-prescriptions', 'record-prescriptions']]);
       expect(await overrides('roleowner')).toEqual([]);
+      expect(await allowed('roleowner', 'camera:playback')).toBe(true);
       expect(await allowed('roleowner', 'pharmacy:catalogue-review')).toBe(false);
     });
 
