@@ -42,6 +42,7 @@ export function VisualReportTable({
   const [exporting, setExporting] = useState(false),
     [error, setError] = useState(false);
   const [showAll, setShowAll] = useState(false);
+  const figuresTitle = title + ' · figures';
   const capNote = rankingTruncated
     ? 'Only the first ' +
       RANKED_FIGURE_LIMIT.toLocaleString('en') +
@@ -96,7 +97,7 @@ export function VisualReportTable({
   }
   return (
     <SectionCard
-      title={title + ' · figures'}
+      title={figuresTitle}
       actions={
         <div className="flex flex-wrap gap-2 print:hidden">
           <Button variant="outline" disabled={!exportRows.length || exporting} onClick={excel}>
@@ -132,7 +133,15 @@ export function VisualReportTable({
         <Input type="search" value={search} onChange={(e) => setSearch(e.target.value)} />
       </label>
       {error && <p role="alert">The workbook could not be created. Try exporting again.</p>}
-      <Table>
+      <Table
+        containerProps={{
+          role: 'region',
+          'aria-label': figuresTitle,
+          tabIndex: 0,
+          className:
+            'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+        }}
+      >
         <TableHeader>
           <TableRow>
             {(['label', 'value'] as const).map((key) => (
