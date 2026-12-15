@@ -22,11 +22,11 @@ const screens = [
     slug: 'reports',
     path: root,
     heading: 'Reports',
-    ready: 'Selected period at a glance',
-    action: 'Apply filters',
+    ready: 'Sales by day · figures',
+    action: 'Compare with previous period',
     denied: reportDenied,
   },
-  // The operations URL is an alias of Reports & Insights, not its own menu entry.
+  // Financial readers reach the operational filters through the visual report header.
   {
     slug: 'operations',
     path: root + '/operations',
@@ -136,7 +136,10 @@ async function openReport(page: Page, screen: Screen) {
 }
 
 function mainAction(page: Page, screen: Screen) {
-  return page.getByRole('main').getByRole('button', { name: screen.action, exact: true });
+  return page.getByRole('main').getByRole(screen.slug === 'reports' ? 'switch' : 'button', {
+    name: screen.action,
+    exact: true,
+  });
 }
 
 async function checkNames(page: Page) {
@@ -265,12 +268,66 @@ async function visibleCopy(page: Page) {
   });
 }
 
+async function expectVisualSales(page: Page) {
+  const main = page.getByRole('main');
+  await expect(
+    main.getByRole('navigation', { name: 'Visual reports' }).getByRole('button', {
+      name: 'Sales',
+      exact: true,
+      pressed: true,
+    })
+  ).toBeVisible();
+  await expect(main.getByRole('heading', { name: screens[0].ready, exact: true })).toBeVisible();
+  await expect(main.getByText(/^Previous period · /)).toBeVisible();
+  await expect(main.locator('[data-report-print] [aria-busy="true"]')).toHaveCount(0);
+  await expect(main.locator('[data-report-print]').getByRole('alert')).toHaveCount(0);
+}
+
+test('owner uses the keyboard to compare this month with the preceding equal-length period', async ({
+  page,
+}) => {
+  await page.context().addCookies(ownerCookies);
+  const errors = observeErrors(page);
+  await openReport(page, screens[0]);
+  await expectVisualSales(page);
+  const main = page.getByRole('main');
+  await expect(main.getByRole('combobox', { name: 'Period', exact: true })).toContainText(
+    'This month'
+  );
+  // Use the branch's displayed business dates, which can differ from the browser clock.
+  const caption = await main.getByText(/^Completed sales after discounts · /).innerText();
+  const range = caption.match(/· (\d{4}-\d{2}-01)(?: to (\d{4}-\d{2}-\d{2}))?\.$/);
+  if (!range) throw new Error('Missing month-to-date sales period: ' + caption);
+  const start = Date.parse(range[1]);
+  const end = Date.parse(range[2] ?? range[1]);
+  const day = 86_400_000;
+  const date = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  const priorEnd = start - day;
+  const priorStart = priorEnd - (end - start);
+  const expected = date(priorStart) + (priorStart === priorEnd ? '' : ' to ' + date(priorEnd));
+  const comparison = main.getByText(/^Previous period · /);
+  await expect(comparison).toHaveText('Previous period · ' + expected);
+  const toggle = mainAction(page, screens[0]);
+  await checkKeyboard(page, toggle);
+  await expect(toggle).toBeChecked();
+  await page.keyboard.press('Space');
+  await expect(toggle).not.toBeChecked();
+  await expect(comparison).toHaveCount(0);
+  await page.keyboard.press('Space');
+  await expect(toggle).toBeChecked();
+  await expect(comparison).toHaveText('Previous period · ' + expected);
+  expect(errors).toEqual([]);
+});
+
 test('owner identifies Reports & Insights and opens Compare branches for the selected period', async ({
   page,
 }) => {
   await page.context().addCookies(ownerCookies);
   const errors = observeErrors(page);
-  await page.goto(root);
+  const dates = { from: '2026-09-01', to: '2026-09-03' };
+  const period = new URLSearchParams(dates);
+  await page.goto(root + '?' + period);
+  await expectVisualSales(page);
   const main = page.getByRole('main');
   await expect(main.getByRole('heading', { level: 1, name: 'Reports', exact: true })).toBeVisible();
   const navigation = page.getByRole('navigation', { name: 'Primary navigation' });
@@ -280,11 +337,20 @@ test('owner identifies Reports & Insights and opens Compare branches for the sel
   await expect(reports).toHaveAttribute('href', root);
   await expect(reports).toHaveAttribute('aria-current', 'page');
   if (await group.isVisible()) await reports.press('Escape');
+  await expect(main.getByLabel('From', { exact: true })).toHaveValue(dates.from);
+  await expect(main.getByLabel('To', { exact: true })).toHaveValue(dates.to);
+  const operations = main.getByRole('link', { name: 'Operational reports', exact: true });
+  const operationsTarget = root + '/operations?' + period;
+  await expect(operations).toHaveAttribute('href', operationsTarget);
+  await operations.focus();
+  await page.waitForLoadState('networkidle', { timeout: 15_000 });
+  await operations.press('Enter');
+  await expect(page).toHaveURL(operationsTarget);
+  await expect(main.getByRole('heading', { name: screens[1].ready, exact: true })).toBeVisible();
+  const dateField = (name: string) => main.locator(`input[type="date"][name="${name}"]`);
+  await expect(dateField('from')).toHaveValue(dates.from);
+  await expect(dateField('to')).toHaveValue(dates.to);
   const compare = main.getByRole('link', { name: 'Compare branches', exact: true });
-  const period = new URLSearchParams({
-    from: await main.locator('input[type="date"][name="from"]').inputValue(),
-    to: await main.locator('input[type="date"][name="to"]').inputValue(),
-  });
   const target = root + '/branch-comparison?' + period;
   await expect(compare).toHaveAttribute('href', target);
   // Finish the initial streamed report before navigating away. A required
@@ -293,6 +359,8 @@ test('owner identifies Reports & Insights and opens Compare branches for the sel
   await page.waitForLoadState('networkidle', { timeout: 15_000 });
   await compare.press('Enter');
   await expect(page).toHaveURL(target);
+  await expect(dateField('from')).toHaveValue(dates.from);
+  await expect(dateField('to')).toHaveValue(dates.to);
   await expect(
     main.getByRole('heading', { level: 1, name: 'Branch comparison', exact: true })
   ).toBeVisible();
@@ -315,6 +383,7 @@ for (const screen of screens) {
         await page.context().addCookies(ownerCookies);
         const errors = observeErrors(page);
         await openReport(page, screen);
+        if (screen.slug === 'reports') await expectVisualSales(page);
         await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
         await expect(page.locator('h1')).toHaveCount(1);
         const action = mainAction(page, screen);
@@ -382,7 +451,11 @@ test('seeded cashier sees each report or its access refusal, never an error', as
         const errors = observeErrors(report);
         await openReport(report, screen);
         const denied = report.getByText(screen.denied, { exact: true });
-        if (await denied.isVisible()) await expect(denied).toBeVisible();
+        if (screen.slug === 'reports') {
+          // The seeded cashier has no reports grant.
+          await expect(denied).toBeVisible();
+          await expect(report.getByRole('navigation', { name: 'Visual reports' })).toHaveCount(0);
+        } else if (await denied.isVisible()) await expect(denied).toBeVisible();
         else {
           await expect(mainAction(report, screen)).toBeVisible();
           await expect(
