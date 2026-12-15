@@ -23,6 +23,7 @@ import { batchPhrase } from '@/lib/pharmacy/unrecorded-batch';
 
 export type CounterCartPanelProps = {
   cart: CounterCart | null;
+  currency?: string;
   state: 'idle' | 'loading' | 'ready' | 'error';
   error?: string | null;
   onRetry: () => void;
@@ -89,7 +90,6 @@ function CounterLineRemove({
   line: CounterCartLine;
   controls: CounterLineControls;
 }) {
-  if (counterLineEditing(line) === 'locked') return null;
   return (
     <button
       type="button"
@@ -105,22 +105,66 @@ function CounterLineRemove({
 
 const UNIT_WORD: Record<SaleUnitKind, string> = { PACK: 'Pack', STRIP: 'Strip', UNIT: 'Unit' };
 
-function CounterLineEditor({
+function CounterLineUnitPicker({
   line,
   controls,
 }: {
   line: CounterCartLine;
   controls: CounterLineControls;
 }) {
-  const editing = counterLineEditing(line);
+  const options = controls.unitOptions(line);
+  if (options.length < 2) return null;
+  return (
+    <span
+      role="radiogroup"
+      aria-label={`Sold as: ${line.medicineName}`}
+      className="mt-2 inline-flex max-w-full flex-wrap overflow-hidden rounded-[var(--radius-sm)] border border-border-default bg-surface-card"
+    >
+      {options.map((option) => {
+        const checked =
+          option.kind === line.saleUnit &&
+          option.canonicalUnitsPerSaleUnit === line.canonicalUnitsPerSaleUnit;
+        return (
+          <button
+            key={`${option.kind}:${option.packLevelId}:${option.canonicalUnitsPerSaleUnit}`}
+            type="button"
+            role="radio"
+            aria-checked={checked}
+            disabled={controls.disabled}
+            onClick={() => {
+              if (!checked)
+                controls.onChange(line, {
+                  kind: option.kind,
+                  packLevelId: option.packLevelId,
+                  canonicalUnitsPerSaleUnit: option.canonicalUnitsPerSaleUnit,
+                  quantity: line.quantity,
+                });
+            }}
+            className={`min-h-11 px-2.5 text-[13px] font-semibold focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:opacity-50 ${
+              checked
+                ? 'bg-text-strong text-surface-card'
+                : 'text-text-body hover:bg-surface-sunken'
+            }`}
+          >
+            {UNIT_WORD[option.kind]}
+          </button>
+        );
+      })}
+    </span>
+  );
+}
+
+function CounterLineQuantity({
+  line,
+  controls,
+}: {
+  line: CounterCartLine;
+  controls: CounterLineControls;
+}) {
   const [draft, setDraft] = useState<string | null>(null);
   const [quantityError, setQuantityError] = useState(false);
   const quantityErrorId = useId();
-  if (editing === 'locked' || editing === 'remove-only') return null;
   const name = line.medicineName;
-  const unitWord =
-    line.saleUnit === 'UNIT' ? counterUnitNoun(line.dosageForm) : line.saleUnit.toLowerCase();
-  const options = controls.unitOptions(line);
   const current = {
     kind: line.saleUnit,
     packLevelId: line.packLevelId ?? '',
@@ -147,98 +191,54 @@ function CounterLineEditor({
   const button =
     'grid size-11 place-items-center text-text-strong transition-colors hover:bg-surface-sunken focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50';
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-1.5">
-      {editing === 'full' && options.length > 1 ? (
-        <span
-          role="radiogroup"
-          aria-label={`Sold as: ${name}`}
-          className="inline-flex overflow-hidden rounded-[var(--radius-sm)] border border-border-default bg-surface-card"
+    <div className="flex flex-wrap items-center gap-1.5">
+      <span className="inline-flex items-center overflow-hidden rounded-[var(--radius-sm)] border border-border-default bg-surface-card">
+        <button
+          type="button"
+          aria-label={`− ${name}`}
+          disabled={controls.disabled}
+          onClick={() => setQuantity(line.quantity - 1)}
+          className={button}
         >
-          {options.map((option) => {
-            const checked =
-              option.kind === line.saleUnit &&
-              option.canonicalUnitsPerSaleUnit === line.canonicalUnitsPerSaleUnit;
-            return (
-              <button
-                key={`${option.kind}:${option.packLevelId}:${option.canonicalUnitsPerSaleUnit}`}
-                type="button"
-                role="radio"
-                aria-checked={checked}
-                disabled={controls.disabled}
-                onClick={() => {
-                  if (!checked)
-                    controls.onChange(line, {
-                      kind: option.kind,
-                      packLevelId: option.packLevelId,
-                      canonicalUnitsPerSaleUnit: option.canonicalUnitsPerSaleUnit,
-                      quantity: line.quantity,
-                    });
-                }}
-                className={`min-h-11 px-2.5 text-[13px] font-semibold focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:opacity-50 ${
-                  checked
-                    ? 'bg-text-strong text-surface-card'
-                    : 'text-text-body hover:bg-surface-sunken'
-                }`}
-              >
-                {UNIT_WORD[option.kind]}
-              </button>
-            );
-          })}
-        </span>
-      ) : null}
-      {editing === 'full' ? (
-        <span className="inline-flex items-center overflow-hidden rounded-[var(--radius-sm)] border border-border-default bg-surface-card">
-          <button
-            type="button"
-            aria-label={`− ${name}`}
-            disabled={controls.disabled}
-            onClick={() => setQuantity(line.quantity - 1)}
-            className={button}
-          >
-            <Minus aria-hidden="true" className="size-[18px]" />
-          </button>
-          <input
-            inputMode="numeric"
-            aria-label={`Quantity: ${name}`}
-            data-counter-line-quantity=""
-            value={draft ?? String(line.quantity)}
-            aria-invalid={quantityError || undefined}
-            aria-describedby={quantityError ? quantityErrorId : undefined}
-            disabled={controls.disabled}
-            onChange={(event) => {
+          <Minus aria-hidden="true" className="size-[18px]" />
+        </button>
+        <input
+          inputMode="numeric"
+          aria-label={`Quantity: ${name}`}
+          data-counter-line-quantity=""
+          value={draft ?? String(line.quantity)}
+          aria-invalid={quantityError || undefined}
+          aria-describedby={quantityError ? quantityErrorId : undefined}
+          disabled={controls.disabled}
+          onFocus={(event) => event.target.select()}
+          onChange={(event) => {
+            setQuantityError(false);
+            setDraft(event.target.value);
+          }}
+          onBlur={commitDraft}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              commitDraft();
+            }
+            if (event.key === 'Escape') {
+              setDraft(null);
               setQuantityError(false);
-              setDraft(event.target.value);
-            }}
-            onBlur={commitDraft}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                commitDraft();
-              }
-              if (event.key === 'Escape') {
-                setDraft(null);
-                setQuantityError(false);
-              }
-            }}
-            className="h-11 w-14 border-x border-border-subtle bg-transparent text-center text-base font-semibold tabular-nums text-text-strong outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:opacity-50"
-          />
-          <button
-            type="button"
-            aria-label={`+ ${name}`}
-            disabled={controls.disabled}
-            onClick={() => setQuantity(line.quantity + 1)}
-            className={button}
-          >
-            <Plus aria-hidden="true" className="size-[18px]" />
-          </button>
-        </span>
-      ) : editing === 'approved' ? (
-        <span className="text-xs text-text-muted">
-          {line.quantity} × {unitWord}. Its discount or batch was approved for this quantity: remove
-          it and add it again to change it.
-        </span>
-      ) : null}
-      {editing === 'full' && quantityError ? (
+            }
+          }}
+          className="h-11 w-14 border-x border-border-subtle bg-transparent text-center text-base font-semibold tabular-nums text-text-strong outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:opacity-50"
+        />
+        <button
+          type="button"
+          aria-label={`+ ${name}`}
+          disabled={controls.disabled}
+          onClick={() => setQuantity(line.quantity + 1)}
+          className={button}
+        >
+          <Plus aria-hidden="true" className="size-[18px]" />
+        </button>
+      </span>
+      {quantityError ? (
         <span id={quantityErrorId} role="alert" className="basis-full text-sm text-destructive">
           Quantity unchanged. Enter a whole number from 1 to 9999.
         </span>
@@ -292,6 +292,7 @@ function NearExpiryPill({
  */
 export function CounterCartPanel({
   cart,
+  currency = 'PKR',
   state,
   error,
   onRetry,
@@ -376,6 +377,7 @@ export function CounterCartPanel({
     );
   }
 
+  const editableLines = cart.status === 'OPEN' ? lineControls : undefined;
   return (
     <div className="@container min-w-0 overflow-x-auto">
       <table role="table" className="block w-full @min-[40rem]:table" aria-label="Cart lines">
@@ -394,6 +396,19 @@ export function CounterCartPanel({
           </tr>
         </thead>
         {cart.lines.map((line, index) => {
+          const editing = editableLines ? counterLineEditing(line) : 'locked';
+          const editQuantity = editableLines && editing === 'full';
+          const saleUnit =
+            line.saleUnit === 'UNIT'
+              ? counterUnitNoun(line.dosageForm)
+              : line.saleUnit.toLowerCase();
+          // The stored per-unit price can drop a fraction of a paisa. Show the exact
+          // gross for the quantity when multiplying the rate would lose that remainder.
+          const grossMinor = line.lineTotalMinor + line.discountMinor;
+          const price =
+            line.unitPriceMinor * line.quantity === grossMinor
+              ? `${formatMinor(line.unitPriceMinor)} per ${saleUnit}${line.allocations.length > 1 ? ' (average)' : ''}`
+              : `${formatMinor(grossMinor)} for ${line.quantity} ${plural(saleUnit, line.quantity)}`;
           const lineAlerts = alerts.filter((alert) => alert.saleLineRef === line.saleLineId);
           return (
             <tbody
@@ -407,14 +422,14 @@ export function CounterCartPanel({
               >
                 <td
                   role="cell"
-                  className="row-span-3 pt-0.5 font-mono text-xs tabular-nums text-text-muted @min-[40rem]:py-3.5 @min-[40rem]:pr-3"
+                  className="row-span-3 pt-0.5 font-mono text-xs tabular-nums text-text-muted @min-[40rem]:py-2 @min-[40rem]:pr-3"
                 >
                   {index + 1}
                 </td>
                 <th
                   scope="row"
                   role="rowheader"
-                  className="min-w-0 text-left font-normal @min-[40rem]:w-2/5 @min-[40rem]:py-3.5 @min-[40rem]:pr-4"
+                  className="min-w-0 text-left font-normal @min-[40rem]:w-2/5 @min-[40rem]:py-2 @min-[40rem]:pr-4"
                 >
                   <p className="text-[15px] font-semibold text-text-strong">
                     {line.medicineName}
@@ -423,13 +438,7 @@ export function CounterCartPanel({
                     ) : null}
                   </p>
                   <p className="mt-0.5 text-[13px] text-text-body">
-                    {line.presentation} ·{' '}
-                    {line.saleUnit === 'UNIT'
-                      ? counterUnitNoun(line.dosageForm)
-                      : line.saleUnit.toLowerCase()}{' '}
-                    · {line.canonicalUnits}{' '}
-                    {plural(counterUnitNoun(line.dosageForm), line.canonicalUnits)} @{' '}
-                    {formatMinor(line.unitPriceMinor)}
+                    {line.presentation} · {currency} {price}
                     {line.discountMinor > 0 ? ` · less ${formatMinor(line.discountMinor)}` : ''}
                   </p>
                   <div className="mt-1.5 flex flex-wrap gap-1.5 empty:hidden">
@@ -452,33 +461,52 @@ export function CounterCartPanel({
                       <StatusPill status="cold-chain" tone="info" label="Cold chain" />
                     ) : null}
                   </div>
-                  {lineControls ? (
-                    // Keyed on the quantity, so a typed draft resets when the line changes.
-                    <CounterLineEditor
-                      key={`${line.saleLineId}:${line.quantity}`}
-                      line={line}
-                      controls={lineControls}
-                    />
+                  {editQuantity ? (
+                    <CounterLineUnitPicker line={line} controls={editableLines} />
+                  ) : editing === 'approved' ? (
+                    <p className="mt-2 text-xs text-text-muted">
+                      {line.quantity} × {saleUnit}. Its discount or batch was approved for this
+                      quantity: remove it and add it again to change it.
+                    </p>
                   ) : null}
                 </th>
                 <td
                   role="cell"
-                  className="col-span-2 col-start-2 row-start-2 @min-[40rem]:py-3.5 @min-[40rem]:pr-4"
+                  className="col-span-2 col-start-2 row-start-2 @min-[40rem]:py-2 @min-[40rem]:pr-4"
                 >
-                  <p className="text-[15px] font-semibold tabular-nums text-text-strong">
-                    {line.quantity} ×{' '}
-                    {line.saleUnit === 'UNIT'
-                      ? counterUnitNoun(line.dosageForm)
-                      : line.saleUnit.toLowerCase()}
-                  </p>
-                  <p className="text-xs text-text-muted">
-                    {line.canonicalUnits}{' '}
-                    {plural(counterUnitNoun(line.dosageForm), line.canonicalUnits)}
-                  </p>
+                  {editQuantity ? (
+                    <CounterLineQuantity
+                      key={`${line.saleLineId}:${line.quantity}`}
+                      line={line}
+                      controls={editableLines}
+                    />
+                  ) : null}
+                  <div
+                    className={
+                      editQuantity
+                        ? 'mt-1 flex flex-wrap items-baseline gap-x-1 text-xs text-text-body'
+                        : undefined
+                    }
+                  >
+                    <p
+                      className={
+                        editQuantity
+                          ? 'font-semibold tabular-nums'
+                          : 'text-[15px] font-semibold tabular-nums text-text-strong'
+                      }
+                    >
+                      {line.quantity} × {saleUnit}
+                    </p>
+                    <p className="text-xs text-text-muted">
+                      {editQuantity ? '· ' : ''}
+                      {line.canonicalUnits}{' '}
+                      {plural(counterUnitNoun(line.dosageForm), line.canonicalUnits)}
+                    </p>
+                  </div>
                 </td>
                 <td
                   role="cell"
-                  className="col-span-2 col-start-2 row-start-3 @min-[40rem]:py-3.5 @min-[40rem]:pr-4"
+                  className="col-span-2 col-start-2 row-start-3 @min-[40rem]:py-2 @min-[40rem]:pr-4"
                 >
                   <ul
                     className="space-y-2"
@@ -520,10 +548,12 @@ export function CounterCartPanel({
                 </td>
                 <td
                   role="cell"
-                  className="col-start-3 row-start-1 text-right text-base font-semibold tabular-nums text-text-strong @min-[40rem]:py-3.5"
+                  className="col-start-3 row-start-1 text-right text-base font-semibold tabular-nums text-text-strong @min-[40rem]:py-2"
                 >
                   {formatMinor(line.lineTotalMinor)}
-                  {lineControls ? <CounterLineRemove line={line} controls={lineControls} /> : null}
+                  {editableLines && editing !== 'locked' ? (
+                    <CounterLineRemove line={line} controls={editableLines} />
+                  ) : null}
                 </td>
               </tr>
               {lineAlerts.length > 0 ? (

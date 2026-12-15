@@ -745,7 +745,10 @@ test('bill 1 — barcode scan, strip unit, cash tender and a bilingual receipt',
   await page.keyboard.press('F6');
   const cart = page.getByRole('table', { name: 'Cart lines' });
   await expect(cart).toContainText(otc.name, { timeout: 15_000 });
-  await expect(cart).toContainText('2 ×');
+  const strips = billLine(page, otc.name).filter({ hasText: '2 × strip' });
+  const stripPrice = strips.getByText(`PKR ${PHARMACY_E2E_EXPECTED.otcStripPrice} per strip`);
+  await expect(stripPrice).toBeVisible();
+  await expect(strips).toContainText('20 tablets');
   await expect(page.getByText('Bill open · 1 line')).toBeVisible();
 
   // POS-03: the cart shows the FEFO allocation, batch and expiry included.
@@ -763,10 +766,19 @@ test('bill 1 — barcode scan, strip unit, cash tender and a bilingual receipt',
   await scan(page, otc.barcode);
   await expect(page.getByText(`1 × ${otc.name} added.`)).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText('Bill open · 2 lines')).toBeVisible();
-  await expect(cart.getByRole('row').filter({ hasText: otc.name }).last()).toContainText(
-    '1 × pack'
-  );
-  await expect(cart).toContainText(`pack · ${otc.unitsPerPack} tablets @ ${packPrice}`);
+  const pack = billLine(page, otc.name).filter({ hasText: '1 × pack' });
+  await expect(pack.getByText(`PKR ${packPrice} per pack`)).toBeVisible();
+  await expect(pack).toContainText(`${otc.unitsPerPack} tablets`);
+
+  // Tab through the stepper in the same cell as the recorded strip quantity.
+  const cell = strips.getByRole('cell').filter({ hasText: '2 × strip' });
+  const quantity = cell.getByRole('textbox', { name: `Quantity: ${otc.name}` });
+  await expect(quantity).toBeEditable();
+  await cell.getByRole('button', { name: `− ${otc.name}` }).press('Tab');
+  await expect(quantity).toBeFocused();
+  await expect(quantity).toHaveValue('2');
+  await page.keyboard.press('Tab');
+  await expect(cell.getByRole('button', { name: `+ ${otc.name}` })).toBeFocused();
 
   await tenderCash(page, billTotal);
 
@@ -798,6 +810,16 @@ test('bill 1 — barcode scan, strip unit, cash tender and a bilingual receipt',
   await expect(urduReceipt).toContainText(otc.batchNumber);
   await localeSelect.selectOption('en');
   await expect(receipt).toBeVisible();
+
+  // Back on the settled bill, the cashier can read both lines but cannot edit either.
+  await page.keyboard.press('Escape');
+  await expect(receipt).toBeHidden();
+  await expect(page.getByLabel('Scan or search')).toBeFocused();
+  await expect(stripPrice).toBeVisible();
+  await expect(pack.getByText(`PKR ${packPrice} per pack`)).toBeVisible();
+  await expect(cart.getByRole('textbox')).toHaveCount(0);
+  await expect(cart.getByRole('radio')).toHaveCount(0);
+  await expect(cart.getByRole('button')).toHaveCount(0);
 });
 
 test('bill 2 — name search and a loose unit on a medicine with no strip level', async ({

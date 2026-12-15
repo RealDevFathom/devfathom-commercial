@@ -174,22 +174,77 @@ describe('CounterCartPanel', () => {
         .getAllByRole('columnheader')
         .map((cell) => cell.textContent)
     ).toEqual(['#', 'Medicine', 'Unit × qty', 'Batch · Expiry', 'Amount']);
-    const row = within(table)
-      .getByRole('rowheader', { name: /Synthetic tablet/ })
-      .closest('tr')!;
+    const medicine = within(table).getByRole('rowheader', { name: /Synthetic tablet/ });
+    const row = medicine.closest('tr')!;
     expect(
       within(row)
         .getAllByRole('cell')
         .map((cell) => cell.textContent)
     ).toEqual(['1', '2 × strip20 units', expect.stringContaining('Batch B-0'), '47.00']);
-    expect(within(row).getByRole('rowheader')).toHaveTextContent(
-      'Tablet · strip · 20 units @ 25.00 · less 3.00'
-    );
+    expect(within(medicine).getByText('Tablet · PKR 25.00 per strip · less 3.00')).toBeVisible();
     expect(within(row).getByRole('list')).toHaveTextContent('Rack STORE-1');
     expect(screen.queryByText('Gross')).toBeNull();
     expect(screen.queryByText('Tendered')).toBeNull();
     expect(screen.queryByText('Balance')).toBeNull();
   });
+
+  it('uses the organisation currency for the sale unit price', () => {
+    render(
+      <CounterCartPanel cart={cart([])} state="ready" onRetry={vi.fn()} now={NOW} currency="AED" />
+    );
+    const medicine = within(screen.getByRole('rowheader'));
+    expect(medicine.getByText('Tablet · AED 25.00 per strip')).toBeVisible();
+  });
+
+  it.each([
+    {
+      saleUnit: 'PACK',
+      grossMinor: 5000,
+      discountMinor: 300,
+      price: 'PKR 25.00 per pack (average) · less 3.00',
+      amount: '47.00',
+    },
+    {
+      saleUnit: 'STRIP',
+      grossMinor: 5001,
+      discountMinor: 0,
+      price: 'PKR 50.01 for 2 strips',
+      amount: '50.01',
+    },
+    // The net divides evenly here, but the gross still has a paisa left over.
+    {
+      saleUnit: 'STRIP',
+      grossMinor: 5001,
+      discountMinor: 1,
+      price: 'PKR 50.01 for 2 strips · less 0.01',
+      amount: '50.00',
+    },
+  ] as const)(
+    'shows the mixed-batch price "$price" and net $amount',
+    ({ saleUnit, grossMinor, discountMinor, price, amount }) => {
+      const bill = cart([inDays(400), inDays(401)]);
+      const line = bill.lines[0]!;
+      const netMinor = grossMinor - discountMinor;
+      bill.lines[0] = {
+        ...line,
+        saleUnit,
+        quantity: 2,
+        canonicalUnits: 20,
+        allocations: line.allocations.map((lot) => ({
+          ...lot,
+          canonicalUnits: 10,
+          overridden: false,
+        })),
+        discountMinor,
+        lineTotalMinor: netMinor,
+      };
+      bill.totals = { grossMinor, discountMinor, netMinor, tenderedMinor: 0 };
+      render(<CounterCartPanel cart={bill} state="ready" onRetry={vi.fn()} now={NOW} />);
+      const medicine = within(screen.getByRole('rowheader'));
+      expect(medicine.getByText(`Tablet · ${price}`)).toBeVisible();
+      expect(screen.getByRole('cell', { name: amount })).toBeVisible();
+    }
+  );
 
   it('renders actual line-specific notes and safety remedies once, without treating expiry as FEFO', () => {
     const value = cart([inDays(31)]);
@@ -435,7 +490,8 @@ it('DEV-705 displays a loose tablet line with its quantity and exact price', () 
   render(<CounterCartPanel cart={value} state="ready" onRetry={vi.fn()} now={NOW} />);
   expect(screen.getByText('1 × tablet')).toBeVisible();
   expect(screen.getByText('1 tablet')).toBeVisible();
-  expect(screen.getByRole('rowheader')).toHaveTextContent('Tablet · tablet · 1 tablet @ 2.50');
+  const medicine = within(screen.getByRole('rowheader'));
+  expect(medicine.getByText('Tablet · PKR 2.50 per tablet')).toBeVisible();
 });
 
 describe('DEV-977 bill states (Counter v2)', () => {
@@ -514,6 +570,20 @@ describe('DEV-977B (Counter v2, A1) quantity, unit and removal on the bill line'
     );
     return controls;
   }
+
+  it('keeps the stepper, selected quantity and unit counts together in the quantity cell', () => {
+    renderLine(editable({ quantity: 12, canonicalUnits: 120, lineTotalMinor: 30000 }));
+    const quantity = within(screen.getAllByRole('cell')[1]!);
+    expect(quantity.getByText('12 × strip')).toBeVisible();
+    expect(quantity.getByText(/\b120 units$/)).toBeVisible();
+    expect(quantity.getByRole('button', { name: '− Synthetic tablet' })).toBeVisible();
+    expect(quantity.getByRole('button', { name: '+ Synthetic tablet' })).toBeVisible();
+    const input = quantity.getByLabelText('Quantity: Synthetic tablet');
+    expect(input).toHaveValue('12');
+    input.focus();
+    expect(input).toHaveSelection('12');
+    cleanup();
+  });
 
   it('steps the quantity up and down on the line, keeping its unit', () => {
     const controls = renderLine(editable());
@@ -659,6 +729,28 @@ describe('DEV-977B (Counter v2, A1) quantity, unit and removal on the bill line'
     expect(controls.onChange).not.toHaveBeenCalled();
     cleanup();
   });
+
+  it.each(['COMPLETED', 'VOID', 'HELD', 'QUOTATION'])(
+    'shows only the recorded line on a %s bill even when passed enabled controls',
+    (status) => {
+      const bill = editable({ lineTotalMinor: 5000 });
+      bill.status = status;
+      bill.totals = {
+        grossMinor: 5000,
+        discountMinor: 0,
+        netMinor: 5000,
+        tenderedMinor: status === 'COMPLETED' ? 5000 : 0,
+      };
+      renderLine(bill);
+      expect(screen.getByText('2 × strip')).toBeVisible();
+      expect(screen.getByText('20 units')).toBeVisible();
+      expect(screen.getByRole('cell', { name: '50.00' })).toBeVisible();
+      expect(screen.queryByLabelText('Quantity: Synthetic tablet')).toBeNull();
+      expect(screen.queryByRole('radiogroup')).toBeNull();
+      expect(screen.queryByRole('button', { name: /Synthetic tablet/ })).toBeNull();
+      cleanup();
+    }
+  );
 
   it('stays read-only without line controls', () => {
     render(<CounterCartPanel cart={editable()} state="ready" onRetry={vi.fn()} now={NOW} />);
