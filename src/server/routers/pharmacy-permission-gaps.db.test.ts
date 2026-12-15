@@ -92,7 +92,13 @@ function context(db: ScopedDb, userId: string) {
     db,
     entitlements: {
       organizationId: ORG,
-      enabledModules: ['pharmacy-core', 'pharmacy-counter', 'pharmacy-inventory', 'pharmacy-crm'],
+      enabledModules: [
+        'pharmacy-core',
+        'pharmacy-counter',
+        'pharmacy-inventory',
+        'pharmacy-crm',
+        'pharmacy-finance',
+      ],
       modules: [],
       limits: {},
       seatLimit: 20,
@@ -460,6 +466,23 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
       }
     });
 
+    it('keeps the same near-expiry quantities and hides value at risk without a Finance licence', async () => {
+      const licensed = await board(P.owner);
+      const unlicensed = await withTenantDb(
+        ORG,
+        (db) => {
+          const ctx = context(db, P.owner) as import('../trpc').TRPCContext;
+          ctx.entitlements.enabledModules = ctx.entitlements.enabledModules.filter(
+            (module) => module !== 'pharmacy-finance'
+          );
+          return routers.inventory.createCaller(ctx).nearExpiryBoard({ branchId: MAIN });
+        },
+        { userId: P.owner }
+      );
+      expect(licensed[0]).toMatchObject({ units: 20, valueAtRiskMinor: 24_000 });
+      expect(unlicensed).toEqual(licensed.map((bucket) => ({ ...bucket, valueAtRiskMinor: null })));
+    });
+
     it('returns the same units with and without financial reports', async () => {
       const withCost = await board(P.owner);
       const withoutCost = await board(P.stock);
@@ -482,6 +505,30 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
     ])('refuses a %s on both reads', async (_who, userId) => {
       await expect(lotPage(userId)).rejects.toMatchObject(PERMISSION);
       await expect(expiryBoard(userId)).rejects.toMatchObject(PERMISSION);
+    });
+
+    it.each([P.cashier, P.finance])(
+      'refuses direct valuation reads without stock access (%s)',
+      async (userId) => {
+        await expect(
+          as(userId, (api) => api.inventory.stockValuation({ branchId: MAIN }))
+        ).rejects.toMatchObject(PERMISSION);
+      }
+    );
+
+    it('allows an owner to combine branches without extending a staff assignment', async () => {
+      const rollup = (api: Callers) =>
+        api.inventory.stockValuation({ branchId: MAIN, allBranches: true });
+      await expect(as(P.owner, rollup)).resolves.toMatchObject({
+        businessTotal: true,
+        productCount: 1,
+        money: { sellingMinor: BigInt(10_000) },
+      });
+      await expect(as(P.stock, rollup)).resolves.toMatchObject({
+        businessTotal: false,
+        money: null,
+      });
+      await expect(as(P.mereAdmin, rollup)).rejects.toMatchObject(OUTSIDE);
     });
 
     it('lets a safety-only officer read the assigned branch on both reads', async () => {
