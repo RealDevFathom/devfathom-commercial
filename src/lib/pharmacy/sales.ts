@@ -1891,7 +1891,7 @@ export async function readReturnHistory(db: ScopedDb, scope: LedgerScope, saleId
           allocations: { include: { lot: { include: { batch: true } } } },
         },
       },
-      tenders: { include: { refunds: true } },
+      tenders: { include: { refunds: true, paymentPhoto: { select: { id: true } } } },
       returns: {
         include: { lines: true, unidentifiedHolds: { include: { verificationTask: true } } },
       },

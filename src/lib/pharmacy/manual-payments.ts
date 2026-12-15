@@ -175,12 +175,16 @@ export function paymentDetailLabel(tender: {
   provider?: string | null;
   providerRef?: string | null;
   approvalCode?: string | null;
-}) {
+  paymentPhoto?: { id: string } | null;
+}): string | null {
+  const photo = tender.paymentPhoto ? 'Photo attached' : null;
   if (tender.type === 'BANK_TRANSFER') {
-    if (!tender.providerRef) return 'No transfer details';
-    return bankTransferCaptureSchema.safeParse({ providerRef: tender.providerRef }).success
+    if (!tender.providerRef) return photo ?? 'No transfer details';
+    const reference = bankTransferCaptureSchema.safeParse({ providerRef: tender.providerRef })
+      .success
       ? tender.providerRef
       : 'Reference unavailable';
+    return [reference, photo].filter(Boolean).join(' · ');
   }
   if (tender.type === 'CARD' && tender.provider === MANUAL_CARD_PROVIDER)
     return (
@@ -193,6 +197,7 @@ export function paymentDetailLabel(tender: {
         tender.approvalCode && MANUAL_CARD_APPROVAL_CODE.test(tender.approvalCode)
           ? tender.approvalCode
           : null,
+        photo,
       ]
         .filter(Boolean)
         .join(' · ') || 'No slip details'
@@ -242,6 +247,7 @@ export function aggregateTenderTotals(
     provider?: string | null;
     providerRef?: string | null;
     approvalCode?: string | null;
+    paymentPhoto?: { id: string } | null;
   }[],
   refunds: readonly {
     amountMinor: number;

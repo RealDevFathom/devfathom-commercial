@@ -1700,6 +1700,7 @@ model PharmacyMoneyIdempotencyKey {
 }
 
 model PharmacyTender {
+  paymentPhoto UploadedFile? @relation("PaymentPhoto")
   id                String                       @id @default(cuid())
   organizationId    String                       @default(dbgenerated("current_setting('app.current_organization_id', true)"))
   branchId          String
@@ -17704,6 +17705,9 @@ model PharmacySeasonalWindow {
 /// tenant-wide. Rows are never deleted (no DELETE policy). `uploadedById` is
 /// null for files registered from references that predate this table.
 model UploadedFile {
+  activePaymentTenderId String?
+  paymentTender PharmacyTender? @relation("PaymentPhoto", fields: [organizationId, activePaymentTenderId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "uploaded_files_payment_tender_fkey")
+  @@unique([organizationId, activePaymentTenderId], map: "uploaded_files_active_payment_key")
   id             String    @id @default(cuid())
   organizationId String    @default(dbgenerated("current_setting('app.current_organization_id', true)"))
   name           String

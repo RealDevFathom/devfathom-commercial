@@ -2047,6 +2047,7 @@ export async function cutPharmacyDailyClose(
         confirmedById: true,
         provider: true,
         providerRef: true,
+        paymentPhoto: { select: { id: true } },
         approvalCode: true,
       },
     }),

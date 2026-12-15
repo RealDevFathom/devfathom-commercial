@@ -533,6 +533,74 @@ describeIfDatabase('DEV-1049 counter pack opening', () => {
         },
       })
     );
+  it.each(['BANK_TRANSFER', 'CARD'])(
+    'binds and retires a %s payment photo without sharing it across branches',
+    async (type) => {
+      const { savePaymentPhoto, photoPayment } = await import('@/lib/pharmacy/payment-photo');
+      const { registeredReadDecision } = await import('@/lib/uploads/registry');
+      const { readReturnHistory } = await import('@/lib/pharmacy/sales');
+      const item = await stock(10);
+      const { saleId } = await bill(ids.cashier, [(id) => loose(item, id, 2)]);
+      const amountMinor = (await cartOf(saleId)).totals.netMinor;
+      await act(ids.cashier, (api) =>
+        api.tender({
+          branchId: ids.branch,
+          saleId,
+          deviceId: deviceFor(ids.cashier),
+          businessDate,
+          type,
+          amountMinor,
+          idempotencyKey: key(),
+        })
+      );
+      const user = { id: ids.cashier, organizationId: ids.org, status: 'ACTIVE', role: 'EMPLOYEE' };
+      const id = await act(
+        ids.cashier,
+        async (_, db) => (await db.pharmacyTender.findFirstOrThrow({ where: { saleId } })).id
+      );
+      const name = 'proof-' + key().slice(5) + '.jpg';
+      await act(ids.cashier, async (_, db) => {
+        expect(await savePaymentPhoto(db, user, id, name)).toBe(true);
+        expect(await registeredReadDecision(db, user, name)).toBe('DENY');
+        expect(await photoPayment(db, user, id)).toMatchObject({
+          paymentPhoto: { name, ownerId: id },
+        });
+        expect(await photoPayment(db, { ...user, id: ids.cashierB }, id)).toBeNull();
+        expect(await photoPayment(db, { ...user, isSupportSession: true }, id)).toBeNull();
+        expect(
+          (
+            await readReturnHistory(
+              db,
+              { branchId: ids.branch, organizationId: ids.org, actorId: ids.cashier },
+              saleId
+            )
+          ).tenders[0]?.paymentDetails
+        ).toBe('Photo attached');
+      });
+      await act(
+        ids.outsider,
+        async (_, db) => {
+          expect(
+            await photoPayment(db, { ...user, id: ids.outsider, organizationId: ids.otherOrg }, id)
+          ).toBeNull();
+        },
+        ids.otherOrg
+      );
+      await act(ids.manager, async (_, db) => {
+        const manager = { ...user, id: ids.manager };
+        expect(await savePaymentPhoto(db, manager, id, 'other-' + name)).toBe(true);
+        expect(await photoPayment(db, manager, id)).toMatchObject({
+          paymentPhoto: { name: 'other-' + name },
+        });
+        expect(await savePaymentPhoto(db, manager, id, null)).toBe(true);
+        expect(await photoPayment(db, manager, id)).toMatchObject({ paymentPhoto: null });
+        expect(
+          await db.uploadedFile.count({ where: { ownerId: id, activePaymentTenderId: null } })
+        ).toBe(2);
+      });
+    }
+  );
+
   it.each([
     { quantity: 5, opened: 0, packs: 1, left: 5 },
     { quantity: 23, opened: 0, packs: 3, left: 7 },

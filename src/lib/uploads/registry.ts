@@ -30,6 +30,7 @@ export const UPLOAD_OWNER_TYPES = [
   'PROJECT_FILE',
   'TASK_ATTACHMENT',
   'CONTRACT',
+  'PHARMACY_PAYMENT_PHOTO',
   ...SHARED_RECORD_TYPES,
 ] as const;
 
@@ -175,6 +176,9 @@ export async function canReadBoundUpload(
 ): Promise<boolean> {
   if (!binding.ownerId) return false;
   switch (binding.ownerType) {
+    case 'PHARMACY_PAYMENT_PHOTO':
+      // Only the payment endpoint can check current branch reach and the active pointer.
+      return false;
     case 'CLIENT_LOGO':
       return (
         isLogoImage(binding.name) &&

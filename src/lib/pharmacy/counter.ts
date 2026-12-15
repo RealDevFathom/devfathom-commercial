@@ -1169,7 +1169,10 @@ async function saleInScope(db: ScopedDb, scope: CounterScope, saleId: string) {
   const sale = await db.pharmacySale.findFirst({
     where: { id: saleId, organizationId: scope.organizationId, branchId: scope.branchId },
     include: {
-      tenders: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
+      tenders: {
+        include: { paymentPhoto: { select: { id: true } } },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      },
       lines: {
         orderBy: { createdAt: 'asc' },
         include: {

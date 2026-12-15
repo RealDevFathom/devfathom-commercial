@@ -74,6 +74,7 @@ export async function readPharmacyClose(
         confirmedById: true,
         provider: true,
         providerRef: true,
+        paymentPhoto: { select: { id: true } },
         approvalCode: true,
       },
     }),

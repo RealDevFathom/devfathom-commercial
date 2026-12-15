@@ -1,4 +1,5 @@
 'use client';
+import { CounterPaymentPhoto } from './counter-payment-photo';
 
 import { tenderTotalsSchema } from '@/lib/pharmacy/manual-payments';
 
@@ -506,6 +507,10 @@ function DayCloseForm({
                   {row.details.map((payment) => (
                     <li key={payment.id}>
                       {payment.label} · {formatMinor(payment.amountMinor)} {currency}
+                      <CounterPaymentPhoto
+                        onSaved={() => void preview.refetch()}
+                        tenderId={payment.id}
+                      />
                     </li>
                   ))}
                 </ul>

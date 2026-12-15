@@ -1111,7 +1111,8 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
               />
               <p id="bank-transfer-help" className="text-sm text-text-muted">
                 Enter the reference shown by the bank after confirming the transfer was received.
-                You are recorded as the person who confirmed this payment.
+                You are recorded as the person who confirmed this payment. You can add a photo to
+                the receipt before day close.
               </p>
             </div>
           ) : null}
@@ -1178,7 +1179,8 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
               />
               <p id="manual-card-help" className="text-sm text-text-muted">
                 Letters and digits only: 4–24 for the reference, 2–12 for the approval code. Never
-                enter the full card number. Slip details help settle disputes.
+                enter the full card number. Slip details help settle disputes. You can add a photo
+                of the slip to the receipt before day close.
               </p>
             </div>
           ) : null}

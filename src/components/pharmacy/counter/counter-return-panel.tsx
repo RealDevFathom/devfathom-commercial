@@ -1,4 +1,5 @@
 'use client';
+import { CounterPaymentPhoto } from './counter-payment-photo';
 
 import { CounterMultiReturn } from './counter-multi-return';
 import { useCounterApprovalCopy } from './counter-approval-copy';
@@ -1456,9 +1457,10 @@ export function ReturnForm({
             {data.tenders
               .filter((row) => row.paymentDetails)
               .map((row) => (
-                <p key={row.id}>
+                <div key={row.id}>
                   {row.type} · {formatMinor(row.amountMinor)} · {row.paymentDetails}
-                </p>
+                  <CounterPaymentPhoto onSaved={() => void history.refetch()} tenderId={row.id} />
+                </div>
               ))}
             {data.returns.length === 0 && <p>No returns recorded.</p>}
             {data.returns.map((row) => (

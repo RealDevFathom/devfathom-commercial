@@ -1,4 +1,5 @@
 'use client';
+import { CounterPaymentPhoto } from './counter-payment-photo';
 import { ReceiptPaperPreview } from '../receipt-paper-preview';
 import { receiptTierLines } from '@/lib/pharmacy/counter-receipt';
 
@@ -681,7 +682,7 @@ export function CounterReceiptView({
           <div className="space-y-1 border-t border-border-subtle pt-3">
             <p className="text-text-muted">{strings.tenders}</p>
             {receipt.tenders.map((tender) => (
-              <div key={tender.tenderId} className="flex justify-between gap-3">
+              <div key={tender.tenderId} className="flex flex-wrap justify-between gap-3">
                 <span className="text-text-strong">
                   {Object.hasOwn(strings.tenderName, tender.type)
                     ? strings.tenderName[tender.type]
@@ -692,6 +693,9 @@ export function CounterReceiptView({
                 <span className="tabular-nums text-text-strong">
                   {formatMinor(tender.amountMinor, locale)}
                 </span>
+                {tender.paymentDetails && (
+                  <CounterPaymentPhoto onSaved={onRetry} tenderId={tender.tenderId} />
+                )}
               </div>
             ))}
           </div>
