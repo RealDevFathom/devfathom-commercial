@@ -6,7 +6,12 @@ import { Prisma } from '@/generated/prisma/client';
 import { can } from '@/lib/abac';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
-import { blockReasonFor, planAllocation, PharmacyInventoryError } from './inventory';
+import {
+  blockReasonFor,
+  planAllocation,
+  PharmacyInventoryError,
+  type AllocationScope,
+} from './inventory';
 import { priceFromLot } from './medicine';
 import { PREPAID_PROVIDER } from './prepaid-tiers';
 import { currentPharmacyBusinessDate } from './business-day-clock';
@@ -168,7 +173,7 @@ export async function listStorefrontCatalog(
       WHERE balance."organizationId" = ${scope.organizationId}
         AND balance."branchId" = ${scope.branchId}
         AND balance."disposition" = 'AVAILABLE'
-        AND lot."receivedAt" IS NOT NULL
+        AND lot."receivedAt" <= CURRENT_TIMESTAMP
         AND batch."state" = 'ACTIVE'
         -- DEV-853: an unrecorded expiry is never treated as expired.
         AND (batch."expiresAt" IS NULL OR batch."expiresAt" > CURRENT_TIMESTAMP)
@@ -300,10 +305,16 @@ export async function reservationCandidates(
   return readCandidateRows(db, scope, [medicineId], [packLevelId]);
 }
 
-/** The lot whose pack size and price an order line takes: the first with stock, in FEFO order. */
-function firstOrderableLot(candidates: readonly ReservationCandidate[], packLevelId: string) {
+/** A blocked lot must never set the pack size or price, even if it still has a balance.
+ * Candidates are already in first-expiry, first-out order. */
+export function firstOrderableLot(
+  candidates: readonly ReservationCandidate[],
+  packLevelId: string,
+  scope: AllocationScope
+) {
   return candidates.find(
-    (candidate) => candidate.packLevelId === packLevelId && candidate.availableUnits > 0
+    (candidate) =>
+      candidate.packLevelId === packLevelId && blockReasonFor(candidate, scope) === null
   );
 }
 
@@ -333,10 +344,10 @@ async function reservableFromCandidates(
   candidates: readonly ReservationCandidate[],
   levels?: readonly SaleLineLevel[]
 ): Promise<{ units: number; packs: number }> {
-  const firstLot = firstOrderableLot(candidates, packLevelId);
+  const at = new Date();
+  const firstLot = firstOrderableLot(candidates, packLevelId, { ...scope, at });
   const size = Number(firstLot?.unitsPerPack);
   if (!firstLot || !Number.isSafeInteger(size) || size <= 0) return { units: 0, packs: 0 };
-  const at = new Date();
   const sized = await saleLineBuckets(
     db,
     scope,
@@ -647,7 +658,10 @@ export async function placeCustomerOrder(
       inputLine.medicineId,
       inputLine.packLevelId
     );
-    const firstLot = firstOrderableLot(candidates, inputLine.packLevelId);
+    const firstLot = firstOrderableLot(candidates, inputLine.packLevelId, {
+      ...scope,
+      at: new Date(),
+    });
     if (!firstLot) throw new PharmacyCustomerOrderError('INSUFFICIENT_STOCK');
     const canonicalUnitsPerSaleUnit = Number(firstLot.unitsPerPack);
     if (!Number.isSafeInteger(canonicalUnitsPerSaleUnit) || canonicalUnitsPerSaleUnit <= 0) {
