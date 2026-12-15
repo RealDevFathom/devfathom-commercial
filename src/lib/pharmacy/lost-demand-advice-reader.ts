@@ -351,6 +351,11 @@ export async function readLostDemandAdvice(
       organizationId: scope.organizationId,
       branchId: scope.branchId,
       createdAt: { gte: since, lte: now },
+      // Keep historical rows for audit. Unconfirmed search misses are not demand.
+      NOT: {
+        outcome: 'UNKNOWN',
+        inventoryRuleSnapshot: { equals: { source: 'COUNTER_NO_MATCH_AUTOMATIC' } },
+      },
     },
     orderBy: { createdAt: 'desc' },
     take: MAX_EVENTS + 1,

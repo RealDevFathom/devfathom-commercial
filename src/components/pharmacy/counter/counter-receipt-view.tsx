@@ -25,6 +25,7 @@ import {
   formatMinor,
   formatReceiptDate,
   formatReceiptIssuedAt,
+  missingReceiptPaymentDetails,
   receiptCashReceived,
   receiptPromotionLabel,
   receiptTitle,
@@ -685,6 +686,8 @@ export function CounterReceiptView({
                   {Object.hasOwn(strings.tenderName, tender.type)
                     ? strings.tenderName[tender.type]
                     : tenderTypeLabel(tender.type)}
+                  {tender.paymentDetails &&
+                    ` · ${missingReceiptPaymentDetails(tender.type, tender.paymentDetails, locale) ?? tender.paymentDetails}`}
                 </span>
                 <span className="tabular-nums text-text-strong">
                   {formatMinor(tender.amountMinor, locale)}
