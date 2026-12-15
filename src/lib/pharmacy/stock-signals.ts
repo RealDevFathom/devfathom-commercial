@@ -44,7 +44,12 @@ export type StockSignalConfidence = 'EXACT' | 'PARTIAL';
 export type StockSignalStatus =
   'OPEN' | 'ACKNOWLEDGED' | 'SNOOZED' | 'DISMISSED' | 'CLOSED' | 'STALE';
 
-import { daysUntilExpiry, isNearExpiry } from './near-expiry-alerts';
+import {
+  daysUntilExpiry,
+  isNearExpiry,
+  nearExpiryAlertBand,
+  NEAR_EXPIRY_WINDOW_DAYS,
+} from './near-expiry-alerts';
 
 const DAY_MS = 86_400_000;
 
@@ -154,7 +159,7 @@ export type DraftSignal = {
 };
 
 export const DEFAULT_SIGNAL_POLICY: SignalPolicy = {
-  nearExpiryDays: 90,
+  nearExpiryDays: NEAR_EXPIRY_WINDOW_DAYS,
   returnWindowDays: 30,
   freshnessSeconds: 6 * 60 * 60,
   dataWindowDays: 90,
@@ -466,6 +471,9 @@ export function evaluateStockSignals(
       isNearExpiry(expiresAt, at, facts.timeZone, policy.nearExpiryDays)
     ) {
       const days = daysUntilExpiry(expiresAt, at, facts.timeZone);
+      const band = nearExpiryAlertBand(days);
+      const windowNote =
+        band === policy.nearExpiryDays ? '' : ` (${policy.nearExpiryDays}-day window)`;
       signals.push(
         build(context, {
           kind: 'NEAR_EXPIRY',
@@ -477,7 +485,9 @@ export function evaluateStockSignals(
           neededUnits: 0,
           onHandUnits: held,
           inboundUnits: 0,
-          explanation: `${held} units expire in ${days} days, inside the ${policy.nearExpiryDays}-day near-expiry window.`,
+          explanation: band
+            ? `${held} units expire in ${days} days. ${band}-day near-expiry alert${windowNote}.`
+            : `${held} units expire in ${days} days, inside the ${policy.nearExpiryDays}-day near-expiry window.`,
         })
       );
     }
