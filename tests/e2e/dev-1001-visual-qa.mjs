@@ -680,6 +680,12 @@ async function chooseBranch(page, trigger) {
   await page.getByRole('listbox').locator('[role="option"][data-value="branch-a"]').click();
 }
 
+// Resolve the browser's accessible name. Visible option text alone can hide a missing label.
+async function expectNamedField(page, name) {
+  const field = page.getByRole('combobox', { name, exact: true });
+  await field.waitFor({ state: 'visible', timeout: 3000 });
+}
+
 async function prepareScreen(page, screen) {
   if (screen === 'pharmacy-orders') {
     await page.getByRole('button', { name: 'Add', exact: true }).first().click();
@@ -786,6 +792,9 @@ async function prepareScreen(page, screen) {
       assert.ok(await lastTab.evaluate((tab) => tab === document.activeElement));
       await page.keyboard.press('Enter');
       await page.getByRole('tab', { name: 'Resignations', selected: true }).waitFor();
+      await list.getByRole('tab', { name: 'Leave', exact: true }).click();
+      await page.getByRole('button', { name: 'Request Leave', exact: true }).click();
+      await expectNamedField(page, 'Type');
     }
     await page.getByRole('tab', { name: 'Balances', exact: true }).click();
   }
@@ -817,4 +826,16 @@ async function prepareScreen(page, screen) {
       .click();
   if (screen === 'hotel-meal-plans')
     await page.getByRole('checkbox', { name: 'Breakfast', exact: true }).check();
+  if (phase === 'after') {
+    const expectedNames = {
+      'workspace-audit': ['Category', 'Operation', 'Source', 'Outcome'],
+      'workspace-chat': ['Type'],
+      'workspace-clients': ['Status'],
+      'workspace-email': ['From'],
+      'workspace-hr': ['Member', 'Year'],
+      'workspace-notes': ['Note visibility'],
+      'workspace-reviews': ['Subject', 'Reviewer'],
+    };
+    for (const name of expectedNames[screen] ?? []) await expectNamedField(page, name);
+  }
 }
