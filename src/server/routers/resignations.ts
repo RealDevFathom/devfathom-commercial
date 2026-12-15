@@ -8,6 +8,7 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { guardPharmacyAccessChanges } from '@/lib/team/pharmacy-access-guard';
 import { rethrowAccessChange } from '@/lib/team/member-sub-role-edit';
 import { appUrl, templates } from '@/lib/email';
+import { bindSideEffects, trackSideEffect } from '@/lib/side-effects/scope';
 import { notify } from '@/lib/notifications';
 
 // Display-ready date label for emails (e.g. "June 30, 2026").
@@ -28,15 +29,14 @@ export const resignationsRouter = router({
         lastWorkingDay: true,
         reviewedAt: true,
         createdAt: true,
+        updatedAt: true,
         reviewedBy: { select: { name: true } },
       },
       orderBy: { createdAt: 'desc' },
     });
   }),
 
-  // Submit a resignation. One pending request at a time; on success, HR + admins
-  // are notified (in-app + email). Notification/email failures are best-effort
-  // and never roll back the created resignation.
+  // Submit one pending notice per member and notify people who can read the queue.
   submit: capabilityProcedure('resignation:request')
     .input(
       z.object({
@@ -45,43 +45,60 @@ export const resignationsRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const existingPending = await ctx.db.resignation.findFirst({
-        where: { userId: ctx.session.user.id, status: 'PENDING' },
-        select: { id: true },
-      });
-      if (existingPending) {
-        throw new TRPCError({
-          code: 'CONFLICT',
-          message: 'You already have a pending resignation.',
+      const userId = ctx.session.user.id;
+      const organizationId = ctx.entitlements.organizationId;
+      const resignation = await ctx.db.$transaction(async (tx) => {
+        const lockKey = `resignation:${organizationId}:${userId}`;
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+        const pending = await tx.resignation.findFirst({
+          where: { organizationId, userId, status: 'PENDING' },
+          select: { id: true },
         });
-      }
-
-      const resignation = await ctx.db.resignation.create({
-        data: {
-          userId: ctx.session.user.id,
-          reason: input.reason,
-          proposedLastDay: input.proposedLastDay,
-        },
+        if (pending) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'You already have a pending resignation.',
+          });
+        }
+        return tx.resignation.create({ data: { organizationId, userId, ...input } });
       });
 
       // Best-effort: alert the people who can review it. Never fail the mutation
       // if reviewer lookup / notification dispatch hiccups — the resignation is
       // already recorded.
       try {
-        const reviewers = await ctx.db.user.findMany({
-          where: {
-            role: { in: ['ADMIN', 'HR'] },
-            status: { not: 'INACTIVE' },
-            id: { not: ctx.session.user.id },
-          },
-          select: { id: true },
-        });
-        const employeeName = ctx.session.user.name ?? 'A team member';
-        const proposedLastDayLabel = dateLabel(resignation.proposedLastDay);
-        notify(
-          ctx.db,
-          reviewers.map((r) => r.id),
-          {
+        await ctx.db.$transaction(async (tx) => {
+          const queueGrant = {
+            effect: 'ALLOW' as const,
+            capability: { in: ['resignation:readAll', 'resignation:*', '*'] },
+          };
+          const candidates = await tx.user.findMany({
+            where: {
+              organizationId,
+              id: { not: userId },
+              status: { in: ['ACTIVE', 'ON_LEAVE'] },
+              OR: [
+                { role: { in: ['ADMIN', 'HR'] } },
+                { permissionOverrides: { some: queueGrant } },
+                { organizationRole: { permissions: { some: queueGrant } } },
+              ],
+            },
+            select: { id: true, role: true, status: true, department: true },
+          });
+          const reviewers: string[] = [];
+          for (const candidate of candidates) {
+            if (
+              await can(subjectFromSession(candidate), 'resignation:readAll', undefined, {
+                source: 'TRPC',
+                db: tx,
+              })
+            ) {
+              reviewers.push(candidate.id);
+            }
+          }
+          const employeeName = ctx.session.user.name ?? 'A team member';
+          const proposedLastDayLabel = dateLabel(resignation.proposedLastDay);
+          notify(tx as unknown as ScopedDb, reviewers, {
             type: 'resignation_submitted',
             title: 'Resignation submitted',
             message: `${employeeName} submitted a resignation (proposed last day ${proposedLastDayLabel}).`,
@@ -94,37 +111,68 @@ export const resignationsRouter = router({
                 proposedLastDayLabel,
                 reviewUrl: `${appUrl()}/hr`,
               }),
-          }
-        );
+          });
+        });
       } catch (err) {
         console.error('[resignations.submit] reviewer notification failed', err);
       }
 
+      annotateAudit(ctx, {
+        targetType: 'Resignation',
+        targetId: resignation.id,
+        targetLabel: ctx.session.user.name,
+        description: 'Submitted a resignation',
+      });
       return resignation;
     }),
 
   // Withdraw your own still-pending resignation.
   withdraw: protectedProcedure
-    .input(z.object({ id: z.string() }))
-    .mutation(async ({ ctx, input }) => {
-      const resignation = await ctx.db.resignation.findUnique({ where: { id: input.id } });
-      if (!resignation) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Resignation not found.' });
-      }
-      if (resignation.userId !== ctx.session.user.id) {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'This is not your resignation.' });
-      }
-      if (resignation.status !== 'PENDING') {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'Only a pending resignation can be withdrawn.',
+    .input(z.object({ id: z.string(), expectedUpdatedAt: z.date().optional() }))
+    .mutation(({ ctx, input }) =>
+      ctx.db.$transaction(async (tx) => {
+        const where = {
+          id: input.id,
+          organizationId: ctx.entitlements.organizationId,
+          userId: ctx.session.user.id,
+        };
+        const owned = await tx.resignation.findFirst({
+          where,
+          select: { status: true, updatedAt: true },
         });
-      }
-      return ctx.db.resignation.update({
-        where: { id: input.id },
-        data: { status: 'WITHDRAWN' },
-      });
-    }),
+        if (!owned) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Resignation not found.' });
+        }
+        if (owned.status !== 'PENDING') {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'Only a pending resignation can be withdrawn.',
+          });
+        }
+        const [withdrawn] = await tx.resignation.updateManyAndReturn({
+          where: {
+            ...where,
+            status: 'PENDING',
+            updatedAt: input.expectedUpdatedAt ?? owned.updatedAt,
+          },
+          data: { status: 'WITHDRAWN' },
+        });
+        if (!withdrawn) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'This resignation has changed. Refresh and try again.',
+          });
+        }
+        annotateAudit(ctx, {
+          targetType: 'Resignation',
+          targetId: withdrawn.id,
+          targetLabel: ctx.session.user.name,
+          description: 'Withdrew a resignation',
+          changes: { status: { before: 'PENDING', after: 'WITHDRAWN' } },
+        });
+        return withdrawn;
+      })
+    ),
 
   // Company-wide resignation queue (HR / admin), optionally filtered by status.
   listAll: capabilityProcedure('resignation:readAll')
@@ -156,8 +204,8 @@ export const resignationsRouter = router({
     }),
 
   // Approve or decline a resignation. Resource-level authorization (PENDING, not
-  // your own, HR may not review an admin's) is enforced via the ABAC engine. Does
-  // NOT deactivate the account — offboarding happens separately on the last day.
+  // your own, HR may not review an admin's) is enforced via the ABAC engine. An already-due
+  // approval deactivates the account in the decision transaction.
   review: hrProcedure
     .meta(refuseSupportSession)
     .input(
@@ -237,6 +285,32 @@ export const resignationsRouter = router({
           where: { id: input.id, organizationId },
         });
 
+        // Plan delivery while the employee still has access. The outbox and account
+        // change commit together, so a refused deactivation cannot send a decision.
+        const scoped = tx as unknown as ScopedDb;
+        const queued = bindSideEffects(async (scope) => {
+          notify(scoped, [resignation.userId], {
+            type: 'resignation_status',
+            title: `Resignation ${approved ? 'approved' : 'declined'}`,
+            message: `Your resignation has been ${approved ? 'approved' : 'declined'}.`,
+            entityType: 'Resignation',
+            entityId: decided.id,
+            email: (r) =>
+              templates.resignationDecision({
+                recipientName: r.name,
+                decision: input.decision,
+                lastWorkingDayLabel: decided.lastWorkingDay
+                  ? dateLabel(decided.lastWorkingDay)
+                  : undefined,
+                reviewNote: decided.reviewNote ?? undefined,
+                url: appUrl(),
+              }),
+          });
+          await scope.flush();
+        });
+        trackSideEffect(queued);
+        await queued;
+
         // IMP-HR-02: off-boarding automation. Keep deactivation atomic with the
         // winning decision so a failed off-boarding cannot leave a partial review.
         if (approved && decided.lastWorkingDay && decided.lastWorkingDay <= new Date()) {
@@ -246,7 +320,6 @@ export const resignationsRouter = router({
               data: { status: 'INACTIVE' },
             });
           };
-          const scoped = tx as unknown as ScopedDb;
           if (ctx.entitlements.vertical !== 'PHARMACY') await deactivate();
           else {
             // DEV-959B: in a pharmacy, off-boarding passes the access guard, so it never
@@ -284,29 +357,6 @@ export const resignationsRouter = router({
         description: `${approved ? 'Approved' : 'Declined'} resignation for ${resignation.user.name}`,
         changes: { status: { before: resignation.status, after: input.decision } },
       });
-
-      // Best-effort: let the employee know the outcome (in-app + email).
-      try {
-        notify(ctx.db, [resignation.userId], {
-          type: 'resignation_status',
-          title: `Resignation ${approved ? 'approved' : 'declined'}`,
-          message: `Your resignation has been ${approved ? 'approved' : 'declined'}.`,
-          entityType: 'Resignation',
-          entityId: updated.id,
-          email: (r) =>
-            templates.resignationDecision({
-              recipientName: r.name,
-              decision: input.decision,
-              lastWorkingDayLabel: updated.lastWorkingDay
-                ? dateLabel(updated.lastWorkingDay)
-                : undefined,
-              reviewNote: updated.reviewNote ?? undefined,
-              url: appUrl(),
-            }),
-        });
-      } catch (err) {
-        console.error('[resignations.review] decision notification failed', err);
-      }
 
       return updated;
     }),
