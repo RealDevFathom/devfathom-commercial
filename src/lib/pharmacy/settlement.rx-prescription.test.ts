@@ -47,7 +47,11 @@ function rxLine(prescriptionLineId: string | null) {
 function saleDb(line = rxLine(null)) {
   return {
     // No pharmacist has signed the RX-03 review of this sale line.
-    pharmacyPharmacistReviewDecision: { findFirst: vi.fn().mockResolvedValue(null) },
+    pharmacyPharmacistReviewDecision: {
+      findFirst: vi.fn().mockResolvedValue(null),
+      // DEV-1071: no refusal holds the prescription line on another bill.
+      findMany: vi.fn().mockResolvedValue([]),
+    },
     $executeRaw: vi.fn().mockResolvedValue(1),
     $queryRaw: vi.fn().mockResolvedValue([]),
     pharmacyDailyClose: { findFirst: vi.fn().mockResolvedValue(null) },
