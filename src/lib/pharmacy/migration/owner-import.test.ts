@@ -177,6 +177,29 @@ describe('owner opening import dry run', () => {
       printedMrpMinor: 0,
     });
   });
+  it('explains the single-unit range when a quantity is too large', async () => {
+    const preview = await previewOwnerImport(
+      scoped(),
+      scope,
+      input('SRC-1,00123,B1,2099-06,25,1,2147483648,10,')
+    );
+    expect(preview.canCommit).toBe(false);
+    expect(preview.lines[0]!.errors).toContain(
+      'Enter both quantities in single units. Use whole numbers from 0 to 2147483647.'
+    );
+  });
+  it('explains when valid rows together exceed the import limit', async () => {
+    const preview = await previewOwnerImport(
+      scoped(),
+      scope,
+      input('SRC-1,00123,B1,2099-06,25,0,2147483647,2147483647,\nSRC-2,00123,B2,2099-06,25,0,1,1,')
+    );
+    expect(preview.canCommit).toBe(false);
+    expect(preview.totalUnits).toBe(2147483648);
+    expect(preview.blockers).toContain(
+      'The total quantity or stock value exceeds the import limit. Ask support for help importing this stock.'
+    );
+  });
   it.each(['2.70', '10.50'])(
     'warns about cost %s without blocking legitimate historical stock',
     async (cost) => {
@@ -188,6 +211,9 @@ describe('owner opening import dry run', () => {
       expect(preview.canCommit).toBe(true);
       expect(preview.lines[0]!.errors).toEqual([]);
       expect(preview.lines[0]!.warnings.join(' ')).toContain('Cost per tablet/unit');
+      expect(preview.lines[0]!.warnings.join(' ')).toContain(
+        'the cost of one unit and the printed MRP of the whole pack'
+      );
       expect(preview.totalUnits).toBe(10);
       expect(preview.totalValueMinor).toBe(cost === '2.70' ? '2700' : '10500');
     }
