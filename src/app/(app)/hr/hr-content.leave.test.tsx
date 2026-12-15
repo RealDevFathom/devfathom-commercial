@@ -1,3 +1,4 @@
+import { selectFieldControl } from '@/lib/testing/select-field';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -21,6 +22,9 @@ vi.mock('@/lib/trpc', () => ({
   trpc: {
     useUtils: () => ({}),
     team: {
+      getRoster: { useQuery: () => ({ data: [{ id: 'reviewer', name: 'Reviewer' }] }) },
+      getLeaveBalances: { useQuery: () => ({ isLoading: true }) },
+      setLeaveBalance: { useMutation: () => ({}) },
       getHrOverview: { useQuery: () => ({ data: undefined, isLoading: true }) },
       getLeaveRequests: { useQuery: state.query },
       updateLeaveStatus: { useMutation: () => ({}) },
@@ -60,6 +64,22 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('HR leave listing', () => {
+  it('connects the leave type label to its dropdown', () => {
+    openLeave();
+    fireEvent.click(screen.getByRole('button', { name: 'Request Leave' }));
+    const type = screen.getByRole('combobox', { name: 'Type' });
+    expect(selectFieldControl(type)).toBe(screen.getByLabelText('Type', { selector: 'select' }));
+  });
+
+  it('connects the balance filters to their own visible labels', () => {
+    render(<HRContent />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Balances' }));
+    for (const name of ['Member', 'Year']) {
+      const filter = screen.getByRole('combobox', { name });
+      expect(selectFieldControl(filter)).toBe(screen.getByLabelText(name, { selector: 'select' }));
+    }
+  });
+
   it('loads the queue as HR without adding approval actions', () => {
     openLeave();
     expect(state.query).toHaveBeenCalledWith(undefined, expect.objectContaining({ enabled: true }));

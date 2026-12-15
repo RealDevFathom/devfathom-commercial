@@ -2,7 +2,7 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import {
   Mail,
@@ -568,6 +568,7 @@ function ComposeDialog({
   onOpenChange: (v: boolean) => void;
   mailboxes: { id: string; emailAddress: string }[];
 }) {
+  const fromSelectId = useId();
   const [from, setFrom] = useState(mailboxes[0]?.id ?? '');
   const [to, setTo] = useState('');
   const [cc, setCc] = useState('');
@@ -594,8 +595,14 @@ function ComposeDialog({
         </DialogHeader>
         <div className="space-y-3">
           <div>
-            <label className="mb-1 block text-xs font-medium text-muted-foreground">From</label>
+            <label
+              htmlFor={fromSelectId}
+              className="mb-1 block text-xs font-medium text-muted-foreground"
+            >
+              From
+            </label>
             <StudioSelect
+              id={fromSelectId}
               value={from}
               onChange={(e) => setFrom(e.target.value)}
               className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
