@@ -152,21 +152,9 @@ function vercelConfiguration() {
   return configuration;
 }
 
-/**
- * The two Vercel API groups the jobs call, loaded from their own entry points.
- * DEV-963: the package root declares every Vercel API (about 500 declaration
- * files) for the type check. `new Vercel(options).deployments` is exactly
- * `new Deployments(options)`, and likewise for `projects`.
- */
 async function vercelClient(bearerToken: string) {
-  const [{ Deployments }, { Projects }] = await Promise.all([
-    import('@vercel/sdk/sdk/deployments.js'),
-    import('@vercel/sdk/sdk/projects.js'),
-  ]);
-  return {
-    deployments: new Deployments({ bearerToken }),
-    projects: new Projects({ bearerToken }),
-  };
+  const { createVercelJobClient } = await import('./vercel-job-client');
+  return createVercelJobClient({ bearerToken });
 }
 
 // Vercel's reduced deployment view includes the state and ID but omits the host.
