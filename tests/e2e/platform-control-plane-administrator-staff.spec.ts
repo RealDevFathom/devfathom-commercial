@@ -10,6 +10,7 @@ import {
   platformMutationHeaders,
   withAdminDatabase,
 } from './fixtures/platform-control-plane';
+import { completeRestaurantApprovalSetup } from './fixtures/restaurant-approval-setup';
 import { moduleDefinitionForKey } from '@/lib/module-catalog';
 import { RESTAURANT_JOB_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
 
@@ -26,6 +27,8 @@ import { RESTAURANT_JOB_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
  * depends on nor disturbs the other file's fixture whichever order they run in.
  */
 test.describe.configure({ mode: 'serial' });
+// The approval setup screen contains a key and recovery codes.
+test.use({ trace: 'off', video: 'off', screenshot: 'off' });
 test.skip(
   !controlPlaneEnvironmentAvailable(),
   'Requires a fresh test/e2e PostgreSQL database, restricted DATABASE_URL, admin setup URL, and seeded platform admin email/password.'
@@ -44,6 +47,15 @@ const tenant = {
 const sharedBaseUrl = process.env.PLAYWRIGHT_SHARED_BASE_URL;
 
 test.beforeAll(async () => {
+  const runtime = new URL(process.env.DATABASE_URL!);
+  const admin = new URL(process.env.PLAYWRIGHT_DATABASE_ADMIN_URL!);
+  if (
+    !['localhost', '127.0.0.1', '[::1]'].includes(runtime.hostname) ||
+    runtime.host !== admin.host ||
+    !/^http:\/\/www\.localhost:\d+$/.test(sharedBaseUrl ?? '')
+  ) {
+    throw new Error('Administrator enrollment requires the local shared host and database.');
+  }
   await ensureControlPlaneCatalog();
 });
 
@@ -340,7 +352,17 @@ test('the administrator SuperAdmin creates is provisioned a staff profile and is
     }
   });
 
-  await signInProvisionedTenant(page, sharedBaseUrl!, tenant, /\/restaurant\/orders(?:[/?]|$)/);
+  const password = await signInProvisionedTenant(
+    page,
+    sharedBaseUrl!,
+    tenant,
+    /\/approval-authenticator-setup(?:\?|$)/
+  );
+  await completeRestaurantApprovalSetup(page, sharedBaseUrl!, password);
+  // Completing enrollment opens the dashboard without the sign-in landing redirect.
+  await expect(page).toHaveURL(`${sharedBaseUrl}/dashboard`);
+  await page.getByRole('main').getByRole('link', { name: 'Orders', exact: true }).click();
+  await expect(page).toHaveURL(`${sharedBaseUrl}/restaurant/orders`);
 
   // The topbar bell is what issues the poll. Poll the responses the listener
   // above already collected rather than `waitForResponse`: the query fires on
