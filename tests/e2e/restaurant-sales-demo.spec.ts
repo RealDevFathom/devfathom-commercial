@@ -313,7 +313,10 @@ async function settleSplitCardBills(page: Page, orderNumber: number) {
   const checkout = page.getByRole('dialog', { name: 'Collect payment' });
   await expect(checkout).toBeVisible();
   await checkout.getByRole('button', { name: 'Split bill' }).click();
-  await page.getByLabel('Split method').selectOption('FRACTIONAL');
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Split method', exact: true }),
+    'FRACTIONAL'
+  );
   await page.getByLabel('Fractional weights').fill('1,1');
   await page.getByRole('button', { name: 'Create split bills' }).click();
   await expect(checkout.getByText('FRACTIONAL')).toHaveCount(2);
@@ -326,7 +329,10 @@ async function settleSplitCardBills(page: Page, orderNumber: number) {
       .first()
       .locator('xpath=ancestor::*[@data-slot="section-card"][1]');
     await expect(bill.getByText('OPEN', { exact: true })).toBeVisible();
-    await bill.getByLabel('Tender type').selectOption('CARD');
+    await chooseSelectField(
+      bill.getByRole('combobox', { name: 'Tender type', exact: true }),
+      'CARD'
+    );
     const amount = bill.getByLabel('Amount');
     const value = await bill
       .locator('dt', { hasText: /^Bill total$/ })
@@ -372,7 +378,10 @@ async function refundCardTender(page: Page, orderNumber: number, cardAmount: str
 
   const dialog = page.getByRole('dialog', { name: 'Refund settled payment' });
   await expect(dialog).toBeVisible();
-  await dialog.getByLabel('Settled receipt').selectOption(tender.tenderId);
+  await chooseSelectField(
+    dialog.getByRole('combobox', { name: 'Settled receipt', exact: true }),
+    tender.tenderId
+  );
   await dialog.getByLabel('Refund amount').fill(Math.min(1, Number(cardAmount)).toFixed(2));
   await dialog.getByLabel('Reason').fill(REFUND_REASON);
   const demoApprover = dialog.getByRole('combobox', {
