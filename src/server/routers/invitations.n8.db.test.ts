@@ -51,7 +51,12 @@ describe.skipIf(!databaseUrl)('N8 invitation acceptance', () => {
   const issuer = () => `${organizationId}_issuer`;
   const invitee = () => `${organizationId}_invitee`;
 
-  beforeEach(async () => {
+  beforeEach(async ({ onTestFinished }) => {
+    // Exercise host resolution even when the test runner has no deployment domain.
+    vi.stubEnv('PLATFORM_BASE_DOMAIN', 'localhost');
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     const client = new pg.Client({ connectionString: databaseUrl });
     await client.connect();
     try {

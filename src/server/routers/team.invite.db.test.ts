@@ -104,7 +104,12 @@ describe.skipIf(!databaseUrl)('team invitations against PostgreSQL', () => {
     await client.query("SELECT set_config('app.is_platform_admin', 'true', false)");
   });
 
-  beforeEach(async () => {
+  beforeEach(async ({ onTestFinished }) => {
+    // Exercise host resolution even when the test runner has no deployment domain.
+    vi.stubEnv('PLATFORM_BASE_DOMAIN', 'localhost');
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     organizationId = `invite_${suffix}_${organizations.length}`;
     organizations.push(organizationId);
     await client.query(
