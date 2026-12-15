@@ -47,6 +47,8 @@ import { MarketingSummary } from './marketing-summary';
 import { ObservedDemand } from './observed-demand';
 import { plainReportPermission, plainReportSource } from '@/lib/pharmacy/report-labels';
 import { StaffingSuggestions } from './staffing-suggestions';
+import { expiryAdviceTotals } from '@/lib/pharmacy/report-csv';
+import { ReportExportLink } from './report-export-link';
 import { ReportCsvButton } from './report-csv-button';
 import { VisualReportHeader } from './visual-report-header';
 import { VisualReports } from './visual-reports';
@@ -604,6 +606,9 @@ export default async function PharmacyReportsPage({
     copy.set('authentication', failed ? 'error' : 'saved');
     redirect(`/pharmacy/reports?${copy.toString()}`);
   }
+  const canExport = reportAccess?.granted && catalog.permissions.financial;
+  const exportFilters = { branch, from, to, supplier, ingredient, batch };
+  const expiryTotals = expiryAdvice?.length ? expiryAdviceTotals(expiryAdvice) : null;
   const metrics = result?.metrics;
   // DEV-733: abnormal refund ratio / cash variance get an amber review flag (label + text, not
   // colour alone); a variance with no final close is shown as unavailable, never as 0.00.
@@ -657,26 +662,6 @@ export default async function PharmacyReportsPage({
           // header's action slot as Studio controls rather than as bare links.
           <nav aria-label={screenCopy.reports.subReports} className="flex flex-wrap gap-2">
             {result ? <ReportPrintButton /> : null}
-            {result ? (
-              <ReportCsvButton
-                rows={cards.map((card) => ({ label: card.label, figure: String(card.figure) }))}
-                context={{
-                  Branch: branch
-                    ? (branchResult.branches.find((item) => item.id === branch)?.name ?? branch)
-                    : 'All available branches',
-                  From: from,
-                  To: to,
-                  Supplier: supplier
-                    ? (suppliers?.find((item) => item.id === supplier)?.name ?? supplier)
-                    : 'All suppliers',
-                  'Ingredient ID': ingredient ?? 'All ingredients',
-                  'Batch ID': batch ?? 'All batches',
-                }}
-                filename={`pharmacy-report-${from}-to-${to}${
-                  supplier || ingredient || batch ? '-filtered' : ''
-                }.csv`}
-              />
-            ) : null}
             <Link
               href={`/pharmacy/reports/replenishment${branch ? `?${new URLSearchParams({ branch })}` : ''}`}
               className={buttonVariants({ variant: 'outline', size: 'lg' })}
@@ -836,6 +821,34 @@ export default async function PharmacyReportsPage({
       </SectionCard>
       {result ? (
         <SectionCard
+          actions={
+            canExport ? (
+              <ReportExportLink
+                report="period-summary"
+                table="selected period summary"
+                {...exportFilters}
+              />
+            ) : (
+              <ReportCsvButton
+                rows={cards.map((card) => ({ label: card.label, figure: String(card.figure) }))}
+                context={{
+                  Branch: branch
+                    ? (branchResult.branches.find((item) => item.id === branch)?.name ?? branch)
+                    : 'All available branches',
+                  From: from,
+                  To: to,
+                  Supplier: supplier
+                    ? (suppliers?.find((item) => item.id === supplier)?.name ?? supplier)
+                    : 'All suppliers',
+                  'Ingredient ID': ingredient ?? 'All ingredients',
+                  'Batch ID': batch ?? 'All batches',
+                }}
+                filename={`pharmacy-report-${from}-to-${to}${
+                  supplier || ingredient || batch ? '-filtered' : ''
+                }.csv`}
+              />
+            )
+          }
           eyebrow={screenCopy.reports.ownerCommandCentre}
           title={screenCopy.reports.selectedPeriodAtAGlance}
           titleLevel={2}
@@ -1020,6 +1033,15 @@ export default async function PharmacyReportsPage({
           ) : null}
           {expiryAdvice ? (
             <SectionCard
+              actions={
+                expiryTotals && canExport && catalog.permissions.owner ? (
+                  <ReportExportLink
+                    report="expiry"
+                    table="expiry and supplier-return advisor"
+                    {...exportFilters}
+                  />
+                ) : undefined
+              }
               eyebrow={screenCopy.reports.advisoryOnly}
               id="expiry-advisor"
               title={screenCopy.reports.expiryAndSupplierReturnAdvisor}
@@ -1121,6 +1143,21 @@ export default async function PharmacyReportsPage({
                   {screenCopy.reports.noFutureExpiryLotsWithAvailableStockMatch}
                 </p>
               )}
+              {expiryTotals ? (
+                <dl
+                  aria-label="Expiry advisor totals"
+                  className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm text-text-muted tabular-nums"
+                >
+                  <div>
+                    <dt className="inline font-semibold text-text-body">Total on hand </dt>
+                    <dd className="inline">{expiryTotals.onHandUnits} units</dd>
+                  </div>
+                  <div>
+                    <dt className="inline font-semibold text-text-body">Total value at risk </dt>
+                    <dd className="inline">{money(expiryTotals.valueAtRiskMinor)}</dd>
+                  </div>
+                </dl>
+              ) : null}
             </SectionCard>
           ) : expiryAdviceError ? (
             <SectionCard

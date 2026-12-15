@@ -17,6 +17,10 @@ describe('report CSV export', () => {
     );
   });
 
+  it('neutralises a formula after invisible formatting in a selected filter', () => {
+    expect(buildReportCsv([], { Supplier: '\u200b -1+1' })).toContain('"Supplier","\'\u200b -1+1"');
+  });
+
   it('downloads the file when clicked', () => {
     const create = vi.fn(() => 'blob:x');
     const revoke = vi.fn();

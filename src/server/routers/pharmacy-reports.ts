@@ -78,6 +78,15 @@ import {
   STAFFING_LIMITS,
   StaffingSuggestionError,
 } from '@/lib/pharmacy/staffing-suggestions';
+import {
+  PHARMACY_REPORT_EXPORTS,
+  branchComparisonCsv,
+  expiryAdviceCsv,
+  periodSummaryCsv,
+  periodSummaryRows,
+  type ReportCsvContext,
+} from '@/lib/pharmacy/report-csv';
+import { annotateAudit } from '../audit';
 import { auditedProtectedProcedure, capabilityProcedure, router, type TRPCContext } from '../trpc';
 import { managerBranchIds } from '../pharmacy-manager-branches';
 import {
@@ -432,6 +441,21 @@ function reportDimensions(input: z.infer<typeof filters>) {
     ...(input.ingredientId ? { ingredientId: input.ingredientId } : {}),
     ...(input.batchId ? { batchId: input.batchId } : {}),
   };
+}
+
+const reportExport = filters.extend({
+  report: z.enum(PHARMACY_REPORT_EXPORTS),
+  from: z.iso.date(),
+  to: z.iso.date(),
+});
+
+/** Same currency rule as the Reports screen: the authenticated tenant's own setting only. */
+function reportCurrency(ctx: TRPCContext) {
+  const organizationCurrency =
+    ctx.organization?.id === ctx.entitlements.organizationId ? ctx.organization?.currency : null;
+  return organizationCurrency && /^[A-Z]{3}$/.test(organizationCurrency)
+    ? organizationCurrency
+    : null;
 }
 
 async function requireOwnerBranch(ctx: TRPCContext, branchId: string) {
@@ -1318,6 +1342,126 @@ export const pharmacyReportsRouter = router({
         throw error;
       }
     }),
+  /**
+   * CSV of a Reports screen table for the current filters. reports:financial is enforced here,
+   * not only by the hidden button; every attempt (allowed or denied) is audited.
+   */
+  exportCsv: reports.input(reportExport).query(async ({ ctx, input }) => {
+    annotateAudit(ctx, {
+      category: 'PHARMACY',
+      operation: 'READ',
+      action: 'report_csv_export',
+      description: `Pharmacy ${input.report} report CSV export`,
+      targetType: 'PharmacyReport',
+      targetId: input.report,
+      metadata: {
+        report: input.report,
+        from: input.from,
+        to: input.to,
+        branchId: input.branchId ?? null,
+        ...reportDimensions(input),
+      },
+    });
+    await requireFinancialReports(ctx);
+    if (input.from > input.to)
+      throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid report period.' });
+    if ((Date.parse(input.to) - Date.parse(input.from)) / 86_400_000 + 1 > MAX_PHARMACY_REPORT_DAYS)
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: `Interactive pharmacy reports are limited to ${MAX_PHARMACY_REPORT_DAYS} days.`,
+      });
+    if (input.report !== 'period-summary' && ctx.session!.user.role !== 'ADMIN')
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Owner access is required.' });
+    const dimensions = reportDimensions(input);
+    if (input.report === 'branch-comparison' && (input.branchId || Object.keys(dimensions).length))
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'Branch comparison only accepts dates.',
+      });
+
+    // An administrator may have a limited assignment. Apply the same branch reach,
+    // business-day history and workspace clock as the interactive readers.
+    const reportBranches = await financialReaderBranches(ctx);
+    const available = await reportScope(ctx, reportBranches);
+    const branchIds = input.branchId ? [input.branchId] : available.branches.map(({ id }) => id);
+    if (
+      !branchIds.length ||
+      (input.branchId && !available.branches.some(({ id }) => id === input.branchId))
+    )
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
+    const branchScope = input.branchId
+      ? (available.branches.find((branch) => branch.id === input.branchId)?.name ?? input.branchId)
+      : 'All available branches';
+    const generatedAt = new Date();
+    const base = {
+      currency: reportCurrency(ctx),
+      from: input.from,
+      to: input.to,
+      generatedAt,
+      ...dimensions,
+    } satisfies Omit<ReportCsvContext, 'branchScope'>;
+    let content: string;
+    let rowCount: number;
+    if (input.report === 'period-summary') {
+      try {
+        validatePharmacyReportFilters({ ...dimensions, from: input.from, to: input.to, branchIds });
+      } catch (error) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: error instanceof Error ? error.message : 'Invalid report filters.',
+        });
+      }
+      // Reader or SQL failures stay INTERNAL_SERVER_ERROR so the route answers a generic 500.
+      const result = await ctx.db.$transaction((tx) =>
+        readPharmacyOwnerCommandCentre(tx, {
+          ...dimensions,
+          from: input.from,
+          to: input.to,
+          branchIds,
+          timeZone: ctx.organization?.timezone,
+          ...reportDayEnds(available, branchIds),
+        })
+      );
+      // DEV-505: the safety queue counts the whole business, even on a filtered report.
+      const metrics =
+        reportBranches === 'ALL' ? result.metrics : { ...result.metrics, safetyQueue: null };
+      content = periodSummaryCsv(metrics, {
+        ...base,
+        branchScope,
+        branchSelected: !!input.branchId,
+      });
+      rowCount = periodSummaryRows(metrics, !!input.branchId).length + 1;
+    } else if (input.report === 'branch-comparison') {
+      const comparison = await ctx.db.$transaction((tx) =>
+        readPharmacyBranchComparison(tx as typeof ctx.db, {
+          branches: available.branches,
+          timeZone: ctx.organization?.timezone,
+          from: input.from,
+          to: input.to,
+        })
+      );
+      content = branchComparisonCsv(comparison, { ...base, branchScope });
+      rowCount = comparison.rows.length;
+    } else {
+      const advice = await readExpiryAdvice(ctx.db, {
+        organizationId: available.organizationId,
+        timeZone: ctx.organization?.timezone,
+        branchIds,
+        ...dimensions,
+      });
+      content = expiryAdviceCsv(advice, available.branches, {
+        ...base,
+        branchScope,
+      });
+      rowCount = advice.length;
+    }
+    annotateAudit(ctx, { metadata: { branchIds, rowCount } });
+    return {
+      filename: `pharmacy-${input.report}-${input.from}-to-${input.to}.csv`,
+      contentType: 'text/csv; charset=utf-8',
+      content,
+    };
+  }),
   repeatPurchasing: reports
     .input(
       filters

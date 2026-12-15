@@ -189,7 +189,7 @@ vi.mock('@/server/routers/pharmacy-reports', () => ({
         permissions: {
           operational: true,
           financial: reportAccess.financial,
-          owner: reportAccess.financial,
+          owner: actor.role === 'ADMIN',
         },
         reports: [
           {
@@ -237,6 +237,7 @@ describe('pharmacy report catalog filters', () => {
     actor.role = 'ADMIN';
     reportAccess.can.mockReset().mockResolvedValue(true);
     reportAccess.session = true;
+    reportAccess.financial = true;
     signalStaff.userId = 'cashier_1';
     reportModules.enabled = ['pharmacy-reports'];
     reportBranches.mockClear();
@@ -301,7 +302,52 @@ describe('pharmacy report catalog filters', () => {
     expect(summary.compareDocumentPosition(demand) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it('offers CSV export of the summary and expiry tables for the current filters', async () => {
+    render(
+      await PharmacyReportsPage({
+        searchParams: Promise.resolve({
+          branch: 'b1',
+          supplier: 's-x',
+          ingredient: 'ing-9',
+          batch: 'batch-3',
+          from: '2026-09-01',
+          to: '2026-09-04',
+        }),
+      })
+    );
+    expect(
+      screen.getByRole('link', { name: 'Export CSV: selected period summary' })
+    ).toHaveAttribute(
+      'href',
+      '/api/pharmacy/reports/export?report=period-summary&branch=b1&from=2026-09-01&to=2026-09-04&supplier=s-x&ingredient=ing-9&batch=batch-3'
+    );
+    expect(
+      screen.getByRole('link', { name: 'Export CSV: expiry and supplier-return advisor' })
+    ).toHaveAttribute(
+      'href',
+      '/api/pharmacy/reports/export?report=expiry&branch=b1&from=2026-09-01&to=2026-09-04&supplier=s-x&ingredient=ing-9&batch=batch-3'
+    );
+    const totals = screen.getByLabelText('Expiry advisor totals');
+    expect(totals).toHaveTextContent('Total on hand 90 units');
+    expect(totals).toHaveTextContent('Total value at risk PKR 400.00');
+  });
+
+  it('keeps the local summary without offering financial downloads', async () => {
+    reportAccess.financial = false;
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
+    expect(screen.getByRole('button', { name: 'Export CSV' })).toBeVisible();
+    expect(screen.queryByRole('link', { name: /Export CSV/ })).not.toBeInTheDocument();
+  });
+
+  it('offers a financial manager the summary but keeps detailed downloads owner-only', async () => {
+    actor.role = 'MANAGER';
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
+    expect(screen.getByRole('link', { name: 'Export CSV: selected period summary' })).toBeVisible();
+    expect(screen.queryByRole('link', { name: /Export CSV: expiry/ })).not.toBeInTheDocument();
+  });
+
   it('DEV-61 exports CSV that records every active report filter', async () => {
+    reportAccess.financial = false;
     let blob: Blob | undefined;
     Object.assign(URL, {
       createObjectURL: (value: Blob) => {
@@ -372,7 +418,9 @@ describe('pharmacy report catalog filters', () => {
       within(summary.closest('[data-slot="section-card"]')!).getByText('PKR 100.00')
     ).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Print / Save as PDF' })).toHaveClass('print:hidden');
-    expect(screen.getByRole('button', { name: 'Export CSV' })).toHaveClass('print:hidden');
+    expect(screen.getByRole('link', { name: 'Export CSV: selected period summary' })).toHaveClass(
+      'print:hidden'
+    );
     const css = readFileSync('src/app/globals.css', 'utf8');
     const printBlock = css.slice(css.indexOf('body:has([data-report-print])'));
     expect(printBlock).toContain('color-scheme: light !important');
@@ -497,6 +545,8 @@ describe('pharmacy report catalog filters', () => {
 
     expect(screen.queryByText(/not open to your role/)).toBeNull();
     expect(reportBranches).toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Export CSV' })).toBeVisible();
+    expect(screen.queryByRole('link', { name: /Export CSV/ })).not.toBeInTheDocument();
   });
 
   it('asks a signed-out visitor to sign in before any report read (DEV-35)', async () => {
