@@ -202,6 +202,60 @@ describe('dashboard combined trade', () => {
         { date: '2026-11-30', salesMinor: 6000, refundsMinor: 700 },
       ],
     };
+    it('extends the archive window for chart context without adding those days to custom totals', async () => {
+      vi.mocked(readImportedTrade).mockResolvedValue(archive);
+      const selected = branches.map((branch) => ({ ...branch, today: '2026-12-05' }));
+      const result = await readDashboardTrade(db, 'synthetic-org', selected, {
+        view: 'all-time',
+        preset: 'custom',
+        from: '2026-11-30',
+        to: '2026-12-01',
+      });
+      expect(readImportedTrade).toHaveBeenCalledTimes(1);
+      expect(readImportedTrade).toHaveBeenCalledWith(
+        'synthetic-org',
+        ['synthetic-main', 'synthetic-east'],
+        { first: '2026-11-18', last: '2026-12-01' }
+      );
+      expect(result.points.at(-3)).toMatchObject({ date: '2026-11-29', salesMinor: 5000 });
+      expect(result.total).toMatchObject({ salesMinor: 9000, refundsMinor: 850 });
+    });
+    it('recomputes the archive window for a stale year link through day 366', async () => {
+      vi.mocked(readImportedTrade).mockResolvedValue({
+        ...archive,
+        lastImportedDay: '2028-12-31',
+        days: [{ date: '2028-02-29', salesMinor: 4200, refundsMinor: 0 }],
+      });
+      const selected = [{ ...branches[0]!, today: '2028-12-31' }];
+      const result = await readDashboardTrade(db, 'synthetic-org', selected, {
+        view: 'all-time',
+        preset: 'year',
+        from: '2027-01-01',
+        to: '2027-03-01',
+      });
+      expect(readImportedTrade).toHaveBeenCalledTimes(1);
+      expect(readImportedTrade).toHaveBeenCalledWith('synthetic-org', ['synthetic-main'], {
+        first: '2028-01-01',
+        last: '2028-12-31',
+      });
+      expect(result.total.salesMinor).toBe(4200);
+    });
+    it('leaves the archive window unbounded for lifetime sales spanning multiple years', async () => {
+      vi.mocked(readImportedTrade).mockResolvedValue({
+        ...archive,
+        days: [{ date: '2024-02-29', salesMinor: 2000, refundsMinor: 0 }, ...archive.days],
+      });
+      const result = await readDashboardTrade(db, 'synthetic-org', [branches[0]!], {
+        view: 'all-time',
+        preset: 'all',
+        from: '2026-11-29',
+        to: '2026-12-01',
+      });
+      expect(readImportedTrade).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(readImportedTrade).mock.calls[0]!.at(2)).toBeUndefined();
+      expect(result.period.from).toBe('2024-02-29');
+      expect(result.total.salesMinor).toBe(13000);
+    });
     it('hands over to DevFathom the business day after the last imported day', () => {
       expect(devFathomSalesStartDay('2026-11-30')).toBe('2026-12-01');
       expect(devFathomSalesStartDay('2026-12-31')).toBe('2027-01-01');
