@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test, type Locator } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 const invoiceNumber = 'AGENCY-E2E-001';
 
@@ -13,20 +13,24 @@ function textBounds(locator: Locator) {
   });
 }
 
+async function signIn(page: Page) {
+  await page.goto('/login');
+  await page.getByLabel('Email').fill(process.env.AGENCY_E2E_ADMIN_EMAIL!);
+  await page
+    .getByRole('textbox', { name: 'Password' })
+    .fill(process.env.AGENCY_E2E_ADMIN_PASSWORD!);
+  await page.getByRole('button', { name: /sign in/i }).click();
+  await page.getByRole('button', { name: /Northstar Agency E2E/i }).click();
+  await expect(page).toHaveURL(/\/dashboard(?:\?|$)/, { timeout: 45_000 });
+}
+
 for (const theme of ['light', 'dark'] as const) {
   test(`invoice amount and status remain readable and operable in ${theme} mode`, async ({
     page,
   }, testInfo) => {
     await page.addInitScript((scheme) => localStorage.setItem('theme', scheme), theme);
     await page.setViewportSize({ width: 375, height: 812 });
-    await page.goto('/login');
-    await page.getByLabel('Email').fill(process.env.AGENCY_E2E_ADMIN_EMAIL!);
-    await page
-      .getByRole('textbox', { name: 'Password' })
-      .fill(process.env.AGENCY_E2E_ADMIN_PASSWORD!);
-    await page.getByRole('button', { name: /sign in/i }).click();
-    await page.getByRole('button', { name: /Northstar Agency E2E/i }).click();
-    await expect(page).toHaveURL(/\/dashboard(?:\?|$)/, { timeout: 45_000 });
+    await signIn(page);
 
     const pageErrors: string[] = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));
@@ -136,3 +140,75 @@ for (const theme of ['light', 'dark'] as const) {
     expect(pageErrors).toEqual([]);
   });
 }
+
+test('invoice status menus flip above near the viewport edge and stay centered', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 812 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await signIn(page);
+
+  for (const [status, items, side] of [
+    ['Draft', 3, 'top'],
+    ['Sent', 4, 'top'],
+    ['Paid', 1, 'top'],
+    ['Overdue', 3, 'top'],
+    ['Cancelled', 2, 'top'],
+    ['Paid', 1, 'bottom'],
+  ] as const) {
+    await test.step(`${status} opens on the ${side} with a 4px gap`, async () => {
+      // Only vary the seeded invoice's status in the query response. Never record a payment.
+      await page.route(
+        '**/api/trpc/*finance.getInvoices*',
+        async (route) => {
+          const response = await route.fetch();
+          const batch = await response.json();
+          const procedures = new URL(route.request().url()).pathname.split('/').pop()!.split(',');
+          const invoices = batch[procedures.indexOf('finance.getInvoices')].result.data.json;
+          const invoice = invoices.find(
+            (row: { invoiceNumber: string }) => row.invoiceNumber === invoiceNumber
+          );
+          invoice.status = status.toUpperCase();
+          await route.fulfill({ response, json: batch });
+        },
+        { times: 1 }
+      );
+
+      await page.goto('/finance');
+      await page.getByRole('tab', { name: 'Invoices' }).click();
+      const trigger = page.getByRole('button', { name: `Status for ${invoiceNumber}: ${status}` });
+      await expect(trigger).toBeVisible();
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+
+      // 28px clears the shell gutter but cannot fit even one item. 52px fits only the short menu.
+      const room = side === 'top' ? 28 : 52;
+      const bottom = await trigger.evaluate((element) => element.getBoundingClientRect().bottom);
+      const height = Math.ceil(bottom) + room;
+      await page.setViewportSize({ width: 1440, height });
+      await trigger.press('Enter');
+      const menu = page.getByRole('menu');
+      await expect(menu.getByRole('menuitem')).toHaveCount(items);
+      await expect(menu).toHaveAttribute('data-side', side);
+      await expect(async () => {
+        const anchor = (await trigger.boundingBox())!;
+        const popup = (await menu.boundingBox())!;
+        const spaceBelow = height - anchor.y - anchor.height;
+        expect(Math.abs(spaceBelow - room)).toBeLessThanOrEqual(1);
+        if (side === 'top') expect(popup.height + 4).toBeGreaterThan(spaceBelow);
+        else expect(popup.height + 4).toBeLessThanOrEqual(spaceBelow);
+        expect(await menu.evaluate((element) => element.scrollHeight <= element.clientHeight)).toBe(
+          true
+        );
+        expect(popup.y).toBeGreaterThanOrEqual(0);
+        expect(popup.y + popup.height).toBeLessThanOrEqual(height);
+        const gap =
+          side === 'top' ? anchor.y - popup.y - popup.height : popup.y - anchor.y - anchor.height;
+        const centerOffset = popup.x + popup.width / 2 - (anchor.x + anchor.width / 2);
+        expect(Math.abs(centerOffset)).toBeLessThanOrEqual(0.5);
+        expect(Math.abs(gap - 4)).toBeLessThanOrEqual(0.5);
+      }).toPass({ timeout: 2500 });
+      await page.keyboard.press('Escape');
+      await expect(trigger).toBeFocused();
+    });
+  }
+});
