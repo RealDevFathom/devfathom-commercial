@@ -132,3 +132,4 @@
 20261215090800_wallet_entitlement_fairness
 20261215120000_restaurant_menu_end_of_day
 20261215130000_pharmacy_shop_identity
+20261215140000_offline_receipt_reviews

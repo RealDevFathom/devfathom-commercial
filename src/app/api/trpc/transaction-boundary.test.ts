@@ -181,6 +181,9 @@ vi.mock('@/server/routers/_app', async () => {
         importBoard: t.procedure.input((value: unknown) => value).mutation(({ input }) => input),
       }),
       read: t.procedure.query(() => ({ read: true })),
+      pharmacyOffline: t.router({
+        refusedReceipts: t.procedure.query(() => []),
+      }),
       pharmacyReports: t.router({
         winBackPreview: t.procedure.query(() => ({ preview: true })),
         winBackPreviewHistory: t.procedure.query(() => []),
@@ -500,9 +503,20 @@ describe('the server-side record of a failure', () => {
   });
 });
 
-describe('preview snapshot', () => {
+describe('branch read serialization and preview snapshot', () => {
+  const history = 'pharmacyOffline.refusedReceipts';
   const preview = 'pharmacyReports.winBackPreview';
   const previewResult = { result: { data: { json: { preview: true } } } };
+
+  it.each([
+    [`${history},${history}`, undefined],
+    [`read,${history}`, undefined],
+    [`${history},${preview}`, 'RepeatableRead'],
+  ] as const)('serializes branch reads for GET batch %s', async (paths, isolation) => {
+    expect((await GET(new Request(url(paths, '?batch=1')))).status).toBe(200);
+    expect(harness.serializeBranchReads).toBe(true);
+    expect(harness.isolationLevels).toStrictEqual([isolation]);
+  });
 
   it('opens one repeatable-read transaction for the signed-in preview GET', async () => {
     const response = await GET(new Request(url(preview)));
@@ -542,6 +556,8 @@ describe('preview snapshot', () => {
   });
 
   it.each([
+    [history, 200],
+    [`read,${history}`, 404],
     ['pharmacyReports.winBackPreviewHistory', 200],
     ['read,read?batch=1', 200],
     [`read,${preview}`, 404], // A comma alone does not make a tRPC batch.
