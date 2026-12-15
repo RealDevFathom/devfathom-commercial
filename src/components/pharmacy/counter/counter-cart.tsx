@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { Minus, Plus, ScanBarcode, Trash2 } from 'lucide-react';
 
 import { Skeleton } from '@/components/ui/skeleton';
@@ -113,7 +113,9 @@ function CounterLineEditor({
   controls: CounterLineControls;
 }) {
   const editing = counterLineEditing(line);
-  const [draft, setDraft] = useState(String(line.quantity));
+  const [draft, setDraft] = useState<string | null>(null);
+  const [quantityError, setQuantityError] = useState(false);
+  const quantityErrorId = useId();
   if (editing === 'locked' || editing === 'remove-only') return null;
   const name = line.medicineName;
   const unitWord =
@@ -125,15 +127,22 @@ function CounterLineEditor({
     canonicalUnitsPerSaleUnit: line.canonicalUnitsPerSaleUnit ?? 0,
   };
   const setQuantity = (quantity: number) => {
-    if (quantity === line.quantity) return;
+    if (controls.disabled || quantity === line.quantity) return;
+    setQuantityError(false);
     if (quantity < 1) controls.onRemove(line);
     else controls.onChange(line, { ...current, quantity });
   };
   const commitDraft = () => {
-    const quantity = Number(draft);
-    if (/^\d+$/.test(draft) && Number.isSafeInteger(quantity) && quantity > 0)
-      setQuantity(quantity);
-    else setDraft(String(line.quantity));
+    if (draft === null) return;
+    // Show the recorded quantity until the server accepts the change. A blur after Enter
+    // has no draft to submit again. Never trim a paste into a different quantity.
+    setDraft(null);
+    if (controls.disabled) return;
+    if (!/^\d{1,4}$/.test(draft) || Number(draft) === 0) {
+      setQuantityError(true);
+      return;
+    }
+    setQuantity(Number(draft));
   };
   const button =
     'grid size-11 place-items-center text-text-strong transition-colors hover:bg-surface-sunken focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50';
@@ -192,16 +201,24 @@ function CounterLineEditor({
             inputMode="numeric"
             aria-label={`Quantity: ${name}`}
             data-counter-line-quantity=""
-            value={draft}
+            value={draft ?? String(line.quantity)}
+            aria-invalid={quantityError || undefined}
+            aria-describedby={quantityError ? quantityErrorId : undefined}
             disabled={controls.disabled}
-            onChange={(event) => setDraft(event.target.value.replace(/\D/g, '').slice(0, 4))}
+            onChange={(event) => {
+              setQuantityError(false);
+              setDraft(event.target.value);
+            }}
             onBlur={commitDraft}
             onKeyDown={(event) => {
               if (event.key === 'Enter') {
                 event.preventDefault();
                 commitDraft();
               }
-              if (event.key === 'Escape') setDraft(String(line.quantity));
+              if (event.key === 'Escape') {
+                setDraft(null);
+                setQuantityError(false);
+              }
             }}
             className="h-11 w-14 border-x border-border-subtle bg-transparent text-center text-base font-semibold tabular-nums text-text-strong outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:opacity-50"
           />
@@ -219,6 +236,11 @@ function CounterLineEditor({
         <span className="text-xs text-text-muted">
           {line.quantity} × {unitWord}. Its discount or batch was approved for this quantity: remove
           it and add it again to change it.
+        </span>
+      ) : null}
+      {editing === 'full' && quantityError ? (
+        <span id={quantityErrorId} role="alert" className="basis-full text-sm text-destructive">
+          Quantity unchanged. Enter a whole number from 1 to 9999.
         </span>
       ) : null}
     </div>
