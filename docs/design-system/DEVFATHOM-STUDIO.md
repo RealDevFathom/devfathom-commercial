@@ -100,11 +100,16 @@ Do not dim a text token with an opacity modifier (`text-muted-foreground/60`); i
 on both themes. Use a semantic token (`text-success`) instead of a raw palette utility
 (`text-emerald-500`) for state figures.
 
-A tenant brand (`tenantBrandTokens` in `src/lib/tenant-brand.ts`) overrides `--primary` and
-`--accent-brand` inline, in both themes, with whatever colour the organization saved. Those values
-are not contrast-checked. Chrome text that must stay readable for every tenant (the account
-avatar initials and the dashboard eyebrow) uses `text-foreground` / `text-text-muted`, not
-`text-primary` / `text-accent-brand`.
+The workspace shell passes the resolved theme to `tenantBrandTokens` in
+`src/lib/tenant-brand.ts`. A saved primary colour overrides the primary family in light mode.
+Dark mode keeps Studio’s primary, hover and foreground colours so a dark tenant primary cannot
+hide links and actions. The sidebar and accent tokens still take the saved colours in both
+themes. Use `text-foreground` or `text-text-muted` for chrome text that must stay readable for
+every tenant, including avatar initials and dashboard eyebrows.
+
+Use `--input` for field borders and the unchecked switch track at full opacity. In dark mode,
+`--input` and `--border-strong` each reach 3:1 against the card, raised and muted surfaces.
+The strong border distinguishes disabled buttons and hovered controls.
 
 ### Semantic color tokens
 
