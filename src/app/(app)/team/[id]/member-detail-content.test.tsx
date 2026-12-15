@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  */
 const state = vi.hoisted(() => ({
   member: null as unknown,
+  departments: [] as Array<{ key: string; name: string; active: boolean }>,
   vertical: 'AGENCY' as string,
   role: 'EMPLOYEE',
   createLeave: vi.fn(),
@@ -34,7 +35,7 @@ vi.mock('@/lib/trpc', () => ({
     }),
     organizationAdmin: {
       departments: {
-        useQuery: () => ({ data: [{ key: 'OPS', name: 'Operations', active: true }] }),
+        useQuery: () => ({ data: state.departments }),
       },
     },
     team: {
@@ -98,10 +99,30 @@ beforeEach(() => {
   state.role = 'EMPLOYEE';
   vi.clearAllMocks();
   state.member = colleague({});
+  state.departments = [{ key: 'OPS', name: 'Operations', active: true }];
 });
 afterEach(cleanup);
 
 describe('member edit dropdowns', () => {
+  it.each([
+    { catalog: [], label: 'Front of house' },
+    {
+      catalog: [{ key: 'FRONT_OF_HOUSE', name: 'Lobby & VIP', active: false }],
+      label: 'Lobby & VIP',
+    },
+  ])('keeps the current department key when showing "$label"', ({ catalog, label }) => {
+    state.role = 'ADMIN';
+    state.member = colleague({ department: 'FRONT_OF_HOUSE' });
+    state.departments = catalog;
+    render(<MemberDetailContent memberId="colleague" />);
+    expect(screen.getByText('Front of house')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    expect(screen.getByRole('combobox', { name: 'Department' })).toHaveTextContent(label);
+    expect(screen.getByLabelText('Department', { selector: 'select' })).toHaveValue(
+      'FRONT_OF_HOUSE'
+    );
+  });
+
   it.each([
     ['Department', 'Operations'],
     ['Status', 'Active'],

@@ -861,7 +861,7 @@ describe('team directory accessibility', () => {
           id: 'casey',
           name: 'Casey Brooks',
           title: 'Designer',
-          department: 'DESIGN',
+          department: 'FRONT_OF_HOUSE',
           role: 'EMPLOYEE',
           _count: { projectMembers: 0, assignedTasks: 0 },
         },
@@ -876,6 +876,14 @@ describe('team directory accessibility', () => {
       ],
       isLoading: false,
     } as never);
+  });
+
+  it('labels the department filter and matching card without changing the filter key', () => {
+    render(<TeamContent />);
+    fireEvent.click(screen.getByRole('button', { name: 'Front of house' }));
+    const card = screen.getByRole('link', { name: /Casey Brooks/ });
+    expect(within(card).getByText('Front of house')).toBeVisible();
+    expect(screen.queryByRole('link', { name: /Sam Patel/ })).toBeNull();
   });
 
   it('puts member names directly below the Team heading without changing their links', () => {
