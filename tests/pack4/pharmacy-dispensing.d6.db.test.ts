@@ -4,7 +4,10 @@ import { afterAll, aroundEach, beforeAll, describe, expect, it, vi } from 'vites
 import { TRPCError } from '@trpc/server';
 import { seedDepartments } from '@/lib/test-support/departments';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
-import { SUPPORT_SESSION_REFUSED_MESSAGE } from '@/lib/tenancy/support-session-rule';
+import {
+  SUPPORT_SESSION_CLINICAL_REFUSED_MESSAGE,
+  SUPPORT_SESSION_REFUSED_MESSAGE,
+} from '@/lib/tenancy/support-session-rule';
 import type { TRPCContext } from '@/server/trpc';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -267,13 +270,17 @@ function call(
   actor: Actor,
   name: Procedure,
   t = target,
-  options: { support?: boolean; models?: Record<string, unknown> } = {}
+  options: { support?: boolean; models?: Record<string, unknown>; onDbAccess?: () => void } = {}
 ) {
   return asActor(actor, async () => {
     const models = options.models ?? {};
     const requestDb = new Proxy(db, {
-      get: (tx, key) =>
-        typeof key === 'string' && Object.hasOwn(models, key) ? models[key] : Reflect.get(tx, key),
+      get: (tx, key) => {
+        options.onDbAccess?.();
+        return typeof key === 'string' && Object.hasOwn(models, key)
+          ? models[key]
+          : Reflect.get(tx, key);
+      },
     });
     const support = options.support
       ? { supportSessionId: 'd6_session', platformUserId: 'd6_operator' }
@@ -466,8 +473,25 @@ describe.skipIf(!url)('D6 dispensing boundary', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
-  for (const name of writes) {
-    // Intended: support may run every pharmacyDispensing mutation (tests/fixtures/support-session-mutation-policy.ts:254).
+  // DEV-1071: a clinical decision is refused before the review is read, even for an assigned pharmacist.
+  for (const name of ['decideReview', 'selfSignReview'] as const) {
+    it(`refuses a support session before any ${name} lookup or write`, async () => {
+      const before = await clinicalRows();
+      const onDbAccess = vi.fn(stopped);
+      for (const review of [target, missing]) {
+        await expect(
+          call(local, name, review, { support: true, onDbAccess })
+        ).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: SUPPORT_SESSION_CLINICAL_REFUSED_MESSAGE,
+        });
+      }
+      expect(onDbAccess).not.toHaveBeenCalled();
+      expect(await clinicalRows()).toEqual(before);
+    });
+  }
+
+  for (const name of ['enqueueReview', 'recordSubstitution'] as const) {
     it(`lets a support session reach ${name} and refuses only at the clinical lookup`, async () => {
       const before = await clinicalRows();
       const result = await outcome(
@@ -477,7 +501,9 @@ describe.skipIf(!url)('D6 dispensing boundary', () => {
       expect(result).toEqual({ code: 'INTERNAL_SERVER_ERROR', message: 'D6 clinical boundary' });
       expect(result.message).not.toBe(SUPPORT_SESSION_REFUSED_MESSAGE);
     });
+  }
 
+  for (const name of writes) {
     // The resolver distinguishes an unassigned line/review from an absent one.
     it.fails(`makes the ${name} branch refusal indistinguishable from absence`, async () => {
       // Only fixture projections stand in for the inaccessible clinical rows.
