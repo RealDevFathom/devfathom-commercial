@@ -1,5 +1,17 @@
 # Pharmacy counter QA
 
+## Integration review on 15 December 2026
+
+The contact sheets below describe the earlier draft of #2392. Its automatic Unknown capture and package-sized default scan are historical results. The review candidate combines that work with #2492 and follows the written requirements for ordinary barcode scans, cashier-confirmed misses and open stock. The proposed transfer policy permits a blank reference by default. A branch can require details.
+
+A local Chromium session using a synthetic cashier and restricted PostgreSQL role exercised 20 combinations of screen size, theme and motion. Across 80 search requests there were zero attempts to record demand. Field and bill positions stayed fixed, including at 375 × 812 and 1366 × 768. The same controls kept focus after Escape and a repeated term. After the run the disposable pharmacy had zero lost-demand events.
+
+The purchasing advice query excludes Unknown events marked with the exact automatic no-match snapshot. General reports retain the original rows. Earlier drafts could keep the marker after a cashier chose Unknown, so a marker count cannot establish the number of unattended misses. Production counts remain unverified.
+
+In a separate pack-sale test, desktop and mobile each sold 7 tablets and then 93 from both sealed and already-open stock. All four runs verified the receipts, two recorded payments per run and zero stock remaining. A one-paisa short payment and a whole-box order after the first sale were refused.
+
+## Earlier draft captures
+
 Chromium used the live counter with a disposable pharmacy, a synthetic cashier session and local PostgreSQL 16. The baseline was develop at `b05d29fcd510dd9780ac07fd67890ece47f8c93f`. The counter uses its existing Studio Button, Input, Label, Switch, SelectField and payment dialog, with the existing surface, border, text and focus tokens.
 
 Each contact sheet contains five rows (375 × 812, 768 × 900, 1024 × 900, 1366 × 768 and 1440 × 900). The columns show light with normal motion, light with reduced motion, dark with normal motion and dark with reduced motion. Captures used Tab and Shift+Tab to establish visible keyboard focus. Every captured main state passed a document-width check.
