@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest';
-import { render, screen, cleanup, within } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
 const mocks = vi.hoisted(() => ({
@@ -98,6 +98,35 @@ describe('staged medicine review UI', () => {
     ).toBeTruthy();
     expect(screen.getByText(/Batch, expiry and verified MRP gaps/)).toBeTruthy();
     expect(mocks.batches).toHaveBeenCalledWith({ branchId: 'branch_a', page: 1 });
+  });
+  it.each([
+    ['Branch', 'branchId', 'branch_a', 'Gulberg Counter and Dispensary'],
+    ['Review filter', 'filter', 'all', 'Codes or barcodes not added'],
+  ])('wraps %s choices and keeps one named GET value', async (label, name, value, option) => {
+    mocks.branches.mockResolvedValue([
+      { id: 'branch_a', name: 'Branch A' },
+      { id: 'branch_b', name: 'Gulberg Counter and Dispensary' },
+    ]);
+    render(
+      await Page({
+        searchParams: Promise.resolve({
+          branchId: 'branch_a',
+          sourceId: 'source_a',
+          batchId: 'batch_a',
+        }),
+      })
+    );
+    const trigger = screen.getByRole('combobox', { name: label });
+    expect(trigger).toHaveClass('whitespace-normal', 'border-text-muted', 'dark:border-input');
+    const form = trigger.closest('form')!;
+    expect(form.method).toBe('get');
+    expect(new FormData(form).getAll(name)).toEqual([value]);
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    expect(await screen.findByRole('option', { name: option })).toHaveClass(
+      '[&>:first-child]:whitespace-normal',
+      '[&>:first-child]:wrap-anywhere'
+    );
   });
   it('shows empty results and disables empty export', async () => {
     render(

@@ -15,7 +15,7 @@ export const GET = withApiAuth(
   async (authCtx, _request, ctx: { params: Promise<{ id: string }> }) => {
     const { id } = await ctx.params;
     const invoice = await authCtx.db.invoice.findUnique({
-      where: { id },
+      where: { id, organizationId: authCtx.organizationId },
       include: {
         client: canIncludeAdminResource(authCtx, 'clients:read')
           ? { include: { contacts: true } }
@@ -24,7 +24,22 @@ export const GET = withApiAuth(
       },
     });
     if (!invoice) return NextResponse.json({ error: 'Invoice not found' }, { status: 404 });
-    return NextResponse.json({ data: invoice });
+
+    // Only the authenticated agency's invoice identity belongs on this response.
+    const agency = await authCtx.db.organization.findUnique({
+      where: { id: authCtx.organizationId, vertical: 'AGENCY' },
+      select: { legalName: true, displayName: true, invoiceAddress: true, taxId: true },
+    });
+    const name = agency?.legalName.trim() || agency?.displayName.trim();
+    const issuer =
+      agency && name
+        ? {
+            name,
+            address: agency.invoiceAddress?.trim() || null,
+            taxId: agency.taxId?.trim() || null,
+          }
+        : null;
+    return NextResponse.json({ data: { ...invoice, issuer } });
   }
 );
 

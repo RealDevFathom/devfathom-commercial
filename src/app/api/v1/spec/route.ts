@@ -362,11 +362,10 @@ Create an invoice. \`finance:write\`. Logs \`invoice_created\`.
 {
   "clientId": "string (required)",
   "items": [
-    { "description": "string", "quantity": 1, "rate": 100, "amount": 100 }
+    { "description": "string", "quantity": 1, "rate": 100 }
   ],
-  "subtotal": 100,
+  "discount": 0,
   "tax": 0,
-  "total": 100,
   "currency": "USD | PKR",
   "dueDate": "ISO 8601 (required)",
   "projectId": "string",
@@ -374,8 +373,17 @@ Create an invoice. \`finance:write\`. Logs \`invoice_created\`.
 }
 \`\`\`
 
+The client and optional project must belong to the token's workspace. Both \`discount\`
+and \`tax\` are fixed amounts in the invoice currency and default to zero. The server rounds
+each quantity × rate, discount and tax half up to cents. It sums the rounded lines for
+the subtotal and calculates \`total = subtotal − discount + tax\`. Supplied line amounts,
+subtotals and totals are ignored. Negative amounts and discounts above the subtotal return 400.
+
 ### \`GET /invoices/:id\` / \`PATCH /invoices/:id\`
 Get or update invoice status. \`finance:read\` / \`finance:write\`.
+GET includes \`issuer\` with the agency's legal \`name\` (falling back to display name), invoice
+\`address\` and \`taxId\`. Blank optional fields are \`null\`. If no agency name is available,
+\`issuer\` is \`null\`.
 GET returns the linked client as \`{ id, name }\`. With \`clients:read\` and the Clients module it returns the full client with contacts.
 PATCH body: \`{ "status": "DRAFT | SENT | OVERDUE | CANCELLED" }\`.
 The PATCH endpoint enforces valid status transitions and logs \`invoice_sent\` activity. To mark an

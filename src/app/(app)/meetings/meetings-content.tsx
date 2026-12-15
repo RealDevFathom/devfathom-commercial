@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useState, useMemo, useCallback, memo } from 'react';
+import { useState, useMemo, useCallback, memo } from 'react';
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
 import {
@@ -25,9 +25,8 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { PageHeader } from '@/components/ui/page-header';
 import { Skeleton } from '@/components/ui/skeleton';
-import { TimePicker } from '@/components/ui/time-picker';
+import { MeetingTimeFields, useMeetingTimes } from '@/components/meetings/meeting-time-fields';
 import { trpc } from '@/lib/trpc';
-import { isMeetingTimeRangeValid, MEETING_TIME_ORDER_ERROR } from '@/lib/meetings/time-range';
 import { cn } from '@/lib/utils';
 import { computePunctuality } from '@/lib/meeting-occurrence';
 import { format, isToday, isTomorrow } from 'date-fns';
@@ -198,27 +197,19 @@ const CreateMeetingForm = memo(function CreateMeetingForm({
 }) {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [date, setDate] = useState('');
-  const [startTime, setStartTime] = useState('');
-  const [endTime, setEndTime] = useState('');
+  const times = useMeetingTimes();
   const [location, setLocation] = useState('');
   const [recurrence, setRecurrence] = useState<'daily' | 'weekly' | 'biweekly' | 'monthly' | ''>(
     ''
   );
   const [attendeeIds, setAttendeeIds] = useState<string[]>([]);
 
-  const timeErrorId = useId();
-  const invalidTimeRange =
-    !!(date && startTime && endTime) &&
-    !isMeetingTimeRangeValid(new Date(`${date}T${startTime}`), new Date(`${date}T${endTime}`));
-
   const handleCreate = () => {
-    if (!title.trim() || !date || !startTime || !endTime || invalidTimeRange) return;
+    if (!title.trim() || !times.range) return;
     onSubmit({
       title: title.trim(),
       description: description.trim() || undefined,
-      startTime: new Date(`${date}T${startTime}`),
-      endTime: new Date(`${date}T${endTime}`),
+      ...times.range,
       location: location || undefined,
       recurrence: recurrence || null,
       attendeeIds,
@@ -269,46 +260,7 @@ const CreateMeetingForm = memo(function CreateMeetingForm({
           />
         </div>
 
-        <div
-          className="grid grid-cols-1 sm:grid-cols-3 gap-3"
-          role="group"
-          aria-label="Meeting times"
-          aria-describedby={invalidTimeRange ? timeErrorId : undefined}
-        >
-          <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Date *</label>
-            <input
-              type="date"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Start *</label>
-            <TimePicker
-              value={startTime}
-              onChange={setStartTime}
-              aria-label="Start time"
-              className="rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-foreground mb-1">End *</label>
-            <TimePicker
-              value={endTime}
-              onChange={setEndTime}
-              aria-label="End time"
-              className="rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-            />
-          </div>
-        </div>
-
-        {invalidTimeRange && (
-          <p id={timeErrorId} role="alert" className="text-sm text-destructive">
-            {MEETING_TIME_ORDER_ERROR}
-          </p>
-        )}
+        <MeetingTimeFields {...times.fields} />
 
         {/* Recurrence */}
         <div>
@@ -379,9 +331,7 @@ const CreateMeetingForm = memo(function CreateMeetingForm({
           </button>
           <button
             onClick={handleCreate}
-            disabled={
-              !title.trim() || !date || !startTime || !endTime || invalidTimeRange || isPending
-            }
+            disabled={!title.trim() || !times.range || isPending}
             className="flex items-center gap-1.5 rounded-xl bg-primary px-5 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-40 transition-colors"
           >
             {isPending ? (
@@ -429,9 +379,7 @@ const MeetingCard = memo(function MeetingCard({
 
   const [eTitle, setETitle] = useState('');
   const [eDesc, setEDesc] = useState('');
-  const [eDate, setEDate] = useState('');
-  const [eStart, setEStart] = useState('');
-  const [eEnd, setEEnd] = useState('');
+  const times = useMeetingTimes();
   const [eLoc, setELoc] = useState('');
   const [eRecurrence, setERecurrence] = useState<'daily' | 'weekly' | 'biweekly' | 'monthly' | ''>(
     ''
@@ -473,32 +421,22 @@ const MeetingCard = memo(function MeetingCard({
   );
 
   const startEdit = () => {
-    const s = new Date(meeting.startTime);
-    const e = new Date(meeting.endTime);
     setETitle(meeting.title);
     setEDesc(meeting.description || '');
-    setEDate(format(s, 'yyyy-MM-dd'));
-    setEStart(format(s, 'HH:mm'));
-    setEEnd(format(e, 'HH:mm'));
+    times.reset({ startTime: start, endTime: end });
     setELoc(meeting.location || '');
     setERecurrence((meeting.recurrence as typeof eRecurrence) || '');
     setEAttendees(meeting.attendees.map((a) => a.user.id));
     setIsEditing(true);
   };
 
-  const timeErrorId = useId();
-  const invalidTimeRange =
-    !!(eDate && eStart && eEnd) &&
-    !isMeetingTimeRangeValid(new Date(`${eDate}T${eStart}`), new Date(`${eDate}T${eEnd}`));
-
   const handleSave = () => {
-    if (!eTitle.trim() || !eDate || !eStart || !eEnd || invalidTimeRange) return;
+    if (!eTitle.trim() || !times.range) return;
     updateMeeting.mutate({
       id: meeting.id,
       title: eTitle.trim(),
       description: eDesc.trim() || null,
-      startTime: new Date(`${eDate}T${eStart}`),
-      endTime: new Date(`${eDate}T${eEnd}`),
+      ...times.range,
       location: eLoc || null,
       recurrence: eRecurrence || null,
       attendeeIds: eAttendees,
@@ -537,45 +475,7 @@ const MeetingCard = memo(function MeetingCard({
               />
             </div>
           </div>
-          <div
-            className="grid grid-cols-1 sm:grid-cols-3 gap-3"
-            role="group"
-            aria-label="Meeting times"
-            aria-describedby={invalidTimeRange ? timeErrorId : undefined}
-          >
-            <div>
-              <label className="block text-[10px] font-medium text-foreground mb-1">Date</label>
-              <input
-                type="date"
-                value={eDate}
-                onChange={(e) => setEDate(e.target.value)}
-                className="w-full rounded-lg border border-border bg-background px-2 py-1.5 text-sm text-foreground focus:border-primary focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="block text-[10px] font-medium text-foreground mb-1">Start</label>
-              <TimePicker
-                value={eStart}
-                onChange={setEStart}
-                aria-label="Start time"
-                className="rounded-lg border border-border bg-background px-2 py-1.5 text-sm text-foreground focus:border-primary focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="block text-[10px] font-medium text-foreground mb-1">End</label>
-              <TimePicker
-                value={eEnd}
-                onChange={setEEnd}
-                aria-label="End time"
-                className="rounded-lg border border-border bg-background px-2 py-1.5 text-sm text-foreground focus:border-primary focus:outline-none"
-              />
-            </div>
-          </div>
-          {invalidTimeRange && (
-            <p id={timeErrorId} role="alert" className="text-sm text-destructive">
-              {MEETING_TIME_ORDER_ERROR}
-            </p>
-          )}
+          <MeetingTimeFields {...times.fields} />
           <div>
             <label className="block text-[10px] font-medium text-foreground mb-1">Repeat</label>
             <div className="flex gap-1">
@@ -637,14 +537,7 @@ const MeetingCard = memo(function MeetingCard({
             </button>
             <button
               onClick={handleSave}
-              disabled={
-                !eTitle.trim() ||
-                !eDate ||
-                !eStart ||
-                !eEnd ||
-                invalidTimeRange ||
-                updateMeeting.isPending
-              }
+              disabled={!eTitle.trim() || !times.range || updateMeeting.isPending}
               className="flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-[11px] font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-40 transition-colors"
             >
               {updateMeeting.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : null} Save

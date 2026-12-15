@@ -2,16 +2,20 @@ import { signOut } from 'next-auth/react';
 
 import { clearCounterReadinessOkay } from '@/lib/pharmacy/counter-readiness-okay';
 import { clearCounterShell } from '@/lib/pharmacy/counter-shell';
+import { clearAllDayCloseDrafts } from '@/lib/pharmacy/day-close-draft-keys';
 
 /** Loaded only when signing out, so the counter store never weighs on other pages. */
 async function clearOfflineCounterDrafts(): Promise<void> {
   try {
-    const [{ discardCounterDrafts }, { readCounterEnrolmentMirror }, { createCounterIndexedDbDriver }] =
-      await Promise.all([
-        import('@/lib/pharmacy/counter-offline-session'),
-        import('@/lib/pharmacy/counter-device-store'),
-        import('@/lib/pharmacy/counter-offline-runtime'),
-      ]);
+    const [
+      { discardCounterDrafts },
+      { readCounterEnrolmentMirror },
+      { createCounterIndexedDbDriver },
+    ] = await Promise.all([
+      import('@/lib/pharmacy/counter-offline-session'),
+      import('@/lib/pharmacy/counter-device-store'),
+      import('@/lib/pharmacy/counter-offline-runtime'),
+    ]);
     const enrolment = readCounterEnrolmentMirror();
     if (enrolment) await discardCounterDrafts(enrolment, createCounterIndexedDbDriver());
   } catch {
@@ -38,6 +42,7 @@ export async function signOutEverything(callbackUrl = '/login') {
   // DEV-957 phase 2: and an offline bill they were building is not left for the next
   // person. Queued sales stay: that money was taken and must still be sent.
   const draftsCleared = clearOfflineCounterDrafts();
+  clearAllDayCloseDrafts();
   // DEV-970: the next person (or the next sign-in) sees the counter's sale checks in full.
   clearCounterReadinessOkay();
   try {

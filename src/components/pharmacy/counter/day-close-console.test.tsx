@@ -1280,9 +1280,19 @@ describe('day-close console', () => {
     const reasons = () => document.getElementById('day-close-blocked');
     expect(reasons()).toHaveTextContent('Enter the counted cash for drawer 1.');
     expect(reasons()).toHaveTextContent('Tick the confirmation');
-    fireEvent.change(screen.getByLabelText('Counted cash for drawer 1 (USD)'), {
+    const varianceNote = screen.getByLabelText(/Variance note/);
+    expect(varianceNote).not.toBeRequired();
+    const counted = screen.getByLabelText('Counted cash for drawer 1 (USD)');
+    fireEvent.change(counted, { target: { value: '125.00' } });
+    expect(varianceNote).not.toBeRequired();
+    fireEvent.change(counted, { target: { value: '' } });
+    expect(varianceNote).not.toBeRequired();
+    expect(reasons()).toHaveTextContent('Enter the counted cash for drawer 1.');
+    expect(submit).toBeDisabled();
+    fireEvent.change(counted, {
       target: { value: '124.00' },
     });
+    expect(varianceNote).toBeRequired();
     expect(reasons()).toHaveTextContent('Add a variance note');
     expect(reasons()).not.toHaveTextContent('Enter the counted cash');
     fireEvent.change(screen.getByLabelText(/Variance note/), { target: { value: 'Short' } });

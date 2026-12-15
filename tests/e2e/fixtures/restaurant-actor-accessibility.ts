@@ -1,7 +1,13 @@
 import { expect, type Page } from '@playwright/test';
 import pg from 'pg';
+import {
+  assertAcceptanceBrowser,
+  assertAcceptanceDatabase,
+  readAcceptanceReceipt,
+} from '../../../scripts/restaurant-acceptance-target';
 import { restaurantE2eEnvironment } from '../../../scripts/restaurant-e2e-database';
-import { fixtureTotp, signInPlatformActor } from './restaurant-platform-auth';
+import { completeRestaurantApprovalSetup } from './restaurant-approval-setup';
+import { signInPlatformActor } from './restaurant-platform-auth';
 
 export type ActorKey = 'superAdmin' | 'agency' | 'restaurantAdmin' | 'restaurantOperator';
 
@@ -194,7 +200,7 @@ export async function signInAs(page: Page, key: ActorKey) {
 
 /**
  * DEV-961 requires the seeded approver to enroll once per disposable database.
- * Only the acceptance spec with trace, video and screenshots off uses this fixture.
+ * Use only in suites with trace, video and automatic screenshots disabled.
  */
 export async function signInRestaurantAdmin(page: Page) {
   const env = restaurantE2eEnvironment();
@@ -207,35 +213,30 @@ export async function signInRestaurantAdmin(page: Page) {
   ) {
     throw new Error('Restaurant admin setup requires the local Chai Chowk fixture.');
   }
-  await signInAs(page, 'restaurantAdmin');
-  // A returning admin passes through /dashboard?landing=1 and /restaurant.
-  // Opening a disclosure during that redirect closes it under the test's keyboard focus.
-  await page.waitForURL(
-    (url) =>
-      url.origin === origin &&
-      (url.pathname === '/approval-authenticator-setup' || url.pathname === '/restaurant/orders')
-  );
-  if (new URL(page.url()).pathname === '/approval-authenticator-setup') {
-    try {
-      const start = page.getByRole('form', { name: 'Start set-up' });
-      await start
-        .getByLabel('Your current password', { exact: true })
-        .fill(actorFixture.restaurantAdmin.password);
-      await start.getByRole('button', { name: 'Continue', exact: true }).click();
-      const form = page.getByRole('form', { name: 'Confirm your authenticator' });
-      const key = (await form.locator('code').textContent())?.replace(/\s+/g, '');
-      if (!key) throw new Error('No setup key.');
-      await form.getByLabel('6-digit code from your app', { exact: true }).fill(fixtureTotp(key));
-      await form.getByRole('button', { name: 'Check code and turn on', exact: true }).click();
-      await page.getByRole('checkbox', { name: 'I have saved my recovery codes' }).check();
-      await page.getByRole('button', { name: 'Continue to the workspace', exact: true }).click();
-      await page.waitForURL(`${origin}/dashboard`);
-    } catch {
-      // Keep the setup key and recovery codes out of Playwright failure snapshots.
-      await page.close();
-      throw new Error('The synthetic restaurant administrator could not complete enrollment.');
-    }
+  return signInSeededApprover(page, origin);
+}
+
+/** This runner owns a separate app and requires its own private acceptance receipt. */
+export async function signInCateringAdmin(page: Page) {
+  const receipt = readAcceptanceReceipt();
+  const origin = assertAcceptanceBrowser(process.env.PLAYWRIGHT_BASE_URL, receipt);
+  const database = assertAcceptanceDatabase(process.env.DATABASE_URL, receipt);
+  if (
+    process.env.RESTAURANT_INTEGRATED_E2E !== '1' ||
+    !receipt.database.startsWith('restaurant_growth_test_catering_') ||
+    database !== process.env.RESTAURANT_E2E_DATABASE_URL ||
+    database !== process.env.RESTAURANT_ACTOR_RUNTIME_DATABASE_URL ||
+    actorFixture.restaurantAdmin.password !== process.env.SEED_PASSWORD ||
+    origin !== actorBaseUrl('chai-chowk.localhost').origin
+  ) {
+    throw new Error('Catering admin setup requires the local Chai Chowk acceptance fixture.');
   }
+  return signInSeededApprover(page, origin);
+}
+
+async function signInSeededApprover(page: Page, origin: string) {
+  await signInAs(page, 'restaurantAdmin');
+  await completeRestaurantApprovalSetup(page, origin, actorFixture.restaurantAdmin.password);
   return origin;
 }
 

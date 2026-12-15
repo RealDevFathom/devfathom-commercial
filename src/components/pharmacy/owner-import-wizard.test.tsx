@@ -1,5 +1,5 @@
 import { selectFieldControl } from '@/lib/testing/select-field';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const defaultOptions = vi.hoisted(() => () => ({
@@ -477,6 +477,46 @@ it('explains how to correct a blocked preview while keeping commit disabled', as
     'href',
     '#import-upload'
   );
+  expect(screen.getByRole('button', { name: 'Save opening stock' })).toBeDisabled();
+  expect(mocks.commit.mutateAsync).not.toHaveBeenCalled();
+});
+
+it('guides only failed pack matches to the catalog without navigating away or sharing row data', async () => {
+  const preview = await mocks.preview.mutateAsync();
+  const error =
+    'Match exactly one published medicine pack with a valid current conversion, using its barcode or pack ID.';
+  const line = { ...preview.lines[0], errors: [error] };
+  preview.canCommit = false;
+  preview.lines = [
+    { ...line, rowNumber: 2, packReference: '', medicineName: null, unitsPerPack: null },
+    { ...line, rowNumber: 3, packReference: 'BAD&code=?', medicineName: null, unitsPerPack: null },
+    { ...line, rowNumber: 4, unitsPerPack: null },
+    { ...line, rowNumber: 5 },
+    {
+      ...line,
+      rowNumber: 6,
+      errors: ['Explain the difference between the exported and physical counts.'],
+    },
+  ];
+  mocks.preview.mutateAsync.mockResolvedValue(preview);
+  render(<OwnerImportWizard />);
+  await uploadAndPreview();
+
+  const row = (n: number) => within(screen.getByRole('row', { name: new RegExp(`^${n} · SRC`) }));
+  expect(row(2).getByText(/check the column mapping/i)).toBeVisible();
+  expect(row(3).getByText(/Packs for receiving/)).toBeVisible();
+  expect(row(3).getByText(/Add medicine/)).toBeVisible();
+  expect(row(4).getByText(/single units in this pack/)).toBeVisible();
+  expect(row(5).getByText(/published for sale/)).toBeVisible();
+  for (const n of [2, 3, 4, 5]) {
+    expect(row(n).getByText(error)).toBeVisible();
+    const link = row(n).getByRole('link', { name: /Medicine catalog.*new tab/i });
+    expect(link).toHaveAttribute('href', '/pharmacy/medicines');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  }
+  expect(row(6).getByText(/Explain the difference/)).toBeVisible();
+  expect(row(6).queryByRole('link')).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Save opening stock' })).toBeDisabled();
   expect(mocks.commit.mutateAsync).not.toHaveBeenCalled();
 });

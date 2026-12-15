@@ -1,3 +1,4 @@
+import { chooseSelectField } from './fixtures/select-field';
 import { randomUUID } from 'node:crypto';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 
@@ -354,7 +355,9 @@ test('seven real logins share a waiter, kitchen and cashier handoff with enforce
     const checkout = cashier.page.getByRole('dialog', { name: 'Collect payment', exact: true });
     await expect(checkout).toBeVisible();
     await checkout.getByRole('button', { name: 'Cut single bill', exact: true }).click();
-    await expect(checkout.getByLabel('Tender type')).toBeVisible();
+    await expect(
+      checkout.getByRole('combobox', { name: 'Tender type', exact: true })
+    ).toBeVisible();
     const summaryPath = `/api/restaurant/checkout/summary?orderId=${encodeURIComponent(opened.orderId)}`;
     const cashierHeaders = {
       Origin: origin.origin,
@@ -391,8 +394,13 @@ test('seven real logins share a waiter, kitchen and cashier handoff with enforce
     expect(unchanged.status()).toBe(200);
     expect(await unchanged.json()).toEqual(before);
 
-    await checkout.getByLabel('Tender type').selectOption('CARD');
+    await chooseSelectField(
+      checkout.getByRole('combobox', { name: 'Tender type', exact: true }),
+      'CARD'
+    );
     await checkout.getByLabel('Amount', { exact: true }).fill(bill.grandTotal);
+    await checkout.getByLabel('Approval code', { exact: true }).fill('E2E739');
+    await checkout.getByLabel('Last 4 digits or reference', { exact: true }).fill('4242');
     const paidPending = cashier.page.waitForResponse(
       (response) =>
         response.url().endsWith('/api/restaurant/checkout/tender') &&

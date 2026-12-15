@@ -197,7 +197,9 @@ async function runTenStepTour(page: Page) {
 
 async function openOrder(page: Page) {
   await page.goto('/pos');
-  await expect(page.getByLabel('Channel')).toHaveValue('DINE_IN');
+  await expect(
+    await selectFieldNative(page.getByRole('combobox', { name: 'Channel', exact: true }))
+  ).toHaveValue('DINE_IN');
   const table = page.locator('input[type="checkbox"]:enabled').first();
   await expect(table, 'Fresh demo seed must expose a selectable floor table.').toBeVisible();
   await table.check();
@@ -313,20 +315,24 @@ async function settleSplitCardBills(page: Page, orderNumber: number) {
   const checkout = page.getByRole('dialog', { name: 'Collect payment' });
   await expect(checkout).toBeVisible();
   await checkout.getByRole('button', { name: 'Split bill' }).click();
-  await page.getByLabel('Split method').selectOption('FRACTIONAL');
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Split method', exact: true }),
+    'FRACTIONAL'
+  );
   await page.getByLabel('Fractional weights').fill('1,1');
   await page.getByRole('button', { name: 'Create split bills' }).click();
-  await expect(checkout.getByText('FRACTIONAL')).toHaveCount(2);
+  const fractionalBills = checkout.getByRole('heading', { name: 'Fractional', exact: true });
+  await expect(fractionalBills).toHaveCount(2);
 
   const receipts = checkout.getByRole('region', { name: /^Receipt \d+$/ });
   let cardAmount = '';
   for (let settled = 1; settled <= 2; settled += 1) {
-    const bill = checkout
-      .getByText('FRACTIONAL', { exact: true })
-      .first()
-      .locator('xpath=ancestor::*[@data-slot="section-card"][1]');
+    const bill = fractionalBills.first().locator('xpath=ancestor::*[@data-slot="section-card"][1]');
     await expect(bill.getByText('OPEN', { exact: true })).toBeVisible();
-    await bill.getByLabel('Tender type').selectOption('CARD');
+    await chooseSelectField(
+      bill.getByRole('combobox', { name: 'Tender type', exact: true }),
+      'CARD'
+    );
     const amount = bill.getByLabel('Amount');
     const value = await bill
       .locator('dt', { hasText: /^Bill total$/ })
@@ -336,6 +342,10 @@ async function settleSplitCardBills(page: Page, orderNumber: number) {
       0
     );
     await amount.fill(value);
+    await bill
+      .getByLabel('Approval code', { exact: true })
+      .fill(settled === 1 ? 'E2E739' : 'E2E816');
+    await bill.getByLabel('Last 4 digits or reference', { exact: true }).fill('4242');
     if (!cardAmount) cardAmount = value;
     const tenderResponse = page.waitForResponse(
       (response) =>
@@ -372,7 +382,10 @@ async function refundCardTender(page: Page, orderNumber: number, cardAmount: str
 
   const dialog = page.getByRole('dialog', { name: 'Refund settled payment' });
   await expect(dialog).toBeVisible();
-  await dialog.getByLabel('Settled receipt').selectOption(tender.tenderId);
+  await chooseSelectField(
+    dialog.getByRole('combobox', { name: 'Settled receipt', exact: true }),
+    tender.tenderId
+  );
   await dialog.getByLabel('Refund amount').fill(Math.min(1, Number(cardAmount)).toFixed(2));
   await dialog.getByLabel('Reason').fill(REFUND_REASON);
   const demoApprover = dialog.getByRole('combobox', {
@@ -380,7 +393,7 @@ async function refundCardTender(page: Page, orderNumber: number, cardAmount: str
     exact: true,
   });
   await expect(demoApprover).toBeVisible();
-  const approvingStaffProfileId = await demoApprover.inputValue();
+  const approvingStaffProfileId = await (await selectFieldNative(demoApprover)).inputValue();
   expect(
     approvingStaffProfileId,
     'Demo refund must auto-select a distinct approving manager.'

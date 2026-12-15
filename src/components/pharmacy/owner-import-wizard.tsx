@@ -267,9 +267,7 @@ export function OwnerImportWizard({ initialBranchId }: { initialBranchId?: strin
               >
                 Download CSV template
               </a>
-              <Link href="/pharmacy/medicines" className={buttonVariants({ variant: 'ghost' })}>
-                Medicine catalog and packs
-              </Link>
+              <MedicineCatalogLink />
             </div>
             <div className="grid min-w-0 gap-4 md:grid-cols-2">
               <label className="space-y-2 text-sm text-text-body">
@@ -491,8 +489,7 @@ export function OwnerImportWizard({ initialBranchId }: { initialBranchId?: strin
                 <div className="mb-5 space-y-3 text-sm text-text-body">
                   <p>
                     Fix the listed errors in your source file or column mapping, then preview the
-                    changes again. For an unmatched pack, check Medicine catalog and packs above.
-                    Resolve every error before saving.
+                    changes again. Resolve every error before saving.
                   </p>
                   <ImportCorrectionLinks hasMapping />
                 </div>
@@ -552,11 +549,16 @@ export function OwnerImportWizard({ initialBranchId }: { initialBranchId?: strin
                       <TableCell numeric>{line.varianceUnits ?? 'Unknown'}</TableCell>
                       <TableCell className="min-w-64 max-w-96 whitespace-normal">
                         {line.errors.length ? (
-                          <ul className="list-disc space-y-1 pl-4 text-destructive">
-                            {line.errors.map((message) => (
-                              <li key={message}>{message}</li>
-                            ))}
-                          </ul>
+                          <>
+                            <ul className="list-disc space-y-1 pl-4 text-destructive">
+                              {line.errors.map((message) => (
+                                <li key={message}>{message}</li>
+                              ))}
+                            </ul>
+                            {line.errors.some((message) =>
+                              message.startsWith('Match exactly one published medicine pack')
+                            ) && <PackMatchHelp line={line} />}
+                          </>
                         ) : (
                           <>
                             <StatusPill
@@ -637,6 +639,48 @@ export function OwnerImportWizard({ initialBranchId }: { initialBranchId?: strin
           )}
         </>
       )}
+    </div>
+  );
+}
+
+function MedicineCatalogLink() {
+  return (
+    <Link
+      href="/pharmacy/medicines"
+      target="_blank"
+      rel="noopener noreferrer"
+      prefetch={false}
+      className={buttonVariants({
+        variant: 'secondary',
+        size: 'touch',
+        className: 'h-auto min-h-11 whitespace-normal text-center',
+      })}
+    >
+      Medicine catalog and packs (new tab)
+    </Link>
+  );
+}
+
+function PackMatchHelp({ line }: { line: Outputs['preview']['lines'][number] }) {
+  return (
+    <div className="mt-2 space-y-2 text-sm text-text-body">
+      {!line.packReference ? (
+        <p>Check the column mapping or add the pack barcode or pack ID to this row.</p>
+      ) : !line.medicineName ? (
+        <p>
+          Open Medicine reference connectors, then Packs for receiving. Find the correct pack and
+          copy its barcode or ID into your file. If the medicine is missing, ask a catalog editor to
+          save a draft under Add medicine for review and publication.
+        </p>
+      ) : line.unitsPerPack === null ? (
+        <p>
+          Check the number of single units in this pack under Medicine reference connectors, then
+          Packs for receiving.
+        </p>
+      ) : (
+        <p>Ask a catalog reviewer to check that this medicine is published for sale.</p>
+      )}
+      <MedicineCatalogLink />
     </div>
   );
 }
