@@ -1,5 +1,7 @@
 import { z } from '@/lib/zod-csp';
 
+export { dayCloseDraftKey } from '@/lib/pharmacy/day-close-draft-keys';
+
 const draftSchema = z
   .object({
     counts: z.record(z.string(), z.string()),
@@ -11,15 +13,6 @@ export type DayCloseDraft = z.infer<typeof draftSchema>;
 
 export const DAY_CLOSE_DRAFT_WARNING =
   'Draft recovery is unavailable. Leaving this page may discard your count and variance note.';
-
-export function dayCloseDraftKey(
-  organizationId: string,
-  accountId: string,
-  branchId: string,
-  date: string
-) {
-  return `devfathom.pharmacy.day-close.v1:${JSON.stringify([organizationId, accountId, branchId, date])}`;
-}
 
 export function readDayCloseDraft(key: string): { draft: DayCloseDraft; warning: string } {
   try {
