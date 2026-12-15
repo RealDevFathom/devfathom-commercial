@@ -1,8 +1,12 @@
 /** @vitest-environment node */
 import { randomUUID } from 'node:crypto';
 
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import {
+  pharmacyRegulatoryFixture,
+  retirePharmacyRegulatoryRules,
+} from '@/lib/test-support/pharmacy-regulatory';
 import { assertRlsEnforcingRole } from '@/lib/testing/rls-role-guard';
 import { assertBranchTransferAllowed, branchTransfersEnabled } from './branch-transfer-policy';
 
@@ -20,7 +24,9 @@ describe.skipIf(!testUrl)('branch transfer policy with restricted PostgreSQL acc
   const controlledLot = randomUUID();
   const receivingLot = randomUUID();
   const foreignLot = randomUUID();
-  const ruleSet = randomUUID();
+  // All three premises share one jurisdiction. Its append-only row must be
+  // identifiable as a fixture and closed before other suites read published rules.
+  const { rules } = pharmacyRegulatoryFixture(fromBranchId);
   const start = new Date('2026-12-02T00:00:00Z');
   const expiry = new Date('2027-01-01T00:00:00Z');
   const at = new Date('2026-12-01T19:00:00Z'); // Midnight in Karachi.
@@ -49,21 +55,7 @@ describe.skipIf(!testUrl)('branch transfer policy with restricted PostgreSQL acc
           pharmacyBranchTransfersEnabled: true,
         })),
       });
-      await db.jurisdictionRuleSet.create({
-        data: {
-          id: ruleSet,
-          code: 'SYN-' + ruleSet,
-          version: 1,
-          effectiveFrom: start,
-          licenceCategories: {},
-          permittedSchedules: {},
-          prescriptionOnlyClasses: {},
-          prescriptionRetentionDays: {},
-          controlledRegisterFlags: {},
-          pharmacistCoverageRule: {},
-          recordRetentionByClass: {},
-        },
-      });
+      await db.jurisdictionRuleSet.create({ data: rules });
     });
 
     for (const [owner, branchId, licenceNumber, lots] of [
@@ -98,7 +90,7 @@ describe.skipIf(!testUrl)('branch transfer policy with restricted PostgreSQL acc
               branchId,
               version,
               provinceCode: 'PB',
-              jurisdictionRuleSetId: ruleSet,
+              jurisdictionRuleSetId: rules.id,
               effectiveFrom: version === 1 ? start : expiry,
               effectiveTo: version === 1 ? expiry : null,
               premises,
@@ -171,6 +163,10 @@ describe.skipIf(!testUrl)('branch transfer policy with restricted PostgreSQL acc
       });
     }
   }, 60_000);
+
+  afterAll(async () => {
+    await retirePharmacyRegulatoryRules(tenancy.withPlatformDb, [rules.id]);
+  });
 
   it('reads the owner switch and resolves the current licence versions at the workspace day boundary', async () => {
     await tenancy.withTenantDb(organizationId, async (db) => {
