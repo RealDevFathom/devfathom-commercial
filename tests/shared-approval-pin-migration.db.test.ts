@@ -6,6 +6,7 @@ import { expect, it, vi } from 'vitest';
 import { verifyApprovalSecret } from '@/lib/approval-authenticator';
 import { hashOperatorCredential } from '@/lib/restaurant/operator-credentials';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { toAuditMetadataJson } from '@/server/audit';
 
 vi.mock('server-only', () => ({}));
 
@@ -240,6 +241,93 @@ it.runIf(url)(
         'member-support-last',
         'member-trial-unknown',
       ]);
+    } finally {
+      await db.end();
+    }
+  }
+);
+
+it.runIf(url)(
+  'attributes redacted self-service audits only to a single corroborated PIN issuance',
+  async () => {
+    const db = new Client({ connectionString: url });
+    await db.connect();
+    try {
+      await createHistoricalSchema(db);
+      const cases = [
+        'changed',
+        'created',
+        'manager-last',
+        'tied',
+        'support',
+        'wrong-profile',
+        'wrong-member',
+        'wrong-target',
+        'predates',
+        'replacement',
+        'late-create',
+      ];
+      await db.query(`INSERT INTO organizations VALUES ('mixed','food',false)`);
+      for (const id of cases) {
+        const member = 'member-' + id;
+        const profile = 'profile-' + id;
+        await db.query("INSERT INTO restaurant_staff_profiles VALUES ($1,'mixed',$2)", [
+          profile,
+          member,
+        ]);
+        await db.query(
+          `INSERT INTO restaurant_operator_credentials (id,"organizationId","staffProfileId",type)
+           VALUES ($1,'mixed',$2,'PIN')`,
+          [id, profile]
+        );
+        const metadata = toAuditMetadataJson({
+          pinAction: id === 'created' || id === 'late-create' ? 'created' : 'changed',
+          forUserId: id === 'wrong-member' ? 'someone-else' : member,
+          byUserId: member,
+          staffProfileId: id === 'wrong-profile' ? 'another-profile' : profile,
+          credentialId: id,
+          ...(id === 'support' && { supportSessionId: 'fixture' }),
+        });
+        expect(metadata).toMatchObject({ credentialId: '[REDACTED]' });
+        await db.query(
+          `INSERT INTO audit_logs ("organizationId",action,"actorId","targetType","targetId",metadata,"createdAt")
+           VALUES ('mixed',$1,$2,'User',$3,$4,$5)`,
+          [
+            id === 'created' ? 'accountPin.setMine' : 'pharmacyPin.setMine',
+            member,
+            id === 'wrong-target' ? 'someone-else' : member,
+            metadata,
+            id === 'predates'
+              ? '2025-12-31'
+              : id === 'created'
+                ? '2026-01-01 00:00:01'
+                : '2026-01-03',
+          ]
+        );
+      }
+      await db.query(`
+        INSERT INTO restaurant_operator_credentials (id,"organizationId","staffProfileId",type,"createdAt","revokedAt")
+        VALUES ('old','mixed','profile-replacement','PIN','2025-10-01','2025-12-01');
+        INSERT INTO audit_logs ("organizationId",action,"actorId","targetType","targetId","createdAt") VALUES
+          ('mixed','restaurantStaff.issueCredential','manager','RestaurantOperatorCredential','changed','2026-01-01'),
+          ('mixed','restaurantStaff.rotateCredential','manager','RestaurantOperatorCredential','manager-last','2026-01-04'),
+          ('mixed','restaurantStaff.rotateCredential','manager','RestaurantOperatorCredential','tied','2026-01-03');
+      `);
+      await db.query(migration);
+      expect(
+        (
+          await db.query(`
+        SELECT id FROM restaurant_operator_credentials
+        WHERE "revokedAt" IS NULL AND NOT "approvalPinMustChange" ORDER BY id
+      `)
+        ).rows
+      ).toEqual([{ id: 'changed' }, { id: 'created' }]);
+      expect((await db.query('SELECT "userId" FROM notifications ORDER BY "userId"')).rows).toEqual(
+        cases
+          .slice(2)
+          .sort()
+          .map((id) => ({ userId: 'member-' + id }))
+      );
     } finally {
       await db.end();
     }
