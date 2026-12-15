@@ -66,7 +66,10 @@ it.skipIf(!runtime || !ownerUrl)(
               .replace('wla_', 'wgc_'),
           },
         });
-        return (await branchPoster(db, id, true, id)).split('/').at(-1)!;
+        const poster = await branchPoster(db, id, true, id);
+        expect(await branchPoster(db, id, true, id)).toBe(poster);
+        expect(poster).toMatch(/^\/wallet\/join\/wel_[0-9a-hjkmnp-tv-z]{26}$/);
+        return poster.split('/').at(-1)!;
       });
       let otp = '';
       const phone = '+923000000001';
@@ -79,11 +82,25 @@ it.skipIf(!runtime || !ownerUrl)(
         },
       });
       expect(start?.id).toBeTruthy();
+      expect(Object.keys(start!)).toEqual(['id']);
       expect(otp).toMatch(/^\d{6}$/);
       const verify = { organizationId: id, token, attemptId: start!.id, otp, consent: true };
       expect(await verifyEnrollment({ ...verify, organizationId: randomUUID() })).toBeNull();
+      expect(
+        await verifyEnrollment({ ...verify, otp: otp === '000000' ? '111111' : '000000' })
+      ).toBeNull();
       const joined = await verifyEnrollment(verify);
       expect(joined?.passes).toHaveLength(2);
+      expect(Object.keys(joined!).sort()).toEqual([
+        'alias',
+        'balance',
+        'passes',
+        'phone',
+        'phoneJoin',
+      ]);
+      for (const pass of joined!.passes) {
+        expect(Object.keys(pass).sort()).toEqual(['platform', 'serialNumber']);
+      }
       const { issueVerifiedWallet } = await import('@/lib/wallet/issue');
       vi.stubEnv('WALLET_MODE', 'TEST');
       const files = await issueVerifiedWallet(id, joined!);

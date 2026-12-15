@@ -2975,7 +2975,13 @@ const purchasingRouter = router({
   authenticatePack: purchasing
     .meta(PROCUREMENT)
     .input(
-      z.object({ branchId, payload: z.string().max(512), requestId: z.uuid().optional() }).strict()
+      z
+        .object({
+          branchId,
+          payload: z.string().max(512),
+          requestId: z.uuid().length(36).optional(),
+        })
+        .strict()
     )
     .mutation(async ({ ctx, input }) => {
       const scope = await receivingScope(ctx, input.branchId);

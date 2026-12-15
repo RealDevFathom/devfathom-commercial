@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { verticalForModuleKey } from '@/lib/module-catalog';
 import { seedDepartments } from '@/lib/test-support/departments';
 import { assertRlsEnforcingRole } from '@/lib/testing/rls-role-guard';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
@@ -220,19 +221,24 @@ describe.skipIf(!url)('recorded moments on disposable PostgreSQL, synthetic reco
     expect(response.headers.get('cache-control')).toContain('no-store');
     expect(response.status).toBe(200);
     expect(mocks.recordings).toHaveBeenCalledWith(
-      expect.objectContaining({
+      {
         organizationId,
         branchId,
         cameraId: till,
         gatewayId,
+        baseUrl: 'https://upstream.example.test/',
         vertical: 'pharmacy',
-      }),
+      },
       at
     );
     const data = await response.formData();
-    expect(JSON.parse(String(data.get('moment')))).toMatchObject({
+    expect(JSON.parse(String(data.get('moment')))).toEqual({
       at: at.toISOString(),
       cameraId: till,
+      choices: [
+        { id: till, name: 'Till' },
+        { id: counter, name: 'Counter' },
+      ],
       timeZone: 'Asia/Karachi',
       offset: 9,
       seconds: 90,
@@ -280,6 +286,7 @@ describe.skipIf(!url)('recorded moments on disposable PostgreSQL, synthetic reco
     expect(mocks.recordings).not.toHaveBeenCalled();
   });
   it('keeps restaurant audit playback on its own branch and gateway tables', async () => {
+    const vertical = verticalForModuleKey('restaurant-integrations')!;
     const org = randomUUID(),
       branch = randomUUID(),
       viewer = randomUUID(),
@@ -293,7 +300,7 @@ describe.skipIf(!url)('recorded moments on disposable PostgreSQL, synthetic reco
             slug: org,
             legalName: 'Synthetic',
             displayName: 'Synthetic',
-            vertical: 'RESTAURANT',
+            vertical,
           },
         });
         await seedDepartments(db, [org], ['LEADERSHIP']);
@@ -357,22 +364,28 @@ describe.skipIf(!url)('recorded moments on disposable PostgreSQL, synthetic reco
       { skipDrain: true }
     );
     mocks.actor.mockResolvedValue({
-      organization: { ...organization, id: org, vertical: 'RESTAURANT' },
+      organization: { ...organization, id: org, vertical },
       session: { user: { id: viewer, organizationId: org, role: 'ADMIN', name: 'Owner' } },
     });
     mocks.modules.mockResolvedValue({
       organizationId: org,
-      vertical: 'RESTAURANT',
+      vertical,
       enabledModules: ['restaurant-integrations', 'audit'],
     });
-    expect((await post({ source: 'audit', id: entry })).status).toBe(200);
+    const response = await post({ source: 'audit', id: entry });
+    expect(response.status).toBe(200);
+    const moment = (await response.formData()).get('moment');
+    expect(JSON.parse(String(moment)).choices).toEqual([{ id: counter, name: 'Counter' }]);
+    expect(moment).not.toMatch(/upstream|private-path|internal|gatewaySecretHash/);
     expect(mocks.recordings).toHaveBeenCalledWith(
-      expect.objectContaining({
+      {
         organizationId: org,
         branchId: branch,
         cameraId: counter,
+        gatewayId,
+        baseUrl: 'https://upstream.example.test/',
         vertical: 'restaurant',
-      }),
+      },
       at
     );
     expect((await post({ source: 'audit', id: audit })).status).toBe(403);

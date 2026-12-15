@@ -2,6 +2,7 @@ import 'server-only';
 import { Prisma } from '@/generated/prisma/client';
 import { createTenantDb, withPlatformDb, withTenantDb } from '@/lib/tenancy/scoped-db';
 import { tenantHostUrl } from '@/lib/tenancy/host-routing';
+import { walletModuleForVertical } from '@/lib/vertical-catalog';
 import { createGoogleWalletClient } from './google';
 import { createWalletProviderDelivery, deliverWalletUpdates } from './balance-updates';
 import { walletRuntime } from './modes';
@@ -50,12 +51,7 @@ export async function drainBusinessWallets() {
           >`SELECT pg_try_advisory_xact_lock(hashtextextended(${'wallet-delivery:' + organizationId},0)) AS held`;
           if (!lock?.held) return;
           const ent = await resolveOrganizationEntitlements(organizationId, db);
-          const requiredModule =
-            ent.vertical === 'PHARMACY'
-              ? 'pharmacy-crm'
-              : ent.vertical === 'RESTAURANT'
-                ? 'restaurant-loyalty'
-                : null;
+          const requiredModule = walletModuleForVertical(ent.vertical);
           if (!requiredModule || !hasModule(ent, requiredModule)) {
             // Under the same tenant lock, rotate this business behind already-due
             // work. Leave pass rows and retry budgets untouched. Raw SQL avoids

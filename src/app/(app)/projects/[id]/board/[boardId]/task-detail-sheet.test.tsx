@@ -81,6 +81,16 @@ it('names task actions and connects each date field to its purpose', () => {
   expect(screen.getByRole('button', { name: 'Post comment' })).toBeDisabled();
 });
 
+it('uses the custom label color only for its swatch, keeping the name and action readable', () => {
+  openTask();
+  const name = screen.getByText('Review');
+  expect(name.parentElement).toHaveClass('bg-surface-sunken', 'text-text-strong');
+  expect(name.previousElementSibling).toHaveStyle({ backgroundColor: '#123A38' });
+  expect(name.style.color).toBe('');
+  const remove = screen.getByRole('button', { name: 'Remove Review label' });
+  expect(remove.querySelector('svg')?.style.color).toBe('');
+});
+
 describe('board task sheet dismissal', () => {
   it('opens a named modal, focuses Close, and returns to the opener on Escape', async () => {
     const opener = openTask();

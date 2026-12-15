@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useMemo, useState } from 'react';
+import { memo, useId, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
 import {
@@ -224,17 +224,29 @@ function CreateClientForm({ onClose }: { onClose: () => void }) {
   const [contactEmail, setContactEmail] = useState('');
   const [contactRole, setContactRole] = useState('');
 
+  const [showContactNameError, setShowContactNameError] = useState(false);
+  const contactNameRef = useRef<HTMLInputElement>(null);
+  const contactNameErrorId = useId();
+  const trimmedContactName = contactName.trim();
+  const missingContactName = Boolean(contactEmail.trim()) && !trimmedContactName;
+  const contactNameInvalid = showContactNameError && missingContactName;
+
   const handleSubmit = () => {
     if (!name.trim()) return;
+    if (missingContactName) {
+      setShowContactNameError(true);
+      contactNameRef.current?.focus();
+      return;
+    }
     createClient.mutate({
       name: name.trim(),
       website: website || undefined,
       industry: industry || undefined,
       location: location || undefined,
-      contacts: contactName.trim()
+      contacts: trimmedContactName
         ? [
             {
-              name: contactName.trim(),
+              name: trimmedContactName,
               email: contactEmail || undefined,
               role: contactRole || undefined,
               isPrimary: true,
@@ -300,9 +312,13 @@ function CreateClientForm({ onClose }: { onClose: () => void }) {
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <input
+              ref={contactNameRef}
               value={contactName}
               onChange={(e) => setContactName(e.target.value)}
               placeholder="Name"
+              aria-label="Contact name"
+              aria-invalid={contactNameInvalid || undefined}
+              aria-describedby={contactNameInvalid ? contactNameErrorId : undefined}
               className="rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
             />
             <input
@@ -318,6 +334,11 @@ function CreateClientForm({ onClose }: { onClose: () => void }) {
               className="rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
             />
           </div>
+          {contactNameInvalid && (
+            <p id={contactNameErrorId} role="alert" className="mt-2 text-xs text-destructive">
+              Enter a contact name to save this email.
+            </p>
+          )}
         </div>
 
         {/* UX-01: surface validation/mutation errors (e.g. invalid website URL). */}

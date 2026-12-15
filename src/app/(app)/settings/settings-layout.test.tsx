@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { verticalForModuleKey } from '@/lib/module-catalog';
 
 const mocks = vi.hoisted(() => ({
   role: 'USER',
@@ -94,7 +95,7 @@ describe('the complete settings workspace', () => {
 
   it.each([
     ['ADMIN', 'PHARMACY', 'pharmacy-crm', true],
-    ['ADMIN', 'RESTAURANT', 'restaurant-loyalty', true],
+    ['ADMIN', verticalForModuleKey('restaurant-loyalty')!, 'restaurant-loyalty', true],
     ['USER', 'PHARMACY', 'pharmacy-crm', false],
     ['ADMIN', 'PHARMACY', 'restaurant-loyalty', false],
     ['ADMIN', 'AGENCY', 'restaurant-loyalty', false],

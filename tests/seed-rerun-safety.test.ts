@@ -152,6 +152,16 @@ describe('prisma/seed.ts transaction boundaries', () => {
     expect(source).not.toMatch(/upsertPlatformAdmin\(tx\)/);
   });
 
+  it('assigns demo tasks only on creation even with platform-wide access', () => {
+    // A scan here also sees unassigned tasks belonging to unrelated workspaces.
+    expect(source).not.toMatch(/tx\.task\.findMany\s*\(/);
+    expect(source).not.toMatch(/tx\.taskAssignee\.create/);
+    expect(source).toMatch(
+      /where: \{ organizationId: project\.organizationId, projectId: project\.id \}/
+    );
+    expect(source).toMatch(/tx\.task\.create\(\{[\s\S]*?assignees:\s*\{\s*create:/);
+  });
+
   it('reports seed failures through the actionable describer', () => {
     expect(source).toContain('console.error(describeSeedFailure(e));');
   });

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { resolveOrganizationForRequest, isTenantLifecycleAccessible } from '@/lib/tenancy/host';
 import { withTenantDb } from '@/lib/tenancy/scoped-db';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
+import { walletModuleForVertical } from '@/lib/vertical-catalog';
 import { WALLET_CLASS_SUFFIX_PATTERN } from '@/lib/wallet/google';
 
 export async function GET(request: Request, context: { params: Promise<{ suffix: string }> }) {
@@ -13,12 +14,7 @@ export async function GET(request: Request, context: { params: Promise<{ suffix:
   if (!org || !isTenantLifecycleAccessible(org.status)) return new Response(null, { status: 404 });
   const config = await withTenantDb(org.id, async (db) => {
     const grant = await resolveOrganizationEntitlements(org.id, db);
-    const requiredModule =
-      org.vertical === 'PHARMACY'
-        ? 'pharmacy-crm'
-        : org.vertical === 'RESTAURANT'
-          ? 'restaurant-loyalty'
-          : null;
+    const requiredModule = walletModuleForVertical(org.vertical);
     if (!requiredModule || !hasModule(grant, requiredModule)) return null;
     const design = await db.walletTenantConfig.findFirst({
       where: { organizationId: org.id, googleClassSuffix: suffix, enabled: true },

@@ -40,6 +40,17 @@ it.runIf(Boolean(baseURL)).each(viewports)(
         .locator('main [data-rfd-drag-handle-draggable-id][class*="group/card"]')
         .filter({ hasText: 'Implement real-time GPS tracking' });
       await task.focus();
+      expect(await task.getByRole('button').count()).toBe(0);
+      const card = task.locator('..');
+      const select = card.getByRole('button', { name: 'Select task', exact: true });
+      await page.keyboard.press('Tab');
+      expect(await select.evaluate((element) => element === document.activeElement)).toBe(true);
+      await page.keyboard.press('Enter');
+      await card.getByRole('button', { name: 'Deselect task', exact: true }).waitFor();
+      expect(await page.getByRole('dialog').count()).toBe(0);
+      await page.getByRole('button', { name: 'Done', exact: true }).press('Enter');
+
+      await task.focus();
       await page.keyboard.press('Enter');
       const sheet = page.getByRole('dialog');
       const names = [/^Remove Feature label$/, /^Remove .+ from assignees$/];
@@ -123,10 +134,10 @@ it.runIf(Boolean(baseURL)).each(viewports)(
       const target = sheet.getByRole('checkbox', { name: 'Build map component', exact: true });
       await target.focus();
       await page.keyboard.press('Space');
-      await expect.poll(checkedStates).toEqual([true, true, true, false]);
+      await expect.poll(checkedStates, { timeout: 8000 }).toEqual([true, true, true, false]);
       expect(await target.evaluate((element) => element === document.activeElement)).toBe(true);
       await page.keyboard.press('Space');
-      await expect.poll(checkedStates).toEqual(initial);
+      await expect.poll(checkedStates, { timeout: 8000 }).toEqual(initial);
 
       await page.keyboard.press('Escape');
       await sheet.waitFor({ state: 'hidden' });

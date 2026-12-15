@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { can, subjectFromSession } from '@/lib/abac';
+import { isRestaurantVertical } from '@/lib/vertical-catalog';
 import { hasAllCapabilityAccess } from '@/lib/abac/owner-access';
 import { auditRowBranchId } from '@/lib/audit-labels';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
@@ -30,7 +31,7 @@ export async function playbackBranches(
     isDemo ||
     !user?.id ||
     user.organizationId !== organizationId ||
-    (vertical !== 'PHARMACY' && vertical !== 'RESTAURANT') ||
+    (vertical !== 'PHARMACY' && !isRestaurantVertical(vertical)) ||
     (source === 'sale' && vertical !== 'PHARMACY')
   )
     return [];
@@ -181,10 +182,7 @@ export async function playbackState(db: ScopedDb, actor: TenantActor, input: Rec
     select: { id: true, name: true, gatewayId: true, preset: true },
     orderBy: { id: 'asc' },
   } as const;
-  const gatewayQuery = {
-    where: { ...where, status: 'ACTIVE', revokedAt: null },
-    select: { id: true, baseUrl: true },
-  } as const;
+  const gatewayWhere = { ...where, status: 'ACTIVE', revokedAt: null } as const;
   const cameras = pharmacy
     ? await db.camera.findMany({
         ...cameraQuery,
@@ -192,8 +190,11 @@ export async function playbackState(db: ScopedDb, actor: TenantActor, input: Rec
       })
     : await db.restaurantCamera.findMany(cameraQuery);
   const gateways = pharmacy
-    ? await db.cameraGateway.findMany(gatewayQuery)
-    : await db.restaurantCameraGateway.findMany(gatewayQuery);
+    ? await db.cameraGateway.findMany({ where: gatewayWhere, select: { id: true, baseUrl: true } })
+    : await db.restaurantCameraGateway.findMany({
+        where: gatewayWhere,
+        select: { id: true, baseUrl: true },
+      });
   const choices = cameras
     .flatMap((camera, index) => {
       const gateway = gateways.find((g) => g.id === camera.gatewayId);

@@ -4,6 +4,7 @@ import { hasAllCapabilityAccess } from '@/lib/abac/owner-access';
 import { approvalAuthenticatorPartySelect } from '@/lib/approval-authenticator-party';
 import { withTenantDb } from '@/lib/tenancy/scoped-db';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
+import { approvalWorkspaceForVertical } from '@/lib/vertical-catalog';
 import { ApprovalAuthenticatorSetupForm } from './setup-form';
 
 export const metadata: Metadata = { title: 'Set up your authenticator' };
@@ -65,7 +66,8 @@ export default async function ApprovalAuthenticatorSetupPage() {
         app is set up.
       </p>
       <p className="mt-2 text-sm text-text-body">
-        No smartphone? Ask your owner, who can switch the pharmacy to PINs.
+        No smartphone? Ask your owner, who can switch the{' '}
+        {approvalWorkspaceForVertical(actor.organization.vertical)} to PINs.
       </p>
       <ApprovalAuthenticatorSetupForm
         passwordless={Boolean(account && !account.password)}
