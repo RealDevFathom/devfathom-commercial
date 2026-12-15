@@ -253,6 +253,18 @@ describe('HotelFunctionSpacesPanel', () => {
     expect(h.fetchList).toHaveBeenCalledWith({ branchId: 'branch' }, { staleTime: 0 });
   });
 
+  it('keeps the hidden Actions header and the Claim field in the table scroll area', () => {
+    mount();
+    const table = within(spacesCard()).getByRole('table');
+    expect(within(table).getByRole('columnheader', { name: 'Actions' })).toBeInTheDocument();
+    // The absolutely positioned screen-reader label must scroll with the table on phones.
+    expect(table.parentElement).toHaveClass('@container', 'relative', 'overflow-x-auto');
+    fireEvent.click(within(table).getByRole('button', { name: 'Book Crystal Hall' }));
+    const form = within(table).getByRole('form', { name: 'Book Crystal Hall' });
+    expect(form).toHaveClass('sticky', 'left-0', 'max-w-[100cqi]');
+    expect(within(form).getByRole('combobox', { name: 'Claim' })).toBeVisible();
+  });
+
   it('books a space in the property’s zone with the kind named, and refuses a busy hall on the start field', async () => {
     mount();
     const book = screen.getByRole('button', { name: 'Book Crystal Hall' });
