@@ -240,9 +240,28 @@ describe('marketing workflow authorization', () => {
         outcome: 'FAILURE',
         metadata: expect.objectContaining({
           branchId: 'branch-a',
-          linterVersion: 'wa-compliance-lint-v1',
+          linterVersion: 'wa-compliance-lint-v2',
           outcome: 'BLOCK',
         }),
+      }),
+    });
+  });
+  it('logs a dispatch-time copy block after the sandbox transaction rolls back', async () => {
+    const result = lintWhatsAppMessage({ purpose: 'MARKETING', template: 'MS Contin' });
+    mocks.freshTransaction
+      .mockRejectedValueOnce(
+        new WhatsAppComplianceError(result, 'MARKETING_CAMPAIGN', 'campaign-a')
+      )
+      .mockImplementation(async (_org, run) => run({ auditLog: { create: mocks.audit } }));
+    await expect(
+      caller().sandbox({ ...input, campaignId: 'campaign-a', requestKey: 'send-a' })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mocks.audit).toHaveBeenCalledExactlyOnceWith({
+      data: expect.objectContaining({
+        organizationId: 'org-a',
+        action: 'pharmacy.whatsappCompliance.blocked',
+        targetId: 'campaign-a',
+        metadata: expect.objectContaining({ outcome: 'BLOCK', branchId: 'branch-a' }),
       }),
     });
   });

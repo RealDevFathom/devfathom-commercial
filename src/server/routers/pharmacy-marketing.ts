@@ -258,7 +258,11 @@ function sandboxTransaction(ctx: TRPCContext, branchId: string): MarketingTransa
         return run(db, resolved);
       },
       { userId: userId }
-    );
+    ).catch((error: unknown) => {
+      if (!(error instanceof WhatsAppComplianceError)) throw error;
+      logComplianceBlock(ctx, branchId, error);
+      throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
+    });
 }
 
 /** Per-user and per-organisation ceilings on provider-backed marketing calls. */

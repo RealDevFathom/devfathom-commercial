@@ -375,7 +375,7 @@ describe('DEV-29 WhatsApp compliance linter at approval and send time', () => {
       expect(error).toBeInstanceOf(WhatsAppComplianceError);
       expect((error as WhatsAppComplianceError).result).toMatchObject({
         outcome: 'BLOCK',
-        linterVersion: 'wa-compliance-lint-v1',
+        linterVersion: 'wa-compliance-lint-v2',
       });
       expect((error as WhatsAppComplianceError).subject).toBe('MARKETING_TEMPLATE');
     }
