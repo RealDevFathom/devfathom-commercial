@@ -391,8 +391,8 @@ describe.skipIf(!databaseUrl)('D12 pharmacy medicine in PostgreSQL', () => {
       expect((await state(tx, f)).pharmacy_safety_stocks).toEqual(before.pharmacy_safety_stocks);
     }));
 
+  const reviewedEdits = ['proposeCatalogueEdit', 'setRetailDetails'] as const;
   const replayGaps = [
-    'proposeCatalogueEdit',
     'addAlias',
     'addBarcode',
     'createIngredient',
@@ -402,16 +402,27 @@ describe.skipIf(!databaseUrl)('D12 pharmacy medicine in PostgreSQL', () => {
     'revisePackLevel',
     'setPackBarcode',
     'setPackPrice',
-    'setRetailDetails',
     'recordReviewDecision',
     'supersedePublication',
   ] as const;
 
-  it.each(replayGaps)('%s accepts the first authorized submission', (name) =>
+  it.each([...reviewedEdits, ...replayGaps])('%s accepts the first authorized submission', (name) =>
     isolated(async (tx, f) => {
       const before = await state(tx, f);
       await as<unknown>(tx, f.reviewer, calls(f)[name]);
       expect(await state(tx, f)).not.toEqual(before);
+    })
+  );
+
+  it.each(reviewedEdits)('%s returns the existing pending edit for an identical retry', (name) =>
+    isolated(async (tx, f) => {
+      const run = calls(f)[name];
+      const before = await state(tx, f);
+      const first = await as(tx, f.reviewer, run);
+      const after = await state(tx, f);
+      expect(after).not.toEqual(before);
+      expect(await as(tx, f.reviewer, run)).toMatchObject({ id: first.id, status: 'PENDING' });
+      expect(await state(tx, f)).toEqual(after);
     })
   );
 
@@ -485,6 +496,10 @@ describe.skipIf(!databaseUrl)('D12 pharmacy medicine in PostgreSQL', () => {
         const edit = await as(tx, f.editor, (api) =>
           api.proposeCatalogueEdit({ medicineId, changes: { wholePackOnly } })
         );
+        const retried = await as(tx, f.editor, (api) =>
+          api.proposeCatalogueEdit({ medicineId, changes: { wholePackOnly } })
+        );
+        expect(retried.id).toBe(edit.id);
         const queue = await as(tx, f.reviewer, calls(f).catalogueEdits);
         expect(queue.find((row) => row.id === edit.id)).toMatchObject({
           medicineId,

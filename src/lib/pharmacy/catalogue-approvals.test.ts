@@ -51,7 +51,9 @@ function fixture(editorId = 'editor') {
         id: 'edit',
         ...(data as object),
       })),
-      findFirst: vi.fn(async () => proposal),
+      findFirst: vi.fn(async ({ where }: { where: { id?: string } }) =>
+        where.id === proposal.id ? proposal : null
+      ),
       updateMany: vi.fn(async () => ({ count: 1 })),
       count: vi.fn(async () => 0),
       findMany: vi.fn(async (): Promise<unknown[]> => []),
