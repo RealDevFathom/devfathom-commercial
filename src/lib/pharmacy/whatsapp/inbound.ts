@@ -183,12 +183,20 @@ export async function handleInboundWhatsAppMessage(
   // leave the webhook retryable; no provider call occurs inside this transaction.
   const { customer, inboundId, staleConsent } = await withTenantDb(organizationId, async (db) => {
     const customer = await findCustomerByWhatsApp(db, organizationId, message.from);
-    const inboundId = keyword
-      ? await claimMessageLogInTransaction(db, {
-          ...inboundClaim,
-          customerId: customer?.id ?? null,
-        })
-      : null;
+    const inboundId =
+      keyword || !customer
+        ? await claimMessageLogInTransaction(db, {
+            ...inboundClaim,
+            customerId: customer?.id ?? null,
+          })
+        : null;
+    // Unknown senders have no consent to change. Commit the ignored outcome
+    // with the first claim so only a subsequent delivery counts as a replay.
+    if (inboundId && !customer)
+      await db.pharmacyMessageLog.update({
+        where: { id: inboundId },
+        data: { status: 'IGNORED' },
+      });
     let staleConsent = false;
     if (inboundId && customer && keyword) {
       if (!Number.isFinite(message.receivedAt.getTime()) || message.receivedAt > now)
@@ -258,21 +266,16 @@ export async function handleInboundWhatsAppMessage(
     }
     return { customer, inboundId, staleConsent };
   });
+  if (!customer) return inboundId ? 'UNKNOWN_SENDER' : 'DUPLICATE';
   if (keyword && !inboundId) return 'DUPLICATE';
   if (staleConsent) return 'STALE_CONSENT';
   const claimInbound = () =>
     withTenantDb(organizationId, (db) =>
       claimMessageLogInTransaction(db, {
         ...inboundClaim,
-        customerId: customer?.id ?? null,
+        customerId: customer.id,
       })
     );
-  if (!customer) {
-    const unknownInboundId = await claimInbound();
-    if (!unknownInboundId) return 'DUPLICATE';
-    await updateMessageLog(organizationId, unknownInboundId, { status: 'IGNORED' });
-    return 'UNKNOWN_SENDER';
-  }
   const age = now.getTime() - message.receivedAt.getTime();
   const inReplyWindow = Number.isFinite(age) && age >= 0 && age < 24 * 60 * 60 * 1000;
 

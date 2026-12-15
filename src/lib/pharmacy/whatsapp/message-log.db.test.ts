@@ -34,6 +34,7 @@ const patientB = `whatsapp_consent_patient_b_${suffix}`;
 const customerA = `whatsapp_consent_customer_a_${suffix}`;
 const customerB = `whatsapp_consent_customer_b_${suffix}`;
 const admin = databaseUrl ? new pg.Client({ connectionString: databaseUrl }) : null;
+let roleCreated = false;
 let stop: pg.Client | null = null;
 let sender: pg.Client | null = null;
 
@@ -73,6 +74,8 @@ async function drain(logId: string, customerId: string, send: () => Promise<neve
 describeIfDatabase('WhatsApp consent send race (restricted PostgreSQL)', () => {
   beforeAll(async () => {
     await admin!.connect();
+    // If seeding fails, ending this connection rolls back the temporary role too.
+    await admin!.query('BEGIN');
     await admin!.query(
       `CREATE ROLE "${role}" LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '${password}'`
     );
@@ -82,7 +85,6 @@ describeIfDatabase('WhatsApp consent send race (restricted PostgreSQL)', () => {
     );
     await admin!.query(`GRANT SELECT, UPDATE ON pharmacy_patients TO "${role}"`);
 
-    await admin!.query('BEGIN');
     await admin!.query(`SELECT set_config('app.is_platform_admin', 'true', true)`);
     await admin!.query(
       `INSERT INTO organizations
@@ -104,6 +106,7 @@ describeIfDatabase('WhatsApp consent send race (restricted PostgreSQL)', () => {
       [customerA, orgA, patientA, customerB, orgB, patientB]
     );
     await admin!.query('COMMIT');
+    roleCreated = true;
 
     const runtimeUrl = new URL(databaseUrl!);
     runtimeUrl.username = role;
@@ -127,15 +130,24 @@ describeIfDatabase('WhatsApp consent send race (restricted PostgreSQL)', () => {
     await Promise.allSettled([stop?.query('ROLLBACK'), sender?.query('ROLLBACK')]);
     await Promise.allSettled([stop?.end(), sender?.end()]);
     await mocks.runtimeDb?.$disconnect();
-    if (admin) {
+    if (!admin) return;
+    try {
+      if (!roleCreated) return;
       await admin.query('BEGIN');
       await admin.query(`SELECT set_config('app.is_platform_admin', 'true', true)`);
       await admin.query(`DELETE FROM organizations WHERE id IN ($1, $2)`, [orgA, orgB]);
+      // The fixture owns no objects. PostgreSQL 16 can grant CREATEROLE
+      // without SET ROLE, in which case DROP OWNED fails after every run.
+      await admin.query(
+        `REVOKE SELECT, INSERT, UPDATE ON pharmacy_customers, pharmacy_message_logs FROM "${role}"`
+      );
+      await admin.query(`REVOKE SELECT, UPDATE ON pharmacy_patients FROM "${role}"`);
+      await admin.query(`REVOKE USAGE ON SCHEMA public FROM "${role}"`);
+      await admin.query(`DROP ROLE "${role}"`);
       await admin.query('COMMIT');
-      await admin.query(`DROP OWNED BY "${role}"`);
-      await admin.query(`DROP ROLE IF EXISTS "${role}"`);
+    } finally {
+      await admin.end();
     }
-    await admin?.end();
   });
 
   it('suppresses a claimed reminder after a committed opt-out and isolates tenants', async () => {
