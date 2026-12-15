@@ -118,6 +118,24 @@ it('associates the new transaction labels with inputs and interactive selects', 
   expect(screen.queryByLabelText('Date')).not.toBeInTheDocument();
 });
 
+it('exposes the active transaction type and keeps its color in sync with the category field', () => {
+  render(<FinanceContent />);
+  openButton('Add Transaction');
+  const expense = screen.getByRole('button', { name: 'Expense', pressed: true });
+  const income = screen.getByRole('button', { name: 'Income', pressed: false });
+  expect(expense).toHaveClass('text-destructive', 'bg-destructive/10');
+
+  fireEvent.click(income);
+  expect(income).toHaveAttribute('aria-pressed', 'true');
+  expect(income).toHaveClass('text-success', 'bg-success/10');
+  expect(expense).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.queryByRole('combobox', { name: 'Category' })).not.toBeInTheDocument();
+
+  fireEvent.click(expense);
+  expect(expense).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.getByRole('combobox', { name: 'Category' })).toBeVisible();
+});
+
 it.each(['Close new transaction', 'Cancel'])(
   'returns focus to Add Transaction after %s',
   (action) => {

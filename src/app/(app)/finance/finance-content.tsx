@@ -596,13 +596,15 @@ function AddTransactionForm({
           {(['INCOME', 'EXPENSE'] as const).map((t) => (
             <button
               key={t}
+              type="button"
+              aria-pressed={type === t}
               onClick={() => setType(t)}
               className={cn(
-                'flex-1 py-2 text-xs font-medium transition-colors',
+                'flex-1 py-2 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring',
                 type === t
                   ? t === 'INCOME'
-                    ? 'bg-emerald-500 text-white'
-                    : 'bg-red-500 text-white'
+                    ? 'bg-success/10 font-semibold text-success'
+                    : 'bg-destructive/10 font-semibold text-destructive'
                   : 'bg-card text-muted-foreground hover:text-foreground'
               )}
             >

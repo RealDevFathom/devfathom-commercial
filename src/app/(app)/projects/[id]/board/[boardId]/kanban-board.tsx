@@ -777,46 +777,52 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
                                           <div
                                             ref={taskProvided.innerRef}
                                             {...(taskProvided.draggableProps as HTMLAttributes<HTMLDivElement>)}
-                                            {...(taskProvided.dragHandleProps as HTMLAttributes<HTMLDivElement>)}
-                                            onClick={(event) =>
-                                              selectionMode
-                                                ? toggleSelect(task.id)
-                                                : handleSelectTask(task.id, event.currentTarget)
-                                            }
-                                            onKeyDown={(event) => {
-                                              // Keep Space available to the keyboard drag handle.
-                                              if (
-                                                event.key === 'Enter' &&
-                                                event.target === event.currentTarget &&
-                                                !taskSnapshot.isDragging
-                                              ) {
-                                                event.preventDefault();
-                                                if (selectionMode) toggleSelect(task.id);
-                                                else handleSelectTask(task.id, event.currentTarget);
-                                              }
-                                            }}
-                                            className={cn(
-                                              'group/card relative rounded-xl border bg-card p-3.5 cursor-pointer transition-all focus-visible:outline-2 focus-visible:outline-ring',
-                                              isSelected
-                                                ? 'border-primary ring-2 ring-primary/30'
-                                                : 'border-border/60',
-                                              taskSnapshot.isDragging
-                                                ? 'shadow-xl shadow-black/10 rotate-[2deg] border-primary/30'
-                                                : 'hover:border-border hover:shadow-md hover:shadow-black/5 dark:hover:shadow-black/20'
-                                            )}
+                                            className="group/task relative"
                                           >
-                                            {/* IMP-PROJ-08: per-card select checkbox */}
+                                            {/* Drag/open and selection are separate keyboard targets. */}
+                                            <div
+                                              {...(taskProvided.dragHandleProps as HTMLAttributes<HTMLDivElement>)}
+                                              onClick={(event) =>
+                                                selectionMode
+                                                  ? toggleSelect(task.id)
+                                                  : handleSelectTask(task.id, event.currentTarget)
+                                              }
+                                              onKeyDown={(event) => {
+                                                // Keep Space available to the keyboard drag handle.
+                                                if (
+                                                  event.key === 'Enter' &&
+                                                  event.target === event.currentTarget &&
+                                                  !taskSnapshot.isDragging
+                                                ) {
+                                                  event.preventDefault();
+                                                  if (selectionMode) toggleSelect(task.id);
+                                                  else
+                                                    handleSelectTask(task.id, event.currentTarget);
+                                                }
+                                              }}
+                                              className={cn(
+                                                'group/card rounded-xl border bg-card p-3.5 cursor-pointer transition-all focus-visible:outline-2 focus-visible:outline-ring',
+                                                isSelected
+                                                  ? 'border-primary ring-2 ring-primary/30'
+                                                  : 'border-border/60',
+                                                taskSnapshot.isDragging
+                                                  ? 'shadow-xl shadow-black/10 rotate-[2deg] border-primary/30'
+                                                  : 'hover:border-border hover:shadow-md hover:shadow-black/5 dark:hover:shadow-black/20'
+                                              )}
+                                            >
+                                              <TaskCard task={task} />
+                                            </div>
                                             <button
-                                              onClick={(e) => {
-                                                e.stopPropagation();
+                                              type="button"
+                                              onClick={() => {
                                                 if (!selectionMode) setSelectionMode(true);
                                                 toggleSelect(task.id);
                                               }}
                                               className={cn(
-                                                'absolute right-2 top-2 z-10 flex h-5 w-5 items-center justify-center rounded-md border transition-all',
+                                                'absolute right-2 top-2 z-10 flex h-5 w-5 items-center justify-center rounded-md border transition-all focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring',
                                                 isSelected
                                                   ? 'border-primary bg-primary text-primary-foreground opacity-100'
-                                                  : 'border-border bg-card text-transparent opacity-0 group-hover/card:opacity-100',
+                                                  : 'border-border bg-card text-transparent opacity-0 group-hover/task:opacity-100',
                                                 selectionMode && 'opacity-100'
                                               )}
                                               title={isSelected ? 'Deselect task' : 'Select task'}
@@ -828,7 +834,6 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
                                                 <Check className="h-3.5 w-3.5" strokeWidth={3} />
                                               )}
                                             </button>
-                                            <TaskCard task={task} />
                                           </div>
                                         )}
                                       </Draggable>

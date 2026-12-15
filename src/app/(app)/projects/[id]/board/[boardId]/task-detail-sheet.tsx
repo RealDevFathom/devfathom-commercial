@@ -1682,22 +1682,19 @@ export function TaskDetailSheet({
                   {task.labels.map((tl) => (
                     <div
                       key={tl.label.id}
-                      className="group/label flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 transition-colors"
-                      style={{ backgroundColor: `${tl.label.color}15` }}
+                      className="group/label flex items-center gap-1.5 rounded-lg bg-surface-sunken px-2.5 py-1.5 text-text-strong transition-colors"
                     >
                       <div
                         className="h-2 w-2 rounded-full"
                         style={{ backgroundColor: tl.label.color }}
                       />
-                      <span className="text-xs font-medium" style={{ color: tl.label.color }}>
-                        {tl.label.name}
-                      </span>
+                      <span className="text-xs font-medium">{tl.label.name}</span>
                       <button
                         onClick={() => removeLabelFromTask.mutate({ taskId, labelId: tl.label.id })}
                         aria-label={`Remove ${tl.label.name} label`}
                         className="ml-0.5 opacity-0 group-hover/label:opacity-100 focus-visible:opacity-100 transition-opacity"
                       >
-                        <X className="h-3 w-3" style={{ color: tl.label.color }} />
+                        <X className="h-3 w-3" />
                       </button>
                     </div>
                   ))}
