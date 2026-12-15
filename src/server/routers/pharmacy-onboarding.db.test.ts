@@ -280,13 +280,13 @@ describeIfDatabase('pharmacy onboarding router against PostgreSQL', () => {
     });
   });
 
-  it('refuses a profile for a branch outside the organization, on the branch field', async () => {
+  it('refuses a profile for a branch outside the organization before reading its details', async () => {
     await withTenantDb(organizationId, async (db) => {
       await expect(
         caller(db).saveRegulatoryProfile({ ...profile, branchId: otherBranchId })
       ).rejects.toMatchObject({
-        code: 'BAD_REQUEST',
-        message: 'Choose one of this workspace’s active branches.',
+        code: 'FORBIDDEN',
+        message: 'This branch is outside your access. Ask the pharmacy owner to assign you to it.',
       });
     });
     // Nothing was written for the other tenant.

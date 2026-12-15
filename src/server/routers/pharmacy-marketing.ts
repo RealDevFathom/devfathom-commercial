@@ -12,6 +12,7 @@ import type { AuthzDb } from '@/lib/authz';
 import {
   buildPharmacyGrowthInput,
   growthPeriodInput,
+  growthSubmission,
   growthReviewInput,
   listGrowthInsights,
   reviewGrowthInsight,
@@ -153,6 +154,9 @@ async function scope(ctx: MarketingAccessContext, branchId: string): Promise<Mar
     organizationId: organization.id,
     branchId,
     actorId: ctx.session!.user.id,
+    ...(ctx.session!.user.isSupportSession && {
+      supportSessionId: ctx.session!.user.supportSessionId ?? 'support',
+    }),
     // Quiet hours are read in this zone and the page names it: a stored value
     // Intl refuses is UTC for both, never a RangeError.
     timezone: workspaceTimezone(organization.timezone),
@@ -385,7 +389,7 @@ export const pharmacyMarketingRouter = router({
     .query(({ ctx, input }) => growthExecute(ctx, input.branchId, listGrowthInsights)),
   generateGrowth: protectedProcedure.input(growthPeriodInput).mutation(async ({ ctx, input }) => {
     let growthBranchId: string | undefined;
-    const facts = await growthExecute(ctx, input.branchId, async (db, resolved) => {
+    const prepared = await growthExecute(ctx, input.branchId, async (db, resolved) => {
       growthBranchId = resolved.branchId;
       const settings = await readAskFathomSettings(db, resolved.organizationId);
       if (!settings?.askFathomEnabled)
@@ -394,16 +398,20 @@ export const pharmacyMarketingRouter = router({
           message:
             'AI insights are turned off for this company. Turn on Ask Fathom in Organization settings, then try again. Manual campaigns remain available.',
         });
+      const prior = await growthSubmission(db, resolved, input);
+      if (prior?.saved) return { saved: prior.saved };
       await limitMarketingAi('growth', resolved.organizationId, resolved.actorId);
-      return buildPharmacyGrowthInput(db, resolved, input.from, input.cutoff);
+      return { facts: await buildPharmacyGrowthInput(db, resolved, input.from, input.cutoff) };
     });
-    const result = await generateGrowthRecommendations(facts, {
+    if (prepared.saved) return prepared.saved;
+    const result = await generateGrowthRecommendations(prepared.facts, {
       organizationId: ctx.entitlements.organizationId,
       branchId: growthBranchId,
     });
-    return growthExecute(ctx, input.branchId, (db, resolved) =>
-      saveGrowthInsight(db, resolved, result)
-    );
+    return growthExecute(ctx, input.branchId, async (db, resolved) => {
+      const prior = await growthSubmission(db, resolved, input);
+      return prior?.saved ?? saveGrowthInsight(db, resolved, result, prior?.id);
+    });
   }),
   reviewGrowth: protectedProcedure
     .input(growthReviewInput)

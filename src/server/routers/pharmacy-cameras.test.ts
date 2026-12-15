@@ -88,6 +88,7 @@ function makeDb() {
       findMany: vi.fn(async () => []),
     },
     cameraGateway: {
+      count: vi.fn(async () => 1),
       findFirst: vi.fn(async () => null as unknown),
       findMany: vi.fn(async () => []),
       create: vi.fn(async () => ({ id: 'gw_new' })),
@@ -233,7 +234,7 @@ describe('pharmacy camera presets', () => {
     await caller().configure({ cameraId: 'cam_1', preset: 'COUNTER', enabled: true });
     expect(db.camera.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: { preset: 'COUNTER', temperatureZoneId: null, counterEvidence: true },
+        data: { preset: 'COUNTER', temperatureZoneId: null, counterEvidence: true, enabled: true },
       })
     );
   });
@@ -242,7 +243,7 @@ describe('pharmacy camera presets', () => {
     await caller().configure({ cameraId: 'cam_1', preset: null, enabled: true });
     expect(db.camera.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: { preset: null, temperatureZoneId: null, counterEvidence: false },
+        data: { preset: null, temperatureZoneId: null, counterEvidence: false, enabled: true },
       })
     );
   });
@@ -260,7 +261,13 @@ describe('pharmacy camera presets', () => {
       gateways: 1,
     });
     expect(db.cameraGateway.updateMany).toHaveBeenCalledWith({
-      where: { organizationId: 'org_a', branchId: 'branch_a', status: 'ACTIVE', revokedAt: null },
+      where: {
+        organizationId: 'org_a',
+        branchId: 'branch_a',
+        status: 'ACTIVE',
+        revokedAt: null,
+        retentionDays: { not: 30 },
+      },
       data: { retentionDays: 30 },
     });
     await expect(

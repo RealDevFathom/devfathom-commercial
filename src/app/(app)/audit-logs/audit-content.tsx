@@ -1,4 +1,5 @@
 'use client';
+import { usePlaybackBranches, WatchRecording } from '@/components/camera/watch-recording';
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
@@ -132,6 +133,7 @@ export function AuditContent({
   pharmacy?: boolean;
 }) {
   const utils = trpc.useUtils();
+  const playback = usePlaybackBranches('audit');
   const [filters, setFilters] = useState({ ...EMPTY_FILTERS, ...initialFilters });
   const [selected, setSelected] = useState<AuditEntry | null>(null);
 
@@ -473,12 +475,16 @@ export function AuditContent({
           ) : (
             <div className="divide-y divide-border/60">
               {rows.map((row) => (
-                <AuditRow
-                  key={row.id}
-                  row={row}
-                  timeZone={timeZone}
-                  onClick={() => setSelected(row)}
-                />
+                <div key={row.id} className="flex flex-wrap items-center">
+                  <div className="min-w-0 flex-1 basis-full lg:basis-0">
+                    <AuditRow row={row} timeZone={timeZone} onClick={() => setSelected(row)} />
+                  </div>
+                  {row.branchId && playback.includes(row.branchId) && (
+                    <div className="px-4 pb-3 lg:pb-0">
+                      <WatchRecording source="audit" id={row.id} />
+                    </div>
+                  )}
+                </div>
               ))}
             </div>
           )}
@@ -503,7 +509,12 @@ export function AuditContent({
         </div>
       )}
 
-      <AuditDetailSheet entry={selected} timeZone={timeZone} onClose={() => setSelected(null)} />
+      <AuditDetailSheet
+        playback={playback}
+        entry={selected}
+        timeZone={timeZone}
+        onClose={() => setSelected(null)}
+      />
     </div>
   );
 }
@@ -609,10 +620,12 @@ function ActorIcon({ actorType }: { actorType: AuditEntry['actorType'] }) {
    Detail sheet — the full granular record
    ============================================================ */
 function AuditDetailSheet({
+  playback,
   entry,
   timeZone,
   onClose,
 }: {
+  playback: string[];
   entry: AuditEntry | null;
   timeZone: string | null;
   onClose: () => void;
@@ -635,6 +648,9 @@ function AuditDetailSheet({
                 {entry.outcome === 'SUCCESS' ? 'Succeeded' : 'Failed'}
                 {typeof entry.durationMs === 'number' ? ` · ${entry.durationMs}ms` : ''}
               </SheetDescription>
+              {entry.branchId && playback.includes(entry.branchId) && (
+                <WatchRecording source="audit" id={entry.id} />
+              )}
             </SheetHeader>
 
             <div className="space-y-5 px-4 pb-8">

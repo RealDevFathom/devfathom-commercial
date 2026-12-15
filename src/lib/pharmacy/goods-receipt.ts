@@ -366,7 +366,11 @@ export async function postGoodsReceipt(
   // state. The linked order is locked below, before any inventory write.
   await db.$queryRaw`SELECT id FROM pharmacy_goods_receipts WHERE id=${input.goodsReceiptId} AND "organizationId"=${scope.organizationId} AND "branchId"=${scope.branchId} FOR UPDATE`;
   const receipt = await db.pharmacyGoodsReceipt.findFirst({
-    where: { id: input.goodsReceiptId, organizationId: scope.organizationId },
+    where: {
+      id: input.goodsReceiptId,
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+    },
     include: {
       supplier: { include: { licences: true } },
       lines: { orderBy: { lineNumber: 'asc' } },
@@ -1002,7 +1006,11 @@ export async function reverseGoodsReceipt(
     throw new PharmacyReceivingError('BYPASS_EVIDENCE_MISSING');
   }
   const receipt = await db.pharmacyGoodsReceipt.findFirst({
-    where: { id: input.goodsReceiptId, organizationId: scope.organizationId },
+    where: {
+      id: input.goodsReceiptId,
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+    },
     include: { lines: { orderBy: { lineNumber: 'asc' } } },
   });
   if (!receipt) throw new PharmacyReceivingError('NOT_FOUND');
@@ -1256,7 +1264,11 @@ export async function resolveReceivingException(
     throw new PharmacyReceivingError('BYPASS_EVIDENCE_MISSING');
   }
   const exception = await db.pharmacyReceivingException.findFirst({
-    where: { id: input.receivingExceptionId, organizationId: scope.organizationId },
+    where: {
+      id: input.receivingExceptionId,
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+    },
   });
   if (!exception) throw new PharmacyReceivingError('NOT_FOUND');
   if (exception.branchId !== scope.branchId) {
@@ -1316,9 +1328,13 @@ export async function decideReceiptDebitNote(
   if (input.decision === 'DISCARDED' && !note) {
     throw new PharmacyReceivingError('BYPASS_EVIDENCE_MISSING');
   }
-  await db.$queryRaw`SELECT id FROM pharmacy_receipt_debit_notes WHERE id=${input.debitNoteId} AND "organizationId"=${scope.organizationId} FOR UPDATE`;
+  await db.$queryRaw`SELECT id FROM pharmacy_receipt_debit_notes WHERE id=${input.debitNoteId} AND "organizationId"=${scope.organizationId} AND "branchId"=${scope.branchId} FOR UPDATE`;
   const draft = await db.pharmacyReceiptDebitNote.findFirst({
-    where: { id: input.debitNoteId, organizationId: scope.organizationId },
+    where: {
+      id: input.debitNoteId,
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+    },
     include: { goodsReceipt: { select: { status: true } } },
   });
   if (!draft) throw new PharmacyReceivingError('NOT_FOUND');
