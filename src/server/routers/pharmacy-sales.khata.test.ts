@@ -209,6 +209,86 @@ beforeEach(() => {
   });
 });
 
+describe('sale-scoped Khata account search (#2397)', () => {
+  const sale = { branchId: input.branchId, saleId: input.saleId };
+
+  function expectNoWrites(db: ReturnType<typeof fixture>['db']) {
+    expect(db.pharmacyFamilyAccount.update).not.toHaveBeenCalled();
+    expect(db.pharmacyKhataEvent.create).not.toHaveBeenCalled();
+    expect(db.pharmacyKhataLimitDecision.create).not.toHaveBeenCalled();
+    expect(applyPharmacyTender).not.toHaveBeenCalled();
+    expect(refundPharmacyTender).not.toHaveBeenCalled();
+    expect(recordKhataRepayment).not.toHaveBeenCalled();
+  }
+
+  it.each([
+    { query: 'Saad', filter: { displayName: { contains: 'Saad', mode: 'insensitive' } } },
+    { query: '987', filter: { payer: { phoneLast4: { contains: '987' } } } },
+  ])('returns one masked page for the trimmed query "$query"', async ({ query, filter }) => {
+    const { db, caller } = fixture(undefined, 'EMPLOYEE');
+    const accounts = Array.from({ length: 11 }, (_, i) => ({
+      id: `account-${i}`,
+      displayName: `Saad ${i}`,
+      creditLimitMinor: 2000,
+      members: [{ id: `member-${i}` }],
+      payerCustomerId: `payer-${i}`,
+      payer: { phoneLast4: '9876' },
+    }));
+    db.pharmacyFamilyAccount.findMany.mockImplementationOnce(async ({ take }: { take: number }) =>
+      accounts.slice(0, take)
+    );
+
+    const page = await caller().khataAccounts({ ...sale, query: `  ${query}  ` });
+    expect(db.$queryRaw).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sql: expect.stringContaining('app.current_branch_id'),
+        values: [sale.branchId],
+      })
+    );
+    expect(db.pharmacySale.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: sale.saleId, organizationId: 'org-a', branchId: sale.branchId },
+      })
+    );
+    expect(db.pharmacyFamilyAccount.findMany).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        where: {
+          organizationId: 'org-a',
+          branchId: sale.branchId,
+          active: true,
+          members: { some: { customerId: 'customer-a' } },
+          OR: expect.arrayContaining([filter]),
+        },
+        select: expect.objectContaining({ payer: { select: { phoneLast4: true } } }),
+        take: 10,
+      })
+    );
+    expect(page).toEqual(
+      accounts.slice(0, 10).map(({ id, displayName, creditLimitMinor, members }) => ({
+        id,
+        displayName,
+        creditLimitMinor,
+        memberId: members[0]!.id,
+        maskedPhone: '•••• 9876',
+        balanceMinor: 0,
+      }))
+    );
+    expectNoWrites(db);
+  });
+
+  it('accepts 120 characters after trimming and rejects 121 before another search', async () => {
+    const { db, caller } = fixture();
+    const query = 'a'.repeat(120);
+    await expect(caller().khataAccounts({ ...sale, query: ` ${query} ` })).resolves.toHaveLength(1);
+    await expect(caller().khataAccounts({ ...sale, query: query + 'b' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect(db.pharmacySale.findFirst).toHaveBeenCalledTimes(1);
+    expect(db.pharmacyFamilyAccount.findMany).toHaveBeenCalledTimes(1);
+    expectNoWrites(db);
+  });
+});
+
 describe('Khata read and write permissions (#831)', () => {
   const finance: Permission[] = [{ capability: 'reports:financial', effect: 'ALLOW' }];
   // DEV-647: the manager PIN is checked by the router and never reaches settlement.
