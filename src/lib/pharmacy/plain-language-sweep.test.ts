@@ -22,7 +22,7 @@ const ALLOWLIST: string[] = [];
 /** The shared copy catalogue: its strings reach the same screens. */
 const CATALOGUE = 'src/lib/pharmacy/plain-language.ts';
 const catalogueSource = () =>
-  [CATALOGUE, 'src/lib/pharmacy/navigation-titles.ts']
+  [CATALOGUE, 'src/lib/pharmacy/navigation-titles.ts', 'src/lib/pharmacy/counter-copy.ts']
     .map((file) => readFileSync(file, 'utf8'))
     .join('\n');
 /**
