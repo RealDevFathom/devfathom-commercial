@@ -39,6 +39,7 @@ const mocks = vi.hoisted(() => ({
   comparisonTx: {},
   transaction: vi.fn(),
   windowCreate: vi.fn(),
+  windowFindFirst: vi.fn(),
   windowCount: vi.fn(),
   windowFindMany: vi.fn(),
   windowDeleteMany: vi.fn(),
@@ -192,6 +193,7 @@ function context(role = 'ADMIN', audit: TRPCContext['audit'] = { detail: {} }) {
     pharmacyOwnerDigestCapture: { findMany: async () => [] },
     pharmacySeasonalWindow: {
       create: mocks.windowCreate,
+      findFirst: mocks.windowFindFirst,
       count: mocks.windowCount,
       findMany: mocks.windowFindMany,
       deleteMany: mocks.windowDeleteMany,
@@ -2441,5 +2443,46 @@ describe('OW4 owner-level report gates reach only the branches the person reache
       mocks.comparisonTx,
       expect.objectContaining({ branches: [expect.objectContaining({ id: 'branch_1' })] })
     );
+  });
+});
+
+describe('visual chart read boundary', () => {
+  const input = { chart: 'salesDay' as const, preset: 'today' as const };
+  it('refuses money and drilldown records without reports:financial', async () => {
+    mocks.can.mockImplementation(async (_subject, action) => action === 'reports:operational');
+    for (const selection of [{}, { bucket: '2026-11-26' }]) {
+      await expect(
+        caller('EMPLOYEE').visualChart({ ...input, ...selection })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    }
+  });
+  it('refuses a branch outside the available active branches', async () => {
+    mocks.can.mockResolvedValue(true);
+    vi.mocked(hasModule).mockReturnValue(true);
+    mocks.branchFindMany.mockResolvedValue([{ id: 'b1', name: 'Main' }]);
+    await expect(caller().visualChart({ ...input, branchId: 'foreign' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+  it.each(['creditCustomer', 'cashShift', 'purchaseSupplier', 'stockDay'] as const)(
+    'requires source module access for %s and its details',
+    async (chart) => {
+      mocks.can.mockResolvedValue(true);
+      vi.mocked(hasModule).mockImplementation((_, key) => key === 'pharmacy-reports');
+      mocks.branchFindMany.mockResolvedValue([{ id: 'b1', name: 'Main' }]);
+      for (const bucket of [undefined, 'other'])
+        await expect(caller().visualChart({ ...input, chart, bucket })).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'This report requires additional access.',
+        });
+    }
+  );
+  it('rejects a mismatched workspace before reading report evidence', async () => {
+    const ctx = context();
+    ctx.organization = { ...ctx.organization!, id: 'other' };
+    mocks.can.mockResolvedValue(true);
+    await expect(pharmacyReportsRouter.createCaller(ctx).visualChart(input)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
   });
 });

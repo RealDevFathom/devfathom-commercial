@@ -1,3 +1,4 @@
+import { operationalReportsHref } from '@/lib/pharmacy/operational-reports-href';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { SHOP_SCREEN_COPY as screenCopy } from '@/lib/pharmacy/plain-language';
 import type { Metadata } from 'next';
@@ -47,6 +48,8 @@ import { ObservedDemand } from './observed-demand';
 import { plainReportPermission, plainReportSource } from '@/lib/pharmacy/report-labels';
 import { StaffingSuggestions } from './staffing-suggestions';
 import { ReportCsvButton } from './report-csv-button';
+import { VisualReportHeader } from './visual-report-header';
+import { VisualReports } from './visual-reports';
 import { ReportPrintButton } from './report-print-button';
 import { DEFAULT_STAFFING_CONFIG } from '@/lib/pharmacy/staffing-suggestions';
 import { BATCH_NOT_RECORDED } from '@/lib/pharmacy/unrecorded-batch';
@@ -56,6 +59,7 @@ export const metadata: Metadata = { title: screenCopy.reports.pharmacyReports };
 type SearchParams = Promise<
   Partial<
     Record<
+      | 'view'
       | 'branch'
       | 'from'
       | 'to'
@@ -208,7 +212,89 @@ export default async function PharmacyReportsPage({
       .map((item) => item.businessDayEndsAtHistory)
   );
   const clock = { timeZone, dayEnd: sharedDayEnd.dayEnd };
-  const today = pharmacyBusinessDay(clock);
+  const loadedAt = new Date();
+  const today = pharmacyBusinessDay(clock, loadedAt);
+  const selectedReport = value(query.section);
+  const visual =
+    query.view !== 'operations' &&
+    (!selectedReport || ['sales', 'returns', 'profit'].includes(selectedReport)) &&
+    ![
+      'supplier',
+      'ingredient',
+      'batch',
+      'digest',
+      'anomaly',
+      'advisor',
+      'authentication',
+      'staffCapacity',
+      'staffMinimum',
+    ].some((key) => key in query);
+  if (visual && !selectedReport && !catalog.permissions.financial) {
+    redirect(operationalReportsHref(query));
+  }
+  if (visual) {
+    const initialPeriod =
+      query.from || query.to
+        ? { from: value(query.from) ?? today, to: value(query.to) ?? today }
+        : undefined;
+    const invalidBranch =
+      Array.isArray(query.branch) ||
+      (branch && !branchResult.branches.some((item) => item.id === branch));
+    const unavailable =
+      !catalog.permissions.financial || !branchResult.branches.length || invalidBranch;
+    return (
+      <div className="min-w-0 space-y-6">
+        {unavailable && <VisualReportHeader href={operationalReportsHref(query)} />}
+        {!catalog.permissions.financial ? (
+          <ReportNotice
+            title="Financial reports unavailable"
+            detail="Sales, refund and profit figures require financial report access. You can still open your operational reports."
+          />
+        ) : !branchResult.branches.length ? (
+          <ReportNotice
+            title="No branches available"
+            detail="Reports appear when an active branch is available to you."
+          />
+        ) : invalidBranch ? (
+          <ReportNotice
+            title="Branch unavailable"
+            detail="Choose an available branch from Reports."
+          />
+        ) : (
+          <VisualReports
+            key={JSON.stringify([branch, initialPeriod, selectedReport])}
+            access={{
+              ...catalog.visualModules,
+              'Imported history': Boolean(
+                process.env.PHARMACY_IMPORTED_TRADE_FILE &&
+                ctx.organization?.id &&
+                process.env.PHARMACY_IMPORTED_TRADE_ORGANIZATION_ID === ctx.organization.id &&
+                branchResult.branches.some(
+                  (b) => b.id === process.env.PHARMACY_IMPORTED_TRADE_BRANCH_ID
+                )
+              ),
+            }}
+            branches={branchResult.branches.map(({ id, name, businessDayEndsAtHistory }) => ({
+              id,
+              name,
+              today: pharmacyBusinessDay({ timeZone, dayEnd: businessDayEndsAtHistory }, loadedAt),
+            }))}
+            initialBranch={branch}
+            initialPeriod={initialPeriod}
+            currency={currency}
+            today={today}
+            initialReport={
+              selectedReport === 'profit'
+                ? 'Profit'
+                : selectedReport === 'returns'
+                  ? 'Returns'
+                  : 'Sales'
+            }
+          />
+        )}
+      </div>
+    );
+  }
   const fromDate = new Date(`${today}T00:00:00.000Z`);
   fromDate.setUTCDate(fromDate.getUTCDate() - 6);
   const from = value(query.from) ?? fromDate.toISOString().slice(0, 10);
@@ -926,7 +1012,7 @@ export default async function PharmacyReportsPage({
               </div>
               <Link
                 className="mt-4 inline-flex text-sm font-medium underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                href={scopedDrillThrough('/pharmacy/reports', branch)}
+                href={operationalReportsHref({ ...query, branch })}
               >
                 {screenCopy.reports.backToOverview}
               </Link>

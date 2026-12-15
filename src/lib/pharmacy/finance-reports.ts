@@ -42,8 +42,8 @@ function branchFilter(scope: JournalReportScope) {
     : Prisma.sql`AND TRUE`;
 }
 
-const inventoryAccounts = Prisma.sql`line."accountCode" IN ('INVENTORY', 'INVENTORY_IN_TRANSIT')`;
-const inventoryChange = Prisma.sql`CASE WHEN line."side" = 'DEBIT' THEN line."amountMinor"::bigint ELSE -line."amountMinor"::bigint END`;
+export const inventoryAccounts = Prisma.sql`line."accountCode" IN ('INVENTORY', 'INVENTORY_IN_TRANSIT')`;
+export const inventoryChange = Prisma.sql`CASE WHEN line."side" = 'DEBIT' THEN line."amountMinor"::bigint ELSE -line."amountMinor"::bigint END`;
 export type ValuationRow = {
   branchId: string | null;
   lotId: string;
@@ -235,7 +235,7 @@ export function grossMarginQuery(
   input: {
     from: Date;
     to: Date;
-    by: MarginDimension;
+    by: MarginDimension | 'postingLine';
     where?: Prisma.Sql;
     dayGrouping?: { key: Prisma.Sql; join: Prisma.Sql };
   }
@@ -243,6 +243,8 @@ export function grossMarginQuery(
   const key =
     input.dayGrouping?.key ??
     {
+      // Internal chart grain retains the posting and source line for drilldowns.
+      postingLine: Prisma.sql`jsonb_build_array(entry.id, line."branchId",line."productId",line."sourceLineId")`,
       line: Prisma.sql`line."sourceLineId"`,
       batch: Prisma.sql`lot."manufacturingBatchId"`,
       product: Prisma.sql`line."productId"`,
