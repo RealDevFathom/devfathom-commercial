@@ -1514,7 +1514,7 @@ function ColumnOwners({
         ) : (
           <>
             <UserPlus className="h-3 w-3 text-muted-foreground/60 shrink-0" />
-            <span className="text-muted-foreground/60">Set column owner</span>
+            <span className="text-muted-foreground">Set column owner</span>
           </>
         )}
       </button>

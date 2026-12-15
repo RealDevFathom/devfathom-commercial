@@ -106,7 +106,7 @@ const CommentItem = memo(function CommentItem({
       <div className="flex-1">
         <div className="flex items-baseline gap-2">
           <span className="text-sm font-semibold text-foreground">{comment.user.name}</span>
-          <span className="text-[11px] text-muted-foreground/50">{relativeTime}</span>
+          <span className="text-[11px] text-muted-foreground">{relativeTime}</span>
           {canModify && !editing && (
             <div className="ml-auto flex gap-0.5 opacity-0 group-hover/comment:opacity-100 transition-opacity">
               <button
@@ -218,7 +218,7 @@ function TaskActivityTimeline({ taskId }: { taskId: string }) {
               <span className="font-medium text-foreground/80">{a.user?.name ?? 'Someone'}</span>{' '}
               {a.message}
             </span>
-            <span className="ml-auto shrink-0 text-muted-foreground/50">
+            <span className="ml-auto shrink-0 text-muted-foreground">
               {formatDistanceToNow(new Date(a.createdAt), { addSuffix: true })}
             </span>
           </li>
@@ -501,9 +501,7 @@ function DescriptionEditor({
       }}
       className={cn(
         'rounded-xl border border-transparent px-4 py-3 text-sm leading-relaxed cursor-text transition-colors hover:border-border hover:bg-secondary/30',
-        description
-          ? 'text-muted-foreground whitespace-pre-wrap'
-          : 'text-muted-foreground/50 italic'
+        description ? 'text-muted-foreground whitespace-pre-wrap' : 'text-muted-foreground italic'
       )}
     >
       {description || 'Click to add a description...'}
@@ -933,11 +931,11 @@ function DependenciesSection({
       <div className="space-y-3">
         {/* Blocked by */}
         <div>
-          <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+          <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
             Blocked by
           </p>
           {task.blockedBy.length === 0 ? (
-            <p className="text-xs text-muted-foreground/60">Nothing is blocking this task.</p>
+            <p className="text-xs text-muted-foreground">Nothing is blocking this task.</p>
           ) : (
             <div className="space-y-1">
               {task.blockedBy.map((edge) => {
@@ -980,7 +978,7 @@ function DependenciesSection({
         {/* Blocking */}
         {task.blocking.length > 0 && (
           <div>
-            <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+            <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
               Blocking
             </p>
             <div className="space-y-1">
@@ -2039,7 +2037,7 @@ export function TaskDetailSheet({
 
             {/* Created by */}
             <div className="pt-4 border-t border-border/60">
-              <p className="text-[11px] text-muted-foreground/50">
+              <p className="text-[11px] text-muted-foreground">
                 Created by {task.createdBy.name} &middot;{' '}
                 {format(new Date(task.createdAt), 'MMM d, yyyy')}
               </p>
