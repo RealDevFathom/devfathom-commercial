@@ -637,8 +637,8 @@ jobs:
             failures.push(`catering totals ${JSON.stringify(catering)}; require 7/7, unexpected 0, skipped 0, did-not-run 0`);
           if (platform.unexpected !== 0 || platform.didNotRun !== 0 || platform.skipped !== 0)
             failures.push(`platform totals ${JSON.stringify(platform)}; require unexpected 0, did-not-run 0, skipped 0`);
-          if (agency.expected !== 8 || agency.unexpected !== 0 || agency.skipped !== 0)
-            failures.push(`agency totals ${JSON.stringify(agency)}; require 8/8, unexpected 0, skipped 0`);
+          if (agency.expected !== 10 || agency.unexpected !== 0 || agency.skipped !== 0 || agency.didNotRun !== 0)
+            failures.push(`agency totals ${JSON.stringify(agency)}; require 10/10, unexpected 0, skipped 0, did-not-run 0`);
           if (pharmacy.unexpected !== 0 || pharmacy.skipped !== 0 || pharmacy.didNotRun !== 0)
             failures.push(`pharmacy totals ${JSON.stringify(pharmacy)}; require unexpected 0, skipped 0, did-not-run 0`);
           if (failures.length) {
