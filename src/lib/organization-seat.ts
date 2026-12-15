@@ -44,6 +44,15 @@ async function checkSeat(
 
   const seatLimit =
     limit === 'platform' ? await platformLimit(tx, organizationId, organization.seatLimit) : limit;
+  await assertSeatAvailableUnderLock(tx, organizationId, seatLimit);
+}
+
+/** Only for a writer already holding the organization row lock with a confirmed new occupant. */
+export async function assertSeatAvailableUnderLock(
+  tx: Tx,
+  organizationId: string,
+  seatLimit: number
+): Promise<void> {
   const occupied = await tx.user.count({
     where: { organizationId, status: { in: [...OCCUPIED_SEAT_STATUSES] } },
   });
