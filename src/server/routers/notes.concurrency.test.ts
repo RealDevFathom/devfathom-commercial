@@ -32,9 +32,9 @@ describe('notes.update concurrency', () => {
     let transactionTail = Promise.resolve();
 
     const tx = {
-      $queryRaw: vi.fn(async (_query: TemplateStringsArray, ..._values: unknown[]) => [
-        { id: note.id },
-      ]),
+      $queryRaw: vi.fn<
+        (query: TemplateStringsArray, ...values: unknown[]) => Promise<{ id: string }[]>
+      >(async () => [{ id: note.id }]),
       note: {
         findFirst: vi.fn(async () => structuredClone(note)),
         findMany: vi.fn(async () => []),

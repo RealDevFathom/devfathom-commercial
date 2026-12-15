@@ -836,7 +836,7 @@ function SharePanel({
           <p className="text-sm font-semibold text-foreground">Share this note</p>
           <p className="text-[11px] text-muted-foreground mt-0.5">
             {visibility === 'TEAM'
-              ? 'This note is visible to the entire team — individual shares are not needed.'
+              ? 'Members with branch restrictions need an individual share. Add them below.'
               : visibility === 'PRIVATE'
                 ? 'Adding a member will switch this note to Shared visibility.'
                 : 'Pick team members and choose their permission.'}
@@ -869,6 +869,7 @@ function SharePanel({
                 {s.user.name}
               </span>
               <StudioSelect
+                aria-label={`Permission for ${s.user.name}`}
                 value={s.permission}
                 disabled={setShares.isPending}
                 onChange={(e) => setPerm(s.user.id, e.target.value as 'VIEW' | 'EDIT')}
@@ -891,54 +892,53 @@ function SharePanel({
       )}
 
       {/* Add member picker */}
-      {visibility !== 'TEAM' && (
-        <div className="space-y-1.5">
-          <div className="relative">
-            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-            <input
-              type="text"
-              value={picker}
-              onChange={(e) => setPicker(e.target.value)}
-              placeholder="Search team members…"
-              className="flex h-9 w-full rounded-lg border border-border bg-background pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-            />
-          </div>
-          {team.isLoading ? (
-            <div className="flex items-center justify-center py-3 text-xs text-muted-foreground">
-              <Loader2 className="mr-2 h-3 w-3 animate-spin" /> Loading team…
-            </div>
-          ) : candidates.length === 0 ? (
-            <p className="px-1 py-2 text-[11px] text-muted-foreground">
-              {sharedIds.size > 0 && team.data && team.data.length - 1 === sharedIds.size
-                ? 'Everyone is already added.'
-                : 'No matching members.'}
-            </p>
-          ) : (
-            <div className="max-h-44 overflow-y-auto rounded-lg border border-border/60 bg-card">
-              {candidates.map((u) => (
-                <button
-                  key={u.id}
-                  onClick={() => addUser(u)}
-                  disabled={setShares.isPending}
-                  className="flex w-full items-center gap-3 px-3 py-2 text-left transition-colors hover:bg-secondary disabled:opacity-50"
-                >
-                  <Avatar className="h-6 w-6">
-                    <AvatarImage src={u.avatar ?? undefined} />
-                    <AvatarFallback className="bg-secondary text-[9px]">{u.name[0]}</AvatarFallback>
-                  </Avatar>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-xs font-medium text-foreground truncate">{u.name}</p>
-                    {u.title && (
-                      <p className="text-[10px] text-muted-foreground truncate">{u.title}</p>
-                    )}
-                  </div>
-                  <Plus className="h-3.5 w-3.5 text-muted-foreground" />
-                </button>
-              ))}
-            </div>
-          )}
+      <div className="space-y-1.5">
+        <div className="relative">
+          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+          <input
+            type="text"
+            value={picker}
+            onChange={(e) => setPicker(e.target.value)}
+            aria-label="Search team members"
+            placeholder="Search team members…"
+            className="flex h-9 w-full rounded-lg border border-border bg-background pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+          />
         </div>
-      )}
+        {team.isLoading ? (
+          <div className="flex items-center justify-center py-3 text-xs text-muted-foreground">
+            <Loader2 className="mr-2 h-3 w-3 animate-spin" /> Loading team…
+          </div>
+        ) : candidates.length === 0 ? (
+          <p className="px-1 py-2 text-[11px] text-muted-foreground">
+            {sharedIds.size > 0 && team.data && team.data.length - 1 === sharedIds.size
+              ? 'Everyone is already added.'
+              : 'No matching members.'}
+          </p>
+        ) : (
+          <div className="max-h-44 overflow-y-auto rounded-lg border border-border/60 bg-card">
+            {candidates.map((u) => (
+              <button
+                key={u.id}
+                onClick={() => addUser(u)}
+                disabled={setShares.isPending}
+                className="flex w-full items-center gap-3 px-3 py-2 text-left transition-colors hover:bg-secondary disabled:opacity-50"
+              >
+                <Avatar aria-hidden="true" className="h-6 w-6">
+                  <AvatarImage src={u.avatar ?? undefined} />
+                  <AvatarFallback className="bg-secondary text-[9px]">{u.name[0]}</AvatarFallback>
+                </Avatar>
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs font-medium text-foreground truncate">{u.name}</p>
+                  {u.title && (
+                    <p className="text-[10px] text-muted-foreground truncate">{u.title}</p>
+                  )}
+                </div>
+                <Plus className="h-3.5 w-3.5 text-muted-foreground" />
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
 
       {/* Saving indicator */}
       <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
