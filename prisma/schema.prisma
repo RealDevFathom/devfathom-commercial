@@ -17610,6 +17610,7 @@ model WalletTenantConfig {
   backgroundColor    String?
   foregroundColor    String?
   googleClassSuffix  String   @unique
+  lastUnlicensedAt   DateTime?
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
