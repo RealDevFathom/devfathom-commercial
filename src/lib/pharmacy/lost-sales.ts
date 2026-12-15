@@ -22,6 +22,12 @@ import type { LedgerScope } from './stock-ledger';
 
 export const MAX_COUNTER_DEMAND_QUANTITY = 10_000;
 
+// An explicit Unknown and a reviewed snapshot still represent real demand.
+export const UNCONFIRMED_COUNTER_MISS = {
+  outcome: 'UNKNOWN',
+  inventoryRuleSnapshot: { equals: { source: 'COUNTER_NO_MATCH_AUTOMATIC' } },
+} as const;
+
 export const LOST_SALE_OUTCOMES = [
   'SUBSTITUTE_TAKEN',
   'WILL_RETURN',

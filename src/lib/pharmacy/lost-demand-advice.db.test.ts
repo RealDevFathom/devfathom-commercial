@@ -264,6 +264,63 @@ describeIfDatabase('DEV-991 customer asked for it', () => {
     });
   });
 
+  it.each(['WENT_ELSEWHERE', 'UNKNOWN', 'CUSTOMER_REQUEST'] as const)(
+    'records %s once on the same bill without reusing or changing an automatic miss',
+    async (choice) => {
+      const { captureDemand, recordCounterDemand } = await import('./sales');
+      const branch = { organizationId: orgA, branchId: branchA2 };
+      const scope = { ...branch, actorId };
+      await inOrg(orgA, async (dbx) => {
+        const sale = await dbx.pharmacySale.create({
+          data: { ...branch, createdByUserId: actorId, status: 'OPEN' },
+        });
+        const request = {
+          saleId: sale.id,
+          requestedText: 'Synthetic bill request',
+          quantity: 1,
+          reason: 'NOT_CARRIED' as const,
+        };
+        const automatic = await dbx.unfulfilledDemandEvent.create({
+          data: {
+            ...branch,
+            ...request,
+            capturedByUserId: actorId,
+            saleUnit: 'UNIT',
+            outcome: 'UNKNOWN',
+            inventoryRuleSnapshot: { source: 'COUNTER_NO_MATCH_AUTOMATIC' },
+            createdAt: new Date(Date.now() - 60_000),
+          },
+        });
+        const record = () =>
+          choice === 'CUSTOMER_REQUEST'
+            ? recordCounterDemand(dbx, scope, { ...request, requestId: randomUUID() })
+            : captureDemand(dbx, scope, {
+                ...request,
+                shareBillDemand: true,
+                saleUnit: 'UNIT',
+                outcome: choice,
+                inventoryRuleSnapshot: { source: 'COUNTER_NO_MATCH_CONFIRMED' },
+              });
+        const { id } = await record();
+        expect(id).not.toBe(automatic.id);
+        expect((await record()).id).toBe(id);
+        const events = await dbx.unfulfilledDemandEvent.findMany({
+          where: { saleId: sale.id },
+          orderBy: { createdAt: 'asc' },
+        });
+        expect(events).toHaveLength(2);
+        expect(events[0]).toEqual(automatic);
+        expect(events[1]).toMatchObject({
+          id,
+          outcome: choice === 'CUSTOMER_REQUEST' ? 'UNKNOWN' : choice,
+          inventoryRuleSnapshot: {
+            source: choice === 'CUSTOMER_REQUEST' ? choice : 'COUNTER_NO_MATCH_CONFIRMED',
+          },
+        });
+      });
+    }
+  );
+
   it('shares open shortfall captures and records a substitute decline separately on the same bill', async () => {
     const { captureDemand } = await import('./sales');
     const { declineSubstitute } = await import('./substitute-finder');

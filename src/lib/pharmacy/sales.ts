@@ -28,6 +28,7 @@ import {
   resolveVisit,
   serverUnitPriceMinor,
   MAX_COUNTER_DEMAND_QUANTITY,
+  UNCONFIRMED_COUNTER_MISS,
 } from './lost-sales';
 import type { LostSaleOutcome } from './lost-sales';
 import {
@@ -2692,6 +2693,13 @@ export async function captureDemand(
     : [];
   if (input.saleId && !bill) throw new PharmacySaleError('NOT_FOUND');
   if (shareBillDemand && bill) {
+    // An old automatic search miss must never absorb a cashier's confirmed request.
+    const snapshot = input.inventoryRuleSnapshot;
+    const confirmedRequest =
+      typeof snapshot === 'object' &&
+      snapshot !== null &&
+      'source' in snapshot &&
+      (snapshot.source === 'COUNTER_NO_MATCH_CONFIRMED' || snapshot.source === 'CUSTOMER_REQUEST');
     const existing = await db.unfulfilledDemandEvent.findFirst({
       where: {
         organizationId: scope.organizationId,
@@ -2701,6 +2709,7 @@ export async function captureDemand(
         requestedMedicineId: input.requestedMedicineId ?? null,
         ...(!input.requestedMedicineId && {
           requestedText: { equals: input.requestedText!.trim(), mode: 'insensitive' as const },
+          ...(confirmedRequest && { NOT: UNCONFIRMED_COUNTER_MISS }),
         }),
       },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],

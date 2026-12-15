@@ -1,6 +1,7 @@
 import 'server-only';
 
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { UNCONFIRMED_COUNTER_MISS } from './lost-sales';
 import { blockReasonFor } from './inventory';
 import { loadStockCandidatesForRead } from './stock-ledger';
 import { procurementBranchIds } from './procurement-access';
@@ -352,10 +353,7 @@ export async function readLostDemandAdvice(
       branchId: scope.branchId,
       createdAt: { gte: since, lte: now },
       // Keep historical rows for audit. Unconfirmed search misses are not demand.
-      NOT: {
-        outcome: 'UNKNOWN',
-        inventoryRuleSnapshot: { equals: { source: 'COUNTER_NO_MATCH_AUTOMATIC' } },
-      },
+      NOT: UNCONFIRMED_COUNTER_MISS,
     },
     orderBy: { createdAt: 'desc' },
     take: MAX_EVENTS + 1,
