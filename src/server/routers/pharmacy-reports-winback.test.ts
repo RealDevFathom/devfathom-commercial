@@ -4,7 +4,6 @@ const mocks = vi.hoisted(() => ({
   can: vi.fn<typeof import('@/lib/abac').can>(async () => false),
   branchFindMany: vi.fn(),
   read: vi.fn(),
-  reads: [] as string[],
 }));
 vi.mock('@/lib/pharmacy/winback-preview', () => ({ readWinBackPreview: mocks.read }));
 vi.mock('server-only', () => ({}));
@@ -29,12 +28,35 @@ import type { TRPCContext } from '../trpc';
 import { pharmacyReportsRouter } from './pharmacy-reports';
 import { withReach, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 
+const tx = { $queryRaw: vi.fn(), $executeRaw: vi.fn() };
+const transaction = vi.fn((run: (client: typeof tx) => Promise<unknown>) => run(tx));
+
+beforeEach(() => {
+  transaction.mockClear();
+});
+
+function expectPreviewRead() {
+  expect(transaction).toHaveBeenCalledTimes(1);
+  expect(transaction.mock.calls[0]).toEqual([
+    expect.any(Function),
+    expect.objectContaining({ isolationLevel: 'RepeatableRead' }),
+  ]);
+  expect(mocks.read).toHaveBeenCalledTimes(1);
+  expect(mocks.read.mock.calls[0][0]).toBe(tx);
+}
+
+function expectNoPreviewRead() {
+  expect(transaction).not.toHaveBeenCalled();
+  expect(mocks.read).not.toHaveBeenCalled();
+}
+
 /** OW4: by default a role ADMIN assigned to branch_1 only. */
 function caller(role = 'ADMIN', who: { kind?: ReachKind; assigned?: string[] } = {}) {
   const db = withReach(
     {
       pharmacyBranch: { findMany: mocks.branchFindMany, findFirst: vi.fn() },
       pharmacyBranchAssignment: { findMany: vi.fn().mockResolvedValue([]) },
+      $transaction: transaction,
       $queryRaw: vi.fn(),
       $executeRaw: vi.fn(),
     } as never,
@@ -72,7 +94,7 @@ describe('G9d winBackPreview procedure', () => {
 
   it('reads the caller organisation and branch, with the organisation clock', async () => {
     await caller().winBackPreview({ branchId: 'branch_1', page: 2 });
-    expect(mocks.read).toHaveBeenCalledTimes(1);
+    expectPreviewRead();
     expect(mocks.read.mock.calls[0].slice(1)).toEqual([
       'org_1',
       { branchId: 'branch_1', page: 2, timeZone: 'Asia/Karachi' },
@@ -83,7 +105,7 @@ describe('G9d winBackPreview procedure', () => {
     'passes an explicit %i month projection to the scoped reader',
     async (projectionMonths) => {
       await caller().winBackPreview({ branchId: 'branch_1', projectionMonths });
-      expect(mocks.read).toHaveBeenCalledTimes(1);
+      expectPreviewRead();
       expect(mocks.read.mock.calls[0].slice(1)).toEqual([
         'org_1',
         { branchId: 'branch_1', page: 1, projectionMonths, timeZone: 'Asia/Karachi' },
@@ -102,7 +124,7 @@ describe('G9d winBackPreview procedure', () => {
       organizationId: 'org_1',
       active: true,
     });
-    expect(mocks.read).not.toHaveBeenCalled();
+    expectNoPreviewRead();
   });
 
   it('refuses a branch outside the caller scope even for an administrator', async () => {
@@ -110,7 +132,7 @@ describe('G9d winBackPreview procedure', () => {
     await expect(caller().winBackPreview({ branchId: 'branch_1', page: 1 })).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
-    expect(mocks.read).not.toHaveBeenCalled();
+    expectNoPreviewRead();
   });
 
   it('refuses a caller without the report permissions', async () => {
@@ -118,7 +140,7 @@ describe('G9d winBackPreview procedure', () => {
     await expect(caller().winBackPreview({ branchId: 'branch_1', page: 1 })).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
-    expect(mocks.read).not.toHaveBeenCalled();
+    expectNoPreviewRead();
   });
 
   it.each([{}, { projectionMonths: 12 }])(
@@ -130,7 +152,7 @@ describe('G9d winBackPreview procedure', () => {
       ).rejects.toMatchObject({
         code: 'FORBIDDEN',
       });
-      expect(mocks.read).not.toHaveBeenCalled();
+      expectNoPreviewRead();
     }
   );
 
@@ -138,7 +160,7 @@ describe('G9d winBackPreview procedure', () => {
     await expect(
       caller('EMPLOYEE').winBackPreview({ branchId: 'branch_1', page: 1 })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    expect(mocks.read).not.toHaveBeenCalled();
+    expectNoPreviewRead();
   });
 
   it('refuses an unlicensed pharmacy reports module', async () => {
@@ -146,7 +168,7 @@ describe('G9d winBackPreview procedure', () => {
     await expect(caller().winBackPreview({ branchId: 'branch_1', page: 1 })).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
-    expect(mocks.read).not.toHaveBeenCalled();
+    expectNoPreviewRead();
   });
 
   it.each([
@@ -162,7 +184,7 @@ describe('G9d winBackPreview procedure', () => {
     await expect(caller().winBackPreview(input as never)).rejects.toMatchObject({
       code: 'BAD_REQUEST',
     });
-    expect(mocks.read).not.toHaveBeenCalled();
+    expectNoPreviewRead();
   });
 });
 
@@ -182,17 +204,18 @@ describe('OW4 winBackPreview needs the branch to be reached', () => {
     await expect(caller().winBackPreview({ branchId: 'branch_2', page: 1 })).rejects.toMatchObject(
       refusal
     );
-    expect(mocks.read).not.toHaveBeenCalled();
+    expectNoPreviewRead();
   });
 
   it('refuses an administrator with no assignment', async () => {
     await expect(
       caller('ADMIN', { assigned: [] }).winBackPreview({ branchId: 'branch_1', page: 1 })
     ).rejects.toMatchObject(refusal);
+    expectNoPreviewRead();
   });
 
   it.each(['owner', 'holder'] as const)('admits the %s at any branch', async (kind) => {
     await caller('ADMIN', { kind, assigned: [] }).winBackPreview({ branchId: 'branch_2', page: 1 });
-    expect(mocks.read).toHaveBeenCalledTimes(1);
+    expectPreviewRead();
   });
 });
