@@ -83,6 +83,7 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
       'pharmacyPurchasing.provisionMyPurchasePin',
       'restaurantStaff.issueCredential',
       'restaurantStaff.revokeCredential',
+      'restaurantStaff.revokeMyTerminalCredential',
       'restaurantStaff.rotateCredential',
       'standalone:pharmacyPrepaid.setPin',
     ],
@@ -118,6 +119,7 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
       'webhooks.create',
       'webhooks.update',
       'webhooks.delete',
+      'restaurantPayments.rotateTerminalWebhookSecret',
       'restaurantNotifications.configureWebhook',
       'restaurantNotifications.deleteWebhook',
       'organizationAdmin.updateEmail',
@@ -212,7 +214,12 @@ export const SUPPORT_MAY_NOT_BY_ROUTER: ReadonlyArray<{
   {
     reason:
       'Pharmacy staff PINs: both resolvers refuse a support session with "A support session cannot set or reset a PIN." Proved by pharmacy-pin.test.ts.',
-    mutations: ['pharmacyPin.resetForMember', 'pharmacyPin.setMine'],
+    mutations: [
+      'pharmacyPin.resetForMember',
+      'pharmacyPin.setMine',
+      'accountPin.resetForMember',
+      'accountPin.setMine',
+    ],
   },
   {
     reason:
