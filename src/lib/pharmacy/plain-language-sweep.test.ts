@@ -21,6 +21,10 @@ const ALLOWLIST: string[] = [];
 
 /** The shared copy catalogue: its strings reach the same screens. */
 const CATALOGUE = 'src/lib/pharmacy/plain-language.ts';
+const catalogueSource = () =>
+  [CATALOGUE, 'src/lib/pharmacy/navigation-titles.ts', 'src/lib/pharmacy/counter-copy.ts']
+    .map((file) => readFileSync(file, 'utf8'))
+    .join('\n');
 /**
  * Time wording an owner should not need: a bare "UTC" and an ISO instant typed out as an example.
  * Precise wording is allowed inside a Details disclosure, so `<ReportDetails>` and `<details>`
@@ -144,7 +148,7 @@ describe('plain-language sweep', () => {
   });
 
   it('scans the copy catalogue for the same developer terms', () => {
-    const text = stripComments(readFileSync(CATALOGUE, 'utf8'));
+    const text = stripComments(catalogueSource());
     const hits = BANNED.filter(({ pattern }) => pattern.test(text)).map(({ name }) => name);
     expect(hits).toEqual([]);
   });
@@ -162,12 +166,12 @@ describe('plain-language sweep', () => {
   });
 
   it('allows a time term in the copy catalogue only in its allowlisted entries', () => {
-    expect(catalogueTimeHits(catalogueCopy(), readFileSync(CATALOGUE, 'utf8'))).toEqual([]);
+    expect(catalogueTimeHits(catalogueCopy(), catalogueSource())).toEqual([]);
   });
 
   it('fails when a catalogue entry or a converted screen gains UTC text (self-test)', () => {
     const injected: [string, string] = ['SHOP_SCREEN_COPY.cheques.dueDateUtc', 'Due date (UTC)'];
-    const fileText = `${readFileSync(CATALOGUE, 'utf8')}\n  dueDateUtc: 'Due date (UTC)',\n`;
+    const fileText = `${catalogueSource()}\n  dueDateUtc: 'Due date (UTC)',\n`;
     expect(catalogueTimeHits([...catalogueCopy(), injected], fileText)).toEqual([
       'SHOP_SCREEN_COPY.cheques.dueDateUtc :: bare UTC',
       `${CATALOGUE} :: bare UTC (found 2, allowed 1)`,

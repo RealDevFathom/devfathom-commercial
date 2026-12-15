@@ -23,7 +23,7 @@ import { browserUuid } from '@/lib/browser-uuid';
 import { counterErrorMessage } from '@/lib/pharmacy/counter-messages';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
 import { tenderTypeLabel } from '@/lib/pharmacy/finance-labels';
-import { formatShopTime } from '@/lib/pharmacy/plain-language';
+import { formatShopTime } from '@/lib/pharmacy/counter-copy';
 import { workspaceTimezone } from '@/lib/timezone';
 import { amountInputError, amountInputToMinor } from '@/lib/money-input';
 import { formatLotExpiry } from '@/lib/pharmacy/product-class';
