@@ -13,7 +13,10 @@ const mocks = vi.hoisted(() => ({
     undefined | { timezone: string; prescribers: never[]; medicines: never[] },
 }));
 
-vi.mock('@/components/pharmacy/dispensing/prescriptions-console', () => ({
+vi.mock('@/components/pharmacy/dispensing/prescription-client', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('@/components/pharmacy/dispensing/prescription-client')
+  >()),
   attachmentUrl: (url: string) => url.startsWith('/api/pharmacy/prescription-files?'),
   fileError: vi.fn(),
   imageBase64: vi.fn(),
