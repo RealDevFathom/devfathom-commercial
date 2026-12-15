@@ -64,7 +64,7 @@ export const pharmacyOwnerImportRouter = router({
     const admitted = await admittedBranchIdsFor(ctx);
     const branches = await ctx.db.pharmacyBranch.findMany({
       where: { organizationId, active: true, id: { in: [...admitted] } },
-      select: { id: true, name: true },
+      select: { id: true, name: true, defaultStockLocationId: true },
       orderBy: { name: 'asc' },
     });
     const locations = await ctx.db.pharmacyStockLocation.findMany({
@@ -77,7 +77,15 @@ export const pharmacyOwnerImportRouter = router({
       select: { id: true, branchId: true, name: true },
       orderBy: { name: 'asc' },
     });
-    return { branches, locations };
+    // Never expose an inactive or ineligible location through the branch default.
+    const byBranch = new Map(branches.map((branch) => [branch.id, branch.defaultStockLocationId]));
+    return {
+      branches: branches.map(({ id, name }) => ({ id, name })),
+      locations: locations.map((location) => ({
+        ...location,
+        ...(byBranch.get(location.branchId) === location.id ? { isDefault: true } : {}),
+      })),
+    };
   }),
   upload: adminProcedure.input(ownerUploadInput).mutation(({ ctx, input }) =>
     readable(async () => {

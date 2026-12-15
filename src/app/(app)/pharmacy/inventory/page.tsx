@@ -410,6 +410,7 @@ export default async function PharmacyInventoryPage({
     );
   }
 
+  const openingStockHref = `/pharmacy/inventory/import?${new URLSearchParams({ branch: branch.id })}`;
   const valuationAccess = prepareInventoryValuationAccess(ctx, branch.id).catch(() => ({
     canSeeMoney: false,
     canOpenFinanceReport: false,
@@ -969,10 +970,7 @@ export default async function PharmacyInventoryPage({
         description={description}
         actions={
           <>
-            <Link
-              href="/pharmacy/inventory/import"
-              className={buttonVariants({ variant: 'secondary' })}
-            >
+            <Link href={openingStockHref} className={buttonVariants({ variant: 'secondary' })}>
               Import opening stock
             </Link>
             <Link
@@ -1093,10 +1091,7 @@ export default async function PharmacyInventoryPage({
               <Link href="/pharmacy/medicines" className={buttonVariants({ variant: 'outline' })}>
                 Set up medicines and packs
               </Link>
-              <Link
-                href="/pharmacy/inventory/import"
-                className={buttonVariants({ variant: 'outline' })}
-              >
+              <Link href={openingStockHref} className={buttonVariants({ variant: 'outline' })}>
                 Import opening stock
               </Link>
               <Link

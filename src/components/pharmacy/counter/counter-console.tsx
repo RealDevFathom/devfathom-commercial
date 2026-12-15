@@ -5075,8 +5075,8 @@ function ScopedPharmacyCounterConsole({
                         aria-invalid={searchState === 'error' || undefined}
                         className={
                           searchState === 'error'
-                            ? 'h-14 rounded-[var(--radius-sm)] border-[1.5px] border-border-default bg-surface-card ps-12 pe-14 text-[17px] [--ring:var(--destructive)] md:text-[17px] dark:bg-surface-card'
-                            : 'h-14 rounded-[var(--radius-sm)] border-[1.5px] border-border-default bg-surface-card ps-12 pe-14 text-[17px] [--ring:var(--text-muted)] md:text-[17px] dark:bg-surface-card'
+                            ? 'h-14 rounded-[var(--radius-sm)] border-[1.5px] bg-surface-card ps-12 pe-14 text-[17px] [--ring:var(--destructive)] md:text-[17px] dark:bg-surface-card'
+                            : 'h-14 rounded-[var(--radius-sm)] border-[1.5px] bg-surface-card ps-12 pe-14 text-[17px] [--ring:var(--text-muted)] md:text-[17px] dark:bg-surface-card'
                         }
                       />
                     </div>

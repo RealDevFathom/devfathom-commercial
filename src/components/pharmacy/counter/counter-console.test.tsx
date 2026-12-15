@@ -6022,7 +6022,7 @@ describe('PharmacyCounterConsole search latency (DEV-575)', () => {
     // Focused on load: no error state, and a neutral focus ring instead of the coral one.
     expect(search).toHaveFocus();
     expect(search).not.toHaveAttribute('aria-invalid');
-    expect(search).toHaveClass('[--ring:var(--text-muted)]');
+    expect(search).toHaveClass('border-input', '[--ring:var(--text-muted)]');
     expect(search).not.toHaveClass('[--ring:var(--destructive)]');
 
     mocks.queries.counterSearch = {
@@ -6036,7 +6036,11 @@ describe('PharmacyCounterConsole search latency (DEV-575)', () => {
     view.rerender(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
     expect(mocks.searchProps.mock.lastCall![0]).toMatchObject({ state: 'error' });
     expect(search).toHaveAttribute('aria-invalid', 'true');
-    expect(search).toHaveClass('[--ring:var(--destructive)]');
+    expect(search).toHaveClass(
+      'border-input',
+      'aria-invalid:border-destructive',
+      '[--ring:var(--destructive)]'
+    );
     expect(search).not.toHaveClass('[--ring:var(--text-muted)]');
   });
 

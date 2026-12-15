@@ -1,0 +1,26 @@
+{
+  "activeContract": {
+    "currency": "PKR",
+    "value": "100000.00"
+  },
+  "displayedContractedValue": "$100,000",
+  "displayedRenewalValue": "PKR 100,000",
+  "activeOrganizations": [
+    {
+      "vertical": "AGENCY",
+      "active": 1
+    },
+    {
+      "vertical": "HOSPITALITY",
+      "active": 1
+    }
+  ],
+  "displayedActiveOrganizations": 2,
+  "activeOrganizationsInBreakdown": 1,
+  "organizationFilterOptions": ["All verticals", "Agency", "Restaurant", "Pharmacy"],
+  "healthWithHospitalityFilter": "Invalid health filters",
+  "matchingRegistryRecords": 251,
+  "displayedSearchRows": 250,
+  "paginationActions": 0,
+  "exactMatchForOmittedRecord": 1
+}

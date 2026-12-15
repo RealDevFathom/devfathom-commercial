@@ -65,6 +65,11 @@ const layout = pharmacyDashboardDefault('ADMIN');
 layout.widgets[0]!.span = layout.widgets[0]!.span === 'wide' ? 'compact' : 'wide';
 
 const matrix = {
+  exportCsv: {
+    gate: 'financial',
+    mode: 'explicit',
+    run: (api, e) => api.exportCsv({ ...filters(e), report: 'period-summary' }),
+  },
   visualChart: {
     gate: 'financial',
     mode: 'explicit',
@@ -310,6 +315,35 @@ suite('D24 pharmacy Reports caller under runtime RLS', () => {
         .map((key) => `pharmacyReports.${key}`)
         .sort()
     );
+  });
+
+  it('exportCsv: exports the assigned period summary without changing branch data', async () => {
+    await fixture(async ({ target, withApi, state }) => {
+      const before = await state(target);
+      const file = await withApi(target, target.member, {}, (api) =>
+        matrix.exportCsv.run(api, target.assigned)
+      );
+      expect(file.filename).toBe(`pharmacy-period-summary-${period.from}-to-${period.to}.csv`);
+      expect(file.contentType).toBe('text/csv; charset=utf-8');
+      expect(file.content).toContain(`Branch scope,${target.assigned.branchId}\r\n`);
+      expect(file.content).not.toContain(target.sibling.branchId);
+      expect(await state(target)).toEqual(before);
+    });
+  });
+
+  it('exportCsv: a support session cannot bypass the member’s report permissions', async () => {
+    await fixture(async ({ target, withApi, state }) => {
+      const before = await state(target);
+      const out = await withApi(target, target.denied.financial, { support: true }, (api) =>
+        outcome(matrix.exportCsv.run(api, target.assigned))
+      );
+      expect(out).toEqual({
+        ok: false,
+        code: 'FORBIDDEN',
+        message: 'You do not have permission for this action.',
+      });
+      expect(await state(target)).toEqual(before);
+    });
   });
 
   it('visualChart reads the assigned branch without changing its data', async () => {

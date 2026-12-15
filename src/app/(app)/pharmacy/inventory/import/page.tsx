@@ -6,7 +6,11 @@ import { pageCapabilityAllowed } from '@/lib/pharmacy/page-capability';
 
 export const metadata: Metadata = { title: 'Import opening stock · Pharmacy inventory' };
 
-export default async function OwnerOpeningStockImportPage() {
+export default async function OwnerOpeningStockImportPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ branch?: string | string[] }>;
+} = {}) {
   // Refuse at page level a person the import procedures would refuse anyway.
   if (!(await pageCapabilityAllowed('pharmacyOwnerImport.options')))
     return (
@@ -23,5 +27,8 @@ export default async function OwnerOpeningStockImportPage() {
         </SectionCard>
       </div>
     );
-  return <OwnerImportWizard />;
+  const branch = (await searchParams)?.branch;
+  // A repeated or empty hint must never silently choose a different branch.
+  const initialBranchId = Array.isArray(branch) ? '' : branch;
+  return <OwnerImportWizard key={initialBranchId} initialBranchId={initialBranchId} />;
 }
