@@ -29,7 +29,15 @@ vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 vi.mock('@/components/restaurant/administrator-staff-profile-callout', () => ({
   AdministratorStaffProfileCallout: () => null,
 }));
+vi.mock('./topbar-breadcrumbs', () => ({ TopbarBreadcrumbs: () => null }));
 vi.mock('./topbar', () => ({
+  WorkspaceBrandLink: () => null,
+  useWorkspaceRoleLabel: () => 'Manager',
+  WorkspaceSearch: () => null,
+  AskFathomButton: () => null,
+  ThemeToggleButton: () => null,
+  NotificationBell: () => null,
+  AccountMenu: () => null,
   Topbar: ({
     onMenuClick,
   }: {
@@ -68,6 +76,8 @@ vi.mock('./sidebar', async () => {
   };
 });
 
+import { CounterFrame } from '@/components/pharmacy/counter/counter-frame';
+import { CounterSkeleton } from '@/components/pharmacy/counter/counter-skeleton';
 import { AppShell } from './app-shell';
 import { useShellChrome } from './shell-chrome';
 
@@ -97,15 +107,15 @@ const BRAND: TenantBrand = {
   accentColor: '#246B5A',
 };
 
-function renderShell() {
+function renderShell(children?: React.ReactNode) {
   mocks.useSession.mockReturnValue({
     data: { user: { organizationId: 'org_sehat', name: 'Owner', isSupportSession: false } },
     // Not 'authenticated': keeps the tRPC-backed assistant out of this unit.
     status: 'loading',
   });
-  render(
+  return render(
     <AppShell brand={BRAND}>
-      {mocks.pathname === '/pharmacy/counter' ? <CounterOwnBar /> : null}
+      {children ?? (mocks.pathname === '/pharmacy/counter' ? <CounterOwnBar /> : null)}
       <button type="button">Edit dashboard</button>
     </AppShell>
   );
@@ -211,3 +221,46 @@ describe.each(['/pharmacy/counter', '/dashboard'])(
     });
   }
 );
+
+describe('DEV-507 Counter loads while navigation is open', () => {
+  function replaceLoadingFrame(name: string) {
+    mocks.pathname = '/pharmacy/counter';
+    const { rerender } = renderShell(<CounterSkeleton />);
+    const opener = screen.getByRole('button', { name });
+    fireEvent.click(opener);
+    rerender(
+      <AppShell brand={BRAND}>
+        <CounterFrame>Ready</CounterFrame>
+      </AppShell>
+    );
+    expect(opener).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Counter' })).toHaveFocus();
+  }
+
+  it.each(['Menu', 'Open menu'])('returns Escape to the replacement %s button', (name) => {
+    replaceLoadingFrame(name);
+    press('Escape');
+    expect(screen.getByRole('button', { name })).toHaveFocus();
+  });
+
+  it('leaves focus to the destination when a navigation link closes the drawer', () => {
+    replaceLoadingFrame('Menu');
+    const stock = screen.getByRole('link', { name: 'Stock' });
+    stock.addEventListener('click', (event) => event.preventDefault());
+    fireEvent.click(stock);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Menu' })).not.toHaveFocus();
+  });
+
+  it('does not focus the replacement if the URL changed before dismissal', () => {
+    const initial = window.location.href;
+    try {
+      replaceLoadingFrame('Menu');
+      window.history.pushState(null, '', '/pharmacy/stock');
+      press('Escape');
+      expect(screen.getByRole('button', { name: 'Menu' })).not.toHaveFocus();
+    } finally {
+      window.history.replaceState(null, '', initial);
+    }
+  });
+});

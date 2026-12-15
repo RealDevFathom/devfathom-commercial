@@ -39,6 +39,7 @@ export function CounterTopBar({ statusLine }: { statusLine?: ReactNode }) {
       {chrome ? (
         <>
           <button
+            id="counter-mobile-menu-button"
             type="button"
             onClick={chrome.openNavigation}
             className="studio-icon-button border-transparent md:hidden"
@@ -126,6 +127,7 @@ export function CounterActionBar({
     >
       {chrome ? (
         <Button
+          id="counter-menu-button"
           type="button"
           variant="ghost"
           className="hidden h-11 gap-2 px-3 md:inline-flex"
