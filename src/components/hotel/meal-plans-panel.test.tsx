@@ -211,6 +211,21 @@ describe('HotelMealPlansPanel', () => {
     expect(h.fetchList).toHaveBeenCalledWith({ branchId: 'branch' }, { staleTime: 0 });
   });
 
+  it('keeps the inline meal basis inside the visible table width without pinning the add form', () => {
+    mount();
+    fireEvent.click(within(rowOf('CP')).getByRole('button', { name: 'Edit CP' }));
+    const editor = screen.getByRole('form', { name: 'Edit CP' });
+    expect(editor.closest('table')?.parentElement).toHaveClass(
+      '@container',
+      'relative',
+      'overflow-x-auto'
+    );
+    expect(editor).toHaveClass('sticky', 'left-3', 'max-w-[calc(100cqi-1.5rem)]');
+    expect(addForm()).not.toHaveClass('sticky');
+    const basis = within(editor).getAllByRole('combobox', { name: 'Basis' });
+    expect(basis.find((field) => !field.hasAttribute('disabled'))).toHaveTextContent('Per person');
+  });
+
   it('edits a plan inline with its version, keeps the code fixed, and hands focus back on close', async () => {
     mount();
     const edit = within(rowOf('MAP')).getByRole('button', { name: 'Edit MAP' });
