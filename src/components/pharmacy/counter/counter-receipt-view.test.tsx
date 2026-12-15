@@ -75,6 +75,41 @@ function props(overrides: Partial<CounterReceiptViewProps> = {}): CounterReceipt
   };
 }
 
+it('keeps payment photos separate from playback of the settled sale', async () => {
+  const input = props({ branchId: 'branch-1' });
+  input.receipt!.tenders = [
+    {
+      tenderId: 'card-1',
+      type: 'CARD',
+      amountMinor: 100,
+      changeGivenMinor: null,
+      paymentDetails: 'Synthetic slip',
+    },
+  ];
+  const request = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ branches: ['branch-1'] }))
+    .mockResolvedValue(new Response(null, { status: 403 }));
+  try {
+    render(<CounterReceiptView {...input} />);
+    expect(screen.getByText('Payment photo (optional)')).toBeVisible();
+    const watch = await screen.findByRole('button', { name: 'Watch recording' });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0][0]).toBe('/api/cameras/playback?source=sale');
+    fireEvent.click(watch);
+    expect(await screen.findByText(/do not have access/)).toBeVisible();
+    expect(request).toHaveBeenLastCalledWith(
+      '/api/cameras/playback',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ source: 'sale', id: 'sale-1' }),
+      })
+    );
+  } finally {
+    request.mockRestore();
+  }
+});
+
 it('offers labeled paper selection and routes printing through the provided handler', () => {
   const input = props();
   render(<CounterReceiptView {...input} />);

@@ -530,6 +530,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     actions: ['pharmacy:manage'],
     allows: [
       {
+        id: 'payment-photo-manage',
+        text: 'View and manage card and bank transfer photos at assigned branches until day close, then view them only.',
+        sites: { 'src/lib/pharmacy/payment-photo.ts': 1 },
+      },
+      {
         id: 'read-branch-licence-evidence',
         text: 'Read the licence evidence file for a branch they are assigned to',
         sites: { 'src/lib/uploads/registry.ts': 1 },
@@ -966,6 +971,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     homeRole: 'finance',
     actions: ['finance:read'],
     allows: [
+      {
+        id: 'payment-photo-finance',
+        text: 'View and manage card and bank transfer photos at assigned branches until day close, then view them only.',
+        sites: { 'src/lib/pharmacy/payment-photo.ts': 1 },
+      },
       {
         id: 'view-accounts',
         text: 'Open licensed Pharmacy Finance and read supplier invoices, payments, reversals, journals and bank statements at your admitted branches. See stock value in Inventory with stock access. Financial statements and journal evidence also require report access.',

@@ -83,6 +83,36 @@ describe('original tender attempt storage', () => {
       expect(() => persistTenderAttempt(mixed)).toThrow();
     }
   });
+  it.each([1, 2] as const)(
+    'blocks incomplete stored card evidence in version %i without losing the record',
+    (version) => {
+      const attempt = original();
+      attempt.version = version;
+      attempt.input.type = 'CARD';
+      delete attempt.input.cashReceivedMinor;
+      attempt.draft.cashReceived = '';
+      const key = tenderAttemptStorageKey(attempt.scope);
+      for (const half of [{ providerRef: '4242' }, { approvalCode: 'A1B2' }]) {
+        const raw = JSON.stringify({ ...attempt, input: { ...attempt.input, ...half } });
+        window.localStorage.setItem(key, raw);
+        expect(readTenderAttempt(attempt.scope)).toEqual({ status: 'blocked' });
+        expect(window.localStorage.getItem(key)).toBe(raw);
+      }
+    }
+  );
+  it.each([{}, { providerRef: '4242', approvalCode: 'A1B2' }])(
+    'keeps version 2 card recovery with optional evidence %j',
+    (evidence) => {
+      const attempt = original();
+      attempt.version = 2;
+      attempt.input.type = 'CARD';
+      delete attempt.input.cashReceivedMinor;
+      Object.assign(attempt.input, evidence);
+      attempt.draft.cashReceived = '';
+      persistTenderAttempt(attempt);
+      expect(readTenderAttempt(attempt.scope)).toEqual({ status: 'pending', attempt });
+    }
+  );
   it('uses the final actual router tender input and outcome contract', () => {
     expectTypeOf<TenderAttemptInput>().toEqualTypeOf<
       inferRouterInputs<AppRouter>['pharmacySales']['tender']

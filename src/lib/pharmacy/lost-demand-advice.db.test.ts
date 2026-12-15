@@ -203,6 +203,43 @@ describeIfDatabase('lost-demand advice tables (DEV-80)', () => {
 });
 
 describeIfDatabase('DEV-991 customer asked for it', () => {
+  it('excludes only exact automatic UNKNOWN misses from procurement advice', async () => {
+    const { readLostDemandAdvice } = await import('./lost-demand-advice-reader');
+    const scope = { organizationId: orgA, branchId: branchA2, actorId };
+    const now = new Date('2026-01-15T12:00:00Z');
+    const automatic = { source: 'COUNTER_NO_MATCH_AUTOMATIC' };
+    const event = {
+      organizationId: orgA,
+      branchId: branchA2,
+      capturedByUserId: actorId,
+      requestedText: 'Synthetic procurement request',
+      reason: 'NOT_CARRIED' as const,
+      saleUnit: 'UNIT' as const,
+      quantity: 1,
+      createdAt: now,
+      inventoryRuleSnapshot: automatic,
+    };
+    await inOrg(orgA, async (dbx) => {
+      await dbx.unfulfilledDemandEvent.createMany({
+        data: [
+          { ...event, outcome: 'UNKNOWN', quantity: 5 },
+          { ...event, outcome: 'WILL_RETURN' },
+          { ...event, outcome: 'WENT_ELSEWHERE' },
+          { ...event, outcome: 'UNKNOWN', inventoryRuleSnapshot: { source: 'CUSTOMER_REQUEST' } },
+          { ...event, outcome: 'UNKNOWN', inventoryRuleSnapshot: { ...automatic, reviewed: true } },
+        ],
+      });
+      const { advice } = await readLostDemandAdvice(dbx, scope, now);
+      // The five-unit miss cannot replace any of the four one-unit requests undetected.
+      expect(advice).toMatchObject([
+        {
+          label: event.requestedText,
+          trigger: { requestCount: 4, lostCanonicalUnits: 4, walkOuts: 4 },
+        },
+      ]);
+    });
+  });
+
   it('records a request once across concurrent retries without creating stock or a sale', async () => {
     const { recordCounterDemand } = await import('./sales');
     const input = {

@@ -11,6 +11,7 @@ function setup(overrides: Partial<CounterTenderPanelProps> = {}) {
   const props: CounterTenderPanelProps = {
     balanceMinor: 25000,
     state: 'ready',
+    requirePaymentDetails: true,
     blocked: false,
     onRetry: vi.fn(),
     onTender: vi.fn().mockResolvedValue({ status: 'accepted', message: 'Payment recorded.' }),
@@ -100,6 +101,7 @@ describe('DEV-618 payment panel', () => {
     const { props } = setup({ disabled: true });
     for (const button of tenderButtons()) expect(button).toBeDisabled();
     expect(screen.getByLabelText('Amount')).toBeDisabled();
+    expect(screen.getByLabelText('Amount')).not.toHaveAttribute('placeholder');
     expect(screen.getByLabelText('Cash received')).toBeDisabled();
     const button = screen.getByRole('button', { name: 'Take payment' });
     expect(button).toBeDisabled();
@@ -411,6 +413,69 @@ describe('CounterTenderPanel acknowledgement', () => {
   });
 });
 
+describe('DEV-1045 optional payment details', () => {
+  it.each(['reference', 'approval code'])(
+    'blocks a card with only the %s and explains how to complete or clear the pair',
+    async (detail) => {
+      const { props } = setup({ requirePaymentDetails: false });
+      chooseTender('CARD');
+      const reference = screen.getByLabelText('Card last 4 digits or terminal reference');
+      const approval = screen.getByLabelText('Approval code');
+      const pay = screen.getByRole('button', { name: 'Take payment' });
+      const referenceFirst = detail === 'reference';
+      const entered = referenceFirst ? reference : approval;
+      const missing = referenceFirst ? approval : reference;
+      const message = referenceFirst
+        ? /Enter the approval code or clear the card reference/
+        : /Enter the card reference or clear the approval code/;
+      const value = referenceFirst ? '4242' : 'A1B2C3';
+      fireEvent.change(entered, { target: { value } });
+      expect(missing).toHaveAttribute('aria-invalid', 'true');
+      expect(missing).toHaveAccessibleDescription(message);
+      expect(entered).not.toHaveAttribute('aria-invalid', 'true');
+      expect(screen.getByText(message)).toBeVisible();
+      expect(pay).toHaveAccessibleDescription(message);
+      expect(pay).toBeDisabled();
+      fireEvent.keyDown(entered, { key: 'Enter' });
+      fireEvent.click(pay);
+      expect(props.onTender).not.toHaveBeenCalled();
+
+      fireEvent.change(entered, { target: { value: '' } });
+      expect(pay).toBeEnabled();
+      expect(missing).not.toHaveAttribute('aria-invalid', 'true');
+      expect(screen.queryByText(message)).not.toBeInTheDocument();
+
+      fireEvent.change(entered, { target: { value } });
+      fireEvent.change(missing, { target: { value: referenceFirst ? 'A1B2C3' : '4242' } });
+      expect(pay).toBeEnabled();
+      expect(screen.queryByText(message)).not.toBeInTheDocument();
+      fireEvent.keyDown(missing, { key: 'Enter' });
+      await screen.findByText('Payment recorded.');
+      expect(props.onTender).toHaveBeenCalledExactlyOnceWith(
+        { type: 'CARD', amountMinor: 25000, providerRef: '4242', approvalCode: 'A1B2C3' },
+        { amount: '', cashReceived: '' }
+      );
+    }
+  );
+
+  it.each(['CARD', 'BANK_TRANSFER'])(
+    'submits %s with empty details when the branch does not require them',
+    async (type) => {
+      const { props } = setup({ requirePaymentDetails: false });
+      chooseTender(type);
+      const pay = screen.getByRole('button', { name: 'Take payment' });
+      expect(pay).toBeEnabled();
+      fireEvent.click(pay);
+      await waitFor(() =>
+        expect(props.onTender).toHaveBeenCalledExactlyOnceWith(
+          { type, amountMinor: 25000 },
+          { amount: '', cashReceived: '' }
+        )
+      );
+    }
+  );
+});
+
 describe('DEV-713 manual card tender', () => {
   it('takes a terminal card with reference and approval code, no provider wording', async () => {
     const { props } = setup();
@@ -607,6 +672,29 @@ describe('CounterTenderPanel bill and interaction states', () => {
     expect(screen.getByRole('button', { name: 'Take payment' })).toBeDisabled();
   });
 
+  it('explains locked methods and hides the previous amount until the balance is verified', () => {
+    const { rerender, props } = setup({ drawerOpen: false });
+    const amount = screen.getByLabelText('Amount');
+    expect(amount).toHaveAttribute('placeholder', '250.00');
+    rerender(<CounterTenderPanel {...props} state="error" />);
+    const reason = 'Locked until the bill balance is verified.';
+    const methods = screen.getByRole('group', { name: 'Payment method' });
+    expect(within(methods).getByText(reason)).toBeVisible();
+    for (const button of tenderButtons()) {
+      expect(button).toBeDisabled();
+      expect(button).toHaveAccessibleDescription(/Locked until the bill balance is verified/);
+    }
+    expect(tenderButton('CASH')).toHaveAccessibleDescription(/Open the cash drawer/);
+    expect(screen.getByText('Balance due').parentElement).toHaveTextContent('Unavailable');
+    expect(amount).toBeDisabled();
+    expect(amount).not.toHaveAttribute('placeholder');
+    expect(amount).toHaveAccessibleDescription(/Leave blank to pay the balance due/);
+    rerender(<CounterTenderPanel {...props} balanceMinor={12500} />);
+    expect(amount).toHaveAttribute('placeholder', '125.00');
+    expect(within(methods).queryByText(reason)).toBeNull();
+    expect(tenderButton('CARD')).not.toHaveAccessibleDescription();
+  });
+
   it('preserves input through a failed read and only enables a known ready bill', () => {
     const { rerender, props } = setup();
     enterCash();
@@ -615,6 +703,8 @@ describe('CounterTenderPanel bill and interaction states', () => {
     expect(props.onRetry).toHaveBeenCalledTimes(1);
     expect(props.onTender).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Take payment' })).toBeDisabled();
+    expect(screen.getByLabelText('Amount')).toHaveValue('125.50');
+    expect(screen.getByLabelText('Amount')).not.toHaveAttribute('placeholder');
     expect(screen.getByLabelText('Amount')).toHaveAccessibleDescription(
       /Access could not be verified/
     );
@@ -955,7 +1045,112 @@ it.each([0, -1, NaN, Infinity, 1.5, Number.MAX_SAFE_INTEGER + 1])(
   }
 );
 
+it('DEV-1046 preselects the linked payer when the bill has multiple eligible accounts', async () => {
+  const common = { creditLimitMinor: 100000, balanceMinor: 0 };
+  const loadKhataAccounts = vi.fn().mockResolvedValue([
+    { ...common, id: 'other', displayName: 'Other family' },
+    { ...common, id: 'linked', displayName: 'Linked payer', linkedPayer: true },
+  ]);
+  setup({ loadKhataAccounts });
+  chooseTender('KHATA');
+  expect(await screen.findByRole('option', { name: 'Linked payer' })).toHaveTextContent('Selected');
+  expect(screen.getByRole('option', { name: 'Other family' })).not.toHaveTextContent('Selected');
+  expect(screen.getByRole('combobox', { name: 'Family Khata account' })).toHaveFocus();
+});
+
+it('DEV-1046 searches by name, offers masked matches and selects with the keyboard without taking payment', async () => {
+  const row = {
+    id: 'eligible',
+    displayName: 'Synthetic Family',
+    maskedPhone: '•••• 9876',
+    creditLimitMinor: 100000,
+    balanceMinor: 250,
+  };
+  const loadKhataAccounts = vi.fn(async (term?: string) => (term === 'Syn' ? [row] : []));
+  const { props } = setup({ loadKhataAccounts, signUpKhata: vi.fn() });
+  chooseTender('KHATA');
+  const input = screen.getByRole('combobox', { name: 'Family Khata account' });
+  expect(input).toHaveFocus();
+  fireEvent.change(input, { target: { value: 'Syn' } });
+  const option = await screen.findByRole('option', { name: 'Synthetic Family' });
+  expect(option).toHaveTextContent('•••• 9876');
+  expect(option).toHaveTextContent('997.50');
+  fireEvent.keyDown(input, { key: 'ArrowDown' });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await screen.findByText(/Ledger balance/);
+  expect(props.onTender).not.toHaveBeenCalled();
+});
+
+it('#2397 carries only the latest unmatched Khata search into signup and resets consent', async () => {
+  const loadKhataAccounts = vi.fn().mockResolvedValue([]);
+  const signUpKhata = vi.fn();
+  const { props } = setup({ loadKhataAccounts, signUpKhata });
+  chooseTender('KHATA');
+  const search = screen.getByRole('combobox', { name: 'Family Khata account' });
+  const consent = () =>
+    screen.getByLabelText('Customer consents to a Khata account and loyalty record');
+  const open = () => screen.getByRole('button', { name: 'Open Khata account' });
+  async function followMiss(term: string) {
+    fireEvent.change(search, { target: { value: term } });
+    expect(await screen.findByText(`No account found for '${term}'.`)).toBeVisible();
+    expect(loadKhataAccounts).toHaveBeenLastCalledWith(term);
+    fireEvent.click(screen.getByRole('button', { name: 'Sign this customer up' }));
+    expect(screen.getByLabelText('Customer name')).toHaveFocus();
+  }
+
+  await followMiss('Ayesha Khan');
+  expect(screen.getByLabelText('Customer name')).toHaveValue('Ayesha Khan');
+  expect(screen.getByLabelText('Phone')).toHaveValue('');
+  fireEvent.change(screen.getByLabelText('Phone'), { target: { value: '0300 1234567' } });
+  fireEvent.click(consent());
+  expect(open()).toBeEnabled();
+
+  await followMiss('(0321) 5551234');
+  expect(search).toHaveValue('(0321) 5551234');
+  expect(screen.getByLabelText('Phone')).toHaveValue('0321 5551234');
+  expect(screen.getByLabelText('Customer name')).toHaveValue('');
+  expect(consent()).not.toBeChecked();
+  expect(open()).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Take payment' })).toBeDisabled();
+  expect(signUpKhata).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText('Customer name'), { target: { value: 'New customer' } });
+  expect(open()).toBeDisabled();
+  fireEvent.click(consent());
+  expect(open()).toBeEnabled();
+  expect(signUpKhata).not.toHaveBeenCalled();
+  expect(props.onTender).not.toHaveBeenCalled();
+});
+
 describe('DEV-716 inline Khata signup', () => {
+  it.each(['loading', 'stale', 'error'] as const)(
+    'keeps signup available without allowing a tender during %s',
+    async (state) => {
+      const signUpKhata = vi.fn().mockResolvedValue(undefined);
+      const { props } = setup({
+        state,
+        disabled: true,
+        balanceMinor: null,
+        allowKhataSignupDuringCheck: true,
+        signUpKhata,
+        loadKhataAccounts: vi.fn().mockResolvedValue([]),
+        khataSignupPatient: { patientId: 'patient-a', displayName: 'Bilal' },
+      });
+      expect(tenderButton('CARD')).toBeDisabled();
+      expect(tenderButton('CARD')).toHaveAccessibleDescription(/Locked .*bill balance/);
+      expect(tenderButton('KHATA')).toBeEnabled();
+      expect(tenderButton('KHATA')).not.toHaveAccessibleDescription();
+      expect(screen.getByText('You can still select Khata to open an account.')).toBeVisible();
+      chooseTender('KHATA');
+      await screen.findByText('Payer: Bilal');
+      fireEvent.click(
+        screen.getByLabelText('Customer consents to a Khata account and loyalty record')
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Open Khata account' }));
+      await waitFor(() => expect(signUpKhata).toHaveBeenCalledTimes(1));
+      expect(screen.getByRole('button', { name: 'Take payment' })).toBeDisabled();
+      expect(props.onTender).not.toHaveBeenCalled();
+    }
+  );
   it('signs up a new customer with name, phone and consent, then reloads accounts', async () => {
     const account = {
       id: 'family-new',

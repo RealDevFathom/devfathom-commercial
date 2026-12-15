@@ -554,10 +554,10 @@ describe('DEV-977B (Counter v2, A1) quantity, unit and removal on the bill line'
       ],
     };
   }
-  function renderLine(bill: CounterCart, disabled = false) {
+  function renderLine(bill: CounterCart, disabled = false, options = [STRIP, UNIT]) {
     const controls = {
       disabled,
-      unitOptions: vi.fn(() => [STRIP, UNIT]),
+      unitOptions: vi.fn(() => options),
       onChange: vi.fn(),
       onRemove: vi.fn(),
     };
@@ -586,6 +586,24 @@ describe('DEV-977B (Counter v2, A1) quantity, unit and removal on the bill line'
     expect(input).toHaveSelection('12');
     cleanup();
   });
+
+  it.each([
+    [10, 'Not sold loose. The smallest sellable size is one pack.'],
+    [1, 'One pack contains one unit.'],
+  ] as const)(
+    'explains a reopened whole pack of %i without cached search options',
+    (size, note) => {
+      const bill = editable({
+        saleUnit: 'PACK',
+        wholePackOnly: true,
+        canonicalUnitsPerSaleUnit: size,
+        canonicalUnits: size * 2,
+      });
+      renderLine(bill, false, []);
+      expect(screen.getByText(note)).toBeVisible();
+      cleanup();
+    }
+  );
 
   it('steps the quantity up and down on the line, keeping its unit', () => {
     const controls = renderLine(editable());

@@ -19,6 +19,7 @@ const nullableText = (max: number) => z.string().trim().max(max).nullable().opti
 export const catalogueChanges = z
   .object({
     productName: z.string().trim().min(1).max(300).optional(),
+    wholePackOnly: z.boolean().optional(),
     brandName: nullableText(300),
     manufacturer: nullableText(300),
     marketingAuthorizationHolder: nullableText(300),
@@ -351,20 +352,36 @@ export async function submitCatalogueEdit(
   medicineId: string,
   rawChanges: unknown
 ) {
-  const medicine = await db.medicine.findFirst({ where: { id: medicineId } });
-  if (!medicine)
-    throw new TRPCError({
-      code: 'NOT_FOUND',
-      message: 'Catalog item not found.',
+  return db.$transaction(async (tx) => {
+    // Serialize proposals for the same item so simultaneous retries cannot
+    // both see an empty queue. Never reuse another editor's request.
+    await tx.$queryRaw`
+      SELECT id FROM pharmacy_medicines
+       WHERE "organizationId" = ${scope.organizationId} AND id = ${medicineId}
+       FOR NO KEY UPDATE
+    `;
+    const medicine = await tx.medicine.findFirst({
+      where: { id: medicineId, organizationId: scope.organizationId },
     });
-  const changes = validatedChanges(medicine, rawChanges);
-  return db.pharmacyCatalogueEdit.create({
-    data: {
-      medicineId,
-      editorId: scope.actorId,
-      changes: changes as Prisma.InputJsonObject,
-      expectedUpdatedAt: medicine.updatedAt,
-    },
+    if (!medicine)
+      throw new TRPCError({
+        code: 'NOT_FOUND',
+        message: 'Catalog item not found.',
+      });
+    const changes = validatedChanges(medicine, rawChanges) as Prisma.InputJsonObject;
+    const target = { medicineId, editorId: scope.actorId, expectedUpdatedAt: medicine.updatedAt };
+    const pending = await tx.pharmacyCatalogueEdit.findFirst({
+      where: {
+        ...target,
+        organizationId: scope.organizationId,
+        operation: 'UPDATE_MEDICINE',
+        status: 'PENDING',
+        changes: { equals: changes },
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    if (pending) return pending;
+    return tx.pharmacyCatalogueEdit.create({ data: { ...target, changes } });
   });
 }
 

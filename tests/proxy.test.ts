@@ -166,6 +166,7 @@ it('excludes bounded multipart routes from body cloning', async () => {
     '/api/pharmacy/sop/evidence',
     '/api/restaurant/sop/evidence',
     '/api/restaurant/menu-import/upload',
+    '/api/pharmacy/payment-photo/upload',
   ]) {
     expect(matches(path)).toBe(false);
     expect(matches(path + '/')).toBe(false);
