@@ -10,6 +10,7 @@
  *   if (!(await can(subject, 'resignation:review', { type: 'Resignation', ... })))
  *     throw new TRPCError({ code: 'FORBIDDEN' });
  */
+import { hasAllCapabilityAccess } from './owner-access';
 import { decideFromRules } from './capabilities';
 import { isPharmacyFinanceAction, PHARMACY_FINANCE_MANAGE } from './pharmacy-finance-actions';
 import type { AuthzDb } from '@/lib/authz';
@@ -71,7 +72,13 @@ async function customDecision(
       : roleRules;
   const decision = decideFromRules([...user.permissionOverrides, ...effectiveRoleRules], action);
   return {
-    decision,
+    // Recorded footage requires an active member with an explicit grant or
+    // live workspace ownership. An exact or wildcard DENY defeats either.
+    decision:
+      action === 'camera:playback'
+        ? user.status === 'ACTIVE' &&
+          (decision ?? (user.role === 'ADMIN' && hasAllCapabilityAccess(user)))
+        : decision,
     hasOrganizationRole: user.organizationRole !== null,
     isSystemOwner:
       user.status === 'ACTIVE' &&

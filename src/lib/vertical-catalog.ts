@@ -897,6 +897,7 @@ export const AGENCY_ROLE_TEMPLATES: readonly RoleTemplate[] = [
 ];
 
 export const PHARMACY_CAPABILITIES: readonly string[] = [
+  'camera:playback',
   'finance:read',
   'finance:manage',
   'pharmacy:*',
@@ -928,6 +929,7 @@ export const PHARMACY_CAPABILITIES: readonly string[] = [
 
 /** Canonical actions checked by pharmacy workflows, including shared report gates. */
 export const PHARMACY_CHECKED_CAPABILITIES = [
+  'camera:playback',
   'finance:read',
   'finance:manage',
   'pharmacy:counter',

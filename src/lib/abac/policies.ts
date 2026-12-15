@@ -18,6 +18,7 @@ export { ACTIVE_STATUSES } from '@/lib/auth/session-state';
 import { ACTIVE_STATUSES } from '@/lib/auth/session-state';
 
 export const ALL_ACTIONS = [
+  'camera:playback', // Recorded video only. Live viewing and export are separate.
   'admin:access', // the legacy "is this person an admin" gate
   'hr:access', // HR console: people-ops surfaces
   'team:view', // read the team directory
@@ -146,6 +147,7 @@ export const RESOURCE_CONSTRAINTS: Partial<Record<Action, Policy>> = {
 
 export const POLICIES: Record<Action, Policy[]> = {
   // ── Coarse role gates (back the tRPC procedures) ──────────────────────────
+  'camera:playback': [],
   'admin:access': [isAdmin],
   'hr:access': [isHrOrAdmin],
   'finance:manage': [], // Only a persisted grant or the active system Owner can change pharmacy accounts.

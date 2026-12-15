@@ -1,4 +1,5 @@
 'use client';
+import { usePlaybackBranches, WatchRecording } from '@/components/camera/watch-recording';
 
 import { CounterMultiReturn } from './counter-multi-return';
 import { useCounterApprovalCopy } from './counter-approval-copy';
@@ -396,6 +397,7 @@ export function ReturnForm({
     { branchId, receiptNumber: searched?.value ?? 1 },
     { enabled: ready && online && !!searched?.value, retry: false }
   );
+  const playback = usePlaybackBranches('sale', !!lookup.data?.length && online);
   // A reference with no receipt sequence (for example QA-0000) cannot match any receipt.
   const unparsed = !!searched && searched.value === null;
   const showInvalid = unparsed && !editedSinceSearch;
@@ -933,22 +935,24 @@ export function ReturnForm({
             <p>Choose the matching date and counter. Older receipts can share a number.</p>
           )}
           {lookup.data.map((row) => (
-            <Button
-              key={row.id}
-              variant="outline"
-              className="h-auto min-h-11 w-full whitespace-normal"
-              disabled={locked || row.branchId !== branchId}
-              aria-pressed={row.id === saleId}
-              onClick={() => {
-                setSaleId(row.id);
-                resetReturn();
-                setTenderId('');
-              }}
-            >
-              Receipt {row.receiptNumber} · {row.businessDate?.toISOString().slice(0, 10)} ·{' '}
-              {row.counterLabel ?? 'Counter'} · {row.visibilityAnchor.name}
-              {row.branchId !== branchId && ' · Switch to this branch to record a return.'}
-            </Button>
+            <div key={row.id} className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                className="h-auto min-h-11 w-full whitespace-normal"
+                disabled={locked || row.branchId !== branchId}
+                aria-pressed={row.id === saleId}
+                onClick={() => {
+                  setSaleId(row.id);
+                  resetReturn();
+                  setTenderId('');
+                }}
+              >
+                Receipt {row.receiptNumber} · {row.businessDate?.toISOString().slice(0, 10)} ·{' '}
+                {row.counterLabel ?? 'Counter'} · {row.visibilityAnchor.name}
+                {row.branchId !== branchId && ' · Switch to this branch to record a return.'}
+              </Button>
+              {playback.includes(row.branchId) && <WatchRecording source="sale" id={row.id} />}
+            </div>
           ))}
         </div>
       )}
