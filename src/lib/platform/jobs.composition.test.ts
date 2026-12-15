@@ -14,6 +14,8 @@ const m = vi.hoisted(() => ({
   organizationUpdate: vi.fn(),
   lifecycle: vi.fn(),
   deployment: vi.fn(),
+  createDeployment: vi.fn(),
+  getDeployment: vi.fn(),
   support: vi.fn(),
   supportAudits: vi.fn(),
   scope: vi.fn(),
@@ -26,6 +28,18 @@ const m = vi.hoisted(() => ({
   platformAudit: vi.fn(),
   exportJobs: vi.fn(),
   ownerExport: null as null | ((...args: unknown[]) => Promise<unknown>),
+}));
+vi.mock('@vercel/sdk/sdk/deployments.js', () => ({
+  Deployments: class {
+    createDeployment = m.createDeployment;
+    getDeployment = m.getDeployment;
+  },
+}));
+vi.mock('@vercel/sdk/sdk/projects.js', () => ({
+  Projects: class {
+    getProject = async () => ({ id: 'project' });
+    createProjectEnv = vi.fn();
+  },
 }));
 vi.mock('@/lib/tenancy/scoped-db', async (original) => ({
   ...(await original<typeof import('@/lib/tenancy/scoped-db')>()),
@@ -56,6 +70,7 @@ const db = {
   $queryRawUnsafe: vi.fn(),
   $executeRawUnsafe: m.execute,
   platformJob: {
+    create: vi.fn(),
     createMany: m.createMany,
     updateMany: m.updateMany,
     update: m.update,
@@ -65,7 +80,7 @@ const db = {
   organization: { findUnique: m.organization, update: m.organizationUpdate },
   organizationLifecycleEvent: { create: m.lifecycle },
   platformAuditLog: { create: m.platformAudit, createMany: m.supportAudits },
-  organizationDeployment: { updateMany: m.deployment, upsert: vi.fn() },
+  organizationDeployment: { updateMany: m.deployment, upsert: vi.fn(), update: vi.fn() },
   organizationIdentityConnection: { findFirst: vi.fn(), update: vi.fn() },
   platformSupportSession: { updateMany: m.support, updateManyAndReturn: m.support },
   pharmacyCustomer: { findMany: m.consent },
@@ -221,6 +236,49 @@ describe('composed platform worker boundaries', () => {
         data: expect.objectContaining({ status: 'SUCCEEDED', payload: Prisma.DbNull, result: {} }),
       })
     );
+  });
+
+  describe('dedicated provisioning', () => {
+    beforeEach(() => {
+      vi.stubEnv('VERCEL_ACCESS_TOKEN', 'fixture');
+      vi.stubEnv('VERCEL_TEAM_ID', 'team');
+      vi.stubEnv('VERCEL_GIT_REPO_ORG', 'example');
+      vi.stubEnv('VERCEL_GIT_REPO_NAME', 'fixture');
+      m.organization.mockResolvedValue({ slug: 'tenant' });
+      db.organizationDeployment.upsert.mockResolvedValue({ id: 'local' });
+    });
+
+    it('keeps polling by deployment ID when creation omits the URL', async () => {
+      queue(job('PROVISION_DEDICATED'));
+      m.createDeployment.mockResolvedValue({ id: 'remote', readyState: 'BUILDING' });
+      await expect(processPlatformJobs(1)).resolves.toMatchObject({ succeeded: 1 });
+      expect(db.organizationDeployment.update).toHaveBeenCalledWith({
+        where: { id: 'local' },
+        data: {
+          projectId: 'project',
+          url: null,
+          health: expect.objectContaining({ readyState: 'BUILDING' }),
+        },
+      });
+      expect(db.platformJob.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ payload: { vercelDeploymentId: 'remote' } }),
+      });
+    });
+
+    it.each([
+      [{}, null],
+      [{ url: '' }, null],
+      [{ url: 'tenant.example.test' }, 'https://tenant.example.test'],
+    ] as const)('records READY with deployment details %j', async (details, url) => {
+      queue(job('PROVISION_DEDICATED', { payload: { vercelDeploymentId: 'remote' } }));
+      m.getDeployment.mockResolvedValue({ id: 'remote', readyState: 'READY', ...details });
+      await expect(processPlatformJobs(1)).resolves.toMatchObject({ succeeded: 1 });
+      expect(db.organizationDeployment.update).toHaveBeenCalledWith({
+        where: { id: 'local' },
+        data: expect.objectContaining({ status: 'READY', url }),
+      });
+      expect(db.platformJob.create).not.toHaveBeenCalled();
+    });
   });
 
   it.skipIf(!process.env.TEST_DATABASE_URL)(
