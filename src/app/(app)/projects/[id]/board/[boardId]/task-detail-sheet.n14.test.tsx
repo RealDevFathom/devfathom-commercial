@@ -59,7 +59,11 @@ vi.mock('@/lib/trpc', () => {
   };
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  submissions.mockClear();
+  vi.unstubAllGlobals();
+});
 
 it('retains the submission UUID after a failed response and renews it after success', () => {
   render(<TaskDetailSheet taskId="task" boardId="board" onClose={() => {}} />);
@@ -76,4 +80,24 @@ it('retains the submission UUID after a failed response and renews it after succ
   expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/);
   expect(keys[1]).toBe(keys[0]);
   expect(keys[2]).not.toBe(keys[0]);
+});
+
+it('logs time and retries with the same key on HTTP LAN without randomUUID', () => {
+  const getRandomValues = vi.fn((bytes: Uint8Array) => bytes.fill(0xab));
+  vi.stubGlobal('crypto', { getRandomValues });
+  render(<TaskDetailSheet taskId="task" boardId="board" onClose={() => {}} />);
+  fireEvent.change(screen.getByPlaceholderText('Hrs'), { target: { value: '2' } });
+  const submit = screen.getByTitle('Log time');
+  fireEvent.click(submit);
+  expect(screen.getByText('Response interrupted')).toBeTruthy();
+  fireEvent.click(submit);
+  expect(getRandomValues).toHaveBeenCalledTimes(1);
+  expect(submissions).toHaveBeenCalledTimes(2);
+  for (const [input] of submissions.mock.calls) {
+    expect(input).toMatchObject({
+      taskId: 'task',
+      hours: 2,
+      idempotencyKey: 'abababab-abab-4bab-abab-abababababab',
+    });
+  }
 });
