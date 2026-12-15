@@ -219,14 +219,28 @@ function formatBytes(bytes: number): string {
  * control's accessible name — so the name stays the field, and the hint stays
  * adjacent visible text.
  */
-function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
+function Field({
+  label,
+  children,
+  hint,
+  hintId,
+}: {
+  label: string;
+  children: ReactNode;
+  hint?: string;
+  hintId?: string;
+}) {
   return (
     <div className="space-y-1.5">
       <label className="block space-y-1.5">
         <span className={labelClass}>{label}</span>
         {children}
       </label>
-      {hint ? <span className="block text-xs text-text-muted">{hint}</span> : null}
+      {hint ? (
+        <span id={hintId} className="block text-xs text-text-muted">
+          {hint}
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -1132,6 +1146,9 @@ function LineEditorPanel({
   onAccept: (line: ImportLine) => void;
   onMerge: (line: ImportLine) => void;
 }) {
+  const rowId = `${useId()}-${line.id}`;
+  const productHintId = `${rowId}-product-hint`;
+  const variantHintId = `${rowId}-variant-hint`;
   const selectedProduct = mergeCandidates.find(
     (candidate) => candidate.id === editor.mergeProductId
   );
@@ -1274,8 +1291,10 @@ function LineEditorPanel({
         <Field
           label="Merge into existing product"
           hint="Required for a merge; ignored when accepting as new."
+          hintId={productHintId}
         >
           <StudioSelect
+            aria-describedby={productHintId}
             className={selectClass}
             value={editor.mergeProductId}
             disabled={busy}
@@ -1291,8 +1310,13 @@ function LineEditorPanel({
             ))}
           </StudioSelect>
         </Field>
-        <Field label="Merge into variant" hint="Optional. Only when a product is selected.">
+        <Field
+          label="Merge into variant"
+          hint="Optional. Only when a product is selected."
+          hintId={variantHintId}
+        >
           <StudioSelect
+            aria-describedby={variantHintId}
             className={selectClass}
             value={editor.mergeVariantId}
             disabled={busy || !selectedProduct}

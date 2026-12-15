@@ -526,6 +526,15 @@ describe('MoneyConsole', () => {
     }
   });
 
+  it('describes the terminal mode separately from its name', () => {
+    renderConsole(true, 'terminal');
+    setBranchAndDate();
+
+    const mode = screen.getByRole('combobox', { name: 'Mode' });
+    expect(mode).toHaveAccessibleDescription('Simulation is for tests and demos only.');
+    expect(selectFieldControl(mode)).toHaveValue('DISABLED');
+  });
+
   it('creates the first provider terminal configuration when the branch has none', () => {
     renderConsole(true, 'terminal');
     fireEvent.change(
