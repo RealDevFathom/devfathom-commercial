@@ -43,7 +43,7 @@ const createdPrice = (minor: number | null) =>
 const linkClass =
   'inline-flex min-h-11 items-center rounded-sm px-3 text-sm underline hover:bg-surface-sunken focus-visible:outline-2 focus-visible:outline-ring';
 const selectClass =
-  'min-h-11 rounded-sm border border-border bg-surface-card px-3 text-sm text-text-strong focus-visible:outline-2 focus-visible:outline-ring';
+  'min-h-11 w-full rounded-sm border border-text-muted bg-surface-card px-3 text-sm text-text-strong focus-visible:outline-2 focus-visible:outline-ring dark:border-input';
 
 async function loadReview(
   text: (key: string) => string,
@@ -202,9 +202,15 @@ export async function StagedMedicineCatalogue({
       {branchId && <MigrationStagingForm key={branchId} branchId={branchId} route={route} />}
       <SectionCard title="Source and branch" titleLevel={2}>
         <form action={route} className="flex flex-wrap items-end gap-3">
-          <label className="grid gap-2 text-sm">
+          <label className="grid w-full max-w-xs min-w-0 gap-2 text-sm">
             Branch
-            <StudioSelect className={selectClass} name="branchId" defaultValue={branchId} required>
+            <StudioSelect
+              wrapLabels
+              className={selectClass}
+              name="branchId"
+              defaultValue={branchId}
+              required
+            >
               <option value="">Choose a branch</option>
               {branches.map((branch) => (
                 <option key={branch.id} value={branch.id}>
@@ -319,9 +325,10 @@ export async function StagedMedicineCatalogue({
                 className="min-h-11"
               />
             </label>
-            <label className="grid gap-2 text-sm">
+            <label className="grid w-full max-w-xs min-w-0 gap-2 text-sm">
               Review filter
               <StudioSelect
+                wrapLabels
                 name="filter"
                 defaultValue={text('filter') || 'all'}
                 className={selectClass}
