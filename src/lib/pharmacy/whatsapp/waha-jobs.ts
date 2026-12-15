@@ -1,3 +1,4 @@
+import { readSmsConfig } from '../sms/provider';
 import type { Prisma } from '@/generated/prisma/client';
 import { WAHA_NOTICE_MAX_WAIT_MS, WAHA_RECEIPT_MAX_WAIT_MS } from './waha-hold';
 import { withPlatformDb } from '@/lib/tenancy/scoped-db';
@@ -35,12 +36,16 @@ export async function runSenderJob(
     config?: WhatsAppConfig;
     connected?: boolean;
   }) => Promise<Summary>,
-  options: { deferredDue?: { kinds: string[]; now: Date } } = {}
+  options: { deferredDue?: { kinds: string[]; now: Date }; includeSmsSender?: boolean } = {}
 ) {
   const config = readWhatsAppConfig();
   if (config.provider !== 'waha') return job({ limit });
   let remaining = Math.max(1, Math.min(500, Math.floor(limit)));
   const due = options.deferredDue;
+  // Only fresh utility reminders may start on SMS. A held WhatsApp attempt
+  // must stay on its original delivery path, even after a disconnect.
+  const sms = options.includeSmsSender && !due ? readSmsConfig() : null;
+  const smsOrganizationId = sms && sms.provider !== 'disabled' ? sms.organizationId : null;
   const pending: Prisma.PharmacyMessageLogWhereInput | undefined = due
     ? {
         kind: { in: due.kinds },
@@ -66,7 +71,9 @@ export async function runSenderJob(
         where: {
           vertical: 'PHARMACY',
           isDemo: false,
-          pharmacyWahaConnected: true,
+          ...(smsOrganizationId
+            ? { OR: [{ pharmacyWahaConnected: true }, { id: smsOrganizationId }] }
+            : { pharmacyWahaConnected: true }),
           ...(cursor ? { id: { gt: cursor } } : {}),
           ...(pending ? { pharmacyMessageLogs: { some: pending } } : {}),
         },
@@ -78,7 +85,7 @@ export async function runSenderJob(
     for (const { id } of page) {
       const tenantConfig = bindWhatsAppTenant(config, id);
       const connected = await isWhatsAppSenderConnected(tenantConfig);
-      if (!connected) continue;
+      if (!connected && id !== smsOrganizationId) continue;
       const part = await job({ limit: remaining, config: tenantConfig, connected });
       remaining -= part.scanned;
       if (total) addSummary(total, part);

@@ -110,6 +110,15 @@ export type RefillReminderRunResult = {
   sms: SmsFallbackCounts;
 };
 
+// Narrow both refill scans before applying their limits. A disconnected
+// tenant can participate only through its independently bound SMS sender.
+function refillSenderFilter(connectedOnly: boolean, smsOrganizationId: string | null) {
+  if (!connectedOnly) return Prisma.empty;
+  return smsOrganizationId
+    ? Prisma.sql`AND (org."pharmacyWahaConnected" OR (org.id = ${smsOrganizationId} AND NOT org."isDemo"))`
+    : Prisma.sql`AND org."pharmacyWahaConnected"`;
+}
+
 /**
  * The WhatsApp reminder captures that fall inside the send window and have no message yet. A
  * capture of a fill that a voided sale reversed is never listed: that medicine was not handed over.
@@ -118,7 +127,8 @@ export async function dueWhatsAppRefillCaptures(
   now: Date,
   windowEnd: Date,
   limit: number,
-  connectedOnly = false
+  connectedOnly = false,
+  smsOrganizationId: string | null = null
 ): Promise<DueCapture[]> {
   return withPlatformDb((db) =>
     db.$queryRaw<DueCapture[]>(Prisma.sql`
@@ -133,7 +143,7 @@ export async function dueWhatsAppRefillCaptures(
       JOIN "pharmacy_prescription_lines" line
         ON line."organizationId" = fill."organizationId" AND line."id" = fill."prescriptionLineId"
       WHERE capture."channel" = 'WHATSAPP'
-        ${connectedOnly ? Prisma.sql`AND org."pharmacyWahaConnected"` : Prisma.empty}
+        ${refillSenderFilter(connectedOnly, smsOrganizationId)}
         AND capture."expectedExhaustionAt" > ${now}
         AND capture."expectedExhaustionAt" <= ${windowEnd}
         AND NOT EXISTS (
@@ -194,7 +204,8 @@ export async function processDueWhatsAppRefillReminders(
     now,
     windowEnd,
     limit,
-    config.provider === 'waha'
+    config.provider === 'waha',
+    smsReady ? smsConfig.organizationId : null
   );
 
   for (const capture of captures) {
@@ -272,9 +283,11 @@ async function deliverRefillReminder(
   const config = bindWhatsAppTenant(channels.config, item.organizationId);
   const provider = config.provider === 'waha' ? createWhatsAppProvider(config) : channels.provider;
   const recipient = await withTenantDb(item.organizationId, async (db) => {
-    if (config.provider === 'waha' && !(await isWhatsAppSenderConnected(config, db))) return null;
     const whatsappBound =
-      whatsappReady && config.organizationId === item.organizationId && hasWhatsAppSender(config);
+      whatsappReady &&
+      config.organizationId === item.organizationId &&
+      hasWhatsAppSender(config) &&
+      (config.provider !== 'waha' || (await isWhatsAppSenderConnected(config, db)));
     if (!whatsappBound && !smsEnabledFor(smsConfig, item.organizationId)) return null;
     const organization = await db.organization.findUnique({
       where: { id: item.organizationId },
@@ -496,7 +509,7 @@ export async function processDueSubscriptionRefillReminders(
         ON customer."organizationId" = subscription."organizationId"
        AND customer."id" = subscription."customerId"
       WHERE cycle."status" IN ('AWAITING_PHARMACIST', 'RESERVED')
-        ${config.provider === 'waha' ? Prisma.sql`AND org."pharmacyWahaConnected"` : Prisma.empty}
+        ${refillSenderFilter(config.provider === 'waha', smsReady ? smsConfig.organizationId : null)}
         AND subscription."status" = 'ACTIVE'
         AND cycle."dueAt" > ${now}
         AND NOT EXISTS (

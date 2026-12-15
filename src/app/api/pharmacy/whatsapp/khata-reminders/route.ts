@@ -29,6 +29,8 @@ export async function POST(request: Request) {
   const input = (await request.json().catch(() => ({}))) as { limit?: unknown };
   const limit = typeof input.limit === 'number' && Number.isFinite(input.limit) ? input.limit : 100;
   const deferred = await runDeferredSenderJob(['KHATA_REMINDER'], limit);
-  const result = await runSenderJob(limit, processDueWhatsAppKhataReminders);
+  const result = await runSenderJob(limit, processDueWhatsAppKhataReminders, {
+    includeSmsSender: true,
+  });
   return NextResponse.json(deferred ? { ...result, deferred } : result);
 }

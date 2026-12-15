@@ -345,11 +345,9 @@ export async function processDueWhatsAppKhataReminders(
     configurationErrors: baseConfigurationErrors(config),
     sms: emptySmsFallbackCounts(),
   };
-  result.configured = result.configurationErrors.length === 0;
-  if (config.provider === 'waha' && !(await isWhatsAppSenderConnected(config))) {
-    result.configured = false;
-    return result;
-  }
+  result.configured =
+    result.configurationErrors.length === 0 &&
+    (config.provider !== 'waha' || (await isWhatsAppSenderConnected(config)));
   // `configured` reports the WhatsApp channel. A bound SMS sender still runs
   // the job for customers it can reach, without WhatsApp credentials.
   const whatsappReady =
@@ -431,7 +429,7 @@ export async function processDueWhatsAppKhataReminders(
         // UTC for a stored zone Intl refuses ("PKT", "UTC+5"), as the other readers do.
         const timeZone = workspaceTimezone(organization.timezone);
         const quiet = isUtilityReminderQuietHour(reminderLocalHour(now, timeZone));
-        if (quiet && config.provider !== 'waha') return { kind: 'quiet-hours' };
+        if (quiet && (!whatsappBound || config.provider !== 'waha')) return { kind: 'quiet-hours' };
         // The weekly period follows this workspace's calendar, known only here.
         ({ dedupeKey, dueDate } = planKhataReminder(
           {
