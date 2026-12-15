@@ -91,6 +91,8 @@ export type CounterAlertLine = {
   medicine: CounterAlertMedicine;
   /** Blocked lots FEFO refused for this line (INV-03). */
   blocked: readonly BlockReason[];
+  /** The last pack scan for this specific bill line did not match. */
+  packCheckBlocked?: boolean;
   /** A verified prescription covering this line, when one has been attached. */
   prescription: {
     id: string;
@@ -139,10 +141,26 @@ function push(alerts: CounterAlert[], alert: CounterAlert): void {
  * because an alert that fires whether or not the operator did the right thing
  * teaches the operator to dismiss it.
  */
-function alertsForLine(line: CounterAlertLine, context: CounterAlertContext): CounterAlert[] {
+function alertsForLine(
+  line: CounterAlertLine,
+  context: CounterAlertContext,
+  lineNumber: number
+): CounterAlert[] {
   const alerts: CounterAlert[] = [];
   const { medicine } = line;
   const name = medicine.displayName;
+
+  if (line.packCheckBlocked) {
+    push(alerts, {
+      key: `pack-mismatch:${line.ref}`,
+      severity: 'SAFETY_BLOCK',
+      code: 'PACK_MISMATCH',
+      message: `The scanned pack does not match ${name} on bill line ${lineNumber}.`,
+      saleLineRef: line.ref,
+      remedy:
+        'Set the pack aside and tell the pharmacist. Open More, then Pack check to scan a matching pack.',
+    });
+  }
 
   for (const reason of line.blocked) {
     push(alerts, {
@@ -330,8 +348,8 @@ export function counterAlertsFor(
   context: CounterAlertContext
 ): CounterAlert[] {
   const byKey = new Map<string, CounterAlert>();
-  for (const line of lines) {
-    for (const alert of alertsForLine(line, context)) {
+  for (const [index, line] of lines.entries()) {
+    for (const alert of alertsForLine(line, context, index + 1)) {
       if (!byKey.has(alert.key)) byKey.set(alert.key, alert);
     }
   }
