@@ -20,6 +20,10 @@ on:
 permissions:
   contents: read
 
+# Vitest forks run under Node, and the locked undici needs Zstd support.
+env:
+  QA_NODE_VERSION: 22.20.0
+
 concurrency:
   group: qa-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || inputs.sha || github.sha }}${{ (github.event.action == 'labeled' && github.event.label.name != 'ci-ready') && format('-ignored-label-{0}', github.run_id) || '' }}
   cancel-in-progress: true
@@ -137,20 +141,14 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.sha || github.sha }}
           fetch-depth: 0
-      # Vitest's jsdom dependency currently resolves undici 8, which uses the
-      # zstd API available in Node 22.20+. setup-bun alone leaves the runner's moving Node default in
-      # place, and `bunx vitest` uses that Node runtime for worker processes.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22.20.0
+          node-version: ${{ env.QA_NODE_VERSION }}
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
-      # Vitest fork workers execute under Node. Undici in the frozen lockfile
-      # requires the Zstd APIs available in current Node 22, not Node 20.
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
+      - name: Verify Node after Bun setup
+        run: test "$(node --version)" = "v$QA_NODE_VERSION"
       - run: bun install --frozen-lockfile
       - name: Run automated gate and retain every exit code
         shell: bash
@@ -394,10 +392,12 @@ jobs:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.sha || github.sha }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22.20.0
+          node-version: ${{ env.QA_NODE_VERSION }}
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
+      - name: Verify Node after Bun setup
+        run: test "$(node --version)" = "v$QA_NODE_VERSION"
       - run: bun install --frozen-lockfile
       - name: Install Chromium
         run: bunx playwright install --with-deps chromium
