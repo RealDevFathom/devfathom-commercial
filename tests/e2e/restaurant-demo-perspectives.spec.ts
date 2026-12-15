@@ -399,6 +399,8 @@ test('seven real logins share a waiter, kitchen and cashier handoff with enforce
       'CARD'
     );
     await checkout.getByLabel('Amount', { exact: true }).fill(bill.grandTotal);
+    await checkout.getByLabel('Approval code', { exact: true }).fill('E2E739');
+    await checkout.getByLabel('Last 4 digits or reference', { exact: true }).fill('4242');
     const paidPending = cashier.page.waitForResponse(
       (response) =>
         response.url().endsWith('/api/restaurant/checkout/tender') &&
