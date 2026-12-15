@@ -11,7 +11,8 @@ import { grossMargin, ledgerCurrencies } from './finance-reports';
 import { readPharmacyOwnerCommandCentre } from './reports';
 import { readVisualChart } from './visual-report-query';
 import { seedVisualReport } from './visual-report.fixture';
-import { REPORT_CHARTS } from './visual-chart';
+import { CHARTS, REPORT_CHARTS, type ChartRow } from './visual-chart';
+import type { ImportedTrade } from './imported-trade';
 import { computeCashShiftFigures } from './cash-shift-report';
 import { reportRatePercent } from './report-kpi-flags';
 vi.mock('server-only', () => ({}));
@@ -596,7 +597,10 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
       }
     });
   });
-  it('separates uploaded Abuzar summaries from live totals and filters by branch', async () => {
+  async function withAbuzarSummary(
+    days: ImportedTrade['days'],
+    check: (db: ScopedDb) => Promise<void>
+  ) {
     const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');
     const { join } = await import('node:path');
@@ -612,64 +616,125 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
           version: 1,
           organizationId: org,
           branchId: branch,
-          lastImportedDay: day,
-          days: [{ date: day, salesMinor: 800, refundsMinor: 40 }],
+          lastImportedDay: days.at(-1)!.date,
+          days,
         })
       );
-      await scoped.withTenantDb(org, async (db) => {
-        const input = { chart: 'importedDay' as const, custom, preset: 'custom' as const };
-        const imported = await readVisualChart(
-          db,
-          branches,
-          'Asia/Karachi',
-          input,
-          new Date(),
-          org
-        );
-        expect(imported.coverage).toEqual(custom);
-        expect(imported.rows).toMatchObject([{ amount: 800, base: 40 }]);
-        expect(
-          (
-            await readVisualChart(
-              db,
-              branches,
-              'Asia/Karachi',
-              { ...input, chart: 'importedRate' },
-              new Date(),
-              org
-            )
-          ).rows
-        ).toMatchObject([{ value: reportRatePercent(40, 800) }]);
-        expect(
-          (
-            await readVisualChart(
-              db,
-              [{ id: org + '_other' }],
-              'Asia/Karachi',
-              input,
-              new Date(),
-              org
-            )
-          ).rows
-        ).toEqual([]);
-        expect(
-          (
-            await readVisualChart(
-              db,
-              branches,
-              'Asia/Karachi',
-              { ...input, chart: 'salesDay' },
-              new Date(),
-              org
-            )
-          ).rows
-        ).toMatchObject([{ amount: 1000 }]);
-      });
+      await scoped.withTenantDb(org, check);
     } finally {
       vi.unstubAllEnvs();
       await rm(dir, { recursive: true, force: true });
     }
+  }
+
+  it('separates uploaded Abuzar summaries from live totals and filters by branch', async () => {
+    await withAbuzarSummary([{ date: day, salesMinor: 800, refundsMinor: 40 }], async (db) => {
+      const input = { chart: 'importedDay' as const, custom, preset: 'custom' as const };
+      const imported = await readVisualChart(db, branches, 'Asia/Karachi', input, new Date(), org);
+      expect(imported.coverage).toEqual(custom);
+      expect(imported.rows).toMatchObject([{ amount: 800, base: 40 }]);
+      expect(
+        (
+          await readVisualChart(
+            db,
+            branches,
+            'Asia/Karachi',
+            { ...input, chart: 'importedRate' },
+            new Date(),
+            org
+          )
+        ).rows
+      ).toMatchObject([{ value: reportRatePercent(40, 800) }]);
+      expect(
+        (
+          await readVisualChart(
+            db,
+            [{ id: org + '_other' }],
+            'Asia/Karachi',
+            input,
+            new Date(),
+            org
+          )
+        ).rows
+      ).toEqual([]);
+      expect(
+        (
+          await readVisualChart(
+            db,
+            branches,
+            'Asia/Karachi',
+            { ...input, chart: 'salesDay' },
+            new Date(),
+            org
+          )
+        ).rows
+      ).toMatchObject([{ amount: 1000 }]);
+    });
   });
+
+  it('reconciles Abuzar sales and refunds by ISO weekday and drills into the imported dates', async () => {
+    expect(REPORT_CHARTS['Imported history']).toContain('importedWeekday');
+    expect(CHARTS.importedWeekday).toBe('Imported sales and refunds by weekday');
+    const period = { from: '2026-11-23', to: '2026-11-30' };
+    const input = { chart: 'importedWeekday' as const, preset: 'custom' as const, custom: period };
+    const now = new Date('2026-12-02T12:00:00Z');
+    await withAbuzarSummary(
+      [
+        { date: '2026-11-14', salesMinor: 9000, refundsMinor: 900 },
+        { date: '2026-11-15', salesMinor: 120, refundsMinor: 12 },
+        { date: '2026-11-22', salesMinor: 310, refundsMinor: 31 },
+        { date: period.from, salesMinor: 300, refundsMinor: 15 },
+        { date: day, salesMinor: 800, refundsMinor: 40 },
+        { date: '2026-11-25', salesMinor: 0, refundsMinor: 14 },
+        { date: '2026-11-26', salesMinor: 110, refundsMinor: 0 },
+        { date: '2026-11-27', salesMinor: 650, refundsMinor: 55 },
+        { date: '2026-11-28', salesMinor: 200, refundsMinor: 10 },
+        { date: '2026-11-29', salesMinor: 330, refundsMinor: 30 },
+        { date: period.to, salesMinor: 900, refundsMinor: 90 },
+        { date: '2026-12-01', salesMinor: 7000, refundsMinor: 700 },
+      ],
+      async (db) => {
+        const query = (options: Parameters<typeof readVisualChart>[3]) =>
+          readVisualChart(db, branches, 'Asia/Karachi', options, now, org);
+        const weekdays = await query(input);
+        expect(weekdays.period).toEqual(period);
+        expect(weekdays.rows).toMatchObject([
+          { key: '1', label: 'Monday', amount: 1200, base: 105 },
+          { key: '2', label: 'Tuesday', amount: 800, base: 40 },
+          { key: '3', label: 'Wednesday', amount: 0, base: 14 },
+          { key: '4', label: 'Thursday', amount: 110, base: 0 },
+          { key: '5', label: 'Friday', amount: 650, base: 55 },
+          { key: '6', label: 'Saturday', amount: 200, base: 10 },
+          { key: '7', label: 'Sunday', amount: 330, base: 30 },
+        ]);
+        for (const row of weekdays.rows) expect(row.value).toBe(row.amount);
+        const totals = (rows: ChartRow[]) => ({
+          sales: rows.reduce((sum, row) => sum + row.amount, 0),
+          refunds: rows.reduce((sum, row) => sum + row.base, 0),
+        });
+        const daily = await query({ ...input, chart: 'importedDay' });
+        expect(totals(weekdays.rows)).toEqual(totals(daily.rows));
+        const monday = await query({ ...input, bucket: '1' });
+        expect(monday.rows).toMatchObject([
+          { key: period.from, label: 'Abuzar daily summary · 2026-11-23', amount: 300, base: 15 },
+          { key: period.to, label: 'Abuzar daily summary · 2026-11-30', amount: 900, base: 90 },
+        ]);
+        const previous = await query({ ...input, previous: true });
+        expect(previous.period).toEqual({ from: '2026-11-15', to: '2026-11-22' });
+        expect(previous.rows).toMatchObject([{ key: '7', label: 'Sunday', amount: 430, base: 43 }]);
+
+        for (const { allowed, tenant } of [
+          { allowed: [{ id: org + '_other' }], tenant: org },
+          { allowed: branches, tenant: org + '_other' },
+        ]) {
+          const outside = await readVisualChart(db, allowed, 'Asia/Karachi', input, now, tenant);
+          expect(outside.coverage).toBeNull();
+          expect(outside.rows).toEqual([]);
+        }
+      }
+    );
+  });
+
   it('reconciles customer credit excluding refunds from collections and restores the RLS branch', async () => {
     await scoped.withTenantDb(org, async (db) => {
       await db.$queryRaw`SELECT set_config('app.current_branch_id',${branch},true)`;

@@ -193,6 +193,78 @@ const choose = (name: string, value: string) =>
     target: { value },
   });
 
+it('shows imported weekday sales and refunds and opens the contributing daily summaries', () => {
+  const title = 'Imported sales and refunds by weekday';
+  const period = { from: '2026-11-17', to: '2026-11-24' };
+  const daily = [
+    {
+      key: period.from,
+      label: 'Abuzar daily summary · 2026-11-17',
+      amount: 500,
+      value: 500,
+      base: 0,
+      excluded: 0,
+    },
+    {
+      key: period.to,
+      label: 'Abuzar daily summary · 2026-11-24',
+      amount: 800,
+      value: 800,
+      base: 40,
+      excluded: 0,
+    },
+  ];
+  read.mockImplementation(({ chart, bucket }) => ({
+    data: {
+      period,
+      coverage: { from: '2025-01-01', to: period.to },
+      rows:
+        chart !== 'importedWeekday'
+          ? []
+          : bucket === '2'
+            ? daily
+            : [{ key: '2', label: 'Tuesday', amount: 1300, value: 1300, base: 40, excluded: 0 }],
+    },
+  }));
+  render(
+    <VisualReports
+      initialReport="Imported history"
+      initialPeriod={period}
+      initialBranch="main"
+      branches={[{ id: 'main', name: 'Main' }]}
+      currency="PKR"
+      today={period.to}
+      access={{ 'Imported history': true }}
+    />
+  );
+  expect(
+    screen.getByText(/grouped by weekday.*Imported from Abuzar · 2025-01-01 to 2026-11-24/)
+  ).toBeVisible();
+  const figure = within(screen.getByRole('figure', { name: title }));
+  fireEvent.click(figure.getByText('Chart values and details'));
+  expect(figure.getByRole('columnheader', { name: 'Refunds' })).toBeVisible();
+  expect(figure.getByText('PKR 13.00')).toBeVisible();
+  expect(figure.getByText('PKR 0.40')).toBeVisible();
+  fireEvent.click(figure.getByRole('button', { name: 'Tuesday' }));
+  expect(read).toHaveBeenCalledWith(
+    expect.objectContaining({
+      chart: 'importedWeekday',
+      branchId: 'main',
+      custom: period,
+      bucket: '2',
+      offset: 0,
+    }),
+    expect.anything()
+  );
+  for (const day of daily) expect(screen.getByText(day.label)).toBeVisible();
+  expect(screen.getByText('PKR 8.00 · Refunds PKR 0.40')).toBeVisible();
+  choose('Figures to show', 'importedWeekday');
+  const figures = within(screen.getByRole('region', { name: title + ' · figures' }));
+  expect(figures.getByRole('button', { name: 'Tuesday' })).toBeVisible();
+  expect(figures.getByRole('columnheader', { name: 'Refunds' })).toBeVisible();
+  expect(figures.getByText('PKR 0.40')).toBeVisible();
+});
+
 it('links the active branch and preset dates, including mixed closing days and clearing the branch', () => {
   read.mockReturnValue({ data: undefined, isError: false });
   render(
