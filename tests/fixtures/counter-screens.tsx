@@ -7,21 +7,25 @@ import { PharmacyCounterConsole } from '@/components/pharmacy/counter/counter-co
 import { PreferencesProvider } from '@/components/preferences-provider';
 import { ThemeProvider } from '@/components/theme-provider';
 import type { CounterCart, CounterSearchRow } from '@/lib/pharmacy/counter';
+import { lotSaleUnitOptions, previewSaleLine } from '@/lib/pharmacy/counter-pricing';
 
 type Line = CounterCart['lines'][number];
 
-const line = (over: Partial<Line> & Pick<Line, 'saleLineId' | 'medicineName'>): Line => ({
+const line = (
+  over: Partial<Line> & Pick<Line, 'saleLineId' | 'medicineName' | 'unitPriceMinor'>
+): Line => ({
   medicineId: `${over.saleLineId}-medicine`,
   strength: null,
   presentation: 'Tablet',
   dosageForm: 'Tablet',
   saleUnit: 'STRIP',
+  packLevelId: `${over.saleLineId}-pack`,
+  canonicalUnitsPerSaleUnit: (over.canonicalUnits ?? 10) / (over.quantity ?? 1),
   quantity: 1,
   canonicalUnits: 10,
-  unitPriceMinor: 500,
-  proRataCeilingMinor: 500,
+  proRataCeilingMinor: over.unitPriceMinor,
   discountMinor: 0,
-  lineTotalMinor: 5000,
+  lineTotalMinor: (over.quantity ?? 1) * over.unitPriceMinor,
   rx: false,
   controlled: false,
   restricted: false,
@@ -49,8 +53,7 @@ const saleLines: Line[] = [
     strength: '500 mg',
     quantity: 2,
     canonicalUnits: 20,
-    unitPriceMinor: 345,
-    lineTotalMinor: 6900,
+    unitPriceMinor: 3450,
   }),
   line({
     saleLineId: 'l2',
@@ -58,8 +61,7 @@ const saleLines: Line[] = [
     strength: '625 mg',
     saleUnit: 'PACK',
     canonicalUnits: 6,
-    unitPriceMinor: 8667,
-    lineTotalMinor: 52000,
+    unitPriceMinor: 52000,
     allocations: [
       {
         inventoryLotId: 'l2-lot',
@@ -78,8 +80,7 @@ const saleLines: Line[] = [
     presentation: 'Capsule',
     dosageForm: 'Capsule',
     canonicalUnits: 7,
-    unitPriceMinor: 3000,
-    lineTotalMinor: 21000,
+    unitPriceMinor: 21000,
   }),
   line({
     saleLineId: 'l4',
@@ -90,7 +91,6 @@ const saleLines: Line[] = [
     saleUnit: 'UNIT',
     canonicalUnits: 1,
     unitPriceMinor: 9500,
-    lineTotalMinor: 9500,
   }),
 ];
 const total = saleLines.reduce((sum, entry) => sum + entry.lineTotalMinor, 0);
@@ -101,6 +101,13 @@ const saleCart: CounterCart = {
   lines: saleLines,
   totals: { grossMinor: total, discountMinor: 0, netMinor: total, tenderedMinor: 0 },
 };
+const paidCart: CounterCart = {
+  ...saleCart,
+  status: 'COMPLETED',
+  receiptNumber: 419,
+  tenders: [{ tenderId: 'synthetic-cash', type: 'CASH', amountMinor: total }],
+  totals: { ...saleCart.totals, tenderedMinor: total },
+};
 const blockedLines: Line[] = [
   saleLines[0]!,
   saleLines[1]!,
@@ -109,8 +116,7 @@ const blockedLines: Line[] = [
     medicineName: 'Alprazolam',
     strength: '0.5 mg',
     canonicalUnits: 10,
-    unitPriceMinor: 1550,
-    lineTotalMinor: 15500,
+    unitPriceMinor: 15500,
     controlled: true,
     rx: true,
   }),
@@ -120,70 +126,74 @@ const blockedTotal = blockedLines.reduce((sum, entry) => sum + entry.lineTotalMi
 
 const row = (
   over: Partial<CounterSearchRow> & Pick<CounterSearchRow, 'medicineId' | 'displayName'>
-): CounterSearchRow => ({
-  brandName: null,
-  manufacturer: null,
-  strength: '500 mg',
-  presentationId: `${over.medicineId}-presentation`,
-  presentation: 'Capsule',
-  dosageForm: 'Capsule',
-  route: 'Oral',
-  matchedOn: 'NAME',
-  recommendedLotId: `${over.medicineId}-lot`,
-  packLevelId: `${over.medicineId}-pack`,
-  unitsPerPack: 20,
-  printedMrpMinor: 30000,
-  roundingIncrementMinor: 1,
-  batchNumber: 'SYN-1180',
-  nearestSafeExpiry: '2027-09-30T00:00:00.000Z',
-  onHandUnits: 180,
-  saleableUnits: [
-    {
-      kind: 'STRIP',
-      levelLabel: 'STRIP',
-      canonicalUnitsPerSaleUnit: 10,
-      wholeUnits: 18,
-      unitPriceMinor: 1500,
-      proRataCeilingMinor: 1500,
-    },
-  ],
-  saleUnits: [
-    {
-      kind: 'PACK',
-      packLevelId: `${over.medicineId}-pack`,
-      levelLabel: 'PACK',
-      canonicalUnitsPerSaleUnit: 20,
-    },
-    {
+): CounterSearchRow => {
+  const unitsPerPack = over.unitsPerPack ?? 20;
+  const printedMrpMinor = over.printedMrpMinor ?? 30000;
+  const onHandUnits = over.onHandUnits ?? 180;
+  const packLevelId = `${over.medicineId}-pack`;
+  const saleUnits =
+    over.saleUnits ?? lotSaleUnitOptions({ packLevelId, levelLabel: 'PACK', unitsPerPack });
+  if (!over.saleUnits && unitsPerPack === 20) {
+    saleUnits.splice(1, 0, {
       kind: 'STRIP',
       packLevelId: `${over.medicineId}-strip`,
       levelLabel: 'STRIP',
       canonicalUnitsPerSaleUnit: 10,
+    });
+  }
+  return {
+    brandName: null,
+    manufacturer: null,
+    strength: '500 mg',
+    presentationId: `${over.medicineId}-presentation`,
+    presentation: 'Capsule',
+    dosageForm: 'Capsule',
+    route: 'Oral',
+    matchedOn: 'NAME',
+    recommendedLotId: `${over.medicineId}-lot`,
+    packLevelId,
+    unitsPerPack,
+    printedMrpMinor,
+    roundingIncrementMinor: 1,
+    batchNumber: 'SYN-1180',
+    nearestSafeExpiry: '2027-09-30T00:00:00.000Z',
+    onHandUnits,
+    saleUnits,
+    saleableUnits: saleUnits.map((option) => {
+      const { unitPriceMinor, proRataCeilingMinor } = previewSaleLine({
+        option,
+        quantity: 1,
+        printedMrpMinor,
+        unitsPerPack,
+        availableUnits: onHandUnits,
+      });
+      return {
+        kind: option.kind,
+        levelLabel: option.levelLabel,
+        canonicalUnitsPerSaleUnit: option.canonicalUnitsPerSaleUnit,
+        wholeUnits: Math.floor(onHandUnits / option.canonicalUnitsPerSaleUnit),
+        unitPriceMinor,
+        proRataCeilingMinor,
+      };
+    }),
+    restriction: {
+      rx: true,
+      otc: false,
+      restricted: false,
+      controlled: false,
+      highAlert: false,
+      lasa: false,
     },
-    {
-      kind: 'UNIT',
-      packLevelId: `${over.medicineId}-unit`,
-      levelLabel: 'UNIT',
-      canonicalUnitsPerSaleUnit: 1,
+    storage: {
+      coldChain: false,
+      locationKind: 'RACK_BIN',
+      locationCode: 'C2',
+      locationName: 'Rack C2',
     },
-  ],
-  restriction: {
-    rx: true,
-    otc: false,
-    restricted: false,
-    controlled: false,
-    highAlert: false,
-    lasa: false,
-  },
-  storage: {
-    coldChain: false,
-    locationKind: 'RACK_BIN',
-    locationCode: 'C2',
-    locationName: 'Rack C2',
-  },
-  blocked: [],
-  ...over,
-});
+    blocked: [],
+    ...over,
+  };
+};
 
 const searchRows: CounterSearchRow[] = [
   row({ medicineId: 'r1', displayName: 'Amoxicillin', strength: '500 mg' }),
@@ -231,7 +241,7 @@ const searchRows: CounterSearchRow[] = [
     recommendedLotId: null,
     batchNumber: null,
     nearestSafeExpiry: null,
-    saleableUnits: [],
+    packLevelId: null,
     saleUnits: [],
   }),
   row({ medicineId: 'r7', displayName: 'Amoxicillin', strength: '1 g', printedMrpMinor: 42000 }),
@@ -252,12 +262,14 @@ const base: Record<string, unknown> = {
   counterPatients: [],
 };
 
-type ScenarioName = 'sale' | 'empty' | 'search' | 'staged' | 'error' | 'loading' | 'blocked';
+type ScenarioName =
+  'paid' | 'sale' | 'empty' | 'search' | 'staged' | 'error' | 'loading' | 'blocked';
 const scenarios: Record<
   ScenarioName,
   { sale: boolean; data?: Record<string, unknown> } & Partial<Window['__counterScenario']>
 > = {
   sale: { sale: true },
+  paid: { sale: true, data: { counterCart: paidCart } },
   empty: { sale: false },
   search: { sale: true, search: 'rows', rows: searchRows },
   staged: { sale: true, search: 'rows', rows: searchRows },
@@ -294,7 +306,16 @@ const initialLines = Number(new URLSearchParams(location.search).get('lines'));
 if (initialLines === 1 || initialLines === 20) {
   const cart: CounterCart = { ...saleCart, lines: [], totals: { ...saleCart.totals } };
   const addLine = () => {
-    const entry = line({ saleLineId: String(cart.lines.length + 1), medicineName: 'Amoxicillin' });
+    const entry = line({
+      saleLineId: String(cart.lines.length + 1),
+      medicineName: 'Amoxicillin',
+      strength: '500 mg',
+      presentation: 'Capsule',
+      dosageForm: 'Capsule',
+      saleUnit: 'UNIT',
+      canonicalUnits: 1,
+      unitPriceMinor: 1500,
+    });
     cart.lines.push(entry);
     cart.totals.grossMinor = cart.totals.netMinor = cart.lines.length * entry.lineTotalMinor;
   };

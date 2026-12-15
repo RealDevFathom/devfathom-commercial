@@ -4756,7 +4756,7 @@ function ScopedPharmacyCounterConsole({
         </div>
       )}
       <div
-        className="min-h-0 flex-1 overflow-y-auto pb-28 lg:grid lg:grid-cols-[minmax(0,1fr)_340px] lg:grid-rows-[auto_auto_minmax(0,1fr)] lg:overflow-hidden lg:pb-0 xl:grid-cols-[minmax(0,1fr)_380px]"
+        className="min-h-0 flex-1 overflow-y-auto pb-28 max-lg:scroll-pt-36 max-lg:scroll-pb-28 lg:grid lg:grid-cols-[minmax(0,1fr)_340px] lg:grid-rows-[auto_auto_minmax(0,1fr)] lg:overflow-hidden lg:pb-0 xl:grid-cols-[minmax(0,1fr)_380px]"
         data-counter-console=""
       >
         {/* From 1024px this wrapper steps aside (display: contents) and its sections take
@@ -5525,6 +5525,7 @@ function ScopedPharmacyCounterConsole({
               <h2 className="sr-only">Cart</h2>
               <CounterCartPanel
                 cart={cart}
+                currency={branchesQuery.data?.currency}
                 alerts={alerts}
                 timeZone={workspaceZone}
                 state={
