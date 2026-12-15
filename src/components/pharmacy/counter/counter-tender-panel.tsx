@@ -1,7 +1,7 @@
 'use client';
 
 import { PinAwareMessage } from '@/components/pharmacy/pin-aware-message';
-import { PHARMACY_COPY as copy } from '@/lib/pharmacy/plain-language';
+import { COUNTER_COPY as copy } from '@/lib/pharmacy/counter-copy';
 import { forwardRef, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Check, TriangleAlert } from 'lucide-react';
 

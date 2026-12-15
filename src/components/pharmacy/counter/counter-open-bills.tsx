@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { StatusPill } from '@/components/ui/status-pill';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
-import { formatShopTime } from '@/lib/pharmacy/plain-language';
+import { formatShopTime } from '@/lib/pharmacy/counter-copy';
 import type { SaleVoidReason } from '@/lib/pharmacy/sale-void-reasons';
 import { workspaceTimezone } from '@/lib/timezone';
 import { CounterVoidDialog } from './counter-void-dialog';

@@ -1,8 +1,8 @@
-import { formatWorkspaceDateTime } from '@/lib/timezone';
-import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
+import { COUNTER_COPY } from './counter-copy';
 import { formatMinor } from './counter-receipt';
 import { pharmacyPageTitles } from './navigation-titles';
 
+export { formatShopTime } from './counter-copy';
 export { pharmacyPageTitles, pharmacyReportsMenuName } from './navigation-titles';
 
 /** Display copy only. Keys can be translated without changing report contracts or permissions. */
@@ -12,7 +12,7 @@ export const PHARMACY_COPY = {
   reportsDescription: 'Sales, stock and accounts for your shop.',
   allBranches: 'All branches',
   selectedBranch: 'Selected branch',
-  unavailable: 'Unavailable',
+  unavailable: COUNTER_COPY.unavailable,
   currencyUnconfirmed: 'currency not confirmed',
   workPack: {
     title: 'Daily work pack',
@@ -101,16 +101,7 @@ export const PHARMACY_COPY = {
       UNCLASSIFIED: 'Needs a category',
     },
   },
-  tender: {
-    balance: 'Balance due',
-    payments: 'Recorded payments',
-    /** DEV-977 phase 3 (Counter v2 A2): the sum of the payments already recorded on a bill. */
-    paidSoFar: 'Paid so far',
-    nextPayment: 'Payment',
-    remaining: 'Remaining after this payment',
-    cashShort: 'Cash received is less than the payment amount.',
-    locked: 'Payment locked',
-  },
+  tender: COUNTER_COPY.tender,
   owner: {
     currentStock:
       'Stock figures show the latest records; sales and money figures use the selected dates.',
@@ -124,19 +115,6 @@ export const PHARMACY_COPY = {
     noClose: 'Not computed · no final day close in period',
   },
 } as const;
-
-/** Format an instant for display without changing its filtering or business-day meaning. */
-export function formatShopTime(
-  value: string | Date | null | undefined,
-  timeZone = 'Asia/Karachi',
-  now = new Date()
-): string {
-  if (!value || !Number.isFinite(new Date(value).getTime())) return PHARMACY_COPY.unavailable;
-  const formatted = formatWorkspaceDateTime(value, timeZone);
-  if (pharmacyCalendarDay(timeZone, new Date(value)) !== pharmacyCalendarDay(timeZone, now))
-    return formatted;
-  return `Today ${formatted.split(', ')[1]}`;
-}
 
 /** Calendar date labels deliberately keep the report's selected dates, not shifted instants. */
 export function formatShopPeriod(from: string, to: string): string {
