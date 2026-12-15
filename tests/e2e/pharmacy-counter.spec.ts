@@ -740,7 +740,8 @@ test('bill 1 — barcode scan, strip unit, cash tender and a bilingual receipt',
   await expect(allocation).toContainText('Earliest expiry');
   await expect(allocation).not.toContainText('Batch override');
 
-  // This receipt includes a whole pack in addition to the two strips.
+  // Select a whole pack for this scan after selling the first two strips.
+  await page.getByLabel('Scan or search').press('F3');
   await scan(page, otc.barcode);
   await expect(page.getByText(`1 × ${otc.name} added.`)).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText('Bill open · 2 lines')).toBeVisible();
@@ -2784,8 +2785,11 @@ test('DEV-1041: a scanned box and typed tablet use their respective server price
   await openCounter(page);
   await openDrawer(page);
   const { otc } = PHARMACY_E2E.medicines;
+  const searchField = page.getByLabel('Scan or search');
+  await searchField.press('F3');
   await scan(page, otc.barcode);
   await expect(billLine(page, otc.name)).toContainText('1 × pack');
+  await searchField.press('F5');
   await search(page, otc.name);
   await addFirstResult(page, otc.name);
   await expect(billLine(page, otc.name).last()).toContainText('2.50');
