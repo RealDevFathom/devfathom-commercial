@@ -62,7 +62,10 @@ vi.mock('next/link', () => ({
     <a href={href}>{children}</a>
   ),
 }));
+vi.mock('../dashboard/revenue-chart', () => ({ RevenueChart: () => null }));
+vi.mock('@/lib/assistant-store', () => ({ useAssistant: () => undefined }));
 vi.mock('@/lib/trpc', () => {
+  const empty = { useQuery: () => ({ isLoading: false }) };
   const mutation = () => ({ useMutation: () => ({ mutate: vi.fn(), isPending: false }) });
   return {
     trpc: {
@@ -83,15 +86,33 @@ vi.mock('@/lib/trpc', () => {
             isFetchingNextPage: false,
           }),
         },
-        create: { useMutation: () => ({ mutate: mocks.create, isPending: false }) },
+        create: {
+          useMutation: ({ onSuccess }: { onSuccess: () => void }) => ({
+            mutate: (data: unknown) => {
+              mocks.create(data);
+              onSuccess();
+            },
+            isPending: false,
+          }),
+        },
         update: { useMutation: () => ({ mutate: mocks.update, isPending: false }) },
         delete: mutation(),
+      },
+      dashboard: {
+        getStats: empty,
+        getRecentActivity: empty,
+        getUpcomingDeadlines: empty,
+        getProjectCards: empty,
+        getMyTasks: empty,
+        getPreferences: empty,
+        updatePreferences: mutation(),
       },
       team: { getAll: { useQuery: () => ({ data: [] }) } },
     },
   };
 });
 
+const { DashboardContent } = await import('../dashboard/dashboard-content');
 const { MeetingsContent } = await import('./meetings-content');
 
 const past = (count: number) =>
@@ -268,4 +289,80 @@ describe('meeting form time order', () => {
       expect(mocks.update).toHaveBeenCalledOnce();
     }
   );
+
+  it.each(['Dashboard', 'Meetings'])(
+    '%s requires a later instant and clears the dates after creating an overnight meeting',
+    (page) => {
+      render(page === 'Dashboard' ? <DashboardContent /> : <MeetingsContent />);
+      const openForm = () =>
+        fireEvent.click(screen.getByRole('button', { name: /^schedule( meeting)?$/i }));
+      openForm();
+      fireEvent.change(screen.getByPlaceholderText('e.g. Sprint Planning'), {
+        target: { value: 'Night shift' },
+      });
+      const start = screen.getByLabelText('Start date');
+      const end = screen.getByLabelText('End date');
+      fireEvent.change(start, { target: { value: '2028-02-28' } });
+      expect(end).toHaveValue('2028-02-28');
+      chooseTime('Start time', '11:30 PM');
+      chooseTime('End time', '12:30 AM');
+      const submit = screen.getByRole('button', { name: /^schedule$/i });
+      expect(submit).toBeDisabled();
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'The end time must be after the start time.'
+      );
+      expect(screen.getByRole('button', { name: 'End time' })).toHaveAccessibleDescription(
+        'The end time must be after the start time.'
+      );
+      fireEvent.change(end, { target: { value: '2028-02-27' } });
+      expect(submit).toBeDisabled();
+      expect(end).toHaveAttribute('aria-invalid', 'true');
+      fireEvent.change(end, { target: { value: '2028-02-29' } });
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(submit).toBeEnabled();
+      fireEvent.click(submit);
+      expect(mocks.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          startTime: new Date('2028-02-28T23:30'),
+          endTime: new Date('2028-02-29T00:30'),
+          recurrence: null,
+        })
+      );
+      openForm();
+      expect(screen.getByLabelText('Start date')).toHaveValue('');
+      expect(screen.getByLabelText('End date')).toHaveValue('');
+    }
+  );
+
+  it.each([false, true])('preserves the local overnight dates on edit (moved %s)', (moved) => {
+    const startTime = new Date('2028-12-31T23:38:15');
+    const endTime = new Date('2029-01-01T00:43:15');
+    mocks.upcoming = [
+      {
+        ...meeting('Late handover', startTime),
+        endTime,
+        recurrence: 'weekly',
+        createdById: 'user_1',
+      },
+    ];
+    render(<MeetingsContent />);
+    fireEvent.click(screen.getByTitle('Edit'));
+    const start = screen.getByLabelText('Start date');
+    const end = screen.getByLabelText('End date');
+    expect(start).toHaveValue('2028-12-31');
+    expect(end).toHaveValue('2029-01-01');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    if (moved) {
+      fireEvent.change(start, { target: { value: '2029-01-07' } });
+      expect(end).toHaveValue('2029-01-08');
+    }
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+    expect(mocks.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        startTime: moved ? new Date('2029-01-07T23:38') : startTime,
+        endTime: moved ? new Date('2029-01-08T00:43') : endTime,
+        recurrence: 'weekly',
+      })
+    );
+  });
 });
