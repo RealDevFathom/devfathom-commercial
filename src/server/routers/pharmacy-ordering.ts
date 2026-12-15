@@ -29,7 +29,7 @@ import {
 } from '@/lib/pharmacy/customer-portal';
 import { ORDERING_REACH, reachesAllBranches } from '@/lib/pharmacy/branch-admission';
 import { actorManagesBranchDrawers } from '@/lib/pharmacy/counter-capability';
-import { portalWhatsAppReady } from '@/lib/pharmacy/portal-delivery';
+import { portalWhatsAppReady, readPortalWhatsAppConfig } from '@/lib/pharmacy/portal-delivery';
 import { FamilyKhataError } from '@/lib/pharmacy/family-khata';
 import { BranchOperationDeniedError } from '@/lib/pharmacy/regulatory';
 import { PharmacySettlementError } from '@/lib/pharmacy/settlement';
@@ -554,7 +554,10 @@ export const pharmacyOrderingRouter = router({
         requests,
         canVerifyPrescriptions: pharmacist,
         canConfirmPayments: counter,
-        canSendCodes: portalWhatsAppReady(ctx.entitlements.organizationId),
+        canSendCodes: portalWhatsAppReady(
+          ctx.entitlements.organizationId,
+          await readPortalWhatsAppConfig(ctx.entitlements.organizationId)
+        ),
       };
     }),
 

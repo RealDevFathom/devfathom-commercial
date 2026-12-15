@@ -31,6 +31,9 @@ import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { isTenantLifecycleAccessible } from '@/lib/tenancy/host';
 import { canMessageCustomer, normalizeWhatsAppNumber, phoneLast4 } from './messages';
 import {
+  bindWhatsAppTenant,
+  hasWhatsAppSender,
+  isWhatsAppSenderConnected,
   createWhatsAppProvider,
   readWhatsAppConfig,
   type WhatsAppConfig,
@@ -95,6 +98,7 @@ export type RefillReminderRunResult = {
   scanned: number;
   sent: number;
   prepared: number;
+  held?: number;
   unknown: number;
   failed: number;
   duplicate: number;
@@ -113,7 +117,8 @@ export type RefillReminderRunResult = {
 export async function dueWhatsAppRefillCaptures(
   now: Date,
   windowEnd: Date,
-  limit: number
+  limit: number,
+  connectedOnly = false
 ): Promise<DueCapture[]> {
   return withPlatformDb((db) =>
     db.$queryRaw<DueCapture[]>(Prisma.sql`
@@ -128,6 +133,7 @@ export async function dueWhatsAppRefillCaptures(
       JOIN "pharmacy_prescription_lines" line
         ON line."organizationId" = fill."organizationId" AND line."id" = fill."prescriptionLineId"
       WHERE capture."channel" = 'WHATSAPP'
+        ${connectedOnly ? Prisma.sql`AND org."pharmacyWahaConnected"` : Prisma.empty}
         AND capture."expectedExhaustionAt" > ${now}
         AND capture."expectedExhaustionAt" <= ${windowEnd}
         AND NOT EXISTS (
@@ -184,7 +190,12 @@ export async function processDueWhatsAppRefillReminders(
 
   const limit = Math.max(1, Math.min(500, Math.floor(options.limit ?? 100)));
   const windowEnd = new Date(now.getTime() + config.reminderLeadDays * DAY_MS);
-  const captures = await dueWhatsAppRefillCaptures(now, windowEnd, limit);
+  const captures = await dueWhatsAppRefillCaptures(
+    now,
+    windowEnd,
+    limit,
+    config.provider === 'waha'
+  );
 
   for (const capture of captures) {
     result.scanned += 1;
@@ -257,12 +268,13 @@ async function deliverRefillReminder(
   channels: ReminderChannels,
   result: RefillReminderRunResult
 ) {
-  const { now, config, provider, smsConfig, smsProvider, whatsappReady } = channels;
+  const { now, smsConfig, smsProvider, whatsappReady } = channels;
+  const config = bindWhatsAppTenant(channels.config, item.organizationId);
+  const provider = config.provider === 'waha' ? createWhatsAppProvider(config) : channels.provider;
   const recipient = await withTenantDb(item.organizationId, async (db) => {
+    if (config.provider === 'waha' && !(await isWhatsAppSenderConnected(config, db))) return null;
     const whatsappBound =
-      whatsappReady &&
-      config.organizationId === item.organizationId &&
-      Boolean(config.phoneNumberId);
+      whatsappReady && config.organizationId === item.organizationId && hasWhatsAppSender(config);
     if (!whatsappBound && !smsEnabledFor(smsConfig, item.organizationId)) return null;
     const organization = await db.organization.findUnique({
       where: { id: item.organizationId },
@@ -286,9 +298,10 @@ async function deliverRefillReminder(
     )
       return null;
     // A stored zone Intl refuses reads as UTC rather than failing the run.
-    if (
-      isUtilityReminderQuietHour(reminderLocalHour(now, workspaceTimezone(organization.timezone)))
-    )
+    const quiet = isUtilityReminderQuietHour(
+      reminderLocalHour(now, workspaceTimezone(organization.timezone))
+    );
+    if (quiet && (!whatsappBound || config.provider !== 'waha'))
       return { kind: 'quiet-hours' as const };
     await lockPatientConsent(db, item.organizationId, item.patientId);
     const [customer, consent] = await Promise.all([
@@ -323,7 +336,9 @@ async function deliverRefillReminder(
       consent.recordedAt > now
     )
       // No WhatsApp sender or consent: SMS only with the customer's own SMS consent.
-      return { kind: 'sms' as const, customerId: customer.id };
+      return quiet
+        ? { kind: 'quiet-hours' as const }
+        : { kind: 'sms' as const, customerId: customer.id };
     const prior = await db.pharmacyMessageLog.count({
       where: {
         organizationId: item.organizationId,
@@ -403,9 +418,12 @@ async function deliverRefillReminder(
         to: recipient.to,
         template: 'refillReminder',
         parameters: [item.dueDate],
-      })
+      }),
+    provider.name === 'waha'
   );
   if (outcome === 'SENT') result.sent += 1;
+  else if (outcome === 'DEFERRED') result.held = (result.held ?? 0) + 1;
+  else if (outcome === 'OPTED_OUT') result.skippedNoConsent += 1;
   else if (outcome === 'PREPARED') result.prepared += 1;
   else if (outcome === 'UNKNOWN') result.unknown += 1;
   else if (outcome === 'FAILED') result.failed += 1;
@@ -478,6 +496,7 @@ export async function processDueSubscriptionRefillReminders(
         ON customer."organizationId" = subscription."organizationId"
        AND customer."id" = subscription."customerId"
       WHERE cycle."status" IN ('AWAITING_PHARMACIST', 'RESERVED')
+        ${config.provider === 'waha' ? Prisma.sql`AND org."pharmacyWahaConnected"` : Prisma.empty}
         AND subscription."status" = 'ACTIVE'
         AND cycle."dueAt" > ${now}
         AND NOT EXISTS (
