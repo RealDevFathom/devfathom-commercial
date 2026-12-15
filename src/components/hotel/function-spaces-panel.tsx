@@ -442,7 +442,7 @@ function SelectedSpaces({
             fills from its holds and functions.
           </p>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="@container relative overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border-subtle text-left font-mono text-[0.6875rem] uppercase tracking-wide text-text-muted">
@@ -654,7 +654,7 @@ function SpaceRow({
             tone={space.active ? 'success' : 'neutral'}
           />
         </td>
-        <td className="py-3 align-top">
+        <td className="py-3 pr-2 align-top">
           <span className="flex flex-wrap justify-end gap-2">
             {enabled ? (
               <>
@@ -731,7 +731,7 @@ function SpaceRow({
       ) : null}
       {open === 'hold' ? (
         <tr>
-          <td colSpan={6} className="bg-surface-sunken px-3 py-4">
+          <td colSpan={6} className="bg-surface-sunken px-0 py-4">
             <HoldForm
               space={space}
               kindOptions={kindOptions}
@@ -1073,9 +1073,10 @@ function HoldForm({
       endsAt: endsAt!,
     });
   };
+  // Size the Claim trigger and its popup to the visible scroller, even when the row is wider.
   return (
     <form
-      className="space-y-4"
+      className="sticky left-0 max-w-[100cqi] space-y-4 px-3"
       onSubmit={submit}
       onKeyDown={closeOnEscape(onCancel)}
       aria-busy={busy}

@@ -91,7 +91,7 @@ export function HRContent() {
       />
 
       <Tabs defaultValue="overview" className="space-y-6">
-        <TabsList>
+        <TabsList className="max-w-full flex-wrap group-data-horizontal/tabs:h-auto *:min-h-11">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="leave">Leave</TabsTrigger>
           <TabsTrigger value="balances">Balances</TabsTrigger>

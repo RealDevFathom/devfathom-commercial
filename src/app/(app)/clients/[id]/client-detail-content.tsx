@@ -150,7 +150,7 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
         <Skeleton className="h-4 w-28 mb-4" />
         <Skeleton className="h-9 w-48 mb-2" />
         <Skeleton className="h-5 w-36" />
-        <Skeleton className="h-10 w-96" />
+        <Skeleton className="h-10 w-96 max-w-full" />
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
           <Card className="lg:col-span-2 border-border/60">
             <CardContent className="p-6">
@@ -442,7 +442,7 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
       )}
 
       <Tabs defaultValue="overview" className="space-y-6">
-        <TabsList>
+        <TabsList className="max-w-full flex-wrap group-data-horizontal/tabs:h-auto *:min-h-11">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="projects">Projects ({client.projects.length})</TabsTrigger>
           {isAdmin && (

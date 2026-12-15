@@ -617,6 +617,28 @@ if (
 )
   process.exitCode = 1;
 
+async function assertTabsFit(page, screen) {
+  // A clipped tab strip can pass the document-wide overflow check.
+  const tabsFit = await page.getByRole('tablist').evaluate((list) => {
+    const panel = list.parentElement.getBoundingClientRect();
+    const tabs = [...list.querySelectorAll('[role="tab"]')];
+    return (
+      tabs.length > 0 &&
+      tabs.every((tab) => {
+        const rect = tab.getBoundingClientRect();
+        return (
+          rect.left >= panel.left &&
+          rect.right <= panel.right &&
+          rect.height >= 44 &&
+          rect.width >= 44 &&
+          tab.scrollWidth <= tab.clientWidth + 1
+        );
+      })
+    );
+  });
+  assert.ok(tabsFit, `${screen}: tabs must fit their panel and retain 44px targets.`);
+}
+
 async function chooseBranch(page, trigger) {
   if (phase === 'before') {
     await trigger.selectOption('branch-a');
@@ -702,8 +724,10 @@ async function prepareScreen(page, screen) {
     });
     await page.getByRole('combobox').first().waitFor();
   }
-  if (screen === 'workspace-clients')
+  if (screen === 'workspace-clients') {
     await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+    if (phase === 'after') await assertTabsFit(page, screen);
+  }
   if (screen === 'workspace-settings')
     await page.getByRole('button', { name: 'New Token', exact: true }).click();
   if (screen === 'restaurant-terminal') {
@@ -712,8 +736,27 @@ async function prepareScreen(page, screen) {
     await page.getByRole('combobox').first().waitFor();
     await page.getByRole('combobox').first().scrollIntoViewIfNeeded();
   }
-  if (screen === 'workspace-hr')
+  if (screen === 'workspace-hr') {
+    if (phase === 'after') {
+      // The final tab wraps onto a second row at 375px. It must fit before focus can scroll it.
+      const list = page.getByRole('tablist');
+      const lastTab = list.getByRole('tab', { name: 'Resignations', exact: true });
+      assert.ok(
+        await list.evaluate(
+          (tabs) =>
+            tabs.scrollWidth <= tabs.parentElement.clientWidth + 1 &&
+            tabs.scrollHeight <= tabs.clientHeight + 1
+        ),
+        'HR tabs must fit the panel without clipping the second row.'
+      );
+      await list.getByRole('tab', { name: 'Calendar', exact: true }).focus();
+      await page.keyboard.press('ArrowRight');
+      assert.ok(await lastTab.evaluate((tab) => tab === document.activeElement));
+      await page.keyboard.press('Enter');
+      await page.getByRole('tab', { name: 'Resignations', selected: true }).waitFor();
+    }
     await page.getByRole('tab', { name: 'Balances', exact: true }).click();
+  }
   if (screen === 'workspace-reviews')
     await page.getByRole('button', { name: /November review cycle/ }).click();
   if (screen === 'workspace-email')
