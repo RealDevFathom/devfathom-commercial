@@ -3,6 +3,7 @@ import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
 import { screenOwner } from './screen-owner';
+import { watchRequestFailures } from './route-prefetch';
 
 const fixture = screenOwner('s7', 'template');
 test.skip(process.env.PHARMACY_E2E !== '1', 'Requires the disposable pharmacy E2E seed.');
@@ -65,9 +66,9 @@ async function openFinance(page: Page) {
     if (message.type() === 'error') failures.push(`console: ${message.text()}`);
   });
   page.on('pageerror', (error) => failures.push(`page: ${error.message}`));
-  page.on('requestfailed', (request) =>
-    failures.push(`${request.method()} ${request.url()} ${request.failure()?.errorText}`)
-  );
+  watchRequestFailures(page, (request) => {
+    failures.push(`${request.method()} ${request.url()} ${request.failure()?.errorText}`);
+  });
   page.on('response', (response) => {
     if (response.status() >= 400) failures.push(`${response.status()} ${response.url()}`);
   });
@@ -271,19 +272,16 @@ test('cashier gets Finance or its standard no-access state, never an error', asy
 const copyFindings = {
   'permission key': {
     pattern: /\b[a-z][a-z0-9-]*:(?:[a-zA-Z][a-zA-Z0-9-]*|\*)(?=$|[\s.,;:?!)}\]])/g,
-    known: [] as string[],
   },
   'raw enum': {
     pattern:
       /\b(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|ADMIN|EMPLOYEE|ACTIVE|INACTIVE|POSTED|REVERSED|UNMATCHED|MATCHED|PARTIAL|CLOSED|OPEN|REOPENED|PUBLISHED|DRAFT|SUPERSEDED|INCLUSIVE|EXCLUSIVE|EXPENSE|INCOME|DEBIT|CREDIT|CASH|BANK|CARD|WALLET)\b/g,
-    known: ['CASH', 'BANK'],
   },
 };
 
-for (const [kind, { pattern, known }] of Object.entries(copyFindings)) {
+for (const [kind, { pattern }] of Object.entries(copyFindings)) {
   test(`owner Finance does not display a ${kind}`, async ({ context }) => {
     await context.addCookies(ownerCookies);
-    const observations: { width: number; theme: string; matches: string[] }[] = [];
     for (const width of widths) {
       for (const theme of themes) {
         const page = await context.newPage();
@@ -295,22 +293,11 @@ for (const [kind, { pattern, known }] of Object.entries(copyFindings)) {
           await readyFinance(page);
           await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
           const matches = (await visibleCopy(page)).match(pattern) ?? [];
-          expect(
-            matches.filter((match) => !known.includes(match)),
-            `New ${kind} at ${width}px in ${theme}`
-          ).toEqual([]);
-          observations.push({ width, theme, matches });
+          expect.soft(matches, `Visible ${kind} at ${width}px in ${theme}`).toEqual([]);
         } finally {
           await page.close();
         }
       }
-    }
-    if (kind === 'raw enum') {
-      // The financial statements explanation still prints CASH and BANK.
-      test.fail();
-    }
-    for (const { width, theme, matches } of observations) {
-      expect.soft(matches[0], `Visible ${kind} at ${width}px in ${theme}`).toBeUndefined();
     }
   });
 }

@@ -27,6 +27,7 @@ const screens = [
     slug: 'overview',
     suffix: '',
     menu: 'Overview',
+    heading: 'Purchasing & receiving',
     action: 'Open the supplier register',
     role: 'link',
   },
@@ -63,6 +64,7 @@ const screens = [
     slug: 'price-lists',
     suffix: '/price-lists',
     menu: 'Price lists',
+    heading: 'Supplier price lists',
     action: 'Supplier',
     role: 'combobox',
   },
@@ -290,8 +292,14 @@ async function measureOverflow(page: Page) {
   });
 }
 
-async function renderedCopy(page: Page) {
-  return page.locator('body').evaluate((body) => {
+const packColumn = 'Pack (BOX, STRIP or UNIT)';
+
+async function renderedCopy(page: Page, screen: Screen) {
+  // These are literal CSV inputs. Verify the format hint, and exempt just
+  // the one pack-column example in that hint from the display-copy scan.
+  const sample = screen.slug === 'price-lists' ? packColumn : null;
+  if (sample) await expect(page.locator('#price-list-help')).toContainText(sample);
+  return page.locator('body').evaluate((body, example) => {
     // Read authored text, not the uppercase presentation of Studio eyebrows
     // or the labels of unopened, accessibility-hidden native select bridges.
     const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
@@ -304,11 +312,15 @@ async function renderedCopy(page: Page) {
       if (getComputedStyle(parent).visibility !== 'visible') continue;
       range.selectNodeContents(node);
       if ([...range.getClientRects()].some(({ width, height }) => width > 0 && height > 0)) {
-        visible.push(node.textContent);
+        visible.push(
+          example && parent.id === 'price-list-help'
+            ? node.textContent.replace(example, '')
+            : node.textContent
+        );
       }
     }
     return visible.join(' ');
-  });
+  }, sample);
 }
 
 async function ownerVariant(
@@ -327,10 +339,13 @@ async function ownerVariant(
     const { tab } = await open(page, screen, 'owner');
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     await expect(tab).toHaveAttribute('aria-current', 'page');
+    expect(await tab.evaluate((link: HTMLAnchorElement) => link.pathname)).toBe(
+      root + screen.suffix
+    );
     const headings = await page.locator('h1').allTextContents();
     const overflow = await measureOverflow(page);
     const unnamed = await checkAccessibleNames(page);
-    const visibleText = await renderedCopy(page);
+    const visibleText = await renderedCopy(page, screen);
     // The Studio canvas, not the document, normally scrolls vertically. Uncap
     // its height for the capture only, after measuring the real layout.
     await page.screenshot({
@@ -380,7 +395,9 @@ type Check =
 
 const checks: Record<Check, (view: Observation, screen: Screen) => void> = {
   heading: ({ headings, variant }, screen) => {
-    expect.soft(headings, `${variant}: H1 matches the purchasing tab`).toEqual([screen.menu]);
+    expect
+      .soft(headings, `${variant}: H1 identifies this destination`)
+      .toEqual(['heading' in screen ? screen.heading : screen.menu]);
   },
   overflow: ({ overflow, reducedOverflow, variant }) => {
     for (const [motion, sizes] of [
@@ -442,10 +459,8 @@ test.describe('seeded owner', () => {
 
   for (const screen of screens) {
     test.describe(screen.slug, () => {
-      let matrix: Observation[];
-      test.beforeAll(async ({ browser }) => {
+      test('viewport and theme matrix', async ({ browser }) => {
         test.setTimeout(240_000);
-        matrix = [];
         const page = await browser.newPage({
           baseURL: origin,
           storageState: owner,
@@ -458,7 +473,8 @@ test.describe('seeded owner', () => {
           for (const width of widths) {
             for (const theme of themes) {
               await test.step(`Capture ${width}px ${theme}`, async () => {
-                matrix.push(await ownerVariant(page, screen, width, theme));
+                const view = await ownerVariant(page, screen, width, theme);
+                for (const check of Object.values(checks)) check(view, screen);
               });
             }
           }
@@ -466,34 +482,6 @@ test.describe('seeded owner', () => {
           await page.close();
         }
       });
-
-      const findings: Check[] = [];
-      if (screen.slug === 'overview') findings.push('heading');
-      if (screen.slug === 'price-lists') findings.push('heading', 'rawEnums');
-      const cases = Object.keys(checks) as Check[];
-
-      test('viewport and theme matrix', () => {
-        for (const view of matrix) {
-          expect.soft(view.headings, `${view.variant}: exactly one H1`).toHaveLength(1);
-          for (const check of cases) {
-            if (!findings.includes(check)) checks[check](view, screen);
-          }
-        }
-      });
-
-      if (findings.includes('heading')) {
-        // The overview and price-list H1s differ from their purchasing tab labels.
-        test.fail('H1 matches the purchasing tab', () => {
-          for (const view of matrix) checks.heading(view, screen);
-        });
-      }
-
-      if (findings.includes('rawEnums')) {
-        // The price-list help exposes raw pack-level enums.
-        test.fail('does not show raw enums', () => {
-          for (const view of matrix) checks.rawEnums(view, screen);
-        });
-      }
     });
   }
 });

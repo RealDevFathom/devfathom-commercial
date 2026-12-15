@@ -6,6 +6,8 @@ import { expect, test, type BrowserContext, type Locator, type Page } from '@pla
 import { chooseSelectField, selectFieldNative } from '../fixtures/select-field';
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
 import { screenOwner } from './screen-owner';
+import { watchRequestFailures } from './route-prefetch';
+import { signIn } from './screen-sign-in';
 
 const fixture = screenOwner('s20', ['pharmacy:counter', 'pharmacy:manage']);
 test.skip(process.env.PHARMACY_E2E !== '1', 'Requires a fresh, disposable pharmacy seed.');
@@ -15,42 +17,41 @@ const widths = [375, 768, 1024, 1440];
 const themes = ['light', 'dark'] as const;
 type Screen = {
   path: string;
-  menu: string;
+  heading: string;
   ready: string | RegExp;
   action?: { role: 'button'; name: string | RegExp };
   noAccess?: string;
 };
 
-// Nested destinations use their parent screen's link label, not the top-level Settings label.
 const screens: Screen[] = [
   {
     path: 'pharmacist-check',
-    menu: 'Pharmacist check at each sale',
+    heading: 'Pharmacist check at each sale',
     ready: 'Pharmacist check at each sale',
     action: { role: 'button', name: /Turn the pharmacist check (?:off|back on)/ },
   },
   {
     path: 'pin',
-    menu: 'Your PIN',
+    heading: 'Your PIN',
     ready: 'Create your PIN',
     action: { role: 'button', name: 'Save PIN' },
     noAccess: 'Your PIN is not available here',
   },
   {
     path: 'printers',
-    menu: 'Printer settings',
+    heading: 'Printer settings',
     ready: 'Test print',
     action: { role: 'button', name: 'Save printer settings' },
   },
   {
     path: 'provider-refunds',
-    menu: 'View the provider refund account',
+    heading: 'Provider refund account',
     ready: 'Current liability',
     noAccess: 'Finance access is required to view this account.',
   },
   {
     path: 'receipts',
-    menu: 'Receipt design',
+    heading: 'Receipt design',
     ready: 'Preview paper',
     action: { role: 'button', name: 'Save design' },
   },
@@ -98,32 +99,6 @@ async function waitForPin(main: Locator, owner: boolean) {
   }
 }
 
-async function signIn(page: Page, email: string) {
-  const password = process.env.PHARMACY_E2E_ADMIN_PASSWORD;
-  if (!password) throw new Error('PHARMACY_E2E_ADMIN_PASSWORD is required.');
-  await page.goto('/login?callbackUrl=%2Fdashboard');
-  const field = page.getByLabel('Password', { exact: true });
-  await expect(async () => {
-    if ((await field.getAttribute('type')) === 'password')
-      await page.getByRole('button', { name: 'Show password' }).click();
-    await expect(field).toHaveAttribute('type', 'text', { timeout: 500 });
-  }).toPass({ timeout: 15_000 });
-  await page.getByLabel('Email', { exact: true }).fill(email);
-  await field.fill(password);
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  const chooser = page.getByRole('button', { name: /Fathom Pharmacy E2E/i });
-  // Wait for the real Auth.js session without depending on the dashboard's compilation.
-  const sessionStarted = async () =>
-    (await page.context().cookies()).some(({ name }) =>
-      /^(?:__Secure-)?authjs\.session-token(?:\.\d+)?$/.test(name)
-    );
-  await expect
-    .poll(async () => (await chooser.isVisible()) || (await sessionStarted()), { timeout: 60_000 })
-    .toBe(true);
-  if (await chooser.isVisible()) await chooser.click();
-  await expect.poll(sessionStarted, { timeout: 60_000 }).toBe(true);
-}
-
 function watchErrors(page: Page) {
   const consoleErrors: string[] = [];
   const failedRequests: string[] = [];
@@ -131,19 +106,8 @@ function watchErrors(page: Page) {
   page.on('console', (message) => {
     if (message.type() === 'error') consoleErrors.push(message.text());
   });
-  page.on('requestfailed', (request) => {
-    const url = new URL(request.url());
+  watchRequestFailures(page, (request) => {
     const error = request.failure()?.errorText;
-    // Chromium reports canceled background route work as a failure event. A cancellation
-    // for a different route is not a failed navigation or data request for this screen.
-    if (
-      error === 'net::ERR_ABORTED' &&
-      url.origin === new URL(page.url()).origin &&
-      url.pathname !== new URL(page.url()).pathname &&
-      url.searchParams.has('_rsc') &&
-      request.headers().rsc === '1'
-    )
-      return;
     failedRequests.push(`${request.method()} ${request.url()} ${error}`);
   });
   page.on('response', (response) => {
@@ -207,21 +171,6 @@ async function tabTo(page: Page, action: Locator) {
   }
 }
 
-type OwnerCheck = 'heading' | 'overflow' | 'names' | 'keyboard' | 'text' | 'console' | 'requests';
-type KnownDefects = Partial<Record<OwnerCheck, string>>;
-const blockedPreviewScript =
-  "Blocked script execution in 'about:srcdoc' because the document's frame is sandboxed and the 'allow-scripts' permission is not set.";
-
-function knownDefects(screen: Screen): KnownDefects {
-  // The Settings link says “View the provider refund account” but the page H1 omits “View the”.
-  if (screen.path === 'provider-refunds')
-    return { heading: 'Provider refund account heading differs from its link' };
-  // Loading the sandboxed sample receipt emits a blocked-script console error.
-  if (screen.path === 'receipts')
-    return { console: 'Sandboxed sample receipt emits a blocked-script console error' };
-  return {};
-}
-
 let ownerCookies: Awaited<ReturnType<BrowserContext['cookies']>>;
 let cashierCookies: typeof ownerCookies;
 let prepared = false;
@@ -242,6 +191,26 @@ test.beforeAll(async ({ browser, baseURL }, info) => {
 
 test.afterAll(async () => {
   if (prepared) await fixture.teardown();
+});
+
+// The Settings action describes what the owner can do. The destination names the account.
+test('owner opens the provider refund account from Settings with the keyboard', async ({
+  page,
+}) => {
+  await page.context().addCookies(ownerCookies);
+  const errors = watchErrors(page);
+  await page.goto('/settings');
+  const link = page.getByRole('link', { name: 'View the provider refund account', exact: true });
+  const path = '/pharmacy/settings/provider-refunds';
+  await expect(link).toHaveAttribute('href', path);
+  await link.press('Enter');
+  await expect(page).toHaveURL(path);
+  const main = page.getByRole('main');
+  await expect(
+    main.getByRole('heading', { level: 1, name: 'Provider refund account', exact: true })
+  ).toBeVisible();
+  await expect(main.getByText('Current liability', { exact: true })).toBeVisible();
+  expect(errors).toEqual({ consoleErrors: [], failedRequests: [] });
 });
 
 for (const screen of screens) {
@@ -275,6 +244,19 @@ for (const screen of screens) {
           await page.waitForLoadState('load');
           await page.evaluate(() => document.fonts.ready.then(() => undefined));
 
+          // The Studio top navigation uses a JavaScript spring. Playwright's CSS
+          // animation setting alone can still catch the highlight between links.
+          await page.waitForFunction(() => {
+            const active = document.querySelector(
+              '.studio-navigation [data-active="true"], .studio-navigation [aria-current="page"]'
+            );
+            const highlight = active?.querySelector('span.absolute');
+            if (!active || !highlight) return true;
+            const target = active.getBoundingClientRect();
+            const pill = highlight.getBoundingClientRect();
+            return Math.abs(pill.x - target.x) < 1 && Math.abs(pill.width - target.width) < 1;
+          });
+
           const shot = resolve(
             'qa/pack4/s20',
             `${screen.path.replaceAll('/', '-')}-${width}-${theme}.png`
@@ -293,23 +275,13 @@ for (const screen of screens) {
             `,
           });
 
-          const observed = new Map<OwnerCheck, unknown>();
-          async function check(key: OwnerCheck, assertion: () => Promise<void> | void) {
-            try {
-              await assertion();
-            } catch (error) {
-              observed.set(key, error);
-            }
-          }
-
           expect(response?.ok(), 'Successful owner document response').toBe(true);
           expect(new URL(page.url()).pathname).toBe(`/pharmacy/settings/${screen.path}`);
           expect(await main.innerText()).not.toMatch(errorCopy);
           await expect(page.locator('h1')).toHaveCount(1);
-          await check('heading', () =>
-            expect(page.locator('h1')).toHaveText(screen.menu, { timeout: 1_000 })
-          );
-          await check('overflow', async () => {
+          await test.step('heading', () =>
+            expect(page.locator('h1')).toHaveText(screen.heading, { timeout: 1_000 }));
+          await test.step('overflow', async () => {
             const overflow = await main.evaluate((canvas) =>
               [document.documentElement, document.body, canvas].map(
                 (element) => element.scrollWidth - element.clientWidth
@@ -320,7 +292,7 @@ for (const screen of screens) {
               'The document, body and canvas do not overflow horizontally'
             ).toBeLessThanOrEqual(0);
           });
-          await check('names', async () => {
+          await test.step('names', async () => {
             const controls = page.locator(controlSelector).filter({ visible: true });
             const failures: unknown[] = [];
             for (const control of await controls.all()) {
@@ -334,7 +306,7 @@ for (const screen of screens) {
             }
             if (failures.length) throw new AggregateError(failures, 'Unnamed controls');
           });
-          await check('keyboard', async () => {
+          await test.step('keyboard', async () => {
             if (screen.action) {
               const action = main.getByRole(screen.action.role, {
                 name: screen.action.name,
@@ -368,7 +340,7 @@ for (const screen of screens) {
               await expect(main).not.toBeFocused();
             }
           });
-          await check('text', async () => {
+          await test.step('text', async () => {
             // Use rendered text nodes before CSS text-transform: a styled human label
             // such as “On” is not the raw enum “ON”.
             const copy = await page.evaluate(() => {
@@ -392,28 +364,10 @@ for (const screen of screens) {
             const matches = internalText.flatMap((pattern) => copy.match(pattern)?.[0] ?? []);
             expect(matches, 'Visible internal text').toEqual([]);
           });
-          await check('console', () =>
-            expect(consoleErrors, 'Console and runtime errors').toEqual([])
-          );
-          await check('requests', () =>
-            expect(failedRequests, 'Network failures and HTTP error responses').toEqual([])
-          );
-
-          const expected = knownDefects(screen);
-          if (expected.console)
-            expect(consoleErrors.filter((error) => error !== blockedPreviewScript)).toEqual([]);
-          const newFailures = [...observed].filter(([key]) => !expected[key]);
-          if (newFailures.length)
-            throw new AggregateError(
-              newFailures.map(([, issue]) => issue),
-              newFailures.map(([key]) => key).join(', ')
-            );
-          // Keep unrelated regressions and fixes visible before marking the exact known failure.
-          expect([...observed.keys()].sort()).toEqual(Object.keys(expected).sort());
-          if (observed.size) {
-            test.fail(true, Object.values(expected).join(' / '));
-            throw new AggregateError([...observed.values()], 'Known settings screen defects');
-          }
+          await test.step('console', async () =>
+            expect(consoleErrors, 'Console and runtime errors').toEqual([]));
+          await test.step('requests', async () =>
+            expect(failedRequests, 'Network failures and HTTP error responses').toEqual([]));
         } finally {
           await context.close();
         }
@@ -436,7 +390,7 @@ for (const screen of screens) {
       const errors = watchErrors(page);
       const response = await page.goto(`/pharmacy/settings/${screen.path}`);
       const main = page.locator('#main-content');
-      const heading = main.getByRole('heading', { name: screen.menu, level: 1, exact: true });
+      const heading = main.getByRole('heading', { name: screen.heading, level: 1, exact: true });
       const refused = main.getByText(
         screen.noAccess ??
           /permission required|this screen is not open to your role|not included in your plan/i,
@@ -454,11 +408,6 @@ for (const screen of screens) {
         (error) => !(denied && /403 \(Forbidden\)/.test(error))
       );
       expect(errors.failedRequests.filter((error) => !(denied && /^403 /.test(error)))).toEqual([]);
-      if (screen.path === 'receipts') {
-        expect(consoleErrors.filter((error) => error !== blockedPreviewScript)).toEqual([]);
-        // The same sandboxed sample receipt emits the console error in read-only cashier view.
-        test.fail(true, 'Sandboxed sample receipt emits a blocked-script console error');
-      }
       expect(consoleErrors).toEqual([]);
     } finally {
       await context.close();

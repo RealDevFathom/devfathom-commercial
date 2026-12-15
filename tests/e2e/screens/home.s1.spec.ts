@@ -1,6 +1,7 @@
 import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test';
 
 import { screenOwner } from './screen-owner';
+import { watchRequestFailures } from './route-prefetch';
 
 const fixture = screenOwner('s1', [
   'pharmacy:manage',
@@ -78,7 +79,7 @@ function observeErrors(page: Page) {
     if (message.type() === 'error') errors.push(`console: ${message.text()}`);
   });
   page.on('pageerror', (error) => errors.push(`uncaught: ${error.message}`));
-  page.on('requestfailed', (request) => {
+  watchRequestFailures(page, (request) => {
     const failure = request.failure()?.errorText;
     errors.push(`${request.method()} ${request.url()}: ${failure}`);
   });

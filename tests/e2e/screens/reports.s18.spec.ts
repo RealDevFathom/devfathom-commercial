@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
 import { screenOwner } from './screen-owner';
+import { watchRequestFailures } from './route-prefetch';
 
 const fixture = screenOwner('s18', [
   'reports:operational',
@@ -20,7 +21,7 @@ const screens = [
   {
     slug: 'reports',
     path: root,
-    menu: 'Reports & Insights',
+    heading: 'Reports',
     ready: 'Selected period at a glance',
     action: 'Apply filters',
     denied: reportDenied,
@@ -29,7 +30,7 @@ const screens = [
   {
     slug: 'operations',
     path: root + '/operations',
-    menu: 'Reports & Insights',
+    heading: 'Reports',
     ready: 'Selected period at a glance',
     action: 'Apply filters',
     denied: reportDenied,
@@ -37,7 +38,7 @@ const screens = [
   {
     slug: 'replenishment',
     path: root + '/replenishment',
-    menu: 'Replenishment',
+    heading: 'Replenishment',
     ready: 'Report status',
     action: 'Read replenishment report',
     denied:
@@ -46,7 +47,7 @@ const screens = [
   {
     slug: 'repeat-purchasing',
     path: root + '/repeat-purchasing',
-    menu: 'Repeat purchasing',
+    heading: 'Repeat purchasing',
     ready: 'Identity coverage',
     action: 'Apply cohort window',
     denied:
@@ -55,7 +56,7 @@ const screens = [
   {
     slug: 'supplier-credit-follow-up',
     path: root + '/supplier-credit-follow-up',
-    menu: 'Supplier-credit follow-up',
+    heading: 'Supplier-credit follow-up',
     ready: 'Prepare follow-up',
     action: 'Prepare draft',
     denied:
@@ -64,7 +65,7 @@ const screens = [
   {
     slug: 'branch-comparison',
     path: root + '/branch-comparison',
-    menu: 'Compare branches',
+    heading: 'Branch comparison',
     ready: 'Branch performance',
     action: 'Apply dates',
     denied: 'Owner access and financial-report permission are required.',
@@ -116,9 +117,11 @@ function observeErrors(page: Page) {
     if (message.type() === 'error') errors.push(`console: ${message.text()}`);
   });
   page.on('pageerror', (error) => errors.push(`page: ${error.message}`));
-  page.on('requestfailed', (request) =>
-    errors.push(`${request.method()} ${request.url()} ${request.failure()?.errorText}`)
-  );
+  watchRequestFailures(page, (request) => {
+    errors.push(
+      `${request.method()} ${request.url()} ${request.failure()?.errorText} (${request.resourceType()}, rsc=${request.headers().rsc}, prefetch=${request.headers()['next-router-prefetch']})`
+    );
+  });
   page.on('response', (response) => {
     if (response.status() >= 400) errors.push(`${response.status()} ${response.url()}`);
   });
@@ -262,6 +265,39 @@ async function visibleCopy(page: Page) {
   });
 }
 
+test('owner identifies Reports & Insights and opens Compare branches for the selected period', async ({
+  page,
+}) => {
+  await page.context().addCookies(ownerCookies);
+  const errors = observeErrors(page);
+  await page.goto(root);
+  const main = page.getByRole('main');
+  await expect(main.getByRole('heading', { level: 1, name: 'Reports', exact: true })).toBeVisible();
+  const navigation = page.getByRole('navigation', { name: 'Primary navigation' });
+  const group = navigation.getByRole('button', { name: 'Reports', exact: true });
+  if (await group.isVisible()) await group.press('Enter');
+  const reports = navigation.getByRole('link', { name: 'Reports & Insights', exact: true });
+  await expect(reports).toHaveAttribute('href', root);
+  await expect(reports).toHaveAttribute('aria-current', 'page');
+  if (await group.isVisible()) await reports.press('Escape');
+  const compare = main.getByRole('link', { name: 'Compare branches', exact: true });
+  await expect(compare).toHaveAttribute('href', /^\/pharmacy\/reports\/branch-comparison\?/);
+  // Keep the report open while checking the linked comparison for the selected period.
+  const pending = page.waitForEvent('popup');
+  await compare.press('Control+Enter');
+  const comparison = await pending;
+  const comparisonErrors = observeErrors(comparison);
+  await expect(comparison).toHaveURL(/\/pharmacy\/reports\/branch-comparison\?/);
+  await expect(
+    comparison.getByRole('heading', { level: 1, name: 'Branch comparison', exact: true })
+  ).toBeVisible();
+  await expect(
+    comparison.getByRole('heading', { name: 'Branch performance', exact: true })
+  ).toBeVisible();
+  expect(comparisonErrors).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
 for (const screen of screens) {
   for (const width of widths) {
     for (const theme of themes) {
@@ -317,39 +353,13 @@ for (const screen of screens) {
         await checkKeyboard(page, action);
         expect(errors, 'No console errors, exceptions, or failed requests').toEqual([]);
         const heading = page.locator('h1');
-        const headingText = await heading.innerText();
-        const overview = screen.slug === 'reports' || screen.slug === 'operations';
+        await expect(heading).toHaveText(screen.heading);
         const scans = Object.entries(internalText).map(([kind, pattern]) => ({
           kind,
           hits: copy.split('\n').filter((line) => pattern.test(line)),
         }));
-        for (const { kind, hits } of scans) {
-          const newLeaks = hits.filter((line) => {
-            return !(
-              overview &&
-              kind === 'raw enum' &&
-              /^On-hand units in AVAILABLE disposition and ACTIVE batches, expiring after read time and before (30|60|90|180) days, multiplied by frozen unit cost\.$/.test(
-                line
-              )
-            );
-          });
-          expect(newLeaks, `Additional visible ${kind}`).toEqual([]);
-        }
-        if (!test.info().errors.length) {
-          if (overview && [screen.menu, 'Reports'].includes(headingText)) {
-            // The overview heading differs from the menu, and its definitions expose AVAILABLE and ACTIVE.
-            test.fail();
-          } else if (
-            screen.slug === 'branch-comparison' &&
-            [screen.menu, 'Branch comparison'].includes(headingText)
-          ) {
-            // The Branch comparison heading differs from its Compare branches menu link.
-            test.fail();
-          }
-        }
         for (const { kind, hits } of scans)
           expect.soft(hits, `Visible text must not expose a ${kind}`).toEqual([]);
-        await expect(heading).toHaveText(screen.menu, { timeout: 700 });
       });
     }
   }

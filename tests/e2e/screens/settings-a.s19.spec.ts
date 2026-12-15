@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
 import { screenOwner, screenOrigin } from './screen-owner';
+import { watchRequestFailures } from './route-prefetch';
 
 const fixture = screenOwner('s19', [
   'pharmacy:manage',
@@ -108,9 +109,9 @@ function observeErrors(page: Page) {
     if (message.type() === 'error') errors.push(message.text());
   });
   page.on('pageerror', (error) => errors.push(error.message));
-  page.on('requestfailed', (request) =>
-    errors.push(`${request.method()} ${request.url()} ${request.failure()?.errorText}`)
-  );
+  watchRequestFailures(page, (request) => {
+    errors.push(`${request.method()} ${request.url()} ${request.failure()?.errorText}`);
+  });
   page.on('response', (response) => {
     if (response.status() >= 400) errors.push(`${response.status()} ${response.url()}`);
   });
@@ -290,14 +291,6 @@ test.describe('S19 settings', () => {
               await page.emulateMedia({ reducedMotion: 'reduce' });
               await expect(action).toBeVisible();
               expect(errors, 'no console, runtime, HTTP, or network errors').toEqual([]);
-              if (
-                screen.path === 'data-export' &&
-                viewport.width === 375 &&
-                !test.info().errors.length
-              ) {
-                // The export-history Action header escapes its scroll wrapper and widens the 375px canvas.
-                test.fail();
-              }
               expect
                 .soft(widths, 'document, body, and canvas stay within the viewport')
                 .toEqual([0, 0, 0]);

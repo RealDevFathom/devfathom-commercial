@@ -11,6 +11,8 @@ import {
 
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
 import { screenOwner } from './screen-owner';
+import { watchRequestFailures } from './route-prefetch';
+import { signIn } from './screen-sign-in';
 
 type StorageState = Awaited<ReturnType<BrowserContext['storageState']>>;
 type Theme = 'light' | 'dark';
@@ -63,9 +65,7 @@ const test = base.extend<
         );
       });
       try {
-        await provide(
-          await actorSession(browser, inventoryOrigin, fixture.email, 'Owner command centre')
-        );
+        await provide(await actorSession(browser, inventoryOrigin, fixture.email));
       } finally {
         await fixture.teardown();
       }
@@ -74,9 +74,7 @@ const test = base.extend<
   ],
   cashierSession: [
     async ({ browser, inventoryOrigin }, provide) => {
-      await provide(
-        await actorSession(browser, inventoryOrigin, PHARMACY_E2E.cashierEmail, 'Your work today')
-      );
+      await provide(await actorSession(browser, inventoryOrigin, PHARMACY_E2E.cashierEmail));
     },
     { scope: 'worker', timeout: 150_000 },
   ],
@@ -106,7 +104,7 @@ const screens = [
     name: 'inventory',
     suffix: '',
     title: 'Inventory',
-    ready: 'Lots by earliest expiry',
+    ready: 'Batches by earliest expiry',
     noAccess: 'Permission required',
     action: { role: 'link', name: 'Import opening stock' },
   },
@@ -164,36 +162,14 @@ const screens = [
 ] as const;
 type Screen = (typeof screens)[number];
 
-async function actorSession(browser: Browser, baseURL: string, email: string, landing: string) {
+async function actorSession(browser: Browser, baseURL: string, email: string) {
   const page = await browser.newPage({ baseURL });
   try {
-    return await signIn(page, email, landing);
+    await signIn(page, email);
+    return await page.context().storageState();
   } finally {
     await page.close();
   }
-}
-
-async function signIn(page: Page, email: string, landing: string): Promise<StorageState> {
-  const password = process.env.PHARMACY_E2E_ADMIN_PASSWORD;
-  if (!password) throw new Error('Set PHARMACY_E2E_ADMIN_PASSWORD to the shared seed password.');
-
-  await page.goto('/login');
-  // The reveal button proves the credentials form is hydrated before submitting.
-  const passwordField = page.locator('input[name="password"]');
-  await expect(async () => {
-    if ((await passwordField.getAttribute('type')) === 'password')
-      await page.getByRole('button', { name: 'Show password' }).click();
-    await expect(passwordField).toHaveAttribute('type', 'text', { timeout: 750 });
-  }).toPass({ timeout: 20_000 });
-  await page.getByLabel('Email').fill(email);
-  await passwordField.fill(password);
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  const chooser = page.getByRole('button', { name: /Fathom Pharmacy E2E/i });
-  const heading = page.getByRole('heading', { name: landing, level: 1, exact: true });
-  await expect(chooser.or(heading)).toBeVisible({ timeout: 100_000 });
-  if (await chooser.isVisible()) await chooser.click();
-  await expect(heading).toBeVisible({ timeout: 45_000 });
-  return page.context().storageState();
 }
 
 function observePage(page: Page) {
@@ -205,8 +181,8 @@ function observePage(page: Page) {
     if (message.type() === 'error')
       consoleErrors.push({ text: message.text(), url: message.location().url });
   });
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  page.on('requestfailed', (request) => {
+  page.on('pageerror', (error) => pageErrors.push(error.stack ?? error.message));
+  watchRequestFailures(page, (request) => {
     failedRequests.push(`${request.method()} ${request.url()} ${request.failure()?.errorText}`);
   });
   page.on('response', (response) => {
@@ -520,7 +496,7 @@ test('administrator without the safety grant sees a recall refusal, not the revi
 }) => {
   const email = process.env.PHARMACY_E2E_ADMIN_EMAIL;
   if (!email) throw new Error('Set the disposable pharmacy administrator email.');
-  const storageState = await actorSession(browser, inventoryOrigin, email, 'Owner command centre');
+  const storageState = await actorSession(browser, inventoryOrigin, email);
   const page = await browser.newPage({ baseURL: inventoryOrigin, storageState });
   try {
     const screen = screens.find((screen) => screen.name === 'drap-recalls')!;

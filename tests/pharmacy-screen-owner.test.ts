@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { canceledRoutePrefetch } from './e2e/screens/route-prefetch';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { screenOrigin, screenOwner } from './e2e/screens/screen-owner';
 import { PHARMACY_E2E } from './e2e/pharmacy-counter-fixture';
@@ -64,5 +65,45 @@ describe('disposable pharmacy screen fixtures', () => {
       [PHARMACY_E2E.organizationId, 'role_pharmacy_s8'],
     ]);
     expect(mock.end).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('production screen network checks', () => {
+  const page = app + '/pharmacy/inventory';
+  const prefetch = {
+    method: () => 'GET',
+    resourceType: () => 'fetch',
+    url: () => app + '/dashboard?_rsc=segment',
+    failure: () => ({ errorText: 'net::ERR_ABORTED' }),
+    headers: () => ({ rsc: '1', 'next-router-prefetch': '1' }),
+  };
+  it('recognizes only canceled speculative reads of another local route', () => {
+    expect(canceledRoutePrefetch(page, prefetch)).toBe(true);
+  });
+  it('recognizes a distinct print view but keeps the current filter query', () => {
+    const board = app + '/pharmacy/inventory/expiry?branch=b&within=90';
+    expect(
+      canceledRoutePrefetch(board, { ...prefetch, url: () => board + '&view=print&_rsc=segment' })
+    ).toBe(true);
+    expect(
+      canceledRoutePrefetch(board, {
+        ...prefetch,
+        url: () => app + '/pharmacy/inventory/expiry?within=90&branch=b&_rsc=segment',
+      })
+    ).toBe(false);
+  });
+  it.each([
+    ['document navigation', { resourceType: () => 'document' }],
+    ['current screen', { url: () => page + '?_rsc=segment' }],
+    ['data request', { url: () => app + '/api/trpc/pharmacySales.refundAccess?_rsc=segment' }],
+    ['required route read', { headers: () => ({ rsc: '1' }) }],
+    ['missing RSC marker', { url: () => app + '/dashboard' }],
+    ['form submission', { method: () => 'POST' }],
+    ['another origin', { url: () => 'https://example.invalid/dashboard?_rsc=segment' }],
+    ['network error', { failure: () => ({ errorText: 'net::ERR_FAILED' }) }],
+    ['access denied', { failure: () => ({ errorText: 'net::ERR_ACCESS_DENIED' }) }],
+    ['HTTP response', { failure: () => null }],
+  ] as const)('keeps %s visible to the screen assertions', (_, change) => {
+    expect(canceledRoutePrefetch(page, { ...prefetch, ...change })).toBe(false);
   });
 });

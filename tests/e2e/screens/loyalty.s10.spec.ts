@@ -4,6 +4,7 @@ import { expect, test, type BrowserContext, type Locator, type Page } from '@pla
 
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
 import { screenOwner } from './screen-owner';
+import { watchRequestFailures } from './route-prefetch';
 
 const fixture = screenOwner('s10', []);
 test.skip(process.env.PHARMACY_E2E !== '1', 'Requires a fresh, disposable pharmacy seed.');
@@ -111,9 +112,9 @@ function watchFailures(page: Page) {
     if (message.type() === 'error') failures.push(`console: ${message.text()}`);
   });
   page.on('pageerror', (error) => failures.push(`uncaught: ${error.message}`));
-  page.on('requestfailed', (request) =>
-    failures.push(`${request.method()} ${request.url()}: ${request.failure()?.errorText}`)
-  );
+  watchRequestFailures(page, (request) => {
+    failures.push(`${request.method()} ${request.url()}: ${request.failure()?.errorText}`);
+  });
   page.on('response', (response) => {
     if (response.status() >= 400) failures.push(`HTTP ${response.status()} ${response.url()}`);
   });
