@@ -60,7 +60,7 @@ pharmacyJourney?.(
         await expect(openingCash).toBeEnabled({ timeout: 30_000 });
         if ((await openingCash.getAttribute('readonly')) === null) await openingCash.fill('0');
         await expect(openingCash).toHaveValue('0');
-        await page.getByRole('button', { name: 'Open drawer', exact: true }).click();
+        await page.getByRole('button', { name: 'Open cash drawer', exact: true }).click();
         await expect(scan).toBeFocused();
 
         await holdDiscount();

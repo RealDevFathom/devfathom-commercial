@@ -75,7 +75,7 @@ async function openCashierCounter(page: Page) {
   await expect(branch.getByRole('option', { name: otherBranch.name })).toHaveCount(0);
   await expect(page.getByLabel('Opening cash', { exact: true })).toBeVisible();
   await page.getByLabel('Opening cash', { exact: true }).fill('0');
-  await page.getByRole('button', { name: 'Open drawer', exact: true }).click();
+  await page.getByRole('button', { name: 'Open cash drawer', exact: true }).click();
   await expect(
     page.getByText('Cash drawer opened for this counter.', { exact: true })
   ).toBeVisible();

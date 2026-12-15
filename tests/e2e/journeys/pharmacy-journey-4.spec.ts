@@ -155,7 +155,7 @@ for (const { width, height, mobile } of [
       await expect(openingCash).toBeVisible();
       if ((await openingCash.getAttribute('readonly')) === null) await openingCash.fill('0');
       else await expect(openingCash).toHaveValue('0');
-      await page.getByRole('button', { name: 'Open drawer', exact: true }).click();
+      await page.getByRole('button', { name: 'Open cash drawer', exact: true }).click();
       await expect(
         page.getByRole('status').filter({ hasText: /Cash drawer opened for this counter/i })
       ).toBeVisible();

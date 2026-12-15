@@ -42,7 +42,7 @@ describe('CounterOpenDrawerStep: who runs the till (DEV-821)', () => {
     expect(screen.getByRole('option', { name: 'Mehreen Shah (you)' })).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Opening cash'), { target: { value: '5000' } });
     fireEvent.change(select, { target: { value: 'cashier-1' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
     expect(onOpen).toHaveBeenCalledExactlyOnceWith(500000, 'cashier-1');
   });
 
@@ -58,7 +58,7 @@ describe('CounterOpenDrawerStep: who runs the till (DEV-821)', () => {
       />
     );
     fireEvent.change(screen.getByLabelText('Opening cash'), { target: { value: '0' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
     expect(onOpen).toHaveBeenCalledExactlyOnceWith(0, undefined);
   });
 
@@ -67,7 +67,7 @@ describe('CounterOpenDrawerStep: who runs the till (DEV-821)', () => {
     render(<CounterOpenDrawerStep disabled={false} currentUserId="cashier-1" onOpen={onOpen} />);
     expect(screen.queryByLabelText('Who runs this till')).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Opening cash'), { target: { value: '0' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
     expect(onOpen).toHaveBeenCalledExactlyOnceWith(0, undefined);
   });
 });

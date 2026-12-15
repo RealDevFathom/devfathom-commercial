@@ -260,7 +260,7 @@ test('owner reconciles today’s branch dashboard and reports after ten mixed sa
       await branch.selectOption({ label: branchName });
       await expect(branch).toHaveValue(branchId);
       await page.getByLabel('Opening cash', { exact: true }).fill('0');
-      await page.getByRole('button', { name: 'Open drawer', exact: true }).click();
+      await page.getByRole('button', { name: 'Open cash drawer', exact: true }).click();
       await expect(
         page.getByText('Cash drawer opened for this counter.', { exact: true })
       ).toBeVisible();

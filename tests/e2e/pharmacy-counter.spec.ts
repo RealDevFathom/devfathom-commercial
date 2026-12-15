@@ -235,7 +235,7 @@ async function openDrawer(page: Page) {
   } else {
     await openingCash.fill('0');
   }
-  await pressControl(page.getByRole('button', { name: 'Open drawer' }));
+  await pressControl(page.getByRole('button', { name: 'Open cash drawer' }));
   await expect(
     page.getByRole('status').filter({ hasText: /Cash drawer opened for this counter/i })
   ).toBeVisible();
@@ -2598,7 +2598,7 @@ test('[DEF-13] cashier float guidance and refusal preserve empty-drawer access',
   await page.reload();
   await expect(openingCash).toBeEditable();
   await openingCash.fill('5000');
-  await pressControl(page.getByRole('button', { name: 'Open drawer' }));
+  await pressControl(page.getByRole('button', { name: 'Open cash drawer' }));
   await expect(
     page.getByRole('alert').filter({ hasText: 'Only a manager or owner can open with a float.' })
   ).toContainText(

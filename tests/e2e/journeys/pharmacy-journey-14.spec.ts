@@ -29,7 +29,7 @@ test.use({ serviceWorkers: 'block' });
 async function openDrawerAndSell(page: Page, isMobile: boolean) {
   const openingCash = page.getByLabel('Opening cash', { exact: true });
   await openingCash.fill('0');
-  await page.getByRole('button', { name: 'Open drawer', exact: true }).click();
+  await page.getByRole('button', { name: 'Open cash drawer', exact: true }).click();
   await expect(
     page.getByRole('status').filter({ hasText: 'Cash drawer opened for this counter' })
   ).toBeVisible();
@@ -94,7 +94,7 @@ async function expectCounterClosed(page: Page) {
     'New bills, payments and drawer changes are blocked.'
   );
   await expect(page.getByLabel('Scan or search')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Open drawer', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Open cash drawer', exact: true })).toHaveCount(0);
   const pay = page.getByRole('button', { name: /^Take payment/ });
   await expect(pay).toHaveCount(page.viewportSize()?.width === 375 ? 2 : 1);
   for (const button of await pay.all()) await expect(button).toBeDisabled();

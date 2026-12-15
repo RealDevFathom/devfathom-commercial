@@ -399,7 +399,7 @@ test.describe('counter', () => {
       };
       await enter(OWNER_EMAIL);
       await page.getByLabel('Opening cash', { exact: true }).fill('100.00');
-      await page.getByRole('button', { name: 'Open drawer', exact: true }).click();
+      await page.getByRole('button', { name: 'Open cash drawer', exact: true }).click();
       const first = page.getByRole('region', { name: /^Your shift · shift 1/ });
       await first.getByRole('button', { name: 'Close shift', exact: true }).click();
       const close = first.getByRole('form', { name: 'Close shift 1' });

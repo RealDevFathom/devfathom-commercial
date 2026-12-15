@@ -111,7 +111,7 @@ test.describe('Pharmacy journey 19 — quarantine and release', () => {
       await expect(openingCash).toBeEnabled();
       if (await openingCash.isEditable()) await openingCash.fill('0');
       await expect(openingCash).toHaveValue('0');
-      await page.getByRole('button', { name: 'Open drawer' }).click();
+      await page.getByRole('button', { name: 'Open cash drawer' }).click();
       await expect(
         page.getByText('Cash drawer opened for this counter.', { exact: true })
       ).toBeVisible();
