@@ -32,7 +32,13 @@ vi.mock('@/lib/trpc', () => ({
         getHrOverview: { invalidate: vi.fn() },
       },
     }),
+    organizationAdmin: {
+      departments: {
+        useQuery: () => ({ data: [{ key: 'OPS', name: 'Operations', active: true }] }),
+      },
+    },
     team: {
+      adminUpdateMember: { useMutation: () => ({}) },
       getById: { useQuery: () => ({ data: state.member, isLoading: false }) },
       listPerformanceNotes: { useQuery: () => idle },
       addPerformanceNote: { useMutation: () => ({}) },
@@ -94,6 +100,21 @@ beforeEach(() => {
   state.member = colleague({});
 });
 afterEach(cleanup);
+
+describe('member edit dropdowns', () => {
+  it.each([
+    ['Department', 'Operations'],
+    ['Status', 'Active'],
+  ])('associates the visible %s label with its native field and trigger', (label, selected) => {
+    state.role = 'ADMIN';
+    render(<MemberDetailContent memberId="colleague" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    const trigger = screen.getByRole('combobox', { name: label });
+    const native = screen.getByLabelText(label, { selector: 'select' });
+    expect(trigger).toHaveAttribute('data-native-control', native.id);
+    expect(trigger).toHaveTextContent(selected);
+  });
+});
 
 describe('member page with a colleague’s reduced work lists', () => {
   it('heads the lists as the viewer’s share, linking only the projects returned', () => {
