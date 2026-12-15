@@ -388,9 +388,36 @@ describe('near-expiry notice counts calendar days', () => {
     ]) {
       expect(hasKnownExpiryPassed(expiry, new Date(now))).toBe(false);
       expect(near(expiry, new Date(now), 'Asia/Karachi')?.message).toContain(
-        'expiring in 0 day(s)'
+        'expiring in 0 day(s). 30-day near-expiry alert.'
       );
     }
+  });
+
+  // The last sellable instant is 23:59 in Karachi and already the next day in Kolkata.
+  it.each([
+    ['2026-10-02', 'Asia/Karachi', 30, 30],
+    ['2026-10-02', 'Asia/Kolkata', 31, 60],
+    ['2026-11-01', 'Asia/Karachi', 60, 60],
+    ['2026-11-01', 'Asia/Kolkata', 61, 90],
+    ['2026-12-01', 'Asia/Karachi', 90, 90],
+  ])('uses the tightest tier for %s in %s with %i days left', (printed, zone, days, tier) => {
+    expect(near(stored(printed), AT, zone)?.message).toContain(
+      `expiring in ${days} day(s). ${tier}-day near-expiry alert.`
+    );
+  });
+
+  it('keeps a notice beyond 90 days in a wider window without assigning a tier', () => {
+    const alerts = counterAlertsFor([line({ nearestSafeExpiry: stored('2026-12-02') })], {
+      at: AT,
+      timeZone: 'Asia/Karachi',
+      nearExpiryDays: 120,
+    });
+    expect(alerts).toMatchObject([
+      {
+        code: 'NEAR_EXPIRY_BATCH',
+        message: 'Panadol dispenses from a batch expiring in 91 day(s).',
+      },
+    ]);
   });
 
   it('does not flag a lot that is already expired and sale-blocked', () => {

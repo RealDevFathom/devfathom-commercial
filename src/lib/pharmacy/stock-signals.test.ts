@@ -216,11 +216,31 @@ describe('PUR-07 — lot-level signals', () => {
     );
     expect(kinds(inside)).toEqual(['NEAR_EXPIRY']);
     expect(inside[0]!.explanation).toContain('expire in 45 days');
+    expect(inside[0]!.explanation).toContain('60-day near-expiry alert');
 
     const outside = evaluateStockSignals(
       facts({ lots: [lot({ expiresAt: new Date(AT.getTime() + 91 * DAY) })] })
     );
     expect(kinds(outside)).toEqual([]);
+  });
+
+  it('keeps the configured window visible even when it extends beyond the named tiers', () => {
+    const policy = { ...DEFAULT_SIGNAL_POLICY, nearExpiryDays: 120 };
+    const explanation = (days: number) => {
+      const expiresAt = new Date(AT.getTime() + days * DAY);
+      const signals = evaluateStockSignals(facts({ lots: [lot({ expiresAt })] }), policy);
+      expect(kinds(signals)).toEqual(['NEAR_EXPIRY']);
+      return signals[0]!.explanation;
+    };
+
+    const tiered = explanation(90);
+    expect(tiered).toContain('90-day near-expiry alert');
+    expect(tiered).toContain('120-day');
+
+    const untiered = explanation(91);
+    expect(untiered).toContain('expire in 91 days');
+    expect(untiered).toContain('120-day');
+    expect(untiered).not.toContain('near-expiry alert');
   });
 
   it('raises RETURN_WINDOW while the supplier deadline is closing and not once it has lapsed', () => {
@@ -408,6 +428,7 @@ describe('near-expiry signal counts calendar days, like the counter', () => {
       expect(hasKnownExpiryPassed(expiry, new Date(now))).toBe(false);
       const [signal] = expiring(expiry, 'Asia/Karachi', new Date(now));
       expect(signal?.explanation).toContain('expire in 0 days');
+      expect(signal?.explanation).toContain('30-day near-expiry alert');
     }
   });
 

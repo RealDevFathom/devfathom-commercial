@@ -277,7 +277,9 @@ describe('CounterCartPanel', () => {
     render(
       <CounterCartPanel cart={value} state="ready" onRetry={vi.fn()} alerts={alerts} now={NOW} />
     );
-    const note = screen.getByText('Synthetic tablet dispenses from a batch expiring in 30 day(s).');
+    const note = screen.getByText(
+      'Synthetic tablet dispenses from a batch expiring in 30 day(s). 30-day near-expiry alert.'
+    );
     expect(note.parentElement?.parentElement).toHaveTextContent(
       'Tell the customer the expiry before completing the sale.'
     );
