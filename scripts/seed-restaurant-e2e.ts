@@ -225,6 +225,7 @@ export const RESTAURANT_E2E_OWNED_FIXTURES = [
       'permission_restaurant_e2e_operator_4',
       'permission_restaurant_e2e_operator_5',
       'permission_restaurant_e2e_operator_6',
+      'permission_restaurant_e2e_operator_7',
       'permission_restaurant_e2e_delivery_denied',
       'permission_restaurant_e2e_manager_all',
       'permission_restaurant_e2e_reports_operational',
@@ -1297,6 +1298,7 @@ async function main() {
                 'orders:take',
                 'customers:read',
                 'kitchen:operate',
+                'pos:operate',
               ].map((capability, index) => ({
                 id: `permission_restaurant_e2e_operator_${index}`,
                 capability,
@@ -1318,6 +1320,7 @@ async function main() {
                 'orders:take',
                 'customers:read',
                 'kitchen:operate',
+                'pos:operate',
               ].map((capability, index) => ({
                 id: `permission_restaurant_e2e_operator_${index}`,
                 capability,
