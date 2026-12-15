@@ -6,6 +6,7 @@ import { type PlatformInvoiceStatus, type PlatformPaymentStatus } from '@/genera
 import { withPlatformDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { assertDisposableRlsDatabase } from '../../../tests/disposable-rls-database';
+import { readInvoiceBalances, readReceivables } from './commercial-reporting';
 import { decodePaidReviewCursor, readHistoricalPaidReview } from './historical-paid-review';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -146,7 +147,11 @@ describe.skipIf(!url)('Historical Paid invoice review under restricted PostgreSQ
       await manualPaid(db, tenant, failedAudit.id, paidAt, false);
       await manualPaid(db, other, foreignAudit.id);
 
+      const collectibleBalances = () =>
+        readInvoiceBalances(db, [mismatch.id, settled.id, audited.id, notPaid.id]);
       const snapshot = async () => ({
+        balances: await collectibleBalances(),
+        receivables: await readReceivables(db),
         invoices: await db.platformInvoice.findMany({
           where: { organizationId: tenant },
           orderBy: { id: 'asc' },
@@ -161,6 +166,8 @@ describe.skipIf(!url)('Historical Paid invoice review under restricted PostgreSQ
         }),
       });
       const original = await snapshot();
+      expect([...original.balances.keys()]).toEqual([notPaid.id]);
+      expect(original.balances.get(notPaid.id)?.toFixed(2)).toBe('500.00');
       const findings = await readHistoricalPaidReview(db, 'AUDITOR');
       const ownRows = findings.rows.filter((row) => row.number.startsWith(`${tenant}-`));
       expect(ownRows.map((row) => row.number).sort()).toEqual(
@@ -219,12 +226,13 @@ describe.skipIf(!url)('Historical Paid invoice review under restricted PostgreSQ
     });
   });
 
-  it('continues before the last examined Paid invoice even when the first bounded batch has no findings', async () => {
+  it('reaches a qualifying Paid invoice beyond the ordinary 250 through empty review batches', async () => {
     await fixture(async (db, tenant) => {
       const older = await invoice(db, tenant, '000');
       await payment(db, tenant, older.id, 'PKR', '1000.50');
+      const newerDueAt = new Date('2286-01-03T00:00:00.000Z');
       await db.platformInvoice.createMany({
-        data: Array.from({ length: 50 }, (_, index) => {
+        data: Array.from({ length: 251 }, (_, index) => {
           const id = `${tenant}-${String(index + 1).padStart(3, '0')}`;
           return {
             id,
@@ -234,22 +242,31 @@ describe.skipIf(!url)('Historical Paid invoice review under restricted PostgreSQ
             total: '1.00',
             subtotal: '1.00',
             currency: 'USD',
-            dueAt,
+            dueAt: newerDueAt,
             paidAt,
             lineItems: [],
           };
         }),
       });
-      const first = await readHistoricalPaidReview(db, 'FINANCE');
-      expect(first).toMatchObject({ examined: 50, rows: [] });
-      expect(first.nextCursor).not.toBeNull();
-      const second = await readHistoricalPaidReview(
-        db,
-        'FINANCE',
-        decodePaidReviewCursor(first.nextCursor!)
-      );
+      const ordinary = await db.platformInvoice.findMany({
+        orderBy: { dueAt: 'desc' },
+        select: { id: true },
+        take: 250,
+      });
+      expect(ordinary).toHaveLength(250);
+      expect(ordinary.some(({ id }) => id === older.id)).toBe(false);
+
+      let cursor: ReturnType<typeof decodePaidReviewCursor> | undefined;
+      for (let page = 1; page <= 5; page++) {
+        const batch = await readHistoricalPaidReview(db, 'FINANCE', cursor);
+        expect(batch).toMatchObject({ examined: 50, rows: [] });
+        expect(batch.nextCursor).not.toBeNull();
+        cursor = decodePaidReviewCursor(batch.nextCursor!);
+        expect(cursor.id).toBe(`${tenant}-${String(252 - page * 50).padStart(3, '0')}`);
+      }
+      const sixth = await readHistoricalPaidReview(db, 'FINANCE', cursor);
       expect(
-        second.rows.filter((row) => row.number.startsWith(`${tenant}-`)).map((row) => row.number)
+        sixth.rows.filter((row) => row.number.startsWith(`${tenant}-`)).map((row) => row.number)
       ).toEqual([older.number]);
     });
   });

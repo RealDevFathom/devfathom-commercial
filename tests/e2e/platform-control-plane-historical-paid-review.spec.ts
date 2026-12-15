@@ -2,17 +2,22 @@ import { randomUUID } from 'node:crypto';
 import { hash } from 'bcryptjs';
 import { expect, test } from '@playwright/test';
 
-import { loginPlatformRequest, withAdminDatabase } from './fixtures/platform-control-plane';
+import {
+  loginPlatformRequest,
+  platformMutationHeaders,
+  withAdminDatabase,
+} from './fixtures/platform-control-plane';
 
 const key = `paid-review-${randomUUID()}`;
 const path = '/platform/commercial/paid-review';
 const number = (label: string) => `${key}-${label}`;
+const manualReason = 'Synthetic private review reason';
 const identities = Object.fromEntries(
-  ['FINANCE', 'AUDITOR', 'SUPPORT'].map((role) => [
+  ['FINANCE', 'SALES', 'AUDITOR', 'SUPPORT'].map((role) => [
     role,
     { email: `${role.toLowerCase()}-${key}@e2e.invalid`, password: 'Synthetic-billing-review-42!' },
   ])
-) as Record<'FINANCE' | 'AUDITOR' | 'SUPPORT', { email: string; password: string }>;
+) as Record<'FINANCE' | 'SALES' | 'AUDITOR' | 'SUPPORT', { email: string; password: string }>;
 
 function verifyDisposableDatabase() {
   const runtime = new URL(process.env.DATABASE_URL ?? '');
@@ -57,11 +62,12 @@ test.beforeAll(async () => {
       const paidAt = '2026-02-03T04:05:06.007Z';
       for (const label of ['mismatch', 'settled', 'manual', 'manual-no-mismatch']) {
         const invoice = number(label);
+        const manual = label === 'manual' || label === 'manual-no-mismatch';
         await db.query(
           `INSERT INTO platform_invoices (id,"organizationId",number,status,currency,subtotal,total,
              "lineItems","dueAt","paidAt","updatedAt")
-           VALUES ($1,$2,$1,'PAID','USD',1000.50,1000.50,'[]','2096-02-04',$3,now())`,
-          [invoice, key, paidAt]
+           VALUES ($1,$2,$1,$3::"PlatformInvoiceStatus",'USD',1000.50,1000.50,'[]','2096-02-04',$4,now())`,
+          [invoice, key, manual ? 'ISSUED' : 'PAID', manual ? null : paidAt]
         );
         if (label !== 'manual-no-mismatch') {
           await db.query(
@@ -75,21 +81,6 @@ test.beforeAll(async () => {
             `INSERT INTO platform_payments (id,"organizationId","invoiceId",status,amount,currency,"updatedAt")
              VALUES ($1,$2,$3,'SUCCEEDED',1000.50,'USD',now())`,
             [`${invoice}-usd`, key, invoice]
-          );
-        }
-        if (label === 'manual' || label === 'manual-no-mismatch') {
-          await db.query(
-            `INSERT INTO platform_audit_logs (id,"organizationId","actorPlatformUserId",action,
-               "targetType","targetId","after",reason)
-             VALUES ($1,$2,$3,'commercial.invoice.status','PlatformInvoice',$4,$5::jsonb,$6)`,
-            [
-              `${invoice}-recorded`,
-              key,
-              'synthetic-private-recorder',
-              invoice,
-              JSON.stringify({ id: invoice, organizationId: key, status: 'PAID', paidAt }),
-              'Synthetic private review reason',
-            ]
           );
         }
       }
@@ -128,7 +119,31 @@ test('current billing and Audit readers see a read-only review with no ledger ch
   baseURL,
 }, testInfo) => {
   test.setTimeout(120_000);
+  await loginPlatformRequest(page.request, identities.FINANCE);
+  for (const label of ['manual', 'manual-no-mismatch']) {
+    const status = await page.request.post('/api/platform/control', {
+      headers: platformMutationHeaders,
+      data: {
+        action: 'commercial.invoice.status',
+        payload: { id: number(label), status: 'PAID', reason: manualReason },
+      },
+    });
+    await expect(status).toBeOK();
+  }
   const original = await snapshot();
+  expect(original.audit).toEqual(
+    expect.arrayContaining(
+      ['manual', 'manual-no-mismatch'].map((label) =>
+        expect.objectContaining({
+          action: 'commercial.invoice.status',
+          targetId: number(label),
+          actorPlatformUserId: number('finance'),
+          reason: manualReason,
+          success: true,
+        })
+      )
+    )
+  );
   const errors: string[] = [];
   const mutations: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -141,7 +156,6 @@ test('current billing and Audit readers see a read-only review with no ledger ch
     }
   });
 
-  await loginPlatformRequest(page.request, identities.FINANCE);
   await page.goto('/platform/commercial');
   await page.getByRole('link', { name: 'Review historical Paid invoices' }).click();
   await expect(page).toHaveURL(new RegExp(`${path}$`));
@@ -157,6 +171,8 @@ test('current billing and Audit readers see a read-only review with no ledger ch
     region.getByRole('row', { name: new RegExp(number('manual-no-mismatch')) })
   ).toHaveCount(0);
   await expect(region.getByRole('columnheader', { name: 'Audit evidence' })).toHaveCount(0);
+  await expect(page.getByText(manualReason, { exact: false })).toHaveCount(0);
+  await expect(region.getByText(number('finance'), { exact: false })).toHaveCount(0);
   await expect(page.locator('main form')).toHaveCount(0);
 
   for (const width of [375, 768, 1024, 1440]) {
@@ -192,6 +208,26 @@ test('current billing and Audit readers see a read-only review with no ledger ch
   await expect(page.getByRole('main').getByRole('alert')).toHaveText(
     'This link does not identify a valid batch of Paid invoices.'
   );
+  await page.goto('/platform/audit');
+  await expect(page).toHaveURL(/\/platform\/organizations(?:\/|$)/);
+
+  const sales = await browser.newContext({ baseURL });
+  try {
+    await loginPlatformRequest(sales.request, identities.SALES);
+    const salesPage = await sales.newPage();
+    await salesPage.goto(path);
+    const salesReview = salesPage.getByRole('region', { name: 'Recorded settlement mismatches' });
+    await expect(
+      salesReview.getByRole('row', { name: new RegExp(`${number('manual')} `) })
+    ).toBeVisible();
+    await expect(salesReview.getByRole('columnheader', { name: 'Audit evidence' })).toHaveCount(0);
+    await expect(salesPage.getByText(manualReason, { exact: false })).toHaveCount(0);
+    await expect(salesReview.getByText(number('finance'), { exact: false })).toHaveCount(0);
+    await salesPage.goto('/platform/audit');
+    await expect(salesPage).toHaveURL(/\/platform\/organizations(?:\/|$)/);
+  } finally {
+    await sales.close();
+  }
 
   const auditor = await browser.newContext({ baseURL });
   try {
@@ -205,8 +241,11 @@ test('current billing and Audit readers see a read-only review with no ledger ch
       auditPage.getByRole('row', { name: new RegExp(number('mismatch')) })
     ).toContainText('Manual Paid not established');
     await expect(auditPage.getByText(/not who approved it/)).toBeVisible();
+    await expect(auditPage.getByText(manualReason, { exact: false })).toHaveCount(0);
     await expect(
-      auditPage.getByText(/synthetic-private-recorder|Synthetic private review reason/)
+      auditPage
+        .getByRole('region', { name: 'Recorded settlement mismatches' })
+        .getByText(number('finance'), { exact: false })
     ).toHaveCount(0);
   } finally {
     await auditor.close();
