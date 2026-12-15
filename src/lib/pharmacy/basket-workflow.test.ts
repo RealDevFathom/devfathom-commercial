@@ -424,10 +424,11 @@ describe('reviewBasketInsight', () => {
 
   it.each([
     { scheduledAt: undefined, createdAt: now },
+    { scheduledAt: now, createdAt: now },
     { scheduledAt: new Date(+now - 1), createdAt: now },
     { scheduledAt: approve.scheduledAt, createdAt: new Date(+now - 7 * day - 1) },
   ])(
-    'refuses missing or past schedules and stale proposals (%j)',
+    'refuses missing schedules, schedules at or before review, and stale proposals (%j)',
     async ({ scheduledAt, createdAt }) => {
       const { db, mock } = reviewDatabase({ ...insight, createdAt });
       await expect(
@@ -589,21 +590,5 @@ describe('reviewBasketInsight', () => {
       scheduledAt: approve.scheduledAt.toISOString(),
     });
     expect(values[8]).toBe('draft');
-  });
-
-  // The message promises a future schedule, but the strict less-than check accepts equality.
-  it.fails('requires a schedule strictly after the review instant', async () => {
-    const { db } = reviewDatabase();
-    verify.mockResolvedValueOnce('PIN');
-    template.mockResolvedValueOnce({
-      id: 'template',
-    } as Awaited<ReturnType<typeof approveMarketingTemplate>>);
-    draft.mockResolvedValueOnce({
-      id: 'draft',
-      name: 'Basket bundle retail offer',
-    } as Awaited<ReturnType<typeof createMarketingDraft>>);
-    await expect(
-      reviewBasketInsight(db, scope, { ...approve, scheduledAt: now }, now)
-    ).rejects.toThrow('Provide a future schedule');
   });
 });

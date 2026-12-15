@@ -923,6 +923,12 @@ function failDayEndHour(error: unknown): never {
   if (error instanceof PharmacyDayEndHourError) {
     if (error.reason === 'BRANCH_NOT_FOUND')
       throw new TRPCError({ code: 'NOT_FOUND', message: 'Choose an active branch.' });
+    if (error.reason === 'LATER_CHANGE_SCHEDULED')
+      throw new TRPCError({
+        code: 'CONFLICT',
+        message:
+          'This branch already has a closing time scheduled for a later business day. You can’t insert an earlier change.',
+      });
     throw new TRPCError({
       code: 'CONFLICT',
       message: 'This setting changed while you were editing it. Reload and try again.',

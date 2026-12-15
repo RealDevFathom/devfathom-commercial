@@ -28,7 +28,9 @@ export const pharmacyDayEndHourSchema = z
   .max(PHARMACY_MAX_DAY_END_HOUR);
 
 export class PharmacyDayEndHourError extends Error {
-  constructor(readonly reason: 'BRANCH_NOT_FOUND' | 'REVISION_CONFLICT') {
+  constructor(
+    readonly reason: 'BRANCH_NOT_FOUND' | 'REVISION_CONFLICT' | 'LATER_CHANGE_SCHEDULED'
+  ) {
     super(reason);
     this.name = 'PharmacyDayEndHourError';
   }
@@ -68,7 +70,8 @@ function readState(branch: { businessDayEndsAtHistory: unknown }, timeZone: stri
   // Every change still ahead, as the first business day that ends at its hour: changes for the
   // same day collapse to the last one made, and one that keeps the hour is not a change.
   const ahead: { fromBusinessDay: string; hour: number }[] = [];
-  for (const change of pharmacyDayEndSchedule(branch.businessDayEndsAtHistory)) {
+  const schedule = pharmacyDayEndSchedule(branch.businessDayEndsAtHistory);
+  for (const change of schedule) {
     if (change.from <= nextBusinessDay) continue;
     const fromBusinessDay = shiftPharmacyDay(change.from, -1);
     const last = ahead.at(-1);
@@ -85,6 +88,7 @@ function readState(branch: { businessDayEndsAtHistory: unknown }, timeZone: stri
     currentBusinessDay,
     nextBusinessDay,
     nextChangeDay,
+    lastChangeDay: schedule.at(-1)?.from,
     today,
     scheduled,
     pending,
@@ -165,6 +169,9 @@ export async function savePharmacyDayEndHour(
       fromBusinessDay: null,
       revision: input.revision,
     };
+  // The history is append-only and date ordered, including entries that kept the same hour.
+  if (state.lastChangeDay && state.lastChangeDay > state.nextChangeDay)
+    throw new PharmacyDayEndHourError('LATER_CHANGE_SCHEDULED');
   const stored = Array.isArray(branch.businessDayEndsAtHistory)
     ? (branch.businessDayEndsAtHistory as Prisma.JsonArray)
     : [];

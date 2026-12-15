@@ -176,27 +176,42 @@ describe.skipIf(!testUrl)('business-day settings with restricted PostgreSQL acce
     );
   });
 
-  // A valid later entry makes save append an earlier date, which PostgreSQL rejects as out of order.
-  it.fails('can set tomorrow’s closing hour before an existing later change', async () => {
+  it('refuses to insert an earlier closing hour and preserves the later change', async () => {
     const now = new Date();
-    const tomorrow = shiftPharmacyDay(now.toISOString().slice(0, 10), 1);
-    const result = await tenancy.withTenantDb(
+    await tenancy.withTenantDb(
       organizationId,
       async (db) => {
         const before = await settings.readPharmacyDayEndHourSetting(db, preScheduled, now);
         expect(before.pendingChanges).toEqual([
           { fromBusinessDay: shiftPharmacyDay(future, -1), hour: 5 },
         ]);
-        return settings.savePharmacyDayEndHour(
-          db,
-          preScheduled,
-          { revision: before.revision, dayEndsAtHour: 6 },
-          actor,
-          now
-        );
+        const save = (dayEndsAtHour: number) =>
+          settings.savePharmacyDayEndHour(
+            db,
+            preScheduled,
+            { revision: before.revision, dayEndsAtHour },
+            actor,
+            now
+          );
+        await expect(save(before.scheduledHour)).resolves.toMatchObject({
+          revision: before.revision,
+          fromBusinessDay: null,
+        });
+        await expect(save(6)).rejects.toMatchObject({ reason: 'LATER_CHANGE_SCHEDULED' });
+        await expect(
+          settings.readPharmacyDayEndHourSetting(db, preScheduled, now)
+        ).resolves.toEqual(before);
+        await expect(
+          db.auditLog.count({
+            where: {
+              organizationId,
+              action: settings.PHARMACY_DAY_END_HOUR_SET_ACTION,
+              targetId: preScheduled.branchId,
+            },
+          })
+        ).resolves.toBe(0);
       },
       { userId: actorId }
     );
-    expect(result).toMatchObject({ dayEndsAtHour: 6, fromBusinessDay: tomorrow, revision: 1 });
   });
 });

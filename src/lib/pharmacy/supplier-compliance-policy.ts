@@ -442,13 +442,20 @@ export type SupplierCompliancePolicyChange = {
   changedAt: Date;
 };
 
+const DEFAULT_SUPPLIER_AUDIT_LIMIT = 50;
+
+function supplierAuditLimit(limit = DEFAULT_SUPPLIER_AUDIT_LIMIT) {
+  const take = Math.trunc(limit);
+  return Number.isNaN(take) ? DEFAULT_SUPPLIER_AUDIT_LIMIT : Math.min(Math.max(take, 1), 200);
+}
+
 /** The supplier-policy audit trail, newest first. The prescription rows are not read. */
 export async function readSupplierCompliancePolicyHistory(
   db: ScopedDb,
   organizationId: string,
-  limit = 50
+  limit?: number
 ): Promise<SupplierCompliancePolicyChange[]> {
-  const take = Math.min(Math.max(Math.trunc(limit), 1), 200);
+  const take = supplierAuditLimit(limit);
   return db.$queryRaw<SupplierCompliancePolicyChange[]>(Prisma.sql`
     SELECT "id", "oldValue", "newValue", "policyVersion", "acknowledgement",
            "actorUserId", "changedAt"
@@ -484,9 +491,9 @@ export async function readSupplierComplianceSkips(
     /** When set, only evidence of orders or receipts at these branches is read. */
     branchIds?: readonly string[];
   },
-  limit = 50
+  limit?: number
 ): Promise<SupplierComplianceSkipRecord[]> {
-  const take = Math.min(Math.max(Math.trunc(limit), 1), 200);
+  const take = supplierAuditLimit(limit);
   const conditions = [Prisma.sql`"organizationId" = ${organizationId}`];
   if (filter.supplierId) conditions.push(Prisma.sql`"supplierId" = ${filter.supplierId}`);
   if (filter.purchaseOrderId) {

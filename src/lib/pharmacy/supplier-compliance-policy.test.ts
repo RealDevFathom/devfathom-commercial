@@ -514,19 +514,17 @@ describe('policy audit readers', () => {
     }
   );
 
-  // The exported readers use numeric clamping, but the current clamp passes NaN through to SQL.
-  // The router validates its inputs before calling these readers.
-  it.fails.each([
+  it.each([
     [
       'history',
       (db: ScopedDb) => readSupplierCompliancePolicyHistory(db, scope.organizationId, NaN),
     ],
     ['skips', (db: ScopedDb) => readSupplierComplianceSkips(db, scope.organizationId, {}, NaN)],
-  ] as const)('keeps a nonnumeric limit from reaching the %s SQL', async (_case, read) => {
+  ] as const)('uses the default limit for NaN in the %s query', async (_case, read) => {
     const { db, query } = fixture();
     query.mockResolvedValue([]);
     await read(db);
-    expect(Number.isSafeInteger(query.mock.calls[0]?.[0].values.at(-1))).toBe(true);
+    expect(query.mock.calls[0]?.[0].values.at(-1)).toBe(50);
   });
 
   it('intersects optional filters and binds the receipt fallback to the same business', async () => {
