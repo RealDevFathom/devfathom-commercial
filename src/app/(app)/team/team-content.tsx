@@ -30,6 +30,7 @@ import { inviteCopyForVertical } from '@/lib/team/invite-copy';
 import { trpc } from '@/lib/trpc';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@/server/routers/_app';
+import { enumLabel } from '@/lib/enum-label';
 import { cn } from '@/lib/utils';
 import { MemberAccessButton } from './member-access-panel';
 import { ConvertedBranchAccessNotice } from './converted-branch-access-notice';
@@ -172,7 +173,7 @@ export function TeamContent() {
                     : 'text-muted-foreground hover:bg-secondary hover:text-foreground'
                 )}
               >
-                {d.charAt(0) + d.slice(1).toLowerCase()}
+                {enumLabel(d)}
               </button>
             ))}
           </div>
@@ -365,7 +366,7 @@ const TeamMemberCard = memo(function TeamMemberCard({ member }: { member: TeamMe
                     departmentColors[member.department]
                   )}
                 >
-                  {member.department.charAt(0) + member.department.slice(1).toLowerCase()}
+                  {enumLabel(member.department)}
                 </span>
                 {member.role === 'ADMIN' && (
                   <span className="rounded-md bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">

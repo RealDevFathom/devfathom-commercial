@@ -56,6 +56,7 @@ import { isModuleGranted } from '@/lib/module-catalog';
 import { trpc } from '@/lib/trpc';
 import { inviteCopyForVertical } from '@/lib/team/invite-copy';
 import { useBreadcrumbLabel } from '@/lib/breadcrumb-store';
+import { enumLabel } from '@/lib/enum-label';
 import { cn } from '@/lib/utils';
 import { MemberAccessPanel } from '../member-access-panel';
 import { MemberLeaveHistory } from './member-leave-history';
@@ -378,7 +379,7 @@ export function MemberDetailContent({ memberId }: { memberId: string }) {
                   Department
                 </p>
                 <p className="text-sm font-medium text-foreground">
-                  {member.department.charAt(0) + member.department.slice(1).toLowerCase()}
+                  {enumLabel(member.department)}
                 </p>
               </div>
               <div>
@@ -678,7 +679,7 @@ function EditMemberForm({
   if (!departmentOptions.some((item) => item.key === member.department))
     departmentOptions.unshift({
       key: member.department,
-      name: member.department.charAt(0) + member.department.slice(1).toLowerCase(),
+      name: enumLabel(member.department),
     });
 
   const updateMember = trpc.team.adminUpdateMember.useMutation({
