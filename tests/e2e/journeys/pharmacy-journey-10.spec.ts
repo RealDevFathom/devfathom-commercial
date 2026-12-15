@@ -108,7 +108,8 @@ async function payCash(page: Page, quantity: number, mobile: boolean) {
   const number = Number((await receipt.getAttribute('aria-label'))!.match(/^Receipt (\d+)/)![1]);
   await dialog.getByRole('button', { name: /^Close/ }).click();
   if (mobile) await paymentEntry.getByRole('button', { name: 'Bill', exact: true }).click();
-  await expect(page.getByText(`Paid · receipt ${number}`, { exact: true })).toBeVisible();
+  const billTotal = page.getByLabel('Bill total', { exact: true });
+  await expect(billTotal.getByText(`Paid · receipt ${number}`, { exact: true })).toBeVisible();
   return number;
 }
 
@@ -342,7 +343,12 @@ test('pharmacist posts two controlled cash sales to one branch register', async 
         expect(audit.at(-1)).toMatchObject({ outcome: 'SUCCESS' });
         await expectRegister(registerPage, isMobile, entries);
 
-        if (quantity === 1) await page.getByRole('button', { name: 'Start next bill' }).click();
+        if (quantity === 1) {
+          await page
+            .getByLabel('Bill total', { exact: true })
+            .getByRole('button', { name: 'Start next bill', exact: true })
+            .click();
+        }
       });
     }
     expect(await registerSerial(db, otherBranch.id)).toBe(0);
