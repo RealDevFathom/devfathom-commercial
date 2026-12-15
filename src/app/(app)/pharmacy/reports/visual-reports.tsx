@@ -27,6 +27,11 @@ import {
   type ReportPreset,
 } from '@/lib/pharmacy/visual-report-period';
 import { shiftPharmacyDay } from '@/lib/pharmacy/business-day';
+import {
+  MAX_PHARMACY_REPORT_DAYS,
+  operationalReportsHref,
+} from '@/lib/pharmacy/operational-reports-href';
+import { VisualReportHeader } from './visual-report-header';
 import { VisualReportTable } from './visual-report-table';
 
 type Filters = { preset: ReportPreset; custom?: ReportPeriod; branchId?: string };
@@ -206,6 +211,18 @@ function PaymentStat({
     />
   );
 }
+type PanelProps = {
+  chart: ChartId;
+  filters: Filters;
+  currency: string | null;
+  select: (v: Drill) => void;
+};
+
+function SecondaryChart(props: PanelProps) {
+  const current = useChart(props.chart, props.filters);
+  return <ChartPanel {...props} current={current} main={false} compare={false} />;
+}
+
 function ChartPanel({
   chart,
   filters,
@@ -213,16 +230,13 @@ function ChartPanel({
   currency,
   main,
   select,
-}: {
-  chart: ChartId;
-  filters: Filters;
+  current,
+}: PanelProps & {
   compare: boolean;
-  currency: string | null;
   main: boolean;
-  select: (v: Drill) => void;
+  current: ReturnType<typeof useChart>;
 }) {
-  const current = useChart(chart, filters),
-    prior = useChart(chart, filters, true, compare && main);
+  const prior = useChart(chart, filters, true, compare && main);
   const currencies = current.data?.postedCurrencies ?? [];
   const priorCurrencies = prior.data?.postedCurrencies ?? [];
   const differentCurrency =
@@ -541,7 +555,7 @@ export function VisualReports({
   access = {},
 }: {
   access?: Partial<Record<ReportName, boolean>>;
-  branches: { id: string; name: string }[];
+  branches: { id: string; name: string; today?: string }[];
   initialBranch?: string;
   initialPeriod?: ReportPeriod;
   today: string;
@@ -561,12 +575,28 @@ export function VisualReports({
     ...(branch ? { branchId: branch } : {}),
   };
   let error = '';
+  let period: ReportPeriod | undefined;
   try {
-    reportPeriod(preset, today, custom);
+    // Until the chart resolves, use the business dates of the selected branches
+    // at page load. Branches with different closing hours can span two dates.
+    const days = branches
+      .filter((item) => !branch || item.id === branch)
+      .map((item) => item.today ?? today)
+      .sort();
+    const first = reportPeriod(preset, days[0] ?? today, custom);
+    const last = reportPeriod(preset, days.at(-1) ?? today, custom);
+    period = { from: first.from, to: last.to };
   } catch (e) {
     error = (e as Error).message;
   }
   const charts = REPORT_CHARTS[report];
+  const current = useChart(charts[0], filters, false, !error);
+  // A preset can cross a business-day boundary after the page was opened.
+  if (period && preset !== 'custom' && current.data && !current.isPlaceholderData)
+    period = current.data.period;
+  const tooLong =
+    period &&
+    Date.parse(period.to) - Date.parse(period.from) >= MAX_PHARMACY_REPORT_DAYS * 86_400_000;
   const origin = useRef<HTMLElement | null>(null);
   function closeDetails() {
     setSelection(null);
@@ -578,7 +608,7 @@ export function VisualReports({
     requestAnimationFrame(() => document.getElementById('visual-report-details')?.focus());
   }
   const branchLabel = branches.find((b) => b.id === branch)?.name ?? 'All available branches';
-  return (
+  const content = (
     <div className="min-w-0 space-y-5" data-report-print>
       <div className="space-y-4 print:hidden">
         <nav aria-label="Visual reports" className="flex flex-wrap gap-2">
@@ -660,6 +690,7 @@ export function VisualReports({
           <div className="space-y-5 print:hidden">
             <ChartPanel
               chart={charts[0]}
+              current={current}
               filters={filters}
               compare={compare}
               currency={currency}
@@ -668,13 +699,11 @@ export function VisualReports({
             />
             <div className="grid min-w-0 gap-4 lg:grid-cols-2">
               {charts.slice(1).map((chart) => (
-                <ChartPanel
+                <SecondaryChart
                   key={chart}
                   chart={chart}
                   filters={filters}
-                  compare={false}
                   currency={currency}
-                  main={false}
                   select={select}
                 />
               ))}
@@ -719,5 +748,18 @@ export function VisualReports({
         </>
       )}
     </div>
+  );
+  return (
+    <>
+      <VisualReportHeader
+        href={period && !tooLong ? operationalReportsHref({ branch, ...period }) : undefined}
+        reason={
+          tooLong
+            ? `Choose a period of ${MAX_PHARMACY_REPORT_DAYS} days or less to open operational reports.`
+            : error
+        }
+      />
+      {content}
+    </>
   );
 }

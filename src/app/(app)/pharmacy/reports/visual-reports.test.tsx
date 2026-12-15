@@ -1,3 +1,4 @@
+import { selectFieldControl } from '@/lib/testing/select-field';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 const read = vi.hoisted(() => vi.fn());
@@ -178,4 +179,96 @@ it('labels the source and date range for imported sales and leaves missing days 
   const figure = screen.getByRole('figure', { name: 'Imported sales and refunds by day' });
   fireEvent.click(within(figure).getByText('Chart values and details'));
   expect(within(figure).getAllByText('Unavailable').length).toBeGreaterThan(0);
+});
+
+const operations = () => screen.getByRole('link', { name: 'Operational reports' });
+const choose = (name: string, value: string) =>
+  fireEvent.change(selectFieldControl(screen.getByRole('combobox', { name })), {
+    target: { value },
+  });
+
+it('links the active branch and preset dates, including mixed closing days and clearing the branch', () => {
+  read.mockReturnValue({ data: undefined, isError: false });
+  render(
+    <VisualReports
+      initialReport="Sales"
+      today="2026-12-01"
+      currency="PKR"
+      branches={[
+        { id: 'early', name: 'Early', today: '2026-12-01' },
+        { id: 'late & west', name: 'Late', today: '2026-11-30' },
+      ]}
+    />
+  );
+  const path = '/pharmacy/reports/operations?';
+  expect(operations()).toHaveAttribute('href', path + 'from=2026-11-01&to=2026-12-01');
+  choose('Branch', 'late & west');
+  expect(operations()).toHaveAttribute(
+    'href',
+    path + 'branch=late+%26+west&from=2026-11-01&to=2026-11-30'
+  );
+  choose('Period', 'today');
+  expect(operations()).toHaveAttribute(
+    'href',
+    path + 'branch=late+%26+west&from=2026-11-30&to=2026-11-30'
+  );
+  choose('Branch', '');
+  expect(operations()).toHaveAttribute('href', path + 'from=2026-11-30&to=2026-12-01');
+});
+
+it('uses the current chart business dates after a cutoff, never comparison dates', () => {
+  read.mockImplementation(({ previous }) => ({
+    data: {
+      rows: [],
+      period: previous
+        ? { from: '2026-11-30', to: '2026-11-30' }
+        : { from: '2026-12-01', to: '2026-12-01' },
+    },
+  }));
+  render(
+    <VisualReports
+      initialReport="Sales"
+      today="2026-11-30"
+      currency="PKR"
+      branches={[{ id: 'east', name: 'East' }]}
+      initialBranch="east"
+    />
+  );
+  expect(operations()).toHaveAttribute(
+    'href',
+    '/pharmacy/reports/operations?branch=east&from=2026-12-01&to=2026-12-01'
+  );
+});
+
+it('carries both edited dates through 90 inclusive days, and prevents invalid or over-limit navigation', () => {
+  read.mockReturnValue({ data: undefined, isError: false });
+  render(
+    <VisualReports
+      initialReport="Sales"
+      today="2026-12-01"
+      currency="PKR"
+      branches={[{ id: 'east', name: 'East' }]}
+      initialBranch="east"
+      initialPeriod={{ from: '2026-01-02', to: '2026-01-15' }}
+    />
+  );
+  const setDate = (label: string, value: string) =>
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  setDate('From', '2026-01-01');
+  setDate('To', '2026-03-31');
+  expect(operations()).toHaveAttribute(
+    'href',
+    '/pharmacy/reports/operations?branch=east&from=2026-01-01&to=2026-03-31'
+  );
+  setDate('To', '2026-04-01');
+  expect(screen.queryByRole('link', { name: 'Operational reports' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Operational reports' })).toBeDisabled();
+  expect(screen.getByText(/90 days or less/)).toBeVisible();
+  setDate('To', '');
+  expect(screen.queryByRole('link', { name: 'Operational reports' })).not.toBeInTheDocument();
+  choose('Period', 'lastMonth');
+  expect(operations()).toHaveAttribute(
+    'href',
+    '/pharmacy/reports/operations?branch=east&from=2026-11-01&to=2026-11-30'
+  );
 });

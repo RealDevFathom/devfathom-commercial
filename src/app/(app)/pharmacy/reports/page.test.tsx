@@ -102,8 +102,10 @@ vi.mock('@/server/routers/pharmacy-sales', () => ({
     }),
   },
 }));
-// The installed Next Vitest guide excludes async RSC rendering; this case covers sibling reports.
-vi.mock('./visual-reports', () => ({ VisualReports: () => null }));
+// Render the real visual header while its independent chart requests are pending.
+vi.mock('@/lib/trpc', () => ({
+  trpc: { pharmacyReports: { visualChart: { useQuery: () => ({ data: undefined }) } } },
+}));
 vi.mock('./daily-work-pack', () => ({
   DailyWorkPack: () => null,
   DailyWorkPackLoading: () => null,
@@ -1024,4 +1026,11 @@ it('keeps the branch and period when opening Operational reports from the visual
     'href',
     '/pharmacy/reports/operations?branch=b1&from=2026-11-23&to=2026-11-24'
   );
+});
+
+it('does not load visual controls for an unavailable branch', async () => {
+  const { default: Entry } = await import('./page');
+  render(await Entry({ searchParams: Promise.resolve({ branch: 'unassigned' }) }));
+  expect(screen.getByText('Branch unavailable')).toBeVisible();
+  expect(screen.queryByRole('navigation', { name: 'Visual reports' })).not.toBeInTheDocument();
 });

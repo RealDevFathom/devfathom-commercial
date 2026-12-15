@@ -298,6 +298,13 @@ test('owner uses the keyboard to compare this month with the preceding equal-len
   const caption = await main.getByText(/^Completed sales after discounts · /).innerText();
   const range = caption.match(/· (\d{4}-\d{2}-01)(?: to (\d{4}-\d{2}-\d{2}))?\.$/);
   if (!range) throw new Error('Missing month-to-date sales period: ' + caption);
+  const monthlyLink = main.getByRole('link', { name: 'Operational reports', exact: true });
+  const monthlyTarget = new URL(
+    await monthlyLink.evaluate((node) => (node as HTMLAnchorElement).href)
+  );
+  expect(monthlyTarget.pathname).toBe(root + '/operations');
+  expect(monthlyTarget.searchParams.get('from')).toBe(range[1]);
+  expect(monthlyTarget.searchParams.get('to')).toBe(range[2] ?? range[1]);
   const start = Date.parse(range[1]);
   const end = Date.parse(range[2] ?? range[1]);
   const day = 86_400_000;
@@ -324,9 +331,8 @@ test('owner identifies Reports & Insights and opens Compare branches for the sel
 }) => {
   await page.context().addCookies(ownerCookies);
   const errors = observeErrors(page);
-  const dates = { from: '2026-09-01', to: '2026-09-03' };
-  const period = new URLSearchParams(dates);
-  await page.goto(root + '?' + period);
+  const initial = { branch: PHARMACY_E2E.branchId, from: '2026-09-01', to: '2026-09-03' };
+  await page.goto(root + '?' + new URLSearchParams(initial));
   await expectVisualSales(page);
   const main = page.getByRole('main');
   await expect(main.getByRole('heading', { level: 1, name: 'Reports', exact: true })).toBeVisible();
@@ -337,16 +343,37 @@ test('owner identifies Reports & Insights and opens Compare branches for the sel
   await expect(reports).toHaveAttribute('href', root);
   await expect(reports).toHaveAttribute('aria-current', 'page');
   if (await group.isVisible()) await reports.press('Escape');
-  await expect(main.getByLabel('From', { exact: true })).toHaveValue(dates.from);
-  await expect(main.getByLabel('To', { exact: true })).toHaveValue(dates.to);
   const operations = main.getByRole('link', { name: 'Operational reports', exact: true });
-  const operationsTarget = root + '/operations?' + period;
+  const branch = main.getByRole('combobox', { name: 'Branch', exact: true });
+  await expect(branch).toContainText(PHARMACY_E2E.branchName);
+  await expect(operations).toHaveAttribute(
+    'href',
+    root + '/operations?' + new URLSearchParams(initial)
+  );
+
+  // Clear the initial branch and edit the dates without reloading the visual report.
+  await branch.press('Enter');
+  await page.getByRole('option', { name: 'All available branches', exact: true }).click();
+  await expectVisualSales(page);
+  const dates = { from: '2026-09-02', to: initial.to };
+  const period = new URLSearchParams(dates);
+  await main.getByLabel('From', { exact: true }).fill(dates.from);
+  await expect(operations).toHaveAttribute('href', root + '/operations?' + period);
+  await expectVisualSales(page);
+  await branch.press('Enter');
+  await page.getByRole('option', { name: PHARMACY_E2E.branchName, exact: true }).click();
+  await expectVisualSales(page);
+  const operationsTarget =
+    root + '/operations?' + new URLSearchParams({ branch: initial.branch, ...dates });
   await expect(operations).toHaveAttribute('href', operationsTarget);
   await operations.focus();
   await page.waitForLoadState('networkidle', { timeout: 15_000 });
   await operations.press('Enter');
   await expect(page).toHaveURL(operationsTarget);
   await expect(main.getByRole('heading', { name: screens[1].ready, exact: true })).toBeVisible();
+  await expect(main.locator('[data-report-filters] select[name="branch"]')).toHaveValue(
+    initial.branch
+  );
   const dateField = (name: string) => main.locator(`input[type="date"][name="${name}"]`);
   await expect(dateField('from')).toHaveValue(dates.from);
   await expect(dateField('to')).toHaveValue(dates.to);

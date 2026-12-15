@@ -48,6 +48,7 @@ import { ObservedDemand } from './observed-demand';
 import { plainReportPermission, plainReportSource } from '@/lib/pharmacy/report-labels';
 import { StaffingSuggestions } from './staffing-suggestions';
 import { ReportCsvButton } from './report-csv-button';
+import { VisualReportHeader } from './visual-report-header';
 import { VisualReports } from './visual-reports';
 import { ReportPrintButton } from './report-print-button';
 import { DEFAULT_STAFFING_CONFIG } from '@/lib/pharmacy/staffing-suggestions';
@@ -211,7 +212,8 @@ export default async function PharmacyReportsPage({
       .map((item) => item.businessDayEndsAtHistory)
   );
   const clock = { timeZone, dayEnd: sharedDayEnd.dayEnd };
-  const today = pharmacyBusinessDay(clock);
+  const loadedAt = new Date();
+  const today = pharmacyBusinessDay(clock, loadedAt);
   const selectedReport = value(query.section);
   const visual =
     query.view !== 'operations' &&
@@ -235,21 +237,14 @@ export default async function PharmacyReportsPage({
       query.from || query.to
         ? { from: value(query.from) ?? today, to: value(query.to) ?? today }
         : undefined;
+    const invalidBranch =
+      Array.isArray(query.branch) ||
+      (branch && !branchResult.branches.some((item) => item.id === branch));
+    const unavailable =
+      !catalog.permissions.financial || !branchResult.branches.length || invalidBranch;
     return (
       <div className="min-w-0 space-y-6">
-        <PageHeader
-          eyebrow={screenCopy.reports.pharmacyOperations}
-          heading={screenCopy.reports.reports}
-          description="Explore activity and compare periods across your branches."
-          actions={
-            <Link
-              className={buttonVariants({ variant: 'outline' })}
-              href={operationalReportsHref(query)}
-            >
-              Operational reports
-            </Link>
-          }
-        />
+        {unavailable && <VisualReportHeader href={operationalReportsHref(query)} />}
         {!catalog.permissions.financial ? (
           <ReportNotice
             title="Financial reports unavailable"
@@ -260,13 +255,14 @@ export default async function PharmacyReportsPage({
             title="No branches available"
             detail="Reports appear when an active branch is available to you."
           />
-        ) : branch && !branchResult.branches.some((item) => item.id === branch) ? (
+        ) : invalidBranch ? (
           <ReportNotice
             title="Branch unavailable"
             detail="Choose an available branch from Reports."
           />
         ) : (
           <VisualReports
+            key={JSON.stringify([branch, initialPeriod, selectedReport])}
             access={{
               ...catalog.visualModules,
               'Imported history': Boolean(
@@ -278,7 +274,11 @@ export default async function PharmacyReportsPage({
                 )
               ),
             }}
-            branches={branchResult.branches.map(({ id, name }) => ({ id, name }))}
+            branches={branchResult.branches.map(({ id, name, businessDayEndsAtHistory }) => ({
+              id,
+              name,
+              today: pharmacyBusinessDay({ timeZone, dayEnd: businessDayEndsAtHistory }, loadedAt),
+            }))}
             initialBranch={branch}
             initialPeriod={initialPeriod}
             currency={currency}

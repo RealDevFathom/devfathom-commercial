@@ -1,3 +1,5 @@
+export const MAX_PHARMACY_REPORT_DAYS = 90;
+
 /** Carry the selected report filters when navigating back to the operational workspace. */
 export function operationalReportsHref(filters: {
   branch?: unknown;

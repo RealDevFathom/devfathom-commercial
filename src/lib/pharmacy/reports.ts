@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { MAX_PHARMACY_REPORT_DAYS } from './operational-reports-href';
 import { dashboardLedgerBalances } from './financial-statements';
 import { Prisma } from '@/generated/prisma/client';
 import {
@@ -25,7 +26,7 @@ const PREPAID_ALLOCATION_TIER_DISCOUNT = Prisma.sql`COALESCE((l."tierAllocationD
 const LINE_ALLOCATION_DISCOUNT = Prisma.sql`COALESCE((l."lineAllocationDiscounts" ->> a."id")::int, 0)`;
 const BILL_ALLOCATION_DISCOUNT = Prisma.sql`COALESCE((l."billAllocationDiscounts" ->> a."id")::int, 0)`;
 
-export const MAX_PHARMACY_REPORT_DAYS = 90;
+export { MAX_PHARMACY_REPORT_DAYS };
 export const MAX_PHARMACY_REPORT_BRANCHES = 100;
 
 export type PharmacyReportFilters = {
