@@ -565,7 +565,15 @@ export function CounterCartPanel({
                             />
                             <span>{alert.message}</span>
                           </div>
-                          {alert.remedy ? <p className="mt-1">{alert.remedy}</p> : null}
+                          {alert.remedy ? (
+                            <p
+                              className={
+                                alert.severity === 'SAFETY_BLOCK' ? 'mt-1 text-text-body' : 'mt-1'
+                              }
+                            >
+                              {alert.remedy}
+                            </p>
+                          ) : null}
                         </div>
                       ))}
                     </div>
