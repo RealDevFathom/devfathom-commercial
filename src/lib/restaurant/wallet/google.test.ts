@@ -225,7 +225,15 @@ describe('branded tenant class', () => {
     });
     expect(built).toEqual({
       id: `${ISSUER_ID}.${CLASS_SUFFIX}`,
+      classTemplateInfo: {
+        cardBarcodeSectionDetails: {
+          firstBottomDetail: {
+            fieldSelector: { fields: [{ fieldPath: "class.textModulesData['attribution']" }] },
+          },
+        },
+      },
       issuerName: 'DevFathom',
+      textModulesData: [{ id: 'attribution', body: 'Powered by DevFathom' }],
       programName: 'Chai House Rewards',
       reviewStatus: 'UNDER_REVIEW',
       programLogo: {

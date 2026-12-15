@@ -121,6 +121,9 @@ describe('assistant API scope', () => {
     await POST(request({ messages: [user] }));
     const system = mocks.stream.mock.calls[0][0].system as string;
     expect(system).toContain('workspace’s language is Urdu');
+    expect(mocks.stream.mock.calls[0][0].tools.listChannels.description).toContain(
+      'in Urdu script'
+    );
     expect(system).toContain('explicitly asks for another language');
   });
 

@@ -250,6 +250,15 @@ describe.skipIf(!url)('recorded moments on disposable PostgreSQL, synthetic reco
     await post({ source: 'audit', id: audit, cameraId: counter });
     expect((await views()).filter((view) => view.actorId === owner)).toHaveLength(2);
   });
+  it('hides playback branches from a support session acting as the owner', async () => {
+    const request = () => route.GET(new Request(endpoint + '?source=audit'));
+    expect(await (await request()).json()).toEqual({
+      branches: expect.arrayContaining([branchId]),
+    });
+    mocks.actor.mockResolvedValueOnce({ ...as(owner), support: {} });
+    expect(await (await request()).json()).toEqual({ branches: [] });
+    expect(mocks.recordings).not.toHaveBeenCalled();
+  });
   it('denies unregistered cameras, arbitrary times, demo, support, cross-tenant and missing module', async () => {
     expect((await post({ source: 'audit', id: audit, cameraId: randomUUID() })).status).toBe(403);
     expect((await post({ source: 'audit', id: audit, at: at.toISOString() })).status).toBe(403);

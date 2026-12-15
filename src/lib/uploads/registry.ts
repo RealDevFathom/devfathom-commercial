@@ -30,6 +30,7 @@ export const UPLOAD_OWNER_TYPES = [
   'PROJECT_FILE',
   'TASK_ATTACHMENT',
   'CONTRACT',
+  'WALLET_LOGO',
   ...SHARED_RECORD_TYPES,
 ] as const;
 
@@ -226,6 +227,14 @@ export async function canReadBoundUpload(
       const projectId = await projectIdOfTask(db, attachment.taskId);
       return !!projectId && canAccessProject(db, user.id, user.role, projectId);
     }
+    case 'WALLET_LOGO':
+      return (
+        user.role === 'ADMIN' &&
+        !!(await db.walletTenantConfig.findFirst({
+          where: { organizationId: binding.ownerId },
+          select: { id: true },
+        }))
+      );
     case 'CONTRACT': {
       // The client detail read rule: signed contracts are for current admins.
       const contract = await db.contract.findUnique({

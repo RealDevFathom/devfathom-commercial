@@ -554,7 +554,13 @@ test.describe('Restaurant financial comparison CSV export', () => {
       expect(sectionText, `"${label}" must be displayed as well as exported`).toContain(carried);
     }
     expect(sectionText).toContain(normalize(csvRow(csv.records, 'Refund-adjusted net sales')[5]!));
-    expect(sectionText).toContain(normalize(csvRow(csv.records, 'Source')[1]!));
+    // The export retains the technical data source. The UI names it in plain language.
+    expect(csvRow(csv.records, 'Source')[1]).toBe(
+      'readPaymentsReport: authoritative daily-close chain tips'
+    );
+    expect(sectionText).toContain(
+      'Source: daily-close chain tips · Decimal major currency units · Business-date periods'
+    );
     expect(csvRow(csv.records, 'Snapshot guarantee')[1]).toBe(
       'Not guaranteed; observations are not atomic.'
     );

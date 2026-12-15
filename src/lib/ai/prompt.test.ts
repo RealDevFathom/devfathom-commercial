@@ -45,6 +45,9 @@ it('defaults the reply language to the workspace locale, normalised, with an exp
   expect(normalizeStoredLocale('UR')).toBe('ur');
   expect(normalizeStoredLocale('en-PK')).toBe('en');
   expect(normalizeStoredLocale(null)).toBe('en');
+  expect(resolveReplyLocale('فروخت کتنی ہے؟ Reply in English', 'ur-PK').locale).toBe('en');
+  expect(resolveReplyLocale('Show invoices in Urdu', 'en').locale).toBe('ur');
+  expect(resolveReplyLocale('اردو میں بتائیں', 'en').locale).toBe('ur');
   expect(resolveReplyLocale('Show invoices', 'ur-PK')).toEqual({
     locale: 'ur',
     workspaceDefault: true,
@@ -60,4 +63,39 @@ it('defaults the reply language to the workspace locale, normalised, with an exp
   const prompt = assistantSystemPrompt({ vertical: 'PHARMACY' }, [], 'ur', true);
   expect(prompt).toContain('workspace’s language is Urdu');
   expect(prompt).toContain('explicitly asks for another language');
+});
+
+it('uses Latin script for explicit Roman Urdu requests even in an Urdu workspace', async () => {
+  const { resolveReplyLocale } = await import('./prompt');
+  for (const text of [
+    'Finch pharmacy mein 2026-11-02 ko kitni lost demand darj hui? Roman Urdu mein batayein.',
+    'اس مہینے کی فروخت کتنی ہے؟ Reply in Roman Urdu.',
+    'Roman Urdu main jawab dein.',
+    'Roman Urdu only.',
+    'ROMAN URDU please.',
+    'آج کی فروخت Roman Urdu میں بتائیں۔',
+    'فروخت رومن اردو میں بتائیں۔',
+  ]) {
+    for (const workspace of ['en', 'ur-PK']) {
+      expect(resolveReplyLocale(text, workspace), text).toEqual({
+        locale: 'en',
+        workspaceDefault: false,
+      });
+    }
+  }
+});
+
+it('keeps the workspace language or explicit Urdu request when Roman Urdu is the topic', async () => {
+  const { resolveReplyLocale } = await import('./prompt');
+  expect(resolveReplyLocale('What is Roman Urdu?', 'ur-PK')).toEqual({
+    locale: 'ur',
+    workspaceDefault: true,
+  });
+  for (const text of [
+    'Explain Roman Urdu in Urdu.',
+    'Urdu mein batayein.',
+    'Urdu main jawab dein.',
+  ]) {
+    expect(resolveReplyLocale(text, 'en')).toEqual({ locale: 'ur', workspaceDefault: false });
+  }
 });

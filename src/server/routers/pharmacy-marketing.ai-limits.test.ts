@@ -38,7 +38,10 @@ vi.mock('@/server/audit', () => ({
   isAuditExcludedPath: () => true,
   recordTrpcAudit: vi.fn(),
 }));
-vi.mock('@/lib/ai/ask-fathom-settings', () => ({ readAskFathomSettings: mocks.settings }));
+vi.mock('@/lib/ai/ask-fathom-settings', async (original) => ({
+  ...(await original<typeof import('@/lib/ai/ask-fathom-settings')>()),
+  readAskFathomSettings: mocks.settings,
+}));
 vi.mock('@/lib/pharmacy/marketing-assistance', async () => ({
   ...(await vi.importActual<typeof import('@/lib/pharmacy/marketing-assistance')>(
     '@/lib/pharmacy/marketing-assistance'
@@ -179,11 +182,52 @@ describe('marketing AI endpoints are rate limited', () => {
     });
     expect(provider).toHaveBeenCalledTimes(MARKETING_AI_PER_USER_PER_MINUTE);
   });
+  it('reports only operator setting names when the provider selector is missing', async () => {
+    vi.stubEnv('AI_PROVIDER', '');
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      mocks.growthGenerate.mockResolvedValue({
+        status: 'UNAVAILABLE',
+        failureCode: 'CONFIGURATION',
+      });
+      await caller().generateGrowth(growthInput);
+      expect(log).toHaveBeenCalledWith('PHARMACY_GROWTH_AI_UNAVAILABLE', {
+        reason: 'DISABLED',
+        provider: null,
+        missing: ['AI_PROVIDER'],
+        invalid: [],
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      log.mockRestore();
+    }
+  });
+  it('takes the Urdu preference from the authorized workspace on both reads and generation', async () => {
+    mocks.organization.mockResolvedValue({
+      id: 'org-a',
+      status: 'ACTIVE',
+      vertical: 'PHARMACY',
+      timezone: 'Asia/Karachi',
+      locale: 'UR_pk',
+    });
+    expect(await caller().growthHistory(input)).toMatchObject({ locale: 'ur' });
+    await caller().generateGrowth(growthInput);
+    expect(mocks.growthGenerate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ locale: 'ur' })
+    );
+  });
+  it('does not model a demo as a paid workspace', async () => {
+    mocks.settings.mockResolvedValue({ askFathomEnabled: true, isDemo: true });
+    await expect(caller().generateGrowth(growthInput)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mocks.growthGenerate).not.toHaveBeenCalled();
+  });
   it('passes the organisation and resolved branch to growth generation for the usage ledger', async () => {
     await caller().generateGrowth(growthInput);
     expect(mocks.growthGenerate).toHaveBeenCalledWith(expect.anything(), {
       organizationId: 'org-a',
       branchId: input.branchId,
+      locale: 'en',
     });
   });
 });

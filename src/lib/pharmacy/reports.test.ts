@@ -20,12 +20,25 @@ describe('PH-RPT metric contract', () => {
     }
   });
 
+  it('opens operational sales details and the visual gross profit report', () => {
+    const link = (key: string) =>
+      PHARMACY_METRIC_CONTRACT.find((metric) => metric.key === key)?.drillThrough;
+    expect(link('salesMinor')).toBe('/pharmacy/reports/operations?section=sales');
+    expect(link('marginMinor')).toBe('/pharmacy/reports?section=profit');
+  });
+
   it.each([30, 60, 90, 180])(
     'drills expiry value within %i days into the expiry board filtered to that window',
     (days) => {
       const metric = PHARMACY_METRIC_CONTRACT.find(
         (item) => item.key === `expiryValueMinor${days}`
       );
+      expect(metric?.definition).toContain(
+        `active batches that expire in less than ${days} days from now`
+      );
+      expect(metric?.definition).toContain('excludes expired stock');
+      expect(metric?.definition).toContain('available units on hand by the recorded unit cost');
+      expect(metric?.definition).not.toMatch(/\b(?:AVAILABLE|ACTIVE|disposition)\b/);
       expect(metric?.drillThrough).toBe(`/pharmacy/inventory/expiry?within=${days}`);
     }
   );

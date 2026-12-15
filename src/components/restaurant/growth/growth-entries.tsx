@@ -1,4 +1,5 @@
 'use client';
+import { growthTime } from '@/lib/ai/growth-display';
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
@@ -16,6 +17,20 @@ export function GrowthEntries({
   entries: GrowthList | null;
   onGenerate: (input: unknown) => Promise<{ insightId: string; status: string }>;
 }) {
+  const urdu = entries?.status === 'AVAILABLE' && entries.locale === 'ur';
+  const statuses: Record<string, string> = urdu
+    ? {
+        READY: 'جائزے کے لیے تیار',
+        UNAVAILABLE: 'دستیاب نہیں',
+        INSUFFICIENT_DATA: 'مزید ریکارڈ درکار ہے',
+        INVALID: 'تجویز تیار نہیں ہوئی',
+      }
+    : {
+        READY: 'Ready to review',
+        UNAVAILABLE: 'Unavailable',
+        INSUFFICIENT_DATA: 'More evidence needed',
+        INVALID: 'No suggestion generated',
+      };
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -26,10 +41,10 @@ export function GrowthEntries({
     requestId: string;
   } | null>(null);
   return (
-    <SectionCard title="Saved insights" titleLevel={2}>
+    <SectionCard title={urdu ? 'محفوظ تجاویز' : 'Saved insights'} titleLevel={2}>
       <form method="get" className="mb-4 flex flex-wrap items-end gap-3">
         <label>
-          Branch ID
+          {urdu ? 'برانچ کی شناخت' : 'Branch ID'}
           <Input
             className="min-h-11"
             name="branch"
@@ -39,12 +54,16 @@ export function GrowthEntries({
           />
         </label>
         <Button className="min-h-11" type="submit" variant="outline">
-          Open branch
+          {urdu ? 'برانچ کھولیں' : 'Open branch'}
         </Button>
       </form>
       {entries?.status === 'AVAILABLE' ? (
         <>
-          {!entries.items.length && <p>No saved insights for this branch.</p>}
+          {!entries.items.length && (
+            <p>
+              {urdu ? 'اس برانچ کی کوئی تجویز محفوظ نہیں۔' : 'No saved insights for this branch.'}
+            </p>
+          )}
           <ul className="space-y-2">
             {entries.items.map((item) => (
               <li key={item.id}>
@@ -52,12 +71,19 @@ export function GrowthEntries({
                   className="underline focus-visible:ring-2 focus-visible:ring-ring"
                   href={`/restaurant/growth?${new URLSearchParams({ branch: branchId, insight: item.id })}`}
                 >
-                  {item.createdAt} · {item.status}
+                  {growthTime(item.createdAt, entries.timeZone, urdu)} ·{' '}
+                  {statuses[item.status] ?? (urdu ? 'نامعلوم' : 'Unknown')}
                 </Link>
               </li>
             ))}
           </ul>
-          {entries.truncated && <p>Showing the latest 20 saved insights.</p>}
+          {entries.truncated && (
+            <p>
+              {urdu
+                ? 'تازہ ترین 20 تجاویز دکھائی جا رہی ہیں۔'
+                : 'Showing the latest 20 saved insights.'}
+            </p>
+          )}
           <form
             className="mt-4 space-y-4"
             onSubmit={async (event) => {
@@ -86,12 +112,18 @@ export function GrowthEntries({
             }}
           >
             <p className="text-sm text-text-muted">
-              Check source evidence for a new insight. Unsupported or sparse evidence is saved as
-              unavailable; recommendations require qualifying evidence.
+              {urdu ? (
+                'نئی تجویز کے لیے اصل ریکارڈ دیکھیں۔ ناکافی معلومات کی صورت میں تجویز دستیاب نہیں ہو گی۔'
+              ) : (
+                <>
+                  Check source evidence for a new insight. Unsupported or sparse evidence is saved
+                  as unavailable; recommendations require qualifying evidence.
+                </>
+              )}
             </p>
             <div className="flex flex-wrap gap-3">
               <label>
-                From
+                {urdu ? 'پہلا دن' : 'From'}
                 <Input
                   className="min-h-11"
                   name="from"
@@ -101,7 +133,7 @@ export function GrowthEntries({
                 />
               </label>
               <label>
-                Through
+                {urdu ? 'آخری دن' : 'Through'}
                 <Input
                   className="min-h-11"
                   name="to"
@@ -113,14 +145,22 @@ export function GrowthEntries({
             </div>
             <Button className="min-h-11" type="submit" disabled={busy}>
               {busy
-                ? 'Checking evidence…'
+                ? urdu
+                  ? 'ریکارڈ کی جانچ جاری ہے…'
+                  : 'Checking evidence…'
                 : pending
-                  ? 'Reconcile saved request'
-                  : 'Generate insight'}
+                  ? urdu
+                    ? 'محفوظ درخواست کا نتیجہ دیکھیں'
+                    : 'Reconcile saved request'
+                  : urdu
+                    ? 'تجویز حاصل کریں'
+                    : 'Generate insight'}
             </Button>
             {error && (
               <p role="alert">
-                The result is unknown. Reconcile this same request before generating another.
+                {urdu
+                  ? 'نتیجہ نامعلوم ہے۔ نئی درخواست سے پہلے اسی درخواست کا نتیجہ دوبارہ دیکھیں۔'
+                  : 'The result is unknown. Reconcile this same request before generating another.'}
               </p>
             )}
           </form>

@@ -28,7 +28,9 @@ import {
 } from '@/lib/pharmacy/branch-admission';
 import { z } from 'zod';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
-import { readAskFathomSettings } from '@/lib/ai/ask-fathom-settings';
+import { readAIProviderReadiness } from '@/lib/ai/provider';
+import { logAIProviderUnavailable, readAskFathomSettings } from '@/lib/ai/ask-fathom-settings';
+import { normalizeStoredLocale } from '@/lib/ai/reply-locale';
 import { isTenantLifecycleAccessible } from '@/lib/tenancy/host';
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 import { workspaceTimezone } from '@/lib/timezone';
@@ -363,6 +365,14 @@ function growthTransaction<T>(
   });
 }
 
+async function marketingLocale(db: Pick<ScopedDb, 'organization'>, organizationId: string) {
+  const org = await db.organization.findUnique({
+    where: { id: organizationId },
+    select: { locale: true },
+  });
+  return normalizeStoredLocale(org?.locale);
+}
+
 // Integration export for WHA-1618; root.ts is outside this issue's ownership.
 export const pharmacyMarketingRouter = router({
   basketHistory: protectedProcedure
@@ -384,14 +394,22 @@ export const pharmacyMarketingRouter = router({
     .mutation(({ ctx, input }) =>
       growthExecute(ctx, input.branchId, (db, resolved) => reviewBasketInsight(db, resolved, input))
     ),
-  growthHistory: protectedProcedure
-    .input(marketingScopeInput)
-    .query(({ ctx, input }) => growthExecute(ctx, input.branchId, listGrowthInsights)),
+  growthHistory: protectedProcedure.input(marketingScopeInput).query(({ ctx, input }) =>
+    growthExecute(ctx, input.branchId, async (db, resolved) => ({
+      ...(await listGrowthInsights(db, resolved)),
+      locale: await marketingLocale(db, resolved.organizationId),
+    }))
+  ),
   generateGrowth: protectedProcedure.input(growthPeriodInput).mutation(async ({ ctx, input }) => {
     let growthBranchId: string | undefined;
     const prepared = await growthExecute(ctx, input.branchId, async (db, resolved) => {
       growthBranchId = resolved.branchId;
       const settings = await readAskFathomSettings(db, resolved.organizationId);
+      if (settings?.isDemo)
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'AI suggestions are unavailable in demo workspaces.',
+        });
       if (!settings?.askFathomEnabled)
         throw new TRPCError({
           code: 'FORBIDDEN',
@@ -401,13 +419,21 @@ export const pharmacyMarketingRouter = router({
       const prior = await growthSubmission(db, resolved, input);
       if (prior?.saved) return { saved: prior.saved };
       await limitMarketingAi('growth', resolved.organizationId, resolved.actorId);
-      return { facts: await buildPharmacyGrowthInput(db, resolved, input.from, input.cutoff) };
+      return {
+        locale: await marketingLocale(db, resolved.organizationId),
+        facts: await buildPharmacyGrowthInput(db, resolved, input.from, input.cutoff),
+      };
     });
     if (prepared.saved) return prepared.saved;
     const result = await generateGrowthRecommendations(prepared.facts, {
       organizationId: ctx.entitlements.organizationId,
       branchId: growthBranchId,
+      locale: prepared.locale,
     });
+    if (result.failureCode === 'CONFIGURATION') {
+      // Operator-only setting names. Never include the snapshot, credentials or provider exception.
+      logAIProviderUnavailable('PHARMACY_GROWTH_AI_UNAVAILABLE', readAIProviderReadiness());
+    }
     return growthExecute(ctx, input.branchId, async (db, resolved) => {
       const prior = await growthSubmission(db, resolved, input);
       return prior?.saved ?? saveGrowthInsight(db, resolved, result, prior?.id);
@@ -559,21 +585,16 @@ export const pharmacyMarketingRouter = router({
     .mutation(async ({ ctx, input }) => {
       const resolved = await scope(ctx, input.branchId);
       const settings = await readAskFathomSettings(ctx.db, resolved.organizationId);
-      if (!settings?.askFathomEnabled)
+      if (!settings?.askFathomEnabled || settings.isDemo)
         return { available: false as const, body: null, approved: false as const };
       await limitMarketingAi('assist', resolved.organizationId, resolved.actorId);
       // The language is the workspace's stored preference, never free text from the client.
-      const org = await ctx.db.organization.findUnique({
-        where: { id: resolved.organizationId },
-        select: { locale: true },
-      });
       return draftMarketingCopy(
         { occasion: input.occasion, tone: input.tone },
         {
           organizationId: resolved.organizationId,
           branchId: resolved.branchId,
-          // Stored locales can be regional (ur-PK, en-PK): compare the language subtag.
-          locale: org?.locale?.toLowerCase().split(/[-_]/)[0] === 'ur' ? 'ur' : 'en',
+          locale: await marketingLocale(ctx.db, resolved.organizationId),
         }
       );
     }),
@@ -601,7 +622,8 @@ export const pharmacyMarketingRouter = router({
         {
           organizationId: resolved.organizationId,
           branchId: resolved.branchId,
-          aiEnabled: Boolean(settings?.askFathomEnabled),
+          aiEnabled: Boolean(settings?.askFathomEnabled && !settings.isDemo),
+          locale: await marketingLocale(ctx.db, resolved.organizationId),
         }
       );
     }),

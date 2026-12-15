@@ -69,9 +69,10 @@ export async function preflightTrelloImport(req: Request, index: number) {
     reader.releaseLock();
   }
 
+  const payload = Buffer.concat(chunks, bytes);
   let body: unknown;
   try {
-    body = JSON.parse(Buffer.concat(chunks, bytes).toString('utf8'));
+    body = JSON.parse(payload.toString('utf8'));
   } catch {
     invalid();
   }
@@ -87,7 +88,7 @@ export async function preflightTrelloImport(req: Request, index: number) {
     trelloRecordLimit(input.trelloJson, input.includeArchived === true);
   if (limit) oversized(limit);
 
-  // The tRPC JSON adapter uses req.json(). Share the parsed body and allow
-  // Next's request proxy to return the method bound to its original Request.
-  Object.defineProperty(req, 'json', { configurable: true, value: async () => body });
+  // Preflight consumed the stream. Give the adapter the same bounded bytes
+  // whether it reads the JSON envelope with text() or json().
+  return new Request(req, { body: payload });
 }
