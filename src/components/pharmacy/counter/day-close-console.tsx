@@ -435,10 +435,11 @@ function DayCloseForm({
       0
     );
   const variance = counted - expected;
-  const hasVariance = data.drawers.some(
-    (d) =>
-      (d.status === 'OPEN' ? cashMinor(countsFor[d.id] ?? '') : d.countedMinor) !== d.expectedMinor
-  );
+  const hasVariance = data.drawers.some((d) => {
+    if (d.status !== 'OPEN') return d.countedMinor !== d.expectedMinor;
+    const count = cashMinor(countsFor[d.id] ?? '');
+    return count !== null && count !== d.expectedMinor;
+  });
   const busy = close.isPending || reopen.isPending || preview.isFetching;
   // The counted total runs live from whatever has been entered so far, so a
   // partly counted day shows its running sum rather than nothing; the variance
