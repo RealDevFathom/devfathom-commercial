@@ -18,7 +18,8 @@ import { readStoredAISettings } from './spend';
 
 // Spend reporting and per-provider cap alerts. Every figure here comes from the
 // platform ledger "ai_provider_usage". The tenant "ai_usage" table is attribution
-// only and is never read for spend.
+// only and is never read for spend. Pending reservations reduce routing headroom
+// but are estimates. Only settled usage belongs in reports or one-time alerts.
 
 type Provider = TieredAIProviderName;
 
@@ -84,9 +85,8 @@ export function karachiMonth(now: Date): { month: string; from: Date; to: Date }
 }
 
 /**
- * Cap state for one provider. "capped" mirrors the router exactly (it skips a
- * provider once spend >= cap, so a zero cap is always capped); "near_cap" is at
- * least NEAR_CAP_PERCENT of the cap.
+ * Cap state for settled usage. Routing also considers open reservations and the
+ * estimated cost of the next request. A zero cap is always capped.
  */
 export function providerCapState(
   spendUsd: number,
@@ -150,7 +150,7 @@ async function aggregateMonth(db: ScopedDb, from: Date, to: Date): Promise<Aggre
       ROUND(SUM(SUM("costUsd")) OVER (PARTITION BY "provider") * 100)::bigint AS "providerSpendMinor",
       (SUM(SUM("costUsd")) OVER (PARTITION BY "provider"))::text AS "providerSpendUsd"
     FROM "ai_provider_usage"
-    WHERE "createdAt" >= ${from} AND "createdAt" < ${to}
+    WHERE "settled" AND "createdAt" >= ${from} AND "createdAt" < ${to}
     GROUP BY "provider", "tier"
     ORDER BY "provider", "tier"`);
 }
@@ -283,7 +283,7 @@ export async function maybeCreateAIBudgetAlert(
     return await withPlatformDb(async (db) => {
       const spent = await db.$queryRaw<Array<{ total: string }>>(Prisma.sql`
         SELECT COALESCE(SUM("costUsd"), 0)::text AS "total" FROM "ai_provider_usage"
-        WHERE "provider" = ${provider} AND "createdAt" >= ${from} AND "createdAt" < ${to}`);
+        WHERE "settled" AND "provider" = ${provider} AND "createdAt" >= ${from} AND "createdAt" < ${to}`);
       const spendUsd = Number(spent[0]?.total ?? 0);
       const { percentUsed, status } = providerCapState(spendUsd, capUsd);
       if (status === 'ok') return 'none';

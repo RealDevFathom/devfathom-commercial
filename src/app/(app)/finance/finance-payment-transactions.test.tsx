@@ -32,7 +32,8 @@ function renderFinance({ refuse = false } = {}) {
   });
   let recorded = false;
   const getTransactions = vi.fn(() => (recorded ? [transaction] : []));
-  const addPayment = vi.fn(() => {
+  const addPayment = vi.fn((input: unknown) => {
+    if (!input) throw new TRPCClientError('Expected payment input');
     if (refuse) throw new TRPCClientError(refusedMessage);
     recorded = true;
     return { payment, balance: 1500, amountPaid: 1000, status: 'SENT' };
@@ -64,7 +65,7 @@ function renderFinance({ refuse = false } = {}) {
             try {
               const handler = handlers[op.path as keyof typeof handlers];
               if (!handler) throw new TRPCClientError(`Unexpected procedure ${op.path}`);
-              observer.next({ result: { data: handler() } });
+              observer.next({ result: { data: handler(op.input) } });
               observer.complete();
             } catch (error) {
               observer.error(
@@ -125,4 +126,24 @@ it('does not add or refresh a ledger row when the server refuses the payment', a
   expect(await screen.findByText('No transactions found')).toBeVisible();
   expect(screen.queryByText(description)).not.toBeInTheDocument();
   expect(getTransactions).toHaveBeenCalledOnce();
+});
+
+it('reuses a payment key after an error and changes it when the amount is edited', async () => {
+  const { addPayment } = renderFinance({ refuse: true });
+  const amount = await recordPayment();
+  await screen.findByText(refusedMessage);
+  const submit = () => fireEvent.click(screen.getByRole('button', { name: /^Add$/ }));
+  submit();
+  await waitFor(() => expect(addPayment).toHaveBeenCalledTimes(2));
+  await screen.findByText(refusedMessage);
+  fireEvent.change(amount, { target: { value: '400' } });
+  submit();
+  await waitFor(() => expect(addPayment).toHaveBeenCalledTimes(3));
+  await screen.findByText(refusedMessage);
+  const keys = addPayment.mock.calls.map(
+    ([input]) => (input as { idempotencyKey: string }).idempotencyKey
+  );
+  expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/i);
+  expect(keys[1]).toBe(keys[0]);
+  expect(keys[2]).not.toBe(keys[0]);
 });

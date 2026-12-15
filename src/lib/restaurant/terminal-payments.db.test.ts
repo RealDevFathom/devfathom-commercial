@@ -53,10 +53,14 @@ const tenant = {
   },
 };
 
-async function seedTenant(organizationId: string, ctx: (typeof tenant)['a' | 'b']) {
+async function seedTenant(
+  organizationId: string,
+  ctx: (typeof tenant)['a' | 'b'],
+  priceMode: 'INCLUSIVE' | 'EXCLUSIVE' = 'INCLUSIVE'
+) {
   await deps.withTenantDb(organizationId, async (tx) => {
     await tx.restaurantBranch.create({ data: { id: ctx.branchId, name: ctx.branchId } });
-    await ensureRestaurantTaxProfile(tx, organizationId, ctx.branchId);
+    await ensureRestaurantTaxProfile(tx, organizationId, ctx.branchId, { priceMode });
     await tx.restaurantStaffProfile.create({
       data: {
         id: ctx.staffId,
@@ -359,6 +363,60 @@ describeIfDatabase('terminal payment concurrent replay (real PostgreSQL)', () =>
     expect(sequential).toMatchObject({ replayed: true });
     expect(sequential.reconciliation.id).toBe(state.reconciliations[0]!.id);
   }, 15_000);
+
+  it('rejects a pre-tax approval and settles the exact exclusive-tax CARD balance', async () => {
+    const orgId = 'terminal_tax_' + suffix;
+    const ctx = {
+      branchId: 'tax_branch_' + suffix,
+      staffId: 'tax_staff_' + suffix,
+      deviceId: 'tax_device_' + suffix,
+      orderId: 'tax_order_' + suffix,
+      billId: 'tax_bill_' + suffix,
+    };
+    await deps.withPlatformDb((tx) =>
+      tx.organization.create({
+        data: {
+          id: orgId,
+          slug: 'terminal-tax-' + suffix,
+          legalName: 'Tax fixture',
+          displayName: 'Tax fixture',
+          status: 'ACTIVE',
+        },
+      })
+    );
+    await seedTenant(orgId, ctx, 'EXCLUSIVE');
+    const db = deps.createTenantDb(orgId);
+    const approve = async (amount: string, eventId: string) => {
+      const input = {
+        source,
+        externalEventId: eventId + suffix,
+        requiredMode: 'WEBHOOK',
+        event: {
+          status: 'approved',
+          terminalId,
+          reference: ctx.billId,
+          amount,
+          staffProfileId: ctx.staffId,
+          providerReference: eventId + suffix,
+        },
+      } as const;
+      await admitFixture(orgId, input);
+      return deps.processTerminalEvent(db, input);
+    };
+    const rejected = await approve('25.00', 'pre-tax-');
+    expect(rejected.reconciliation).toMatchObject({
+      outcome: 'REJECTED',
+      failureReason: 'AMOUNT_MISMATCH',
+    });
+    expect(await db.restaurantTender.count({ where: { billId: ctx.billId } })).toBe(0);
+    // The test profile charges 8% for cards and 15% for cash.
+    const accepted = await approve('27.00', 'card-tax-');
+    expect(accepted.reconciliation.outcome).toBe('APPLIED');
+    const bill = await db.restaurantBill.findUniqueOrThrow({ where: { id: ctx.billId } });
+    expect(bill.status).toBe('SETTLED');
+    expect(bill.taxTotal.toFixed(2)).toBe('2.00');
+    expect(bill.grandTotal.toFixed(2)).toBe('27.00');
+  });
 
   it('rejects an event whose bill and operator belong to another tenant', async () => {
     const externalEventId = `cross_tenant_${suffix}`;

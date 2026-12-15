@@ -1,5 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
+import { processDueResignationOffboarding } from '@/lib/resignation-offboarding';
 import { processPlatformJobs } from '@/lib/platform/jobs';
 import { processDueChurnScoring } from '@/lib/pharmacy/churn-scoring';
 import { processDueDrapRecallFeed } from '@/lib/pharmacy/drap-recall-feed-job';
@@ -29,6 +30,7 @@ export async function POST(request: Request) {
   const [
     jobs,
     ownerDigests,
+    resignationOffboarding,
     churnScoring,
     drapRecallFeed,
     loyaltyExpiry,
@@ -38,6 +40,7 @@ export async function POST(request: Request) {
   ] = await Promise.all([
     processPlatformJobs(maxJobs),
     processDueOwnerDigests(new Date(), maxJobs),
+    processDueResignationOffboarding(new Date(), maxJobs),
     processDueChurnScoring(new Date(), maxJobs),
     // DEV-692: off unless PHARMACY_DRAP_RECALL_FEED_ENABLED=true; drafts only.
     processDueDrapRecallFeed(new Date(), maxJobs),
@@ -53,6 +56,7 @@ export async function POST(request: Request) {
   return NextResponse.json({
     ...jobs,
     ownerDigests,
+    resignationOffboarding,
     churnScoring,
     drapRecallFeed,
     loyaltyExpiry,

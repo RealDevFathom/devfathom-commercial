@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { router, protectedProcedure } from '../trpc';
 import { assertProjectAccess } from '../authz';
+import { canAccessProject } from '@/lib/authz';
 import { TRPCError } from '@trpc/server';
 import { trelloBoardSchema, trelloColorMap } from '@/types/trello';
 import { trelloRawLimit, trelloRecordLimit } from '@/types/trello-import-limits';
@@ -187,11 +188,29 @@ export const trelloImportRouter = router({
             .digest('hex')
             .slice(0, 40)}`;
 
-        const existing = await tx.board.findUnique({ where: { trelloBoardId: boardKey } });
+        // P42: the key is unique per business, so look only inside the caller's
+        // business, and name the earlier board only when the caller can open its project.
+        const existing = await tx.board.findUnique({
+          where: {
+            organizationId_trelloBoardId: {
+              organizationId: ctx.entitlements.organizationId,
+              trelloBoardId: boardKey,
+            },
+          },
+          select: { name: true, projectId: true, project: { select: { name: true } } },
+        });
         if (existing) {
+          const visible = await canAccessProject(
+            tx as typeof ctx.db,
+            ctx.session.user.id,
+            ctx.session.user.role,
+            existing.projectId
+          );
           throw new TRPCError({
             code: 'CONFLICT',
-            message: `This board has already been imported as "${existing.name}". Delete the existing board first to re-import.`,
+            message: visible
+              ? `This board has already been imported as "${existing.name}" in the project "${existing.project.name}". Delete the existing board first to re-import.`
+              : 'This board has already been imported into a project you cannot open. Ask its project lead or an admin to delete that board first to re-import.',
           });
         }
 
