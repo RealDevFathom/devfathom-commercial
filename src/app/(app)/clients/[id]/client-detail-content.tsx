@@ -2,7 +2,7 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { useState, type ChangeEvent } from 'react';
+import { useId, useState, type ChangeEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
@@ -119,6 +119,7 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
   const isAdmin = session?.user?.role === 'ADMIN';
   const { data: client, isLoading } = trpc.clients.getById.useQuery({ id: clientId });
 
+  const statusSelectId = useId();
   const [isEditing, setIsEditing] = useState(false);
   const [editName, setEditName] = useState('');
   const [editWebsite, setEditWebsite] = useState('');
@@ -333,8 +334,14 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
               </div>
               {/* IMP-CLI-03: status selector */}
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Status</label>
+                <label
+                  htmlFor={statusSelectId}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Status
+                </label>
                 <StudioSelect
+                  id={statusSelectId}
                   value={editStatus}
                   onChange={(e) =>
                     setEditStatus(e.target.value as 'ACTIVE' | 'INACTIVE' | 'PROSPECT')

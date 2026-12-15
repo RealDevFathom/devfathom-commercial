@@ -325,6 +325,7 @@ export function AuditContent({
             <Filter className="h-3.5 w-3.5 text-muted-foreground" />
 
             <StudioSelect
+              aria-label="Category"
               value={filters.category}
               onChange={(e) => set('category', e.target.value)}
               className={selectClass()}
@@ -338,6 +339,7 @@ export function AuditContent({
             </StudioSelect>
 
             <StudioSelect
+              aria-label="Operation"
               value={filters.operation}
               onChange={(e) => set('operation', e.target.value)}
               className={selectClass()}
@@ -351,6 +353,7 @@ export function AuditContent({
             </StudioSelect>
 
             <StudioSelect
+              aria-label="Source"
               value={filters.source}
               onChange={(e) => set('source', e.target.value)}
               className={selectClass()}
@@ -364,6 +367,7 @@ export function AuditContent({
             </StudioSelect>
 
             <StudioSelect
+              aria-label="Outcome"
               value={filters.outcome}
               onChange={(e) => set('outcome', e.target.value)}
               className={selectClass()}

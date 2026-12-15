@@ -2,7 +2,7 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useId, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
 import {
@@ -442,6 +442,7 @@ function LeaveTab({ canList, isAdmin }: { canList: boolean; isAdmin: boolean }) 
     },
   });
 
+  const leaveTypeSelectId = useId();
   const [leaveType, setLeaveType] = useState<'VACATION' | 'SICK' | 'REMOTE'>('VACATION');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -506,8 +507,14 @@ function LeaveTab({ canList, isAdmin }: { canList: boolean; isAdmin: boolean }) 
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Type</label>
+                <label
+                  htmlFor={leaveTypeSelectId}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Type
+                </label>
                 <StudioSelect
+                  id={leaveTypeSelectId}
                   value={leaveType}
                   onChange={(e) => setLeaveType(e.target.value as typeof leaveType)}
                   className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -759,6 +766,8 @@ function BalancesTab() {
   const utils = trpc.useUtils();
   const { data: roster } = trpc.team.getRoster.useQuery();
   const currentYear = new Date().getFullYear();
+  const memberSelectId = useId();
+  const yearSelectId = useId();
   const [selectedUserId, setSelectedUserId] = useState('');
   const [year, setYear] = useState(currentYear);
   const userId = selectedUserId || session?.user?.id || '';
@@ -781,8 +790,14 @@ function BalancesTab() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-end gap-3">
         <div>
-          <label className="block text-xs font-medium text-foreground mb-1">Member</label>
+          <label
+            htmlFor={memberSelectId}
+            className="block text-xs font-medium text-foreground mb-1"
+          >
+            Member
+          </label>
           <StudioSelect
+            id={memberSelectId}
             value={userId}
             onChange={(e) => setSelectedUserId(e.target.value)}
             className="min-w-[14rem] rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -795,8 +810,11 @@ function BalancesTab() {
           </StudioSelect>
         </div>
         <div>
-          <label className="block text-xs font-medium text-foreground mb-1">Year</label>
+          <label htmlFor={yearSelectId} className="block text-xs font-medium text-foreground mb-1">
+            Year
+          </label>
           <StudioSelect
+            id={yearSelectId}
             value={year}
             onChange={(e) => setYear(Number(e.target.value))}
             className="rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
