@@ -14,6 +14,7 @@ import {
 } from './interbranch-transfer-suggestions';
 import { blockReasonFor } from './inventory';
 import { loadStockCandidatesForRead } from './stock-ledger';
+import { lockStockRowsFrom } from './stock-lock-order';
 
 type Scope = { organizationId: string; actorId: string };
 type Request = {
@@ -174,11 +175,12 @@ export async function draftCentralTransfer(
   input: Request & { fingerprint: string }
 ) {
   await requireOrganizationPurchaser(db, scope);
-  await db.$queryRaw(Prisma.sql`
-    SELECT id FROM pharmacy_medicines
-    WHERE "organizationId"=${scope.organizationId} AND id=${input.medicineId}
-    FOR NO KEY UPDATE
-  `);
+  await lockStockRowsFrom(
+    db,
+    scope.organizationId,
+    Prisma.sql`SELECT ${input.medicineId}::text AS "medicineId"`,
+    { medicine: 'update' }
+  );
   const plan = await suggestCentralTransfer(db, scope, input);
   if (!plan || plan.fingerprint !== input.fingerprint)
     throw new CentralPurchasingError('INVALID_ALLOCATION');
