@@ -149,6 +149,7 @@ describe('finance.updateInvoice money calculation and settlement serialization',
     vi.clearAllMocks();
     mocks.can.mockResolvedValue(true);
     mocks.queryRaw.mockResolvedValue([{ id: 'invoice-1' }]);
+    mocks.paymentAggregate.mockResolvedValue({ _sum: { amount: null } });
   });
 
   it('rounds updated line items and tax half up before persisting totals', async () => {
@@ -181,6 +182,56 @@ describe('finance.updateInvoice money calculation and settlement serialization',
           total: 2.03,
         },
       })
+    );
+  });
+
+  it('checks the adjusted total against all payments under the invoice lock', async () => {
+    mocks.findUnique.mockResolvedValue({ status: 'SENT', tax: '0.01', discount: '0.02' });
+    mocks.paymentAggregate.mockResolvedValue({ _sum: { amount: '1000.00' } });
+
+    await expect(
+      caller().updateInvoice({
+        id: 'invoice-1',
+        items: [{ description: 'Work', quantity: 1, rate: 1_000 }],
+        notes: 'Should not persist',
+        status: 'DRAFT',
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: expect.stringContaining('1000.00') });
+
+    expect(mocks.queryRaw).toHaveBeenCalledWith(
+      ['SELECT id FROM invoices WHERE id = ', ' FOR UPDATE'],
+      'invoice-1'
+    );
+    expect(mocks.queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.paymentAggregate.mock.invocationCallOrder[0]
+    );
+    expect(mocks.paymentAggregate).toHaveBeenCalledWith({
+      where: { invoiceId: 'invoice-1' },
+      _sum: { amount: true },
+    });
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.paymentCreate).not.toHaveBeenCalled();
+    expect(mocks.paymentDelete).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 0.01])('accepts a rounded total leaving a balance of %s', async (balance) => {
+    mocks.findUnique.mockResolvedValue({ status: 'SENT' });
+    mocks.paymentAggregate.mockResolvedValue({ _sum: { amount: '1.01' } });
+    mocks.update.mockResolvedValue({
+      id: 'invoice-1',
+      total: 1.01 + balance,
+      payments: [{ amount: '0.20' }, { amount: '0.81' }],
+    });
+
+    const result = await caller().updateInvoice({
+      id: 'invoice-1',
+      items: [{ description: 'Work', quantity: 1, rate: 1.005 }],
+      tax: balance,
+    });
+
+    expect(result).toMatchObject({ amountPaid: 1.01, balance });
+    expect(mocks.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ total: 1.01 + balance }) })
     );
   });
 
@@ -366,6 +417,7 @@ describe('agency invoice discounts', () => {
       total: 1.02,
       client: { name: 'Acme' },
     });
+    mocks.paymentAggregate.mockResolvedValue({ _sum: { amount: null } });
     mocks.findUnique.mockResolvedValue({ status: 'DRAFT', tax: '0.01', discount: '1.01' });
     mocks.update.mockResolvedValue({ id: 'invoice-1', total: 1.02, payments: [] });
   });
