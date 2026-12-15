@@ -9,7 +9,6 @@ import {
   ArrowLeft,
   Mail,
   Phone,
-  Calendar,
   FolderKanban,
   CheckSquare,
   Circle,
@@ -59,6 +58,7 @@ import { inviteCopyForVertical } from '@/lib/team/invite-copy';
 import { useBreadcrumbLabel } from '@/lib/breadcrumb-store';
 import { cn } from '@/lib/utils';
 import { MemberAccessPanel } from '../member-access-panel';
+import { MemberLeaveHistory } from './member-leave-history';
 import { format } from 'date-fns';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@/server/routers/_app';
@@ -68,12 +68,6 @@ const priorityConfig: Record<string, { color: string }> = {
   HIGH: { color: 'text-primary' },
   MEDIUM: { color: 'text-amber-500' },
   LOW: { color: 'text-muted-foreground' },
-};
-
-const leaveStatusConfig: Record<string, { bg: string; label: string }> = {
-  PENDING: { bg: 'bg-amber-500/10 text-amber-500', label: 'Pending' },
-  APPROVED: { bg: 'bg-emerald-500/10 text-emerald-500', label: 'Approved' },
-  REJECTED: { bg: 'bg-red-500/10 text-red-500', label: 'Rejected' },
 };
 
 // IMP-HR-01: per-type styling for the read-only leave-balances block.
@@ -123,7 +117,8 @@ export function MemberDetailContent({ memberId }: { memberId: string }) {
   // Hoisted so they batch with getById on mount instead of waterfalling behind
   // it. Gated to the same self-or-admin visibility the blocks render under, so
   // no extra requests are issued for users who can't see these sections.
-  const canViewPersonal = session?.user?.id === memberId || isAdmin;
+  const isSelf = session?.user?.id === memberId;
+  const canViewPersonal = isSelf || isAdmin;
   const statsQuery = trpc.teamStats.getForUser.useQuery(
     { userId: memberId },
     { staleTime: 60_000, enabled: canViewPersonal }
@@ -464,64 +459,13 @@ export function MemberDetailContent({ memberId }: { memberId: string }) {
         </div>
       </div>
 
-      {/* Leave requests */}
-      {member.leaveRequests &&
-        (
-          member.leaveRequests as Array<{
-            id: string;
-            type: string;
-            startDate: Date;
-            endDate: Date;
-            status: string;
-            reason: string | null;
-          }>
-        ).length > 0 && (
-          <Card className="border-border/60">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
-                <div className="flex h-6 w-6 items-center justify-center rounded-md bg-amber-500/10">
-                  <Calendar className="h-3.5 w-3.5 text-amber-500" />
-                </div>
-                Leave History
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="divide-y divide-border/60">
-                {(
-                  member.leaveRequests as Array<{
-                    id: string;
-                    type: string;
-                    startDate: Date;
-                    endDate: Date;
-                    status: string;
-                    reason: string | null;
-                  }>
-                ).map((lr) => {
-                  const lc = leaveStatusConfig[lr.status] || leaveStatusConfig.PENDING;
-                  return (
-                    <div key={lr.id} className="flex items-center justify-between py-3">
-                      <div>
-                        <p className="text-sm font-medium text-foreground">
-                          {lr.type.charAt(0) + lr.type.slice(1).toLowerCase()}
-                        </p>
-                        <p className="text-xs text-muted-foreground">
-                          {format(new Date(lr.startDate), 'MMM d')} –{' '}
-                          {format(new Date(lr.endDate), 'MMM d, yyyy')}
-                          {lr.reason ? ` · ${lr.reason}` : ''}
-                        </p>
-                      </div>
-                      <span
-                        className={cn('rounded-full px-2.5 py-1 text-[11px] font-medium', lc.bg)}
-                      >
-                        {lc.label}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </CardContent>
-          </Card>
-        )}
+      {(isSelf || member.leaveRequests?.length > 0) && (
+        <MemberLeaveHistory
+          key={member.id}
+          requests={Array.isArray(member.leaveRequests) ? member.leaveRequests : []}
+          selfId={isSelf && member.id === memberId ? memberId : undefined}
+        />
+      )}
 
       {/* Performance notes — visible to self or admins; admins can write */}
       {canViewPersonal && !pharmacy && (

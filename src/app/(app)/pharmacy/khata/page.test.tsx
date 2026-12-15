@@ -70,7 +70,7 @@ describe('DEV-730 Khata page', () => {
       expect(within(row).getByText(text)).toBeInTheDocument();
     expect(
       within(row).getByRole('link', { name: 'Collect payment from Ahmed household at the counter' })
-    ).toHaveAttribute('href', '/pharmacy/counter?branchId=branch-a');
+    ).toHaveAttribute('href', '/pharmacy/counter?branchId=branch-a&khataAccountId=fam-a');
     expect(
       within(row).getByRole('button', { name: 'Send reminder to Ahmed household' })
     ).toHaveAttribute('type', 'submit');

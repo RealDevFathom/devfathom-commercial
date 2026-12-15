@@ -60,7 +60,12 @@ function show(timezone: string) {
   mocks.branches.mockReturnValue({
     isLoading: false,
     isError: false,
-    data: { branches: [{ id: 'b1', name: 'Main', city: 'Karachi' }], timezone },
+    data: {
+      branches: [{ id: 'b1', code: 'MAIN', name: 'Main', city: 'Karachi' }],
+      setupReason: null,
+      canFixSetup: false,
+      timezone,
+    },
   });
   mocks.counters.mockReturnValue({
     isLoading: false,
@@ -87,6 +92,43 @@ function show(timezone: string) {
 }
 
 describe('counter computers screen', () => {
+  it('tells an unassigned administrator to ask for an assignment instead of adding a branch', () => {
+    mocks.branches.mockReturnValue({
+      isLoading: false,
+      isError: false,
+      data: { branches: [], setupReason: 'BRANCH_NOT_ASSIGNED', canFixSetup: false },
+    });
+    render(<PharmacyCounterComputersConsole canManage organizationId="org" />);
+
+    expect(screen.getByText(/you are not assigned to an active pharmacy branch/i)).toBeVisible();
+    expect(screen.getByText(/ask the owner to assign you to a branch/i)).toBeVisible();
+    expect(screen.queryByText(/add or activate a branch/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Branch' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Enrol this computer' })).not.toBeInTheDocument();
+  });
+
+  it('keeps branch setup guidance when a workspace-wide administrator has no active branch', () => {
+    mocks.branches.mockReturnValue({
+      isLoading: false,
+      isError: false,
+      data: { branches: [], setupReason: null, canFixSetup: true },
+    });
+    render(<PharmacyCounterComputersConsole canManage organizationId="org" />);
+
+    expect(screen.getByText(/add or activate a branch first/i)).toBeVisible();
+    expect(screen.queryByText(/ask the owner to assign you/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Enrol this computer' })).not.toBeInTheDocument();
+  });
+
+  it('keeps the enrollment form for an administrator with an assigned branch', () => {
+    show('Asia/Karachi');
+
+    expect(screen.getByRole('combobox', { name: 'Branch' })).toHaveTextContent('Main (MAIN)');
+    expect(screen.getByRole('button', { name: 'Enrol this computer' })).toBeVisible();
+    expect(screen.queryByText(/add or activate a branch/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/ask the owner to assign you/i)).not.toBeInTheDocument();
+  });
+
   it('retries the same confirmation after a lost response and binds the original key once', async () => {
     vi.stubGlobal('indexedDB', {});
     const secret = 'synthetic-device-secret';

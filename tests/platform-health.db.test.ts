@@ -19,6 +19,7 @@ if (url) {
 const key = `health_${randomUUID().replaceAll('-', '')}`;
 const restaurant = `${key}_restaurant`;
 const pharmacy = `${key}_pharmacy`;
+const hospitality = `${key}_hospitality`;
 const purged = `${key}_purged`;
 const admin = `${key}_admin`;
 const sales = `${key}_sales`;
@@ -46,6 +47,7 @@ describe.skipIf(!url)('platform health with real PostgreSQL and platform session
       for (const [id, vertical, name] of [
         [restaurant, 'RESTAURANT', 'Health Restaurant'],
         [pharmacy, 'PHARMACY', 'Health Pharmacy'],
+        [hospitality, 'HOSPITALITY', 'Health Hospitality'],
         [purged, 'RESTAURANT', 'Purged health tenant'],
       ] as const) {
         await tx.organization.create({
@@ -289,6 +291,23 @@ describe.skipIf(!url)('platform health with real PostgreSQL and platform session
     expect(filtered.integrations).toHaveLength(5);
     expect(filtered.integrations.every((item) => item.organizationId === pharmacy)).toBe(true);
     expect(filtered.counts.every((item) => item.count === 0)).toBe(true);
+  });
+  it('keeps the existing authorization and organization scope for Hospitality', async () => {
+    const filters = { vertical: 'HOSPITALITY', organizationId: hospitality } as const;
+    request.token = sales;
+    await expect(read(filters)).rejects.toMatchObject({ status: 403 });
+
+    request.token = admin;
+    const result = await read(filters);
+    expect(result.tenantCount).toBe(1);
+    expect(result.organizations.map(({ vertical }) => vertical)).toEqual(
+      expect.arrayContaining(['HOSPITALITY'])
+    );
+    expect(result.organizations.every(({ vertical }) => vertical === 'HOSPITALITY')).toBe(true);
+    expect(result.integrations.map(({ organizationId }) => organizationId)).toEqual(
+      Array(5).fill(hospitality)
+    );
+    expect((await read({ ...filters, organizationId: restaurant })).tenantCount).toBe(0);
   });
   it('returns empty scope for unknown or mismatched filters and validates inputs', async () => {
     expect((await read({ vertical: 'PHARMACY', organizationId: restaurant })).tenantCount).toBe(0);
