@@ -702,6 +702,16 @@ export function ProfileSection() {
   );
 }
 
+function passwordChangeReason(current: string, newPw: string, confirm: string) {
+  if (!current) return 'Enter your current password.';
+  if (!newPw) return 'Enter a new password.';
+  if (!passwordMeetsPolicy(newPw))
+    return 'Password does not meet all the requirements. Check the list above.';
+  if (!confirm) return 'Enter the new password again to confirm it.';
+  if (newPw !== confirm) return 'Passwords do not match';
+  return null;
+}
+
 function PasswordSection() {
   const changePassword = trpc.team.changePassword.useMutation({
     onSuccess: () => {
@@ -721,18 +731,14 @@ function PasswordSection() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
 
+  const reason = changePassword.isPending
+    ? 'Changing password…'
+    : passwordChangeReason(current, newPw, confirm);
+
   const handleSubmit = () => {
+    // The confirmation field also submits on Enter, even when the button is disabled.
+    if (reason) return;
     setError('');
-    if (newPw !== confirm) {
-      setError('Passwords do not match');
-      return;
-    }
-    // IMP-AUTH-05: enforce the SHARED policy client-side (matches the server +
-    // the invite flow), not just a length check, so the two can't drift.
-    if (!passwordMeetsPolicy(newPw)) {
-      setError('Password does not meet all the requirements below.');
-      return;
-    }
     changePassword.mutate({ currentPassword: current, newPassword: newPw });
   };
 
@@ -834,10 +840,16 @@ function PasswordSection() {
             );
           })}
         </ul>
-        <div className="flex justify-end">
+        <div className="flex flex-wrap items-center justify-end gap-3">
+          {reason && (
+            <p id="change-password-reason" className="text-sm text-text-muted" role="status">
+              {reason}
+            </p>
+          )}
           <button
             onClick={handleSubmit}
-            disabled={!current || !newPw || !confirm || changePassword.isPending}
+            disabled={Boolean(reason)}
+            aria-describedby={reason ? 'change-password-reason' : undefined}
             className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-40 transition-colors"
           >
             {changePassword.isPending ? (
