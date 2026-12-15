@@ -45,7 +45,8 @@ BEGIN
     ) INTO restaurant_present;
 
     WITH history AS (
-      SELECT c.id, c."createdAt", c."revokedAt", p."userId",
+      SELECT c.id, c."createdAt", c."revokedAt", p."userId", p.id AS profile_id,
+        count(*) OVER (PARTITION BY p.id) AS profile_issuances,
         rank() OVER (PARTITION BY p."userId" ORDER BY c."createdAt") AS issuance,
         count(*) OVER (PARTITION BY p."userId", c."createdAt") AS issued_together
       FROM restaurant_operator_credentials c JOIN restaurant_staff_profiles p
@@ -58,8 +59,15 @@ BEGIN
         CASE
           WHEN a."targetType" = 'RestaurantOperatorCredential' THEN a."targetId"
           WHEN a.action IN ('pharmacyPin.setMine','accountPin.setMine') AND a."targetType" = 'User'
-            THEN a.metadata->>'credentialId'
+            THEN nullif(a.metadata->>'credentialId', '[REDACTED]')
         END AS credential_id,
+        CASE WHEN a.action IN ('pharmacyPin.setMine','accountPin.setMine')
+          AND a.metadata->>'credentialId' = '[REDACTED]'
+          AND a."targetType" = 'User' AND a."targetId" = a."actorId"
+          AND a.metadata->>'forUserId' = a."actorId" AND a.metadata->>'byUserId' = a."actorId"
+          THEN a.metadata->>'staffProfileId'
+        END AS self_profile,
+        a.metadata->>'pinAction' AS pin_action,
         a.action = 'pharmacyPurchasing.provisionMyPurchasePin' AND a."targetId" IS NULL AS untargeted_provision
       FROM audit_logs a
       WHERE a."organizationId" = org.id AND a.source = 'TRPC' AND a.outcome = 'SUCCESS'
@@ -70,6 +78,20 @@ BEGIN
         AND NOT w.support) AS member_set
       FROM history h JOIN writes w ON w.credential_id = h.id
       WHERE h."revokedAt" IS NULL
+      UNION ALL
+      -- The audit writer masks credentialId even in metadata. A self-service event can
+      -- identify the PIN only when the named profile has a single issuance, counting
+      -- revoked PINs too. An in-place change can occur long after the initial issue.
+      SELECT h.id, w."createdAt", w."actorType" = 'USER' AND NOT w.support
+      FROM history h JOIN writes w ON w.self_profile = h.profile_id AND w."actorId" = h."userId"
+      WHERE h."revokedAt" IS NULL AND h.profile_issuances = 1
+        AND h."createdAt" <= w."createdAt"
+        AND (w.pin_action = 'changed' OR (
+          w.pin_action = 'created' AND w."createdAt" <= h."createdAt" + interval '5 minutes'
+          AND NOT EXISTS (
+            SELECT 1 FROM writes t WHERE t.credential_id = h.id AND t."createdAt" <= w."createdAt"
+          )
+        ))
       UNION ALL
       -- Historical purchase provisioning logged its actor but no target. It could only
       -- issue that person's first shared PIN, including revoked PINs in the prior-PIN check.
