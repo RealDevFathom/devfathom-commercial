@@ -1301,6 +1301,19 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     ],
   },
   {
+    key: 'watch-recordings',
+    label: 'Watch camera recordings',
+    homeRole: 'owner',
+    actions: ['camera:playback'],
+    allows: [
+      {
+        id: 'watch-recording',
+        text: 'Watch recordings for audit entries and receipts they can open at their branches. Each viewing is logged.',
+        sites: { 'src/lib/cameras/recording-playback.ts': 1 },
+      },
+    ],
+  },
+  {
     key: 'all-branches',
     label: 'All branches',
     homeRole: 'owner',

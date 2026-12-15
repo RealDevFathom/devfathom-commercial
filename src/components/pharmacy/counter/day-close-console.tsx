@@ -234,6 +234,26 @@ function DayCloseBranches({
     () => (timeZone ? pharmacyBusinessDay({ timeZone, dayEnd }) : ''),
     [timeZone, dayEnd]
   );
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    // Align to minute boundaries so the maximum advances at the branch’s day boundary.
+    // Focus/visibility also catch up immediately after a suspended browser tab.
+    const refresh = () => {
+      setNow(new Date());
+      clearTimeout(timer);
+      timer = setTimeout(refresh, 60_000 - (Date.now() % 60_000));
+    };
+    timer = setTimeout(refresh, 60_000 - (Date.now() % 60_000));
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, []);
+  const maximumDate = timeZone ? pharmacyBusinessDay({ timeZone, dayEnd }, now) : undefined;
   const date = picked ?? today;
   const currency = branches.data?.currency;
   if (branches.error?.data?.code === 'FORBIDDEN') {
@@ -272,6 +292,7 @@ function DayCloseBranches({
             <Input
               className="min-h-11"
               type="date"
+              max={maximumDate}
               value={date}
               onChange={(e) => setPicked(e.target.value)}
             />

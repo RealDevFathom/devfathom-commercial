@@ -364,6 +364,11 @@ export function inviteCopyForVertical(
   };
 }
 
+/** Whether the vertical's staff console can issue invitations independently of Team. */
+export function supportsStaffConsoleInvitations(vertical: OrganizationVertical): boolean {
+  return vertical === RESTAURANT;
+}
+
 /** SEC-I (DEV-827): why an invite's base role and role template do not agree. */
 export const INVITE_ROLE_NOT_OFFERED =
   'This role cannot be granted by invite. Invite the member, then assign it in Organization settings.';
@@ -897,6 +902,7 @@ export const AGENCY_ROLE_TEMPLATES: readonly RoleTemplate[] = [
 ];
 
 export const PHARMACY_CAPABILITIES: readonly string[] = [
+  'camera:playback',
   'finance:read',
   'finance:manage',
   'pharmacy:*',
@@ -928,6 +934,7 @@ export const PHARMACY_CAPABILITIES: readonly string[] = [
 
 /** Canonical actions checked by pharmacy workflows, including shared report gates. */
 export const PHARMACY_CHECKED_CAPABILITIES = [
+  'camera:playback',
   'finance:read',
   'finance:manage',
   'pharmacy:counter',

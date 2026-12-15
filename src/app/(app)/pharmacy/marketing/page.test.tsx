@@ -6,6 +6,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   branches: vi.fn(),
   growthHistory: vi.fn(),
+  readiness: vi.fn(),
   basketHistory: vi.fn(),
   history: vi.fn(),
   review: vi.fn(),
@@ -13,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   vouchers: vi.fn(),
   voucherApprovers: vi.fn(),
 }));
+vi.mock('@/lib/ai/ask-fathom-settings', () => ({ readAskFathomAvailability: mocks.readiness }));
 vi.mock('@/server/trpc', () => ({
   createTRPCContext: async () => ({
     entitlements: { organizationId: 'org' },
@@ -35,6 +37,7 @@ const campaign = {
 };
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.readiness.mockResolvedValue({ availability: { available: true, unavailableReason: null } });
   mocks.growthHistory.mockResolvedValue({ insights: [], reviews: [] });
   mocks.basketHistory.mockResolvedValue({ insights: [], reviews: [] });
   mocks.deliveryHistory.mockResolvedValue({
@@ -193,6 +196,17 @@ it('offers persisted sandbox outcomes and confirmed-rejection retry with visible
   expect(screen.getByText(/Confirmed rejection — retry available/)).toBeInTheDocument();
 });
 
+it('uses the stored locale for growth and keeps provider diagnostics private', async () => {
+  mocks.growthHistory.mockResolvedValue({ insights: [], reviews: [], locale: 'ur' });
+  mocks.readiness.mockResolvedValue({
+    availability: { available: false, unavailableReason: 'AI_NOT_CONFIGURED' },
+    provider: { missing: ['AI_PROVIDER'] },
+  });
+  const { container } = render(await Page({ searchParams: Promise.resolve({}) }));
+  expect(container.querySelector('[lang="ur"][dir="rtl"]')).toHaveTextContent('سروس کی ترتیب');
+  expect(container).not.toHaveTextContent('AI_PROVIDER');
+  expect(screen.getByRole('button', { name: 'Save draft' })).toBeInTheDocument();
+});
 it('keeps manual drafts available when growth history fails', async () => {
   mocks.growthHistory.mockRejectedValue(new Error('synthetic failure'));
   render(await Page({ searchParams: Promise.resolve({}) }));
@@ -232,15 +246,13 @@ it('shows explicit unavailable model status without inventing recommendations', 
   });
   render(await Page({ searchParams: Promise.resolve({}) }));
   expect(screen.getByText('Suggestions unavailable', { exact: true })).toBeInTheDocument();
-  expect(
-    screen.getByText("AI suggestions aren't set up yet. Contact support.")
-  ).toBeInTheDocument();
+  expect(screen.getByText('AI was not configured when this result was saved.')).toBeInTheDocument();
   expect(screen.queryByText(/CONFIGURATION/)).not.toBeInTheDocument();
   expect(screen.getByText('Receipts for known customers: 25')).toBeInTheDocument();
   expect(screen.getByText(/incomplete data · group size: 12/)).toHaveTextContent(
     'anonymous receipts excluded'
   );
-  expect(screen.getByText(/Comparison:/)).toHaveTextContent('2 Aug – 1 Sept 2026');
+  expect(screen.getByText(/Comparison:/)).toHaveTextContent('2 Aug 2026, 5:00 AM PKT');
   expect(screen.queryByRole('button', { name: 'Save review decision' })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Save draft' })).toBeInTheDocument();
 });

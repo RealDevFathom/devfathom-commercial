@@ -1,4 +1,5 @@
 'use client';
+import { usePlaybackBranches, WatchRecording } from '@/components/camera/watch-recording';
 import { ReceiptPaperPreview } from '../receipt-paper-preview';
 import { receiptTierLines } from '@/lib/pharmacy/counter-receipt';
 
@@ -264,6 +265,10 @@ export function CounterReceiptView({
   onSettlementPresented,
   onSendWhatsApp,
 }: CounterReceiptViewProps) {
+  const playback = usePlaybackBranches(
+    'sale',
+    !!branchId && state === 'ready' && !!receipt?.completedAt
+  );
   const [labelError, setLabelError] = useState<{ saleId: string; message: string } | null>(null);
   const receiptRegion = useRef<HTMLElement>(null);
   const presentedReceipts = useRef(new Set<string>());
@@ -718,6 +723,9 @@ export function CounterReceiptView({
           )}
         </details>
       ) : null}
+      {settled && branchId && playback.includes(branchId) && (
+        <WatchRecording source="sale" id={receipt.saleId} key={receipt.saleId} />
+      )}
       {evidenceError || (evidence && evidence.length > 0) ? (
         <CounterReceiptEvidence
           evidence={evidenceError ? [] : (evidence ?? [])}

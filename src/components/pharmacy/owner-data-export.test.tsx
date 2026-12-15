@@ -34,6 +34,17 @@ afterEach(() => {
 
 const body = (call: number) => JSON.parse(fetchMock.mock.calls[call]![1].body as string);
 
+it('keeps the hidden action heading inside the keyboard-scrollable history table', () => {
+  render(<OwnerDataExportConsole initial={[READY]} />);
+  const history = screen.getByRole('region', { name: 'Data export history' });
+  history.focus();
+  expect(history).toHaveFocus();
+  expect(history).toHaveClass('overflow-x-auto');
+  const header = within(history).getByRole('columnheader', { name: 'Action' });
+  expect(header).toHaveClass('relative');
+  expect(within(history).getByRole('button', { name: 'Download ZIP' })).toBeEnabled();
+});
+
 describe('OwnerDataExportConsole PIN (DEV-783)', () => {
   it('asks for the PIN before requesting and sends nothing without it', async () => {
     render(<OwnerDataExportConsole initial={[]} />);

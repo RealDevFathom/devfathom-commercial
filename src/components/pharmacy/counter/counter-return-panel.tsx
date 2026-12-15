@@ -1,9 +1,12 @@
 'use client';
+import { usePlaybackBranches, WatchRecording } from '@/components/camera/watch-recording';
 
 import { CounterMultiReturn } from './counter-multi-return';
 import { useCounterApprovalCopy } from './counter-approval-copy';
 import { useRef, useState, useSyncExternalStore } from 'react';
 import { z } from '@/lib/zod-csp';
+import { PinAwareMessage } from '@/components/pharmacy/pin-aware-message';
+import { NO_PIN_SET_MESSAGE } from '@/lib/pharmacy/own-pin-policy';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -333,6 +336,16 @@ export function ReturnForm({
   timeZone,
 }: Props) {
   const approvalCopy = useCounterApprovalCopy();
+  // A refund needs a live staff credential even when an authenticator supplies the code.
+  // Check only the signed-in approver, when the returns sheet opens.
+  const pinStatus = trpc.pharmacyPin.status.useQuery(undefined, {
+    enabled: refundAuthorized,
+    retry: false,
+  });
+  const needsPin =
+    refundAuthorized &&
+    !pinStatus.data?.supportSession &&
+    (pinStatus.data?.state === 'NOT_SET' || pinStatus.data?.state === 'RESET');
   const storageKey = `pharmacy-return:${organizationId}:${accountId}:${branchId}`;
   // This form mounts only after opening the client-side dialog. Read recovery once,
   // before enabling any mutation; the parent key isolates account and branch changes.
@@ -396,6 +409,7 @@ export function ReturnForm({
     { branchId, receiptNumber: searched?.value ?? 1 },
     { enabled: ready && online && !!searched?.value, retry: false }
   );
+  const playback = usePlaybackBranches('sale', !!lookup.data?.length && online);
   // A reference with no receipt sequence (for example QA-0000) cannot match any receipt.
   const unparsed = !!searched && searched.value === null;
   const showInvalid = unparsed && !editedSinceSearch;
@@ -515,7 +529,7 @@ export function ReturnForm({
   const locked = busy || !!attempt || !ready || !online;
   const stale = history.isFetching || history.isError;
 
-  const managerPinReady = witnessPinPattern.test(managerPin);
+  const managerPinReady = !needsPin && witnessPinPattern.test(managerPin);
   const returnReady =
     !!line &&
     !!reason &&
@@ -777,7 +791,7 @@ export function ReturnForm({
     </section>
   );
 
-  const managerPinField = (
+  const managerPinField = needsPin ? null : (
     <div className="space-y-2">
       <Label htmlFor="refund-manager-pin">{approvalCopy.ownLabel}</Label>
       <Input
@@ -829,6 +843,11 @@ export function ReturnForm({
   return (
     <div className="space-y-4">
       {!online && <p role="alert">Offline. Returns and refunds require a connection.</p>}
+      {needsPin && (
+        <p role="status" className="text-sm text-text-muted">
+          <PinAwareMessage message={NO_PIN_SET_MESSAGE} />
+        </p>
+      )}
       {error && (
         <p role="alert" className="text-destructive">
           {error}
@@ -933,22 +952,24 @@ export function ReturnForm({
             <p>Choose the matching date and counter. Older receipts can share a number.</p>
           )}
           {lookup.data.map((row) => (
-            <Button
-              key={row.id}
-              variant="outline"
-              className="h-auto min-h-11 w-full whitespace-normal"
-              disabled={locked || row.branchId !== branchId}
-              aria-pressed={row.id === saleId}
-              onClick={() => {
-                setSaleId(row.id);
-                resetReturn();
-                setTenderId('');
-              }}
-            >
-              Receipt {row.receiptNumber} · {row.businessDate?.toISOString().slice(0, 10)} ·{' '}
-              {row.counterLabel ?? 'Counter'} · {row.visibilityAnchor.name}
-              {row.branchId !== branchId && ' · Switch to this branch to record a return.'}
-            </Button>
+            <div key={row.id} className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                className="h-auto min-h-11 w-full whitespace-normal"
+                disabled={locked || row.branchId !== branchId}
+                aria-pressed={row.id === saleId}
+                onClick={() => {
+                  setSaleId(row.id);
+                  resetReturn();
+                  setTenderId('');
+                }}
+              >
+                Receipt {row.receiptNumber} · {row.businessDate?.toISOString().slice(0, 10)} ·{' '}
+                {row.counterLabel ?? 'Counter'} · {row.visibilityAnchor.name}
+                {row.branchId !== branchId && ' · Switch to this branch to record a return.'}
+              </Button>
+              {playback.includes(row.branchId) && <WatchRecording source="sale" id={row.id} />}
+            </div>
           ))}
         </div>
       )}
@@ -1050,9 +1071,12 @@ export function ReturnForm({
                 className="space-y-3 rounded-lg border border-border-subtle p-4"
               >
                 <legend className="px-1 font-semibold">Return and refund</legend>
-                <p className="text-sm text-text-muted">
-                  Choose a reason, enter your PIN, then choose Restock or Keep aside to confirm.
-                </p>
+                {!needsPin && (
+                  <p className="text-sm text-text-muted">
+                    Choose a reason, enter your {approvalCopy.secretName}, then choose Restock or
+                    Keep aside to confirm.
+                  </p>
+                )}
                 <Label htmlFor="return-line">Sold line</Label>
                 <select
                   id="return-line"

@@ -84,3 +84,11 @@ it('marks a deterministic model diagnostic without claiming configured provider 
   render(<GrowthReviewPanel view={{ ...view, diagnostic: true }} />);
   expect(screen.getByRole('note')).toHaveTextContent('Configured provider not verified');
 });
+
+it('shows local business dates and Urdu evidence without raw schema tokens', () => {
+  const { container } = render(<GrowthReviewPanel view={view} locale="ur" />);
+  const panel = container.querySelector('[lang="ur"][dir="rtl"]');
+  expect(panel).toHaveTextContent('وفاداری پروگرام');
+  expect(panel).toHaveTextContent('نامکمل ریکارڈ');
+  expect(panel).not.toHaveTextContent(/T00:00|CURRENT|COUNT|PARTIAL/);
+});

@@ -27,7 +27,10 @@ const m = vi.hoisted(() => ({
   exportJobs: vi.fn(),
   ownerExport: null as null | ((...args: unknown[]) => Promise<unknown>),
 }));
-vi.mock('@/lib/tenancy/scoped-db', () => ({ withPlatformDb: m.scope }));
+vi.mock('@/lib/tenancy/scoped-db', async (original) => ({
+  ...(await original<typeof import('@/lib/tenancy/scoped-db')>()),
+  withPlatformDb: m.scope,
+}));
 vi.mock('@/lib/auth/password-reset-request', () => ({ runPasswordResetJob: m.resetRequest }));
 vi.mock('@/lib/pharmacy/counter-evidence', () => ({
   PHARMACY_CAMERA_SNAPSHOT_JOB: 'pharmacy.camera.snapshot.v1',
@@ -50,6 +53,7 @@ import { processPlatformJobs } from './jobs';
 const db = {
   $executeRaw: vi.fn().mockResolvedValue(0),
   $queryRaw: m.query,
+  $queryRawUnsafe: vi.fn(),
   $executeRawUnsafe: m.execute,
   platformJob: {
     createMany: m.createMany,
@@ -113,6 +117,7 @@ beforeEach(() => {
   vi.setSystemTime(now);
   m.scope.mockImplementation(async (work) => work(db));
   m.query.mockResolvedValue([]);
+  db.$queryRawUnsafe.mockResolvedValue([{ organization: '', platformAdmin: 'true' }]);
   m.exportJobs.mockResolvedValue([]);
   m.updateMany.mockResolvedValue({ count: 2 });
   m.findJob.mockResolvedValue({ status: 'RUNNING' });
@@ -494,6 +499,15 @@ describe('composed platform worker boundaries', () => {
       },
     ]);
     await expect(processPlatformJobs(1)).resolves.toMatchObject({ succeeded: 1, failed: 0 });
+    expect(db.$queryRawUnsafe).toHaveBeenCalledWith(
+      expect.stringContaining("set_config('app.is_platform_admin', 'false', true)"),
+      'tenant-a'
+    );
+    expect(db.$queryRawUnsafe).toHaveBeenCalledWith(
+      expect.stringContaining("set_config('app.is_platform_admin', $2, true)"),
+      '',
+      'true'
+    );
     expect(m.execute.mock.calls).toEqual([
       ['DELETE FROM "users" WHERE "organizationId" = $1', 'tenant-a'],
     ]);

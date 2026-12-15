@@ -399,6 +399,8 @@ output and old-writer rollout acceptance remain open.
 
 ## Pharmacy thermal receipts (DEV-741)
 
+For a Windows or network installation, see the [Epson TM-T88IV setup guide](../../pharmacy/printer-setup-epson-tm-t88iv.md). Confirm compatibility on the intended equipment before use.
+
 Pharmacy reuses the same host bridge script, ESC/POS renderer, transport grammar, host allowlist
 and per-attempt marker as Restaurant. It has its own queue (`pharmacy_print_jobs`) and its own
 branch-bound bridge records (`pharmacy_print_bridges`), because pharmacy branches are a separate

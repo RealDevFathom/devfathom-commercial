@@ -34,12 +34,14 @@ export async function marketingAction(
     // Every invocation resolves the current session, tenant, license and branch.
     const caller = pharmacyMarketingRouter.createCaller(await createTRPCContext());
     const branchId = text('branchId');
+    const submission = form.has('requestId') ? { requestId: text('requestId') } : {};
     const target = { branchId, campaignId: text('campaignId') };
     let message: string;
     let savedCampaignId: string | undefined;
     switch (text('operation')) {
       case 'basket-generate': {
         const result = await caller.generateBaskets({
+          ...submission,
           branchId,
           ...period(),
           config: {
@@ -83,6 +85,7 @@ export async function marketingAction(
             message: 'Choose both a first day and a last day before generating insights.',
           };
         const result = await caller.generateGrowth({
+          ...submission,
           branchId,
           ...period(),
         });
@@ -131,6 +134,7 @@ export async function marketingAction(
         if (form.get('reviewed') !== 'on')
           return { error: true, message: 'Review the full template and confirm approval.' };
         await caller.approveTemplate({
+          ...submission,
           branchId,
           name: text('name'),
           body: text('body'),
@@ -143,6 +147,7 @@ export async function marketingAction(
         if (field !== 'receiptCount' && field !== 'daysSinceLastReceipt' && field !== 'churnScore')
           return { error: true, message: 'Choose a supported retail field.' };
         const draft = await caller.createDraft({
+          ...submission,
           branchId,
           name: text('name'),
           templateId: text('templateId'),

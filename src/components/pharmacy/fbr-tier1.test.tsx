@@ -132,6 +132,7 @@ describe('FBR Tier-1 self-check UI regressions', () => {
     });
     fireEvent.submit(container.querySelector('form')!);
     expect(mocks.mutate).toHaveBeenCalledExactlyOnceWith({
+      requestId: expect.any(String),
       ...answers,
       otherNotifiedCategory: 'NO',
     });
@@ -146,6 +147,7 @@ describe('FBR Tier-1 self-check UI regressions', () => {
     fireEvent.click(within(wholesale).getByRole('radio', { name: 'Yes' }));
     fireEvent.submit(container.querySelector('form')!);
     expect(mocks.mutate).toHaveBeenCalledExactlyOnceWith({
+      requestId: expect.any(String),
       ...answers,
       bulkImportWholesaleAndRetail: 'YES',
     });

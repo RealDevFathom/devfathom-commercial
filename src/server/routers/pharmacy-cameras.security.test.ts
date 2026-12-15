@@ -126,6 +126,7 @@ function makeDb() {
       findMany: vi.fn(async () => []),
     },
     cameraGateway: {
+      count: vi.fn(async () => 1),
       findFirst: vi.fn(async () => null as unknown),
       findMany: vi.fn(async () => []),
       create: vi.fn(async () => ({ id: 'gw_new' })),

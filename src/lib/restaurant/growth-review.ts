@@ -64,7 +64,7 @@ export async function authorizeRestaurantGrowth(h: GrowthActor, branchId: string
     throw new GrowthReviewError('DENIED');
   const organization = await h.db.organization.findFirst({
     where: { id: h.ctx.organizationId },
-    select: { vertical: true },
+    select: { vertical: true, locale: true, timezone: true },
   });
   const branch = await h.db.restaurantBranch.findFirst({
     where: { id: branchId, organizationId: h.ctx.organizationId, active: true },
@@ -84,6 +84,7 @@ export async function authorizeRestaurantGrowth(h: GrowthActor, branchId: string
     if (staff?.primaryBranchId !== branchId && assignment?.branchId !== branchId)
       throw new GrowthReviewError('DENIED');
   }
+  return organization;
 }
 async function readInTransaction(
   h: GrowthActor,

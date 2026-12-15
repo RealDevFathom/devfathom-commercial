@@ -3,6 +3,7 @@
  * entry is shown by its action name. Labels are display text only and never grant anything.
  */
 export const PERMISSION_LABELS: Readonly<Record<string, string>> = {
+  'camera:playback': 'Watch camera recordings at audited moments',
   // DEV-66: a counter discount, up to the owner's maximum, without a manager's PIN.
   'pharmacy:discount': 'Give discounts without manager approval',
   // DEV-958: closing one cash shift, apart from closing the day.

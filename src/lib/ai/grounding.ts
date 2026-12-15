@@ -16,6 +16,7 @@
  */
 import type { TextStreamPart, ToolSet, UIMessage } from 'ai';
 
+import { matchesReplyLocale, type AssistantReplyLocale } from './reply-locale';
 import { detectDosingInstruction } from './answer-safety';
 
 export const GROUNDING_REJECTED_TEXT =
@@ -24,6 +25,17 @@ export const EMPTY_ANSWER_TEXT =
   "I couldn't finish an answer to that within one turn. Please ask a narrower question, for example one report, one branch or one date range.";
 export const DOSING_REJECTED_TEXT =
   "I can't give dosing advice. Please ask the pharmacist or the prescriber.";
+
+export const LANGUAGE_REJECTED_TEXT = {
+  en: 'The reply was in a different language, so I withheld it. Please ask again in English.',
+  ur: 'جواب دوسری زبان میں تھا اس لیے اسے نہیں دکھایا گیا۔ براہ کرم اردو میں دوبارہ پوچھیں۔',
+};
+const urduGuard = {
+  dosing: 'میں دوا کی خوراک کے بارے میں مشورہ نہیں دے سکتا۔ اپنے فارماسسٹ یا ڈاکٹر سے پوچھیں۔',
+  grounding:
+    'میں تمام اعداد کی تصدیق نہیں کر سکا اس لیے جواب نہیں دکھایا گیا۔ کسی مخصوص رپورٹ کے بارے میں پوچھیں۔',
+  empty: 'جواب مکمل نہیں ہو سکا۔ کسی ایک رپورٹ، برانچ یا مدت کے بارے میں پوچھیں۔',
+};
 
 /** Integers up to this size, written plainly, are never checked. */
 export const SMALL_INTEGER_EXEMPTION = 10;
@@ -352,7 +364,8 @@ export function reviewAnswerText(text: string, evidence: GroundingEvidence): Ans
 }
 
 type GuardLog = (
-  event: 'ASSISTANT_GROUNDING_REJECTED' | 'ASSISTANT_DOSING_REJECTED',
+  event:
+    'ASSISTANT_GROUNDING_REJECTED' | 'ASSISTANT_DOSING_REJECTED' | 'ASSISTANT_LANGUAGE_REJECTED',
   detail: Record<string, number>
 ) => void;
 
@@ -369,7 +382,8 @@ const defaultLog: GuardLog = (event, detail) => console.error(event, detail);
  */
 export function createAnswerGuardTransform<TOOLS extends ToolSet>(
   evidence: GroundingEvidence,
-  log: GuardLog = defaultLog
+  log: GuardLog = defaultLog,
+  locale?: AssistantReplyLocale
 ) {
   return () => {
     const open = new Map<string, string>();
@@ -394,7 +408,7 @@ export function createAnswerGuardTransform<TOOLS extends ToolSet>(
       let replaced = false;
       if (verdict.kind === 'dosing') {
         log('ASSISTANT_DOSING_REJECTED', { characters: buffered.length });
-        text = DOSING_REJECTED_TEXT;
+        text = locale === 'ur' ? urduGuard.dosing : DOSING_REJECTED_TEXT;
         replaced = true;
       } else if (verdict.kind === 'ungrounded') {
         log('ASSISTANT_GROUNDING_REJECTED', {
@@ -402,7 +416,11 @@ export function createAnswerGuardTransform<TOOLS extends ToolSet>(
           unmatched: verdict.unmatched,
           evidence: evidence.size,
         });
-        text = GROUNDING_REJECTED_TEXT;
+        text = locale === 'ur' ? urduGuard.grounding : GROUNDING_REJECTED_TEXT;
+        replaced = true;
+      } else if (locale && !matchesReplyLocale(buffered, locale)) {
+        log('ASSISTANT_LANGUAGE_REJECTED', { characters: buffered.length });
+        text = LANGUAGE_REJECTED_TEXT[locale];
         replaced = true;
       }
       if (emitted && replaced) text = `\n\n${text}`;
@@ -419,7 +437,7 @@ export function createAnswerGuardTransform<TOOLS extends ToolSet>(
       controller.enqueue({
         type: 'text-delta',
         id,
-        text: EMPTY_ANSWER_TEXT,
+        text: locale === 'ur' ? urduGuard.empty : EMPTY_ANSWER_TEXT,
       } as TextStreamPart<TOOLS>);
       controller.enqueue({ type: 'text-end', id } as TextStreamPart<TOOLS>);
     };

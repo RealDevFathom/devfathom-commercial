@@ -17,13 +17,20 @@ import {
 } from '@/lib/ai/growth-recommendations';
 import {
   createMarketingDraft,
+  checkMarketingSubmission,
+  lockMarketingSubmission,
   marketingDraftInput,
   MarketingWorkflowError,
   type MarketingScope,
 } from './marketing-service';
 
 export const growthPeriodInput = z
-  .object({ branchId: z.string().min(1).max(128), from: z.date(), cutoff: z.date() })
+  .object({
+    branchId: z.string().min(1).max(128),
+    from: z.date(),
+    cutoff: z.date(),
+    requestId: z.uuid().optional(),
+  })
   .strict();
 export const growthReviewInput = z
   .object({
@@ -330,8 +337,32 @@ export async function pharmacyLoyaltyAndInventoryFacts(
   if (v && v.lots >= 10) fact('inventory_value_minor', v.value, v.lots, 'ESTIMATED');
   return facts;
 }
-export async function saveGrowthInsight(db: ScopedDb, scope: MarketingScope, result: GrowthResult) {
-  const id = randomUUID();
+/** Recheck on both sides of provider latency, after the caller revalidates financial access. */
+export async function growthSubmission(
+  db: ScopedDb,
+  scope: MarketingScope,
+  input: z.infer<typeof growthPeriodInput>
+) {
+  const id = await lockMarketingSubmission(db, scope, 'growth', input.requestId);
+  if (!id) return;
+  const [prior] = await db.$queryRaw<GrowthInsightRow[]>(Prisma.sql`
+    SELECT id,status,"failureCode",snapshot FROM growth_insights
+    WHERE "organizationId"=${scope.organizationId} AND "branchId"=${scope.branchId}
+      AND "actorId"=${scope.actorId} AND id=${id} AND vertical='PHARMACY' AND provider IS DISTINCT FROM 'DETERMINISTIC_BASKET'`);
+  if (!prior) return { id };
+  checkMarketingSubmission(prior.snapshot.current, {
+    from: input.from.toISOString(),
+    cutoff: input.cutoff.toISOString(),
+  });
+  return { id, saved: { id, status: prior.status, failureCode: prior.failureCode } };
+}
+
+export async function saveGrowthInsight(
+  db: ScopedDb,
+  scope: MarketingScope,
+  result: GrowthResult,
+  id: string = randomUUID()
+) {
   await db.$executeRaw(Prisma.sql`INSERT INTO growth_insights
     (id,"organizationId","branchId",vertical,"actorId","schemaVersion","inputHash",status,"failureCode",provider,model,snapshot,output)
     VALUES (${id},${scope.organizationId},${scope.branchId},'PHARMACY',${scope.actorId},${result.schemaVersion},${result.inputHash},${result.status},${result.failureCode},${result.provider},${result.model},${JSON.stringify(result.input)}::jsonb,${result.output ? JSON.stringify(result.output) : null}::jsonb)`);

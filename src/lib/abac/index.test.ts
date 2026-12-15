@@ -579,6 +579,7 @@ describe('custom ABAC decisions', () => {
 
   it('pins customer management and the M8 capabilities as typed default-deny actions', async () => {
     const actions = [
+      'camera:playback',
       'finance:manage',
       'customers:read',
       'customers:manage',
@@ -613,7 +614,7 @@ describe('custom ABAC decisions', () => {
       'pharmacy:shift-close',
     ] as const satisfies readonly Action[];
 
-    expect(ALL_ACTIONS.filter((action) => !action.startsWith('hotel:'))).toHaveLength(55);
+    expect(ALL_ACTIONS.filter((action) => !action.startsWith('hotel:'))).toHaveLength(56);
     for (const action of actions) {
       expect(ALL_ACTIONS).toContain(action);
       expect(POLICIES[action]).toHaveLength(0);
