@@ -715,6 +715,7 @@ export const pharmacyPageTitles = {
   '/pharmacy/settings/pharmacist-check': 'Pharmacist check at each sale',
   '/pharmacy/settings/provider-refunds': 'Provider refund account',
   '/pharmacy/settings/receipts': 'Receipt design',
+  '/pharmacy/settings/whatsapp': 'Connect WhatsApp',
 } as const satisfies Record<string, string>;
 
 /** What the menu calls the reports screen; its loading screen and page title use the same words. */
