@@ -33,6 +33,8 @@ export const REST_TENANT_ACTOR: Readonly<Record<string, string>> = {
     'Resolves the tenant actor, returns one supplier document the member’s branches may procure for, and audits the read.',
   'pharmacy/supplier-documents/upload':
     'Runs a pharmacySupplierLinks procedure with the support identity in the context.',
+  'pharmacy/reports/export':
+    'Runs the audited pharmacyReports export with the support identity in the tRPC context.',
   'pharmacy/print':
     'Builds the tRPC context from the request and runs pharmacyPrinting procedures.',
   'restaurant/print-bridge':

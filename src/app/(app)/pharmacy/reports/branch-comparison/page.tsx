@@ -11,6 +11,9 @@ import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
 import { pharmacyReportsRouter } from '@/server/routers/pharmacy-reports';
 import { createTRPCContext } from '@/server/trpc';
 
+import { branchComparisonTotals } from '@/lib/pharmacy/report-csv';
+import { ReportExportLink } from '../report-export-link';
+
 export const metadata: Metadata = {
   title: screenCopy.branchComparison.branchComparisonPharmacyReports,
 };
@@ -41,6 +44,7 @@ export default async function BranchComparisonPage({
           ? 'Check that the report dates are valid, then try again.'
           : 'The comparison could not be loaded. Try again or contact support if the problem continues.';
   }
+  const totals = comparison?.rows.length ? branchComparisonTotals(comparison.rows) : null;
   // Match the reports overview: the current tenant setting is not historical currency evidence.
   const organizationCurrency =
     ctx.organization && ctx.organization.id === ctx.entitlements.organizationId
@@ -111,7 +115,20 @@ export default async function BranchComparisonPage({
           </p>
         </SectionCard>
       ) : (
-        <SectionCard title={screenCopy.branchComparison.branchPerformance} titleLevel={2}>
+        <SectionCard
+          actions={
+            totals && ctx.session?.user.role === 'ADMIN' ? (
+              <ReportExportLink
+                report="branch-comparison"
+                from={from}
+                to={to}
+                table="branch comparison"
+              />
+            ) : undefined
+          }
+          title={screenCopy.branchComparison.branchPerformance}
+          titleLevel={2}
+        >
           <ReportDetails>
             <p className="mb-4 text-sm text-text-muted">
               {from}
@@ -178,6 +195,23 @@ export default async function BranchComparisonPage({
                   </tr>
                 ))}
               </tbody>
+              {totals ? (
+                <tfoot className="border-t border-border-default font-medium text-text-strong">
+                  <tr>
+                    <th className="px-4 py-3 text-left" scope="row">
+                      Total
+                    </th>
+                    <td className="px-4 py-3 text-right">{money(totals.salesMinor)}</td>
+                    <td className="px-4 py-3 text-right">{money(totals.marginMinor)}</td>
+                    <td className="px-4 py-3 text-right">
+                      {money(totals.lostDemandEstimateMinor)} ({totals.lostDemandRecordedEvents}{' '}
+                      {totals.lostDemandRecordedEvents === 1 ? 'request' : 'requests'})
+                    </td>
+                    <td className="px-4 py-3 text-right">{money(totals.expiryAtRiskMinor)}</td>
+                    <td className="px-4 py-3 text-right">{money(totals.khataAgingMinor)}</td>
+                  </tr>
+                </tfoot>
+              ) : null}
             </table>
           </div>
           {!comparison.rows.length ? (
