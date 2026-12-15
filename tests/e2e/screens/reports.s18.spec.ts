@@ -1,7 +1,15 @@
 import { resolve } from 'node:path';
-import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test';
+import {
+  expect,
+  test,
+  type BrowserContext,
+  type Locator,
+  type Page,
+  type Request,
+} from '@playwright/test';
 import { PHARMACY_E2E } from '../pharmacy-counter-fixture';
 import { screenOwner } from './screen-owner';
+import { observeReportDelivery } from './report-delivery';
 import { watchRequestFailures } from './route-prefetch';
 
 const fixture = screenOwner('s18', [
@@ -111,13 +119,17 @@ async function signIn(page: Page, email: string) {
   await expect(page).toHaveURL(landing);
 }
 
-function observeErrors(page: Page) {
+function observeErrors(page: Page, failures?: Request[]) {
   const errors: string[] = [];
   page.on('console', (message) => {
     if (message.type() === 'error') errors.push(`console: ${message.text()}`);
   });
   page.on('pageerror', (error) => errors.push(`page: ${error.message}`));
   watchRequestFailures(page, (request) => {
+    if (failures) {
+      failures.push(request);
+      return;
+    }
     errors.push(
       `${request.method()} ${request.url()} ${request.failure()?.errorText} (${request.resourceType()}, rsc=${request.headers().rsc}, prefetch=${request.headers()['next-router-prefetch']})`
     );
@@ -330,7 +342,8 @@ test('owner identifies Reports & Insights and opens Compare branches for the sel
   page,
 }) => {
   await page.context().addCookies(ownerCookies);
-  const errors = observeErrors(page);
+  const failures: Request[] = [];
+  const errors = observeErrors(page, failures);
   const initial = { branch: PHARMACY_E2E.branchId, from: '2026-09-01', to: '2026-09-03' };
   await page.goto(root + '?' + new URLSearchParams(initial));
   await expectVisualSales(page);
@@ -368,6 +381,8 @@ test('owner identifies Reports & Insights and opens Compare branches for the sel
   await expect(operations).toHaveAttribute('href', operationsTarget);
   await operations.focus();
   await page.waitForLoadState('networkidle', { timeout: 15_000 });
+  const target = root + '/branch-comparison?' + period;
+  const incomplete = await observeReportDelivery(page, [operationsTarget, target]);
   await operations.press('Enter');
   await expect(page).toHaveURL(operationsTarget);
   await expect(main.getByRole('heading', { name: screens[1].ready, exact: true })).toBeVisible();
@@ -378,7 +393,6 @@ test('owner identifies Reports & Insights and opens Compare branches for the sel
   await expect(dateField('from')).toHaveValue(dates.from);
   await expect(dateField('to')).toHaveValue(dates.to);
   const compare = main.getByRole('link', { name: 'Compare branches', exact: true });
-  const target = root + '/branch-comparison?' + period;
   await expect(compare).toHaveAttribute('href', target);
   // Finish the initial streamed report before navigating away. A required
   // request cancelled during navigation should still fail this check.
@@ -394,6 +408,8 @@ test('owner identifies Reports & Insights and opens Compare branches for the sel
   await expect(
     main.getByRole('heading', { name: 'Branch performance', exact: true })
   ).toBeVisible();
+  await page.waitForLoadState('networkidle', { timeout: 15_000 });
+  await expect.poll(() => incomplete(failures)).toEqual([]);
   expect(errors).toEqual([]);
 });
 
