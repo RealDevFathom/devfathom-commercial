@@ -12,7 +12,9 @@ const decimal = (value: string) => ({ toString: () => value });
 const strength = (ingredientId = 'ingredient-a', value = '500') => [
   { ingredientId, value: decimal(value), unit: 'mg' },
 ];
+const unregulated = { controlled: false, rx: false, restricted: false };
 const requested = {
+  ...unregulated,
   id: 'requested',
   strengths: strength(),
   presentations: [{ id: 'presentation-requested', dosageForm: 'Tablet', route: 'Oral' }],
@@ -26,7 +28,12 @@ function lot(overrides: Record<string, unknown> = {}) {
     printedMrpMinor: 800,
     balances: [{ onHandUnits: 20 }],
     batch: {
-      medicine: { id: 'alternate', productName: 'Lower Cost Generic', strengths: strength() },
+      medicine: {
+        ...unregulated,
+        id: 'alternate',
+        productName: 'Lower Cost Generic',
+        strengths: strength(),
+      },
     },
     packLevel: {
       presentation: {
@@ -39,9 +46,9 @@ function lot(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function dbWith(lots: unknown[]) {
+function dbWith(lots: unknown[], source = requested) {
   return {
-    medicine: { findFirst: async () => requested },
+    medicine: { findFirst: async () => source },
     pharmacyInventoryLot: {
       findFirst: vi.fn(
         async (): Promise<{ printedMrpMinor: number; unitsPerPack: number } | null> => ({
@@ -55,17 +62,64 @@ function dbWith(lots: unknown[]) {
 }
 
 describe('AI-05 deterministic substitute finder', () => {
+  it.each([
+    unregulated,
+    { controlled: true, rx: true, restricted: true },
+    { controlled: false, rx: true, restricted: false },
+  ])('only proposes medicines with matching regulatory flags %j', async (flags) => {
+    // The fake returns every candidate, even those the database filter would reject.
+    const candidate = (id: string, restrictions: typeof unregulated) =>
+      lot({
+        id,
+        batch: { medicine: { id, productName: id, strengths: strength(), ...restrictions } },
+      });
+    const db = dbWith(
+      [
+        candidate('matching', flags),
+        candidate('different-control', { ...flags, controlled: !flags.controlled }),
+        candidate('different-rx', { ...flags, rx: !flags.rx }),
+        candidate('different-restriction', { ...flags, restricted: !flags.restricted }),
+      ],
+      { ...requested, ...flags }
+    );
+    const rows = await findSubstituteProposals(db as never, scope, {
+      medicineId: 'requested',
+      presentationId: 'presentation-requested',
+      quantityCanonicalUnits: 10,
+    });
+    expect(rows.map((row) => row.inventoryLotId)).toEqual(['matching']);
+    expect(db.pharmacyInventoryLot.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          batch: expect.objectContaining({ medicine: { saleable: true, ...flags } }),
+        }),
+      })
+    );
+  });
+
   it('never proposes a different ingredient or strength', async () => {
     const rows = await findSubstituteProposals(
       dbWith([
         lot({
           id: 'wrong-ingredient',
-          batch: { medicine: { id: 'a', productName: 'A', strengths: strength('ingredient-b') } },
+          batch: {
+            medicine: {
+              ...unregulated,
+              id: 'a',
+              productName: 'A',
+              strengths: strength('ingredient-b'),
+            },
+          },
         }),
         lot({
           id: 'wrong-strength',
           batch: {
-            medicine: { id: 'b', productName: 'B', strengths: strength('ingredient-a', '250') },
+            medicine: {
+              ...unregulated,
+              id: 'b',
+              productName: 'B',
+              strengths: strength('ingredient-a', '250'),
+            },
           },
         }),
       ]) as never,
@@ -87,7 +141,7 @@ describe('AI-05 deterministic substitute finder', () => {
     };
     const strengthless = lot({
       id: 'strengthless',
-      batch: { medicine: { id: 'panadol', productName: 'Panadol', strengths: [] } },
+      batch: { medicine: { ...unregulated, id: 'panadol', productName: 'Panadol', strengths: [] } },
     });
     const db = {
       medicine: { findFirst: async () => ({ ...requested, strengths: [] }) },
