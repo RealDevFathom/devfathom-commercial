@@ -44,6 +44,7 @@ export const RESTAURANT_E2E = {
   deliveryKdsDeviceId: 'device_restaurant_e2e_delivery_kds',
   deliveryOperatorId: 'staff_restaurant_e2e_delivery_operator',
   deliveryDeniedOperatorId: 'staff_restaurant_e2e_delivery_capability_denied',
+  deliveryUnlockOnlyId: 'staff_restaurant_e2e_delivery_unlock_only',
   operatorId: 'staff_restaurant_e2e_operator',
   deniedOperatorId: 'staff_restaurant_e2e_delivery_denied',
   managerId: 'staff_restaurant_e2e_manager',
@@ -56,6 +57,7 @@ export const RESTAURANT_E2E = {
   deliveryKdsDeviceSecret: 'rdk_restaurant_e2e_delivery_kds_local_ci_only',
   deliveryOperatorPin: '737373',
   deliveryDeniedOperatorPin: '515151',
+  deliveryUnlockOnlyPin: '812736',
   /**
    * WHA-1542 — one enrolled register (and one kitchen display) per acceptance
    * case that binds an operator.
@@ -115,6 +117,8 @@ const IDS = {
   managerUser: 'user_restaurant_e2e_manager',
   deliveryOperatorUser: 'user_restaurant_e2e_delivery_operator',
   deliveryDeniedOperatorUser: 'user_restaurant_e2e_delivery_capability_denied',
+  deliveryUnlockOnlyUser: 'user_restaurant_e2e_delivery_unlock_only',
+  deliveryUnlockOnlyRole: 'role_restaurant_e2e_delivery_unlock_only',
   locationsLimit: 'limit_restaurant_e2e_locations',
   sopEvidenceRetentionLimit: 'limit_restaurant_e2e_sop_evidence_retention',
   operatorRole: 'role_restaurant_e2e_operator',
@@ -125,6 +129,7 @@ const IDS = {
   managerCredential: 'credential_restaurant_e2e_manager',
   deliveryOperatorCredential: 'credential_restaurant_e2e_delivery_operator',
   deliveryDeniedOperatorCredential: 'credential_restaurant_e2e_delivery_capability_denied',
+  deliveryUnlockOnlyCredential: 'credential_restaurant_e2e_delivery_unlock_only',
   drawer: 'drawer_restaurant_e2e',
   grillStation: 'station_restaurant_e2e_grill',
   expoStation: 'station_restaurant_e2e_expo',
@@ -213,7 +218,13 @@ export const RESTAURANT_E2E_OWNED_FIXTURES = [
   ],
   [
     'organization_roles',
-    [IDS.operatorRole, IDS.deniedOperatorRole, IDS.managerRole, IDS.reportsOperationalRole],
+    [
+      IDS.operatorRole,
+      IDS.deniedOperatorRole,
+      IDS.deliveryUnlockOnlyRole,
+      IDS.managerRole,
+      IDS.reportsOperationalRole,
+    ],
   ],
   [
     'organization_role_permissions',
@@ -227,6 +238,7 @@ export const RESTAURANT_E2E_OWNED_FIXTURES = [
       'permission_restaurant_e2e_operator_6',
       'permission_restaurant_e2e_operator_7',
       'permission_restaurant_e2e_delivery_denied',
+      'permission_restaurant_e2e_delivery_unlock_only',
       'permission_restaurant_e2e_manager_all',
       'permission_restaurant_e2e_reports_operational',
     ],
@@ -241,6 +253,7 @@ export const RESTAURANT_E2E_OWNED_FIXTURES = [
       IDS.managerUser,
       IDS.deliveryOperatorUser,
       IDS.deliveryDeniedOperatorUser,
+      IDS.deliveryUnlockOnlyUser,
       IDS.asciiReceiptUser,
     ],
   ],
@@ -255,6 +268,7 @@ export const RESTAURANT_E2E_OWNED_FIXTURES = [
       `assignment_delivery_${IDS.alexUser}`,
       `assignment_${IDS.deliveryOperatorUser}`,
       `assignment_${IDS.deliveryDeniedOperatorUser}`,
+      `assignment_${IDS.deliveryUnlockOnlyUser}`,
       `assignment_${IDS.asciiReceiptUser}`,
       `assignment_ascii_receipt_${IDS.alexUser}`,
     ],
@@ -269,6 +283,7 @@ export const RESTAURANT_E2E_OWNED_FIXTURES = [
       RESTAURANT_E2E.managerId,
       RESTAURANT_E2E.deliveryOperatorId,
       RESTAURANT_E2E.deliveryDeniedOperatorId,
+      RESTAURANT_E2E.deliveryUnlockOnlyId,
       IDS.asciiReceiptStaffProfile,
     ],
   ],
@@ -281,6 +296,7 @@ export const RESTAURANT_E2E_OWNED_FIXTURES = [
       IDS.managerCredential,
       IDS.deliveryOperatorCredential,
       IDS.deliveryDeniedOperatorCredential,
+      IDS.deliveryUnlockOnlyCredential,
       IDS.asciiReceiptCredential,
     ],
   ],
@@ -1365,6 +1381,34 @@ async function main() {
             updatedAt: FIXED_AT,
           },
         });
+        // Prove order authorization with a valid composer proof. The denied
+        // operator above must continue to be refused at terminal unlock.
+        const unlockOnlyRole = {
+          key: 'restaurant-e2e-delivery-unlock-only',
+          name: 'Restaurant E2E Delivery Unlock Only',
+          description: null,
+          isSystem: false,
+        };
+        const unlockPermission = {
+          id: 'permission_restaurant_e2e_delivery_unlock_only',
+          capability: 'pos:operate',
+          effect: 'ALLOW' as const,
+          createdAt: FIXED_AT,
+        };
+        await tx.organizationRole.upsert({
+          where: { id: IDS.deliveryUnlockOnlyRole },
+          update: {
+            ...unlockOnlyRole,
+            permissions: { deleteMany: {}, create: unlockPermission },
+          },
+          create: {
+            ...unlockOnlyRole,
+            id: IDS.deliveryUnlockOnlyRole,
+            permissions: { create: unlockPermission },
+            createdAt: FIXED_AT,
+            updatedAt: FIXED_AT,
+          },
+        });
         await tx.organizationRole.upsert({
           where: { id: IDS.managerRole },
           update: {
@@ -1491,6 +1535,15 @@ async function main() {
             roleId: IDS.deniedOperatorRole,
             name: 'E2E Delivery Capability Denied',
             email: 'delivery-capability-denied@restaurant-e2e.test',
+            title: 'Operator',
+            password: null,
+            branchId: RESTAURANT_E2E.branchA2Id,
+          },
+          {
+            id: IDS.deliveryUnlockOnlyUser,
+            roleId: IDS.deliveryUnlockOnlyRole,
+            name: 'E2E Delivery Unlock Only',
+            email: 'delivery-unlock-only@restaurant-e2e.test',
             title: 'Operator',
             password: null,
             branchId: RESTAURANT_E2E.branchA2Id,
@@ -1652,6 +1705,14 @@ async function main() {
             name: 'E2E Delivery Capability Denied',
             pin: RESTAURANT_E2E.deliveryDeniedOperatorPin,
             credentialId: IDS.deliveryDeniedOperatorCredential,
+            primaryBranchId: RESTAURANT_E2E.branchA2Id,
+          },
+          {
+            id: RESTAURANT_E2E.deliveryUnlockOnlyId,
+            userId: IDS.deliveryUnlockOnlyUser,
+            name: 'E2E Delivery Unlock Only',
+            pin: RESTAURANT_E2E.deliveryUnlockOnlyPin,
+            credentialId: IDS.deliveryUnlockOnlyCredential,
             primaryBranchId: RESTAURANT_E2E.branchA2Id,
           },
           {
