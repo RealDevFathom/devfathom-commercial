@@ -82,6 +82,12 @@ it('shows all ranked figures on request and explains a capped list', async () =>
       rankingTruncated
     />
   );
+  const figures = screen.getByRole('region', { name: 'Ranked medicines · figures' });
+  expect(figures).toHaveAttribute('tabindex', '0');
+  expect(within(figures).getByRole('table')).toBeVisible();
+  figures.focus();
+  expect(figures).toHaveFocus();
+
   // Export from the collapsed and filtered view: the workbook still has every ranked medicine.
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Medicine 11' } });
   const { Workbook } = await import('exceljs');
