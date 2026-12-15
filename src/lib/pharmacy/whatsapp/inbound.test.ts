@@ -16,19 +16,35 @@ const store = vi.hoisted(() => ({
 
 vi.mock('@/lib/tenancy/scoped-db', () => {
   const db = {
-    $queryRaw: async () => [{ id: 'patient-a', patientId: 'patient-a' }],
+    $queryRaw: async (
+      query: { sql?: string } | TemplateStringsArray,
+      orgId: string,
+      numbers: string[]
+    ) => {
+      if (Array.isArray(query) && query.join('').includes('FROM pharmacy_customers c')) {
+        return store.customers
+          .filter(
+            (row) =>
+              row.organizationId === orgId &&
+              row.active &&
+              numbers.includes(String(row.phone).replace(/\D/g, ''))
+          )
+          .map(({ id, userId, active, whatsappOptIn }) => ({
+            id,
+            userId,
+            active,
+            whatsappOptIn,
+            patientId: 'patient-a',
+          }));
+      }
+      return [{ id: 'patient-a', patientId: 'patient-a' }];
+    },
     pharmacyCustomer: {
       findFirst: async () => ({
         ...store.customers[0],
         patientId: 'patient-a',
         patient: { dateOfBirth: null },
       }),
-      findMany: async () =>
-        store.customers.map((customer) => ({
-          ...customer,
-          patientId: 'patient-a',
-          patient: { phone: customer.phone },
-        })),
       updateMany: async ({
         where,
         data,
