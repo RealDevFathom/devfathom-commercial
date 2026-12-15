@@ -998,8 +998,16 @@ export const organizationAdminRouter = router({
         } else if (activating) {
           await lockOrganizationSeat(tx, id, ctx.entitlements.seatLimit);
         }
+        // A later edit can restore INVITED without issuing a new link. Expire the
+        // old one under the same workspace lock used by issuance and acceptance.
+        if (member.status === 'INVITED' && input.status !== 'INVITED') {
+          await tx.invitation.updateMany({
+            where: { organizationId: id, userId: member.id, acceptedAt: null },
+            data: { expiresAt: new Date() },
+          });
+        }
         return tx.user.update({
-          where: { id: input.id },
+          where: { id: member.id, organizationId: id },
           data: {
             role: input.role,
             status: input.status,

@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   userFindUnique: vi.fn(),
   userCreate: vi.fn(),
   userUpdate: vi.fn(),
+  invitationUpdateMany: vi.fn(),
   userCount: vi.fn(),
   queryRaw: vi.fn(),
   branchFindMany: vi.fn(),
@@ -48,6 +49,7 @@ type MemberDb = {
     update: typeof mocks.userUpdate;
     count: typeof mocks.userCount;
   };
+  invitation: { updateMany: typeof mocks.invitationUpdateMany };
   organizationDepartment: { findFirst: typeof mocks.departmentFindFirst };
   organizationRole: { findFirst: typeof mocks.roleFindFirst };
   pharmacyBranch: { findMany: typeof mocks.branchFindMany };
@@ -64,6 +66,7 @@ const db: MemberDb = {
     update: mocks.userUpdate,
     count: mocks.userCount,
   },
+  invitation: { updateMany: mocks.invitationUpdateMany },
   organizationDepartment: { findFirst: mocks.departmentFindFirst },
   organizationRole: { findFirst: mocks.roleFindFirst },
   pharmacyBranch: { findMany: mocks.branchFindMany },
@@ -273,6 +276,32 @@ describe('organization member last-admin guard', () => {
     mocks.userUpdate.mockResolvedValue({ id: 'admin_b', email: 'admin@example.test' });
   });
 
+  it.each(['ACTIVE', 'ON_LEAVE', 'INACTIVE'] as const)(
+    'expires pending links when the locked member leaves INVITED for %s',
+    async (status) => {
+      // A concurrent edit changed the status between the initial read and the lock.
+      mocks.userFindFirst
+        .mockResolvedValueOnce({ ...updateInput, status: 'ACTIVE' })
+        .mockResolvedValueOnce({ ...updateInput, status: 'INVITED' });
+
+      await caller().updateMember({ ...updateInput, status });
+
+      expect(mocks.invitationUpdateMany).toHaveBeenCalledExactlyOnceWith({
+        where: { organizationId: 'org_a', userId: updateInput.id, acceptedAt: null },
+        data: { expiresAt: expect.any(Date) },
+      });
+      expect(mocks.invitationUpdateMany.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.userUpdate.mock.invocationCallOrder[0]!
+      );
+    }
+  );
+
+  it('keeps the pending link when only the invited member profile changes', async () => {
+    mocks.userFindFirst.mockResolvedValue({ ...updateInput, status: 'INVITED' });
+    await caller().updateMember({ ...updateInput, status: 'INVITED', title: 'Manager' });
+    expect(mocks.invitationUpdateMany).not.toHaveBeenCalled();
+  });
+
   it('refuses to demote the last active admin under the organization row lock', async () => {
     await expect(caller().updateMember(updateInput)).rejects.toMatchObject({
       code: 'BAD_REQUEST',
@@ -442,7 +471,7 @@ describe('organization member update response (DEV-828)', () => {
 
     expect(mocks.userUpdate).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
-        where: { id: 'owner_b' },
+        where: { id: 'owner_b', organizationId: 'org_a' },
         select: { id: true, email: true },
       })
     );
