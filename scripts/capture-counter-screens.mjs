@@ -254,6 +254,13 @@ try {
     await page.screenshot({ path: resolve(artifacts, `${file}.png`) });
     report.push({ file, width, height, ...facts, errors: errors.slice(0, 3) });
     console.log(JSON.stringify(report.at(-1)));
+    if (file === 'a6-search-1366x768' || file === 'c3-search-375') {
+      const minimum = file === 'a6-search-1366x768' ? 5 : 3;
+      expect(
+        facts.resultsFullyVisible,
+        `${file} requires at least ${minimum} fully visible search results, saw ${facts.resultsFullyVisible}`
+      ).toBeGreaterThanOrEqual(minimum);
+    }
     if (scenario === 'sale' || scenario === 'paid') {
       expect(facts.pageOverflowX, file).toBe(false);
       expect(facts.billCellsCut, file).toBe(0);
