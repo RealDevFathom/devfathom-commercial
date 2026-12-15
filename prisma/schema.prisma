@@ -526,6 +526,19 @@ enum PharmacyOnboardingGateStatus {
   FAILED
 }
 
+/// DEV-1061 — a stable, initially dormant shop identity. The public key
+/// locates the shop and confers no access to the tenant or its customers.
+model PharmacyShop {
+  organizationId String   @id @default(dbgenerated("current_setting('app.current_organization_id', true)"))
+  shopKey        String   @unique @default(dbgenerated("gen_random_uuid()::text"))
+  enabled        Boolean  @default(false)
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@map("pharmacy_shops")
+}
+
 /// PLAT-03 — one onboarding record per organization. The row itself carries no
 /// readiness verdict: readiness is always recomputed by
 /// `evaluatePharmacyReadiness`, so a stored row can never assert a readiness the
@@ -6491,6 +6504,7 @@ model Organization {
   users                                     User[]
   roles                                     OrganizationRole[]
   departments                               OrganizationDepartment[]
+  pharmacyShop                              PharmacyShop?
   pharmacyOnboarding                        PharmacyOnboardingState?
   permissionOverrides                       UserPermissionOverride[]
   modules                                   OrganizationModule[]

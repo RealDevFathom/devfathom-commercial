@@ -754,10 +754,16 @@ async function purgeData(db: PrismaClient, job: PlatformJob): Promise<JobResult>
     if (sessions) counts.pharmacy_waha_sessions = sessions;
   });
   for (const table of plan.order) {
-    const count = await db.$executeRawUnsafe(
-      `DELETE FROM ${quoteIdentifier(table)} WHERE "organizationId" = $1`,
-      organizationId
-    );
+    const deleteRows = (tx: PrismaClient) =>
+      tx.$executeRawUnsafe(
+        `DELETE FROM ${quoteIdentifier(table)} WHERE "organizationId" = $1`,
+        organizationId
+      );
+    // The shop policy requires the named tenant as well as the purge marker.
+    const count =
+      table === 'pharmacy_shops'
+        ? await withOrganizationDefaults(db, organizationId, deleteRows)
+        : await deleteRows(db);
     if (count) counts[table] = count;
   }
   // Audit rows are only ever added, so the DELETE saw every row the record
