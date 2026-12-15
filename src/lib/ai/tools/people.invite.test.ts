@@ -74,7 +74,14 @@ const db = {
   organizationRole: { findFirst: mocks.roleFindFirst, findMany: mocks.roleFindMany },
   organizationRolePermission: { findMany: vi.fn(async () => []) },
   invitation: { upsert: mocks.invitationUpsert },
-  organization: { findUnique: vi.fn(async () => null) },
+  organization: {
+    findUnique: vi.fn(async () => ({
+      vertical: null,
+      slug: 'cafe',
+      deploymentMode: 'SHARED',
+      domains: [{ host: 'team.cafe.test' }],
+    })),
+  },
   $transaction: async (run: (tx: unknown) => Promise<unknown>) =>
     run({
       user: { create: mocks.create, update: mocks.update },
@@ -142,12 +149,23 @@ describe('assistant inviteMember guards', () => {
     ['failed', false],
   ])('keeps the invitation token out of the model-visible result (%s email)', async (_, ok) => {
     mocks.findFirst.mockResolvedValue(null);
-    if (!ok) vi.mocked(sendEmail).mockRejectedValueOnce(new Error('smtp down'));
+    if (!ok)
+      vi.mocked(sendEmail).mockImplementationOnce(async () => {
+        throw new Error(vi.mocked(templates.inviteMember).mock.calls[0]![0].acceptUrl);
+      });
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     const result = await inviteTool().execute({ ...base, email: 'new.person@company.com' });
 
     const { acceptUrl } = vi.mocked(templates.inviteMember).mock.calls[0]![0];
+    expect(acceptUrl).toMatch(/^https:\/\/team\.cafe\.test\/invite\/.+/);
+    expect(db.organization.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'org_1' },
+        select: expect.objectContaining({ domains: expect.anything() }),
+      })
+    );
+    if (!ok) expect(error.mock.calls).toEqual([['[assistant] invite email failed.']]);
     const token = acceptUrl.split('/invite/')[1]!;
     expect(token.length).toBeGreaterThan(20);
     expect(mocks.invitationUpsert).toHaveBeenCalledOnce();
