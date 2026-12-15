@@ -209,6 +209,10 @@ type LotSpec = {
   level?: 'BOX' | 'STRIP';
   unitsPerPack: number;
   quantityUnits: number;
+  printedMrpMinor?: number;
+  receivedAt?: string;
+  /** Reject this entire receipt into QUARANTINE while leaving the batch ACTIVE. */
+  quarantineReceipt?: boolean;
   /** `null`: an undated, untracked lot (no batch number, no expiry). */
   expiresAt?: string | null;
   state?: 'RECALLED' | 'QUARANTINED';
@@ -220,12 +224,7 @@ type LotSpec = {
 };
 
 /** BOX1 > STRIP10 > UNIT10 with the lots received in the order given. */
-async function medicineWith(
-  db: ScopedDb,
-  name: string,
-  lots: LotSpec[],
-  ctx: Who = who
-) {
+async function medicineWith(db: ScopedDb, name: string, lots: LotSpec[], ctx: Who = who) {
   const { org, scope, locations } = ctx;
   const medicine = await db.medicine.create({
     data: {
@@ -277,13 +276,21 @@ async function medicineWith(
       supplierName: 'QA',
       supplierInvoiceRef: randomUUID(),
       unitCostMinor: 1,
-      printedMrpMinor: 10_000,
+      printedMrpMinor: spec.printedMrpMinor ?? 10_000,
       receivedExpiresAt: undated ? null : (batch.expiresAt as Date),
       receivedExpiryPrecision: undated ? null : 'DAY',
       untracked: undated,
-      quantityUnits: spec.quantityUnits,
+      quantityUnits: spec.quarantineReceipt ? 0 : spec.quantityUnits,
+      quarantine: spec.quarantineReceipt
+        ? {
+            units: spec.quantityUnits,
+            stockLocationId: locations.get(lotScope.branchId)!,
+            idempotencyKey: randomUUID(),
+            reason: 'Synthetic delivery refused at receipt',
+          }
+        : undefined,
       idempotencyKey: randomUUID(),
-      receivedAt: new Date('2020-01-01'),
+      receivedAt: new Date(spec.receivedAt ?? '2020-01-01'),
     });
     if (spec.state)
       await db.pharmacyManufacturingBatch.update({
@@ -505,6 +512,86 @@ test('PF1-B1: batch availability equals the per-product rule across mixed lots',
     expect({ units: row.availableUnits, packs: row.availablePacks }).toEqual(single);
   }
 }, 180_000);
+
+const earlierLots: { label: string; overrides: Partial<LotSpec> }[] = [
+  { label: 'expired batch', overrides: { expiresAt: '2020-06-01' } },
+  { label: 'recalled batch', overrides: { state: 'RECALLED' } },
+  { label: 'quarantined batch', overrides: { state: 'QUARANTINED' } },
+  { label: 'quarantine disposition', overrides: { quarantineReceipt: true } },
+  { label: 'future receipt', overrides: { receivedAt: '2090-01-01' } },
+  // Even when size and availability agree, checkout must never price from the expired lot.
+  { label: 'same size expired', overrides: { expiresAt: '2020-06-01', unitsPerPack: 10 } },
+];
+
+test.each(earlierLots)(
+  'PF1-FEFO: $label cannot set the storefront or order pack size and price',
+  async ({ label, overrides }) => {
+    const name = `${tag} fefo ${label}`;
+    await tenant(async (db) => {
+      const { medicine, presentation, strip, lots } = await medicineWith(db, name, [
+        {
+          unitsPerPack: 30,
+          quantityUnits: 90,
+          printedMrpMinor: 2_345,
+          expiresAt: '2091-01-01',
+          ...overrides,
+        },
+        { unitsPerPack: 10, quantityUnits: 40, printedMrpMinor: 4_125, expiresAt: '2092-01-01' },
+        // A later lot can fill an incorrectly sized order. Choosing it would silently
+        // reserve 60 units at the blocked lot's price instead of 20 at the safe price.
+        { unitsPerPack: 30, quantityUnits: 60, printedMrpMinor: 9_125, expiresAt: '2093-01-01' },
+      ]);
+      const pair = { medicineId: medicine.id, packLevelId: strip.id };
+      const expected = { units: 40, packs: 4 };
+      const catalog = await listStorefrontCatalog(db, scope, name);
+      expect.soft(catalog).toMatchObject([
+        {
+          ...pair,
+          presentationId: presentation.id,
+          productName: name,
+          unitsPerPack: 10,
+          availableUnits: expected.units,
+          availablePacks: expected.packs,
+          printedMrpMinor: 4_125,
+          unitPriceMinor: 4_125,
+        },
+      ]);
+      expect.soft(await reservableOrderPacks(db, scope, medicine.id, strip.id)).toEqual(expected);
+      const batch = await reservableOrderPacksBatch(db, scope, [pair]);
+      expect.soft(batch.get(`${medicine.id}:${strip.id}`)).toEqual(expected);
+
+      const order = await placeCustomerOrder(db, scope, {
+        staff: false,
+        fulfillment: 'COLLECT',
+        intendedPaymentMethod: 'CASH',
+        lines: [{ ...pair, presentationId: presentation.id, saleUnit: 'PACK', quantity: 2 }],
+      });
+      expect.soft(order?.lines).toMatchObject([
+        {
+          ...pair,
+          saleUnit: 'PACK',
+          quantity: 2,
+          canonicalUnitsPerSaleUnit: 10,
+          canonicalUnits: 20,
+          unitPriceMinor: 4_125,
+          lineTotalMinor: 8_250,
+        },
+      ]);
+      const reservations = await db.pharmacyRestockReservation.findMany({
+        where: {
+          organizationId: org,
+          branchId: scope.branchId,
+          interest: { orderLineId: order!.lines[0]!.id },
+        },
+        select: { inventoryLotId: true, reservedUnits: true, status: true },
+      });
+      expect
+        .soft(reservations)
+        .toEqual([{ inventoryLotId: lots[1]!.id, reservedUnits: 20, status: 'RESERVED' }]);
+    });
+  },
+  180_000
+);
 
 test('PF1-B2: a 100-product page costs a bounded number of queries', async () => {
   const prefix = `${tag} bulk`;

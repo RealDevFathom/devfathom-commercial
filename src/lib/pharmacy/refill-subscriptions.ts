@@ -12,7 +12,7 @@ import { verifyApprovalSecret } from '@/lib/approval-authenticator';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { workspaceTimezone } from '@/lib/timezone';
 
-import { activateBranchScope, reservationCandidates } from './customer-ordering';
+import { activateBranchScope, firstOrderableLot, reservationCandidates } from './customer-ordering';
 import { planAllocation, PharmacyInventoryError } from './inventory';
 import { prescriptionIsCurrent } from './prescription-calendar';
 import {
@@ -392,7 +392,10 @@ export async function openRefillCycle(db: ScopedDb, scope: LedgerScope, subscrip
     subscription.medicineId,
     subscription.packLevelId
   );
-  const firstLot = candidates.find((candidate) => Number(candidate.availableUnits) > 0);
+  const firstLot = firstOrderableLot(candidates, subscription.packLevelId, {
+    ...scope,
+    at: new Date(),
+  });
   const unitsPerPack = Number(firstLot?.unitsPerPack);
   if (!firstLot || !Number.isSafeInteger(unitsPerPack) || unitsPerPack <= 0) {
     throw new RefillSubscriptionError('INSUFFICIENT_STOCK');
