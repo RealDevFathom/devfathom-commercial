@@ -270,3 +270,38 @@ describe('shared validators', () => {
     expect(() => rewriteCameraManifest(manifest, (n) => n)).toThrow(CameraTransportError);
   });
 });
+
+describe('recorded moment transport', () => {
+  const pharmacy = scope({ vertical: 'pharmacy' });
+  const event = new Date('2026-11-01T10:00:30Z');
+  const listed = JSON.stringify([{ start: '2026-11-01T10:00:00Z', duration: 140, url: 'https://ignored.invalid/get' }]);
+
+  it('keeps recorder requests on the bound path and applies the configured recorder clock offset', async () => {
+    const list = fakeRequest(listed);
+    const media = fakeRequest('0000ftypisom');
+    list.request.mockImplementationOnce(list.request.getMockImplementation()!)
+      .mockImplementationOnce(media.request.getMockImplementation()!);
+    const gateway = transportWith([binding({ vertical: 'pharmacy', recordingClockOffsetSeconds: 5 })], list.request);
+    const adapter = gateway.recordings(pharmacy, event);
+    const [row] = await adapter.listRecordings('cam_1');
+    expect(row.startedAt).toBe('2026-11-01T09:59:55.000Z');
+    await adapter.getRecordingSegment(row.id, 'moment.mp4');
+    const [indexUrl, mediaUrl] = [list.calls[0].url, media.calls[0].url];
+    expect(indexUrl.pathname).toBe('/list');
+    expect(mediaUrl.origin).toBe(new URL(BASE).origin);
+    expect(mediaUrl.pathname).toBe('/get');
+    expect(Object.fromEntries(mediaUrl.searchParams)).toEqual({
+      path: 'pharmacy-counter-1', start: '2026-11-01T10:00:20.000Z', duration: '75', format: 'fmp4',
+    });
+  });
+
+  it('refuses a different business and a recording outside the returned list', async () => {
+    const { request } = fakeRequest('[]');
+    const gateway = transportWith([binding({ vertical: 'pharmacy' })], request);
+    expect(() => gateway.recordings({ ...pharmacy, organizationId: 'org_b' }, event)).toThrow(CameraTransportError);
+    const adapter = gateway.recordings(pharmacy, event);
+    expect(await adapter.listRecordings('cam_1')).toEqual([]);
+    await expect(adapter.getRecordingSegment('other', 'moment.mp4')).rejects.toThrow(CameraTransportError);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+});
