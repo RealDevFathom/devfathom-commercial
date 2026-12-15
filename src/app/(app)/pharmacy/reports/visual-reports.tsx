@@ -133,8 +133,11 @@ const headline: Partial<Record<ChartId, string>> = {
   stockDay: 'Closing stock value',
   importedDay: 'Imported sales',
 };
-const baseTotal = (rows?: ChartRow[]) =>
-  rows?.length ? rows.reduce((sum, row) => sum + row.base, 0) : null;
+function baseTotal(chart: ChartId, rows?: ChartRow[]) {
+  if (!rows) return null;
+  if (!rows.length && chart !== 'creditDay' && chart !== 'purchaseDay') return null;
+  return rows.reduce((sum, row) => sum + row.base, 0);
+}
 const scopeLabel = (chart: ChartId, period: ReportPeriod, coverage?: ReportPeriod | null) =>
   snapshot(chart)
     ? 'Current position'
@@ -213,7 +216,7 @@ function PaymentStat({
     <ChangeStat
       label="Payments received"
       value={total(current.data?.rows, 'salesPayment')}
-      prior={total(prior.data?.rows, 'salesPayment')}
+      prior={prior.isError ? null : total(prior.data?.rows, 'salesPayment')}
       compare={compare}
       format={formatter('salesPayment', currency)}
     />
@@ -246,13 +249,15 @@ function ChartPanel({
 }) {
   const prior = useChart(chart, filters, true, compare && main);
   const currencies = current.data?.postedCurrencies ?? [];
-  const priorCurrencies = prior.data?.postedCurrencies ?? [];
+  const priorData = prior.isError ? undefined : prior.data;
+  const priorCurrencies = priorData?.postedCurrencies ?? [];
   const differentCurrency =
     priorCurrencies.length > 1 ||
+    (chart === 'purchaseDay' && priorCurrencies.length === 1 && priorCurrencies[0] !== currency) ||
     (currencies.length === 1 &&
       priorCurrencies.length === 1 &&
       currencies[0] !== priorCurrencies[0]);
-  const comparisonData = !compare || differentCurrency ? undefined : prior.data;
+  const comparisonData = !compare || differentCurrency ? undefined : priorData;
   if (
     currencies.length > 1 ||
     (chart === 'purchaseDay' && currencies.length === 1 && currencies[0] !== currency)
@@ -359,8 +364,8 @@ function ChartPanel({
               ) : secondary[chart] ? (
                 <ChangeStat
                   label={secondary[chart]!}
-                  value={baseTotal(rows)}
-                  prior={baseTotal(comparisonData?.rows)}
+                  value={baseTotal(chart, chartData.rows)}
+                  prior={baseTotal(chart, comparisonData?.rows)}
                   compare={compare}
                   format={format}
                 />
