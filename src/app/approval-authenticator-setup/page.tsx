@@ -65,7 +65,13 @@ export default async function ApprovalAuthenticatorSetupPage() {
         app is set up.
       </p>
       <p className="mt-2 text-sm text-text-body">
-        No smartphone? Ask your owner, who can switch the pharmacy to PINs.
+        No smartphone? Ask your owner, who can switch the{' '}
+        {actor.organization.vertical === 'RESTAURANT'
+          ? 'restaurant'
+          : actor.organization.vertical === 'PHARMACY'
+            ? 'pharmacy'
+            : 'workspace'}{' '}
+        to PINs.
       </p>
       <ApprovalAuthenticatorSetupForm
         passwordless={Boolean(account && !account.password)}
