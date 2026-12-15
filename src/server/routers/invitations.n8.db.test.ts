@@ -2,6 +2,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { INVITATION_GENERIC_MESSAGE } from '@/lib/auth/anonymous-access';
 import { hashInviteToken } from '@/lib/invite-token';
 import { SUPPORT_SESSION_REFUSED_MESSAGE } from '@/lib/tenancy/support-session-rule';
 import {
@@ -11,6 +12,7 @@ import {
   type ScopedDb,
 } from '@/lib/tenancy/scoped-db';
 import { router, type TRPCContext } from '../trpc';
+import { organizationAdminRouter } from './organization-admin';
 import { teamRouter } from './team';
 import { PATCH } from '@/app/api/scim/v2/Users/[id]/route';
 import { invitationsRouter } from './invitations';
@@ -38,7 +40,7 @@ vi.mock('@/server/audit', async (importOriginal) => ({
   recordTrpcAudit: vi.fn(),
 }));
 
-const app = router({ team: teamRouter });
+const app = router({ team: teamRouter, organizationAdmin: organizationAdminRouter });
 const databaseUrl = process.env.TEST_DATABASE_URL;
 if (databaseUrl) process.env.DATABASE_URL = databaseUrl;
 
@@ -132,7 +134,7 @@ describe.skipIf(!databaseUrl)('N8 invitation acceptance', () => {
     } as unknown as TRPCContext);
   }
 
-  function team(db: ScopedDb) {
+  function admin(db: ScopedDb) {
     return app.createCaller({
       db,
       organization: { id: organizationId, isDemo: false },
@@ -156,7 +158,7 @@ describe.skipIf(!databaseUrl)('N8 invitation acceptance', () => {
       },
       audit: { detail: {} },
       requestMeta: { ip: null, userAgent: null },
-    } as unknown as TRPCContext).team;
+    } as unknown as TRPCContext);
   }
 
   async function deny(capability: string) {
@@ -195,6 +197,65 @@ describe.skipIf(!databaseUrl)('N8 invitation acceptance', () => {
   }
 
   const input = () => ({ token, password: 'Synthetic-test-passphrase-12', phone: '+15550123' });
+
+  const memberEdit = (status: 'INACTIVE' | 'INVITED') => ({
+    id: invitee(),
+    status,
+    role: 'EMPLOYEE' as const,
+    organizationRoleId: null,
+    title: 'Operations',
+    department: 'OPERATIONS',
+  });
+
+  it('keeps the withdrawn link expired after restoring INVITED and accepts a fresh issue', async () => {
+    const db = createTenantDb(organizationId, issuer());
+    const { organizationAdmin, team } = admin(db);
+    await organizationAdmin.updateMember(memberEdit('INACTIVE'));
+    const withdrawn = await db.invitation.findUniqueOrThrow({
+      where: { userId: invitee() },
+      select: { expiresAt: true, acceptedAt: true },
+    });
+    expect(withdrawn.acceptedAt).toBeNull();
+    expect(withdrawn.expiresAt.getTime()).toBeLessThanOrEqual(Date.now());
+
+    await organizationAdmin.updateMember(memberEdit('INVITED'));
+    const invalid = { code: 'NOT_FOUND', message: INVITATION_GENERIC_MESSAGE };
+    await expect(caller().get({ token })).rejects.toMatchObject(invalid);
+    await expect(caller().accept(input())).rejects.toMatchObject(invalid);
+
+    const fresh = await team.inviteMember({
+      name: 'Invitee',
+      email: 'invitee@example.test',
+      role: 'EMPLOYEE',
+      title: 'Operations',
+      department: 'OPERATIONS',
+    });
+    expect(fresh.id).toBe(invitee());
+    const freshToken = new URL(fresh.inviteUrl).pathname.split('/').pop()!;
+    await expect(caller().accept({ ...input(), token: freshToken })).resolves.toEqual({
+      email: 'invitee@example.test',
+    });
+  });
+
+  it('rolls back both the withdrawal and the status change on transaction failure', async () => {
+    await expect(
+      withTenantDb(
+        organizationId,
+        async (tx) => {
+          await admin(tx).organizationAdmin.updateMember(memberEdit('INACTIVE'));
+          const invitation = await tx.invitation.findUniqueOrThrow({
+            where: { userId: invitee() },
+            select: { expiresAt: true },
+          });
+          expect(invitation.expiresAt.getTime()).toBeLessThanOrEqual(Date.now());
+          throw new Error('Synthetic transaction failure');
+        },
+        { userId: issuer() }
+      )
+    ).rejects.toThrow('Synthetic transaction failure');
+
+    await expect(caller().get({ token })).resolves.toMatchObject({ email: 'invitee@example.test' });
+  });
 
   it('refuses support before touching the invitation or credentials', async () => {
     await expect(caller(true).accept(input())).rejects.toMatchObject({
@@ -253,7 +314,7 @@ describe.skipIf(!databaseUrl)('N8 invitation acceptance', () => {
               })
             )
           : null;
-      const caller = team(guardWrites(createTenantDb(organizationId, issuer())));
+      const caller = admin(guardWrites(createTenantDb(organizationId, issuer()))).team;
       const request =
         action === 'issue'
           ? caller.inviteMember({
@@ -283,7 +344,7 @@ describe.skipIf(!databaseUrl)('N8 invitation acceptance', () => {
         },
       })
     );
-    const caller = team(createTenantDb(organizationId, issuer()));
+    const caller = admin(createTenantDb(organizationId, issuer())).team;
     await expect(caller.getById({ id: invitee() })).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect((await caller.getAll()).map(({ id }) => id)).toEqual([issuer()]);
     expect((await caller.getRoster()).map(({ id }) => id)).toEqual([issuer()]);
