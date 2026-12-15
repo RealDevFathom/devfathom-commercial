@@ -19,6 +19,7 @@ describe('demo isolation policy', () => {
     ['restaurantPayments.saveTerminalConfig', 'mutation'],
     ['restaurantPayments.rotateTerminalWebhookSecret', 'mutation'],
     ['restaurantStaff.issueCredential', 'mutation'],
+    ['restaurantStaff.revokeMyTerminalCredential', 'mutation'],
     ['team.inviteMember', 'mutation'],
     ['team.updateProfile', 'mutation'],
   ] as const)('blocks %s', (path, type) => {
