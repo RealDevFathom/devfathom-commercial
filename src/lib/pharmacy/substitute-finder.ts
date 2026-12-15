@@ -105,7 +105,12 @@ export async function findSubstituteProposals(
         state: 'ACTIVE',
         // DEV-853: an unrecorded expiry is never treated as expired.
         OR: [{ expiresAt: null }, { expiresAt: { gt: at } }],
-        medicine: { saleable: true },
+        medicine: {
+          saleable: true,
+          controlled: requested.controlled,
+          rx: requested.rx,
+          restricted: requested.restricted,
+        },
       },
       balances: { some: { disposition: 'AVAILABLE', onHandUnits: { gt: 0 } } },
     },
@@ -125,6 +130,9 @@ export async function findSubstituteProposals(
     );
     if (
       medicine.strengths.length === 0 ||
+      medicine.controlled !== requested.controlled ||
+      medicine.rx !== requested.rx ||
+      medicine.restricted !== requested.restricted ||
       strengthKey(medicine.strengths) !== requestedStrength ||
       normalized(presentation.dosageForm) !== normalized(requestedPresentation.dosageForm) ||
       normalized(presentation.route) !== normalized(requestedPresentation.route) ||

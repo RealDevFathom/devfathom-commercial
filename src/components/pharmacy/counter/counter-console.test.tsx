@@ -6953,6 +6953,37 @@ describe('DEV-618 counter composition', () => {
     expect(screen.getByLabelText('Bill status')).toHaveTextContent('No open bill');
   });
 
+  it('alerts on the soonest sellable expiry across mixed-order lots on the workspace calendar', () => {
+    const now = '2026-09-01T19:00:00.000Z';
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(now) });
+    mocks.queries.counterBranches = query({
+      branches: [{ id: 'branch-a', name: 'Synthetic branch', code: 'MT1' }],
+      timezone: 'Asia/Karachi',
+    });
+    const allocations = [
+      '2026-10-02T19:00:00.000Z',
+      null,
+      now, // The exclusive boundary has already been reached.
+      '2026-09-02T19:00:00.000Z', // Last sellable day is today in Karachi.
+      '2026-09-20T19:00:00.000Z',
+    ].map((expiresAt, index) => ({
+      inventoryLotId: `lot-${index}`,
+      batchNumber: `batch-${index}`,
+      expiresAt,
+      canonicalUnits: 1,
+      stockLocationCode: null,
+      overridden: false,
+    }));
+    mocks.queries.counterCart!.data = cart({
+      lines: [{ ...cart().lines[0]!, canonicalUnits: allocations.length, allocations }],
+    });
+    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    const bill = screen.getByRole('region', { name: 'Cart' });
+    const note = within(bill).getByText(/Synthetic item dispenses from a batch/);
+    expect(note).toBeVisible();
+    expect(note).toHaveTextContent('Synthetic item dispenses from a batch expiring in 0 day(s).');
+  });
+
   it('counts a pack mismatch once and shows the same remedy on the bill and in Checks', () => {
     const line = cart().lines[0]!;
     mocks.queries.counterCart!.data = cart({
