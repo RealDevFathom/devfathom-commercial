@@ -54,6 +54,7 @@ vi.mock('@/lib/abac', () => ({
 vi.mock('@/lib/auth/session-state', () => ({ responseForPasswordChange: () => null }));
 vi.mock('@/lib/cameras/camera-gateway-runtime', () => ({ cameraGatewayRuntime: mocks.runtime }));
 
+import { reachUserRow } from '../../../tests/helpers/branch-reach-fakes';
 import { GET as pharmacyStream } from '@/app/api/pharmacy/cameras/[cameraId]/stream/route';
 import { GET as restaurantStream } from '@/app/api/restaurant/cameras/[cameraId]/stream/route';
 import { createMediaMtxTransport } from './mediamtx';
@@ -372,8 +373,19 @@ suite(title, () => {
           gateway,
         }),
       },
-      pharmacyBranch: { findFirst: async () => ({ id: 'branch_a' }) },
-      pharmacyBranchAssignment: { findFirst: async () => null },
+      // Branch reach reads the viewer's live role and the tenant's active branches.
+      user: {
+        findFirst: async ({ where }: { where: { id: string; organizationId: string } }) =>
+          where.id === live.viewerId && where.organizationId === live.organizationId
+            ? reachUserRow('owner')
+            : null,
+      },
+      pharmacyBranch: {
+        findMany: async ({ where }: { where: { organizationId: string; active: boolean } }) =>
+          where.organizationId === gateway.organizationId && where.active === true
+            ? [{ id: gateway.branchId }]
+            : [],
+      },
       restaurantCameraStreamGrant: {
         findUnique: async () => ({ id: 'grant_rs', cameraId: 'cam_rs', ...live }),
       },
