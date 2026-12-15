@@ -95,6 +95,10 @@ import {
   readPharmacyCategoryGrowthReport,
 } from '@/lib/pharmacy/category-growth-report';
 
+import { CHARTS, REPORT_CHARTS, type ChartId } from '@/lib/pharmacy/visual-chart';
+import { readVisualChart } from '@/lib/pharmacy/visual-report-query';
+import { MAX_PHARMACY_REPORT_BRANCHES } from '@/lib/pharmacy/reports';
+
 const reports = capabilityProcedure('reports:operational');
 
 /**
@@ -457,7 +461,90 @@ function badRequest(error: unknown, fallback: string): never {
 
 const seasonalBranch = z.object({ branchId: z.string().trim().min(1).max(128) }).strict();
 
+async function visualModules(ctx: TRPCContext, chart?: ChartId) {
+  const needs = (charts: readonly ChartId[]) => !chart || charts.includes(chart);
+  const counter = hasModule(ctx.entitlements, 'pharmacy-counter');
+  const finance = hasModule(ctx.entitlements, 'pharmacy-finance');
+  return {
+    Purchasing:
+      needs(REPORT_CHARTS.Purchasing) &&
+      finance &&
+      hasModule(ctx.entitlements, 'pharmacy-procurement') &&
+      (await canAccessPharmacyFinance(ctx.session!.user, {
+        db: ctx.db,
+        source: 'TRPC',
+        ip: ctx.requestMeta.ip,
+      })),
+    Stock:
+      needs(REPORT_CHARTS.Stock) &&
+      finance &&
+      hasModule(ctx.entitlements, 'pharmacy-inventory') &&
+      (await canReadPharmacyLedger(ctx)),
+    'Customers and credit': counter,
+    'Cash and shifts': counter,
+  };
+}
+
 export const pharmacyReportsRouter = router({
+  visualChart: reports
+    .input(
+      z
+        .object({
+          chart: z.enum(Object.keys(CHARTS) as [ChartId, ...ChartId[]]),
+          preset: z.enum(['today', 'yesterday', 'week', 'month', 'lastMonth', 'year', 'custom']),
+          custom: filters.pick({ from: true, to: true }).optional(),
+          branchId: z.string().min(1).max(128).optional(),
+          previous: z.boolean().optional(),
+          allRankedFigures: z.literal(true).optional(),
+          bucket: z.string().max(4096).optional(),
+          offset: z.number().int().nonnegative().max(2147483647).optional(),
+        })
+        .strict()
+    )
+    .query(async ({ ctx, input }) => {
+      const organizationId = ctx.entitlements.organizationId;
+      if (
+        !organizationId ||
+        ctx.organization?.id !== organizationId ||
+        ctx.session.user.organizationId !== organizationId
+      )
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Organization is outside your report scope.',
+        });
+      await requireFinancialReports(ctx);
+      const available = await reportScope(ctx, await pharmacyReportAccess(ctx));
+      const branches = available.branches.filter(
+        (branch) => !input.branchId || branch.id === input.branchId
+      );
+      if (!branches.length)
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
+      if (branches.length > MAX_PHARMACY_REPORT_BRANCHES)
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Choose one branch for this report.' });
+      const access = await visualModules(ctx, input.chart);
+      for (const report of Object.keys(access) as (keyof typeof access)[]) {
+        if (!access[report] && REPORT_CHARTS[report].some((chart) => chart === input.chart))
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'This report requires additional access.',
+          });
+      }
+      try {
+        return await readVisualChart(
+          ctx.db,
+          branches,
+          ctx.organization?.timezone,
+          input,
+          new Date(),
+          organizationId
+        );
+      } catch (error) {
+        if (error instanceof RangeError)
+          throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
+        throw error;
+      }
+    }),
+
   categoryGrowth: reports
     .input(
       filters
@@ -1121,6 +1208,7 @@ export const pharmacyReportsRouter = router({
     }),
   catalog: branchReports.query(async ({ ctx }) => ({
     reports: pharmacyReportCatalog(),
+    visualModules: await visualModules(ctx),
     currency:
       ctx.organization?.id === ctx.entitlements.organizationId
         ? (ctx.organization?.currency ?? null)

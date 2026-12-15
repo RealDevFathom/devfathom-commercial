@@ -65,6 +65,11 @@ const layout = pharmacyDashboardDefault('ADMIN');
 layout.widgets[0]!.span = layout.widgets[0]!.span === 'wide' ? 'compact' : 'wide';
 
 const matrix = {
+  visualChart: {
+    gate: 'financial',
+    mode: 'explicit',
+    run: (api, e) => api.visualChart({ chart: 'salesDay', preset: 'today', branchId: e.branchId }),
+  },
   categoryGrowth: {
     gate: 'financial',
     mode: 'bounded',
@@ -303,6 +308,17 @@ suite('D24 pharmacy Reports caller under runtime RLS', () => {
         .map((key) => `pharmacyReports.${key}`)
         .sort()
     );
+  });
+
+  it('visualChart reads the assigned branch without changing its data', async () => {
+    await fixture(async ({ target, withApi, state }) => {
+      const before = await state(target);
+      const result = await withApi(target, target.member, {}, (api) =>
+        matrix.visualChart.run(api, target.assigned)
+      );
+      expect(result).toMatchObject({ rows: expect.any(Array), more: false });
+      expect(await state(target)).toEqual(before);
+    });
   });
 
   for (const [name, entry] of entries) {
