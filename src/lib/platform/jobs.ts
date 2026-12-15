@@ -169,6 +169,12 @@ async function vercelClient(bearerToken: string) {
   };
 }
 
+// Vercel's reduced deployment view includes the state and ID but omits the host.
+function vercelDeploymentUrl(deployment: object) {
+  const host = 'url' in deployment ? deployment.url : null;
+  return typeof host === 'string' && host ? `https://${host}` : null;
+}
+
 async function dedicatedProvision(
   db: PrismaClient,
   job: PlatformJob,
@@ -206,7 +212,7 @@ async function dedicatedProvision(
     });
     const state = deployment.readyState;
     if (state === 'READY') {
-      const url = deployment.url ? `https://${deployment.url}` : null;
+      const url = vercelDeploymentUrl(deployment);
       await db.organizationDeployment.update({
         where: { id: deploymentRecord.id },
         data: {
@@ -299,7 +305,7 @@ async function dedicatedProvision(
     where: { id: deploymentRecord.id },
     data: {
       projectId: project.id,
-      url: deployment.url ? `https://${deployment.url}` : null,
+      url: vercelDeploymentUrl(deployment),
       health: {
         vercelDeploymentId: deployment.id,
         readyState: deployment.readyState,
