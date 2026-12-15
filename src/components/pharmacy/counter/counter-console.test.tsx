@@ -727,7 +727,9 @@ describe('DEV-498 counter workspace', () => {
     fireEvent.change(screen.getByLabelText('Opening cash', { exact: true }), {
       target: { value: '0' },
     });
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open drawer' })));
+    await act(async () =>
+      fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }))
+    );
     const toast = screen
       .getByText('Cash drawer opened for this counter.')
       .closest('[role="status"]');
@@ -2385,10 +2387,10 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     openingFloatMinor: 0,
   };
 
-  it('never offers "Open drawer" while this device already has one open', () => {
+  it('never offers "Open cash drawer" while this device already has one open', () => {
     mocks.queries.drawerStatus = query({ openDrawer });
     render(<PharmacyCounterConsole initialBranchId="branch-a" />);
-    expect(screen.queryByRole('button', { name: 'Open drawer' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Open cash drawer' })).not.toBeInTheDocument();
     expect(screen.getByText('Drawer open')).toBeInTheDocument();
   });
 
@@ -2401,7 +2403,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     );
     expect(screen.getByText('Day closed')).toBeInTheDocument();
     expect(screen.queryByLabelText('Scan or search')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Open drawer' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Open cash drawer' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
     expect(drawerStatus.refetch).toHaveBeenCalledTimes(1);
   });
@@ -2416,7 +2418,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
   it('withholds the button until the drawer status is known', () => {
     mocks.queries.drawerStatus = { ...query(), isSuccess: false, isLoading: true };
     render(<PharmacyCounterConsole initialBranchId="branch-a" />);
-    expect(screen.getByRole('button', { name: 'Open drawer' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Open cash drawer' })).toBeDisabled();
     // DEV-725: an unknown drawer never lets a bill be started either.
     expect(screen.queryByLabelText('Scan or search')).not.toBeInTheDocument();
   });
@@ -2425,7 +2427,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     closeDrawer();
     mocks.mutations.openDrawer!.mockResolvedValue(openDrawer);
     render(<PharmacyCounterConsole initialBranchId="branch-a" />);
-    const button = screen.getByRole('button', { name: 'Open drawer' });
+    const button = screen.getByRole('button', { name: 'Open cash drawer' });
     expect(button).toBeEnabled();
     fireEvent.change(screen.getByLabelText('Opening cash'), { target: { value: '0' } });
     fireEvent.click(button);
@@ -2457,7 +2459,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     mocks.mutations.openDrawer!.mockResolvedValue(openDrawer);
     render(<PharmacyCounterConsole initialBranchId="branch-a" />);
     fireEvent.change(screen.getByLabelText('Opening cash'), { target: { value: '5000.50' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
     await screen.findByText('Cash drawer opened for this counter.');
     expect(mocks.mutations.openDrawer).toHaveBeenCalledWith(
       expect.objectContaining({ branchId: 'branch-a', openingFloatMinor: 500050 })
@@ -2485,7 +2487,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     // Choosing an amount is not the confirmation: nothing is written yet.
     expect(mocks.mutations.openDrawer).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
     await screen.findByText('Cash drawer opened for this counter.');
     expect(mocks.mutations.openDrawer).toHaveBeenCalledWith(
       expect.objectContaining({ branchId: 'branch-a', openingFloatMinor: 200000 })
@@ -2500,7 +2502,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
       render(<PharmacyCounterConsole initialBranchId="branch-a" />);
       const field = screen.getByLabelText('Opening cash');
       fireEvent.change(field, { target: { value } });
-      fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
       expect(screen.getByRole('alert')).toHaveTextContent('Enter the opening cash');
       expect(field).toHaveAttribute('aria-invalid', 'true');
       expect(mocks.mutations.openDrawer).not.toHaveBeenCalled();
@@ -2525,11 +2527,11 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
       expect(
         screen.getByText(/Ask a manager or owner to declare any opening float/)
       ).toBeInTheDocument();
-      fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
       expect(screen.getByRole('alert')).toHaveTextContent('Enter the opening cash');
       expect(mocks.mutations.openDrawer).not.toHaveBeenCalled();
       fireEvent.change(field, { target: { value: '0' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
       await screen.findByText('Cash drawer opened for this counter.');
       expect(mocks.mutations.openDrawer).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ openingFloatMinor: 0 })
@@ -2544,7 +2546,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     const field = screen.getByLabelText('Opening cash');
     expect(field).toHaveValue('');
     expect(field).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Open drawer' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Open cash drawer' })).toBeDisabled();
     expect(screen.getByText('Checking your access…')).toBeInTheDocument();
     expect(mocks.mutations.openDrawer).not.toHaveBeenCalled();
   });
@@ -2560,7 +2562,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     );
     render(<PharmacyCounterConsole initialBranchId="branch-a" />);
     fireEvent.change(screen.getByLabelText('Opening cash'), { target: { value: '5000' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Only a manager or owner can open with a float. Open with 0 if the drawer is empty, or ask a manager.'
     );
@@ -2580,7 +2582,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     render(<PharmacyCounterConsole initialBranchId="branch-a" />);
     const field = screen.getByLabelText('Opening cash');
     fireEvent.change(field, { target: { value: '5000' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Only a manager or owner can open with a float. Open with 0 if the drawer is empty, or ask a manager.'
     );
@@ -2668,7 +2670,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
       try {
         render(<PharmacyCounterConsole initialBranchId="branch-a" />);
         fireEvent.change(screen.getByLabelText('Opening cash'), { target: { value: '0' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
         await screen.findByText('Cash drawer opened for this counter.');
         expect(mocks.mutations.openDrawer).toHaveBeenCalledWith(
           expect.objectContaining({ businessDate: new Date(`${day}T00:00:00.000Z`) })
@@ -2699,13 +2701,13 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     await waitFor(() => expect(payment).not.toBeVisible());
   }
 
-  it('#1254: a refused cash payment keeps "Open drawer" usable and re-reads the drawer', async () => {
+  it('#1254: a refused cash payment keeps "Open cash drawer" usable and re-reads the drawer', async () => {
     await refuseCashForClosedDrawer();
     // The bill itself still needs a re-read before it changes or takes money.
     expect(screen.getByRole('button', { name: /^Hold/ })).toBeDisabled();
     const step = screen.getByRole('form', { name: 'Open the cash drawer to start the shift' });
     expect(within(step).getByLabelText('Opening cash')).toBeEnabled();
-    expect(within(step).getByRole('button', { name: 'Open drawer' })).toBeEnabled();
+    expect(within(step).getByRole('button', { name: 'Open cash drawer' })).toBeEnabled();
     expect(within(step).queryByText(/Refresh this bill/)).not.toBeInTheDocument();
   });
 
@@ -2716,7 +2718,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     await refuseCashForClosedDrawer();
     expect(mocks.refetch).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText('Opening cash'), { target: { value: '5000' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
     await screen.findByText('Cash drawer opened for this counter.');
     expect(mocks.mutations.openDrawer).toHaveBeenCalledWith(
       expect.objectContaining({ openingFloatMinor: 500000 })
@@ -2739,7 +2741,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     mocks.mutations.openDrawer!.mockResolvedValue(openDrawer);
     render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
     fireEvent.change(screen.getByLabelText('Opening cash'), { target: { value: '0' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
     await screen.findByText('Cash drawer opened for this counter.');
     await waitFor(() => expect(mocks.drawerStatusInvalidate).toHaveBeenCalled());
     expect(mocks.refetch).not.toHaveBeenCalled();
@@ -2753,7 +2755,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('could not check its cash drawer');
     fireEvent.click(screen.getByRole('button', { name: 'Check drawer again' }));
     expect(refetch).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('button', { name: 'Open drawer' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Open cash drawer' })).toBeEnabled();
   });
 
   it('treats a failed status refresh as an unknown drawer, even over older open data (DEV-725)', () => {
@@ -3154,7 +3156,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
       mocks.queries.drawerStatus = { ...query(), isSuccess: false };
       render(<PharmacyCounterConsole initialBranchId="branch-a" />);
       expect(screen.getByText(/blocking site storage/)).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Open drawer' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Open cash drawer' })).toBeDisabled();
       expect(screen.queryByLabelText('Scan or search')).not.toBeInTheDocument();
     } finally {
       blocked.mockRestore();
@@ -3166,7 +3168,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     mocks.mutations.openDrawer!.mockRejectedValue(refused('CONFLICT', 'OPEN_DRAWER'));
     render(<PharmacyCounterConsole initialBranchId="branch-a" />);
     fireEvent.change(screen.getByLabelText('Opening cash'), { target: { value: '0' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
     expect(
       await screen.findByText(
         'A drawer is already open on this counter. Close it before opening another.'
@@ -3298,7 +3300,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
       view.rerender(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
       mocks.mutations.openDrawer!.mockImplementationOnce(() => new Promise(() => {}));
       fireEvent.change(screen.getByLabelText('Opening cash'), { target: { value: '0' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
       await waitFor(() => expect(mocks.mutations.openDrawer).toHaveBeenCalled());
       await act(async () => resolveSearch!({ rows: [row] }));
     }
@@ -4066,7 +4068,7 @@ describe('PharmacyCounterConsole barcode safety', () => {
     it('is not offered while the drawer still has to be opened', () => {
       closeDrawer();
       render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
-      expect(screen.getByRole('button', { name: 'Open drawer' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Open cash drawer' })).toBeInTheDocument();
       expect(
         screen.queryByRole('group', { name: 'Voucher and discount for the next item' })
       ).not.toBeInTheDocument();
@@ -4312,6 +4314,116 @@ describe('PharmacyCounterConsole barcode safety', () => {
     });
     expect(mocks.mutations.addLine).not.toHaveBeenCalled();
     expect(mocks.searchSetData).not.toHaveBeenCalled();
+  });
+
+  function typeScannerKeys(input: HTMLInputElement, keys: string) {
+    // A keyboard wedge replaces the selected code, then inserts at the caret.
+    for (const key of keys) {
+      expect(input).toBeEnabled();
+      expect(input).toHaveFocus();
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? start;
+      const value = input.value.slice(0, start) + key + input.value.slice(end);
+      fireEvent.keyDown(input, { key });
+      fireEvent.input(input, { target: { value }, inputType: 'insertText', data: key });
+      fireEvent.keyUp(input, { key });
+    }
+  }
+
+  it.each(['verification', 'lookup'])(
+    'keeps keyboard wedge scans in order during GS1 %s',
+    async (phase) => {
+      const check = Promise.withResolvers<unknown>();
+      const lookup = Promise.withResolvers<unknown>();
+      mocks.mutations.authenticatePack!.mockReturnValueOnce(check.promise);
+      mocks.searchQuery.mockReturnValueOnce(lookup.promise).mockResolvedValue({
+        rows: [barcodeRow({ medicineId: 'next' })],
+        truncated: false,
+      });
+      render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+      const payload = `${gs1}(21)SERIAL-1`;
+      const input = scan(payload) as HTMLInputElement;
+      const verified = {
+        status: 'VERIFIED',
+        explanation: 'Pack verified.',
+        parsed: { gtin: '01234567890128', serial: 'SERIAL-1' },
+      };
+      if (phase === 'lookup') await act(async () => check.resolve(verified));
+      expect(input.selectionStart).toBe(0);
+      expect(input.selectionEnd).toBe(payload.length);
+      typeScannerKeys(input, '654321');
+      expect(input).toHaveValue('654321');
+      fireEvent.keyDown(input, { key: 'Enter' });
+      if (phase === 'verification') await act(async () => check.resolve(verified));
+      expect(mocks.searchQuery).toHaveBeenCalledTimes(1);
+      expect(mocks.mutations.addLine).not.toHaveBeenCalled();
+      const row = barcodeRow();
+      await act(async () =>
+        lookup.resolve({
+          rows: [{ ...row, saleUnits: [{ ...row.saleUnits[0]!, kind: 'PACK' }] }],
+          truncated: false,
+        })
+      );
+      await waitFor(() => expect(mocks.mutations.addLine).toHaveBeenCalledTimes(2));
+      expect(mocks.searchQuery.mock.calls.map(([input]) => input.query)).toEqual([
+        '01234567890128',
+        '654321',
+      ]);
+      const [first, second] = mocks.mutations.addLine!.mock.calls.map(([input]) => input);
+      expect(first).toMatchObject({
+        medicineId: row.medicineId,
+        saleUnit: 'PACK',
+        scannedPack: { payload },
+      });
+      expect(second).toMatchObject({ medicineId: 'next' });
+      expect(second).not.toHaveProperty('scannedPack');
+      expect(input).toHaveValue('');
+    }
+  );
+
+  it.each(['edit', 'branch change'])(
+    'cancels a GS1 lookup after an intentional %s',
+    async (action) => {
+      const lookup = Promise.withResolvers<unknown>();
+      mocks.searchQuery.mockReturnValueOnce(lookup.promise);
+      mocks.queries.counterBranches = query({
+        branches: [
+          { id: 'branch-a', name: 'A' },
+          { id: 'branch-b', name: 'B' },
+        ],
+      });
+      render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+      const input = scan(gs1) as HTMLInputElement;
+      await waitFor(() => expect(mocks.searchQuery).toHaveBeenCalledOnce());
+      if (action === 'edit') {
+        fireEvent.change(input, { target: { value: 'another medicine' } });
+      } else {
+        typeScannerKeys(input, '654321');
+        fireEvent.keyDown(input, { key: 'Enter' });
+        fireEvent.change(screen.getByLabelText('Branch'), { target: { value: 'branch-b' } });
+      }
+      await act(async () => lookup.resolve({ rows: [barcodeRow()], truncated: false }));
+      expect(mocks.mutations.addLine).not.toHaveBeenCalled();
+      expect(mocks.searchQuery).toHaveBeenCalledOnce();
+      if (action === 'edit') expect(input).toHaveValue('another medicine');
+    }
+  );
+
+  it('discards the scan queued behind a recalled GS1 pack', async () => {
+    const check = Promise.withResolvers<unknown>();
+    mocks.mutations.authenticatePack!.mockReturnValueOnce(check.promise);
+    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    const input = scan(gs1) as HTMLInputElement;
+    typeScannerKeys(input, '654321');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await act(async () =>
+      check.resolve({ status: 'BLOCKED_RECALL', explanation: 'This batch is under recall.' })
+    );
+    await screen.findByText(
+      'This batch is under recall. 1 later scan was not added. Scan it again.'
+    );
+    expect(mocks.searchQuery).not.toHaveBeenCalled();
+    expect(mocks.mutations.addLine).not.toHaveBeenCalled();
   });
 
   it('keeps a single scan in flight until its add finishes', async () => {
@@ -7177,7 +7289,7 @@ describe('DEV-97 counter payment controls follow the settlement grant', () => {
     expect(
       screen.queryByRole('form', { name: 'Open the cash drawer to start the shift' })
     ).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Open drawer' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Open cash drawer' })).not.toBeInTheDocument();
     expect(screen.getByLabelText('Bill status')).not.toHaveTextContent('Drawer');
     expect(mocks.queryOptions).toHaveBeenCalledWith(
       'drawerStatus',
@@ -7213,7 +7325,7 @@ describe('DEV-97 counter payment controls follow the settlement grant', () => {
     expect(
       screen.getByRole('form', { name: 'Open the cash drawer to start the shift' })
     ).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Open drawer' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Open cash drawer' })).toBeDisabled();
     expect(screen.queryByLabelText('Scan or search')).not.toBeInTheDocument();
     expect(screen.getByText('Checking payment access…')).toBeInTheDocument();
     expectNoPaymentControls();
@@ -7261,7 +7373,7 @@ describe('DEV-97 counter payment controls follow the settlement grant', () => {
     render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
     expect(screen.getByRole('button', { name: 'Khata payment' })).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Opening cash'), { target: { value: '0' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
     await screen.findByText('Cash drawer opened for this counter.');
     openTheDrawer();
     fireEvent.keyDown(window, { key: 'F9' });
@@ -7907,7 +8019,7 @@ describe('DEV-41 remaining disabled explanations', () => {
           : state === 'access-error'
             ? "Couldn't check payment access. Retry payment access before opening the drawer."
             : 'Checking payment access before opening the drawer.';
-      const button = screen.getByRole('button', { name: 'Open drawer' });
+      const button = screen.getByRole('button', { name: 'Open cash drawer' });
       expect(button).toBeDisabled();
       expect(button).toHaveAccessibleDescription(reason);
       expect(screen.getByLabelText('Opening cash')).toHaveAccessibleDescription(reason);
@@ -7981,7 +8093,7 @@ describe('DEV-41 post-merge branch reasons and composed explanations', () => {
       } else {
         expect(screen.getByRole('heading', { name: 'Before this counter can sell' })).toBeVisible();
       }
-      for (const name of [/^Hold/, /^Resume/, /^Void$/, /^Open drawer$/, /^Find item$/]) {
+      for (const name of [/^Hold/, /^Resume/, /^Void$/, /^Open cash drawer$/, /^Find item$/]) {
         expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
       }
       expect(screen.queryByLabelText('Branch')).not.toBeInTheDocument();

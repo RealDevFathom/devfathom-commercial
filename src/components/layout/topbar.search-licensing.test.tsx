@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   enabledModules: [] as string[],
   searchQuery: vi.fn(),
   push: vi.fn(),
+  signOut: vi.fn(),
+  toastError: vi.fn(),
   session: {
     user: {
       id: 'user-1',
@@ -87,6 +89,8 @@ vi.mock('next/dynamic', () => ({
 }));
 vi.mock('@/components/ui/command', () => ({}));
 vi.mock('next-auth/react', () => ({ useSession: () => ({ data: mocks.session }) }));
+vi.mock('@/lib/auth/sign-out', () => ({ signOutEverything: mocks.signOut }));
+vi.mock('sonner', () => ({ toast: { error: mocks.toastError } }));
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: mocks.push }),
   usePathname: () => '/dashboard',
@@ -146,7 +150,7 @@ vi.mock('@/lib/trpc', () => ({
   },
 }));
 
-import { Topbar } from './topbar';
+import { AccountMenu, Topbar } from './topbar';
 
 const SEARCH_MODULES = ['projects', 'clients', 'notes', 'hr'];
 const GROUPS = ['Projects', 'Tasks', 'Clients', 'Notes', 'Team'];
@@ -523,6 +527,45 @@ it('does not invent a workspace role for an unrecognized session role', () => {
   render(<Topbar />);
   expect(screen.getByText('Workspace member')).toBeVisible();
   expect(screen.queryByText(/Workspace role:/)).not.toBeInTheDocument();
+});
+
+describe('account menu sign-out', () => {
+  it.each(['Sign out', 'Switch organization'])(
+    'announces %s once, prevents another session teardown and allows retry on failure',
+    async (action) => {
+      vi.useRealTimers();
+      let rejectSignOut!: (error: Error) => void;
+      mocks.signOut.mockReturnValueOnce(
+        new Promise<void>((_, reject) => {
+          rejectSignOut = reject;
+        })
+      );
+      render(<AccountMenu />);
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+      const trigger = screen.getByRole('button', { name: /Open account menu/ });
+      fireEvent.click(trigger);
+      const menu = within(await screen.findByRole('menu'));
+      const choice = menu.getByRole('menuitem', { name: action });
+      const other = menu.getByRole('menuitem', {
+        name: action === 'Sign out' ? 'Switch organization' : 'Sign out',
+      });
+      act(() => {
+        fireEvent.click(choice);
+        fireEvent.click(other);
+      });
+      expect(mocks.signOut.mock.calls).toEqual([action === 'Sign out' ? [] : ['/login']]);
+      expect(trigger).toBeDisabled();
+      expect(screen.getByRole('status')).toHaveTextContent('Signing out…');
+      await act(async () => rejectSignOut(new Error('private failure detail')));
+      expect(mocks.toastError).toHaveBeenCalledWith('Could not sign out. Try again.');
+      expect(trigger).toBeEnabled();
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+      fireEvent.click(trigger);
+      fireEvent.click(await screen.findByRole('menuitem', { name: action }));
+      expect(mocks.signOut).toHaveBeenCalledTimes(2);
+      expect(trigger).toBeDisabled();
+    }
+  );
 });
 
 // DEV-957 phase 2 (shared till): a page opened with no connection still carries the last

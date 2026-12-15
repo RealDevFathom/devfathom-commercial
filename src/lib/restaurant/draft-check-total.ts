@@ -35,13 +35,9 @@ export type DraftCheckBreakdown = {
   total: string;
 };
 
-/** Tax, service, and the amount due. A stored or client total is not an input. */
-export function quoteDraftCheckBreakdown(input: DraftCheckTotalInput): DraftCheckBreakdown {
-  const at = input.at ?? new Date();
-  const fallback = input.profiles ? null : zeroTax(at);
-  // Settlement rounds per physical unit. Drafts use one CASH rule without
-  // per-unit reductions, so quote each unit once and multiply the rounded
-  // amounts below. Work and allocation must not grow with the quantity.
+function prepareDraft(
+  input: Pick<DraftCheckTotalInput, 'lines' | 'serviceChargeRate' | 'serviceCharge'>
+) {
   const lines = input.lines.map((line) => {
     if (!Number.isInteger(line.quantity) || line.quantity <= 0) {
       throw new RangeError(`Invalid quantity for ${line.id}`);
@@ -61,11 +57,28 @@ export function quoteDraftCheckBreakdown(input: DraftCheckTotalInput): DraftChec
     input.serviceChargeRate != null
       ? formatMoney(roundMoney(multiply(basis, input.serviceChargeRate)))
       : (input.serviceCharge ?? '0.00');
+  return { lines, serviceAmount };
+}
+
+/** Service is non-taxable. Keep it readable without manufacturing a tax quote. */
+export function quoteDraftServiceCharge(
+  lines: readonly DraftCheckLine[],
+  serviceChargeRate: string
+) {
+  return prepareDraft({ lines, serviceChargeRate }).serviceAmount;
+}
+
+/** Tax, service, and the amount due. A stored or client total is not an input. */
+export function quoteDraftCheckBreakdown(input: DraftCheckTotalInput): DraftCheckBreakdown {
+  const { lines, serviceAmount } = prepareDraft(input);
+  // Settlement rounds per physical unit. Drafts use one CASH rule without
+  // per-unit reductions, so quote each unit once and multiply the rounded
+  // amounts below. Work and allocation must not grow with the quantity.
   const quote = quoteTaxSettlement({
     lines: lines.map((line) => ({ ...line, quantity: 1 })),
-    profiles: input.profiles ?? fallback!.profiles,
-    rules: input.rules ?? fallback!.rules,
-    at,
+    profiles: input.profiles ?? [],
+    rules: input.rules ?? [],
+    at: input.at ?? new Date(),
     proposedTenderType: 'CASH',
     serviceCharge: { amount: serviceAmount, taxable: false },
   });
@@ -84,31 +97,4 @@ export function quoteDraftCheckBreakdown(input: DraftCheckTotalInput): DraftChec
 
 export function quoteDraftCheckTotal(input: DraftCheckTotalInput): string {
   return quoteDraftCheckBreakdown(input).total;
-}
-
-function zeroTax(at: Date): { profiles: TaxProfile[]; rules: TaxRule[] } {
-  const effectiveFrom = new Date(at.getTime() - 86_400_000);
-  const effectiveTo = new Date(at.getTime() + 86_400_000);
-  const profile: TaxProfile = {
-    id: 'draft-zero-tax',
-    effectiveFrom,
-    effectiveTo,
-    status: 'PUBLISHED',
-    approvalReference: 'DRAFT-ZERO',
-    approvedAt: effectiveFrom,
-  };
-  const rules = (['CASH', 'CARD', 'OTHER'] as const).map((category): TaxRule => ({
-    id: `draft-zero-${category}`,
-    profileVersionId: profile.id,
-    paymentCategory: category,
-    priceMode: 'EXCLUSIVE',
-    rate: '0',
-    effectiveFrom,
-    effectiveTo,
-    status: 'PUBLISHED',
-    approvalReference: 'DRAFT-ZERO',
-    approvedAt: effectiveFrom,
-    sourceExpiresAt: effectiveTo,
-  }));
-  return { profiles: [profile], rules };
 }

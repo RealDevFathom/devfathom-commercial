@@ -36,7 +36,7 @@ export type CounterOpenDrawerStepProps = {
   context?: { branch: string | null; counter: string | null; businessDay: string };
 };
 
-/** DEV-508: common opening floats. Choosing one only fills the field; Open drawer confirms. */
+/** DEV-508: common opening floats. Choosing one only fills the field; Open cash drawer confirms. */
 export const OPENING_FLOAT_QUICK_AMOUNTS = ['0', '1000', '2000', '5000'] as const;
 
 /**
@@ -211,7 +211,7 @@ export function CounterOpenDrawerStep({
           disabled={waiting}
           aria-describedby={reason ? 'counter-drawer-disabled-reason' : undefined}
         >
-          Open drawer
+          Open cash drawer
         </Button>
       </div>
       {reason ? (

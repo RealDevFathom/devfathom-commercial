@@ -60,7 +60,7 @@ async function loadPendingInvitation(db: PrismaClient, token: string) {
   ) {
     throw invalidInvitation();
   }
-  if (invitation.expiresAt.getTime() < Date.now()) throw invalidInvitation();
+  if (invitation.expiresAt.getTime() <= Date.now()) throw invalidInvitation();
   return invitation;
 }
 
@@ -187,6 +187,7 @@ export const invitationsRouter = router({
         const claimed = await tx.invitation.updateMany({
           where: {
             id: invitation.id,
+            organizationId: invitation.organizationId,
             tokenHash: invitation.tokenHash,
             invitedById: invitation.invitedById,
             acceptedAt: null,
@@ -202,7 +203,11 @@ export const invitationsRouter = router({
         // request from undoing the administrator's decision.
         const activate = async () => {
           const activated = await tx.user.updateMany({
-            where: { id: invitation.userId, status: 'INVITED' },
+            where: {
+              id: invitation.userId,
+              organizationId: invitation.organizationId,
+              status: 'INVITED',
+            },
             data: {
               password: hashed,
               status: 'ACTIVE',

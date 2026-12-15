@@ -124,7 +124,7 @@ for (const viewport of [
       { onHandUnits: 28, manufacturingBatchId: thirdMedicine.batchId },
     ]);
     const openingCash = page.getByLabel('Opening cash', { exact: true });
-    const openDrawer = page.getByRole('button', { name: 'Open drawer', exact: true });
+    const openDrawer = page.getByRole('button', { name: 'Open cash drawer', exact: true });
     const search = page.getByLabel('Scan or search', { exact: true });
 
     await test.step('Refuse a cashier declaring a float on a brand-new drawer', async () => {

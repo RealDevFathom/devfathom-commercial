@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useEffect, useCallback, useSyncExternalStore } from 'react';
+import { useState, useEffect, useCallback, useRef, useSyncExternalStore } from 'react';
+import { toast } from 'sonner';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import Image from 'next/image';
@@ -457,21 +458,50 @@ export function AccountMenu() {
   // counter page) cannot check who is signed in, so it never presents the last person as
   // the one using the computer now.
   const browserOnline = useBrowserOnline();
+  const signOutStarted = useRef(false);
+  const [signingOut, setSigningOut] = useState(false);
   if (!session?.user) return null;
+
+  async function signOutOnce(...args: Parameters<typeof signOutEverything>) {
+    // Both menu actions end the session. Lock immediately, including before React repaints.
+    if (signOutStarted.current) return;
+    signOutStarted.current = true;
+    setSigningOut(true);
+    try {
+      await signOutEverything(...args);
+    } catch {
+      signOutStarted.current = false;
+      setSigningOut(false);
+      toast.error('Could not sign out. Try again.');
+    }
+  }
+
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger className="studio-avatar-button">
+      <span
+        aria-live="polite"
+        aria-atomic="true"
+        role={signingOut ? 'status' : undefined}
+        className="sr-only"
+      >
+        {signingOut ? 'Signing out…' : null}
+      </span>
+      <DropdownMenuTrigger className="studio-avatar-button" disabled={signingOut}>
         <span className="sr-only">
           {browserOnline ? `Open account menu for ${session.user.name}` : 'Open account menu'}
         </span>
-        <Avatar aria-hidden="true" className="h-8 w-8">
-          {browserOnline ? (
-            <AvatarImage src={session.user.image ?? undefined} alt={session.user.name} />
-          ) : null}
-          <AvatarFallback className="bg-muted text-foreground text-xs font-medium">
-            {browserOnline ? getInitials(session.user.name) : '–'}
-          </AvatarFallback>
-        </Avatar>
+        {signingOut ? (
+          <Loader2 aria-hidden="true" className="size-5 motion-safe:animate-spin" />
+        ) : (
+          <Avatar aria-hidden="true" className="h-8 w-8">
+            {browserOnline ? (
+              <AvatarImage src={session.user.image ?? undefined} alt={session.user.name} />
+            ) : null}
+            <AvatarFallback className="bg-muted text-foreground text-xs font-medium">
+              {browserOnline ? getInitials(session.user.name) : '–'}
+            </AvatarFallback>
+          </Avatar>
+        )}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">
         <div className="px-2 py-2">
@@ -492,13 +522,14 @@ export function AccountMenu() {
           <User className="mr-2 h-4 w-4" />
           Profile
         </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => void signOutEverything('/login')}>
+        <DropdownMenuItem disabled={signingOut} onClick={() => void signOutOnce('/login')}>
           <Repeat2 className="mr-2 h-4 w-4" />
           Switch organization
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem
-          onClick={() => void signOutEverything()}
+          disabled={signingOut}
+          onClick={() => void signOutOnce()}
           className="text-destructive focus:text-destructive"
         >
           <LogOut className="mr-2 h-4 w-4" />

@@ -62,7 +62,7 @@ test('journey 13: a manager records a short shift and carries the count into day
       await expect(page.getByRole('heading', { name: 'Counter', level: 1 })).toBeVisible();
 
       await page.getByLabel('Opening cash', { exact: true }).fill('100.00');
-      await page.getByRole('button', { name: 'Open drawer', exact: true }).click();
+      await page.getByRole('button', { name: 'Open cash drawer', exact: true }).click();
       await expect(page.getByText(/Your shift · shift 1/)).toBeVisible();
 
       await scan.fill(otc.brandName);

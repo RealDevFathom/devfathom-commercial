@@ -154,7 +154,7 @@ async function prepareCounter(browser: Browser) {
   const cash = page.getByLabel('Opening cash', { exact: true });
   await cash.waitFor({ timeout: 60_000 });
   if ((await cash.getAttribute('readonly')) === null) await cash.fill('0');
-  await page.getByRole('button', { name: 'Open drawer' }).click();
+  await page.getByRole('button', { name: 'Open cash drawer' }).click();
   const search = page.getByLabel('Scan or search');
   await search.waitFor({ timeout: 30_000 });
   await search.fill(PHARMACY_E2E.medicines.otc.brandName);
