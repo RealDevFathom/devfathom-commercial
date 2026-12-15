@@ -32,6 +32,13 @@ describe('audit drill-down destination', () => {
     listQuery.mockClear();
   });
 
+  it('exposes named category, operation, source and outcome filters', async () => {
+    render(await AuditLogPage({ searchParams: Promise.resolve({}) }));
+    for (const name of ['Category', 'Operation', 'Source', 'Outcome']) {
+      expect(screen.getByRole('combobox', { name })).toBeVisible();
+    }
+  });
+
   it('sends the URL staff identifier as the exact actor filter and allows clearing it', async () => {
     render(await AuditLogPage({ searchParams: Promise.resolve({ actorId: 'cashier_1' }) }));
     expect(listQuery).toHaveBeenLastCalledWith(

@@ -562,6 +562,7 @@ function NoteDetail({ noteId }: { noteId: string }) {
             <>
               <span className="shrink-0">
                 <StudioSelect
+                  aria-label="Note visibility"
                   value={note.visibility}
                   onChange={(e) =>
                     updateNote.mutate({ id: noteId, visibility: e.target.value as Visibility })
