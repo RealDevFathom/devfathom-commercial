@@ -3,6 +3,7 @@ import 'server-only';
 import { lockCustomerConsent } from '@/lib/pharmacy/consent-writer';
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 
+import { WahaDeferredClaimLost, WahaHold, WahaOptedOut, WahaStaleDelivery } from './waha-hold';
 import { SmsProviderError } from '../sms/provider';
 import { WhatsAppProviderError, type WhatsAppSendResult } from './provider';
 
@@ -15,7 +16,7 @@ const UNKNOWN_PROVIDER_OUTCOME = 'UNKNOWN_PROVIDER_OUTCOME';
 const DEFINITIVE_FAILURE_REASONS = ['NOT_CONFIGURED', 'TEMPLATE_NOT_CONFIGURED', 'SEND_FAILED'];
 
 /** DUPLICATE: this message was already sent, is being sent, or may have been sent. Not an error. */
-export type SendOutcome = 'SENT' | 'PREPARED' | 'UNKNOWN' | 'FAILED' | 'DUPLICATE';
+export type SendOutcome = 'SENT' | 'PREPARED' | 'UNKNOWN' | 'FAILED' | 'DUPLICATE' | 'DEFERRED';
 
 export type MessageLogKind =
   | 'REFILL_REMINDER'
@@ -52,6 +53,7 @@ export type MessageLogEntry = {
  * the key was already claimed (a duplicate reminder run or webhook retry).
  */
 type MessageLogClaim = MessageLogEntry & {
+  ownerRequestedKhata?: boolean;
   direction: 'OUTBOUND' | 'INBOUND';
   status: 'PENDING' | 'RECEIVED';
   providerMessageId?: string;
@@ -138,7 +140,7 @@ export async function updateMessageLog(
   organizationId: string,
   id: string,
   data: {
-    status?: 'PENDING' | 'SENT' | 'FAILED' | 'IGNORED';
+    status?: 'PENDING' | 'SENT' | 'FAILED' | 'IGNORED' | 'CANCELLED_STALE';
     providerMessageId?: string;
     error?: string | null;
     customerId?: string;
@@ -193,12 +195,17 @@ async function takeSendAuthority(entry: MessageLogEntry, logId: string): Promise
  * the row still being in the "outcome unknown" state that authority set, so it can never
  * overwrite a row someone else has since moved on (for example to SENT).
  */
-async function ignoreOptedOut(db: ScopedDb, entry: MessageLogEntry, logId: string) {
+async function ignoreOptedOut(
+  db: ScopedDb,
+  entry: MessageLogEntry,
+  logId: string,
+  deferred: boolean
+) {
   await db.pharmacyMessageLog.updateMany({
     where: {
       id: logId,
       organizationId: entry.organizationId,
-      status: 'PENDING',
+      status: deferred ? 'DEFERRED' : 'PENDING',
       error: UNKNOWN_PROVIDER_OUTCOME,
     },
     data: { status: 'IGNORED', error: 'OPTED_OUT_BEFORE_SEND' },
@@ -210,15 +217,62 @@ async function ignoreOptedOut(db: ScopedDb, entry: MessageLogEntry, logId: strin
  * the same request, so a row claimed by an earlier release (PENDING, no marker) is never passed
  * here and keeps its earlier behaviour: its dedupe key stays taken and nothing resends it.
  */
-export async function sendClaimedMessage(
+export function sendClaimedMessage(
   entry: MessageLogEntry,
   logId: string,
   send: () => Promise<WhatsAppSendResult>
-): Promise<SendOutcome> {
+): Promise<SendOutcome>;
+export function sendClaimedMessage(
+  entry: MessageLogEntry,
+  logId: string,
+  send: () => Promise<WhatsAppSendResult>,
+  reportOptOut: boolean
+): Promise<SendOutcome | 'OPTED_OUT'>;
+export async function sendClaimedMessage(
+  entry: MessageLogEntry,
+  logId: string,
+  send: () => Promise<WhatsAppSendResult>,
+  reportOptOut = false
+): Promise<SendOutcome | 'OPTED_OUT'> {
   // Taken and committed on its own connection BEFORE the consent transaction opens, so no
   // transaction ever holds a connection while waiting for a second one from the pool, and a
   // late caller can never touch a row someone else already moved on.
   if (!(await takeSendAuthority(entry, logId))) return 'DUPLICATE';
+  return sendWithConsent(entry, logId, send, reportOptOut);
+}
+
+/** A deferred attempt has its own single-use lease, distinct from an initial claim.
+ * Reclaiming an expired lease is safe until the worker commits transport start.
+ * guardedWahaSend consumes the lease and marks the outcome unknown before I/O.
+ */
+export async function sendLeasedWahaMessage(
+  entry: MessageLogEntry,
+  logId: string,
+  lease: string,
+  send: () => Promise<WhatsAppSendResult>
+) {
+  const taken = await withTenantDb(
+    entry.organizationId,
+    (db) => db.$executeRaw`
+    UPDATE pharmacy_message_logs log SET error=${UNKNOWN_PROVIDER_OUTCOME}
+    FROM pharmacy_waha_attempts a
+    WHERE log.id=${logId} AND log."organizationId"=${entry.organizationId}
+      AND log.status='DEFERRED' AND log.channel='WHATSAPP' AND log.direction='OUTBOUND'
+      AND log."dedupeKey"=${entry.dedupeKey} AND log.error='WAHA_LEASED'
+      AND a."organizationId"=log."organizationId" AND a."deferredLogId"=log.id
+      AND a."deferredLease"=${lease}::uuid AND a."deferredLeaseUntil">now()`
+  );
+  if (taken !== 1) return 'DEFERRED' as const;
+  return sendWithConsent(entry, logId, send, true, true);
+}
+
+async function sendWithConsent(
+  entry: MessageLogEntry,
+  logId: string,
+  send: () => Promise<WhatsAppSendResult>,
+  reportOptOut: boolean,
+  deferred = false
+): Promise<SendOutcome | 'OPTED_OUT'> {
   // SMS utility sends recheck the customer's SMS reminder consent under the
   // same patient-then-customer lock STOP takes, so a STOP that commits after
   // the claim still wins. STOP acknowledgements must still send.
@@ -246,10 +300,10 @@ export async function sendClaimedMessage(
         eligible = Boolean(customer?.active && consent?.granted && !consent.revokedAt);
       }
       if (!eligible) {
-        await ignoreOptedOut(db, entry, logId);
-        return 'PREPARED';
+        await ignoreOptedOut(db, entry, logId, deferred);
+        return reportOptOut ? 'OPTED_OUT' : 'PREPARED';
       }
-      return sendAndRecord(db, entry, logId, send);
+      return sendAndRecord(db, entry, logId, send, reportOptOut);
     });
   }
 
@@ -270,22 +324,24 @@ export async function sendClaimedMessage(
         });
       }
       if (!customer?.active || customer.whatsappOptIn !== true) {
-        await ignoreOptedOut(db, entry, logId);
-        return 'PREPARED';
+        await ignoreOptedOut(db, entry, logId, deferred);
+        return reportOptOut ? 'OPTED_OUT' : 'PREPARED';
       }
-      return sendAndRecord(db, entry, logId, send);
+      return sendAndRecord(db, entry, logId, send, reportOptOut);
     });
   }
 
-  return sendAndRecord(null, entry, logId, send);
+  return sendAndRecord(null, entry, logId, send, reportOptOut);
 }
 
 async function sendAndRecord(
   db: ScopedDb | null,
   entry: MessageLogEntry,
   logId: string,
-  send: () => Promise<WhatsAppSendResult>
-): Promise<SendOutcome> {
+  send: () => Promise<WhatsAppSendResult>,
+  reportOptOut: boolean
+): Promise<SendOutcome | 'OPTED_OUT'> {
+  const { organizationId } = entry;
   const update = (data: Parameters<typeof updateMessageLog>[2]) =>
     db
       ? db.pharmacyMessageLog.update({ where: { id: logId }, data }).then(() => undefined)
@@ -294,6 +350,25 @@ async function sendAndRecord(
   try {
     result = await send();
   } catch (error) {
+    if (error instanceof WahaDeferredClaimLost) return 'DEFERRED';
+    if (error instanceof WahaHold) {
+      const { saveWahaHold } = await import('./waha-deferred');
+      return db
+        ? saveWahaHold(db, organizationId, logId, error)
+        : withTenantDb(organizationId, (tx) => saveWahaHold(tx, organizationId, logId, error));
+    }
+    if (error instanceof WahaOptedOut) {
+      await update({ status: 'IGNORED', error: 'OPTED_OUT_BEFORE_SEND' });
+      return reportOptOut ? 'OPTED_OUT' : 'PREPARED';
+    }
+    if (error instanceof WahaStaleDelivery) {
+      await update({ status: 'CANCELLED_STALE', error: error.reason });
+      return 'FAILED';
+    }
+    if (error instanceof WhatsAppProviderError && error.reason === 'WAHA_POLICY') {
+      await update({ status: 'IGNORED', error: 'WAHA_POLICY' });
+      return 'PREPARED';
+    }
     const definitive =
       (error instanceof WhatsAppProviderError || error instanceof SmsProviderError) &&
       error.definitive;

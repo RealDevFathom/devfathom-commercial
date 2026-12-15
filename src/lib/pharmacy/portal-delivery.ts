@@ -1,7 +1,11 @@
 import 'server-only';
 
 import { randomUUID } from 'node:crypto';
+import { decryptSecret } from '@/lib/secret-crypto';
+import { withTenantDb } from '@/lib/tenancy/scoped-db';
+import { readWahaSession } from './whatsapp/waha-session';
 import {
+  bindWhatsAppTenant,
   readWhatsAppConfig,
   WhatsAppProviderError,
   type WhatsAppConfig,
@@ -29,10 +33,29 @@ export function safePortalDeliveryFailure(error: unknown) {
   return { errorName: error instanceof Error ? 'Error' : 'UnknownError', providerStatus: null };
 }
 
+/** Read tenant opt-in before exposing the route. The sender rechecks it under its send lock. */
+export async function readPortalWhatsAppConfig(
+  organizationId: string,
+  config: WhatsAppConfig = readWhatsAppConfig()
+): Promise<WhatsAppConfig> {
+  if (config.provider !== 'waha') return config;
+  const bound = bindWhatsAppTenant(config, organizationId);
+  const session = await withTenantDb(organizationId, (db) => readWahaSession(db, organizationId));
+  if (
+    session?.status === 'WORKING' &&
+    session.portalCodes &&
+    !decryptSecret(session.encryptedApiKey).startsWith('unissued:')
+  )
+    return bound;
+  return { ...bound, templates: { ...bound.templates, portalSignInCode: null } };
+}
+
 export function portalWhatsAppReady(
   organizationId: string,
   config: WhatsAppConfig = readWhatsAppConfig()
 ): boolean {
+  if (config.provider === 'waha')
+    return config.organizationId === organizationId && Boolean(config.templates.portalSignInCode);
   return Boolean(
     config.provider === 'meta' &&
     config.liveSendApproved &&
