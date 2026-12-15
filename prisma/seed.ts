@@ -677,6 +677,7 @@ async function seedTenantData(tx: Prisma.TransactionClient) {
 
   const defaultColumns = ['Backlog', 'To Do', 'In Progress', 'Review', 'Done'];
 
+  let taskIndex = 0;
   for (const project of allProjects) {
     const board = await tx.board.create({
       data: {
@@ -715,6 +716,12 @@ async function seedTenantData(tx: Prisma.TransactionClient) {
       const bugLabel = labels.find((l) => l.name === 'Bug');
       const enhLabel = labels.find((l) => l.name === 'Enhancement');
 
+      // This platform transaction sees other workspaces. Assign only the tasks
+      // created below, using members of this newly seeded project.
+      const members = await tx.projectMember.findMany({
+        where: { organizationId: project.organizationId, projectId: project.id },
+        select: { userId: true },
+      });
       const taskData = getTasksForProject(project.name);
 
       for (const task of taskData) {
@@ -726,6 +733,11 @@ async function seedTenantData(tx: Prisma.TransactionClient) {
               ? bugLabel
               : enhLabel;
 
+        const assigneeIds =
+          task.assigneeIds.length > 0 || members.length === 0
+            ? task.assigneeIds
+            : [members[taskIndex % members.length].userId];
+        taskIndex++;
         const createdTask = await tx.task.create({
           data: {
             title: task.title,
@@ -736,7 +748,7 @@ async function seedTenantData(tx: Prisma.TransactionClient) {
             dueDate: task.dueDate ? new Date(task.dueDate) : null,
             createdById: alex.id,
             assignees: {
-              create: task.assigneeIds.map((id: string) => ({ userId: id })),
+              create: assigneeIds.map((userId) => ({ userId })),
             },
             labels: label ? { create: [{ labelId: label.id }] } : undefined,
           },
@@ -760,29 +772,6 @@ async function seedTenantData(tx: Prisma.TransactionClient) {
             },
           });
         }
-      }
-    }
-  }
-
-  // Assign tasks to project members so "My Tasks" works
-  const allTasks = await tx.task.findMany({
-    include: { column: { include: { board: true } } },
-  });
-
-  for (let i = 0; i < allTasks.length; i++) {
-    const task = allTasks[i];
-    const projectId = task.column.board.projectId;
-    const members = await tx.projectMember.findMany({
-      where: { projectId },
-      select: { userId: true },
-    });
-    if (members.length > 0) {
-      const memberIdx = i % members.length;
-      const existing = await tx.taskAssignee.findFirst({ where: { taskId: task.id } });
-      if (!existing) {
-        await tx.taskAssignee.create({
-          data: { taskId: task.id, userId: members[memberIdx].userId },
-        });
       }
     }
   }
