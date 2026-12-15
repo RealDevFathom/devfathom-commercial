@@ -113,25 +113,47 @@ describe('DEV-48 settings security', () => {
   });
 
   it('keeps policy and matching-password checks before saving', () => {
-    render(<SettingsContent />);
+    const view = render(<SettingsContent />);
+    const button = screen.getByRole('button', { name: 'Change Password' });
+    const confirm = screen.getByLabelText('Confirm');
+    const expectBlocked = (reason: RegExp) => {
+      expect(button).toBeDisabled();
+      expect(button).toHaveAccessibleDescription(reason);
+      expect(screen.getByText(reason)).toBeVisible();
+      fireEvent.click(button);
+      fireEvent.keyDown(confirm, { key: 'Enter' });
+      expect(mocks.passwordSave).not.toHaveBeenCalled();
+    };
+    expectBlocked(/Enter your current password/);
     fireEvent.change(screen.getByLabelText('Current Password'), {
       target: { value: 'CurrentPass1' },
     });
+    expectBlocked(/Enter a new password/);
     fireEvent.change(screen.getByLabelText('New Password'), { target: { value: 'weak' } });
-    fireEvent.change(screen.getByLabelText('Confirm'), { target: { value: 'weak' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Change Password' }));
-    expect(mocks.passwordSave).not.toHaveBeenCalled();
-    expect(screen.getByText(/does not meet all the requirements/)).toBeVisible();
+    fireEvent.change(confirm, { target: { value: 'weak' } });
+    expectBlocked(/does not meet all the requirements/);
+    const tooManyBytes = 'Aa1' + 'é'.repeat(35);
+    fireEvent.change(screen.getByLabelText('New Password'), { target: { value: tooManyBytes } });
+    fireEvent.change(confirm, { target: { value: tooManyBytes } });
+    expectBlocked(/does not meet all the requirements/);
     fireEvent.change(screen.getByLabelText('New Password'), { target: { value: 'ValidPass1' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Change Password' }));
-    expect(mocks.passwordSave).not.toHaveBeenCalled();
-    expect(screen.getByText('Passwords do not match')).toBeVisible();
-    fireEvent.change(screen.getByLabelText('Confirm'), { target: { value: 'ValidPass1' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Change Password' }));
+    expectBlocked(/Passwords do not match/);
+    fireEvent.change(confirm, { target: { value: '' } });
+    expectBlocked(/Enter the new password again/);
+    fireEvent.change(confirm, { target: { value: 'ValidPass1' } });
+    expect(button).toBeEnabled();
+    expect(button).not.toHaveAttribute('aria-describedby');
+    fireEvent.click(button);
     expect(mocks.passwordSave).toHaveBeenCalledWith({
       currentPassword: 'CurrentPass1',
       newPassword: 'ValidPass1',
     });
+    mocks.pending = 'team.changePassword';
+    view.rerender(<SettingsContent />);
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription('Changing password…');
+    fireEvent.keyDown(confirm, { key: 'Enter' });
+    expect(mocks.passwordSave).toHaveBeenCalledTimes(1);
   });
 
   it('separates sign-out from routine actions and cancels without revoking sessions', async () => {
