@@ -495,6 +495,13 @@ function staticIndex(options: Required<WhatsAppLintOptions>): TermIndex {
   return index;
 }
 
+// For read-only template selection, index a tenant's current names once per
+// request. Never share a catalogue index with another tenant or request.
+export function whatsappCatalogueMatcher(names: Iterable<string>) {
+  const index = buildIndex(names, DEFAULT_WHATSAPP_LINT_OPTIONS);
+  return (text: string) => findTerm(text, index, DEFAULT_WHATSAPP_LINT_OPTIONS) !== null;
+}
+
 /**
  * Lint a WhatsApp template body and/or its send-time variable values.
  * BLOCK wins over WARN; every reason is returned so the caller can log and explain it.

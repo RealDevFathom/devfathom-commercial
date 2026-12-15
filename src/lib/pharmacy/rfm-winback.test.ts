@@ -181,6 +181,8 @@ describe('RFM win-back policy', () => {
   });
 
   it.each([
+    'Save on MS Contin. Reply STOP to opt out.',
+    'X-a-n-a-x deals. Reply STOP to opt out.',
     'Save on antibiotics. Reply STOP to opt out.',
     'Painkillers 10% off this week. Reply STOP to opt out.',
     'Paracetamol deals inside. Reply STOP to opt out.',

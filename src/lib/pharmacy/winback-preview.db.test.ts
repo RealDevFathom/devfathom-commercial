@@ -78,12 +78,18 @@ async function seedCustomer(
     bought: 'drug' | 'shop';
     refillDue?: boolean;
     score?: number;
+    dateOfBirth?: Date;
   }
 ) {
   const { organizationId, branchId } = input;
   await db.$queryRaw`SELECT set_config('app.current_branch_id',${branchId},true)`;
   const patient = await db.pharmacyPatient.create({
-    data: { id: `${input.id}_p`, organizationId, displayName: `Patient ${input.id}` },
+    data: {
+      id: `${input.id}_p`,
+      organizationId,
+      displayName: `Patient ${input.id}`,
+      dateOfBirth: input.dateOfBirth,
+    },
   });
   const customer = await db.pharmacyCustomer.create({
     data: {
@@ -206,11 +212,30 @@ describe.skipIf(!url)('win-back preview on restricted PostgreSQL', () => {
           approvedAt: new Date('2026-11-01'),
         },
       });
+      await db.ingredient.create({ data: { organizationId: org, name: 'Zyrtecin' } });
+      await db.pharmacyMarketingTemplate.create({
+        data: {
+          organizationId: org,
+          branchId: branchA,
+          name: 'New catalogue match',
+          channel: 'WHATSAPP',
+          body: 'Save on Zy rtecin. Reply STOP to opt out.',
+          approvedByUserId: 'owner',
+          approvedAt: new Date('2026-11-02'),
+        },
+      });
       const shop = { organizationId: org, branchId: branchA, bought: 'shop' as const };
       await seedCustomer(db, {
         ...shop,
         id: `${org}_offer`,
         optIn: true,
+        consent: { purpose: 'MARKETING', granted: true },
+      });
+      await seedCustomer(db, {
+        ...shop,
+        id: `${org}_minor`,
+        optIn: true,
+        dateOfBirth: new Date('2008-12-07'),
         consent: { purpose: 'MARKETING', granted: true },
       });
       await seedCustomer(db, { ...shop, id: `${org}_noconsent`, optIn: true });
@@ -331,8 +356,8 @@ describe.skipIf(!url)('win-back preview on restricted PostgreSQL', () => {
     expect(refill.includesOffer).toBe(false);
     for (const item of result.items) expect(item.text).not.toMatch(/panadol|paracetamol/i);
     expect(result.total).toBe(2);
-    expect(result.scoredCustomers).toBe(9);
-    expect(Object.values(result.segmentCounts).reduce((a, b) => a + b, 0)).toBe(9);
+    expect(result.scoredCustomers).toBe(10);
+    expect(Object.values(result.segmentCounts).reduce((a, b) => a + b, 0)).toBe(10);
   });
 
   it('is branch scoped: another branch and another organisation never leak in', async () => {

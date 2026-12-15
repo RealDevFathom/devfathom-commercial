@@ -293,6 +293,15 @@ export function requireCaptureWindow(
     throw new MarketingWorkflowError('The campaign is inside workspace quiet hours.');
 }
 
+// A date-only cutoff shared by the campaign gate and paged win-back preview.
+// On leap day the equivalent day 18 years earlier is the last day of February.
+export function marketingBirthDateCutoff(now: Date, timezone?: string | null) {
+  const [year, month, day] = pharmacyCalendarDay(timezone, now).split('-').map(Number);
+  const cutoff = new Date(Date.UTC(year - 18, month - 1, day));
+  if (cutoff.getUTCMonth() !== month - 1) cutoff.setUTCDate(0);
+  return cutoff;
+}
+
 export async function marketingConsent(
   db: ScopedDb,
   scope: MarketingScope,
@@ -311,15 +320,7 @@ export async function marketingConsent(
   });
   if (!customer?.active) return 'INACTIVE';
   const birth = customer.patient.dateOfBirth;
-  if (birth) {
-    // Age turns over on the workspace's calendar day (PKT), not UTC's.
-    const [year, month, day] = pharmacyCalendarDay(scope.timezone, now).split('-').map(Number);
-    const birthdayPending =
-      month - 1 < birth.getUTCMonth() ||
-      (month - 1 === birth.getUTCMonth() && day < birth.getUTCDate());
-    const age = year - birth.getUTCFullYear() - (birthdayPending ? 1 : 0);
-    if (age < 18) return 'UNDER_18';
-  }
+  if (birth && birth > marketingBirthDateCutoff(now, scope.timezone)) return 'UNDER_18';
   if (customer.whatsappOptIn === false) return 'OPTED_OUT';
   if (customer.whatsappOptIn !== true) return 'NO_CONSENT';
   const consent = await db.patientConsent.findFirst({
