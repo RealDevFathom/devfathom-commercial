@@ -130,3 +130,4 @@
 20261215090600_wallet_projection_permissions
 20261215090700_wallet_logo_registry
 20261215090800_wallet_entitlement_fairness
+20261215120000_restaurant_menu_end_of_day
