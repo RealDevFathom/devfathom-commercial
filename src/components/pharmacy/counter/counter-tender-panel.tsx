@@ -611,27 +611,24 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                                                       : 'Choose a family Khata account before taking payment.'
                                                     : 'A manager or owner must approve the credit limit increase first.';
 
-    const lockNote = (
-      <p className="min-h-8 text-xs text-text-muted" aria-live="polite">
-        {editable
-          ? null
-          : takingPayment
-            ? 'Locked while payment is being recorded.'
-            : unknown
-              ? 'Locked until the payment outcome is confirmed.'
-              : state === 'loading' || (state === 'stale' && !error)
-                ? 'Locked while the bill balance is being checked.'
-                : state === 'stale' || state === 'error'
-                  ? 'Locked until the bill balance is verified.'
-                  : state === 'settled'
-                    ? 'This bill has been paid.'
-                    : state === 'idle'
-                      ? 'Add an item to start a bill.'
-                      : state === 'unavailable'
-                        ? 'This bill is unavailable for payment.'
-                        : 'Locked while the counter finishes its current action.'}
-      </p>
-    );
+    const lockReason = editable
+      ? null
+      : takingPayment
+        ? 'Locked while payment is being recorded.'
+        : unknown
+          ? 'Locked until the payment outcome is confirmed.'
+          : state === 'loading' || (state === 'stale' && !error)
+            ? 'Locked while the bill balance is being checked.'
+            : state === 'stale' || state === 'error'
+              ? 'Locked until the bill balance is verified.'
+              : state === 'settled'
+                ? 'This bill has been paid.'
+                : state === 'idle'
+                  ? 'Add an item to start a bill.'
+                  : state === 'unavailable'
+                    ? 'This bill is unavailable for payment.'
+                    : 'Locked while the counter finishes its current action.';
+
     async function submitTender() {
       if (!submittable || amountMinor === null || submissionRef.current) return;
       submissionRef.current = true;
@@ -750,6 +747,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
 
     const renderTenderButton = (entry: (typeof TENDER_TYPES)[number]) => {
       const active = entry.value === type;
+      const methodLocked = entry.value === 'KHATA' ? !khataEditable : !editable;
       const drawerNote = entry.value === 'CASH' && cashDrawerClosed;
       return (
         <div key={entry.value} className="min-w-0 space-y-1">
@@ -762,8 +760,12 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
               data-counter-pay-method={entry.value}
               className={`h-auto min-h-14 w-full items-start justify-start gap-2.5 rounded-sm px-3 pt-2.5 pb-6 text-start text-sm font-semibold shadow-none hover:translate-y-0 active:translate-y-0 max-sm:pb-2.5 max-sm:items-center ${active ? 'border-text-strong bg-surface-sunken ring-1 ring-text-strong ring-inset' : 'border-border-default bg-surface-card hover:border-border-strong'}`}
               aria-pressed={active}
-              aria-describedby={drawerNote ? 'tender-cash-drawer' : undefined}
-              disabled={entry.value === 'KHATA' ? !khataEditable : !editable}
+              aria-describedby={
+                [methodLocked ? 'tender-method-lock' : '', drawerNote ? 'tender-cash-drawer' : '']
+                  .filter(Boolean)
+                  .join(' ') || undefined
+              }
+              disabled={methodLocked}
               onClick={() => {
                 if (active) return;
                 // DEV-499: a wallet payer is usually the bill's patient. Offer that
@@ -790,8 +792,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
               {entry.label}
             </Button>
             {drawerNote ? null : (
-              // Supplementary and visual only: the method's name and its one warning (a closed
-              // drawer) are what assistive technology announces.
+              // The card note is visual only. The button describes any lock or drawer warning.
               <span
                 aria-hidden="true"
                 data-counter-pay-note=""
@@ -866,6 +867,16 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
               aria-labelledby="tender-type-label"
               className="grid grid-cols-2 items-start gap-2 sm:grid-cols-4 lg:grid-cols-1"
             >
+              {lockReason ? (
+                <p className="col-span-full text-sm text-text-muted">
+                  <span id="tender-method-lock">{lockReason}</span>
+                  {khataEditable
+                    ? signUpKhata
+                      ? ' You can still select Khata to open an account.'
+                      : ' You can still select Khata.'
+                    : null}
+                </p>
+              ) : null}
               {offered.filter((entry) => entry.offer !== 'configured').map(renderTenderButton)}
               {walletOptions.length ? (
                 <div
@@ -1042,7 +1053,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
               inputMode="decimal"
               autoComplete="off"
               placeholder={
-                balanceKnown
+                editable && balanceKnown
                   ? formatMinor(
                       prepaidWallet ? Math.min(balanceMinor, prepaidBalanceMinor) : balanceMinor
                     )
@@ -1791,7 +1802,9 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
 
           <CounterChangeDue minor={confirmedChangeMinor ?? recordedChangeMinor} />
 
-          {lockNote}
+          <p className="min-h-8 text-xs text-text-muted" aria-live="polite">
+            {lockReason}
+          </p>
           {summaryExtra}
         </section>
       </div>

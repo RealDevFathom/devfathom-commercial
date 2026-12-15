@@ -101,6 +101,7 @@ describe('DEV-618 payment panel', () => {
     const { props } = setup({ disabled: true });
     for (const button of tenderButtons()) expect(button).toBeDisabled();
     expect(screen.getByLabelText('Amount')).toBeDisabled();
+    expect(screen.getByLabelText('Amount')).not.toHaveAttribute('placeholder');
     expect(screen.getByLabelText('Cash received')).toBeDisabled();
     const button = screen.getByRole('button', { name: 'Take payment' });
     expect(button).toBeDisabled();
@@ -627,6 +628,29 @@ describe('CounterTenderPanel bill and interaction states', () => {
     expect(screen.getByRole('button', { name: 'Take payment' })).toBeDisabled();
   });
 
+  it('explains locked methods and hides the previous amount until the balance is verified', () => {
+    const { rerender, props } = setup({ drawerOpen: false });
+    const amount = screen.getByLabelText('Amount');
+    expect(amount).toHaveAttribute('placeholder', '250.00');
+    rerender(<CounterTenderPanel {...props} state="error" />);
+    const reason = 'Locked until the bill balance is verified.';
+    const methods = screen.getByRole('group', { name: 'Payment method' });
+    expect(within(methods).getByText(reason)).toBeVisible();
+    for (const button of tenderButtons()) {
+      expect(button).toBeDisabled();
+      expect(button).toHaveAccessibleDescription(/Locked until the bill balance is verified/);
+    }
+    expect(tenderButton('CASH')).toHaveAccessibleDescription(/Open the cash drawer/);
+    expect(screen.getByText('Balance due').parentElement).toHaveTextContent('Unavailable');
+    expect(amount).toBeDisabled();
+    expect(amount).not.toHaveAttribute('placeholder');
+    expect(amount).toHaveAccessibleDescription(/Leave blank to pay the balance due/);
+    rerender(<CounterTenderPanel {...props} balanceMinor={12500} />);
+    expect(amount).toHaveAttribute('placeholder', '125.00');
+    expect(within(methods).queryByText(reason)).toBeNull();
+    expect(tenderButton('CARD')).not.toHaveAccessibleDescription();
+  });
+
   it('preserves input through a failed read and only enables a known ready bill', () => {
     const { rerender, props } = setup();
     enterCash();
@@ -635,6 +659,8 @@ describe('CounterTenderPanel bill and interaction states', () => {
     expect(props.onRetry).toHaveBeenCalledTimes(1);
     expect(props.onTender).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Take payment' })).toBeDisabled();
+    expect(screen.getByLabelText('Amount')).toHaveValue('125.50');
+    expect(screen.getByLabelText('Amount')).not.toHaveAttribute('placeholder');
     expect(screen.getByLabelText('Amount')).toHaveAccessibleDescription(
       /Access could not be verified/
     );
@@ -1065,6 +1091,11 @@ describe('DEV-716 inline Khata signup', () => {
         loadKhataAccounts: vi.fn().mockResolvedValue([]),
         khataSignupPatient: { patientId: 'patient-a', displayName: 'Bilal' },
       });
+      expect(tenderButton('CARD')).toBeDisabled();
+      expect(tenderButton('CARD')).toHaveAccessibleDescription(/Locked .*bill balance/);
+      expect(tenderButton('KHATA')).toBeEnabled();
+      expect(tenderButton('KHATA')).not.toHaveAccessibleDescription();
+      expect(screen.getByText('You can still select Khata to open an account.')).toBeVisible();
       chooseTender('KHATA');
       await screen.findByText('Payer: Bilal');
       fireEvent.click(
