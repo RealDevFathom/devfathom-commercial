@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   declineSubstitute,
@@ -42,7 +42,15 @@ function lot(overrides: Record<string, unknown> = {}) {
 function dbWith(lots: unknown[]) {
   return {
     medicine: { findFirst: async () => requested },
-    pharmacyInventoryLot: { findMany: async () => lots },
+    pharmacyInventoryLot: {
+      findFirst: vi.fn(
+        async (): Promise<{ printedMrpMinor: number; unitsPerPack: number } | null> => ({
+          printedMrpMinor: 1_000,
+          unitsPerPack: 10,
+        })
+      ),
+      findMany: vi.fn(async () => lots),
+    },
   };
 }
 
@@ -66,7 +74,6 @@ describe('AI-05 deterministic substitute finder', () => {
         medicineId: 'requested',
         presentationId: 'presentation-requested',
         quantityCanonicalUnits: 10,
-        referencePriceMinor: 1_000,
       }
     );
     expect(rows).toEqual([]);
@@ -77,7 +84,6 @@ describe('AI-05 deterministic substitute finder', () => {
       medicineId: 'requested',
       presentationId: 'presentation-requested',
       quantityCanonicalUnits: 10,
-      referencePriceMinor: 1_000,
     };
     const strengthless = lot({
       id: 'strengthless',
@@ -102,6 +108,7 @@ describe('AI-05 deterministic substitute finder', () => {
     const db = {
       medicine: { findFirst: async () => requested },
       pharmacyInventoryLot: {
+        findFirst: async () => ({ printedMrpMinor: 1_000, unitsPerPack: 10 }),
         findMany: async (args: { where: unknown }) => {
           where = args.where;
           return [];
@@ -113,7 +120,6 @@ describe('AI-05 deterministic substitute finder', () => {
         medicineId: 'requested',
         presentationId: 'presentation-requested',
         quantityCanonicalUnits: 10,
-        referencePriceMinor: 1_000,
         at: new Date('2026-09-05T00:00:00Z'),
       })
     ).toEqual([]);
@@ -142,7 +148,6 @@ describe('AI-05 deterministic substitute finder', () => {
         medicineId: 'requested',
         presentationId: 'presentation-requested',
         quantityCanonicalUnits: 10,
-        referencePriceMinor: 1_000,
       }
     );
     expect(
@@ -152,6 +157,56 @@ describe('AI-05 deterministic substitute finder', () => {
       ['lot-z', 900, 100],
     ]);
   });
+
+  it('uses the latest branch lot for the requested quantity even with an inflated client price', async () => {
+    const db = dbWith([
+      lot({ id: 'cheaper', printedMrpMinor: 800 }),
+      lot({ id: 'equal', printedMrpMinor: 900 }),
+      lot({ id: 'dearer', printedMrpMinor: 1_000 }),
+    ]);
+    db.pharmacyInventoryLot.findFirst.mockResolvedValue({
+      printedMrpMinor: 1_800,
+      unitsPerPack: 20,
+    });
+    const input = {
+      medicineId: 'requested',
+      presentationId: 'presentation-requested',
+      quantityCanonicalUnits: 3,
+      referencePriceMinor: 10_000,
+    };
+
+    const rows = await findSubstituteProposals(db as never, scope, input);
+
+    expect(db.pharmacyInventoryLot.findFirst).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-a',
+        branchId: 'branch-a',
+        receivedAt: { not: null },
+        batch: { medicineId: 'requested' },
+      },
+      select: { printedMrpMinor: true, unitsPerPack: true },
+      orderBy: [{ receivedAt: 'desc' }, { id: 'asc' }],
+    });
+    expect(rows).toMatchObject([
+      { inventoryLotId: 'cheaper', priceMinor: 240, priceDifferenceMinor: 30 },
+    ]);
+  });
+
+  it.each([null, { printedMrpMinor: 1_000, unitsPerPack: 0 }])(
+    'returns no substitutes without a usable reference lot (%j)',
+    async (reference) => {
+      const db = dbWith([lot()]);
+      db.pharmacyInventoryLot.findFirst.mockResolvedValue(reference);
+      expect(
+        await findSubstituteProposals(db as never, scope, {
+          medicineId: 'requested',
+          presentationId: 'presentation-requested',
+          quantityCanonicalUnits: 10,
+        })
+      ).toEqual([]);
+      expect(db.pharmacyInventoryLot.findMany).not.toHaveBeenCalled();
+    }
+  );
 
   it('closes a declined POS-10 event with reason substitute declined', async () => {
     let update: unknown;

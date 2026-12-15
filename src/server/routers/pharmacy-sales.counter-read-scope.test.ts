@@ -232,6 +232,18 @@ beforeEach(() => {
   };
 });
 
+it('rejects a client-selected substitute reference price before searching for alternatives', async () => {
+  const input = {
+    branchId: MAIN,
+    medicineId: 'medicine-1',
+    presentationId: 'presentation-1',
+    quantityCanonicalUnits: 10,
+    referencePriceMinor: 10_000,
+  };
+  await expect(caller().substituteProposals(input)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  expect(reads.findSubstituteProposals).not.toHaveBeenCalled();
+});
+
 describe('counter reads stay inside the cashier’s branch assignment (DEV-876)', () => {
   it.each(procedures)(
     '%s refuses another branch of the organization before reading it',
