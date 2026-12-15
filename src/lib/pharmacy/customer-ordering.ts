@@ -216,15 +216,18 @@ export async function listStorefrontCatalog(
     ORDER BY "productName", "presentation", "packLabel"
     LIMIT 100
   `);
-  // T3g: what an order could actually reserve, not the raw units on the shelf.
-  const reservable = await reservableOrderPacksBatch(db, scope, rows);
+  // Stock can change between reads. Quote the same lot that determined the pack count.
+  const quotes = await orderPackQuotesBatch(db, scope, rows);
   return rows.map((row) => {
-    const available = reservable.get(`${row.medicineId}:${row.packLevelId}`)!;
+    const { firstLot, counts } = quotes.get(`${row.medicineId}:${row.packLevelId}`)!;
+    const { unitsPerPack, printedMrpMinor } = firstLot ?? row;
     return {
       ...row,
-      availableUnits: available.units,
-      availablePacks: available.packs,
-      unitPriceMinor: Number(row.printedMrpMinor),
+      unitsPerPack,
+      printedMrpMinor,
+      availableUnits: counts.units,
+      availablePacks: counts.packs,
+      unitPriceMinor: Number(printedMrpMinor),
     };
   });
 }
@@ -333,21 +336,29 @@ export async function reservableOrderPacks(
   const candidates = await reservationCandidates(db, scope, medicineId, packLevelId, {
     lock: false,
   });
-  return reservableFromCandidates(db, scope, packLevelId, candidates);
+  const quote = await orderPackQuote(db, scope, packLevelId, candidates);
+  return quote.counts;
 }
 
+type OrderPackQuote = {
+  firstLot: ReservationCandidate | undefined;
+  counts: { units: number; packs: number };
+};
+
 /** The rule itself, over candidates already read; `levels` spares its one query when preloaded. */
-async function reservableFromCandidates(
+async function orderPackQuote(
   db: ScopedDb,
   scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
   packLevelId: string,
   candidates: readonly ReservationCandidate[],
   levels?: readonly SaleLineLevel[]
-): Promise<{ units: number; packs: number }> {
+): Promise<OrderPackQuote> {
   const at = new Date();
   const firstLot = firstOrderableLot(candidates, packLevelId, { ...scope, at });
   const size = Number(firstLot?.unitsPerPack);
-  if (!firstLot || !Number.isSafeInteger(size) || size <= 0) return { units: 0, packs: 0 };
+  if (!firstLot || !Number.isSafeInteger(size) || size <= 0) {
+    return { firstLot, counts: { units: 0, packs: 0 } };
+  }
   const sized = await saleLineBuckets(
     db,
     scope,
@@ -370,7 +381,7 @@ async function reservableFromCandidates(
         : total,
     0
   );
-  return { units, packs: Math.floor(units / size) };
+  return { firstLot, counts: { units, packs: Math.floor(units / size) } };
 }
 
 /**
@@ -383,7 +394,18 @@ export async function reservableOrderPacksBatch(
   scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
   pairs: readonly { medicineId: string; packLevelId: string }[]
 ): Promise<Map<string, { units: number; packs: number }>> {
+  const quotes = await orderPackQuotesBatch(db, scope, pairs);
   const result = new Map<string, { units: number; packs: number }>();
+  for (const [key, quote] of quotes) result.set(key, quote.counts);
+  return result;
+}
+
+async function orderPackQuotesBatch(
+  db: ScopedDb,
+  scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
+  pairs: readonly { medicineId: string; packLevelId: string }[]
+): Promise<Map<string, OrderPackQuote>> {
+  const result = new Map<string, OrderPackQuote>();
   if (!pairs.length) return result;
   const medicineIds = [...new Set(pairs.map((pair) => pair.medicineId))];
   const packLevelIds = [...new Set(pairs.map((pair) => pair.packLevelId))];
@@ -408,7 +430,7 @@ export async function reservableOrderPacksBatch(
     if (result.has(key)) continue;
     result.set(
       key,
-      await reservableFromCandidates(db, scope, pair.packLevelId, byPair.get(key) ?? [], levels)
+      await orderPackQuote(db, scope, pair.packLevelId, byPair.get(key) ?? [], levels)
     );
   }
   return result;

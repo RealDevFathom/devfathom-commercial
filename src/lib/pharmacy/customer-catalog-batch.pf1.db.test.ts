@@ -684,3 +684,86 @@ test('PF1-C: an order refuses what the catalogue hides, and writes nothing', asy
     expect(outcome.movements).toBe(0);
   }
 }, 180_000);
+
+test('PF1: a reservation between storefront reads changes the quote with the pack count', async () => {
+  const name = `${tag} interleaved`;
+  const { medicine, presentation, strip } = await tenant((db) =>
+    medicineWith(db, name, [
+      { unitsPerPack: 30, quantityUnits: 90, printedMrpMinor: 2_345, expiresAt: '2091-01-01' },
+      { unitsPerPack: 10, quantityUnits: 40, printedMrpMinor: 4_125, expiresAt: '2092-01-01' },
+    ])
+  );
+  const pair = { medicineId: medicine.id, packLevelId: strip.id };
+  const listDuringOrder = (quantity: number, size: number, price: number) =>
+    tenant(async (db) => {
+      let committed = false;
+      const reader = new Proxy(db, {
+        get(target, key, receiver) {
+          if (key !== '$queryRaw') return Reflect.get(target, key, receiver);
+          return async (...args: Parameters<ScopedDb['$queryRaw']>) => {
+            const rows = await target.$queryRaw<unknown>(...args);
+            // Identify the page by its result, independent of SQL spelling or setup queries.
+            // Commit on a separate connection before releasing the page to the batch reader.
+            if (
+              !committed &&
+              Array.isArray(rows) &&
+              rows.some(
+                (row: unknown) =>
+                  row !== null &&
+                  typeof row === 'object' &&
+                  'productName' in row &&
+                  row.productName === name
+              )
+            ) {
+              const order = await tenant((writer) =>
+                placeCustomerOrder(writer, scope, {
+                  staff: false,
+                  fulfillment: 'COLLECT',
+                  intendedPaymentMethod: 'CASH',
+                  lines: [{ ...pair, presentationId: presentation.id, saleUnit: 'PACK', quantity }],
+                })
+              );
+              expect(order?.lines).toMatchObject([
+                {
+                  ...pair,
+                  quantity,
+                  canonicalUnitsPerSaleUnit: size,
+                  canonicalUnits: quantity * size,
+                  unitPriceMinor: price,
+                  lineTotalMinor: quantity * price,
+                },
+              ]);
+              committed = true;
+            }
+            return rows;
+          };
+        },
+      });
+      const page = await listStorefrontCatalog(reader, scope, name);
+      expect(committed).toBe(true);
+      return page;
+    });
+
+  const page = await listDuringOrder(3, 30, 2_345);
+  const remaining = await tenant((db) => reservableOrderPacks(db, scope, medicine.id, strip.id));
+  expect(remaining).toEqual({ units: 40, packs: 4 });
+  expect(page).toMatchObject([
+    {
+      ...pair,
+      availableUnits: remaining.units,
+      availablePacks: remaining.packs,
+      unitsPerPack: 10,
+      printedMrpMinor: 4_125,
+      unitPriceMinor: 4_125,
+    },
+  ]);
+
+  // The next order takes every quoted pack while a second page is in flight.
+  const quote = page[0]!;
+  const empty = await listDuringOrder(
+    quote.availablePacks,
+    quote.unitsPerPack,
+    quote.unitPriceMinor
+  );
+  expect(empty).toMatchObject([{ ...pair, availableUnits: 0, availablePacks: 0 }]);
+}, 180_000);
