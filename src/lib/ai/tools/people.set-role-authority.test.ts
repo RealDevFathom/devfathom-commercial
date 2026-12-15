@@ -9,7 +9,7 @@ vi.mock('@/lib/email', () => ({
 }));
 vi.mock('@/lib/entitlements', () => ({
   assertSeatAvailable: vi.fn(),
-  resolveOrganizationEntitlements: vi.fn(async () => ({ vertical: null })),
+  resolveOrganizationEntitlements: vi.fn(async () => ({ vertical: null, seatLimit: 5 })),
 }));
 vi.mock('@/lib/notifications', () => ({ notify: vi.fn() }));
 vi.mock('@/lib/tenancy/scoped-db', () => ({ createTenantDb: vi.fn(() => ({})) }));
@@ -25,6 +25,7 @@ const userUpdate = vi.fn(async () => ({
 }));
 const userCreate = vi.fn();
 const db: any = {
+  $queryRaw: vi.fn(async () => [{ id: 'org_1' }]),
   user: {
     findFirst: vi.fn(async () => null),
     findUnique: vi.fn(async () => ({

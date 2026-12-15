@@ -13,7 +13,11 @@ const mocks = vi.hoisted(() => ({
     invitation: null,
   })),
   refresh: vi.fn().mockResolvedValue({ count: 1 }),
-  queryRaw: vi.fn(),
+  queryRaw: vi.fn().mockResolvedValue([{ id: 'org_1' }]),
+  lockedMember: vi.fn(),
+  count: vi.fn().mockResolvedValue(1),
+  audit: vi.fn(),
+  activity: vi.fn(),
   findFirst: vi.fn(),
   create: vi.fn(),
   update: vi.fn(),
@@ -94,6 +98,8 @@ const db = {
     run({
       $queryRaw: mocks.queryRaw,
       user: {
+        findFirst: mocks.lockedMember,
+        count: mocks.count,
         create: mocks.create,
         update: mocks.update,
         findUnique: (args: {
@@ -113,7 +119,9 @@ function peopleTools(vertical?: string) {
     isAdminOrHr: true,
     ctx: { organizationId: 'org_1', userId: 'user_admin', name: 'Admin', vertical },
     can: vi.fn(async () => true),
-    audit: vi.fn(),
+    audit: mocks.audit,
+    activity: mocks.activity,
+    resolvePerson: async () => ({ kind: 'found', value: { id: 'user_member', name: 'Alex' } }),
   } as unknown as AssistantHelpers;
   return buildPeopleTools(helpers);
 }
@@ -378,6 +386,48 @@ describe('assistant inviteMember guards', () => {
     expect(mocks.invitationCreate).not.toHaveBeenCalled();
   });
 
+  it('keeps inactive accounts out of the invitation path even with seats available', async () => {
+    mocks.findFirst.mockResolvedValue({ id: 'user_inactive', status: 'INACTIVE' });
+
+    const result = await inviteTool().execute({ ...base, email: 'inactive@company.com' });
+
+    expect(result.error).toBe('A user with this email already exists.');
+    expect(mocks.queryRaw).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('refuses a new invitation when a competing write takes the last seat', async () => {
+    mocks.findFirst.mockResolvedValue(null);
+    mocks.resolveEntitlements.mockResolvedValue({ activeSeats: 4, seatLimit: 5 });
+    mocks.count.mockResolvedValueOnce(5);
+
+    const result = await inviteTool().execute({ ...base, email: 'new@company.com' });
+
+    expect(result.error).toBe('Seat limit reached (5/5).');
+    expect(mocks.queryRaw).toHaveBeenCalledBefore(mocks.count);
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.invitationCreate).not.toHaveBeenCalled();
+    expect(mocks.audit).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('counts under lock before inviting into the last contract seat', async () => {
+    mocks.findFirst.mockResolvedValue(null);
+    mocks.resolveEntitlements.mockResolvedValue({ activeSeats: 1, seatLimit: 7 });
+    mocks.count.mockResolvedValueOnce(6);
+
+    const result = await inviteTool('PHARMACY').execute({ ...base, email: 'new@company.com' });
+
+    expect(result.error).toBeUndefined();
+    expect(mocks.resolveEntitlements).toHaveBeenCalledBefore(mocks.accessGuard);
+    expect(mocks.accessGuard).toHaveBeenCalledBefore(mocks.queryRaw);
+    expect(mocks.queryRaw).toHaveBeenCalledBefore(mocks.count);
+    expect(mocks.count).toHaveBeenCalledBefore(mocks.create);
+    expect(mocks.invitationCreate).toHaveBeenCalledOnce();
+  });
+
   it('DEV-974: refuses refreshing the pending invite of an administrator', async () => {
     mocks.findFirst.mockResolvedValue({ id: 'user_invited', status: 'INVITED' });
     partyFindUnique.mockImplementationOnce(async () => ({
@@ -409,6 +459,7 @@ describe('assistant inviteMember guards', () => {
 
     expect(result.error).toBeUndefined();
     expect(mocks.resolveEntitlements).not.toHaveBeenCalled();
+    expect(mocks.count).not.toHaveBeenCalled();
     expect(mocks.update).toHaveBeenCalled();
     expect(mocks.invitationCreate).toHaveBeenCalled();
   });
@@ -442,7 +493,9 @@ describe('assistant inviteMember guards', () => {
       isAdminOrHr: true,
       ctx: { organizationId: 'org_1', userId: 'user_admin', name: 'Admin' },
       can: vi.fn(async () => true),
-      audit: vi.fn(),
+      audit: mocks.audit,
+      activity: mocks.activity,
+      resolvePerson: async () => ({ kind: 'found', value: { id: 'user_member', name: 'Alex' } }),
     } as unknown as AssistantHelpers;
     const tools = buildPeopleTools(helpers);
     helpers.isAdmin = false;
@@ -560,5 +613,65 @@ describe('assistant inviteMember pharmacy role labels', () => {
       expect.objectContaining({ action: 'assistant.inviteMember', mode: 'role' }),
       expect.any(Function)
     );
+  });
+});
+
+describe('assistant status seat reservations', () => {
+  const member = {
+    id: 'user_member',
+    name: 'Alex',
+    role: 'EMPLOYEE',
+    organizationRole: null,
+    permissionOverrides: [],
+  };
+  function statusTool(vertical: string) {
+    return peopleTools(vertical).setMemberStatus as unknown as {
+      execute: (input: {
+        name: string;
+        status: string;
+      }) => Promise<{ error?: string; status?: string }>;
+    };
+  }
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.resolveEntitlements.mockResolvedValue({ activeSeats: 5, seatLimit: 5 });
+  });
+  it.each([
+    ['AGENCY', 'INACTIVE', 'ACTIVE'],
+    ['PHARMACY', 'ACTIVE', 'ON_LEAVE'],
+  ])(
+    'refuses a new occupant at capacity in %s even if the earlier status was %s',
+    async (vertical, earlier, status) => {
+      partyFindUnique.mockResolvedValueOnce({ ...member, status: earlier });
+      mocks.lockedMember.mockResolvedValueOnce({ status: 'INACTIVE' });
+      mocks.count.mockResolvedValueOnce(5);
+      mocks.update.mockResolvedValue({ ...member, status });
+
+      const result = await statusTool(vertical).execute({ name: member.name, status });
+
+      expect(result.error).toBe('Seat limit reached (5/5).');
+      expect(mocks.resolveEntitlements).toHaveBeenCalledBefore(mocks.queryRaw);
+      expect(mocks.queryRaw).toHaveBeenCalledBefore(mocks.lockedMember);
+      expect(mocks.lockedMember).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: member.id, organizationId: 'org_1' } })
+      );
+      expect(mocks.lockedMember).toHaveBeenCalledBefore(mocks.count);
+      expect(mocks.update).not.toHaveBeenCalled();
+      expect(mocks.audit).not.toHaveBeenCalled();
+      expect(mocks.activity).not.toHaveBeenCalled();
+    }
+  );
+  it('uses an already occupied seat at capacity after a competing status change', async () => {
+    partyFindUnique.mockResolvedValueOnce({ ...member, status: 'INACTIVE' });
+    mocks.lockedMember.mockResolvedValueOnce({ status: 'ON_LEAVE' });
+    mocks.update.mockResolvedValueOnce({ ...member, status: 'ACTIVE' });
+
+    const result = await statusTool('AGENCY').execute({ name: member.name, status: 'ACTIVE' });
+
+    expect(result.status).toBe('ACTIVE');
+    expect(mocks.lockedMember).toHaveBeenCalledBefore(mocks.update);
+    expect(mocks.count).not.toHaveBeenCalled();
+    expect(mocks.audit).toHaveBeenCalledOnce();
+    expect(mocks.activity).toHaveBeenCalledOnce();
   });
 });
