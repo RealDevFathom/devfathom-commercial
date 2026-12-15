@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
+import { hashSync } from 'bcryptjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Prisma } from '@/generated/prisma/client';
 import { verifyApprovalSecret } from '@/lib/approval-authenticator';
+import { ApprovalPinChangeRequired } from '@/lib/pharmacy/approval-pin-change-required';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
   basketGenerateInput,
@@ -13,7 +15,7 @@ import {
 } from './basket-workflow';
 import { approveMarketingTemplate, createMarketingDraft } from './marketing-service';
 
-vi.mock('@/lib/approval-authenticator', () => ({ verifyApprovalSecret: vi.fn() }));
+vi.mock('@/lib/approval-authenticator', { spy: true });
 vi.mock('./marketing-service', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./marketing-service')>()),
   approveMarketingTemplate: vi.fn(),
@@ -53,7 +55,9 @@ const approve = {
 const insight = { id: insightId, output: { recommendations: [{ productIds }] }, createdAt: now };
 const credential = {
   id: 'credential',
-  credentialHash: 'synthetic-hash',
+  credentialHash: hashSync(approve.pinCredential, 4),
+  approvalPinMustChange: false,
+  deviceId: null,
   failedAttempts: 0,
   lockedUntil: null,
 };
@@ -68,6 +72,8 @@ function parsedJson(value: unknown): unknown {
 
 function database() {
   const mock = {
+    organization: { findFirst: vi.fn().mockResolvedValue({ requireApprovalAuthenticator: false }) },
+    auditLog: { create: vi.fn() },
     pharmacySale: { findMany: vi.fn().mockResolvedValue([]) },
     medicine: { findMany: vi.fn().mockResolvedValue(productIds.map((id) => ({ id }))) },
     restaurantStaffProfile: { findMany: vi.fn().mockResolvedValue([{ id: 'staff' }]) },
@@ -500,8 +506,9 @@ describe('reviewBasketInsight', () => {
         ...credential,
         failedAttempts,
       });
-      verify.mockResolvedValueOnce(null);
-      await expect(reviewBasketInsight(db, scope, approve, now)).resolves.toEqual(blocked);
+      await expect(
+        reviewBasketInsight(db, scope, { ...approve, pinCredential: '3344' }, now)
+      ).resolves.toEqual(blocked);
       expect(mock.restaurantOperatorCredential.update).toHaveBeenCalledExactlyOnceWith({
         where: { id: credential.id },
         data: expected,
@@ -511,13 +518,46 @@ describe('reviewBasketInsight', () => {
     }
   );
 
+  it('refuses a device-bound PIN even if the credential lookup returns it', async () => {
+    const { db, mock } = reviewDatabase();
+    mock.restaurantOperatorCredential.findFirst.mockResolvedValueOnce({
+      ...credential,
+      deviceId: 'terminal',
+    });
+    await expect(reviewBasketInsight(db, scope, approve, now)).resolves.toEqual(blocked);
+    expect(verify).toHaveBeenCalledExactlyOnceWith(
+      db,
+      expect.objectContaining({
+        deviceBound: true,
+        approvalPinMustChange: false,
+      })
+    );
+    expect(mock.auditLog.create).not.toHaveBeenCalled();
+    expect(mock.$executeRaw).not.toHaveBeenCalled();
+    expect(draft).not.toHaveBeenCalled();
+  });
+
+  it('requires a flagged owner to change a valid PIN without charging a failed attempt', async () => {
+    const { db, mock } = reviewDatabase();
+    mock.restaurantOperatorCredential.findFirst.mockResolvedValueOnce({
+      ...credential,
+      approvalPinMustChange: true,
+    });
+    await expect(reviewBasketInsight(db, scope, approve, now)).rejects.toBeInstanceOf(
+      ApprovalPinChangeRequired
+    );
+    expect(mock.restaurantOperatorCredential.update).not.toHaveBeenCalled();
+    expect(mock.auditLog.create).not.toHaveBeenCalled();
+    expect(mock.$executeRaw).not.toHaveBeenCalled();
+    expect(draft).not.toHaveBeenCalled();
+  });
+
   it('approves exactly at the seven-day age and lock-expiry boundaries and stores proof, not the PIN', async () => {
     const { db, mock } = reviewDatabase({ ...insight, createdAt: new Date(+now - 7 * day) });
     mock.restaurantOperatorCredential.findFirst.mockResolvedValueOnce({
       ...credential,
       lockedUntil: now,
     });
-    verify.mockResolvedValueOnce('PIN');
     template.mockResolvedValueOnce({ id: 'template' } as Awaited<
       ReturnType<typeof approveMarketingTemplate>
     >);
@@ -546,6 +586,8 @@ describe('reviewBasketInsight', () => {
       organizationId: scope.organizationId,
       approverUserId: scope.actorId,
       credentialHash: credential.credentialHash,
+      approvalPinMustChange: false,
+      deviceBound: false,
       secret: approve.pinCredential,
       action: 'pharmacy.marketing.basketInsightReview',
       approverRight: 'OWNER',
@@ -555,6 +597,13 @@ describe('reviewBasketInsight', () => {
     expect(mock.restaurantOperatorCredential.update).toHaveBeenCalledExactlyOnceWith({
       where: { id: credential.id },
       data: { failedAttempts: 0, lockedUntil: null },
+    });
+    expect(mock.auditLog.create).toHaveBeenCalledExactlyOnceWith({
+      data: expect.objectContaining({
+        actorId: scope.actorId,
+        action: 'pharmacy.marketing.basketInsightReview',
+        metadata: expect.objectContaining({ approvalMethod: 'PIN' }),
+      }),
     });
     expect(template).toHaveBeenCalledWith(
       db,
