@@ -4,6 +4,8 @@ import { CounterMultiReturn } from './counter-multi-return';
 import { useCounterApprovalCopy } from './counter-approval-copy';
 import { useRef, useState, useSyncExternalStore } from 'react';
 import { z } from '@/lib/zod-csp';
+import { PinAwareMessage } from '@/components/pharmacy/pin-aware-message';
+import { NO_PIN_SET_MESSAGE } from '@/lib/pharmacy/own-pin-policy';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -333,6 +335,16 @@ export function ReturnForm({
   timeZone,
 }: Props) {
   const approvalCopy = useCounterApprovalCopy();
+  // A refund needs a live staff credential even when an authenticator supplies the code.
+  // Check only the signed-in approver, when the returns sheet opens.
+  const pinStatus = trpc.pharmacyPin.status.useQuery(undefined, {
+    enabled: refundAuthorized,
+    retry: false,
+  });
+  const needsPin =
+    refundAuthorized &&
+    !pinStatus.data?.supportSession &&
+    (pinStatus.data?.state === 'NOT_SET' || pinStatus.data?.state === 'RESET');
   const storageKey = `pharmacy-return:${organizationId}:${accountId}:${branchId}`;
   // This form mounts only after opening the client-side dialog. Read recovery once,
   // before enabling any mutation; the parent key isolates account and branch changes.
@@ -515,7 +527,7 @@ export function ReturnForm({
   const locked = busy || !!attempt || !ready || !online;
   const stale = history.isFetching || history.isError;
 
-  const managerPinReady = witnessPinPattern.test(managerPin);
+  const managerPinReady = !needsPin && witnessPinPattern.test(managerPin);
   const returnReady =
     !!line &&
     !!reason &&
@@ -777,7 +789,7 @@ export function ReturnForm({
     </section>
   );
 
-  const managerPinField = (
+  const managerPinField = needsPin ? null : (
     <div className="space-y-2">
       <Label htmlFor="refund-manager-pin">{approvalCopy.ownLabel}</Label>
       <Input
@@ -829,6 +841,11 @@ export function ReturnForm({
   return (
     <div className="space-y-4">
       {!online && <p role="alert">Offline. Returns and refunds require a connection.</p>}
+      {needsPin && (
+        <p role="status" className="text-sm text-text-muted">
+          <PinAwareMessage message={NO_PIN_SET_MESSAGE} />
+        </p>
+      )}
       {error && (
         <p role="alert" className="text-destructive">
           {error}
@@ -1050,9 +1067,12 @@ export function ReturnForm({
                 className="space-y-3 rounded-lg border border-border-subtle p-4"
               >
                 <legend className="px-1 font-semibold">Return and refund</legend>
-                <p className="text-sm text-text-muted">
-                  Choose a reason, enter your PIN, then choose Restock or Keep aside to confirm.
-                </p>
+                {!needsPin && (
+                  <p className="text-sm text-text-muted">
+                    Choose a reason, enter your {approvalCopy.secretName}, then choose Restock or
+                    Keep aside to confirm.
+                  </p>
+                )}
                 <Label htmlFor="return-line">Sold line</Label>
                 <select
                   id="return-line"
