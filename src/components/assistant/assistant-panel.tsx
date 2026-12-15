@@ -597,7 +597,13 @@ function ToolPart({
     return (
       <StatusChip
         icon={<Wrench className="h-3 w-3" />}
-        text={part.approval?.approved ? 'Approved — awaiting result' : 'Cancellation pending'}
+        text={
+          !part.approval?.approved
+            ? 'Cancellation pending'
+            : toolName === 'reviewResignation'
+              ? 'Preparing proposal…'
+              : 'Approved — awaiting result'
+        }
       />
     );
   }
@@ -619,6 +625,14 @@ function ToolPart({
           icon={msg.kind === 'error' ? <X className="h-3 w-3" /> : <Loader2 className="h-3 w-3" />}
           text={msg.text}
           tone={msg.kind === 'error' ? 'error' : 'muted'}
+        />
+      );
+    }
+    if (toolName === 'reviewResignation') {
+      return (
+        <StatusChip
+          icon={<Check className="h-3 w-3" />}
+          text="Proposal ready. HR must finalize the decision in the resignation queue."
         />
       );
     }
@@ -683,12 +697,19 @@ function ApprovalCard({
   disabled: boolean;
 }) {
   const { title, fields } = describeAction(toolName, input);
+  const proposal = toolName === 'reviewResignation';
   return (
     <div className="rounded-xl border border-primary/30 bg-primary/[0.05] p-3">
       <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
         <Wrench className="h-3.5 w-3.5 text-primary" />
-        {title} — needs your approval
+        {title}
+        {!proposal && ' — needs your approval'}
       </div>
+      {proposal && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          The resignation will stay pending until HR records a decision.
+        </p>
+      )}
       <dl className="mt-2 space-y-1 rounded-lg bg-background/70 p-2.5 text-[12px]">
         {fields.map(([k, v]) => (
           <div key={k} className="flex gap-2">
@@ -703,7 +724,7 @@ function ApprovalCard({
           onClick={() => onApprove(approvalId, true)}
           className="flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary-hover"
         >
-          <Check className="h-3.5 w-3.5" /> Confirm &amp; run
+          <Check className="h-3.5 w-3.5" /> {proposal ? 'Prepare proposal' : 'Confirm & run'}
         </Button>
         <Button
           disabled={disabled}
@@ -724,7 +745,7 @@ const ACTION_TITLES: Record<string, string> = {
   layOffMember: 'Lay off member',
   setMemberStatus: 'Change member status',
   setLeaveStatus: 'Review leave request',
-  reviewResignation: 'Review resignation',
+  reviewResignation: 'Resignation proposal',
   updateInvoiceStatus: 'Update invoice status',
   setTaskAssignees: 'Set task assignees',
   setNoteShares: 'Share note',
@@ -807,6 +828,14 @@ function describeAction(
     if (v === undefined || v === null || v === '') continue;
     // Don't surface raw record ids in the approval card — they're for chaining.
     if (/(^id$|Id$|Ids$)/.test(k)) continue;
+    if (
+      toolName === 'reviewResignation' &&
+      k === 'decision' &&
+      (v === 'APPROVED' || v === 'DECLINED')
+    ) {
+      fields.push(['Proposal', v === 'APPROVED' ? 'Approve' : 'Decline']);
+      continue;
+    }
     fields.push([FIELD_LABELS[k] ?? capitalize(spaceCamel(k)), formatValue(v)]);
   }
   return { title, fields };

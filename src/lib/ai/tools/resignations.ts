@@ -10,8 +10,8 @@ async function resignationCaller(h: AssistantHelpers, req: Request | undefined) 
   if (!req) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'An authenticated request is required.' });
   }
-  const { createTRPCContext } = await import('@/server/trpc');
-  const { appRouter } = await import('@/server/routers/_app');
+  const { createTRPCContext, router } = await import('@/server/trpc');
+  const { resignationsRouter } = await import('@/server/routers/resignations');
   const ctx = await createTRPCContext({ req });
   if (
     ctx.session?.user.id !== h.ctx.userId ||
@@ -21,7 +21,8 @@ async function resignationCaller(h: AssistantHelpers, req: Request | undefined) 
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Your session has changed. Start again.' });
   }
   ctx.audit.detail.metadata = { via: 'assistant' };
-  return appRouter.createCaller(ctx).resignations;
+  // Keep the qualified procedure name for module, support and audit middleware.
+  return router({ resignations: resignationsRouter }).createCaller(ctx).resignations;
 }
 
 function procedureError(error: unknown) {
@@ -199,9 +200,9 @@ export function buildResignationsTools(h: AssistantHelpers, req?: Request): Tool
           .string()
           .nullish()
           .describe(
-            'When APPROVING: the confirmed last working day as an ISO date. Defaults to the proposed last day.'
+            'For a proposed approval, the suggested last working day as an ISO date. Defaults to the employee’s proposed last day.'
           ),
-        note: z.string().max(2000).nullish().describe('Optional note shared with the employee'),
+        note: z.string().max(2000).nullish().describe('Suggested note for HR to review'),
       }),
       needsApproval: true,
       execute: async ({ person, decision, lastWorkingDay, note }) => {
@@ -241,12 +242,14 @@ export function buildResignationsTools(h: AssistantHelpers, req?: Request): Tool
         }
         return {
           person: target.name,
+          status: 'PENDING',
           proposedDecision: decision,
           proposedLastWorkingDay:
             decision === 'APPROVED' ? (lastDay ?? pending.proposedLastDay) : null,
           proposedNote: note ?? null,
           reviewUrl: '/hr',
-          message: 'Open the HR resignation queue to review and record the decision.',
+          message:
+            'Proposal prepared. The resignation is still pending. HR must finalize the decision in the resignation queue.',
         };
       },
     });

@@ -86,6 +86,7 @@ export const resignationsRouter = router({
             select: { id: true, role: true, status: true, department: true },
           });
           const reviewers: string[] = [];
+          const hrReaders = new Set<string>();
           for (const candidate of candidates) {
             if (
               await can(subjectFromSession(candidate), 'resignation:readAll', undefined, {
@@ -94,6 +95,9 @@ export const resignationsRouter = router({
               })
             ) {
               reviewers.push(candidate.id);
+              // A delegated queue reader may receive the details but cannot open /hr.
+              if (candidate.role === 'HR' || candidate.role === 'ADMIN')
+                hrReaders.add(candidate.id);
             }
           }
           const employeeName = ctx.session.user.name ?? 'A team member';
@@ -104,12 +108,12 @@ export const resignationsRouter = router({
             message: `${employeeName} submitted a resignation (proposed last day ${proposedLastDayLabel}).`,
             entityType: 'Resignation',
             entityId: resignation.id,
-            email: () =>
+            email: (recipient) =>
               templates.resignationSubmitted({
                 employeeName,
                 reason: resignation.reason,
                 proposedLastDayLabel,
-                reviewUrl: `${appUrl()}/hr`,
+                reviewUrl: hrReaders.has(recipient.id) ? `${appUrl()}/hr` : undefined,
               }),
           });
         });

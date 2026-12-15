@@ -96,7 +96,7 @@ describe.skipIf(!runtime)('N11 resignation transitions on PostgreSQL', () => {
     const { rows } = await client.query<{ id: string; updatedAt: Date }>(
       `INSERT INTO resignations (id,"organizationId","userId",reason,"proposedLastDay","updatedAt")
        VALUES ($1,$2,$3,'Moving to a new role',$4,now()) RETURNING id,"updatedAt"`,
-      [randomUUID(), orgId, memberId('Employee'), due]
+      [randomUUID(), orgId, memberId('Employee'), due.toISOString()]
     );
     return rows[0];
   }
@@ -279,14 +279,17 @@ describe.skipIf(!runtime)('N11 resignation transitions on PostgreSQL', () => {
         )
       ).rows.map((r) => r.userId)
     ).toEqual(expected);
-    expect(
-      (
-        await client.query(
-          `SELECT payload->'to'->>'email' AS email FROM outbound_effects WHERE "organizationId"=$1 AND kind='email' ORDER BY email`,
-          [orgId]
-        )
-      ).rows.map((r) => r.email)
-    ).toEqual(expected.map((id) => id + '@example.invalid'));
+    const { rows } = await client.query(
+      `SELECT payload->'to'->>'email' AS email, payload->>'text' AS text, payload->>'html' AS html
+       FROM outbound_effects WHERE "organizationId"=$1 AND kind='email' ORDER BY email`,
+      [orgId]
+    );
+    expect(rows.map((r) => r.email)).toEqual(expected.map((id) => id + '@example.invalid'));
+    for (const body of [rows[0].html, rows[0].text]) {
+      expect(body).toContain(input.reason);
+      expect(body).not.toContain('/hr');
+    }
+    for (const body of [rows[1].html, rows[1].text]) expect(body).toContain('/hr');
   });
 
   async function assistantTools(req?: Request) {
@@ -343,6 +346,7 @@ describe.skipIf(!runtime)('N11 resignation transitions on PostgreSQL', () => {
       );
       expect(result).toMatchObject({
         person: 'Employee',
+        status: 'PENDING',
         proposedDecision: decision,
         proposedLastWorkingDay: decision === 'APPROVED' ? due : null,
         reviewUrl: '/hr',
