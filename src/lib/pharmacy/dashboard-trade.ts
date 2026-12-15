@@ -40,24 +40,37 @@ export type DashboardTradeSources = {
   devFathom: { from: string; to: string; salesMinor: number; refundsMinor: number } | null;
 };
 
+function chartStart(period: { from: string; to: string }) {
+  // A period shorter than a week is one or a few bars on its own. Chart the 14 days ending
+  // with it for context; every total below still covers the chosen period only.
+  const periodDays = (Date.parse(period.to) - Date.parse(period.from)) / 86400000 + 1;
+  return periodDays < 7 ? shiftPharmacyDay(period.to, -13) : period.from;
+}
+
 export async function readDashboardTrade(
   db: ScopedDb,
   organizationId: string,
   branches: DashboardPeriod[],
   input: DashboardPeriodInput
 ) {
+  const today = branches
+    .map((b) => b.today)
+    .sort()
+    .at(-1)!;
+  // Only lifetime needs the archive and native minimum to resolve its start.
+  const requested = resolveDashboardPeriod(input, today, today);
+  const lifetime = requested.preset === 'all';
   const archive =
     input.view === 'all-time'
       ? await readImportedTrade(
           organizationId,
-          branches.map((b) => b.id)
+          branches.map((b) => b.id),
+          lifetime ? undefined : { first: chartStart(requested), last: requested.to }
         )
       : null;
   const afterCutover = archive
     ? Prisma.sql`AND ("branchId" <> ${archive.branchId} OR "businessDate" > ${new Date(archive.lastImportedDay + 'T00:00:00Z')})`
     : Prisma.empty;
-  const lifetime =
-    input.view === 'all-time' && (input.preset === 'all' || (!input.preset && !input.from));
   const firstRows = lifetime
     ? await db.$queryRaw<{ date: string | null }[]>(Prisma.sql`
     SELECT MIN(day)::text AS date FROM (
@@ -67,19 +80,9 @@ export async function readDashboardTrade(
         AND "branchId" IN (${Prisma.join(branches.map((b) => b.id))}) ${afterCutover}
     ) first_days`)
     : [];
-  const today = branches
-    .map((b) => b.today)
-    .sort()
-    .at(-1)!;
-  const first = [
-    firstRows[0]?.date ?? today,
-    ...(archive?.days.map((d) => d.date) ?? []),
-  ].sort()[0]!;
-  const period = resolveDashboardPeriod(input, today, first);
-  // A period shorter than a week is one or a few bars on its own. Chart the 14 days ending
-  // with it for context; every total below still covers the chosen period only.
-  const periodDays = (Date.parse(period.to) - Date.parse(period.from)) / 86400000 + 1;
-  const chartFrom = periodDays < 7 ? shiftPharmacyDay(period.to, -13) : period.from;
+  const first = [firstRows[0]?.date ?? today, archive?.days[0]?.date ?? today].sort()[0]!;
+  const period = lifetime ? resolveDashboardPeriod(input, today, first) : requested;
+  const chartFrom = chartStart(period);
   const inPeriod = (point: DailyTradePoint) => point.date >= period.from;
   const rows = await Promise.all(
     branches.map(async (branch) => {
