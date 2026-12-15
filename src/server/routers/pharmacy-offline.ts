@@ -41,12 +41,14 @@ import {
   MAX_RECEIPT_LEASE_SIZE,
 } from '@/lib/pharmacy/offline-receipt-leases';
 import {
+  PharmacyQuotaError,
   grantDeviceLotQuota,
   consumeDeviceLotQuota,
   openDeviceLotQuota,
   releaseDeviceLotQuota,
 } from '@/lib/pharmacy/offline-quotas';
 import {
+  PharmacyOfflineCommandError,
   recordOfflineCommand,
   authorizeReplayedCommand,
   settleOfflineCommand,
@@ -61,7 +63,12 @@ import {
   PharmacySaleError,
 } from '@/lib/pharmacy/sales';
 import { BranchOperationDeniedError } from '@/lib/pharmacy/regulatory';
-import { applyPharmacyTender, lockPharmacyDay } from '@/lib/pharmacy/settlement';
+import { PharmacyInventoryError } from '@/lib/pharmacy/inventory';
+import {
+  PharmacySettlementError,
+  applyPharmacyTender,
+  lockPharmacyDay,
+} from '@/lib/pharmacy/settlement';
 import {
   manualTenderCaptureSchema,
   validateManualTenderPolicy,
@@ -282,6 +289,51 @@ export const pharmacyOfflineRouter = router({
       return receiptNumberGaps(db, { organizationId, branchId: input.branchId }, new Date());
     })
   ),
+  refusedReceipts: adminProcedure
+    .meta(refuseSupportSession)
+    .input(branchInput.extend({ after: z.object({ at: z.iso.datetime(), id }).optional() }))
+    .query(({ ctx, input }) =>
+      ctx.db.$transaction(async (tx) => {
+        const db = tx as ScopedDb;
+        const organizationId = ctx.entitlements.organizationId;
+        await managedBranch(db, ctx.session.user, organizationId, input.branchId);
+        await scopeReceiptHistory(db, input.branchId);
+        const pageSize = 25;
+        const after = input.after;
+        const found = await db.pharmacyOfflineReceiptEvent.findMany({
+          where: {
+            organizationId,
+            branchId: input.branchId,
+            ...(after
+              ? {
+                  OR: [
+                    { createdAt: { lt: new Date(after.at) } },
+                    { createdAt: new Date(after.at), id: { lt: after.id } },
+                  ],
+                }
+              : {}),
+          },
+          take: pageSize + 1,
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          select: {
+            id: true,
+            receiptNumber: true,
+            kind: true,
+            reason: true,
+            createdAt: true,
+            deviceId: true,
+            device: { select: { name: true } },
+          },
+        });
+        const rows = found.slice(0, pageSize);
+        const last = rows.at(-1);
+        const nextCursor =
+          found.length > pageSize && last
+            ? { at: last.createdAt.toISOString(), id: last.id }
+            : null;
+        return { rows, nextCursor };
+      })
+    ),
   /**
    * DEV-957 phase 2 (review B1): the owner's offline cash selling switch, as it is in
    * force. Off, and not available to switch on until sending offline sales is ready.
@@ -885,7 +937,8 @@ export async function replayCounterCommand(
   ctx: PharmacyCounterContext,
   command: CounterReplay,
   signature: string,
-  receiptSignature: string
+  receiptSignature: string,
+  onVerifiedPending?: (receipt: ReceiptMetadata) => void
 ) {
   const { db, scope, deviceId, deviceSecret } = ctx;
   // Take the exclusive lock before authentication's shared lock: concurrent
@@ -963,6 +1016,7 @@ export async function replayCounterCommand(
   // (a skipped sequence is SEQUENCE_OUT_OF_ORDER); the seal proves this is the sale the
   // counter signed when it was taken, following on from the sale recorded before it.
   await verifyOfflineSaleChain(ctx, command);
+  onVerifiedPending?.(receiptMetadata(ctx, command, recorded.command.payloadHash));
   // Review round 2: the switch is enforced here, not only at the counter. A sale is
   // accepted only when the RULES it carries (verified above) say offline cash selling
   // was on when the counter was handed them.
@@ -1445,8 +1499,64 @@ async function readSnapshotRows<T extends { id: string }>(
   return { rows, complete: true };
 }
 
+async function scopeReceiptHistory(db: ScopedDb, branchId: string) {
+  await db.$queryRaw`SELECT set_config('app.current_branch_id', ${branchId}, true)`;
+}
+
+function receiptMetadata(ctx: PharmacyCounterContext, command: CounterReplay, commandHash: string) {
+  return {
+    organizationId: ctx.scope.organizationId,
+    branchId: ctx.scope.branchId,
+    actorId: ctx.scope.actorId,
+    deviceId: ctx.deviceId,
+    commandKey: command.idempotencyKey,
+    sequence: command.sequence,
+    receiptNumber: command.leasedReceipt.receiptNumber,
+    commandHash,
+  };
+}
+
+type ReceiptMetadata = ReturnType<typeof receiptMetadata>;
+
+async function appendReceiptEvent(
+  db: ScopedDb,
+  receipt: ReceiptMetadata,
+  kind: 'REFUSED' | 'REJECTED',
+  reason: string
+) {
+  const { organizationId, branchId, deviceId, commandHash } = receipt;
+  // Keep distinct refusal codes but deduplicate the same result across operators.
+  const id = snapshotPayloadHash([organizationId, branchId, deviceId, kind, reason, commandHash]);
+  await scopeReceiptHistory(db, branchId);
+  await db.pharmacyOfflineReceiptEvent.createMany({
+    data: [{ id, ...receipt, kind, reason, evidence: {} }],
+    skipDuplicates: true,
+  });
+}
+
+// Only server-defined business codes belong in history. Never copy exception text.
+function receiptRefusal(error: unknown): string | null {
+  if (isAccountingPeriodClosedError(error)) return 'PERIOD_CLOSED';
+  if (error instanceof CounterTransportError)
+    return error.status === 409 || error.status === 403 ? error.code : null;
+  if (error instanceof PharmacyOfflineCommandError)
+    return error.reason === 'ACTION_DENIED' ? error.reason : null;
+  if (error instanceof PharmacySaleError && error.reason === 'INVALID_COMMAND_SIGNATURE')
+    return null;
+  if (
+    error instanceof PharmacySaleError ||
+    error instanceof PharmacyInventoryError ||
+    error instanceof PharmacyQuotaError ||
+    error instanceof PharmacySettlementError ||
+    error instanceof BranchOperationDeniedError
+  )
+    return error.reason;
+  return null;
+}
+
 export function pharmacyCounterRoute(operation: CounterOperation) {
   return async (request: Request): Promise<Response> => {
+    const replayAttempt: { receipt?: ReceiptMetadata } = {};
     try {
       if (!(await rateLimit(`pharmacy-counter:${clientIp(request)}`, 120, 60_000)).ok)
         throw new CounterTransportError('rate_limited', 429);
@@ -1935,14 +2045,29 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
               },
             },
           });
+          try {
+            await appendReceiptEvent(
+              db,
+              receiptMetadata(ctx, command, recorded.command.payloadHash),
+              'REJECTED',
+              'MANAGER_REJECTED'
+            );
+          } catch {
+            throw new CounterTransportError('receipt_history_unavailable', 503);
+          }
           return { commandId: recorded.command.id, status: 'REJECTED', replayed: false };
         }
-        return replayCounterCommand(
+        const replay = await replayCounterCommand(
           ctx,
           command,
           request.headers.get('x-command-signature') ?? '',
-          request.headers.get('x-receipt-signature') ?? ''
+          request.headers.get('x-receipt-signature') ?? '',
+          (receipt) => {
+            replayAttempt.receipt = receipt;
+          }
         );
+        delete replayAttempt.receipt;
+        return replay;
       };
       const result = await withTenantDb(
         actor.organization.id,
@@ -1968,6 +2093,18 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
       });
     } catch (error) {
       if (error instanceof CounterChainError) await reportChainBreak(operation, error);
+      // The replay transaction has rolled back. Only its verified receipt identifiers survive.
+      const { receipt } = replayAttempt;
+      const refusal = receipt && receiptRefusal(error);
+      if (receipt && refusal) {
+        try {
+          await withTenantDb(receipt.organizationId, (db) =>
+            appendReceiptEvent(db, receipt, 'REFUSED', refusal)
+          );
+        } catch {
+          return Response.json({ error: 'receipt_history_unavailable' }, { status: 503 });
+        }
+      }
       if (error instanceof CounterTransportError)
         return Response.json({ error: error.code }, { status: error.status });
       // DEV-877: the replay rolled back and its command stays PENDING; the

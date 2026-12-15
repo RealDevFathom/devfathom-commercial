@@ -1228,6 +1228,10 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     gate: 'adminProcedure (admin:access) + managedBranch: an active branch and counterBranchAssignmentDenial (branch reach: owner or all-branches holder spans the organization; anyone else, administrators included, needs an active assignment to the branch); read only',
     none: 'administrators only; the branch must be reached: assigned, owner or all-branches holder (role ADMIN alone does not cross branches)',
   },
+  'pharmacyOffline.refusedReceipts': {
+    gate: 'adminProcedure (admin:access) + refuseSupportSession + managedBranch: an active branch and counterBranchAssignmentDenial (branch reach: owner or all-branches holder spans the organization; anyone else, administrators included, needs an active assignment to the branch); read only with branch-scoped receipt history RLS',
+    none: 'administrators only; the branch must be reached: assigned, owner or all-branches holder (role ADMIN alone does not cross branches)',
+  },
   'pharmacyOffline.recordUnsentOfflineSale': {
     gate: "adminProcedure (admin:access) + managedBranch: an active branch and counterBranchAssignmentDenial (branch reach: owner or all-branches holder spans the organization; anyone else, administrators included, needs an active assignment to the branch); records a manager's account of one unsent offline sale a revoked counter kept, audited; books nothing",
     none: 'administrators only; the branch must be reached: assigned, owner or all-branches holder (role ADMIN alone does not cross branches)',
