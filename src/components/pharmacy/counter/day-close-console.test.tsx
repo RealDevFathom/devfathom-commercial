@@ -14,7 +14,11 @@ const mocks = vi.hoisted(() => ({
   mutationError: null as Error | null,
   refundReviewAccess: { isPending: false, error: null } as unknown,
   drawerId: 'd',
-  branches: [{ id: 'b', name: 'Main' }],
+  branches: [{ id: 'b', name: 'Main' }] as {
+    id: string;
+    name: string;
+    businessDayEndsAtHistory?: { from: string; hour: number }[];
+  }[],
   /** The server's day-close refusal, if any (DEV-505). */
   branchesError: null as { message: string; data?: { code: string } } | null,
   loading: false,
@@ -644,6 +648,50 @@ describe('day-close console', () => {
       branchId: 'b',
       businessDate: new Date('2026-10-22T00:00:00.000Z'),
     });
+  });
+  it.each([false, true])('refreshes the maximum at workspace midnight, picked=%s', (picked) => {
+    vi.useFakeTimers({ now: new Date('2026-10-21T14:59:30.000Z') });
+    render(<PharmacyDayCloseConsole />);
+    const date = screen.getByLabelText('Business date');
+    if (picked) fireEvent.change(date, { target: { value: '2026-10-20' } });
+    fireEvent.change(screen.getByLabelText('Counted cash for drawer 1 (USD)'), {
+      target: { value: '124.00' },
+    });
+    expect(date).toHaveAttribute('max', '2026-10-21');
+
+    act(() => vi.advanceTimersByTime(30_000));
+
+    expect(date).toHaveAttribute('max', '2026-10-22');
+    expect(date).toHaveValue(picked ? '2026-10-20' : '2026-10-21');
+    expect(screen.getByLabelText('Counted cash for drawer 1 (USD)')).toHaveValue('124.00');
+    fireEvent.change(date, { target: { value: '2026-10-22' } });
+    expect(date).toBeValid();
+    expect(mocks.previewInput).toHaveBeenLastCalledWith({
+      branchId: 'b',
+      businessDate: new Date('2026-10-22T00:00:00.000Z'),
+    });
+  });
+  it('refreshes the maximum when a suspended tab regains focus', () => {
+    vi.useFakeTimers({ now: new Date('2026-10-21T14:59:30.000Z') });
+    render(<PharmacyDayCloseConsole />);
+    vi.setSystemTime(new Date('2026-10-22T15:01:00.000Z'));
+    fireEvent.focus(window);
+    expect(screen.getByLabelText('Business date')).toHaveAttribute('max', '2026-10-23');
+    expect(screen.getByLabelText('Business date')).toHaveValue('2026-10-21');
+  });
+  it('waits for the selected branch’s day end before advancing the maximum', () => {
+    vi.useFakeTimers({ now: new Date('2026-10-21T17:59:30.000Z') });
+    mocks.branches.push({
+      id: 'late',
+      name: 'Late',
+      businessDayEndsAtHistory: [{ from: '2026-10-01', hour: 3 }],
+    });
+    render(<PharmacyDayCloseConsole initial={{ branch: 'late' }} />);
+    const date = screen.getByLabelText('Business date');
+    expect(date).toHaveAttribute('max', '2026-10-21');
+    act(() => vi.advanceTimersByTime(30_000));
+    expect(date).toHaveAttribute('max', '2026-10-22');
+    expect(date).toHaveValue('2026-10-21');
   });
   it.each(['PKT', 'UTC+5'])(
     'still renders, in UTC, for a stored zone Intl refuses (%s)',

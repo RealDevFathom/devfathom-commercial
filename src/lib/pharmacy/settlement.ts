@@ -60,6 +60,7 @@ export class PharmacySettlementError extends Error {
       | 'DAY_CLOSED'
       | 'BUSINESS_DATE_NOT_CURRENT'
       | 'BUSINESS_DAY_NOT_STARTED'
+      | 'INVALID_BUSINESS_DATE'
       | 'INVALID_RECEIPT_LEASE'
       | 'LEASE_REQUIRES_SETTLEMENT'
       | 'SALE_NOT_OPEN'
@@ -572,6 +573,10 @@ export async function requirePharmacyDayStarted(
   date: Date,
   now: Date = new Date()
 ) {
+  // Close reports and day locks use YYYY-MM-DD. Signed extended ISO years break date ordering.
+  const year = date.getUTCFullYear();
+  if (!Number.isInteger(year) || year < 1 || year > 9999)
+    throw new PharmacySettlementError('INVALID_BUSINESS_DATE');
   const today = pharmacyBusinessDay(await readPharmacyDayClock(db, scope), now);
   if (date.toISOString().slice(0, 10) > today)
     throw new PharmacySettlementError('BUSINESS_DAY_NOT_STARTED');

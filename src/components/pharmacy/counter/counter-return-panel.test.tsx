@@ -35,12 +35,14 @@ const mocks = vi.hoisted(() => ({
   lookup: {} as Record<string, unknown>,
   pharmacists: {} as Record<string, unknown>,
   refundAccess: {} as Record<string, unknown>,
+  pinStatus: vi.fn(),
   /** DEV-501: the server's price per returned base unit, by lot ('' = unidentified). */
   pricePerUnit: {} as Record<string, number>,
   quote: vi.fn(),
 }));
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    pharmacyPin: { status: { useQuery: mocks.pinStatus } },
     pharmacySales: {
       lookupReceiptByNumber: { useQuery: () => mocks.lookup },
       returnHistory: { useQuery: () => mocks.history },
@@ -109,6 +111,7 @@ beforeEach(() => {
   mocks.refund.mockResolvedValue({});
   mocks.pharmacists = { data: [{ id: 'staff-w', name: 'Witness Pharmacist' }] };
   mocks.refundAccess = { data: { authorized: true } };
+  mocks.pinStatus.mockReturnValue({ data: { state: 'SET', supportSession: false } });
   mocks.pricePerUnit = { '': 100 };
   mocks.quote.mockImplementation(
     (input: { lotId?: string; canonicalUnits: number }, options: { enabled?: boolean }) =>
@@ -171,6 +174,45 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 describe('DEV-961 the manager’s own field follows the authenticator setting', () => {
+  it.each(['NOT_SET', 'RESET'])(
+    'DEV-769: offers Your PIN before entering a refund when the credential is %s',
+    (state) => {
+      mocks.pinStatus.mockReturnValue({ data: { state, supportSession: false } });
+      render(<ReturnForm {...props} />);
+      expect(screen.getByRole('link', { name: 'Set up your PIN' })).toHaveAttribute(
+        'href',
+        '/pharmacy/settings/pin'
+      );
+      chooseReceipt();
+      expect(screen.queryByLabelText('Your manager or owner PIN')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Confirm refund' })).toBeDisabled();
+    }
+  );
+
+  it('does not offer personal PIN setup in a cashier view, even with a cached missing PIN', () => {
+    mocks.pinStatus.mockReturnValue({ data: { state: 'NOT_SET', supportSession: false } });
+    render(<ReturnForm {...base} />);
+    expect(mocks.pinStatus).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({ enabled: false })
+    );
+    expect(screen.queryByRole('link', { name: 'Set up your PIN' })).not.toBeInTheDocument();
+  });
+
+  it('offers initial PIN setup even when the authenticator supplies the approval code', () => {
+    mocks.pinStatus.mockReturnValue({ data: { state: 'NOT_SET', supportSession: false } });
+    renderUi(<ReturnForm {...props} />);
+    chooseReceipt();
+    expect(screen.getByRole('link', { name: 'Set up your PIN' })).toBeVisible();
+    expect(screen.queryByLabelText('Your approval code')).not.toBeInTheDocument();
+  });
+
+  it('does not offer personal PIN setup to a support session', () => {
+    mocks.pinStatus.mockReturnValue({ data: { state: 'NOT_SET', supportSession: true } });
+    render(<ReturnForm {...props} />);
+    expect(screen.queryByRole('link', { name: 'Set up your PIN' })).not.toBeInTheDocument();
+  });
+
   it('asks for the manager’s current app code while it is on (the default)', () => {
     renderUi(<ReturnForm {...props} />);
     chooseReceipt();

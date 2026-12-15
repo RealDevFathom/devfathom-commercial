@@ -5,7 +5,7 @@ import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import { can, subjectFromSession } from '@/lib/abac';
 import { annotateAudit } from '../audit';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
-import { guardPharmacyAccessChanges } from '@/lib/team/pharmacy-access-guard';
+import { deactivateResignee, resignationDueAt } from '@/lib/resignation-offboarding';
 import { rethrowAccessChange } from '@/lib/team/member-sub-role-edit';
 import { appUrl, templates } from '@/lib/email';
 import { bindSideEffects, trackSideEffect } from '@/lib/side-effects/scope';
@@ -224,6 +224,10 @@ export const resignationsRouter = router({
       const approved = input.decision === 'APPROVED';
       const organizationId = ctx.entitlements.organizationId;
       const { resignation, updated } = await ctx.db.$transaction(async (tx) => {
+        // Follow team-management lock order before an approval can change access.
+        if (approved) {
+          await tx.$queryRaw`SELECT id FROM organizations WHERE id = ${organizationId} FOR UPDATE`;
+        }
         // The target's role is part of the authorization decision. Lock both it
         // and the resignation before re-reading either so a concurrent promotion
         // cannot make that decision stale before the transition commits.
@@ -235,7 +239,9 @@ export const resignationsRouter = router({
           FOR NO KEY UPDATE OF r, u`;
         const resignation = await tx.resignation.findFirst({
           where: { id: input.id, organizationId },
-          include: { user: { select: { id: true, role: true, name: true, email: true } } },
+          include: {
+            user: { select: { id: true, role: true, status: true, name: true, email: true } },
+          },
         });
         if (!resignation) {
           throw new TRPCError({ code: 'NOT_FOUND', message: 'Resignation not found.' });
@@ -268,14 +274,26 @@ export const resignationsRouter = router({
           });
         }
 
+        const reviewedAt = new Date();
+        const lastWorkingDay = approved
+          ? (input.lastWorkingDay ?? resignation.proposedLastDay)
+          : null;
+        const due = lastWorkingDay
+          ? resignationDueAt(lastWorkingDay, ctx.organization?.timezone)
+          : null;
+        const active =
+          resignation.user.status === 'ACTIVE' || resignation.user.status === 'ON_LEAVE';
+        const immediate = active && due && due <= reviewedAt;
         const transitioned = await tx.resignation.updateMany({
           where: { id: input.id, organizationId, status: 'PENDING' },
           data: {
             status: input.decision,
             reviewedById: ctx.session.user.id,
-            reviewedAt: new Date(),
+            reviewedAt,
             reviewNote: input.reviewNote ?? null,
-            lastWorkingDay: approved ? (input.lastWorkingDay ?? resignation.proposedLastDay) : null,
+            lastWorkingDay,
+            offboardingDueAt: active && !immediate ? due : null,
+            offboardedAt: immediate ? reviewedAt : null,
           },
         });
         if (transitioned.count === 0) {
@@ -315,39 +333,17 @@ export const resignationsRouter = router({
         trackSideEffect(queued);
         await queued;
 
-        // IMP-HR-02: off-boarding automation. Keep deactivation atomic with the
-        // winning decision so a failed off-boarding cannot leave a partial review.
-        if (approved && decided.lastWorkingDay && decided.lastWorkingDay <= new Date()) {
-          const deactivate = async () => {
-            await tx.user.update({
-              where: { organizationId_id: { organizationId, id: resignation.userId } },
-              data: { status: 'INACTIVE' },
-            });
-          };
-          if (ctx.entitlements.vertical !== 'PHARMACY') await deactivate();
-          else {
-            // DEV-959B: in a pharmacy, off-boarding passes the access guard, so it never
-            // leaves the pharmacy without an active owner; the audit shares this transaction.
-            try {
-              await guardPharmacyAccessChanges(
-                scoped,
-                {
-                  organizationId,
-                  actor: { kind: 'system', source: 'RESIGNATION' },
-                  targetIds: [resignation.userId],
-                  pinVerified: false,
-                  mode: 'role',
-                  action: 'resignations.decide',
-                  describe: (person) => `Resignation approval deactivated ${person}`,
-                },
-                async () => {
-                  await deactivate();
-                  return { targetIds: [resignation.userId], value: null };
-                }
-              );
-            } catch (error) {
-              rethrowAccessChange(error);
-            }
+        if (immediate) {
+          try {
+            await deactivateResignee(
+              scoped,
+              organizationId,
+              ctx.entitlements.vertical === 'PHARMACY',
+              resignation.user,
+              'resignations.decide'
+            );
+          } catch (error) {
+            rethrowAccessChange(error);
           }
         }
 

@@ -133,6 +133,8 @@ describe('inter-branch transfers journal dispatch and receipt', () => {
           : [
               {
                 onHandUnits: 40,
+                sealedPacks: 4,
+                looseUnits: 0,
                 unitsPerPack: 10,
                 state: 'ACTIVE',
                 expiresAt: new Date('2099-01-01T00:00:00.000Z'),
@@ -170,6 +172,11 @@ describe('inter-branch transfers journal dispatch and receipt', () => {
   it('brings what arrived out of transit at the destination', async () => {
     const destination = { ...scope, branchId: 'branch_dest' };
     const db = {
+      $queryRaw: vi
+        .fn()
+        .mockResolvedValue([
+          { id: 'transfer_1', unitsPerPack: 10, onHandUnits: 20, sealedPacks: 1, looseUnits: 10 },
+        ]),
       pharmacyInterbranchTransfer: {
         findFirst: vi.fn().mockResolvedValue({
           id: 'transfer_1',
@@ -202,6 +209,7 @@ describe('inter-branch transfers journal dispatch and receipt', () => {
           .mockResolvedValue({ onHandUnits: 1100, sealedPacks: 100, looseUnits: 100 }),
       },
       pharmacyStockMovement: {
+        findMany: vi.fn().mockResolvedValue([]),
         create: vi
           .fn()
           .mockResolvedValueOnce({ id: 'transit_out', occurredAt: RECEIVED_AT })

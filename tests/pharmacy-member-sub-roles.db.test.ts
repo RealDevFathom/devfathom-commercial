@@ -380,8 +380,11 @@ const member = (key: string) => MEMBERS.find((candidate) => candidate.key === ke
       );
     });
 
-    it('edits all twenty-two pharmacy sub-roles as the default owner without personal grants', async () => {
-      expect(PHARMACY_SUB_ROLES).toHaveLength(22);
+    it('checks the pharmacy sub-role catalogue for the default owner without personal grants', async () => {
+      expect(PHARMACY_SUB_ROLES).toHaveLength(23);
+      expect(ROLE_SUB_ROLES.find(({ key }) => key === 'watch-recordings')?.actions).toEqual([
+        'camera:playback',
+      ]);
       const { decideFromRules } = await import('@/lib/abac/capabilities');
       const impliedPairs = PHARMACY_SUB_ROLES.flatMap((parent) =>
         PHARMACY_SUB_ROLES.filter(
@@ -398,6 +401,7 @@ const member = (key: string) => MEMBERS.find((candidate) => candidate.key === ke
       );
       expect(impliedPairs).toEqual([['dispense-prescriptions', 'record-prescriptions']]);
       expect(await overrides('roleowner')).toEqual([]);
+      expect(await allowed('roleowner', 'camera:playback')).toBe(true);
       expect(await allowed('roleowner', 'pharmacy:catalogue-review')).toBe(false);
     });
 
@@ -1419,6 +1423,27 @@ const member = (key: string) => MEMBERS.find((candidate) => candidate.key === ke
       ).rejects.toMatchObject({ message: expect.stringMatching(/owner/) });
       expect((await userRow('solo')).status).toBe('ACTIVE');
       expect(await activeOwners(orgC)).toEqual([{ id: id('solo') }]);
+    });
+
+    it('retains the only pharmacy owner on a scheduled exit even with another administrator', async () => {
+      const { processDueResignationOffboarding } = await import('@/lib/resignation-offboarding');
+      const notice = id('scheduled_solo');
+      const day = new Date('2099-05-01');
+      await rows(
+        `INSERT INTO resignations (id,"organizationId","userId",reason,"proposedLastDay","updatedAt") VALUES ($1,$2,$3,'Moving on',$4,now())`,
+        [notice, orgC, id('solo'), day]
+      );
+      const result = await callers
+        .resignations('managerc')
+        .review({ id: notice, decision: 'APPROVED', lastWorkingDay: day });
+      await expect(
+        processDueResignationOffboarding(result.offboardingDueAt!, 5, orgC)
+      ).resolves.toMatchObject({ offboarded: 0, blocked: 1 });
+      expect((await userRow('solo')).status).toBe('ACTIVE');
+      expect(await activeOwners(orgC)).toEqual([{ id: id('solo') }]);
+      expect(await rows('SELECT "offboardedAt" FROM resignations WHERE id=$1', [notice])).toEqual([
+        { offboardedAt: null },
+      ]);
     });
 
     // ── DEV-959B round-2 review: races, re-activation and invitation acceptance ──

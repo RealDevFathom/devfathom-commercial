@@ -36,17 +36,10 @@ import {
   invoiceStatusUpdate,
   PAID_STATUS_ERROR,
 } from '@/lib/finance/invoice-status';
+import { positiveMoney, nonNegativeMoney, storedMoney } from '@/lib/finance/money-input';
 import { invoiceTotals, invoiceTotalsError } from '@/lib/finance/invoice-totals';
 import { isPersistableMoney, multiplyMoney } from '@/lib/finance/money';
 import { paymentLedgerDeleteError, paymentLedgerUpdateError } from '@/lib/finance/payment-ledger';
-
-// Money columns are Decimal(12,2) — Postgres caps a value at 9,999,999,999.99.
-// Bound amounts here so an oversized input is a clean validation error, not a
-// raw DB 500. Mirrors src/server/routers/finance.ts.
-const MAX_MONEY = 9_999_999_999.99;
-const MONEY_MAX_MESSAGE = 'Amount must be 9,999,999,999.99 or less';
-const positiveMoney = () => z.number().positive().max(MAX_MONEY, MONEY_MAX_MESSAGE);
-const nonNegativeMoney = () => z.number().nonnegative().max(MAX_MONEY, MONEY_MAX_MESSAGE);
 
 const EXPENSE_CATEGORIES = [
   'SALARIES',
@@ -711,7 +704,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
       'Record a financial transaction — income or an expense. Give the type, amount, a description and (for expenses) a category; optionally tie it to a project or client and set the date. Use for "log a $200 hosting expense", "record income from <client>". ADMIN ONLY.',
     inputSchema: z.object({
       type: z.enum(['INCOME', 'EXPENSE']),
-      amount: positiveMoney(),
+      amount: storedMoney(),
       description: z.string().min(1),
       category: z.enum(EXPENSE_CATEGORIES).nullish().describe('Expense category (for EXPENSE)'),
       currency: z.enum(['USD', 'PKR']).nullish().describe('Default USD'),
@@ -798,7 +791,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
     inputSchema: z.object({
       id: z.string().describe('Transaction id from listTransactions'),
       type: z.enum(['INCOME', 'EXPENSE']).nullish(),
-      amount: positiveMoney().nullish(),
+      amount: storedMoney().nullish(),
       description: z.string().min(1).nullish(),
       category: z.enum(EXPENSE_CATEGORIES).nullish(),
       projectName: z.string().nullish(),
@@ -931,7 +924,7 @@ export function buildFinanceTools(h: AssistantHelpers): ToolSet {
       'Add a recurring expense / subscription (e.g. hosting, SaaS, salaries) — name, amount, category, billing interval and the next due date. Use for "add a $50/mo subscription for ...", "track our AWS bill". ADMIN ONLY.',
     inputSchema: z.object({
       name: z.string().min(1),
-      amount: positiveMoney(),
+      amount: storedMoney(),
       category: z.enum(EXPENSE_CATEGORIES),
       interval: recurringInterval,
       nextDueDate: z.string().describe('ISO date of the next charge'),

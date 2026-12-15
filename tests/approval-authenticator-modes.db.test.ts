@@ -228,6 +228,63 @@ describeIfDatabase('DEV-961 approvals in each mode of the authenticator setting'
     expect(organization.requireApprovalAuthenticator).toBe(true);
   });
 
+  it.each([
+    ['manager', MANAGER],
+    ['owner', OWNER],
+  ])('DEV-769: the %s can create a first refund PIN in Your PIN', async (role, template) => {
+    const { hash } = await import('bcryptjs');
+    const { readOwnPinState, setOwnPinWithPassword } = await import('@/lib/pharmacy/own-pin');
+    const userId = `user_first_refund_${role}_${suffix}`;
+    const currentPassword = randomBytes(20).toString('hex');
+    const password = await hash(currentPassword, 4);
+    const input = {
+      organizationId: ORG,
+      actorId: userId,
+      action: 'pharmacySales.refundTender',
+      pin: MANAGER_PIN,
+    };
+    const check = () => tenant((db) => verifyRefundPin(db, input, nextStep()), userId);
+
+    await tenant((db) =>
+      db.user.create({
+        data: {
+          id: userId,
+          name: userId,
+          email: `${userId}@example.test`,
+          department: 'LEADERSHIP',
+          title: role,
+          role: template === OWNER ? 'ADMIN' : 'EMPLOYEE',
+          status: 'ACTIVE',
+          organizationRoleId: `role_${template}`,
+          password,
+        },
+      })
+    );
+    await setRequired(false);
+    try {
+      await expect(tenant((db) => readOwnPinState(db, ORG, userId), userId)).resolves.toMatchObject(
+        { state: 'NOT_SET' }
+      );
+      await expect(check()).resolves.toEqual({ blocked: expect.any(String) });
+      await expect(
+        tenant(
+          (db) =>
+            setOwnPinWithPassword(db, {
+              organizationId: ORG,
+              userId,
+              currentPassword,
+              pin: input.pin,
+              confirmPin: input.pin,
+            }),
+          userId
+        )
+      ).resolves.toMatchObject({ action: 'created' });
+      await expect(check()).resolves.toEqual({ verified: true });
+    } finally {
+      await setRequired(true);
+    }
+  });
+
   it('ON: a cashier with no approver right redeems a voucher with their own PIN', async () => {
     await expect(
       authenticateVoucherCashierPin({ organizationId: ORG, actorId: CASHIER, pin: CASHIER_PIN })

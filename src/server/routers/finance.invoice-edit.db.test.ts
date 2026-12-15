@@ -86,8 +86,8 @@ run('agency invoice edits with recorded payments', () => {
 
   it('preserves the invoice, payments and linked income, including on reload', async () => {
     const { id } = await sentInvoice();
-    await caller().addPayment({ invoiceId: id, amount: 400 });
-    await caller().addPayment({ invoiceId: id, amount: 600 });
+    await caller().addPayment({ idempotencyKey: randomUUID(), invoiceId: id, amount: 400 });
+    await caller().addPayment({ idempotencyKey: randomUUID(), invoiceId: id, amount: 600 });
     const read = () =>
       tenant.invoice.findUniqueOrThrow({
         where: { id },
@@ -120,7 +120,8 @@ run('agency invoice edits with recorded payments', () => {
 
   it.each(['payment', 'edit'])('serializes a competing %s first', async (first) => {
     const { id } = await sentInvoice();
-    const pay = (api: ReturnType<typeof caller>) => api.addPayment({ invoiceId: id, amount: 1000 });
+    const pay = (api: ReturnType<typeof caller>) =>
+      api.addPayment({ idempotencyKey: randomUUID(), invoiceId: id, amount: 1000 });
     const edit = (api: ReturnType<typeof caller>) => api.updateInvoice({ id, items: items(500) });
     const [winner, loser] = first === 'payment' ? [pay, edit] : [edit, pay];
     let competing: Promise<unknown>;
