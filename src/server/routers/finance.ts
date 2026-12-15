@@ -26,7 +26,6 @@ import {
   sumByCurrency,
   currenciesPresent,
   moneyLabel,
-  type CurrencyAmount,
 } from '@/lib/finance/currency';
 import { invoiceTotals, invoiceTotalsError } from '@/lib/finance/invoice-totals';
 import { createWithNextInvoiceNumber } from '@/lib/finance/invoice-number';
@@ -62,14 +61,6 @@ export function getOutstandingInvoiceGroups(db: { $queryRaw<T>(query: Prisma.Sql
      ORDER BY i.currency
   `);
 }
-
-// Monthly-equivalent multiplier for a recurring expense's billing interval, so an
-// ongoing subscription's run-rate can be folded into burn/profit (FIN-05).
-const RECURRING_MONTHLY_FACTOR: Record<string, number> = {
-  monthly: 1,
-  quarterly: 1 / 3,
-  yearly: 1 / 12,
-};
 
 // Money columns (transaction.amount, invoice totals, etc.) are Decimal(12,2), so the
 // largest value Postgres will accept is 9,999,999,999.99. Bound amounts here so an
@@ -971,50 +962,20 @@ export const financeRouter = router({
       getOutstandingInvoiceGroups(ctx.db),
       ctx.db.recurringExpense.findMany({
         where: { active: true },
-        select: { id: true, name: true, amount: true, currency: true, interval: true },
+        select: { id: true, name: true, interval: true },
       }),
     ]);
 
     const monthlyIncome = fromCurrencyGroups(monthlyIncomeG, 'amount');
     const yearlyIncome = fromCurrencyGroups(yearlyIncomeG, 'amount');
 
-    // FIN-05: recurring expenses are never posted as transactions, so burn and
-    // profit silently omitted them. Fold each active subscription's monthly-
-    // equivalent run-rate (currency-aware) into the monthly/yearly expense.
-    const recurringMonthlyMap = new Map<string, number>();
-    const unsupported: Array<{ id: string; name: string; interval: string }> = [];
-    for (const e of recurring) {
-      const interval = recurringInterval.safeParse(e.interval.toLowerCase());
-      if (!interval.success) {
-        unsupported.push({ id: e.id, name: e.name, interval: e.interval });
-        continue;
-      }
-      const factor = RECURRING_MONTHLY_FACTOR[interval.data]!;
-      recurringMonthlyMap.set(
-        e.currency,
-        (recurringMonthlyMap.get(e.currency) ?? 0) + Number(e.amount) * factor
-      );
-    }
-    const recurringMonthly: CurrencyAmount[] = Array.from(
-      recurringMonthlyMap,
-      ([currency, amount]) => ({
-        currency,
-        amount: Math.round(amount * 100) / 100,
-      })
-    );
-    const recurringYearly: CurrencyAmount[] = recurringMonthly.map((r) => ({
-      currency: r.currency,
-      amount: Math.round(r.amount * 12 * 100) / 100,
-    }));
-
-    const monthlyExpense = sumByCurrency(
-      fromCurrencyGroups(monthlyExpenseG, 'amount'),
-      recurringMonthly
-    );
-    const yearlyExpense = sumByCurrency(
-      fromCurrencyGroups(yearlyExpenseG, 'amount'),
-      recurringYearly
-    );
+    // postDueRecurringExpenses records each cycle in the ledger. Adding a
+    // projection here counts posted cycles twice and includes unposted charges.
+    const monthlyExpense = fromCurrencyGroups(monthlyExpenseG, 'amount');
+    const yearlyExpense = fromCurrencyGroups(yearlyExpenseG, 'amount');
+    const unsupported = recurring
+      .filter((expense) => !recurringInterval.safeParse(expense.interval.toLowerCase()).success)
+      .map(({ id, name, interval }) => ({ id, name, interval }));
 
     // Postgres subtracts all partial payments per invoice and clamps anomalous
     // legacy overpayments before summing, so one overpayment cannot hide another
