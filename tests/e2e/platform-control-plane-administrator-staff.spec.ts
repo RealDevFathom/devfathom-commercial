@@ -362,7 +362,7 @@ test('the administrator SuperAdmin creates is provisioned a staff profile and is
   await expect(enrollDialog.getByText('KDS station')).toHaveCount(0);
 
   // `RestaurantBranchSelect` decorates the option text ("Clifton Flagship ·
-  // MAIN (default)"), and `selectOption({ label })` is an EXACT match — so the
+  // MAIN (default)"), and label selection is an EXACT match — so the
   // value is read off the option rather than guessing at the presentation.
   const branchSelect = enrollDialog.getByRole('combobox', { name: 'Branch', exact: true });
   const branchValue = await (
@@ -372,11 +372,16 @@ test('the administrator SuperAdmin creates is provisioned a staff profile and is
     .getAttribute('value');
   expect(branchValue, 'the default branch must be offered to the administrator').toBeTruthy();
   await chooseSelectField(branchSelect, branchValue!);
-  await enrollDialog.getByLabel('Device kind').selectOption('KDS');
+  await chooseSelectField(
+    enrollDialog.getByRole('combobox', { name: 'Device kind', exact: true }),
+    'KDS'
+  );
 
-  const stationSelect = enrollDialog.getByLabel('KDS station');
+  const stationSelect = enrollDialog.getByRole('combobox', { name: 'KDS station', exact: true });
   await expect(stationSelect).toBeVisible();
-  await expect(stationSelect.locator('option', { hasText: 'Kitchen' })).toHaveCount(1);
+  await expect(
+    (await selectFieldNative(stationSelect)).locator('option', { hasText: 'Kitchen' })
+  ).toHaveCount(1);
   // The empty-state copy must NOT be here: activation left a real station.
   await expect(enrollDialog.getByRole('button', { name: 'Create station' })).toHaveCount(0);
 
@@ -389,7 +394,7 @@ test('the administrator SuperAdmin creates is provisioned a staff profile and is
     'Choose the KDS station this display shows tickets for.'
   );
 
-  await stationSelect.selectOption({ label: 'Kitchen' });
+  await chooseSelectField(stationSelect, { label: 'Kitchen' });
   await expect(enrollDialog.getByRole('alert')).toHaveCount(0);
   await enrollDialog.getByRole('button', { name: 'Enroll this browser' }).click();
 
