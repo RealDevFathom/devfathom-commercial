@@ -2034,6 +2034,13 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     gate: "capabilityProcedure('pharmacy:safety') + assigned register branch",
     lines: ['controlled-medicines/review-mark-ready-submit'],
   },
+  'pharmacyReports.filterOptions': {
+    gate: 'branchReports (reports:operational OR pharmacy:manage on assigned branches) + admitted active branches',
+    lines: [
+      'operational-reports/open-reports-centre-replenishment',
+      'run-branches/read-reports-centre-replenishment',
+    ],
+  },
   'pharmacyReports.getPreferences': {
     gate: 'branchReports (reports:operational OR pharmacy:manage on assigned branches)',
     lines: [

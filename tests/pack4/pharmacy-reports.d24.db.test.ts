@@ -131,6 +131,11 @@ const matrix = {
   },
   branches: { gate: 'module', mode: 'branches', run: (api) => api.branches({ dashboard: true }) },
   suppliers: { gate: 'operational', mode: 'supplier', run: (api) => api.suppliers() },
+  filterOptions: {
+    gate: 'operational',
+    mode: 'manager',
+    run: (api, { branchId }) => api.filterOptions({ dimension: 'batch', branchId, search: '' }),
+  },
   replenishment: {
     gate: 'operational',
     mode: 'manager',
@@ -315,6 +320,39 @@ suite('D24 pharmacy Reports caller under runtime RLS', () => {
         .map((key) => `pharmacyReports.${key}`)
         .sort()
     );
+  });
+
+  it('filterOptions: returns catalogue and manufacturing IDs only in the caller’s scope', async () => {
+    await fixture(async ({ target, foreign, withApi, state, seed }) => {
+      const { ingredient, batchId } = await seed(async (db, org) => {
+        await seedRetryEvidence(db, org, 'proposeExpiryReturn');
+        const ingredient = await db.ingredient.create({ data: { name: 'Synthetic salt' } });
+        const lot = await db.pharmacyInventoryLot.findUniqueOrThrow({
+          where: { id: org.assigned.lot },
+        });
+        return { ingredient, batchId: lot.manufacturingBatchId };
+      });
+      const before = await state(target);
+      const read = async (api: Api) => [
+        await api.filterOptions({
+          dimension: 'ingredient',
+          search: 'SALT',
+          selectedId: ingredient.id,
+        }),
+        await api.filterOptions({ dimension: 'batch', search: 'd24', selectedId: batchId }),
+      ];
+      expect(await withApi(target, target.member, {}, read)).toEqual([
+        { options: [{ id: ingredient.id, label: ingredient.name }], more: false, hasMatches: true },
+        {
+          options: [{ id: batchId, label: expect.stringContaining('Batch D24') }],
+          more: false,
+          hasMatches: true,
+        },
+      ]);
+      const empty = { options: [], more: false, hasMatches: false };
+      expect(await withApi(foreign, foreign.member, {}, read)).toEqual([empty, empty]);
+      expect(await state(target)).toEqual(before);
+    });
   });
 
   it('exportCsv: exports the assigned period summary without changing branch data', async () => {

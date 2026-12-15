@@ -13,7 +13,10 @@ import {
   SelectValue,
 } from './select';
 
-type SelectFieldProps = React.ComponentPropsWithRef<'select'>;
+type SelectFieldProps = React.ComponentPropsWithRef<'select'> & {
+  /** Keep distinguishing text visible for long options and their selected value. */
+  wrapLabels?: boolean;
+};
 
 type Option = {
   value: string;
@@ -99,6 +102,7 @@ function changesOptions(record: MutationRecord, native: HTMLSelectElement): bool
 export function SelectField(allProps: SelectFieldProps) {
   const {
     children,
+    wrapLabels,
     id,
     className,
     style,
@@ -304,6 +308,11 @@ export function SelectField(allProps: SelectFieldProps) {
           value={option.value}
           disabled={option.disabled}
           data-value={option.value}
+          className={
+            wrapLabels
+              ? '[&>:first-child]:whitespace-normal [&>:first-child]:wrap-anywhere'
+              : undefined
+          }
         >
           {option.label}
         </SelectItem>
@@ -326,7 +335,7 @@ export function SelectField(allProps: SelectFieldProps) {
       );
     });
     return { groupedItems, labels };
-  }, [options]);
+  }, [options, wrapLabels]);
   const selectedLabel = snapshot ? labels.get(snapshot.value) : undefined;
 
   return (
@@ -404,7 +413,12 @@ export function SelectField(allProps: SelectFieldProps) {
             {...snapshot.aria}
             id={`${generatedId}-trigger`}
             ref={triggerRef}
-            className={cn(className, 'min-h-11 min-w-11')}
+            className={cn(
+              className,
+              'min-h-11 min-w-11',
+              wrapLabels &&
+                'whitespace-normal wrap-anywhere *:data-[slot=select-value]:line-clamp-none'
+            )}
             style={style}
             autoFocus={autoFocus}
             tabIndex={tabIndex}

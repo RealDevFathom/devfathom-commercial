@@ -415,6 +415,7 @@ export const PHARMACY_PROCEDURE_ENFORCED_GATES: Readonly<Record<string, readonly
   'pharmacyReports.expiryAdvice': ['reports:operational'],
   'pharmacyReports.exportCsv': ['reports:operational'],
   'pharmacyReports.exportPharmacovigilanceDrap': ['pharmacy:safety'],
+  'pharmacyReports.filterOptions': ['signed-in'],
   'pharmacyReports.getPreferences': ['signed-in'],
   'pharmacyReports.lostSalesRecovery': ['reports:operational'],
   'pharmacyReports.marketing': ['reports:operational'],

@@ -33,6 +33,27 @@ async function choose(trigger: HTMLElement, label: string) {
 }
 
 describe('SelectField native form parity', () => {
+  it.each([undefined, true])(
+    'wraps the trigger and options only when requested (%s)',
+    async (wrapLabels) => {
+      render(
+        <SelectField aria-label="Tender" wrapLabels={wrapLabels}>
+          <Options />
+        </SelectField>
+      );
+      const trigger = screen.getByRole('combobox', { name: 'Tender' });
+      trigger.focus();
+      fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+      const option = await screen.findByRole('option', { name: 'Cash' });
+      expect(trigger.classList.contains('whitespace-normal')).toBe(Boolean(wrapLabels));
+      expect(trigger.classList.contains('whitespace-nowrap')).toBe(!wrapLabels);
+      expect(option.classList.contains('[&>:first-child]:whitespace-normal')).toBe(
+        Boolean(wrapLabels)
+      );
+      expect(bridge(trigger)).not.toHaveAttribute('wraplabels');
+    }
+  );
+
   it('renders a usable native control before hydration', () => {
     const markup = renderToStaticMarkup(
       <label htmlFor="tender">

@@ -52,6 +52,7 @@ import { ReportExportLink } from './report-export-link';
 import { ReportCsvButton } from './report-csv-button';
 import { VisualReportHeader } from './visual-report-header';
 import { VisualReports } from './visual-reports';
+import { ReportStockFilters } from './report-stock-filters';
 import { ReportPrintButton } from './report-print-button';
 import { DEFAULT_STAFFING_CONFIG } from '@/lib/pharmacy/staffing-suggestions';
 import { BATCH_NOT_RECORDED } from '@/lib/pharmacy/unrecorded-batch';
@@ -718,56 +719,41 @@ export default async function PharmacyReportsPage({
         titleLevel={2}
       >
         <form data-report-filters className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" method="get">
-          <label className="text-sm text-text-body">
-            {screenCopy.reports.branch}
-            <StudioSelect
-              className="mt-1 min-h-11 w-full rounded-md border border-input bg-surface-raised px-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              defaultValue={branch ?? ''}
-              name="branch"
-            >
-              <option value="">{screenCopy.reports.allAvailable}</option>
-              {branchResult.branches.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </StudioSelect>
-          </label>
-          <div className="text-sm text-text-body">
-            <label htmlFor="report-supplier" className="block">
-              {screenCopy.reports.supplier}
-            </label>
-            <StudioSelect
-              id="report-supplier"
-              className="mt-1 min-h-11 w-full rounded-md border border-input bg-surface-raised px-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              defaultValue={supplier ?? ''}
-              name="supplier"
-              aria-describedby={suppliers === null ? 'supplier-load-error' : undefined}
-            >
-              <option value="">{screenCopy.reports.allSuppliers}</option>
-              {supplier && !suppliers?.some((item) => item.id === supplier) ? (
-                <option value={supplier}>{screenCopy.reports.selectedSupplierUnavailable}</option>
+          <ReportStockFilters
+            key={JSON.stringify([branch, ingredient, batch])}
+            branches={branchResult.branches.map(({ id, name }) => ({ id, name }))}
+            branch={branch}
+            ingredient={ingredient}
+            batch={batch}
+          >
+            <div className="text-sm text-text-body">
+              <label htmlFor="report-supplier" className="block">
+                {screenCopy.reports.supplier}
+              </label>
+              <StudioSelect
+                id="report-supplier"
+                className="mt-1 min-h-11 w-full rounded-md border border-input bg-surface-raised px-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                defaultValue={supplier ?? ''}
+                name="supplier"
+                aria-describedby={suppliers === null ? 'supplier-load-error' : undefined}
+              >
+                <option value="">{screenCopy.reports.allSuppliers}</option>
+                {supplier && !suppliers?.some((item) => item.id === supplier) ? (
+                  <option value={supplier}>{screenCopy.reports.selectedSupplierUnavailable}</option>
+                ) : null}
+                {suppliers?.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                  </option>
+                ))}
+              </StudioSelect>
+              {suppliers === null ? (
+                <span id="supplier-load-error" className="block text-sm text-text-muted">
+                  {screenCopy.reports.supplierNamesCouldNotLoadApplyFiltersAgain}
+                </span>
               ) : null}
-              {suppliers?.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </StudioSelect>
-            {suppliers === null ? (
-              <span id="supplier-load-error" className="block text-sm text-text-muted">
-                {screenCopy.reports.supplierNamesCouldNotLoadApplyFiltersAgain}
-              </span>
-            ) : null}
-          </div>
-          <label className="text-sm text-text-body">
-            {screenCopy.reports.ingredientId}
-            <Input className="mt-1 min-h-11" defaultValue={ingredient} name="ingredient" />
-          </label>
-          <label className="text-sm text-text-body">
-            {screenCopy.reports.batchId}
-            <Input className="mt-1 min-h-11" defaultValue={batch} name="batch" />
-          </label>
+            </div>
+          </ReportStockFilters>
           <label className="text-sm text-text-body">
             {screenCopy.reports.from}
             <Input
