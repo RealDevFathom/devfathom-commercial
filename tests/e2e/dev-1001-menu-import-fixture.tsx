@@ -1,4 +1,5 @@
 import type { inferRouterOutputs } from '@trpc/server';
+import { MAX_UPLOAD_BYTES } from '@/lib/restaurant/menu-import-upload-contract';
 import type { AppRouter } from '@/server/routers/_app';
 import {
   RestaurantMenuImportConsole,
@@ -166,7 +167,7 @@ export const menuImportQueryData: Record<string, unknown> = {
   'restaurantMenuImport.uploadLimits': {
     available: true,
     explanation: null,
-    maxBytes: 10485760,
+    maxBytes: MAX_UPLOAD_BYTES,
     allowedMimeTypes: ['application/pdf', 'image/png'],
   },
 };

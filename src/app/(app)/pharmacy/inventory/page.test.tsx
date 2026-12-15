@@ -1,5 +1,5 @@
 import { selectFieldControl } from '@/lib/testing/select-field';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +8,9 @@ const mocks = vi.hoisted(() => ({
   actor: vi.fn(),
   context: vi.fn(),
   caller: vi.fn(),
+  stockValuation: vi.fn(),
+  businessTotal: vi.fn(),
+  valuationAccess: vi.fn(),
   module: vi.fn(),
   form: vi.fn(),
   writeOff: vi.fn(),
@@ -46,6 +49,8 @@ vi.mock('@/lib/entitlements', () => ({ hasModule: mocks.module }));
 vi.mock('@/lib/abac', () => ({ can: mocks.can, subjectFromSession: (user: unknown) => user }));
 vi.mock('@/server/routers/pharmacy-inventory', () => ({
   admittedInventoryBranchIds: mocks.assigned,
+  canViewInventoryBusinessTotal: mocks.businessTotal,
+  prepareInventoryValuationAccess: mocks.valuationAccess,
   pharmacyInventoryRouter: { createCaller: mocks.caller },
 }));
 // RC3: what the person may do comes from the same reach the server checks; each test says who.
@@ -100,6 +105,7 @@ const location = {
   id: 'rack',
   branchId: branch.id,
   name: 'Rack',
+  code: 'RACK-1',
   kind: 'RACK_BIN',
   active: true,
   coldChain: false,
@@ -158,6 +164,7 @@ function makeContext() {
     organization: { id: 'org', isDemo: false },
     entitlements: {},
     requestMeta: { ip: '203.0.113.7' },
+    audit: { detail: {} },
     db: {
       organization: {
         findFirst: vi.fn().mockResolvedValue({
@@ -181,10 +188,15 @@ function makeContext() {
   };
 }
 
-async function show(notice: { notice?: string; kind?: string } = {}) {
-  return render(
-    await PharmacyInventoryPage({ searchParams: Promise.resolve({ branch: branch.id, ...notice }) })
-  );
+async function show(notice: { notice?: string; kind?: string; missingCost?: string } = {}) {
+  const page = await PharmacyInventoryPage({
+    searchParams: Promise.resolve({ branch: branch.id, ...notice }),
+  });
+  let view!: ReturnType<typeof render>;
+  await act(async () => {
+    view = render(page);
+  });
+  return view;
 }
 
 beforeEach(() => {
@@ -194,9 +206,12 @@ beforeEach(() => {
   mocks.context.mockResolvedValue(ctx);
   mocks.module.mockReturnValue(true);
   mocks.assigned.mockResolvedValue(new Set([branch.id]));
+  mocks.businessTotal.mockResolvedValue(false);
+  mocks.valuationAccess.mockResolvedValue({ canSeeMoney: false, canOpenFinanceReport: false });
   mocks.caller.mockReturnValue({
     nearExpiryBoard: nearExpiry,
     inventoryLotPage: mocks.lotPage,
+    stockValuation: mocks.stockValuation,
     temperatureZoneStatuses: vi.fn().mockResolvedValue([]),
     writeOff: mocks.writeOff,
     releaseQuarantinedPart: mocks.release,
@@ -232,6 +247,12 @@ beforeEach(() => {
   // No recorded owner: the screen treats every held unit as a safety hold.
   mocks.holds.mockResolvedValue(new Map());
   nearExpiry.mockResolvedValue([]);
+  mocks.stockValuation.mockResolvedValue({
+    productCount: 1,
+    businessTotal: false,
+    canSeeBusinessTotal: false,
+    money: null,
+  });
   lots.mockResolvedValue([lot]);
   mocks.lotPage.mockImplementation(
     async (input: { status: StockStatus; page?: number; pageSize?: number }) => {
@@ -359,7 +380,7 @@ describe('DEV-862 salt and strength under the product name', () => {
     await show();
     const card = within(
       screen
-        .getByRole('heading', { name: 'Daily cycle count' })
+        .getByRole('heading', { name: 'Daily stock count' })
         .closest('[data-slot="section-card"]')! as HTMLElement
     );
     expect(card.getByText('paracetamol 500 mg')).toBeInTheDocument();
@@ -416,7 +437,7 @@ describe('physical count prerequisites', () => {
   function countCard() {
     return within(
       screen
-        .getByRole('heading', { name: 'Physical count' })
+        .getByRole('heading', { name: 'Stock count' })
         .closest('[data-slot="section-card"]')! as HTMLElement
     );
   }
@@ -442,13 +463,13 @@ describe('physical count prerequisites', () => {
       `/pharmacy/purchasing/receiving?branch=${branch.id}`
     );
     expect(card.queryByText(/create a location/i)).not.toBeInTheDocument();
-    expect(card.queryByRole('button', { name: 'Freeze count scope' })).not.toBeInTheDocument();
+    expect(card.queryByRole('button', { name: 'Save stock count' })).not.toBeInTheDocument();
     expect(card.queryByText('0', { exact: true })).not.toBeInTheDocument();
   });
 
   it('lets the count form shrink to one column so a long lot name cannot scroll the page sideways', async () => {
     await show();
-    const form = screen.getByRole('button', { name: 'Freeze count scope' }).closest('form')!;
+    const form = screen.getByRole('button', { name: 'Save stock count' }).closest('form')!;
     expect(form).toHaveClass('grid-cols-1', 'sm:grid-cols-2', 'min-w-0');
   });
 
@@ -466,13 +487,13 @@ describe('physical count prerequisites', () => {
       'href',
       `/pharmacy/purchasing/receiving?branch=${branch.id}`
     );
-    expect(card.queryByRole('button', { name: 'Freeze count scope' })).not.toBeInTheDocument();
+    expect(card.queryByRole('button', { name: 'Save stock count' })).not.toBeInTheDocument();
   });
 
   it('offers the count form when available stock and a location exist', async () => {
     await show();
     const card = countCard();
-    expect(card.getByRole('button', { name: 'Freeze count scope' })).toBeVisible();
+    expect(card.getByRole('button', { name: 'Save stock count' })).toBeVisible();
     expect(
       card.getByRole('option', { hidden: true, name: 'Medicine A · batch B-100 · Rack' })
     ).toHaveValue(`${lot.id}:${location.id}`);
@@ -495,7 +516,7 @@ describe('DEV-682 daily cycle count', () => {
   function cycleCard() {
     return within(
       screen
-        .getByRole('heading', { name: 'Daily cycle count' })
+        .getByRole('heading', { name: 'Daily stock count' })
         .closest('[data-slot="section-card"]')! as HTMLElement
     );
   }
@@ -508,7 +529,7 @@ describe('DEV-682 daily cycle count', () => {
     await show();
     expect(mocks.cycleList).toHaveBeenCalledWith({ branchId: branch.id });
     const card = cycleCard();
-    expect(card.getByText('Fast mover')).toBeVisible();
+    expect(card.getByText('Sells often')).toBeVisible();
     expect(card.getByText('High value')).toBeVisible();
     const sealed = card.getAllByRole('spinbutton', { name: /Counted sealed packs/ });
     const loose = card.getAllByRole('spinbutton', { name: /Counted loose units/ });
@@ -543,7 +564,7 @@ describe('DEV-682 daily cycle count', () => {
   it('is not offered to a role that cannot control inventory', async () => {
     mocks.can.mockResolvedValue(false);
     await show();
-    expect(screen.queryByRole('heading', { name: 'Daily cycle count' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Daily stock count' })).not.toBeInTheDocument();
     expect(mocks.cycleList).not.toHaveBeenCalled();
   });
 
@@ -558,7 +579,7 @@ describe('DEV-682 daily cycle count', () => {
       },
     ]);
     await show();
-    const reason = screen.getByLabelText('Variance reason');
+    const reason = screen.getByLabelText('Reason for the difference');
     expect(reason).toBeRequired();
     fireEvent.change(reason, { target: { value: 'Two strips broken, not logged' } });
     fireEvent.submit(screen.getByRole('button', { name: 'Approve count' }).closest('form')!);
@@ -595,7 +616,7 @@ describe('DEV-682 daily cycle count', () => {
     await show();
     expect(screen.getAllByLabelText('Your PIN, if you work alone')).toHaveLength(1);
     const form = screen.getByLabelText('Your PIN, if you work alone').closest('form')!;
-    fireEvent.change(within(form).getByLabelText('Variance reason'), {
+    fireEvent.change(within(form).getByLabelText('Reason for the difference'), {
       target: { value: 'Breakage' },
     });
     fireEvent.change(within(form).getByLabelText('Your PIN, if you work alone'), {
@@ -625,7 +646,7 @@ describe('DEV-682 daily cycle count', () => {
     ]);
     await show();
     expect(screen.getByText('Reason: Expired strip removed')).toBeVisible();
-    expect(screen.queryByLabelText('Variance reason')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Reason for the difference')).not.toBeInTheDocument();
   });
 });
 
@@ -702,11 +723,11 @@ describe('Quarantine resolution forms', () => {
       ]);
       await show();
       const form = screen.getByRole('button', { name: 'Record write-off' }).closest('form')!;
-      expect(selectFieldControl(within(form).getByRole('combobox', { name: 'Lot' }))).toHaveValue(
+      expect(selectFieldControl(within(form).getByRole('combobox', { name: 'Batch' }))).toHaveValue(
         `${lot.id}:${location.id}:${disposition}`
       );
       fireEvent.change(within(form).getByLabelText('Units'), { target: { value: '10' } });
-      fireEvent.change(within(form).getByLabelText('Evidence reference'), {
+      fireEvent.change(within(form).getByLabelText('Proof of disposal'), {
         target: { value: 'certificate-1' },
       });
       fireEvent.change(within(form).getByLabelText('Reason'), {
@@ -761,7 +782,7 @@ describe('Quarantine resolution forms', () => {
     await show();
     const form = screen.getByRole('button', { name: 'Record write-off' }).closest('form')!;
     expect(
-      selectFieldControl(within(form).getByRole('combobox', { name: 'Co-authorizing witness' }))
+      selectFieldControl(within(form).getByRole('combobox', { name: 'Witness for this write-off' }))
     ).toHaveValue('user');
     expect(within(form).getByText(/Confirm with your own PIN/)).toBeInTheDocument();
   });
@@ -1025,7 +1046,7 @@ describe('Inventory pack-action integration', () => {
     ]);
     expect(screen.getByText('34 units · 3 sealed + 4 loose')).toBeVisible();
     expect(nearExpiry).toHaveBeenCalledExactlyOnceWith({ branchId: branch.id });
-    expect(screen.getByRole('link', { name: 'Imported stock references' })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: 'Past stock imports' })).toHaveAttribute(
       'href',
       '/pharmacy/inventory/imports'
     );
@@ -1056,10 +1077,13 @@ describe('Inventory pack-action integration', () => {
     expect(screen.queryByText(/570 units/)).not.toBeInTheDocument();
   });
 
-  it.each(['RECALLED', 'QUARANTINED'])('disables batch state %s', async (state) => {
+  it.each([
+    ['RECALLED', 'Batch is recalled.'],
+    ['QUARANTINED', 'Batch is set aside.'],
+  ])('disables batch state %s', async (state, reason) => {
     lots.mockResolvedValue([{ ...lot, batch: { ...lot.batch, state } }]);
     await show();
-    expect(mocks.form.mock.calls[0][0].unavailableReason).toBe(`Batch is ${state.toLowerCase()}.`);
+    expect(mocks.form.mock.calls[0][0].unavailableReason).toBe(reason);
   });
 
   it('excludes held and zero-unit balances from actions', async () => {
@@ -1074,7 +1098,7 @@ describe('Inventory pack-action integration', () => {
     ]);
     await show();
     expect(mocks.form).not.toHaveBeenCalled();
-    expect(screen.getByText(/No available lots yet/)).toBeVisible();
+    expect(screen.getByText(/No available batches yet/)).toBeVisible();
   });
 
   it('keeps an unreceived lot disabled', async () => {
@@ -1113,7 +1137,7 @@ describe('Stock location creation access (issue #976)', () => {
 
   function fillAndSubmit(form: HTMLFormElement) {
     fireEvent.change(within(form).getByLabelText('Name'), { target: { value: 'Front store' } });
-    fireEvent.change(within(form).getByLabelText('Code'), { target: { value: 'FS-1' } });
+    fireEvent.change(within(form).getByLabelText('Location code'), { target: { value: 'FS-1' } });
     fireEvent.submit(form);
   }
 
@@ -1259,7 +1283,7 @@ describe('RC3 recall refusals on the inventory page', () => {
     );
     await show();
     fireEvent.submit(
-      screen.getByRole('button', { name: 'Close after reconciliation' }).closest('form')!
+      screen.getByRole('button', { name: 'Close once stock is accounted for' }).closest('form')!
     );
     await waitFor(() => expect(mocks.redirect).toHaveBeenCalled());
     expect(noticeOf()).toEqual({ notice: RECALL_ALL_BRANCHES_REFUSAL, kind: 'error' });
@@ -1286,7 +1310,7 @@ describe('RC3 recall refusals on the inventory page', () => {
     );
     await show();
     fireEvent.submit(
-      screen.getByRole('button', { name: 'Close after reconciliation' }).closest('form')!
+      screen.getByRole('button', { name: 'Close once stock is accounted for' }).closest('form')!
     );
     await waitFor(() => expect(mocks.redirect).toHaveBeenCalled());
     expect(noticeOf().notice).toBe(
@@ -1300,7 +1324,9 @@ describe('RC3 recall refusals on the inventory page', () => {
     mocks.reach.mockResolvedValue({ all: false, branchIds: new Set([branch.id]) });
     mocks.noticeBranches.mockResolvedValue(new Set([branch.id, 'branch-other']));
     await show();
-    expect(screen.getByRole('button', { name: 'Close after reconciliation' })).toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: 'Close once stock is accounted for' })
+    ).toBeDisabled();
     expect(screen.getByText(RECALL_ALL_BRANCHES_REFUSAL)).toBeVisible();
     // their own branch can still be acknowledged
     expect(screen.getByRole('button', { name: 'Acknowledge branch' })).toBeEnabled();
@@ -1439,7 +1465,7 @@ describe('RC3 recall refusals on the inventory page', () => {
     ctx.db.pharmacyRecallNotice.findMany.mockResolvedValue([openRecall]);
     mocks.noticeBranches.mockResolvedValue(new Set([branch.id, 'branch-other']));
     await show();
-    expect(screen.getByRole('button', { name: 'Close after reconciliation' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Close once stock is accounted for' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Acknowledge branch' })).toBeEnabled();
   });
 });
@@ -1498,7 +1524,12 @@ describe('DEV-660 — only assigned branches are offered', () => {
 
   it('opens an assigned branch instead of an unassigned one named in the URL', async () => {
     ctx.db.pharmacyBranch.findMany.mockResolvedValue([branch, other]);
-    render(await PharmacyInventoryPage({ searchParams: Promise.resolve({ branch: other.id }) }));
+    const page = await PharmacyInventoryPage({
+      searchParams: Promise.resolve({ branch: other.id }),
+    });
+    await act(async () => {
+      render(page);
+    });
     expect(nearExpiry).toHaveBeenCalledExactlyOnceWith({ branchId: branch.id });
     const branchSelect = screen.getByRole('combobox', { name: 'Branch' });
     expect(
@@ -1581,7 +1612,7 @@ describe('near-expiry value at risk (DEV-965)', () => {
   it('shows units, not a PKR figure, when the server withholds the value', async () => {
     nearExpiry.mockResolvedValue([{ ...bucket, valueAtRiskMinor: null }]);
     await show();
-    const card = screen.getByText('Expires within 30 days').parentElement!;
+    const card = screen.getByText('Available stock expiring within 30 days').parentElement!;
     expect(within(card).getByText('1,250 units')).toBeVisible();
     expect(within(card).getByText(/^At risk ·/)).toBeVisible();
     expect(card.textContent).not.toMatch(/PKR|Rs/);
@@ -1590,10 +1621,164 @@ describe('near-expiry value at risk (DEV-965)', () => {
   it('keeps the PKR value for a caller the server sends it to', async () => {
     nearExpiry.mockResolvedValue([{ ...bucket, valueAtRiskMinor: 480_000 }]);
     await show();
-    const card = screen.getByText('Expires within 30 days').parentElement!;
+    const card = screen.getByText('Available stock expiring within 30 days').parentElement!;
     expect(within(card).getByText(/1250 units at risk/)).toBeVisible();
     expect(within(card).queryByText('1,250 units')).toBeNull();
+    expect(within(card).getByText('At batch cost, sellable stock only')).toBeVisible();
+    expect(within(card).getByText('PKR 4,800.00')).toBeVisible();
   });
+});
+
+it('DEV-1044 explains the inventory overview in shop language', async () => {
+  ctx.db.pharmacyBranch.findMany.mockResolvedValue([{ ...branch, city: 'Not recorded' }]);
+  await show();
+
+  expect(screen.getByRole('link', { name: 'Past stock imports' })).toBeVisible();
+  expect(screen.getByText('From recorded stock movements')).toBeVisible();
+  expect(screen.getByText('Shelf or bin · code RACK-1')).toBeVisible();
+  expect(screen.getByText('Stock counts waiting for a second person to approve')).toBeVisible();
+  expect(screen.getByText('Stock tasks to do, most urgent first')).toBeVisible();
+  expect(document.body).not.toHaveTextContent(
+    /Organization-scoped|Working branch|Ledger projection|Distinct co-author required|Ranked by due time|Imported stock references|Main · Not recorded/
+  );
+});
+
+it('DEV-1044 shows product quantities at the top with no valuation for a storekeeper', async () => {
+  await show();
+  expect(screen.getByText('Products in stock')).toBeVisible();
+  expect(screen.queryByText('Value at cost')).not.toBeInTheDocument();
+  expect(screen.queryByText('Value at selling price')).not.toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Inventory', level: 1 })).toBeVisible();
+});
+
+it.each([true, false])(
+  'DEV-1044 shows accessible stock tables and links to Finance only when the target admits access (%s)',
+  async (canOpenFinanceReport) => {
+    mocks.stockValuation.mockResolvedValue({
+      productCount: 2,
+      businessTotal: false,
+      canSeeBusinessTotal: true,
+      money: {
+        costMinor: BigInt(12000),
+        costCurrency: 'PKR',
+        coveredProductCount: 1,
+        sellingMinor: BigInt(16500),
+        sellingCurrency: 'PKR',
+        expiringMinor: [BigInt(0), BigInt(12000), BigInt(12000)],
+        expiredMinor: BigInt(0),
+        heldMinor: BigInt(0),
+        missingCost: { count: 1, page: 1, lastPage: 1, rows: [{ id: 'soap', name: 'Hand soap' }] },
+        unpostedProductCount: 1,
+        missingPriceCount: 1,
+        unassignedCostMinor: BigInt(0),
+        unreceived: {
+          count: 1,
+          costMinor: BigInt(2000),
+          rows: [
+            {
+              id: 'pending',
+              name: 'Expected tablets',
+              batchNumber: 'PEND-1',
+              costMinor: BigInt(2000),
+            },
+          ],
+        },
+        categories: [{ id: 'medicines', name: 'Medicines', costMinor: BigInt(12000) }],
+        topProducts: [{ id: 'product', name: 'Medicine A', costMinor: BigInt(12000) }],
+        asOf: '2026-11-26T08:00:00.000Z',
+        canOpenFinanceReport,
+      },
+    });
+    await show({ missingCost: '1' });
+    expect(screen.getByText('Cost recorded and reflected in Finance for 1 product')).toBeVisible();
+    expect(screen.getByText(/1 product has some stock with a cost on file/)).toBeVisible();
+    expect(screen.getByText('1 product has no cost recorded.')).toBeVisible();
+    expect(screen.getByText('PKR 165.00')).toBeVisible();
+    expect(screen.getByText(/1 product has stock without a selling price/)).toBeVisible();
+    expect(screen.getByRole('link', { name: 'See products without a cost' })).toHaveAttribute(
+      'href',
+      '/pharmacy/inventory?branch=branch-main&missingCost=1#missing-stock-cost'
+    );
+    expect(screen.getByText('Hand soap')).toBeVisible();
+    expect(screen.getByText('PKR 20.00 in batches with no received date (1)')).toBeVisible();
+    expect(screen.getByText('Expected tablets · batch PEND-1 · PKR 20.00')).toBeInTheDocument();
+    if (canOpenFinanceReport) {
+      expect(screen.getByRole('link', { name: 'Open full valuation in Finance' })).toHaveAttribute(
+        'href',
+        '/pharmacy/finance?branch=branch-main&ledgerInstant=2026-11-26T08%3A00%3A00.000Z#stock-valuation'
+      );
+    } else {
+      expect(
+        screen.queryByRole('link', { name: 'Open full valuation in Finance' })
+      ).not.toBeInTheDocument();
+      expect(screen.getByText('Value at cost', { selector: '.eyebrow' })).toBeVisible();
+    }
+    for (const name of ['Value by category table', 'Top 20 products by value table']) {
+      const region = screen.getByRole('region', { name, hidden: true });
+      expect(region).toHaveAttribute('tabindex', '0');
+      expect(within(region).getByRole('table', { hidden: true })).toHaveTextContent('PKR 120.00');
+    }
+  }
+);
+
+it('DEV-1044 keeps the rest of Inventory usable when the stock summary cannot load', async () => {
+  mocks.stockValuation.mockRejectedValue(new Error('Synthetic read failure'));
+  await show();
+  expect(screen.getByText(/stock summary couldn’t load/)).toBeVisible();
+  expect(screen.getByRole('region', { name: 'Pharmacy inventory batches' })).toBeVisible();
+  expect(screen.queryByText('Value at cost')).not.toBeInTheDocument();
+});
+
+it('DEV-1044 keeps the loading and retry messages in shop language', async () => {
+  const { default: Loading } = await import('./loading');
+  const { default: ErrorState } = await import('./error');
+
+  const loading = render(<Loading />);
+  expect(screen.getByRole('status', { name: 'Loading pharmacy inventory' })).toBeVisible();
+  expect(screen.getByText('Loading stock levels, expiry dates, and tasks.')).toBeVisible();
+  loading.unmount();
+
+  const reset = vi.fn();
+  render(<ErrorState reset={reset} />);
+  expect(
+    screen.getByText('No stock was changed. Check your connection and try again.')
+  ).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(reset).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'click' }));
+});
+
+it('DEV-1044 renders the branch and stock table while the valuation is still pending', async () => {
+  let finish!: (value: unknown) => void;
+  mocks.stockValuation.mockReturnValue(
+    new Promise((resolve) => {
+      finish = resolve;
+    })
+  );
+  const page = PharmacyInventoryPage({ searchParams: Promise.resolve({ branch: branch.id }) });
+  let rendered = false;
+  void page.then(() => {
+    rendered = true;
+  });
+  const valuation = {
+    productCount: 26000,
+    businessTotal: false,
+    canSeeBusinessTotal: false,
+    money: null,
+  };
+  try {
+    await waitFor(() => expect(rendered).toBe(true));
+    render(await page);
+    expect(screen.getByRole('status', { name: 'Loading stock summary' })).toBeVisible();
+    expect(screen.getByRole('combobox', { name: 'Branch' })).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Pharmacy inventory batches' })).toBeVisible();
+    expect(screen.queryByText('26,000')).not.toBeInTheDocument();
+  } finally {
+    await act(async () => {
+      finish(valuation);
+      await page;
+    });
+  }
+  expect(await screen.findByText('26,000')).toBeVisible();
 });
 
 describe('P08 expired stock stays out of the sell order', () => {
@@ -1778,7 +1963,7 @@ describe('QA pack 08 inventory screen', () => {
   it('08.01 leaves the held line plain when nothing is recalled', async () => {
     await show();
     expect(stat('Available units').getByText('34')).toBeVisible();
-    expect(stat('Held units').getByText('Quarantine, damage, transit')).toBeVisible();
+    expect(stat('Held units').getByText('Set aside, damaged, or in transit')).toBeVisible();
   });
 
   describe('08.03 and 08.04 forms the role can never use', () => {
@@ -1792,12 +1977,14 @@ describe('QA pack 08 inventory screen', () => {
     it('shows one plain line instead of the write-off, count and transfer forms', async () => {
       await show();
       const line = 'You don’t have inventory access — ask an owner.';
-      expect(stockCard('Adjustments and write-off custody').getByText(line)).toBeVisible();
+      expect(stockCard('Stock corrections and write-offs').getByText(line)).toBeVisible();
       expect(screen.queryByRole('button', { name: 'Record write-off' })).not.toBeInTheDocument();
-      expect(stockCard('Physical count').getByText(line)).toBeVisible();
-      expect(screen.queryByRole('button', { name: 'Freeze count scope' })).not.toBeInTheDocument();
-      expect(stockCard('Inter-branch transfers').getByText(line)).toBeVisible();
-      expect(screen.queryByRole('button', { name: 'Allocate transfer' })).not.toBeInTheDocument();
+      expect(stockCard('Stock count').getByText(line)).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Save stock count' })).not.toBeInTheDocument();
+      expect(stockCard('Stock transfers between branches').getByText(line)).toBeVisible();
+      expect(
+        screen.queryByRole('button', { name: 'Set aside stock for transfer' })
+      ).not.toBeInTheDocument();
     });
 
     it('keeps the recall form for safety staff', async () => {
@@ -1841,8 +2028,10 @@ describe('QA pack 08 inventory screen', () => {
         })
       );
       await show();
-      const form = screen.getByRole('button', { name: 'Co-authorize variance' }).closest('form')!;
-      fireEvent.change(within(form).getByLabelText('Variance reason'), {
+      const form = screen
+        .getByRole('button', { name: 'Give the second approval' })
+        .closest('form')!;
+      fireEvent.change(within(form).getByLabelText('Reason for the difference'), {
         target: { value: 'Breakage' },
       });
       fireEvent.submit(form);
@@ -1872,7 +2061,9 @@ describe('QA pack 08 inventory screen', () => {
         { id: 'branch-far', name: 'Far', city: 'Lahore' },
       ]);
       await show();
-      const form = screen.getByRole('button', { name: 'Allocate transfer' }).closest('form')!;
+      const form = screen
+        .getByRole('button', { name: 'Set aside stock for transfer' })
+        .closest('form')!;
       fireEvent.change(within(form).getByLabelText('Units'), { target: { value: '2' } });
       fireEvent.submit(form);
       await waitFor(() => expect(mocks.redirect).toHaveBeenCalled());
@@ -1915,14 +2106,14 @@ describe('QA pack 08 inventory screen', () => {
       },
     ]);
     await show();
-    const card = stockCard('Physical count');
+    const card = stockCard('Stock count');
     expect(card.getByText(/counted by Ayesha Karim/)).toBeVisible();
     const rows = card.getAllByRole('listitem').map((row) => row.textContent);
     expect(rows[0]).toBe(
-      'Medicine A · batch B-100 · Rack · expected 34 · counted 32 · variance −2'
+      'Medicine A · batch B-100 · Rack · expected 34 · counted 32 · difference −2'
     );
-    expect(rows[1]).toContain('expected 10 · counted 13 · variance +3');
-    expect(rows[2]).toContain('expected 5 · counted 5 · variance 0');
+    expect(rows[1]).toContain('expected 10 · counted 13 · difference +3');
+    expect(rows[2]).toContain('expected 5 · counted 5 · difference 0');
   });
 
   describe('08.06 branch transfers switch', () => {
@@ -1940,19 +2131,21 @@ describe('QA pack 08 inventory screen', () => {
         pharmacyBranchTransfersEnabled: false,
       });
       await show();
-      const card = stockCard('Inter-branch transfers');
+      const card = stockCard('Stock transfers between branches');
       expect(
         card.getByText(
           'Branch transfers are switched off. Stock already in transit can still be received.'
         )
       ).toBeVisible();
-      expect(card.queryByRole('button', { name: 'Allocate transfer' })).not.toBeInTheDocument();
+      expect(
+        card.queryByRole('button', { name: 'Set aside stock for transfer' })
+      ).not.toBeInTheDocument();
     });
 
     it('shows the form when the owner has switched transfers on', async () => {
       twoBranches();
       await show();
-      expect(screen.getByRole('button', { name: 'Allocate transfer' })).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Set aside stock for transfer' })).toBeVisible();
     });
   });
 
@@ -1968,11 +2161,15 @@ describe('QA pack 08 inventory screen', () => {
   it('08.08 gives the count, write-off and transfer inputs a 44 px height', async () => {
     mocks.witnessOptions.mockResolvedValueOnce({ soloSelfWitness: true, witnesses: [] });
     await show();
-    const count = stockCard('Physical count');
-    for (const name of ['Variance threshold', 'Counted sealed packs', 'Counted loose units'])
+    const count = stockCard('Stock count');
+    for (const name of [
+      'Difference allowed (units)',
+      'Counted sealed packs',
+      'Counted loose units',
+    ])
       expect(count.getByLabelText(name)).toHaveClass('min-h-11');
-    const writeOff = stockCard('Adjustments and write-off custody');
-    for (const name of ['Units', 'Evidence reference', 'Reason'])
+    const writeOff = stockCard('Stock corrections and write-offs');
+    for (const name of ['Units', 'Proof of disposal', 'Reason'])
       expect(writeOff.getByLabelText(name)).toHaveClass('min-h-11');
     expect(stockCard('Locations').getByLabelText('Name')).toHaveClass('min-h-11');
   });
@@ -1991,7 +2188,7 @@ describe('QA pack 08 inventory screen', () => {
       },
     ]);
     await show();
-    expect(stockCard('Physical count').getByText(/08-Dec-2026/)).toBeVisible();
-    expect(stockCard('Physical count').queryByText(/07-Dec-2026/)).not.toBeInTheDocument();
+    expect(stockCard('Stock count').getByText(/08-Dec-2026/)).toBeVisible();
+    expect(stockCard('Stock count').queryByText(/07-Dec-2026/)).not.toBeInTheDocument();
   });
 });

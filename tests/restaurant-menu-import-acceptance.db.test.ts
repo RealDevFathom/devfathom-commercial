@@ -1206,7 +1206,7 @@ describeIfDatabase('WHA-194 menu import acceptance (real PostgreSQL)', () => {
   });
 
   it('gates the import surface on the restaurant-menu module entitlement', async () => {
-    expect(deps.moduleCatalog.moduleForProcedure('restaurantMenuImport.upload')).toBe(
+    expect(deps.moduleCatalog.moduleForProcedure('restaurantMenuImport.uploadLimits')).toBe(
       'restaurant-menu'
     );
     const view = await deps.entitlements.resolveOrganizationEntitlements(orgA, dbA);

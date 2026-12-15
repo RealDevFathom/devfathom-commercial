@@ -18,6 +18,7 @@ import type { SupportIdentity } from '@/lib/tenancy/support-session';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import {
   isSupportSessionActor,
+  SUPPORT_SESSION_CLINICAL_REFUSED_MESSAGE,
   SUPPORT_SESSION_REFUSED_MESSAGE,
   supportOperatorIdentity,
 } from '@/lib/tenancy/support-session-rule';
@@ -135,6 +136,11 @@ export type ProcedureMeta = {
    * mutation declare a decision.
    */
   supportSession?: 'refuse';
+  /**
+   * DEV-1071: `'clinical'` refuses with the clinical-decision message
+   * (`.meta(refuseSupportSessionClinical)`): a pharmacist's signature, refusal or override.
+   */
+  supportRefusal?: 'clinical';
 };
 
 const t = initTRPC
@@ -231,7 +237,11 @@ const mapDatabaseErrors = t.middleware(async ({ next }) => {
 const refuseSupportSessions = t.middleware(async ({ ctx, next, meta, path, type }) => {
   if (meta?.supportSession !== 'refuse' || !isSupportSessionActor(ctx)) return next();
   const operator = supportOperatorIdentity(ctx);
-  const error = new TRPCError({ code: 'FORBIDDEN', message: SUPPORT_SESSION_REFUSED_MESSAGE });
+  const clinical = meta.supportRefusal === 'clinical';
+  const error = new TRPCError({
+    code: 'FORBIDDEN',
+    message: clinical ? SUPPORT_SESSION_CLINICAL_REFUSED_MESSAGE : SUPPORT_SESSION_REFUSED_MESSAGE,
+  });
   const user = ctx.session?.user;
   await recordTrpcAudit({
     ctx: {
@@ -251,7 +261,9 @@ const refuseSupportSessions = t.middleware(async ({ ctx, next, meta, path, type 
       audit: {
         ...(ctx.audit.db ? { db: ctx.audit.db } : {}),
         detail: {
-          description: 'Refused: a support session may not create or change access.',
+          description: clinical
+            ? 'Refused: a support session may not make a pharmacist\u2019s clinical decision.'
+            : 'Refused: a support session may not create or change access.',
           metadata: { supportSessionRefused: true },
           // These requests carry passwords, PINs and keys, and nothing has validated or
           // redacted this one yet: the entry names the action and the operator only.
@@ -451,7 +463,7 @@ export function assertModuleLicensed(
   });
 }
 
-const requireLicensedModule = t.middleware(async ({ ctx, next, path }) => {
+function assertProcedureModuleLicensed(ctx: TRPCContext, path: string) {
   const moduleKey = moduleForProcedure(path);
   if (
     moduleKey &&
@@ -462,6 +474,10 @@ const requireLicensedModule = t.middleware(async ({ ctx, next, path }) => {
   ) {
     assertModuleLicensed(ctx, moduleKey);
   }
+}
+
+const requireLicensedModule = t.middleware(async ({ ctx, next, path }) => {
+  assertProcedureModuleLicensed(ctx, path);
   return next();
 });
 
@@ -524,6 +540,12 @@ async function assertCapabilities(
   // Either-of: no action allowed (an empty list allows nothing).
   if (mode === 'any') throw capabilityRefusal(actions[0] ?? 'admin:access', refusalMessage);
   return session;
+}
+
+/** Use the adminProcedure authorization for a server-rendered query affordance, without running or auditing the query. */
+export async function assertAdminQueryAccess(ctx: TRPCContext, path: string) {
+  await assertCapabilities(ctx, path, 'query', ['admin:access']);
+  assertProcedureModuleLicensed(ctx, path);
 }
 
 // Capability guard — the ABAC engine is the single decision point. The role is

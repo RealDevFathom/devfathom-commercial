@@ -52,6 +52,8 @@ const input = {
 let attempts: PharmacyCampaignDispatchAttempt[];
 let events: PharmacyCampaignDeliveryEvent[];
 let optedOut: boolean;
+let templateBody: string;
+let catalog: string[];
 let failPersist: boolean;
 let transaction: MarketingTransaction;
 let db: ScopedDb;
@@ -68,6 +70,8 @@ beforeEach(() => {
   attempts = [];
   events = [];
   optedOut = false;
+  templateBody = 'Store update. Reply STOP.';
+  catalog = [];
   failPersist = false;
   index = 0;
   policyRow = null;
@@ -109,9 +113,14 @@ beforeEach(() => {
         frequencyCap: { max: 1, windowDays: 7 },
       }),
     },
+    medicine: {
+      findMany: async () => catalog.map((productName) => ({ productName, brandName: null })),
+    },
+    medicineAlias: { findMany: async () => [] },
+    ingredient: { findMany: async () => [] },
     pharmacyMarketingTemplate: {
       findFirst: async () => ({
-        body: 'Store update. Reply STOP.',
+        body: templateBody,
         approvedByUserId: 'owner-a',
         approvedAt: now,
       }),
@@ -175,6 +184,17 @@ it('persists one attempt under double dispatch and replay', async () => {
   expect(attempts).toHaveLength(1);
   expect(events.map((e) => e.state)).toEqual(['PROVIDER_ACCEPTED', 'DELIVERED']);
   expect(history).toMatchObject({ mode: 'SANDBOX', accepted: 1, delivered: 1 });
+});
+it('blocks a captured campaign before reserving an attempt if the catalogue changed', async () => {
+  templateBody = 'Visit our store for Glo w-max. Reply STOP.';
+  catalog = ['Glowmax Cream 30g'];
+  await expect(dispatchSandboxCampaign(transaction, input, now)).rejects.toMatchObject({
+    subject: 'MARKETING_CAMPAIGN',
+    subjectId: 'campaign-a',
+    result: { outcome: 'BLOCK' },
+  });
+  expect(attempts).toHaveLength(0);
+  expect(events).toHaveLength(0);
 });
 it('auto-pauses dispatch while a WhatsApp account block is active, before any attempt', async () => {
   accountEvents = [

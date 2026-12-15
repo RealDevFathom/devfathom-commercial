@@ -292,7 +292,24 @@ const RECEIPT_LINE = {
   stockLocationId: 'loc_a',
 };
 
+const transferPlan = {
+  fromBranchId: 'branch_a',
+  toBranchId: 'branch_b',
+  destinationStockLocationId: 'loc_b',
+  medicineId: 'med_a',
+  windowDays: 14,
+  policy: {
+    shortageCoverDays: 3,
+    targetCoverDays: 7,
+    surplusReserveDays: 10,
+    minimumShelfLifeDays: 2,
+  },
+};
+
 const CALLS = {
+  suggestCentralTransfer: (c: Caller) => c.suggestCentralTransfer(transferPlan),
+  draftCentralTransfer: (c: Caller) =>
+    c.draftCentralTransfer({ ...transferPlan, fingerprint: 'a'.repeat(64) }),
   provisionMyPurchasePin: (c: Caller) =>
     c.provisionMyPurchasePin({ pin: '4821', currentPassword: 'current password' }),
   createSupplier: (c: Caller) => c.createSupplier({ name: 'Karachi Distributors' }),
@@ -564,6 +581,8 @@ const EXPECTED_CAPABILITIES: Record<ProcedureName, string[]> = {
   centralDemand: PROCUREMENT,
   reorderDrafts: PROCUREMENT,
   createCentralPurchaseOrder: PROCUREMENT,
+  suggestCentralTransfer: PROCUREMENT,
+  draftCentralTransfer: PROCUREMENT,
   allocateCentralReceipt: PROCUREMENT,
   lostDemandAdvice: PROCUREMENT,
   lostDemandTriggerSettings: PROCUREMENT,
@@ -607,6 +626,8 @@ const BRANCH_SCOPED: ProcedureName[] = [
   'reorderDrafts',
   // DEV-936: receiving and destination branches of central purchasing.
   'createCentralPurchaseOrder',
+  'draftCentralTransfer',
+  'suggestCentralTransfer',
   'allocateCentralReceipt',
 ];
 const ORDER_SCOPED: ProcedureName[] = [

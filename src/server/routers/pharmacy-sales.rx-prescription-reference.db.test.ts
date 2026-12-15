@@ -80,7 +80,7 @@ let disconnect: (() => Promise<void>) | null = null;
 let rx: Medicine;
 let otc: Medicine;
 let controlled: Medicine;
-const patients = { ayesha: '', bilal: '', controlled: '' };
+const patients = { ayesha: '', bilal: '', controlled: '', refusedControlled: '' };
 const savedAddress = '42 Synthetic Test Street';
 /** Prescription line ids. */
 const lines = {
@@ -96,6 +96,8 @@ const lines = {
   fullCompletion: '',
   concurrent: '',
   legacy: '',
+  controlledRefused: '',
+  controlledRace: '',
 };
 
 function context(db: ScopedDb, userId: string) {
@@ -177,6 +179,55 @@ async function expectRefused(
     api.counterCart({ branchId: ids.branch, saleId })
   );
   expect(cart.lines).toEqual([]);
+}
+
+let witnessed: Promise<{ staffProfileId: string; code: () => Promise<string> }> | null = null;
+/**
+ * The independent pharmacist (ids.reviewer) who witnesses a controlled line with a fresh code
+ * from their approval authenticator. Each code is single use per time step, so each witnessed
+ * line starts its step afresh.
+ */
+function controlledWitness() {
+  witnessed ??= (async () => {
+    const { generateTotpSecret } = await import('@/lib/totp');
+    const { encryptSecret } = await import('@/lib/secret-crypto');
+    const { hashOperatorCredential } = await import('@/lib/restaurant/operator-credentials');
+    const { fixtureTotp } = await import('../../../tests/e2e/fixtures/restaurant-platform-auth');
+    const secret = generateTotpSecret();
+    const staff = await withTenantDb(ids.org, async (db) => {
+      const staff = await db.restaurantStaffProfile.create({
+        data: { userId: ids.reviewer, displayName: 'Synthetic witness' },
+      });
+      await db.restaurantOperatorCredential.create({
+        data: {
+          staffProfileId: staff.id,
+          type: 'PIN',
+          credentialHash: await hashOperatorCredential('PIN', '4628'),
+        },
+      });
+      await db.approvalAuthenticator.create({
+        data: {
+          userId: ids.reviewer,
+          encryptedSecret: encryptSecret(secret),
+          enabledAt: new Date(),
+        },
+      });
+      return staff;
+    });
+    return {
+      staffProfileId: staff.id,
+      code: async () => {
+        await withTenantDb(ids.org, (db) =>
+          db.approvalAuthenticator.updateMany({
+            where: { userId: ids.reviewer },
+            data: { lastUsedStep: null },
+          })
+        );
+        return fixtureTotp(secret);
+      },
+    };
+  })();
+  return witnessed;
 }
 
 async function assertRuntimeRole() {
@@ -375,7 +426,7 @@ beforeAll(async () => {
     });
     rx = await medicineIn(tx, 'Amoxicillin 500mg', { rx: true }, 500);
     otc = await medicineIn(tx, 'Paracetamol 500mg', {}, 20);
-    controlled = await medicineIn(tx, 'Tramadol 50mg', { controlled: true }, 20);
+    controlled = await medicineIn(tx, 'Tramadol 50mg', { controlled: true }, 100);
     patients.ayesha = (
       await tx.pharmacyPatient.create({ data: { displayName: 'Ayesha Khan' } })
     ).id;
@@ -418,6 +469,34 @@ beforeAll(async () => {
       medicine: controlled,
       authorizedCanonicalUnits: 10,
     });
+    // DEV-1071: a second controlled patient whose prescription lines are refused in review.
+    const refusedPatient = await tx.pharmacyPatient.create({
+      data: {
+        displayName: 'Synthetic refused controlled patient',
+        address: savedAddress,
+        cnic: '00000-0000000-1',
+      },
+    });
+    patients.refusedControlled = refusedPatient.id;
+    await tx.patientConsent.create({
+      data: {
+        patientId: refusedPatient.id,
+        purpose: 'DISPENSING',
+        channel: 'IN_PERSON',
+        version: 1,
+        granted: true,
+        recordedByUserId: ids.pharmacist,
+      },
+    });
+    for (const name of ['controlledRefused', 'controlledRace'] as const)
+      lines[name] = await prescriptionLine(tx, ids.org, {
+        ...current,
+        patientId: refusedPatient.id,
+        prescriberId: prescriber.id,
+        medicine: controlled,
+        authorizedCanonicalUnits: 100,
+        authorizedRepeats: 10,
+      });
     const forAyesha = { patientId: patients.ayesha, prescriberId: prescriber.id };
     // One strip's worth with repeats to spare, so the second strip fails on quantity.
     lines.valid = await prescriptionLine(tx, ids.org, {
@@ -502,41 +581,17 @@ describeIfDatabase('prescription references on counter sale lines (#518)', () =>
   });
 
   it('records the saved address and its audited read after independent approval and binds substitution evidence to that controlled line', async () => {
-    const { generateTotpSecret } = await import('@/lib/totp');
-    const { encryptSecret } = await import('@/lib/secret-crypto');
-    const { hashOperatorCredential } = await import('@/lib/restaurant/operator-credentials');
-    const { fixtureTotp } = await import('../../../tests/e2e/fixtures/restaurant-platform-auth');
-    const secret = generateTotpSecret();
-    const staff = await withTenantDb(ids.org, async (db) => {
-      const staff = await db.restaurantStaffProfile.create({
-        data: { userId: ids.reviewer, displayName: 'Synthetic witness' },
-      });
-      await db.restaurantOperatorCredential.create({
-        data: {
-          staffProfileId: staff.id,
-          type: 'PIN',
-          credentialHash: await hashOperatorCredential('PIN', '4628'),
-        },
-      });
-      await db.approvalAuthenticator.create({
-        data: {
-          userId: ids.reviewer,
-          encryptedSecret: encryptSecret(secret),
-          enabledAt: new Date(),
-        },
-      });
-      return staff;
-    });
+    const witness = await controlledWitness();
     const saleId = await newSale(ids.pharmacist);
-    const result = await act(ids.pharmacist, (api) =>
+    const result = await act(ids.pharmacist, async (api) =>
       api.addLine(
         line(saleId, controlled, {
           controlledAuthorization: {
             patientId: patients.controlled,
             patientAddress: { useAddressOnFile: true },
             prescriptionLineId: lines.controlled,
-            staffProfileId: staff.id,
-            pin: fixtureTotp(secret),
+            staffProfileId: witness.staffProfileId,
+            pin: await witness.code(),
             emergency: false,
             rxSerialWritten: true,
           },
@@ -999,4 +1054,143 @@ describeIfDatabase('[DEF-10] counter API replay (DEV-874)', () => {
       });
     }
   );
+});
+
+describeIfDatabase('a refused controlled prescription line at the counter (DEV-1071)', () => {
+  const REFUSED_LINE =
+    'A pharmacist refused this prescription line. Another pharmacist must override the refusal, with a reason, before it can be sold.';
+
+  /** A witnessed controlled line of this prescription line on the bill. */
+  const addControlled = async (saleId: string, prescriptionLineId: string) => {
+    const witness = await controlledWitness();
+    const pin = await witness.code();
+    return act(ids.pharmacist, (api) =>
+      api.addLine(
+        line(saleId, controlled, {
+          controlledAuthorization: {
+            patientId: patients.refusedControlled,
+            patientAddress: { useAddressOnFile: true },
+            prescriptionLineId,
+            staffProfileId: witness.staffProfileId,
+            pin,
+            emergency: false,
+            rxSerialWritten: true,
+          },
+        })
+      )
+    ) as Promise<{ line?: { id: string }; blocked?: string }>;
+  };
+
+  /** A transaction of its own as the restricted runtime role, left open until the test ends it. */
+  async function openTransaction() {
+    const client = new pg.Client({ connectionString: databaseUrl });
+    await client.connect();
+    await client.query('BEGIN');
+    await client.query(
+      `SELECT set_config('app.current_organization_id', $1, true),
+              set_config('app.current_user_id', $2, true),
+              set_config('app.is_platform_admin', 'false', true)`,
+      [ids.org, ids.reviewer]
+    );
+    return client;
+  }
+
+  /** A pharmacist's refusal of the review, written in `client`'s transaction. */
+  const refuse = (client: pg.Client, reviewItemId: string) =>
+    client.query(
+      `INSERT INTO pharmacy_pharmacist_review_decisions
+         (id, "organizationId", "reviewItemId", kind, "actorUserId", reason)
+       VALUES ($1, $2, $3, 'REFUSE', $4, 'Not for this patient.')`,
+      [`raw_${key()}`, ids.org, reviewItemId, ids.reviewer]
+    );
+
+  /** Resolves once `count` other sessions of this database wait for a row lock. */
+  async function untilWaitingForLock(count: number) {
+    const probe = new pg.Client({ connectionString: databaseUrl });
+    await probe.connect();
+    try {
+      for (let attempt = 0; attempt < 200; attempt++) {
+        const { rows } = await probe.query<{ waiting: number }>(
+          `SELECT count(*)::int AS waiting FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'`
+        );
+        if (rows[0]!.waiting >= count) return;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      throw new Error(`fewer than ${count} sessions waited for a lock`);
+    } finally {
+      await probe.end();
+    }
+  }
+
+  const reviewOf = (saleLineId: string) =>
+    withTenantDb(ids.org, (db) =>
+      db.pharmacyPharmacistReviewItem.findFirstOrThrow({
+        where: { saleLineId },
+        select: { id: true },
+      })
+    );
+
+  it('refuses a witnessed controlled line of a prescription line refused on another bill', async () => {
+    const firstSale = await newSale(ids.pharmacist);
+    const first = await addControlled(firstSale, lines.controlledRefused);
+    const review = await reviewOf(first.line!.id);
+    const client = await openTransaction();
+    try {
+      await refuse(client, review.id);
+      await client.query('COMMIT');
+    } finally {
+      await client.end();
+    }
+    // The witness's signature at the counter cannot release the refused line on a new bill.
+    const saleId = await newSale(ids.pharmacist);
+    await expect(addControlled(saleId, lines.controlledRefused)).resolves.toEqual({
+      blocked: REFUSED_LINE,
+    });
+    await withTenantDb(ids.org, async (db) => {
+      expect(await db.pharmacySaleLine.count({ where: { saleId } })).toBe(0);
+      expect(
+        await db.prescriptionFill.count({ where: { prescriptionLineId: lines.controlledRefused } })
+      ).toBe(1);
+      expect(
+        await db.pharmacyControlledRegisterEntry.count({
+          where: { prescriptionLineId: lines.controlledRefused },
+        })
+      ).toBe(1);
+    });
+  });
+
+  it('takes the bill before the prescription line, so a controlled add and a decision never deadlock', async () => {
+    const saleId = await newSale(ids.pharmacist);
+    const first = await addControlled(saleId, lines.controlledRace);
+    const review = await reviewOf(first.line!.id);
+    // Something else holds the bill (as a concurrent decision on another of its lines does),
+    // so the controlled add waits for it.
+    const holder = await openTransaction();
+    const deciding = await openTransaction();
+    let add: Promise<{ line?: { id: string }; blocked?: string }> | null = null;
+    try {
+      await holder.query(`SELECT id FROM pharmacy_sales WHERE id = $1 FOR SHARE`, [saleId]);
+      add = addControlled(saleId, lines.controlledRace);
+      add.catch(() => undefined);
+      await untilWaitingForLock(1);
+      // A pharmacist refuses the bill's first line meanwhile: the decision takes the bill, then
+      // the prescription line.
+      const decision = refuse(deciding, review.id);
+      decision.catch(() => undefined);
+      await Promise.race([decision, untilWaitingForLock(2)]);
+      await holder.query('COMMIT');
+      await expect(decision).resolves.toMatchObject({ rowCount: 1 });
+      await deciding.query('COMMIT');
+      // The add completes after the refusal and is refused by it; nothing deadlocked.
+      const outcome = await add;
+      if (outcome.blocked) expect(outcome).toEqual({ blocked: REFUSED_LINE });
+      else expect(outcome.line?.id).toEqual(expect.any(String));
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      await deciding.query('ROLLBACK').catch(() => undefined);
+      await Promise.all([holder.end(), deciding.end()]);
+      await add?.catch(() => undefined);
+    }
+  });
 });

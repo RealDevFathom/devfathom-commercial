@@ -211,8 +211,9 @@ describe('DEV-829 inspection pack audit section is branch-scoped', () => {
     // Administrative functions (team, finance, auth, ...) never qualify.
     expect(query).toContain(`a."category" LIKE 'PHARMACY%'`);
     // Only events aimed at this branch or recorded against it; no unscoped rows.
+    // The one rollup exception must name this branch in its unassigned scope.
     expect(query).toMatch(
-      /AND \(\s*\(a\."targetType" = 'PharmacyBranch' AND a\."targetId" = \$3\)\s*OR a\."metadata"->>'branchId' = \$3\s*\)/
+      /AND \(\s*\(a\."targetType" = 'PharmacyBranch' AND a\."targetId" = \$3\)\s*OR a\."metadata"->>'branchId' = \$3\s*OR \(\s*a\."action" = 'pharmacy\.inventory\.admin_branch_exception'\s*AND a\."targetType" = 'PharmacyInventory'\s*AND a\."metadata"->>'scope' = 'all-admitted-branches'\s*AND a\."metadata"->'unassignedBranchIds' @> jsonb_build_array\(\$3::text\)\s*\)\s*\)/
     );
     expect(query).not.toMatch(/IS NULL/);
     expect(query).not.toMatch(/to_jsonb\(/);

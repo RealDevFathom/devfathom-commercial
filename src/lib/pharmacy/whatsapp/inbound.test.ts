@@ -216,7 +216,7 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe('handleInboundWhatsAppMessage consent gate', () => {
-  it.each(['band karo', 'unsubscribe'])(
+  it.each(['band karo', 'unsubscribe', 'رُک‌جاؤ', 'Band kar do!'])(
     'removes an eligible customer from marketing after a %s reply',
     async (keyword) => {
       knownCustomer(true);

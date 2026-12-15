@@ -7,11 +7,12 @@ function groupThousands(digits: string): string {
   return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 
-export function formatOrderMoney(minor: number, currency: string): string {
+export function formatOrderMoney(minor: number | bigint, currency: string): string {
   const negative = minor < 0;
-  const abs = Math.abs(Math.round(minor));
-  const whole = Math.floor(abs / 100);
-  const cents = String(abs % 100).padStart(2, '0');
+  const abs = typeof minor === 'bigint' ? (negative ? -minor : minor) : Math.abs(Math.round(minor));
+  const whole = typeof abs === 'bigint' ? abs / BigInt(100) : Math.floor(abs / 100);
+  const remainder = typeof abs === 'bigint' ? abs % BigInt(100) : abs % 100;
+  const cents = String(remainder).padStart(2, '0');
   return `${negative ? '-' : ''}${currency} ${groupThousands(String(whole))}.${cents}`;
 }
 

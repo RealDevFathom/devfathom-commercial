@@ -164,6 +164,8 @@ export async function verifyRefundPin(
     organizationId,
     approverUserId: actorId,
     credentialHash: credential?.credentialHash ?? null,
+    approvalPinMustChange: credential?.approvalPinMustChange ?? false,
+    deviceBound: credential?.deviceId != null,
     secret: pin,
     action: input.action ?? 'pharmacy.refund',
     requestedById: requester,

@@ -2,16 +2,15 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { ACTIVE_STATUSES } from '@/lib/abac';
 import { approvalAuthenticatorPartySelect } from '@/lib/approval-authenticator';
-import {
-  currentPasswordInput,
-  requirePasswordReauthentication,
-} from '@/lib/password-reauthentication';
+import { currentPasswordInput } from '@/lib/password-reauthentication';
 import {
   managesStaffPins,
   OwnPinError,
   pinResetDenial,
   readOwnPinState,
+  readPinResetParty,
   resetMemberPin,
+  requireMemberPinReset,
   setOwnPinWithPassword,
 } from '@/lib/pharmacy/own-pin';
 import { OWN_PIN_MAX_LENGTH } from '@/lib/pharmacy/own-pin-policy';
@@ -35,7 +34,6 @@ import { protectedProcedure, router, type TRPCContext } from '@/server/trpc';
  * who, for whom and when. All reads and writes are scoped to the session's organization.
  */
 
-const NOT_GRANTED = 'Only the owner or a manager who manages staff can reset a PIN.';
 const SUPPORT_REFUSED = 'A support session cannot set or reset a PIN.';
 
 function actor(ctx: TRPCContext): { organizationId: string; userId: string } {
@@ -48,13 +46,6 @@ function actor(ctx: TRPCContext): { organizationId: string; userId: string } {
 
 function supportSession(ctx: TRPCContext): boolean {
   return Boolean(ctx.support || ctx.session?.user?.isSupportSession);
-}
-
-async function liveParty(db: ScopedDb, organizationId: string, userId: string) {
-  return db.user.findFirst({
-    where: { id: userId, organizationId },
-    select: { ...approvalAuthenticatorPartySelect(), department: true },
-  });
 }
 
 function mapPinError(error: unknown): never {
@@ -77,10 +68,11 @@ export const pharmacyPinRouter = router({
     const support = supportSession(ctx);
     const [pin, party] = await Promise.all([
       readOwnPinState(ctx.db, organizationId, userId),
-      liveParty(ctx.db, organizationId, userId),
+      readPinResetParty(ctx.db, organizationId, userId),
     ]);
     return {
       ...pin,
+      state: pin.mustChange ? ('MUST_CHANGE' as const) : pin.state,
       supportSession: support,
       canResetOthers: !support && !!party && (await managesStaffPins(ctx.db, party)),
     };
@@ -133,7 +125,7 @@ export const pharmacyPinRouter = router({
   /** Members whose PIN the caller may reset, with whether each has one. Never the PIN. */
   members: protectedProcedure.input(z.void()).query(async ({ ctx }) => {
     const { organizationId, userId } = actor(ctx);
-    const party = await liveParty(ctx.db, organizationId, userId);
+    const party = await readPinResetParty(ctx.db, organizationId, userId);
     if (supportSession(ctx) || !party || !(await managesStaffPins(ctx.db, party)))
       throw new TRPCError({
         code: 'FORBIDDEN',
@@ -182,33 +174,41 @@ export const pharmacyPinRouter = router({
       annotateAudit(ctx, { skipInput: true, targetType: 'User', targetId: input.userId });
       const { organizationId, userId } = actor(ctx);
       if (supportSession(ctx)) throw new TRPCError({ code: 'FORBIDDEN', message: SUPPORT_REFUSED });
-      await requirePasswordReauthentication(ctx.db, {
+      await requireMemberPinReset(ctx.db, {
         organizationId,
-        userId,
-        password: input.currentPassword,
-        purpose: 'pharmacy-pin',
+        scope: 'approval',
+        actorId: userId,
+        targetId: input.userId,
+        currentPassword: input.currentPassword,
       });
-      // The caller's grant comes first, so a caller without it cannot tell an absent member
-      // from an existing one.
-      const party = await liveParty(ctx.db, organizationId, userId);
-      if (!party || !(await managesStaffPins(ctx.db, party)))
-        throw new TRPCError({ code: 'FORBIDDEN', message: NOT_GRANTED });
-      const target = await liveParty(ctx.db, organizationId, input.userId);
-      if (!target) throw new TRPCError({ code: 'NOT_FOUND', message: 'Staff member not found.' });
-      const denial = await pinResetDenial(ctx.db, party, target, organizationId);
-      if (denial) throw new TRPCError({ code: 'FORBIDDEN', message: denial });
-      const revoked = await ctx.db.$transaction((tx) =>
-        resetMemberPin(tx as unknown as ScopedDb, { organizationId, userId: target.id })
-      );
-      if (revoked === 0)
-        throw new TRPCError({ code: 'BAD_REQUEST', message: 'This person has no PIN to reset.' });
+      const revoked = await ctx.db.$transaction(async (tx) => {
+        const count = await resetMemberPin(tx as unknown as ScopedDb, {
+          organizationId,
+          userId: input.userId,
+        });
+        if (!count)
+          throw new TRPCError({ code: 'BAD_REQUEST', message: 'This person has no PIN to reset.' });
+        await tx.notification.create({
+          data: {
+            organizationId,
+            userId: input.userId,
+            type: 'approval_pin_reset',
+            title: 'Your approval PIN was reset',
+            message:
+              'A staff manager reset your PIN. Open Your PIN in Settings and use your password to set a new one.',
+            entityType: 'User',
+            entityId: userId,
+          },
+        });
+        return count;
+      });
       annotateAudit(ctx, {
         skipInput: true,
         operation: 'UPDATE',
         targetType: 'User',
-        targetId: target.id,
+        targetId: input.userId,
         description: "Reset a staff member's PIN",
-        metadata: { pinAction: 'reset', forUserId: target.id, byUserId: userId, revoked },
+        metadata: { pinAction: 'reset', forUserId: input.userId, byUserId: userId, revoked },
       });
       return { reset: true };
     }),

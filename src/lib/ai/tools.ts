@@ -173,7 +173,7 @@ function selectDomains(hint: string): Set<Domain> {
  */
 export function buildAssistantTools(
   ctx: AssistantContext,
-  opts: { hint?: string; ledger?: ActionLedgerContext } = {}
+  opts: { hint?: string; ledger?: ActionLedgerContext; req?: Request } = {}
 ): ToolSet {
   const hint = (opts.hint ?? '').trim();
   if (hint && UNSUPPORTED_TOOL_INTENT.test(hint)) return {};
@@ -201,7 +201,7 @@ export function buildAssistantTools(
   const perDomain: Record<Domain, ToolSet> = {
     insights: insightsEnabled ? buildInsightsTools(h) : {},
     people: granted('hr') ? buildPeopleTools(h) : {},
-    resignations: granted('hr') ? buildResignationsTools(h) : {},
+    resignations: granted('hr') ? buildResignationsTools(h, opts.req) : {},
     projects: agency && granted('projects') ? buildProjectsTools(h) : {},
     // Tasks belong to projects in the existing catalog, not a shared task module.
     tasks: agency && granted('projects') ? buildTasksTools(h) : {},

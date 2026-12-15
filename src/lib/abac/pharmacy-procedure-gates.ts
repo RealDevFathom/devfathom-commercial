@@ -248,8 +248,11 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['dispense-prescriptions/sign-own-line-alone'],
   },
   'pharmacyDispensing.decideReview': {
-    gate: "capabilityProcedure('pharmacy:dispense') + rxReviewSignerDenial (active, branch reach of the sale's branch: assigned, owner or all-branches holder)",
-    lines: ['dispense-prescriptions/check-query-refuse-sign'],
+    gate: "capabilityProcedure('pharmacy:dispense') + rxReviewSignerDenial (active, branch reach of the sale's branch: assigned, owner or all-branches holder); overriding a refusal also needs pharmacy:safety, a reason, and someone who did not open, ring up or complete any refused bill of the line or refuse it since its last override; no support session",
+    lines: [
+      'dispense-prescriptions/check-query-refuse-sign',
+      'controlled-medicines/override-refused-prescription-line',
+    ],
   },
   'pharmacyDispensing.enqueueReview': {
     gate: "capabilityProcedure('pharmacy:dispense') + sale-line branch check",
@@ -268,7 +271,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['dispense-prescriptions/check-query-refuse-sign'],
   },
   'pharmacyDispensing.selfSignReview': {
-    gate: "capabilityProcedure('pharmacy:dispense') + solo rule (assertRxSelfSignAllowed) + own fresh approval code",
+    gate: "capabilityProcedure('pharmacy:dispense') + solo rule (assertRxSelfSignAllowed) + own fresh approval code; no support session",
     lines: ['dispense-prescriptions/sign-own-line-alone'],
   },
   'pharmacyDispensing.substitutionWorkspace': {
@@ -624,7 +627,7 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['manage-stock/work-stock-alerts', 'manage-stock/workspace-administrator-reach-stock'],
   },
   'pharmacyInventory.nearExpiryBoard': {
-    gate: 'expiryQuarantine -> pharmacy:inventory OR pharmacy:safety (assigned branch / admin exception); value at risk only with reports:financial (null otherwise)',
+    gate: 'expiryQuarantine -> pharmacy:inventory OR pharmacy:safety (assigned branch / admin exception); value at risk only with pharmacy-finance and reports:financial (null otherwise)',
     lines: [
       'manage-stock/workspace-administrator-reach-stock',
       'financial-reports/see-stock-cost-value',
@@ -757,6 +760,14 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
   'pharmacyInventory.temperatureZoneStatuses': {
     gate: 'expiryQuarantine -> pharmacy:inventory OR pharmacy:safety (assigned branch / admin exception); the inventory page reads it',
     lines: ['manage-stock/workspace-administrator-reach-stock'],
+  },
+  'pharmacyInventory.stockValuation': {
+    gate: 'expiryQuarantine -> pharmacy:inventory OR pharmacy:safety in admitted branches; business rollup only with all-branch reach; money only with pharmacy-finance and either reports:financial or existing pharmacy finance:read',
+    lines: [
+      'manage-stock/workspace-administrator-reach-stock',
+      'financial-reports/see-stock-cost-value',
+      'read-finance-accounts/view-accounts',
+    ],
   },
   'pharmacyInventory.transfer': {
     gate: 'inventoryControl -> pharmacy:inventory (assigned branch / admin exception); moves a lot between two locations in one branch',
@@ -1616,6 +1627,14 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
   },
   'pharmacyPurchasing.allocateCentralReceipt': {
     gate: 'meta PROCUREMENT -> pharmacy:procurement; lib requireOrganizationPurchaser: owner or organization-wide central purchasing grant',
+    lines: ['receive-stock/central-purchasing'],
+  },
+  'pharmacyPurchasing.draftCentralTransfer': {
+    gate: 'meta PROCUREMENT -> pharmacy:procurement; both assigned branches + lib requireOrganizationPurchaser: owner or organization-wide central purchasing grant',
+    lines: ['receive-stock/central-purchasing'],
+  },
+  'pharmacyPurchasing.suggestCentralTransfer': {
+    gate: 'meta PROCUREMENT -> pharmacy:procurement; both assigned branches + lib requireOrganizationPurchaser: owner or organization-wide central purchasing grant',
     lines: ['receive-stock/central-purchasing'],
   },
   'pharmacyPurchasing.allocateSupplierCredit': {

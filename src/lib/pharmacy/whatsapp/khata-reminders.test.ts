@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import urduDraft from '../../../../docs/pharmacy/templates/khata-reminder-ur.draft.json';
+import { lintWhatsAppMessage } from './compliance-linter';
+
 type LogRow = { id: string; organizationId: string; dedupeKey: string; [key: string]: unknown };
 
 const store = vi.hoisted(() => ({
@@ -568,6 +571,34 @@ describe('processDueWhatsAppKhataReminders', () => {
     });
   });
 
+  it('keeps the Urdu review draft compatible with the reminder job without enabling it', async () => {
+    expect(readWhatsAppConfig({}).khataTemplates.ur).toBeNull();
+    expect(urduDraft).toMatchObject({ status: 'DRAFT', category: 'UTILITY', language: 'ur' });
+    const config = readWhatsAppConfig({
+      PHARMACY_WHATSAPP_ORGANIZATION_ID: 'org_a',
+      PHARMACY_WHATSAPP_PHONE_NUMBER_ID: 'sandbox-owner',
+      PHARMACY_WHATSAPP_TEMPLATE_KHATA_REMINDER_UR: 'mock_review_only',
+      PHARMACY_WHATSAPP_TEMPLATE_KHATA_REMINDER_UR_PARAMETERS: urduDraft.parameters.join(','),
+    });
+    store.accounts = [{ ...account(), overdueMinor: 12_000 }];
+    store.customers = [customer(true, 'ur')];
+    store.consents = [{ patientId: 'patient-1', granted: true, revokedAt: null }];
+    const provider = new MockWhatsAppProvider(config);
+    await processDueWhatsAppKhataReminders({ now: NOW, config, provider });
+    expect(provider.calls).toHaveLength(1);
+    expect(provider.calls[0]).toMatchObject({
+      language: urduDraft.language,
+      templateName: 'mock_review_only',
+      parameters: ['Khan household', '120.00'],
+    });
+    expect(urduDraft.body.match(/\{\{\d+\}\}/g)).toEqual(['{{1}}', '{{2}}']);
+    expect(urduDraft.body).toContain('{{1}} کے کھاتے میں {{2}} روپے واجب الادا ہیں');
+    expect(urduDraft.body).toContain('STOP');
+    expect(lintWhatsAppMessage({ purpose: 'UTILITY', template: urduDraft.body }).outcome).toBe(
+      'PASS'
+    );
+  });
+
   it('accepts an Urdu-only template with an explicit parameter contract', async () => {
     const urduConfig = readWhatsAppConfig({
       PHARMACY_WHATSAPP_ORGANIZATION_ID: 'org_a',
@@ -797,7 +828,7 @@ describe('DEV-29 send-time variable compliance re-check', () => {
       targetId: 'family-1',
       outcome: 'FAILURE',
       metadata: {
-        linterVersion: 'wa-compliance-lint-v1',
+        linterVersion: 'wa-compliance-lint-v2',
         outcome: 'BLOCK',
         reasons: [expect.objectContaining({ source: 'VARIABLE', index: 0, outcome: 'BLOCK' })],
       },
