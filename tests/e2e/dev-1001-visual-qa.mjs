@@ -736,8 +736,27 @@ async function prepareScreen(page, screen) {
     await page.getByRole('combobox').first().waitFor();
     await page.getByRole('combobox').first().scrollIntoViewIfNeeded();
   }
-  if (screen === 'workspace-hr')
+  if (screen === 'workspace-hr') {
+    if (phase === 'after') {
+      // The final tab wraps onto a second row at 375px. It must fit before focus can scroll it.
+      const list = page.getByRole('tablist');
+      const lastTab = list.getByRole('tab', { name: 'Resignations', exact: true });
+      assert.ok(
+        await list.evaluate(
+          (tabs) =>
+            tabs.scrollWidth <= tabs.parentElement.clientWidth + 1 &&
+            tabs.scrollHeight <= tabs.clientHeight + 1
+        ),
+        'HR tabs must fit the panel without clipping the second row.'
+      );
+      await list.getByRole('tab', { name: 'Calendar', exact: true }).focus();
+      await page.keyboard.press('ArrowRight');
+      assert.ok(await lastTab.evaluate((tab) => tab === document.activeElement));
+      await page.keyboard.press('Enter');
+      await page.getByRole('tab', { name: 'Resignations', selected: true }).waitFor();
+    }
     await page.getByRole('tab', { name: 'Balances', exact: true }).click();
+  }
   if (screen === 'workspace-reviews')
     await page.getByRole('button', { name: /November review cycle/ }).click();
   if (screen === 'workspace-email')
