@@ -79,6 +79,18 @@ describe('G9d winBackPreview procedure', () => {
     ]);
   });
 
+  it.each([1, 3, 6, 12])(
+    'passes an explicit %i month projection to the scoped reader',
+    async (projectionMonths) => {
+      await caller().winBackPreview({ branchId: 'branch_1', projectionMonths });
+      expect(mocks.read).toHaveBeenCalledTimes(1);
+      expect(mocks.read.mock.calls[0].slice(1)).toEqual([
+        'org_1',
+        { branchId: 'branch_1', page: 1, projectionMonths, timeZone: 'Asia/Karachi' },
+      ]);
+    }
+  );
+
   it('lists only branches of the caller organisation: a branch of another organisation gets nothing', async () => {
     // The branch lookup is organisation-scoped; a foreign branch id is simply absent from it.
     await expect(
@@ -109,13 +121,18 @@ describe('G9d winBackPreview procedure', () => {
     expect(mocks.read).not.toHaveBeenCalled();
   });
 
-  it('refuses operational-report access without financial reports', async () => {
-    mocks.can.mockImplementation(async (_subject, action) => action === 'reports:operational');
-    await expect(caller().winBackPreview({ branchId: 'branch_1', page: 1 })).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-    });
-    expect(mocks.read).not.toHaveBeenCalled();
-  });
+  it.each([{}, { projectionMonths: 12 }])(
+    'refuses operational-report access without financial reports %j',
+    async (projection) => {
+      mocks.can.mockImplementation(async (_subject, action) => action === 'reports:operational');
+      await expect(
+        caller().winBackPreview({ branchId: 'branch_1', page: 1, ...projection })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+      expect(mocks.read).not.toHaveBeenCalled();
+    }
+  );
 
   it('refuses a non-administrator role', async () => {
     await expect(
@@ -137,6 +154,10 @@ describe('G9d winBackPreview procedure', () => {
     { branchId: 'branch_1', page: 1.5 },
     { branchId: '', page: 1 },
     { branchId: 'branch_1', page: 1, extra: true },
+    ...[0, 2, 13, 1.5, '3', null].map((projectionMonths) => ({
+      branchId: 'branch_1',
+      projectionMonths,
+    })),
   ])('rejects invalid input %j', async (input) => {
     await expect(caller().winBackPreview(input as never)).rejects.toMatchObject({
       code: 'BAD_REQUEST',

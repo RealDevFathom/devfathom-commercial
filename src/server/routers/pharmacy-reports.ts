@@ -639,6 +639,11 @@ export const pharmacyReportsRouter = router({
         .object({
           branchId: z.string().trim().min(1).max(128),
           page: z.number().int().min(1).max(100_000).default(1),
+          projectionMonths: z
+            .number()
+            .int()
+            .refine((months) => [1, 3, 6, 12].includes(months))
+            .optional(),
         })
         .strict()
     )
@@ -648,6 +653,7 @@ export const pharmacyReportsRouter = router({
       return readWinBackPreview(ctx.db, ctx.entitlements.organizationId, {
         branchId: input.branchId,
         page: input.page,
+        ...(input.projectionMonths !== undefined && { projectionMonths: input.projectionMonths }),
         timeZone: ctx.organization?.timezone,
       });
     }),

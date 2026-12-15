@@ -9,8 +9,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const actor = vi.hoisted(() => ({ id: 'user_1', role: 'ADMIN' }));
 const signalStaff = vi.hoisted(() => ({ userId: 'cashier_1' as string | undefined }));
 const reportModules = vi.hoisted(() => ({ enabled: ['pharmacy-reports'] }));
-const winBackPreview = vi.fn(async (input: { branchId: string; page: number }) => ({
+type WinBackInput = { branchId: string; page: number; projectionMonths?: number };
+const winBackPreview = vi.fn(async (input: WinBackInput) => ({
   branchId: input.branchId,
+  projectionMonths: input.projectionMonths ?? 3,
   pageSize: 50,
   page: input.page,
   pageCount: 3,
@@ -31,6 +33,8 @@ const winBackPreview = vi.fn(async (input: { branchId: string; page: number }) =
       includesOffer: true,
       churnScore: 80,
       observedValueMinor: 250_000,
+      estimatedClvMinor: input.projectionMonths === 6 ? 375_000 : 312_500,
+      clvIsEstimate: true,
     },
   ],
 }));
@@ -279,8 +283,58 @@ describe('pharmacy report catalog filters', () => {
     expect(screen.getByText('Page 2 of 3 · 50 per page')).toBeVisible();
     // The narrow-width card and the wide-width table each show the amount.
     expect(screen.getAllByText('PKR 2,500.00')).toHaveLength(2);
+    expect(screen.getAllByText('PKR 3,125.00')).toHaveLength(2);
+    expect(screen.getByRole('link', { name: '3 months' })).toHaveAttribute('aria-current', 'true');
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
+
+  it('preserves the branch, dates, page and selected win-back projection in read-only links', async () => {
+    winBackPreview.mockClear();
+    const scope = {
+      section: 'win-back-preview',
+      branch: 'b1',
+      from: '2026-09-01',
+      to: '2026-09-04',
+      projectionMonths: '6',
+    };
+    const query = { ...scope, page: '2' };
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve(query) }));
+    expect(winBackPreview).toHaveBeenCalledWith({ branchId: 'b1', page: 2, projectionMonths: 6 });
+    expect(screen.getAllByText('PKR 3,750.00')).toHaveLength(2);
+    expect(screen.getByRole('link', { name: '6 months' })).toHaveAttribute('aria-current', 'true');
+    const params = (name: string) =>
+      Object.fromEntries(
+        new URL((screen.getByRole('link', { name }) as HTMLAnchorElement).href).searchParams
+      );
+    expect(params('1 month')).toEqual({ ...query, projectionMonths: '1' });
+    expect(params('12 months')).toEqual({ ...query, projectionMonths: '12' });
+    expect(params('Next page')).toEqual({ ...query, page: '3' });
+    expect(params('Previous page')).toEqual(scope);
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it.each(
+    ['', '03', '2', '3.0', '1e0', ['1', '3']].map((projectionMonths) => ({ projectionMonths }))
+  )(
+    'refuses a malformed or repeated win-back projection %j before reading customer rows',
+    async ({ projectionMonths }) => {
+      winBackPreview.mockClear();
+      render(
+        await PharmacyReportsPage({
+          searchParams: Promise.resolve({
+            section: 'win-back-preview',
+            branch: 'b1',
+            projectionMonths,
+          }),
+        })
+      );
+      expect(winBackPreview).not.toHaveBeenCalled();
+      expect(screen.getByText(/Invalid projection period/)).toBeVisible();
+      expect(screen.getByRole('link', { name: 'Main' }).getAttribute('href')).not.toContain(
+        'projectionMonths'
+      );
+    }
+  );
 
   it.each([{ branch: ['b1', 'b2'] }, { branch: 'foreign' }])(
     'does not read a win-back preview for %j',

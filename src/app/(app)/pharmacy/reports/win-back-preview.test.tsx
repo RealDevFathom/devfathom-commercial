@@ -29,12 +29,15 @@ const makeItems = (count: number, offset = 0): WinBackPreview['items'] =>
       includesOffer: !refill,
       churnScore: 80,
       observedValueMinor: n === 0 ? 1_234_567 : 5_000,
+      estimatedClvMinor: n === 0 ? 1_543_209 : 6_250,
+      clvIsEstimate: true,
     } as const;
   });
 
 // 120 would be contacted: 20 refill reminders (every sixth customer) and 100 offers.
 const preview: WinBackPreview = {
   branchId: 'east',
+  projectionMonths: 3,
   pageSize: 50,
   page: 1,
   pageCount: 3,
@@ -54,7 +57,9 @@ const base = {
   money: (minor: number | null) =>
     minor == null ? '—' : `PKR ${formatMinor(minor).replace(/\B(?=(\d{3})+\.)/g, ',')}`,
   backHref: '/pharmacy/reports?branch=east',
-  pageHref: (page: number) => `/pharmacy/reports?section=win-back-preview&page=${page}`,
+  pageHref: (page: number, months?: number) =>
+    `/pharmacy/reports?section=win-back-preview&page=${page}` +
+    (months === undefined ? '' : `&projectionMonths=${months}`),
   choiceHref: (id: string) => `/pharmacy/reports?branch=${id}&section=win-back-preview`,
   notice: 'Choose an available branch to preview.',
   choices: [{ id: 'east', name: 'East' }],
@@ -88,6 +93,46 @@ it('formats money like the other Reports sections', () => {
   const div = render({ preview, branchName: 'East' });
   expect(div.textContent).toContain('PKR 12,345.67');
   expect(div.textContent).not.toContain('12345.67');
+});
+
+it('separates actual spend from the selected lifetime value estimate in cards and the table', () => {
+  const div = render({ preview, branchName: 'East' });
+  expect(div.textContent).toContain('Estimated customer lifetime value');
+  expect(div.textContent).toContain('current monthly average');
+  expect(div.textContent).toContain('Future income is not guaranteed');
+  const links = [...div.querySelectorAll('nav[aria-label="Projection period"] a')];
+  expect(links.map((link) => link.textContent)).toEqual([
+    '1 month',
+    '3 months',
+    '6 months',
+    '12 months',
+  ]);
+  expect(links.filter((link) => link.hasAttribute('aria-current'))).toEqual([links[1]]);
+  expect(div.querySelector('li dl')?.textContent).toContain('Spent, 12 monthsPKR 12,345.67');
+  expect(div.querySelector('li dl')?.textContent).toContain(
+    'Estimated lifetime valuePKR 15,432.09'
+  );
+  expect(div.querySelector('thead th:last-child')?.textContent).toBe('Estimated lifetime value');
+  expect(div.querySelector('tbody tr td:nth-last-child(2)')?.textContent).toBe('PKR 12,345.67');
+  expect(div.querySelector('tbody tr td:last-child')?.textContent).toBe('PKR 15,432.09');
+});
+
+it('keeps an available spend visible when the estimate is unavailable', () => {
+  const div = render({
+    preview: {
+      ...preview,
+      items: [
+        { ...preview.items[0]!, estimatedClvMinor: null },
+        { ...preview.items[1]!, observedValueMinor: null, estimatedClvMinor: null },
+      ],
+    },
+  });
+  for (const selector of ['li dl', 'tbody tr']) {
+    const [first, second] = div.querySelectorAll(selector);
+    expect(first?.textContent).toContain('PKR 12,345.67');
+    expect(first?.textContent).toContain('Unavailable');
+    expect(second?.textContent?.match(/Unavailable/g)).toHaveLength(2);
+  }
 });
 
 it('stacks each customer as a card on narrow widths with the full message text', () => {

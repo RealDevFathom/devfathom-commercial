@@ -16,6 +16,7 @@ import {
   validateNonDrugOffer,
   type ReviewedNonDrugOffer,
   type RfmCustomerFacts,
+  type RfmCustomerResult,
   type RfmSegment,
   type RfmWinBackConfig,
 } from './rfm-winback';
@@ -25,12 +26,12 @@ export const WINBACK_PREVIEW_PAGE_SIZE = 50;
 
 /**
  * DEFAULTS, not policy. Recency, frequency and monetary cut-offs come from the existing churn
- * scoring policy; only the two values it does not carry are named here.
+ * scoring policy. The projection horizon changes only the displayed estimate.
  */
 export const WINBACK_PREVIEW_DEFAULTS = {
   /** Default: contact customers whose churn score is at least 60 out of 100. */
   winBackChurnScore: 0.6,
-  /** Default: project observed sales over three further periods (shown to nobody, estimate only). */
+  /** Default: project observed sales over three further months. */
   clvProjectionPeriods: 3,
   /** The churn window in 30-day periods; the observed sales cover this many. */
   observedPeriods: Math.round(CHURN_SCORING_POLICY.windowDays / 30),
@@ -67,11 +68,15 @@ export type WinBackPreviewItem = {
   includesOffer: boolean;
   churnScore: number;
   /** Completed-receipt tendered value in the churn window, integer paisa. */
-  observedValueMinor: number;
+  observedValueMinor: number | null;
+  /** Observed spend plus the projection, or null when it cannot be represented exactly. */
+  estimatedClvMinor: number | null;
+  clvIsEstimate: true;
 };
 
 export type WinBackPreview = {
   branchId: string;
+  projectionMonths: number;
   pageSize: number;
   page: number;
   pageCount: number;
@@ -209,7 +214,9 @@ export function buildWinBackList(
   });
 }
 
-function rfmConfig(): RfmWinBackConfig {
+function rfmConfig(
+  clvProjectionPeriods: number = WINBACK_PREVIEW_DEFAULTS.clvProjectionPeriods
+): RfmWinBackConfig {
   return {
     recencyDays: CHURN_SCORING_POLICY.recencyDays as unknown as RfmWinBackConfig['recencyDays'],
     frequencyReceipts:
@@ -217,9 +224,17 @@ function rfmConfig(): RfmWinBackConfig {
     monetaryMinor:
       CHURN_SCORING_POLICY.monetaryMinor as unknown as RfmWinBackConfig['monetaryMinor'],
     winBackChurnScore: WINBACK_PREVIEW_DEFAULTS.winBackChurnScore,
-    clvProjectionPeriods: WINBACK_PREVIEW_DEFAULTS.clvProjectionPeriods,
+    clvProjectionPeriods,
   };
 }
+
+type WinBackPreviewInput = {
+  branchId: string;
+  page: number;
+  projectionMonths?: number;
+  now?: Date;
+  timeZone?: string | null;
+};
 
 /**
  * Read-only win-back preview for one branch. Reads only; creates no message row and calls no
@@ -228,7 +243,7 @@ function rfmConfig(): RfmWinBackConfig {
 export async function readWinBackPreview(
   db: ScopedDb,
   organizationId: string,
-  input: { branchId: string; page: number; now?: Date; timeZone?: string | null }
+  input: WinBackPreviewInput
 ): Promise<WinBackPreview> {
   // Refill subscriptions are branch-owned: their row security admits only the bound branch.
   // Bind the already-authorized branch for this read, then put back whatever was bound before.
@@ -337,10 +352,10 @@ function eligibleSql(
 async function readBoundWinBackPreview(
   db: ScopedDb,
   organizationId: string,
-  input: { branchId: string; page: number; now?: Date; timeZone?: string | null }
+  input: WinBackPreviewInput
 ): Promise<WinBackPreview> {
   const now = input.now ?? new Date();
-  const config = rfmConfig();
+  const config = rfmConfig(input.projectionMonths);
   // Segment counts cover every scored customer, so this narrow scan (no joins, no consent, no
   // message text) stays in memory; the candidate work below is paged in the database.
   const churnRows: ChurnRow[] = await db.pharmacyCustomerChurnScore.findMany({
@@ -373,10 +388,10 @@ async function readBoundWinBackPreview(
   const segmentCounts = Object.fromEntries(
     WINBACK_RFM_SEGMENTS.map((segment) => [segment, 0])
   ) as Record<RfmSegment, number>;
-  const segmentOf = new Map<string, RfmSegment>();
+  const resultById = new Map<string, RfmCustomerResult>();
   for (const result of segments) {
     segmentCounts[result.segment] += 1;
-    segmentOf.set(result.customerId, result.segment);
+    resultById.set(result.customerId, result);
   }
 
   const templates = await db.pharmacyMarketingTemplate.findMany({
@@ -535,22 +550,26 @@ async function readBoundWinBackPreview(
   const inputById = new Map(inputs.map((entry) => [entry.customerId, entry]));
   const items: WinBackPreviewItem[] = pageActions.map((action) => {
     const entry = inputById.get(action.customerId)!;
+    const result = resultById.get(action.customerId)!;
     const last = lastPurchase.get(action.customerId);
     return {
       customerId: action.customerId,
       displayName: entry.displayName,
-      segment: segmentOf.get(action.customerId)!,
+      segment: result.segment,
       lastPurchaseDate: last ? pharmacyCalendarDay(input.timeZone, last) : null,
       kind: action.kind,
       text: action.text,
       includesOffer: action.includesOffer,
       churnScore: entry.churn.score,
-      observedValueMinor: Number(entry.churn.monetaryMinor),
+      observedValueMinor: result.observedValueMinor,
+      estimatedClvMinor: result.estimatedClvMinor,
+      clvIsEstimate: result.clvIsEstimate,
     };
   });
 
   return {
     branchId: input.branchId,
+    projectionMonths: config.clvProjectionPeriods,
     pageSize: WINBACK_PREVIEW_PAGE_SIZE,
     page,
     pageCount,
