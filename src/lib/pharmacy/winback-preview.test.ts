@@ -188,6 +188,12 @@ function readOnlyDb(options: {
   templates: Record<string, unknown>[];
   catalog?: Record<string, unknown>[];
   drugCustomerIds?: string[];
+  subscriptions?: {
+    customerId: string;
+    medicineId: string;
+    nextDueAt: Date;
+    reminderLeadDays: number;
+  }[];
   /** What the database pager returns, already filtered and ordered: (customerId, kind). */
   eligible: { customerId: string; kind: 'REFILL_DUE_UTILITY' | 'NON_DRUG_MARKETING' }[];
   previousBranch?: string | null;
@@ -223,7 +229,7 @@ function readOnlyDb(options: {
     pharmacyMarketingTemplate: delegate('template', () => options.templates),
     pharmacyCustomer: delegate('customer', () => options.customers),
     patientConsent: delegate('consent', () => options.consents),
-    pharmacyRefillSubscription: delegate('refill', () => []),
+    pharmacyRefillSubscription: delegate('refill', () => options.subscriptions ?? []),
     $queryRaw: vi.fn(async (query: { sql: string; strings?: string[] } | string[], ...values) => {
       const text = Array.isArray(query)
         ? query.join('?')
@@ -429,6 +435,80 @@ describe('readWinBackPreview', () => {
     expect(preview.items.map((item) => [item.customerId, item.kind])).toEqual([
       ['a', 'NON_DRUG_MARKETING'],
     ]);
+  });
+
+  it.each([
+    { due: false, reminders: true, utility: false },
+    { due: true, reminders: false, utility: false },
+    { due: true, reminders: true, utility: true },
+  ])(
+    'rechecks a new medicine subscription after offer pagination (due=$due, reminders=$reminders)',
+    async ({ due, reminders, utility }) => {
+      const { db, reads } = readOnlyDb({
+        churn: [churn('a')],
+        eligible: [{ customerId: 'a', kind: 'NON_DRUG_MARKETING' }],
+        customers: [{ id: 'a', active: true, patientId: 'p-a', whatsappOptIn: true }],
+        consents: [
+          consent('p-a', 'MARKETING'),
+          ...(reminders ? [consent('p-a', 'REMINDERS')] : []),
+        ],
+        templates: [OFFER],
+        catalog: [{ id: 'med', productName: 'Glowmax', productFamily: 'PHARMACEUTICAL' }],
+        subscriptions: [
+          {
+            customerId: 'a',
+            medicineId: 'med',
+            nextDueAt: due ? NOW : new Date('2027-01-01'),
+            reminderLeadDays: 1,
+          },
+        ],
+      });
+      const preview = await readWinBackPreview(db, 'org_1', { branchId: 'b1', page: 1, now: NOW });
+      expect(preview.offerTemplateAvailable).toBe(true);
+      if (utility) {
+        expect(preview.items).toMatchObject([
+          {
+            customerId: 'a',
+            kind: 'REFILL_DUE_UTILITY',
+            includesOffer: false,
+            text: 'Your refill may be due soon. Reply YES if you would like the pharmacy team to contact you.',
+          },
+        ]);
+      } else {
+        expect(preview.items).toEqual([]);
+      }
+      expect(reads.find((read) => read.name === 'refill')?.args).toMatchObject({
+        where: {
+          organizationId: 'org_1',
+          branchId: 'b1',
+          customerId: { in: ['a'] },
+          status: 'ACTIVE',
+        },
+        select: { medicineId: true },
+      });
+      expect(reads).toContainEqual({
+        name: 'medicine',
+        args: expect.objectContaining({
+          where: expect.objectContaining({ organizationId: 'org_1', id: { in: ['med'] } }),
+        }),
+      });
+    }
+  );
+
+  it('never treats an unresolved refill product as retail or as a valid reminder', async () => {
+    const { db } = readOnlyDb({
+      churn: [churn('a')],
+      eligible: [{ customerId: 'a', kind: 'NON_DRUG_MARKETING' }],
+      customers: [{ id: 'a', active: true, patientId: 'p-a', whatsappOptIn: true }],
+      consents: [consent('p-a', 'MARKETING'), consent('p-a', 'REMINDERS')],
+      templates: [OFFER],
+      subscriptions: [
+        { customerId: 'a', medicineId: 'unresolved', nextDueAt: NOW, reminderLeadDays: 1 },
+      ],
+    });
+    const result = await readWinBackPreview(db, 'org_1', { branchId: 'b1', page: 1, now: NOW });
+    expect(result.offerTemplateAvailable).toBe(true);
+    expect(result.items).toEqual([]);
   });
 
   it('shows an empty list and flags the missing template', async () => {

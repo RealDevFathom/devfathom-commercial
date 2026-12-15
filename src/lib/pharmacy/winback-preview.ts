@@ -288,8 +288,8 @@ function consentSql(purpose: 'REMINDERS' | 'MARKETING', now: Date) {
 /**
  * Customers who would be contacted, as a SQL relation of (customerId, kind, score): above the
  * churn threshold, active, not opted out, with current consent for the message they would get.
- * The drug history (any sale line in any branch of the organisation that is not a front-shop
- * item) and the due refill decide the kind. Ordered by score then id so pages are stable.
+ * Drug purchases anywhere in the organisation and active medicine refills in this branch
+ * exclude offers. Ordered by score then id so pages are stable.
  */
 function eligibleSql(
   organizationId: string,
@@ -299,13 +299,18 @@ function eligibleSql(
   birthDateCutoff: string,
   now: Date
 ) {
+  const medicine = Prisma.sql`(m."productFamily" <> 'FRONT_SHOP' OR m.rx OR m.restricted OR m.controlled)`;
+  const due = Prisma.sql`rs."nextDueAt" - rs."reminderLeadDays" * interval '1 day' <= ${now}`;
   return Prisma.sql`
     SELECT e."customerId", e.score, e.kind
     FROM (
       SELECT c."customerId", c.score,
         CASE
-          WHEN d."hasDrug" THEN
-            CASE WHEN r."refillDue" AND ${consentSql('REMINDERS', now)}
+          WHEN d."hasDrug" OR COALESCE(r."blocksMarketing", false) THEN
+            CASE WHEN (
+              COALESCE(r."medicineDue", false)
+              OR (d."hasDrug" AND COALESCE(r."refillDue", false))
+            ) AND ${consentSql('REMINDERS', now)}
               THEN 'REFILL_DUE_UTILITY' END
           WHEN ${offerAvailable} AND (p."dateOfBirth" IS NULL OR p."dateOfBirth" <= ${birthDateCutoff}::date)
             AND ${consentSql('MARKETING', now)}
@@ -326,20 +331,22 @@ function eligibleSql(
             ON m."organizationId" = l."organizationId" AND m.id = l."medicineId"
           WHERE s."organizationId" = c."organizationId"
             AND s."customerId" = c."customerId"
-            AND (m."productFamily" <> 'FRONT_SHOP' OR m.rx OR m.restricted OR m.controlled)
+            AND ${medicine}
         ) AS "hasDrug"
       ) d
-      CROSS JOIN LATERAL (
-        SELECT EXISTS (
-          SELECT 1
-          FROM pharmacy_refill_subscriptions rs
-          WHERE rs."organizationId" = c."organizationId"
-            AND rs."branchId" = c."branchId"
-            AND rs."customerId" = c."customerId"
-            AND rs.status = 'ACTIVE'
-            AND rs."nextDueAt" - rs."reminderLeadDays" * interval '1 day' <= ${now}
-        ) AS "refillDue"
-      ) r
+      LEFT JOIN (
+        SELECT rs."customerId",
+          BOOL_OR(m.id IS NULL OR ${medicine}) AS "blocksMarketing",
+          BOOL_OR(m.id IS NOT NULL AND ${due}) AS "refillDue",
+          BOOL_OR(m.id IS NOT NULL AND ${medicine} AND ${due}) AS "medicineDue"
+        FROM pharmacy_refill_subscriptions rs
+        LEFT JOIN pharmacy_medicines m
+          ON m."organizationId" = rs."organizationId" AND m.id = rs."medicineId"
+        WHERE rs."organizationId" = ${organizationId}
+          AND rs."branchId" = ${branchId}
+          AND rs.status = 'ACTIVE'
+        GROUP BY rs."customerId"
+      ) r ON r."customerId" = c."customerId"
       WHERE c."organizationId" = ${organizationId}
         AND c."branchId" = ${branchId}
         AND c.score >= ${minimumScore}
@@ -481,6 +488,7 @@ async function readBoundWinBackPreview(
       })
     : [];
   const drugCustomers = new Set<string>();
+  const refillBlocksMarketing = new Set<string>();
   const refillDue = new Set<string>();
   if (pageIds.length) {
     const drug = await db.$queryRaw<{ customerId: string }[]>(Prisma.sql`
@@ -502,18 +510,42 @@ async function readBoundWinBackPreview(
         customerId: { in: pageIds },
         status: 'ACTIVE',
       },
-      select: { customerId: true, nextDueAt: true, reminderLeadDays: true },
+      select: { customerId: true, medicineId: true, nextDueAt: true, reminderLeadDays: true },
     });
-    for (const subscription of subscriptions)
+    const medicineIds = [...new Set(subscriptions.map((row) => row.medicineId))];
+    const products = medicineIds.length
+      ? await db.medicine.findMany({
+          where: { organizationId, id: { in: medicineIds } },
+          select: { id: true, productFamily: true, rx: true, restricted: true, controlled: true },
+        })
+      : [];
+    const byId = new Map(products.map((product) => [product.id, product]));
+    for (const subscription of subscriptions) {
+      const { customerId, medicineId, nextDueAt, reminderLeadDays } = subscription;
+      const product = byId.get(medicineId);
+      if (!product) {
+        // Unknown items prevent offers but never supply evidence of a due refill.
+        refillBlocksMarketing.add(customerId);
+        continue;
+      }
+      const medicine =
+        product.productFamily !== 'FRONT_SHOP' ||
+        product.rx ||
+        product.restricted ||
+        product.controlled;
+      if (medicine) refillBlocksMarketing.add(customerId);
+      // With no drug purchase, the medicine subscription itself must be due.
       if (
-        subscription.nextDueAt.getTime() - subscription.reminderLeadDays * DAY_MS <=
-        now.getTime()
+        (drugCustomers.has(customerId) || medicine) &&
+        nextDueAt.getTime() - reminderLeadDays * DAY_MS <= now.getTime()
       )
-        refillDue.add(subscription.customerId);
+        refillDue.add(customerId);
+    }
   }
 
   const customerById = new Map(customerRows.map((customer) => [customer.id, customer]));
   const inputs: WinBackCustomerInput[] = pageIds.flatMap((id) => {
+    if (refillBlocksMarketing.has(id) && !refillDue.has(id)) return [];
     const customer = customerById.get(id);
     const churn = churnById.get(id);
     return customer && churn
@@ -526,7 +558,8 @@ async function readBoundWinBackPreview(
             whatsappOptIn: customer.whatsappOptIn,
             dateOfBirth: customer.patient?.dateOfBirth,
             churn,
-            hasDrugPurchase: drugCustomers.has(customer.id),
+            // Route a due medicine subscriber through the planner's utility-only path.
+            hasDrugPurchase: drugCustomers.has(id) || refillDue.has(id),
             refillDue: refillDue.has(customer.id),
           },
         ]

@@ -162,23 +162,46 @@ async function seedCustomer(
     },
   });
   if (input.refillDue)
-    await db.pharmacyRefillSubscription.create({
-      data: {
-        organizationId,
-        branchId,
-        customerId: customer.id,
-        medicineId: key,
-        presentationId: key,
-        packLevelId: key,
-        packsPerCycle: 1,
-        cycleDays: 30,
-        reminderLeadDays: 3,
-        fulfillment: 'COLLECT',
-        paymentMode: 'PREPAY',
-        nextDueAt: new Date('2026-12-07T00:00:00Z'),
-        createdByUserId: `${organizationId}_user`,
-      },
+    await seedSubscription(db, {
+      organizationId,
+      branchId,
+      customerId: customer.id,
+      product: input.bought,
     });
+}
+
+async function seedSubscription(
+  db: import('@/lib/tenancy/scoped-db').ScopedDb,
+  input: {
+    organizationId: string;
+    branchId: string;
+    customerId: string;
+    product: 'drug' | 'shop';
+    nextDueAt?: Date;
+    status?: 'ACTIVE' | 'PAUSED';
+  }
+) {
+  const { organizationId, branchId, customerId } = input;
+  const key = `${organizationId}_${input.product}`;
+  await db.$queryRaw`SELECT set_config('app.current_branch_id',${branchId},true)`;
+  await db.pharmacyRefillSubscription.create({
+    data: {
+      organizationId,
+      branchId,
+      customerId,
+      medicineId: key,
+      presentationId: key,
+      packLevelId: key,
+      packsPerCycle: 1,
+      cycleDays: 30,
+      reminderLeadDays: 3,
+      fulfillment: 'COLLECT',
+      paymentMode: 'PREPAY',
+      nextDueAt: input.nextDueAt ?? new Date('2026-12-07T00:00:00Z'),
+      status: input.status ?? 'ACTIVE',
+      createdByUserId: `${organizationId}_user`,
+    },
+  });
 }
 
 describe.skipIf(!url)('win-back preview on restricted PostgreSQL', () => {
@@ -386,6 +409,99 @@ describe.skipIf(!url)('win-back preview on restricted PostgreSQL', () => {
     expect(result.items.every((item) => item.customerId.startsWith(`${org}_`))).toBe(true);
     expect(result.items.some((item) => item.customerId.startsWith(foreign))).toBe(false);
   });
+
+  it('checks active medicine subscriptions before paging even when all purchases are shop goods', async () => {
+    const organizationId = `${org}_subscriptions`;
+    const branchId = `${organizationId}_a`;
+    const otherBranch = `${organizationId}_b`;
+    const due = `${organizationId}_due`;
+    const future = `${organizationId}_future`;
+    const mixed = `${organizationId}_mixed`;
+    const noReminder = `${organizationId}_marketing_only`;
+    const shop = `${organizationId}_shop_refill`;
+    const paused = `${organizationId}_paused`;
+    const elsewhere = `${organizationId}_elsewhere`;
+    await scoped.withTenantDb(organizationId, async (db) => {
+      await seedOrg(db, organizationId, [branchId, otherBranch]);
+      await db.pharmacyMarketingTemplate.create({
+        data: {
+          organizationId,
+          branchId,
+          name: 'Offer',
+          channel: 'WHATSAPP',
+          body: OFFER,
+          approvedByUserId: 'owner',
+          approvedAt: new Date('2026-10-01'),
+        },
+      });
+      for (const id of [due, future, mixed, noReminder, shop, paused, elsewhere]) {
+        await seedCustomer(db, {
+          id,
+          organizationId,
+          branchId,
+          bought: 'shop',
+          optIn: true,
+          consent: { purpose: id === elsewhere ? 'REMINDERS' : 'MARKETING', granted: true },
+        });
+      }
+      // Both permissions must never turn a medicine refill into an offer or a shop item into a reminder.
+      await db.patientConsent.createMany({
+        data: [due, future, mixed, shop, paused].map((id) => ({
+          organizationId,
+          patientId: `${id}_p`,
+          purpose: 'REMINDERS' as const,
+          channel: 'WHATSAPP' as const,
+          version: 1,
+          granted: true,
+          recordedByUserId: 'synthetic',
+          recordedAt: new Date('2026-01-01T00:00:00Z'),
+        })),
+      });
+      const medicine = { organizationId, branchId, product: 'drug' as const };
+      await seedSubscription(db, { ...medicine, customerId: due });
+      await seedSubscription(db, {
+        ...medicine,
+        customerId: future,
+        nextDueAt: new Date('2026-12-20T00:00:00Z'),
+      });
+      await seedSubscription(db, { ...medicine, customerId: mixed, product: 'shop' });
+      await seedSubscription(db, {
+        ...medicine,
+        customerId: mixed,
+        nextDueAt: new Date('2026-12-20T00:00:00Z'),
+      });
+      await seedSubscription(db, { ...medicine, customerId: noReminder });
+      await seedSubscription(db, { ...medicine, customerId: shop, product: 'shop' });
+      await seedSubscription(db, { ...medicine, customerId: paused, status: 'PAUSED' });
+      await seedSubscription(db, { ...medicine, customerId: elsewhere, branchId: otherBranch });
+    });
+
+    const result = await preview(organizationId, branchId);
+    const rows = (id: string) => result.items.filter((item) => item.customerId === id);
+    expect.soft(rows(future), 'before the reminder window').toEqual([]);
+    expect.soft(rows(mixed), 'a due retail item cannot make the medicine due').toEqual([]);
+    expect.soft(rows(noReminder), 'marketing consent alone').toEqual([]);
+    expect.soft(rows(elsewhere), 'reminder from another branch').toEqual([]);
+    expect.soft(rows(due), 'due medicine with both permissions').toMatchObject([
+      {
+        kind: 'REFILL_DUE_UTILITY',
+        includesOffer: false,
+        text: 'Your refill may be due soon. Reply YES if you would like the pharmacy team to contact you.',
+      },
+    ]);
+    for (const id of [shop, paused]) {
+      expect
+        .soft(rows(id), id)
+        .toMatchObject([{ kind: 'NON_DRUG_MARKETING', includesOffer: true, text: OFFER }]);
+    }
+    expect.soft(result).toMatchObject({
+      scoredCustomers: 7,
+      total: 3,
+      pageCount: 1,
+      kindCounts: { REFILL_DUE_UTILITY: 1, NON_DRUG_MARKETING: 2 },
+    });
+    expect.soft(result.items).toHaveLength(3);
+  }, 30_000);
 
   it('pages in the database with a stable order across pages', async () => {
     await scoped.withTenantDb(paged, async (db) => {
