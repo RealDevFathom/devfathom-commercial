@@ -57,3 +57,4 @@ These documents already existed before this guide set and are still useful:
 - Module PRDs: [POS & terminal](product/modules/pos-terminal.md), [Kitchen Display System](product/modules/kds.md)
 - [Documentation QA](qa.md)
 - [AWS deployment](deploy/aws.md)
+- For CTO review, see the draft [AWS staging overview](ops/aws-staging.md), [runbook](ops/runbook.md), [environment variables](ops/environment-variables.md) and [security overview](ops/security-overview.md). The infrastructure hold remains in effect.
