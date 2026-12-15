@@ -98,7 +98,7 @@ test('Journey 12 · a pharmacist must re-check the blocked pack before taking ca
       const opening = page.getByLabel('Opening cash', { exact: true });
       await opening.fill('0');
       await expect(opening).toHaveValue('0');
-      await page.getByRole('button', { name: 'Open drawer', exact: true }).click();
+      await page.getByRole('button', { name: 'Open cash drawer', exact: true }).click();
       await expect(
         page.getByText('Cash drawer opened for this counter.', { exact: true })
       ).toBeVisible();

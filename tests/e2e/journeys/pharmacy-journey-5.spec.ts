@@ -121,7 +121,7 @@ async function openCashierCounter(page: Page) {
   await expect(counter).toBeVisible({ timeout: 90_000 });
   await expect(page).toHaveURL(new RegExp(`/pharmacy/counter\\?branchId=${branchId}$`));
   await page.getByLabel('Opening cash', { exact: true }).fill('0');
-  await page.getByRole('button', { name: 'Open drawer', exact: true }).click();
+  await page.getByRole('button', { name: 'Open cash drawer', exact: true }).click();
   await expect(
     page.getByRole('status').filter({ hasText: 'Cash drawer opened for this counter' })
   ).toBeVisible();

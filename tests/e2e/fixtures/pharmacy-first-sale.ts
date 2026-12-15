@@ -883,7 +883,7 @@ export async function freshPharmacyFirstSale(
     await follow(page, 'Readiness and parallel run', 'Open pharmacy counter');
     // DEV-725: the shift starts by counting the drawer's opening cash.
     await page.getByLabel('Opening cash', { exact: true }).fill('0');
-    await click(page.getByRole('button', { name: 'Open drawer', exact: true }));
+    await click(page.getByRole('button', { name: 'Open cash drawer', exact: true }));
     await expect(page.getByLabel('Scan or search', { exact: true })).toBeVisible();
     // Scan the reviewed barcode: Enter on a barcode with a single match adds one pack
     // (scan-to-add), exactly as a cashier's scanner would.

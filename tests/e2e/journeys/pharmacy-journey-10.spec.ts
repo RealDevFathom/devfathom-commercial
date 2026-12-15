@@ -52,7 +52,7 @@ async function signInAtCounter(page: Page) {
   await expect(branch.locator('option')).toHaveText([branchName, otherBranch.name]);
   const openingCash = page.getByLabel('Opening cash', { exact: true });
   await openingCash.fill('0', { timeout: 20_000 });
-  await page.getByRole('button', { name: 'Open drawer', exact: true }).click();
+  await page.getByRole('button', { name: 'Open cash drawer', exact: true }).click();
   await expect(
     page.getByRole('status').filter({ hasText: 'Cash drawer opened for this counter' })
   ).toBeVisible();

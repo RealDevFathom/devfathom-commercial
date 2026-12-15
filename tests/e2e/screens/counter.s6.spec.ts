@@ -25,7 +25,7 @@ const screens = [
     slug: 'counter',
     path: '/pharmacy/counter',
     menu: 'Counter',
-    action: 'Open drawer',
+    action: 'Open cash drawer',
     refusal: 'Sign in with an authorized pharmacy account to open this counter.',
   },
   {

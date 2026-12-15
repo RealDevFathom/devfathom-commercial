@@ -448,12 +448,16 @@ const LINE_CHANGE_NEEDS_CONNECTION =
 /** DEV-977B (Counter v2, B6): a search running this long shows its slow state. */
 export const COUNTER_SLOW_SEARCH_MS = 1500;
 
+function looksLikeGs1(text: string) {
+  return text.startsWith(']d2') || text.startsWith('(01)');
+}
+
 /**
  * A barcode (six or more digits) or a GS1 payload: input a scanner sends as one
  * burst ending in Enter. It is resolved on Enter, never searched per keystroke.
  */
 export function looksLikeScannedCode(text: string): boolean {
-  return /^\d{6,}$/.test(text) || text.startsWith(']d2') || text.startsWith('(01)');
+  return /^\d{6,}$/.test(text) || looksLikeGs1(text);
 }
 
 /**
@@ -741,6 +745,7 @@ function ScopedPharmacyCounterConsole({
   const [cardScanResets, setCardScanResets] = useState(0);
   // DEV-575: complete scans entered while a line is saving, added in order afterwards.
   const [scanQueue, setScanQueue] = useState<{ code: string; branchId: string }[]>([]);
+  const [packScanBranch, setPackScanBranch] = useState<string | null>(null);
   const [drainingScan, setDrainingScan] = useState(false);
   const [scanSettles, setScanSettles] = useState(0);
   const drainedScan = useRef<string | null>(null);
@@ -1224,7 +1229,7 @@ function ScopedPharmacyCounterConsole({
   );
   const refetchOpenBills = openBillsQuery.refetch;
 
-  // POS-07: one OPEN drawer per counter device. The header offers "Open drawer"
+  // POS-07: one OPEN drawer per counter device. The header offers "Open cash drawer"
   // only once the server has said this device has none; while one is open it
   // shows the drawer instead, so a second open is never offered.
   const deviceId = useCounterDeviceId({ organizationId, branchId });
@@ -1602,7 +1607,7 @@ function ScopedPharmacyCounterConsole({
                     ? 'ready'
                     : 'unavailable';
   // #1254: opening the drawer moves no money for this bill, so the bill re-read a
-  // refused payment demands must not lock "Open drawer", the usual fix for that refusal.
+  // refused payment demands must not lock "Open cash drawer", the usual fix for that refusal.
   const drawerBusy =
     pending !== null ||
     unknownTender ||
@@ -1620,12 +1625,16 @@ function ScopedPharmacyCounterConsole({
     attempt !== null ||
     checkingOutcome;
   const queuedScans = scanQueue.filter((scan) => scan.branchId === branchId).length;
-  // DEV-575: a line save (or a queued scan) keeps the scan field live, so the next
-  // scanner burst is buffered instead of being typed into a disabled field.
+  // Keep the DEV-575 queue live across both the GS1 check and its catalogue lookup.
+  // A plain lookup can still be replaced, and other pending actions still lock the field.
   const bufferScans =
     !sessionBusy &&
     branchAuthorized &&
-    (pending === 'addToCart' || drainingScan || queuedScans > 0);
+    (pending === 'addToCart' ||
+      pending === 'authenticatePack' ||
+      (!busy && packScanBranch === branchId) ||
+      drainingScan ||
+      queuedScans > 0);
   const lineCount = cart?.lines.length ?? 0;
   // DEV-977 phase 3 (Counter v2 A4): the discount sheet's supervisor block names who can
   // approve, read only while the sheet is open. The approval dialog keeps its own read.
@@ -2151,8 +2160,7 @@ function ScopedPharmacyCounterConsole({
         return;
       }
       const revision = ++scannerRevision.current;
-      const looksLikeGs1 = trimmed.startsWith(']d2') || trimmed.startsWith('(01)');
-      if (!looksLikeGs1) {
+      if (!looksLikeGs1(trimmed)) {
         setSubmittedSearch({ text: trimmed, query: trimmed, branchId });
         return { query: trimmed, revision, blocked: false, serializedPack: null };
       }
@@ -2763,6 +2771,7 @@ function ScopedPharmacyCounterConsole({
       )
         return;
       scannerInFlight.current = scan;
+      if (looksLikeGs1(scan.text)) setPackScanBranch(branchId);
       lastAddOutcome.current = 'pending';
       let revision: number | undefined;
       try {
@@ -2823,7 +2832,10 @@ function ScopedPharmacyCounterConsole({
             ...setupNotice(error),
           });
       } finally {
-        if (scannerInFlight.current === scan) scannerInFlight.current = null;
+        if (scannerInFlight.current === scan) {
+          scannerInFlight.current = null;
+          setPackScanBranch(null);
+        }
         setScanSettles((count) => count + 1);
       }
     },
@@ -4397,6 +4409,7 @@ function ScopedPharmacyCounterConsole({
         disabled={busy}
         onChange={(event) => {
           scannerRevision.current += 1;
+          setPackScanBranch(null);
           setSelectedBranchId(event.target.value);
           // A voucher and the cashier PIN held for one branch never carry to another.
           setHeldVoucher(null);
@@ -4945,6 +4958,7 @@ function ScopedPharmacyCounterConsole({
                         }
                         onDraftChange={(text) => {
                           scannerRevision.current += 1;
+                          setPackScanBranch(null);
                           setResultsDismissed(false);
                           // Results follow the field once it is too short to search;
                           // longer drafts reach the parent when their debounce fires.
