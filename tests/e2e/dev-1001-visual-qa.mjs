@@ -143,6 +143,38 @@ await build({
           loader: 'ts',
           resolveDir: root,
         }));
+        // Browser fixtures must never load the staged import's server actions.
+        builder.onResolve({ filter: /^\.\/staged-medicine-creation-actions$/ }, ({ importer }) =>
+          importer === path.join(root, 'src/components/pharmacy/staged-medicine-creation.tsx')
+            ? { path: 'staged-creation', namespace: 'pharmacy-fixture' }
+            : undefined
+        );
+        builder.onLoad({ filter: /^staged-creation$/, namespace: 'pharmacy-fixture' }, () => ({
+          contents: `
+            async function blocked() { throw new Error('Fixture cannot run staged medicine actions.'); }
+            export {
+              blocked as readNotCreatedStagedRows,
+              blocked as requestStagedMedicineCreation,
+              blocked as runStagedMedicineCreationStep
+            };
+          `,
+        }));
+        // The ledger fixture has no postings. Reject any other data instead of simulating valuation.
+        builder.onResolve({ filter: /^@\/lib\/pharmacy\/finance-reports$/ }, ({ importer }) =>
+          importer === path.join(root, 'src/app/(app)/pharmacy/finance/ledger-reports.tsx')
+            ? { path: 'empty-ledger', namespace: 'pharmacy-fixture' }
+            : undefined
+        );
+        builder.onLoad({ filter: /^empty-ledger$/, namespace: 'pharmacy-fixture' }, () => ({
+          contents: `
+            export function postedInventoryValue(rows, unallocatedMinor) {
+              if (!Array.isArray(rows) || rows.length !== 0 || unallocatedMinor !== 0n) {
+                throw new Error('Expected the empty DEV-1001 ledger fixture.');
+              }
+              return unallocatedMinor;
+            }
+          `,
+        }));
         builder.onResolve({ filter: /^@\/lib\/pharmacy\/voucher-controls$/ }, () => ({
           path: 'voucher-constants',
           namespace: 'fixture',
@@ -179,7 +211,7 @@ await build({
                   : name === 'entitlements'
                     ? "export const useEntitlements=()=>({vertical:'RESTAURANT',modules:[],enabledModules:['restaurant-core','restaurant-menu','restaurant-pos','restaurant-workforce','restaurant-loyalty','restaurant-catering','hr','administration'],limits:{},seatLimit:100,activeSeats:2});"
                     : name === 'next-link'
-                      ? 'export default function Link(props){return <a {...props}/>;}'
+                      ? 'export default function Link({prefetch, ...props}){return <a {...props}/>;}'
                       : name === 'session'
                         ? "export const signOut=async()=>{};export const useSession=()=>({data:{user:{id:'fixture-user',organizationId:'fixture-org',role:'ADMIN',name:'Fixture Owner'}},status:'authenticated'});"
                         : "export const unstable_rethrow=()=>{};export const redirect=()=>{throw Error('Fixture navigation blocked')};export const useRouter=()=>({refresh(){},push(){},replace(){}});export const useSearchParams=()=>new URLSearchParams(location.search);export const usePathname=()=>'/fixture';",
