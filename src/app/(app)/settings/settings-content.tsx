@@ -45,7 +45,7 @@ import {
   DialogDescription,
   DialogFooter,
 } from '@/components/ui/dialog';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
 import { trpc } from '@/lib/trpc';
@@ -122,6 +122,13 @@ export function SettingsContent({
   providerRefundSettings,
 }: { providerRefundSettings?: React.ReactNode } = {}) {
   const { data: session } = useSession();
+  const walletEntitlements = useEntitlements();
+  const walletModule =
+    walletEntitlements.vertical === 'PHARMACY'
+      ? 'pharmacy-crm'
+      : walletEntitlements.vertical === 'RESTAURANT'
+        ? 'restaurant-loyalty'
+        : null;
   const isAdmin = session?.user?.role === 'ADMIN';
 
   return (
@@ -141,6 +148,18 @@ export function SettingsContent({
             Manage your approval PIN
           </Link>
         </SectionCard>
+        {isAdmin &&
+          walletModule &&
+          walletEntitlements.modules.some((m) => m.key === walletModule && m.enabled) && (
+            <SectionCard title="Wallet loyalty card">
+              <Link
+                className={buttonVariants({ variant: 'outline', className: 'min-h-11' })}
+                href="/settings/wallet"
+              >
+                Manage card and branch posters
+              </Link>
+            </SectionCard>
+          )}
         {providerRefundSettings}
         {/* Profile */}
         <ProfileSection />
