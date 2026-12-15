@@ -405,9 +405,14 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
           setAccounts(rows);
           setAccountId(rows.length === 1 ? rows[0]!.id : '');
         })
-        .catch(() => {
-          if (live)
-            setKhataError('Khata accounts could not be loaded. Refresh the bill and retry.');
+        .catch((error: unknown) => {
+          if (!live) return;
+          const data = (error as { data?: { code?: string; httpStatus?: number } } | null)?.data;
+          setKhataError(
+            data?.code === 'FORBIDDEN' || data?.httpStatus === 403
+              ? "You don't have access to Khata accounts. Ask a manager or owner to check your access."
+              : 'Khata accounts could not be loaded. Refresh the bill and retry.'
+          );
         })
         .finally(() => {
           if (live) setKhataLoading(false);
@@ -559,7 +564,9 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                                                 : khataLoading
                                                   ? 'Loading Khata accounts…'
                                                   : isKhata && !account
-                                                    ? 'Choose a family Khata account before taking payment.'
+                                                    ? khataError
+                                                      ? null
+                                                      : 'Choose a family Khata account before taking payment.'
                                                     : 'A manager or owner must approve the credit limit increase first.';
 
     async function submitTender() {
@@ -1198,7 +1205,11 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                 ))}
               </select>
               {khataLoading ? <p role="status">Loading Khata ledger…</p> : null}
-              {khataError ? <p role="alert">{khataError}</p> : null}
+              {khataError ? (
+                <p role="alert" id="tender-khata-error">
+                  {khataError}
+                </p>
+              ) : null}
               {!khataLoading && !khataError && !accounts.length ? (
                 signUpKhata ? (
                   <div className="space-y-3">
@@ -1537,6 +1548,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
               'tender-status tender-error',
               blocked ? 'tender-blocked' : '',
               type === 'CASH' && cashDrawerClosed ? 'tender-cash-drawer' : '',
+              isKhata && !account && khataError ? 'tender-khata-error' : '',
               disabledReason ? 'tender-disabled-reason' : '',
             ]
               .filter(Boolean)
