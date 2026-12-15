@@ -513,6 +513,14 @@ const REST_ROUTES: Readonly<
     audited: /OwnerDataExportAuditAction|recordOwnerDataExport|auditOwnerDataExport/,
     how: 'Owner data export audits every list, request and download before releasing it.',
   },
+  'payment-photo/upload/route.ts': {
+    audited: /savePaymentPhoto\(db, user, tenderId, name\)/,
+    delegate: {
+      file: 'src/lib/pharmacy/payment-photo.ts',
+      writes: /'pharmacySales\.paymentPhoto'[\s\S]*?recordAudit\(/,
+    },
+    how: 'Adding, replacing and removing a photo record the actor, tender and branch in the same transaction.',
+  },
   'print/route.ts': {
     audited: /createCaller\(ctx\)\.pharmacySales\./,
     how: 'Calls the audited pharmacySales procedure through the tRPC caller.',

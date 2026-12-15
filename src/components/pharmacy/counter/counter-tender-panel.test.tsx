@@ -414,6 +414,50 @@ describe('CounterTenderPanel acknowledgement', () => {
 });
 
 describe('DEV-1045 optional payment details', () => {
+  it.each(['reference', 'approval code'])(
+    'blocks a card with only the %s and explains how to complete or clear the pair',
+    async (detail) => {
+      const { props } = setup({ requirePaymentDetails: false });
+      chooseTender('CARD');
+      const reference = screen.getByLabelText('Card last 4 digits or terminal reference');
+      const approval = screen.getByLabelText('Approval code');
+      const pay = screen.getByRole('button', { name: 'Take payment' });
+      const referenceFirst = detail === 'reference';
+      const entered = referenceFirst ? reference : approval;
+      const missing = referenceFirst ? approval : reference;
+      const message = referenceFirst
+        ? /Enter the approval code or clear the card reference/
+        : /Enter the card reference or clear the approval code/;
+      const value = referenceFirst ? '4242' : 'A1B2C3';
+      fireEvent.change(entered, { target: { value } });
+      expect(missing).toHaveAttribute('aria-invalid', 'true');
+      expect(missing).toHaveAccessibleDescription(message);
+      expect(entered).not.toHaveAttribute('aria-invalid', 'true');
+      expect(screen.getByText(message)).toBeVisible();
+      expect(pay).toHaveAccessibleDescription(message);
+      expect(pay).toBeDisabled();
+      fireEvent.keyDown(entered, { key: 'Enter' });
+      fireEvent.click(pay);
+      expect(props.onTender).not.toHaveBeenCalled();
+
+      fireEvent.change(entered, { target: { value: '' } });
+      expect(pay).toBeEnabled();
+      expect(missing).not.toHaveAttribute('aria-invalid', 'true');
+      expect(screen.queryByText(message)).not.toBeInTheDocument();
+
+      fireEvent.change(entered, { target: { value } });
+      fireEvent.change(missing, { target: { value: referenceFirst ? 'A1B2C3' : '4242' } });
+      expect(pay).toBeEnabled();
+      expect(screen.queryByText(message)).not.toBeInTheDocument();
+      fireEvent.keyDown(missing, { key: 'Enter' });
+      await screen.findByText('Payment recorded.');
+      expect(props.onTender).toHaveBeenCalledExactlyOnceWith(
+        { type: 'CARD', amountMinor: 25000, providerRef: '4242', approvalCode: 'A1B2C3' },
+        { amount: '', cashReceived: '' }
+      );
+    }
+  );
+
   it.each(['CARD', 'BANK_TRANSFER'])(
     'submits %s with empty details when the branch does not require them',
     async (type) => {

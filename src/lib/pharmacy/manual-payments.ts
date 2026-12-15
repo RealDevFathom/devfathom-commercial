@@ -104,7 +104,12 @@ export const manualCardCaptureSchema = z
   })
   .strict();
 
-export const optionalCardCaptureSchema = manualCardCaptureSchema.partial();
+export const optionalCardCaptureSchema = manualCardCaptureSchema
+  .partial()
+  .refine(
+    ({ providerRef, approvalCode }) => (providerRef === undefined) === (approvalCode === undefined),
+    { message: 'Enter both the card reference and approval code, or leave both blank.' }
+  );
 
 /** Length limit when a bank statement reference is supplied. */
 export const BANK_TRANSFER_REFERENCE_MAX_LENGTH = 120;

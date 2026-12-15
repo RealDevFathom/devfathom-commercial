@@ -402,6 +402,16 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
           ...(approvalCode !== '' ? { approvalCode } : {}),
         })
       : null;
+    const partialSlip =
+      !requirePaymentDetails &&
+      cardCapture?.success === false &&
+      Boolean(providerRef.trim()) !== Boolean(approvalCode.trim());
+    const slipError = partialSlip
+      ? providerRef.trim()
+        ? 'Enter the approval code or clear the card reference.'
+        : 'Enter the card reference or clear the approval code.'
+      : null;
+    const cardHelp = partialSlip ? 'manual-card-error manual-card-help' : 'manual-card-help';
     const merchant = manual ? manualSettings?.[type] : undefined;
     useEffect(() => {
       if (editable && merchant && !merchant.allowReferenceSkip) setReferenceSkipped(false);
@@ -602,7 +612,9 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                                                 ? 'This looks like a card number. Enter the bank’s transfer reference instead.'
                                                 : 'Enter the bank transfer reference before taking payment.'
                                               : manualCard && !cardCapture?.success
-                                                ? 'Enter the card reference and approval code from the terminal slip.'
+                                                ? partialSlip
+                                                  ? null
+                                                  : 'Enter the card reference and approval code from the terminal slip.'
                                                 : khataLoading
                                                   ? 'Loading Khata accounts…'
                                                   : isKhata && !account
@@ -1167,11 +1179,12 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                 value={providerRef}
                 maxLength={24}
                 disabled={!editable}
-                aria-invalid={providerRef !== '' && !MANUAL_CARD_REFERENCE.test(providerRef.trim())}
+                aria-invalid={
+                  (partialSlip || providerRef !== '') &&
+                  !MANUAL_CARD_REFERENCE.test(providerRef.trim())
+                }
                 aria-describedby={
-                  requirePaymentDetails
-                    ? 'manual-card-help'
-                    : 'manual-card-help manual-card-reference-optional'
+                  requirePaymentDetails ? cardHelp : `${cardHelp} manual-card-reference-optional`
                 }
                 onChange={(event) => setProviderRef(event.target.value)}
               />
@@ -1192,16 +1205,21 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                 maxLength={12}
                 disabled={!editable}
                 aria-invalid={
-                  approvalCode !== '' && !MANUAL_CARD_APPROVAL_CODE.test(approvalCode.trim())
+                  (partialSlip || approvalCode !== '') &&
+                  !MANUAL_CARD_APPROVAL_CODE.test(approvalCode.trim())
                 }
                 aria-describedby={
-                  requirePaymentDetails
-                    ? 'manual-card-help'
-                    : 'manual-card-help manual-card-approval-optional'
+                  requirePaymentDetails ? cardHelp : `${cardHelp} manual-card-approval-optional`
                 }
                 onChange={(event) => setApprovalCode(event.target.value)}
               />
+              {slipError && (
+                <p id="manual-card-error" className="text-sm text-destructive" role="status">
+                  {slipError}
+                </p>
+              )}
               <p id="manual-card-help" className="text-sm text-text-muted">
+                {!requirePaymentDetails && 'Enter both slip details or leave both blank. '}
                 Letters and digits only: 4–24 for the reference, 2–12 for the approval code. Never
                 enter the full card number. Slip details help settle disputes. You can add a photo
                 of the slip to the receipt before day close.
@@ -1725,6 +1743,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
               blocked ? 'tender-blocked' : '',
               type === 'CASH' && cashDrawerClosed ? 'tender-cash-drawer' : '',
               cashInvalid ? 'tender-cash-error' : '',
+              partialSlip ? 'manual-card-error' : '',
               isKhata && !account && khataError ? 'tender-khata-error' : '',
               disabledReason ? 'tender-disabled-reason' : '',
             ]

@@ -136,3 +136,4 @@
 20261215140001_counter_payment_details
 20261215140002_counter_pack_opening
 20261215140003_counter_payment_photos
+20261215140004_counter_manual_slip_pair

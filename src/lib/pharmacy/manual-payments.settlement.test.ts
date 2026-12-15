@@ -30,7 +30,7 @@ import {
   type PharmacyPaymentAdapter,
 } from './settlement';
 import { completePaidPharmacySale } from './sale-completion';
-import { MANUAL_TENDER_TYPES } from './manual-payments';
+import { MANUAL_TENDER_TYPES, optionalCardCaptureSchema } from './manual-payments';
 
 const scope = { organizationId: 'org', branchId: 'branch', actorId: 'cashier' };
 beforeEach(() => vi.clearAllMocks());
@@ -152,6 +152,7 @@ describe('DEV-713 manual card and wallet confirmation', () => {
     expect(db.pharmacyDrawerMovement.create).not.toHaveBeenCalled();
   });
   it.each([
+    {},
     { providerRef: '4242' },
     { approvalCode: 'A1B2' },
     { providerRef: '42', approvalCode: 'A1B2' },
@@ -301,6 +302,42 @@ describe('DEV-1045 optional details in settlement', () => {
         ? [{ requirePaymentDetails: false }]
         : []
     );
+  it('accepts omitted slip fields or a complete, validated pair', () => {
+    expect(optionalCardCaptureSchema.parse({})).toEqual({});
+    expect(
+      optionalCardCaptureSchema.parse({ providerRef: ' 4242 ', approvalCode: ' A1B2 ' })
+    ).toEqual({ providerRef: '4242', approvalCode: 'A1B2' });
+  });
+  it('settles a manual card without slip details when the branch allows it', async () => {
+    const { db, scoped } = fixture(cardBase);
+    optionalBranch(db);
+    await expect(applyPharmacyTender(scoped, scope, cardBase)).resolves.toMatchObject({
+      settled: true,
+    });
+    expect(db.pharmacyTender.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        provider: 'MANUAL_TERMINAL',
+        providerRef: undefined,
+        approvalCode: undefined,
+        confirmedById: scope.actorId,
+      }),
+    });
+  });
+  it.each([{ providerRef: '4242' }, { approvalCode: 'A1B2' }])(
+    'refuses partial card details %j even when the slip is optional',
+    async (capture) => {
+      expect(optionalCardCaptureSchema.safeParse(capture).success).toBe(false);
+      const input = { ...cardBase, ...capture };
+      const { db, scoped } = fixture(input);
+      optionalBranch(db);
+      await expect(applyPharmacyTender(scoped, scope, input)).rejects.toMatchObject({
+        reason: 'INVALID_MANUAL_CAPTURE',
+      });
+      expect(db.pharmacyTender.create).not.toHaveBeenCalled();
+      expect(completePaidPharmacySale).not.toHaveBeenCalled();
+      expect(db.pharmacyMoneyIdempotencyKey.update).not.toHaveBeenCalled();
+    }
+  );
   it.each(MANUAL_TENDER_TYPES)(
     'records a configured %s with payer and an omitted reference',
     async (type) => {

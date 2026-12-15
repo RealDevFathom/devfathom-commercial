@@ -524,15 +524,23 @@ test.each([false, true])(
       tenant((db) =>
         db.pharmacyTender.create({ data: { ...base, type: 'BANK_TRANSFER', providerRef } })
       );
-    for (const optional of [
-      () => card({}),
-      () => card({ providerRef: '1234' }),
-      () => card({ approvalCode: 'OK12' }),
-      () => transfer(),
-    ]) {
-      if (required) await expect(optional()).rejects.toThrow(/requires payment details/);
-      else await expect(optional()).resolves.toMatchObject({ confirmedById: scope.actorId });
+    if (required) {
+      await expect(card({})).rejects.toThrow(/requires payment details/);
+      await expect(transfer()).rejects.toThrow(/requires payment details/);
+    } else {
+      await expect(card({})).resolves.toMatchObject({
+        providerRef: null,
+        approvalCode: null,
+        confirmedById: scope.actorId,
+      });
+      await expect(transfer()).resolves.toMatchObject({ confirmedById: scope.actorId });
     }
+    // A manual slip may be omitted when optional, but never recorded half complete.
+    const incompleteSlip = required
+      ? /requires payment details/
+      : /pharmacy_manual_card_slip_pair_check/;
+    await expect.soft(card({ providerRef: '1234' })).rejects.toThrow(incompleteSlip);
+    await expect.soft(card({ approvalCode: 'OK12' })).rejects.toThrow(incompleteSlip);
     await expect(card({ providerRef: '1234', approvalCode: 'OK12' })).resolves.toMatchObject({
       providerRef: '1234',
       approvalCode: 'OK12',
