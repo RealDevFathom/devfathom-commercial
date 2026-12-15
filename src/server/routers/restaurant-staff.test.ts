@@ -658,6 +658,19 @@ describe('shared pharmacy approval PINs', () => {
     }
   );
 
+  it('rejects a stale relink when the profile changed while waiting for the member', async () => {
+    mocks.staffFindUnique.mockResolvedValue({ id: 'staff_1', userId: 'user_1' });
+    mocks.raw.mockImplementation(async (sql: TemplateStringsArray) =>
+      sql.join('').includes('FROM restaurant_staff_profiles')
+        ? [{ userId: 'user_3' }]
+        : [{ id: 'user_1' }, { id: 'user_2' }]
+    );
+    await expect(caller().update({ id: 'staff_1', userId: 'user_2' })).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+    expect(mocks.staffUpdate).not.toHaveBeenCalled();
+  });
+
   it('refuses to move an active approval PIN to a different account', async () => {
     mocks.raw.mockResolvedValue([{ userId: 'user_1' }]);
     mocks.staffFindUnique.mockResolvedValue({ id: 'staff_1', userId: 'user_1' });
