@@ -41,6 +41,7 @@ const suppliers = vi.hoisted(() => vi.fn());
 const demandAggregate = vi.hoisted(() => vi.fn());
 const staffingSuggestions = vi.hoisted(() => vi.fn(async () => null));
 const extraCatalog = vi.hoisted(() => ({
+  visualModules: vi.fn(() => ({})),
   reports: [] as Array<{ key: string; label: string; metrics: string[]; filters: string[] }>,
   metrics: [] as Array<Record<string, string | null>>,
 }));
@@ -202,6 +203,7 @@ vi.mock('@/server/routers/pharmacy-reports', () => ({
         input.supplierId ? null : [],
       acknowledgePackAuthenticationFlag: async () => ({}),
       catalog: async () => ({
+        visualModules: extraCatalog.visualModules(),
         permissions: {
           operational: true,
           financial: reportAccess.financial,
@@ -534,6 +536,31 @@ describe('pharmacy report catalog filters', () => {
       );
     }
   );
+
+  it('shows a finance employee only the licensed chart sections in their catalog (#2399)', async () => {
+    actor.role = 'EMPLOYEE';
+    extraCatalog.visualModules.mockReturnValueOnce({
+      Purchasing: true,
+      Stock: false,
+      'Customers and credit': true,
+      'Cash and shifts': true,
+    });
+    const { default: Entry } = await import('./page');
+    render(await Entry({ searchParams: Promise.resolve({ section: 'profit', branch: 'b1' }) }));
+
+    const tabs = within(screen.getByRole('navigation', { name: 'Visual reports' }));
+    expect(tabs.getByRole('button', { name: 'Profit' })).toHaveAttribute('aria-pressed', 'true');
+    for (const name of [
+      'Sales',
+      'Returns',
+      'Purchasing',
+      'Customers and credit',
+      'Cash and shifts',
+    ]) {
+      expect(tabs.getByRole('button', { name })).toBeVisible();
+    }
+    expect(tabs.queryByRole('button', { name: 'Stock' })).not.toBeInTheDocument();
+  });
 
   it('locks a member without the reports permission before any report read (DEV-35)', async () => {
     actor.role = 'MANAGER';
