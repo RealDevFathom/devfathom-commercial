@@ -538,6 +538,8 @@ C01 evidence below comes from the lead’s local synthetic checks. The database 
 
 ## Change ledger
 
+- 2026-12-16T16:49:48+05:00 · A01 and A02 are still in progress; no new result. A03 remains complete with #2935 held. No new dispatch. Next check 16:59 PKT or on a task result.
+
 - 2026-12-16T16:39:48+05:00 · A01 and A02 remain in progress without a reported receipt. A03 complete; #2935 remains held. No new dispatch. Next check 16:49 PKT or after a result.
 
 - 2026-12-16T16:29:48+05:00 · Scheduled check: A01 and A02 still running; A03 terminal and PR #2935 still held pending acceptable QA. No new evidence or dispatch. Next check 16:39 PKT or on a task result.
