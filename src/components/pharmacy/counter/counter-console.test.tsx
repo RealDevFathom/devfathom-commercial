@@ -18,6 +18,8 @@ import { PharmacyRxReferenceError } from '@/lib/pharmacy/rx-prescription-referen
 
 import type { CounterCart, CounterSearchRow } from '@/lib/pharmacy/counter';
 import type { CounterReceipt } from '@/lib/pharmacy/counter-receipt';
+import { counterReceiptFacts } from '@/lib/pharmacy/counter-receipt-presentation';
+import type { CounterReceiptViewProps } from './counter-receipt-view';
 import type { CounterControlledAuthorization, CounterRxPanel } from './counter-rx-panel';
 import type { CounterSearchResults } from './counter-search-results';
 
@@ -79,6 +81,7 @@ const mocks = vi.hoisted(() => ({
   signIn: vi.fn(),
   signOut: vi.fn(),
   receiptRefetch: vi.fn(),
+  previousReceiptRead: vi.fn(),
   drawerStatusInvalidate: vi.fn(),
   keymapSetData: vi.fn(),
   session: {
@@ -161,6 +164,7 @@ vi.mock('@/lib/trpc', async () => {
         khataAccounts: { query: mocks.khataAccounts },
         khataStatement: { query: mocks.khataStatement },
         counterCart: { query: mocks.cartRead },
+        counterReceipt: { query: mocks.previousReceiptRead },
         khataOverLimitApprovers: { query: mocks.khataApprovers },
         tenderDiscardApprovers: { query: mocks.discardApprovers },
         discardTenderAttempt: { mutate: mocks.discardAttempt },
@@ -587,6 +591,7 @@ beforeEach(() => {
   mocks.outcomeQuery.mockReset().mockResolvedValue({ status: 'UNKNOWN', replayUnsafe: true });
   mocks.searchQuery.mockReset().mockImplementation(async () => mocks.queries.counterSearch?.data);
   mocks.receiptRefetch.mockReset().mockResolvedValue({ isSuccess: true, data: issuedReceipt() });
+  mocks.previousReceiptRead.mockReset();
   for (const name of [
     'manualPaymentSettings',
     'counterBranches',
@@ -1163,6 +1168,172 @@ describe('PharmacyCounterConsole authoritative bill state', () => {
     expect(screen.getByText('Settled')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Take payment', hidden: true })).toBeDisabled();
   });
+});
+
+describe('#2396 payment photos on an open receipt', () => {
+  const preview = () => mocks.receiptProps.mock.lastCall![0] as CounterReceiptViewProps;
+  function openCardReceipt() {
+    const card = {
+      tenderId: 'card-a',
+      type: 'CARD',
+      amountMinor: 10000,
+      changeGivenMinor: null,
+      paymentDetails: 'No slip details',
+    };
+    const receipt = issuedReceipt();
+    receipt.tenders = [{ ...receipt.tenders[0]!, amountMinor: 15000 }, card];
+    receipt.printFacts = {
+      en: counterReceiptFacts(receipt, 'en'),
+      ur: counterReceiptFacts(receipt, 'ur'),
+    };
+    mocks.queries.counterCart!.data = cart({
+      status: 'COMPLETED',
+      receiptNumber: receipt.receiptNumber,
+      totals: { grossMinor: 25000, discountMinor: 0, netMinor: 25000, tenderedMinor: 25000 },
+    });
+    mocks.queries.counterReceipt!.data = receipt;
+    const view = render(
+      <PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Preview receipt' }));
+    const attached = {
+      ...receipt,
+      tenders: [receipt.tenders[0]!, { ...card, paymentDetails: 'Photo attached' }],
+    };
+    attached.printFacts = {
+      en: counterReceiptFacts(attached, 'en'),
+      ur: counterReceiptFacts(attached, 'ur'),
+    };
+    return { view, receipt, attached };
+  }
+
+  it('shows only verified payment details after add, replace and removal without printing', async () => {
+    const { view, receipt, attached } = openCardReceipt();
+    // The cart can age while the cashier takes a photo. The saved receipt stays open.
+    mocks.refetch.mockReturnValueOnce(new Promise(() => {}));
+    mocks.queries.counterCart!.isStale = true;
+    view.rerender(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    const refresh = async (data: CounterReceipt, isSuccess = true) => {
+      mocks.receiptRefetch.mockImplementationOnce(async () => {
+        Object.assign(mocks.queries.counterReceipt!, { data, isSuccess, isError: !isSuccess });
+        return mocks.queries.counterReceipt;
+      });
+      await act(async () => preview().onPaymentPhotoSaved('card-a'));
+      view.rerender(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    };
+    await refresh(attached, false);
+    expect(preview().receipt).toEqual(receipt);
+    await refresh({ ...attached, saleId: 'sale-b' });
+    expect(preview().receipt).toEqual(receipt);
+    await refresh({ ...attached, receiptNumber: 43 });
+    expect(preview().receipt).toEqual(receipt);
+    await refresh({ ...attached, tenders: [{ ...attached.tenders[1]!, tenderId: 'card-b' }] });
+    expect(preview().receipt).toEqual(receipt);
+    await refresh({ ...attached, cashierName: 'Unrelated change' });
+    expect(preview().receipt).toEqual(attached);
+    expect(preview().receipt?.printFacts?.en.payments.join(' ')).not.toMatch(
+      /No slip details|Photo attached/
+    );
+    await refresh(attached);
+    expect(preview().receipt).toEqual(attached);
+    await refresh(receipt);
+    expect(preview().receipt).toEqual(receipt);
+    expect(mocks.receiptRefetch).toHaveBeenCalledTimes(7);
+    expect(preview().settlement).toBeNull();
+    expect(mocks.mutations.tender).not.toHaveBeenCalled();
+    expect(mocks.mutations.counterReceiptBrowserPrint).not.toHaveBeenCalled();
+    expect(mocks.printReceipt).not.toHaveBeenCalled();
+  });
+
+  it('keeps the later removal when an earlier photo read completes last', async () => {
+    const { receipt, attached } = openCardReceipt();
+    const pending = Promise.withResolvers<unknown>();
+    mocks.receiptRefetch
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ isSuccess: true, data: receipt });
+    preview().onPaymentPhotoSaved('card-a');
+    await act(async () => preview().onPaymentPhotoSaved('card-a'));
+    await act(async () => pending.resolve({ isSuccess: true, data: attached }));
+    expect(mocks.receiptRefetch).toHaveBeenCalledTimes(2);
+    expect(preview().receipt).toEqual(receipt);
+  });
+
+  it('keeps the updated label if an earlier print finishes after the photo read', async () => {
+    const { attached } = openCardReceipt();
+    const printing = Promise.withResolvers<void>();
+    mocks.printReceipt.mockReturnValueOnce(printing.promise);
+    mocks.receiptRefetch.mockResolvedValueOnce({ isSuccess: true, data: attached });
+    act(() => void preview().onPrint());
+    await waitFor(() => expect(mocks.printReceipt).toHaveBeenCalledOnce());
+    await act(async () => preview().onPaymentPhotoSaved('card-a'));
+    await act(async () => printing.resolve());
+    expect(preview().receipt).toEqual(attached);
+    expect(mocks.mutations.counterReceiptBrowserPrint).toHaveBeenCalledOnce();
+    expect(mocks.mutations.counterReceiptBrowserPrintDispatched).toHaveBeenCalledOnce();
+  });
+
+  it('reads only the reopened Last receipt, dropping it if that receipt becomes forbidden', async () => {
+    const { attached } = openCardReceipt();
+    const drawer = screen.getByRole('dialog', { name: 'Receipt preview' });
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(drawer).not.toBeVisible());
+    startNextBillFromRail();
+    fireEvent.click(screen.getByRole('button', { name: /Last receipt/ }));
+    const denied = Promise.withResolvers<unknown>();
+    mocks.previousReceiptRead.mockResolvedValueOnce(attached).mockReturnValueOnce(denied.promise);
+    await act(async () => preview().onPaymentPhotoSaved('card-b'));
+    expect(mocks.previousReceiptRead).not.toHaveBeenCalled();
+    await act(async () => preview().onPaymentPhotoSaved('card-a'));
+    expect(mocks.previousReceiptRead).toHaveBeenCalledExactlyOnceWith({
+      branchId: 'branch-a',
+      saleId: 'sale-a',
+    });
+    expect(preview().receipt).toEqual(attached);
+    preview().onPaymentPhotoSaved('card-a');
+    const reopened = screen.getByRole('dialog', { name: 'Receipt preview' });
+    fireEvent.click(within(reopened).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(reopened).not.toBeVisible());
+    await act(async () => denied.reject(refused('FORBIDDEN')));
+    expect(preview().receipt).toBeNull();
+    expect(screen.queryByRole('button', { name: /Last receipt/ })).not.toBeInTheDocument();
+    expect(mocks.receiptRefetch).not.toHaveBeenCalled();
+    expect(mocks.printReceipt).not.toHaveBeenCalled();
+  });
+
+  it.each(['denial', 'new bill', 'account change'])(
+    'ignores pending photo callbacks after %s',
+    async (change) => {
+      const { view, receipt, attached } = openCardReceipt();
+      const saved = preview().onPaymentPhotoSaved;
+      const pending = Promise.withResolvers<unknown>();
+      mocks.receiptRefetch.mockReturnValueOnce(pending.promise);
+      saved('card-a');
+      expect(preview().receipt).toEqual(receipt);
+      if (change === 'new bill') {
+        const drawer = screen.getByRole('dialog', { name: 'Receipt preview' });
+        fireEvent.click(within(drawer).getByRole('button', { name: 'Close' }));
+        await waitFor(() => expect(drawer).not.toBeVisible());
+        startNextBillFromRail();
+        fireEvent.click(screen.getByRole('button', { name: /Last receipt/ }));
+      } else {
+        if (change === 'denial')
+          Object.assign(mocks.queries.counterReceipt!, {
+            isError: true,
+            error: refused('FORBIDDEN'),
+          });
+        else {
+          mocks.session.data.user.id = 'account-b';
+          mocks.queries.counterReceipt!.data = undefined;
+        }
+        view.rerender(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+      }
+      saved('card-a');
+      await act(async () => pending.resolve({ isSuccess: true, data: attached }));
+      expect(mocks.receiptRefetch).toHaveBeenCalledTimes(1);
+      expect(mocks.previousReceiptRead).not.toHaveBeenCalled();
+      expect(preview().receipt).toEqual(change === 'new bill' ? receipt : null);
+    }
+  );
 });
 
 describe('PharmacyCounterConsole split tender (#722)', () => {

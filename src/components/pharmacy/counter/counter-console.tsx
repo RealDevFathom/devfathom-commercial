@@ -253,6 +253,20 @@ type ReceiptIntent = {
   printReservation?: CounterBrowserPrintReservation;
 };
 
+type RetainedReceipt = { branchId: string; receipt: CounterReceipt };
+
+function sameReceipt(
+  saved: RetainedReceipt | null | undefined,
+  branchId: string,
+  receipt: Pick<CounterReceipt, 'saleId' | 'receiptNumber'>
+): saved is RetainedReceipt {
+  return (
+    saved?.branchId === branchId &&
+    saved.receipt.saleId === receipt.saleId &&
+    saved.receipt.receiptNumber === receipt.receiptNumber
+  );
+}
+
 const subscribeToNothing = () => () => {};
 const hydratedOnClient = () => true;
 const notHydratedOnServer = () => false;
@@ -915,10 +929,7 @@ function ScopedPharmacyCounterConsole({
   // Keep the receipt the cashier is reviewing independent from query lifecycle
   // changes. A background invalidation must not replace an issued receipt with
   // a loading/error state while its drawer is open.
-  const [lastReceipt, setLastReceipt] = useState<{
-    branchId: string;
-    receipt: CounterReceipt;
-  } | null>(null);
+  const [lastReceipt, setLastReceipt] = useState<RetainedReceipt | null>(null);
   const receiptIntent = useRef<ReceiptIntent | null>(null);
   const printInFlight = useRef(false);
   const [printPending, setPrintPending] = useState(false);
@@ -2112,6 +2123,100 @@ function ScopedPharmacyCounterConsole({
     ? ((presentedReceipt?.saleId === saleId ? presentedReceipt : null) ?? settledReceipt)
     : null;
   const displayReceipt = presentedReceipt ?? currentReceipt;
+  // The photo POST can finish after this drawer closed or another bill opened.
+  // The same receipt reopened from Last receipt is a new viewing session.
+  const visibleSaleId = receiptOpen ? displayReceipt?.saleId : null;
+  const visibleNumber = receiptOpen ? displayReceipt?.receiptNumber : null;
+  const photoScope = useMemo(
+    () =>
+      branchAuthorized && visibleSaleId && visibleNumber
+        ? { branchId, saleId: visibleSaleId, receiptNumber: visibleNumber, activeSaleId: saleId }
+        : null,
+    [branchAuthorized, branchId, saleId, visibleNumber, visibleSaleId]
+  );
+  const liveReceipt = useRef<{ scope: typeof photoScope; saved: RetainedReceipt | null } | null>(
+    null
+  );
+  const photoRead = useRef(0);
+  useLayoutEffect(() => {
+    liveReceipt.current = { scope: photoScope, saved: lastReceipt };
+    return () => {
+      liveReceipt.current = null;
+    };
+  }, [photoScope, lastReceipt]);
+
+  async function refreshPaymentPhoto(tenderId: string) {
+    if (
+      !photoScope ||
+      liveReceipt.current?.scope !== photoScope ||
+      !displayReceipt?.tenders.some((row) => row.tenderId === tenderId && row.paymentDetails)
+    )
+      return;
+    const read = ++photoRead.current;
+    let fresh: CounterReceipt;
+    try {
+      if (photoScope.saleId === photoScope.activeSaleId) {
+        const result = await receiptQuery.refetch({ throwOnError: true });
+        if (!result.isSuccess || result.isFetching || result.isPlaceholderData) return;
+        fresh = result.data;
+      } else {
+        // Refetching the active query here would read a different customer's bill.
+        fresh = await utils.client.pharmacySales.counterReceipt.query({
+          branchId,
+          saleId: photoScope.saleId,
+        });
+      }
+    } catch (error) {
+      // Denial still revokes the matching snapshot if the drawer has since closed.
+      const code = (error as { data?: { code?: string } } | null)?.data?.code;
+      if (
+        sameReceipt(liveReceipt.current?.saved, branchId, photoScope) &&
+        (code === 'FORBIDDEN' || code === 'UNAUTHORIZED' || code === 'NOT_FOUND')
+      ) {
+        setLastReceipt(null);
+        setReceiptReprint(false);
+      }
+      return;
+    }
+    if (
+      liveReceipt.current?.scope !== photoScope ||
+      photoRead.current !== read ||
+      fresh.saleId !== photoScope.saleId ||
+      fresh.receiptNumber !== photoScope.receiptNumber ||
+      !fresh.tenders.some((row) => row.tenderId === tenderId && row.paymentDetails)
+    )
+      return;
+    // A read includes all split tenders. Keep the issued amounts and identity,
+    // updating only the server labels and their two localized print projections.
+    setLastReceipt((saved) => {
+      if (!sameReceipt(saved, branchId, fresh)) return saved;
+      const receipt = saved.receipt;
+      if (
+        receipt.tenders.length !== fresh.tenders.length ||
+        receipt.tenders.some((row, index) => {
+          const next = fresh.tenders[index];
+          return (
+            row.tenderId !== next.tenderId ||
+            row.type !== next.type ||
+            row.amountMinor !== next.amountMinor
+          );
+        })
+      )
+        return saved;
+      const tenders = receipt.tenders.map((row, index) => {
+        const details = fresh.tenders[index].paymentDetails;
+        return row.paymentDetails && details ? { ...row, paymentDetails: details } : row;
+      });
+      const printFacts =
+        receipt.printFacts && fresh.printFacts
+          ? {
+              en: { ...receipt.printFacts.en, payments: fresh.printFacts.en.payments },
+              ur: { ...receipt.printFacts.ur, payments: fresh.printFacts.ur.payments },
+            }
+          : receipt.printFacts;
+      return { branchId, receipt: { ...receipt, tenders, printFacts } };
+    });
+  }
   const receiptPrintNotice =
     receiptOpen &&
     notice?.printReceiptSaleId &&
@@ -4493,8 +4598,14 @@ function ScopedPharmacyCounterConsole({
           return false;
         }
         // Recording faults do not undo a dialog that has already opened.
-        setLastReceipt({ branchId, receipt });
-        setReceiptReprint(allocation.reprint);
+        // A photo read may have updated this snapshot while the dialog was opening.
+        if (
+          receipt !== presentedReceipt ||
+          sameReceipt(liveReceipt.current?.saved, branchId, receipt)
+        ) {
+          if (receipt !== presentedReceipt) setLastReceipt({ branchId, receipt });
+          setReceiptReprint(allocation.reprint);
+        }
         setNotice({
           tone: 'success',
           persistent: true,
@@ -4517,6 +4628,7 @@ function ScopedPharmacyCounterConsole({
     [
       currentReceipt,
       displayReceipt,
+      presentedReceipt,
       discardReceiptIntent,
       receiptFormat,
       receiptLocale,
@@ -7067,6 +7179,7 @@ function ScopedPharmacyCounterConsole({
           onFormatChange={setReceiptFormat}
           onPrint={printReceipt}
           onRetry={() => void receiptQuery.refetch()}
+          onPaymentPhotoSaved={refreshPaymentPhoto}
           settlement={
             receiptSettlement?.status === 'confirmed' &&
             displayReceipt?.saleId === receiptSettlement.saleId

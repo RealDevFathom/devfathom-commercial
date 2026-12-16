@@ -85,6 +85,7 @@ export type CounterReceiptViewProps = {
   onFormatChange: (format: CounterReceiptFormat) => void;
   onPrint: (reservation?: CounterBrowserPrintReservation) => Promise<boolean>;
   onRetry: () => void;
+  onPaymentPhotoSaved: (tenderId: string) => void;
   /** Only a newly settled, authoritatively read sale; never a historical load. */
   branchId?: string;
   settlement?: CounterReceiptSettlement | null;
@@ -262,6 +263,7 @@ export function CounterReceiptView({
   onFormatChange,
   onPrint,
   onRetry,
+  onPaymentPhotoSaved,
   branchId,
   settlement,
   onSettlementPresented,
@@ -699,7 +701,10 @@ export function CounterReceiptView({
                   {formatMinor(tender.amountMinor, locale)}
                 </span>
                 {tender.paymentDetails && (
-                  <CounterPaymentPhoto onSaved={onRetry} tenderId={tender.tenderId} />
+                  <CounterPaymentPhoto
+                    onSaved={() => onPaymentPhotoSaved(tender.tenderId)}
+                    tenderId={tender.tenderId}
+                  />
                 )}
               </div>
             ))}
