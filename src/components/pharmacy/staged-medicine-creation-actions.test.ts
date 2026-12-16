@@ -1,18 +1,32 @@
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ run: vi.fn(), rows: vi.fn() }));
+const mocks = vi.hoisted(() => {
+  const run = vi.fn();
+  const create = vi.fn();
+  const progress = vi.fn();
+  const rows = vi.fn();
+  return {
+    run,
+    create,
+    progress,
+    rows,
+    context: vi.fn(async () => ({})),
+    medicineCaller: vi.fn(() => ({
+      runStagedMedicineCreation: run,
+      createStagedMedicines: create,
+      stagedMedicineCreation: progress,
+    })),
+    reviewCaller: vi.fn(() => ({ pharmacyMedicine: { stagedRows: rows } })),
+  };
+});
 vi.mock('next/navigation', () => ({ unstable_rethrow: vi.fn() }));
-vi.mock('@/server/trpc', () => ({ createTRPCContext: vi.fn(async () => ({})) }));
+vi.mock('@/server/trpc', () => ({ createTRPCContext: mocks.context }));
 vi.mock('@/server/routers/pharmacy-medicine', () => ({
-  pharmacyMedicineRouter: {
-    createCaller: () => ({ runStagedMedicineCreation: mocks.run }),
-  },
+  pharmacyMedicineRouter: { createCaller: mocks.medicineCaller },
 }));
 vi.mock('@/server/routers/pharmacy-staged-review', () => ({
-  pharmacyStagedReviewRouter: {
-    createCaller: () => ({ pharmacyMedicine: { stagedRows: mocks.rows } }),
-  },
+  pharmacyStagedReviewRouter: { createCaller: mocks.reviewCaller },
 }));
 
 import {
@@ -21,6 +35,7 @@ import {
 } from '@/lib/pharmacy/migration/staged-creation';
 import {
   readNotCreatedStagedRows,
+  requestStagedMedicineCreation,
   runStagedMedicineCreationStep,
 } from './staged-medicine-creation-actions';
 
@@ -94,10 +109,59 @@ describe('DEV-1002 creation step answers in plain words', () => {
       productName: 'Fixture 0',
       reason: 'A value in this row is not accepted by the catalog.',
     });
-    // Whoever may not read the staged review gets no rows.
-    mocks.rows.mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN' }));
-    expect(await readNotCreatedStagedRows(selection)).toEqual({
+  });
+});
+
+describe('staged medicine server action context', () => {
+  it('checks the current session even when a client supplies a previous context and rows', async () => {
+    const selection = { branchId: 'branch_1', sourceId: 'source_1', batchId: 'batch_1' };
+    const reviewer = { session: { user: { id: 'reviewer' } } };
+    const other = { session: { user: { id: 'other' } } };
+    mocks.context.mockResolvedValueOnce(reviewer).mockResolvedValueOnce(other);
+    mocks.rows
+      .mockResolvedValueOnce({
+        total: 1,
+        rows: [{ id: 'row_1', rowNumber: 1, productName: 'Fixture', notCreatedReason: 'Refused' }],
+      })
+      .mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN', message: 'Private details' }));
+
+    const first = await readNotCreatedStagedRows(selection);
+    expect(first.data?.rows).toHaveLength(1);
+    // @ts-expect-error A direct client request can append arguments outside the typed signature.
+    const denied = await readNotCreatedStagedRows(selection, reviewer, first.data);
+    expect(denied).toEqual({
       error: 'You need catalog edit or review permission for this.',
     });
+    expect(mocks.context.mock.calls).toEqual([[], []]);
+    expect(mocks.reviewCaller.mock.calls).toEqual([[reviewer], [other]]);
+    expect(mocks.rows).toHaveBeenCalledTimes(2);
+  });
+
+  it('refreshes progress with a fresh caller only after the creation request succeeds', async () => {
+    const write = Promise.withResolvers<void>();
+    const mutationContext = { audit: { detail: { operation: 'create' } } };
+    const readContext = { audit: { detail: {} } };
+    mocks.context.mockResolvedValueOnce(mutationContext).mockResolvedValueOnce(readContext);
+    mocks.create.mockReturnValueOnce(write.promise);
+    const progress = { request: { id: 'edit_1', status: 'PENDING' }, remaining: 12 };
+    mocks.progress.mockResolvedValueOnce(progress);
+
+    const clientContext = { session: { user: { id: 'other' } } };
+    const stale = { request: null, remaining: 12 };
+    // @ts-expect-error Client-supplied context and progress must not override server reads.
+    const result = requestStagedMedicineCreation('batch_1', 'branch_1', clientContext, stale);
+    await vi.waitFor(() =>
+      expect(mocks.create).toHaveBeenCalledExactlyOnceWith({
+        batchId: 'batch_1',
+        branchId: 'branch_1',
+      })
+    );
+    expect(mocks.progress).not.toHaveBeenCalled();
+    write.resolve();
+
+    expect(await result).toEqual({ data: progress });
+    expect(mocks.context.mock.calls).toEqual([[], []]);
+    expect(mocks.medicineCaller.mock.calls).toEqual([[mutationContext], [readContext]]);
+    expect(mocks.progress).toHaveBeenCalledExactlyOnceWith({ batchId: 'batch_1' });
   });
 });
