@@ -2167,6 +2167,7 @@ export const pharmacySalesRouter = router({
         .object({
           branchId,
           saleId: z.string().min(1),
+          onlyIfUnlinked: z.literal(true).optional(),
           patientId: z.string().min(1).max(128).optional(),
           displayName: z.string().trim().min(1).max(200),
           phone: z
@@ -2362,6 +2363,7 @@ export const pharmacySalesRouter = router({
           saleId: z.string().min(1),
           patientId: z.string().min(1),
           displayName: z.string().trim().min(1).max(200),
+          onlyIfUnlinked: z.literal(true).optional(),
           phoneLast4: z
             .string()
             .regex(/^\d{4}$/)

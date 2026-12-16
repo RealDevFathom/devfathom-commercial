@@ -1169,6 +1169,8 @@ export type CounterCartTender = {
 };
 
 export type CounterCart = {
+  /** Absent on older cached bills. Only an explicit false admits customer lookup in payment. */
+  hasLinkedCustomer?: boolean;
   prepaidBalanceMinor?: number;
   saleId: string;
   status: string;
@@ -1306,6 +1308,7 @@ export async function readCounterCart(
   const grossMinor = sale.lines.reduce((total, line) => total + line.grossMinor, 0);
   const discountMinor = lines.reduce((total, line) => total + line.discountMinor, 0);
   return {
+    hasLinkedCustomer: Boolean(sale.customerId),
     prepaidBalanceMinor: sale.customerId
       ? ((await readPrepaidAccount(db, scope.organizationId, sale.customerId))?.balanceMinor ?? 0)
       : 0,

@@ -2,7 +2,15 @@
 
 import { PinAwareMessage } from '@/components/pharmacy/pin-aware-message';
 import { COUNTER_COPY as copy } from '@/lib/pharmacy/counter-copy';
-import { forwardRef, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import {
+  forwardRef,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react';
 import { Check, TriangleAlert } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
@@ -99,6 +107,8 @@ export type KhataAccount = {
   creditLimitMinor: number;
   balanceMinor: number;
 };
+/** Only the identities and masked phone numbers returned by counterPatients. */
+export type KhataCustomer = { patientId: string; displayName: string; phone: string | null };
 export type KhataSignupInput =
   | { patientId: string; displayName: string; consentGranted: true }
   | { displayName: string; phone: string; consentGranted: true };
@@ -121,6 +131,9 @@ export type CounterTenderPanelProps = {
   manualSettingsError?: boolean;
   onReloadManualSettings?: () => void;
   loadKhataAccounts?: (query?: string) => Promise<KhataAccount[]>;
+  khataCustomerId?: string | null;
+  searchKhataCustomers?: (query: string) => Promise<KhataCustomer[]>;
+  linkKhataCustomer?: (customer: KhataCustomer) => Promise<string>;
   reauthenticateOwner?: (password: string, totp: string) => Promise<void>;
   /** DEV-290: managers or owners who may approve an over-limit Khata charge with their PIN. */
   loadKhataApprovers?: () => Promise<KhataApprover[]>;
@@ -226,6 +239,9 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
       onDiscardAttempt,
       loadDiscardApprovers,
       loadKhataAccounts,
+      khataCustomerId,
+      searchKhataCustomers,
+      linkKhataCustomer,
       reauthenticateOwner,
       loadKhataApprovers,
       printKhataStatement,
@@ -246,6 +262,16 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
     const [accounts, setAccounts] = useState<KhataAccount[]>([]);
     const [accountSearch, setAccountSearch] = useState('');
     const [accountId, setAccountId] = useState('');
+    const [customers, setCustomers] = useState<KhataCustomer[]>([]);
+    const [customerChoice, setCustomerChoice] = useState('');
+    const [linkedCustomer, setLinkedCustomer] = useState<{
+      id: string;
+      payer: KhataCustomer;
+    } | null>(null);
+    const [needsConsent, setNeedsConsent] = useState(false);
+    const accountField = useRef<HTMLSelectElement>(null);
+    const [linkPending, setLinkPending] = useState(false);
+    const [linkError, setLinkError] = useState('');
     const [khataLoading, setKhataLoading] = useState(false);
     const [khataError, setKhataError] = useState('');
     const [ownerOverride, setOwnerOverride] = useState(false);
@@ -430,48 +456,107 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
         })
       : null;
     const account = accounts.find((row) => row.id === accountId);
+    const customer = customers.find((row) => row.patientId === customerChoice);
+    const term = accountSearch.trim();
+    // Patient search uses a phone suffix. Keep all subscriber digits whether the
+    // cashier entered 03…, 923…, +923… or 00923… and keep the original for signup.
+    const customerTerm = /^[+\d\s()-]+$/.test(term)
+      ? term.replace(/\D/g, '').replace(/^(?:0|(?:00)?92)(?=\d{10}$)/, '')
+      : term;
+    const walkIn = Boolean(searchKhataCustomers);
+    const needsMoreText = walkIn && term && customerTerm.length < 2 && !accounts.length;
+    const lockWalkIn = walkIn && !linkKhataCustomer;
     const overLimit = Boolean(
       account &&
       amountMinor !== null &&
       account.balanceMinor + amountMinor > account.creditLimitMinor
     );
+    function clearPayerSearch() {
+      setCustomers([]);
+      setCustomerChoice('');
+      setAccountSearch('');
+      setSignupName('');
+      setSignupPhone('');
+      setSignupConsent(false);
+      setNeedsConsent(false);
+      setOwnerOverride(false);
+    }
+    // The sheet stays mounted when a different payer is linked. Approval belongs to one payer.
+    const resetPayerDraft = useEffectEvent(() => {
+      clearPayerSearch();
+      setAccountId('');
+      setOverrideReason('');
+      setApprovalMethod('PIN');
+      setPassword('');
+      setTotp('');
+      form.reset();
+    });
+    useEffect(() => {
+      resetPayerDraft();
+    }, [khataCustomerId, walkIn]);
+    useEffect(() => {
+      if (linkedCustomer && document.activeElement === document.body) accountField.current?.focus();
+    }, [linkedCustomer]);
     useEffect(() => {
       if (!isKhata || !loadKhataAccounts) return;
       let live = true;
       setKhataLoading(true);
       setKhataError('');
       setAccounts([]);
-      const load = () =>
-        void loadKhataAccounts(accountSearch.trim() || undefined)
-          .then((rows) => {
-            if (!live) return;
-            setAccounts(rows);
-            setAccountId(
-              accountSearch.trim()
-                ? ''
-                : (rows.find((row) => row.linkedPayer)?.id ??
-                    (rows.length === 1 ? rows[0]!.id : ''))
-            );
-          })
-          .catch((error: unknown) => {
-            if (!live) return;
-            const data = (error as { data?: { code?: string; httpStatus?: number } } | null)?.data;
-            setKhataError(
-              data?.code === 'FORBIDDEN' || data?.httpStatus === 403
+      setCustomers([]);
+      setCustomerChoice('');
+      setNeedsConsent(false);
+      const load = async () => {
+        let searchingCustomers = false;
+        try {
+          const rows = await loadKhataAccounts(term || undefined);
+          if (!live) return;
+          setAccounts(rows);
+          setAccountId(
+            term
+              ? ''
+              : (rows.find((row) => row.linkedPayer)?.id ?? (rows.length === 1 ? rows[0]!.id : ''))
+          );
+          // An empty account page for a walk-in says nothing about the customer's identity.
+          // Check Khata read access first, then use the counter's masked patient search.
+          if (!rows.length && searchKhataCustomers && customerTerm.length >= 2) {
+            searchingCustomers = true;
+            const matches = await searchKhataCustomers(customerTerm);
+            if (live) setCustomers(matches);
+          }
+        } catch (error) {
+          if (!live) return;
+          const data = (error as { data?: { code?: string; httpStatus?: number } } | null)?.data;
+          const denied = data?.code === 'FORBIDDEN' || data?.httpStatus === 403;
+          setKhataError(
+            searchingCustomers
+              ? denied
+                ? "You don't have access to customer search. Ask a manager or owner to check your access."
+                : 'Customer search failed. Refresh the bill and retry.'
+              : denied
                 ? "You don't have access to Khata accounts. Ask a manager or owner to check your access."
                 : 'Khata accounts could not be loaded. Refresh the bill and retry.'
-            );
-          })
-          .finally(() => {
-            if (live) setKhataLoading(false);
-          });
+          );
+        } finally {
+          if (live) setKhataLoading(false);
+        }
+      };
       const timer = accountSearch ? window.setTimeout(load, 150) : undefined;
-      if (!timer) load();
+      if (!timer) void load();
       return () => {
         live = false;
         window.clearTimeout(timer);
       };
-    }, [isKhata, loadKhataAccounts, khataReload, accountSearch]);
+    }, [
+      isKhata,
+      loadKhataAccounts,
+      khataReload,
+      accountSearch,
+      term,
+      searchKhataCustomers,
+      khataCustomerId,
+      customerTerm,
+    ]);
     const wantsApprovers = isKhata && ownerOverride && Boolean(loadKhataApprovers);
     useEffect(() => {
       if (!wantsApprovers) return;
@@ -491,7 +576,41 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
         current = false;
       };
     }, [wantsApprovers, loadKhataApprovers, setApproverId]);
-    const signupPatient = accountSearch.trim() ? null : (khataSignupPatient ?? null);
+    function handleLinkConflict(error: unknown) {
+      if (!(error instanceof Error) || error.message !== 'SALE_ALREADY_LINKED') return false;
+      clearPayerSearch();
+      setLinkError('This bill already has a linked customer. Check the bill before continuing.');
+      setKhataReload((value) => value + 1);
+      return true;
+    }
+    async function linkSelectedCustomer() {
+      if (!customer || !linkKhataCustomer || !editable || linkPending) return;
+      setLinkPending(true);
+      setLinkError('');
+      try {
+        const id = await linkKhataCustomer(customer);
+        setLinkedCustomer({ id, payer: customer });
+        clearPayerSearch();
+      } catch (error) {
+        if (handleLinkConflict(error)) return;
+        if (error instanceof Error && error.message === 'LOYALTY_CONSENT_REQUIRED') {
+          setNeedsConsent(true);
+          setSignupConsent(false);
+          return;
+        }
+        setLinkError(
+          error instanceof Error ? error.message : 'Check the bill and retry linking the customer.'
+        );
+      } finally {
+        setLinkPending(false);
+      }
+    }
+    const consentCustomer = needsConsent ? customer : undefined;
+    const linkedPayer =
+      linkedCustomer && linkedCustomer.id === khataCustomerId
+        ? linkedCustomer.payer
+        : khataSignupPatient;
+    const signupPatient = consentCustomer ?? (term ? null : (linkedPayer ?? null));
     const signupPatientId = signupPatient?.patientId ?? null;
     // Consent belongs to one person: a different payer must tick it again.
     useEffect(() => {
@@ -519,12 +638,10 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
               }
             : { displayName: signupName.trim(), phone: signupPhone.trim(), consentGranted: true }
         );
-        setSignupName('');
-        setSignupPhone('');
-        setSignupConsent(false);
-        setAccountSearch('');
+        clearPayerSearch();
         setKhataReload((value) => value + 1);
       } catch (error) {
+        if (handleLinkConflict(error)) return;
         setSignupError(
           error instanceof Error && error.message
             ? error.message
@@ -1345,14 +1462,21 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
               <Label htmlFor="khata-account">Family Khata account</Label>
               <SelectField
                 autoFocus
+                ref={accountField}
                 search={{
                   value: accountSearch,
                   loading: khataLoading,
-                  placeholder: 'Search by name or phone',
+                  placeholder: walkIn ? 'Name or last phone digits' : 'Search by name or phone',
                   onChange: (term) => {
+                    setKhataLoading(Boolean(loadKhataAccounts));
                     setAccountSearch(term);
                     setAccountId('');
                     setAccounts([]);
+                    setCustomers([]);
+                    setCustomerChoice('');
+                    setNeedsConsent(false);
+                    setLinkError('');
+                    setSignupError('');
                     setOwnerOverride(false);
                     setSignupConsent(false);
                     const phone = /^[+\d\s()-]+$/.test(term);
@@ -1363,14 +1487,27 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                 }}
                 id="khata-account"
                 className="h-11 w-full rounded-sm border border-border-default bg-surface-card px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
-                value={accountId}
-                disabled={!khataEditable}
+                value={customers.length ? customerChoice : accountId}
+                disabled={!khataEditable || linkPending || signupPending || lockWalkIn}
                 onChange={(event) => {
-                  setAccountId(event.target.value);
+                  if (customers.length) {
+                    setCustomerChoice(event.target.value);
+                    setNeedsConsent(false);
+                    setSignupConsent(false);
+                    setLinkError('');
+                  } else {
+                    setAccountId(event.target.value);
+                  }
                   setOwnerOverride(false);
                 }}
               >
                 <option value="">Choose family account</option>
+                {customers.map((row) => (
+                  <option key={row.patientId} value={row.patientId} aria-label={row.displayName}>
+                    {row.displayName}
+                    {row.phone && ` · •••• ${row.phone.slice(-4)}`}
+                  </option>
+                ))}
                 {accounts.map((row) => (
                   <option key={row.id} value={row.id} aria-label={row.displayName}>
                     {row.displayName}
@@ -1385,14 +1522,46 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                   {khataError}
                 </p>
               ) : null}
-              {!khataLoading && !khataError && !accounts.length ? (
+              {linkError ? (
+                <p role="alert" className="text-sm text-destructive">
+                  {linkError}
+                </p>
+              ) : null}
+              {lockWalkIn ? (
+                <p className="text-sm text-text-body">
+                  A customer can only be linked before the first payment.
+                </p>
+              ) : needsMoreText ? (
+                <p className="text-sm text-text-body">
+                  Enter at least 2 characters of a name or the last digits of a phone number.
+                </p>
+              ) : customers.length && !consentCustomer ? (
+                <>
+                  <p className="text-sm text-text-body">
+                    Choose a customer and link them to see their Khata accounts.
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="touch"
+                    disabled={!editable || !customer || linkPending}
+                    onClick={() => void linkSelectedCustomer()}
+                  >
+                    {linkPending ? 'Linking…' : 'Link customer'}
+                  </Button>
+                </>
+              ) : !khataLoading && !khataError && !linkError && !accounts.length ? (
                 signUpKhata ? (
                   <div className="space-y-3">
                     <p className="text-sm text-text-body">
-                      {accountSearch
-                        ? `No account found for '${accountSearch}'.`
-                        : 'No Khata account on this bill. Sign the customer up to open one.'}
-                      {accountSearch && (
+                      {consentCustomer
+                        ? 'This customer needs to give loyalty consent before you can link them.'
+                        : term
+                          ? `No account found for '${accountSearch}'.`
+                          : walkIn
+                            ? 'Search for an existing customer above or sign up a new customer below.'
+                            : 'No Khata account on this bill. Sign the customer up to open one.'}
+                      {term && !consentCustomer && (
                         <Button
                           type="button"
                           variant="link"

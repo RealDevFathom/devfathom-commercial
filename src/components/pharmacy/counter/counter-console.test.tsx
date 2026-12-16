@@ -68,6 +68,7 @@ const mocks = vi.hoisted(() => ({
   controlledProps: vi.fn<(props: ComponentProps<typeof CounterControlledAuthorization>) => void>(),
   searchProps: vi.fn<(props: ComponentProps<typeof CounterSearchResults>) => void>(),
   khataAccounts: vi.fn(),
+  khataCustomers: vi.fn(),
   khataStatement: vi.fn(),
   cartRead: vi.fn(),
   khataApprovers: vi.fn(),
@@ -154,6 +155,7 @@ vi.mock('@/lib/trpc', async () => {
     );
   const utils = {
     client: {
+      pharmacyPrescriptions: { counterPatients: { query: mocks.khataCustomers } },
       pharmacySales: {
         tenderOutcome: { query: mocks.outcomeQuery },
         khataAccounts: { query: mocks.khataAccounts },
@@ -685,6 +687,7 @@ beforeEach(() => {
   mocks.khataAccounts.mockResolvedValue([
     { id: 'family-a', displayName: 'Family A', balanceMinor: 0, creditLimitMinor: 100000 },
   ]);
+  mocks.khataCustomers.mockReset().mockResolvedValue({ patients: [] });
   mocks.khataApprovers.mockResolvedValue([]);
   mocks.scannedPackApprovers.mockReset().mockResolvedValue([]);
   mocks.discountApprovers.mockReset().mockResolvedValue([]);
@@ -2500,6 +2503,117 @@ describe('PharmacyCounterConsole Khata wiring', () => {
       familyAccountId: 'family-a',
     });
   });
+});
+
+it('#2397 links only the chosen masked customer and reloads eligible Khata accounts', async () => {
+  mocks.queries.counterCart!.data = cart({ hasLinkedCustomer: false });
+  let linked = false;
+  mocks.khataAccounts.mockImplementation(async () =>
+    linked
+      ? [
+          {
+            id: 'family-a',
+            displayName: 'Family A',
+            balanceMinor: 0,
+            creditLimitMinor: 100000,
+            linkedPayer: true,
+          },
+        ]
+      : []
+  );
+  mocks.khataCustomers.mockResolvedValue({
+    patients: [{ patientId: 'patient-a', displayName: 'Ayesha', phone: '*******4567' }],
+  });
+  mocks.mutations.linkCustomer!.mockImplementation(async () => {
+    linked = true;
+    return { id: 'customer-a' };
+  });
+  renderPayment(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+  chooseTender('KHATA');
+  const sheet = within(screen.getByRole('dialog', { name: /Take payment/ }));
+  const field = sheet.getByRole('combobox', { name: 'Family Khata account' });
+  fireEvent.change(field, { target: { value: 'Aye' } });
+  const match = await sheet.findByRole('option', { name: 'Ayesha' });
+  expect(match).toHaveTextContent('•••• 4567');
+  expect(mocks.khataCustomers).toHaveBeenCalledWith({ query: 'Aye' });
+  expect(sheet.queryByText(/No account found/)).not.toBeInTheDocument();
+  expect(sheet.queryByRole('button', { name: 'Open Khata account' })).not.toBeInTheDocument();
+  const link = sheet.getByRole('button', { name: 'Link customer' });
+  expect(link).toBeDisabled();
+  fireEvent.keyDown(field, { key: 'ArrowDown' });
+  fireEvent.keyDown(field, { key: 'Enter' });
+  expect(link).toBeEnabled();
+  expect(mocks.mutations.linkCustomer).not.toHaveBeenCalled();
+  expect(sheet.getByRole('button', { name: 'Take payment' })).toBeDisabled();
+  act(() => link.focus());
+  fireEvent.click(link);
+  expect(await sheet.findByRole('option', { name: 'Family A' })).toHaveTextContent('Selected');
+  expect(field).toHaveValue('');
+  expect(field).toHaveFocus();
+  expect(mocks.mutations.linkCustomer).toHaveBeenCalledExactlyOnceWith({
+    branchId: 'branch-a',
+    saleId: 'sale-a',
+    patientId: 'patient-a',
+    displayName: 'Ayesha',
+    phoneLast4: '4567',
+    onlyIfUnlinked: true,
+  });
+  expect(mocks.khataAccounts).toHaveBeenLastCalledWith({ branchId: 'branch-a', saleId: 'sale-a' });
+  expect(mocks.mutations.khataSignup).not.toHaveBeenCalled();
+  expect(mocks.mutations.tender).not.toHaveBeenCalled();
+});
+
+it('#2397 requires explicit consent for a selected patient and drops the losing signup on conflict', async () => {
+  mocks.queries.counterCart!.data = cart({ hasLinkedCustomer: false });
+  mocks.khataAccounts.mockResolvedValue([]);
+  mocks.khataCustomers.mockResolvedValue({
+    patients: [{ patientId: 'patient-a', displayName: 'Ayesha', phone: '*******4567' }],
+  });
+  mocks.mutations.linkCustomer!.mockRejectedValue(new Error('LOYALTY_CONSENT_REQUIRED'));
+  mocks.mutations.khataSignup!.mockRejectedValue(new Error('SALE_ALREADY_LINKED'));
+  renderPayment(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+  chooseTender('KHATA');
+  const sheet = within(screen.getByRole('dialog', { name: /Take payment/ }));
+  const field = sheet.getByRole('combobox', { name: 'Family Khata account' });
+  fireEvent.change(field, { target: { value: '4567' } });
+  fireEvent.click(await sheet.findByRole('option', { name: 'Ayesha' }));
+  fireEvent.click(sheet.getByRole('button', { name: 'Link customer' }));
+  expect(await sheet.findByText('Payer: Ayesha')).toBeVisible();
+  const open = sheet.getByRole('button', { name: 'Open Khata account' });
+  expect(open).toBeDisabled();
+  expect(mocks.mutations.khataSignup).not.toHaveBeenCalled();
+  fireEvent.click(sheet.getByLabelText(/Customer consents/));
+  fireEvent.click(open);
+  expect(await sheet.findByText(/already has a linked customer/)).toBeVisible();
+  expect(mocks.mutations.khataSignup).toHaveBeenCalledExactlyOnceWith({
+    branchId: 'branch-a',
+    saleId: 'sale-a',
+    onlyIfUnlinked: true,
+    patientId: 'patient-a',
+    displayName: 'Ayesha',
+    consentGranted: true,
+  });
+  expect(field).toHaveValue('');
+  expect(sheet.queryByText(/Payer: Ayesha|Sign this customer up/)).not.toBeInTheDocument();
+  expect(sheet.queryByLabelText(/Customer consents/)).not.toBeInTheDocument();
+  expect(mocks.mutations.tender).not.toHaveBeenCalled();
+});
+
+it('#2397 keeps a resumed linked bill on its eligible account search even on a miss', async () => {
+  mocks.queries.counterCart!.data = cart({ hasLinkedCustomer: true });
+  mocks.khataAccounts.mockResolvedValue([]);
+  renderPayment(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+  chooseTender('KHATA');
+  const field = screen.getByRole('combobox', { name: 'Family Khata account' });
+  fireEvent.change(field, { target: { value: '9876' } });
+  expect(await screen.findByText("No account found for '9876'.")).toBeVisible();
+  expect(mocks.khataAccounts).toHaveBeenLastCalledWith({
+    branchId: 'branch-a',
+    saleId: 'sale-a',
+    query: '9876',
+  });
+  expect(mocks.khataCustomers).not.toHaveBeenCalled();
+  expect(mocks.mutations.linkCustomer).not.toHaveBeenCalled();
 });
 
 it.each([404, 200])(

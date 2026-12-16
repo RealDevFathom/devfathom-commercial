@@ -578,6 +578,7 @@ export async function signUpSaleKhata(
     displayName: string;
     phone?: string;
     consentGranted: boolean;
+    onlyIfUnlinked?: true;
   }
 ) {
   if (input.consentGranted !== true) throw new FamilyKhataError('CONSENT_REQUIRED');
@@ -648,6 +649,7 @@ export async function signUpSaleKhata(
     saleId: input.saleId,
     patientId: patient.id,
     displayName: patient.displayName,
+    ...(input.onlyIfUnlinked ? { onlyIfUnlinked: input.onlyIfUnlinked } : {}),
     ...(phoneLast4.length === 4 ? { phoneLast4 } : {}),
   });
   // Serialize account creation per customer and branch so two counters cannot open two ledgers.

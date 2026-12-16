@@ -1206,7 +1206,7 @@ test('Khata ledger limit, owner override, statement and loyalty regression', asy
     await page.goto('/pharmacy/counter');
     await expect(page.getByRole('heading', { name: 'Counter', level: 1 })).toBeVisible();
     await openDrawer(page);
-    const makeBill = async () => {
+    const makeBill = async (linkAtPayment = false) => {
       const scan = page.getByLabel('Scan or search');
       await scan.focus();
       await scan.fill(PHARMACY_E2E.medicines.otc.brandName);
@@ -1219,6 +1219,7 @@ test('Khata ledger limit, owner override, statement and loyalty regression', asy
       await expect(page.getByRole('table', { name: 'Cart lines' })).toContainText(
         PHARMACY_E2E.medicines.otc.name
       );
+      if (linkAtPayment) return;
       await pressControl(page.getByRole('button', { name: /^Patient/ }));
       const patientSearch = page.getByLabel('Find patient');
       await patientSearch.focus();
@@ -1231,8 +1232,7 @@ test('Khata ledger limit, owner override, statement and loyalty regression', asy
       await pressControl(page.getByRole('button', { name: 'Link selected patient' }));
       await expect(page.getByText('Loyalty customer linked to this bill.')).toBeVisible();
     };
-    await makeBill();
-    await page.keyboard.press('Escape');
+    await makeBill(true);
     await page.keyboard.press('F9');
     await pressControl(
       page
@@ -1240,6 +1240,22 @@ test('Khata ledger limit, owner override, statement and loyalty regression', asy
         .getByRole('button', { name: 'Khata', exact: true })
     );
     const accountSearch = page.getByRole('combobox', { name: 'Family Khata account' });
+    await expect(accountSearch).toBeFocused();
+    // #2397: this walk-in already has an account. Select their masked identity first.
+    const sheet = page.getByRole('dialog', { name: /^Take payment/ });
+    await accountSearch.fill('4567');
+    const match = sheet.getByRole('option', { name: PHARMACY_E2E.patientName, exact: true });
+    await expect(match).toContainText('•••• 4567');
+    await expect(sheet.getByText(/No account found/)).toHaveCount(0);
+    const link = sheet.getByRole('button', { name: 'Link customer', exact: true });
+    await expect(link).toBeDisabled();
+    await accountSearch.press('ArrowDown');
+    await accountSearch.press('Enter');
+    await expect(sheet.getByRole('button', { name: 'Take payment', exact: true })).toBeDisabled();
+    await pressControl(link);
+    await expect(sheet.getByRole('option', { name: 'Counter test family' })).toContainText(
+      'Selected'
+    );
     await expect(accountSearch).toBeFocused();
     await accountSearch.fill('Counter test family');
     await expect(page.getByRole('option', { name: /Counter test family/ }).first()).toBeVisible();
@@ -3071,7 +3087,7 @@ test('DEV-1046 returns keyboard focus to a prefilled Khata sign-up on an unmatch
   await expect(box).toBeFocused();
   for (const [query, label] of [
     ['Synthetic Family', 'Customer name'],
-    ['03001234567', 'Phone'],
+    ['03987654321', 'Phone'],
   ]) {
     await box.fill(query);
     await expect(sheet.getByText(`No account found for '${query}'.`)).toBeVisible();

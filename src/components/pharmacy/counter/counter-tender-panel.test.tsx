@@ -813,6 +813,48 @@ describe('family Khata tender', () => {
     expect(screen.getByRole('button', { name: 'Take payment' })).toBeEnabled();
   });
 
+  it('#2397 drops the previous payer’s approval when the linked customer changes', async () => {
+    const loadKhataAccounts = vi.fn().mockResolvedValue([account]);
+    const { props, rerender } = setup({
+      loadKhataAccounts,
+      khataCustomerId: 'customer-a',
+      loadKhataApprovers: vi.fn().mockResolvedValue([{ id: 'manager', name: 'Sana', self: false }]),
+      reauthenticateOwner: vi.fn(),
+    });
+    chooseTender('KHATA');
+    const allow = () => screen.getByLabelText('Owner or manager: authorize limit increase');
+    const passwordMode = () =>
+      screen.getByLabelText('I am the only owner or manager: re-enter my password');
+    const password = () => screen.getByLabelText('Your password (current account)');
+    const reason = () => screen.getByLabelText('Reason for exceeding the limit');
+    const totp = () => screen.getByLabelText('Authentication or recovery code (if enabled)');
+    await screen.findByText(/Ledger balance/);
+    fireEvent.click(allow());
+    await screen.findByRole('option', { name: 'Sana' });
+    fireEvent.change(reason(), { target: { value: 'Paying tomorrow' } });
+    fireEvent.change(screen.getByLabelText('Approving manager or owner'), {
+      target: { value: 'manager' },
+    });
+    fireEvent.change(screen.getByLabelText('Authenticator code'), { target: { value: '246813' } });
+    fireEvent.click(passwordMode());
+    fireEvent.change(password(), { target: { value: 'test-only-password' } });
+    fireEvent.change(totp(), { target: { value: '123456' } });
+    loadKhataAccounts.mockResolvedValue([{ ...account, id: 'family-b', displayName: 'Family B' }]);
+    rerender(<CounterTenderPanel {...props} khataCustomerId="customer-b" />);
+    await screen.findByRole('option', { name: 'Family B' });
+    expect(allow()).not.toBeChecked();
+    fireEvent.click(allow());
+    expect(reason()).toHaveValue('');
+    expect(passwordMode()).not.toBeChecked();
+    await screen.findByRole('option', { name: 'Sana' });
+    expect(screen.getByLabelText('Approving manager or owner')).toHaveValue('');
+    expect(screen.getByLabelText('Authenticator code')).toHaveValue('');
+    fireEvent.click(passwordMode());
+    expect(password()).toHaveValue('');
+    expect(totp()).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Take payment' })).toBeDisabled();
+  });
+
   it('blocks over-limit payment until an owner or manager gives a reason and re-enters their password', async () => {
     const reauthenticateOwner = vi.fn().mockResolvedValue(undefined);
     const { props } = setup({
@@ -1083,8 +1125,14 @@ it('DEV-1046 searches by name, offers masked matches and selects with the keyboa
 
 it('#2397 carries only the latest unmatched Khata search into signup and resets consent', async () => {
   const loadKhataAccounts = vi.fn().mockResolvedValue([]);
+  const searchKhataCustomers = vi.fn().mockResolvedValue([]);
   const signUpKhata = vi.fn();
-  const { props } = setup({ loadKhataAccounts, signUpKhata });
+  const { props } = setup({
+    loadKhataAccounts,
+    searchKhataCustomers,
+    linkKhataCustomer: vi.fn(),
+    signUpKhata,
+  });
   chooseTender('KHATA');
   const search = screen.getByRole('combobox', { name: 'Family Khata account' });
   const consent = () =>
@@ -1099,6 +1147,7 @@ it('#2397 carries only the latest unmatched Khata search into signup and resets 
   }
 
   await followMiss('Ayesha Khan');
+  expect(searchKhataCustomers).toHaveBeenLastCalledWith('Ayesha Khan');
   expect(screen.getByLabelText('Customer name')).toHaveValue('Ayesha Khan');
   expect(screen.getByLabelText('Phone')).toHaveValue('');
   fireEvent.change(screen.getByLabelText('Phone'), { target: { value: '0300 1234567' } });
@@ -1106,6 +1155,7 @@ it('#2397 carries only the latest unmatched Khata search into signup and resets 
   expect(open()).toBeEnabled();
 
   await followMiss('(0321) 5551234');
+  expect(searchKhataCustomers).toHaveBeenLastCalledWith('3215551234');
   expect(search).toHaveValue('(0321) 5551234');
   expect(screen.getByLabelText('Phone')).toHaveValue('0321 5551234');
   expect(screen.getByLabelText('Customer name')).toHaveValue('');
@@ -1118,6 +1168,123 @@ it('#2397 carries only the latest unmatched Khata search into signup and resets 
   fireEvent.click(consent());
   expect(open()).toBeEnabled();
   expect(signUpKhata).not.toHaveBeenCalled();
+  expect(props.onTender).not.toHaveBeenCalled();
+});
+
+it('#2397 uses the full subscriber suffix for local and international phone searches', async () => {
+  const searchKhataCustomers = vi
+    .fn()
+    .mockResolvedValue([{ patientId: 'patient-a', displayName: 'Ayesha', phone: '********4567' }]);
+  setup({
+    loadKhataAccounts: vi.fn().mockResolvedValue([]),
+    searchKhataCustomers,
+    linkKhataCustomer: vi.fn(),
+    signUpKhata: vi.fn(),
+  });
+  chooseTender('KHATA');
+  const field = screen.getByRole('combobox', { name: 'Family Khata account' });
+  for (const value of ['03001234567', '+92 300 1234567', '0092 300 1234567']) {
+    fireEvent.change(field, { target: { value } });
+    expect(await screen.findByRole('option', { name: 'Ayesha' })).toHaveTextContent('•••• 4567');
+    expect(searchKhataCustomers).toHaveBeenLastCalledWith('3001234567');
+    expect(field).toHaveValue(value);
+  }
+  expect(searchKhataCustomers).toHaveBeenCalledTimes(3);
+});
+
+it('#2397 clears the previous choice and consent when a different payer is linked', async () => {
+  const loadKhataAccounts = vi.fn().mockResolvedValue([]);
+  const { props, rerender } = setup({
+    loadKhataAccounts,
+    searchKhataCustomers: vi
+      .fn()
+      .mockResolvedValue([{ patientId: 'a', displayName: 'Ayesha', phone: null }]),
+    linkKhataCustomer: vi.fn().mockResolvedValue('customer-a'),
+    signUpKhata: vi.fn(),
+  });
+  chooseTender('KHATA');
+  const field = screen.getByRole('combobox', { name: 'Family Khata account' });
+  fireEvent.change(field, { target: { value: 'Aye' } });
+  fireEvent.click(await screen.findByRole('option', { name: 'Ayesha' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Link customer' }));
+  await waitFor(() => expect(field).toHaveValue(''));
+  const linked = { ...props, searchKhataCustomers: undefined, linkKhataCustomer: undefined };
+  rerender(<CounterTenderPanel {...linked} khataCustomerId="customer-a" />);
+  expect(await screen.findByText('Payer: Ayesha')).toBeVisible();
+  fireEvent.click(screen.getByLabelText(/Customer consents/));
+  loadKhataAccounts.mockClear();
+  rerender(
+    <CounterTenderPanel
+      {...linked}
+      khataCustomerId="customer-b"
+      khataSignupPatient={{ patientId: 'b', displayName: 'Bilal' }}
+    />
+  );
+  expect(await screen.findByText('Payer: Bilal')).toBeVisible();
+  expect(screen.getByLabelText(/Customer consents/)).not.toBeChecked();
+  expect(screen.queryByText('Payer: Ayesha')).not.toBeInTheDocument();
+  expect(loadKhataAccounts).toHaveBeenCalledWith(undefined);
+});
+
+it('#2397 ignores late matches and never treats a denied customer lookup as a miss', async () => {
+  const customer = { patientId: 'patient-a', displayName: 'Old match', phone: '*******4567' };
+  let finish!: (rows: (typeof customer)[]) => void;
+  const searchKhataCustomers = vi
+    .fn()
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+    )
+    .mockRejectedValueOnce({ data: { code: 'FORBIDDEN' } });
+  const { props } = setup({
+    loadKhataAccounts: vi.fn().mockResolvedValue([]),
+    searchKhataCustomers,
+    linkKhataCustomer: vi.fn(),
+    signUpKhata: vi.fn(),
+  });
+  chooseTender('KHATA');
+  const field = screen.getByRole('combobox', { name: 'Family Khata account' });
+  fireEvent.change(field, { target: { value: '4567' } });
+  await waitFor(() => expect(searchKhataCustomers).toHaveBeenCalledWith('4567'));
+  expect(screen.queryByText(/No account found/)).not.toBeInTheDocument();
+  fireEvent.change(field, { target: { value: 'Ayesha' } });
+  expect(await screen.findByRole('alert')).toHaveTextContent(/access to customer search/);
+  await act(async () => finish([customer]));
+  expect(screen.queryByRole('option', { name: customer.displayName })).not.toBeInTheDocument();
+  expect(screen.queryByText(/No account found/)).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Customer name')).not.toBeInTheDocument();
+  expect(props.linkKhataCustomer).not.toHaveBeenCalled();
+  expect(props.signUpKhata).not.toHaveBeenCalled();
+});
+
+it('#2397 requires a fresh choice after editing and preserves the search if linking fails', async () => {
+  const customer = { patientId: 'patient-a', displayName: 'Ayesha', phone: '*******4567' };
+  const searchKhataCustomers = vi.fn().mockResolvedValue([customer]);
+  const { props } = setup({
+    loadKhataAccounts: vi.fn().mockResolvedValue([]),
+    searchKhataCustomers,
+    linkKhataCustomer: vi.fn().mockRejectedValue(new Error('Consent is required.')),
+    signUpKhata: vi.fn(),
+  });
+  chooseTender('KHATA');
+  const field = screen.getByRole('combobox', { name: 'Family Khata account' });
+  fireEvent.change(field, { target: { value: 'A' } });
+  expect(await screen.findByText(/at least 2/i)).toBeVisible();
+  expect(searchKhataCustomers).not.toHaveBeenCalled();
+  for (const value of ['Aye', '4567']) {
+    fireEvent.change(field, { target: { value } });
+    const link = await screen.findByRole('button', { name: 'Link customer' });
+    expect(link).toBeDisabled();
+    fireEvent.click(screen.getByRole('option', { name: customer.displayName }));
+    expect(link).toBeEnabled();
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'Link customer' }));
+  expect(await screen.findByText('Consent is required.')).toBeVisible();
+  expect(field).toHaveValue('4567');
+  expect(screen.queryByText(/No account found/)).not.toBeInTheDocument();
+  expect(props.linkKhataCustomer).toHaveBeenCalledExactlyOnceWith(customer);
+  expect(props.signUpKhata).not.toHaveBeenCalled();
   expect(props.onTender).not.toHaveBeenCalled();
 });
 

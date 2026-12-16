@@ -3,6 +3,32 @@ import { describe, expect, it, vi } from 'vitest';
 import { readCounterCart, renderStrengthValue } from './counter';
 
 describe('readCounterCart split tender rows (#722)', () => {
+  it.each([null, 'private-customer'])(
+    '#2397 reports whether a bill has a linked customer without exposing their ID (%s)',
+    async (customerId) => {
+      const db = {
+        pharmacySale: {
+          findFirst: vi.fn().mockResolvedValue({
+            id: 'sale-a',
+            customerId,
+            status: 'OPEN',
+            receiptNumber: null,
+            lines: [],
+            tenders: [],
+          }),
+        },
+        pharmacyCustomer: { findFirst: vi.fn().mockResolvedValue(null) },
+      };
+      const cart = await readCounterCart(
+        db as never,
+        { organizationId: 'org-a', branchId: 'branch-a' } as never,
+        'sale-a'
+      );
+      expect(cart.hasLinkedCustomer).toBe(customerId !== null);
+      expect(JSON.stringify(cart)).not.toContain('private-customer');
+    }
+  );
+
   it('returns ordered, allowlisted tender rows from the tenant and branch scoped sale', async () => {
     const findFirst = vi.fn().mockResolvedValue({
       id: 'sale-a',

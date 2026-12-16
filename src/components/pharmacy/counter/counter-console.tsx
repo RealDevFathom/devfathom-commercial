@@ -112,6 +112,7 @@ import {
   type CounterTenderType,
   type CounterTenderResult,
   type CounterTenderBillState,
+  type KhataCustomer,
   type KhataSignupInput,
 } from './counter-tender-panel';
 import type { CounterTenderDiscardInput } from './counter-tender-discard';
@@ -297,6 +298,11 @@ function businessDate(clock: PharmacyDayClock): Date {
  * console's client-side dependencies.
  */
 const messageFrom = counterErrorMessage;
+
+function customerLinkFields({ patientId, displayName, phone }: KhataCustomer) {
+  const phoneLast4 = phone?.replace(/\D/g, '').slice(-4);
+  return { patientId, displayName, ...(phoneLast4?.length === 4 ? { phoneLast4 } : {}) };
+}
 
 function hasValidBill(
   cart: CounterCart | null | undefined,
@@ -3588,26 +3594,74 @@ function ScopedPharmacyCounterConsole({
     () => utils.client.pharmacySales.khataOverLimitApprovers.query({ branchId }),
     [branchId, utils]
   );
-  // A signup started on one bill must not link its customer to another branch or bill.
+  // A link or signup started on one bill must not follow the cashier to another branch or bill.
   const counterScopeRef = useRef('');
   useEffect(() => {
     counterScopeRef.current = `${branchId}:${saleId ?? ''}`;
   }, [branchId, saleId]);
+  // Local customerId is reset on resume. Only the scoped bill can identify a walk-in.
+  const unlinkedBill =
+    currentBill && cart.status === 'OPEN' && cart.hasLinkedCustomer === false && !customerId;
+  const searchKhataCustomers = useCallback(
+    async (query: string) =>
+      (await utils.client.pharmacyPrescriptions.counterPatients.query({ query })).patients,
+    [utils]
+  );
+  async function linkKhataCustomer(customer: KhataCustomer) {
+    if (!saleId || !unlinkedBill || busy || paidMinor || !connectionOnline)
+      throw new Error('Check the bill before linking a customer.');
+    const startedIn = `${branchId}:${saleId}`;
+    setPending('customer');
+    try {
+      const linked = await linkCustomer.mutateAsync({
+        branchId,
+        saleId,
+        ...customerLinkFields(customer),
+        onlyIfUnlinked: true,
+      });
+      if (counterScopeRef.current === startedIn) {
+        setCustomerId(linked.id);
+        setRedeemPoints(0);
+        setNotice({ tone: 'success', message: 'Loyalty customer linked to this bill.' });
+      }
+      return linked.id;
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        ['SALE_ALREADY_LINKED', 'LOYALTY_CONSENT_REQUIRED'].includes(error.message)
+      )
+        throw error;
+      throw new Error(counterSaleErrorMessage(error));
+    } finally {
+      setPending(null);
+      // Re-read pricing and link status, including a link made at another till.
+      if (counterScopeRef.current === startedIn) void refreshCart();
+    }
+  }
   const signUpKhata = useCallback(
     async (input: KhataSignupInput) => {
       if (!saleId) throw new Error('Open a bill');
       const startedIn = `${branchId}:${saleId}`;
       let result;
       try {
-        result = await khataSignup.mutateAsync({ branchId, saleId, ...input });
+        result = await khataSignup.mutateAsync({
+          branchId,
+          saleId,
+          ...input,
+          ...(unlinkedBill ? { onlyIfUnlinked: true as const } : {}),
+        });
       } catch (error) {
+        if (error instanceof Error && error.message === 'SALE_ALREADY_LINKED') {
+          if (counterScopeRef.current === startedIn) void refreshCart();
+          throw error;
+        }
         throw new Error(messageFrom(error));
       }
       if (counterScopeRef.current !== startedIn) return;
       setCustomerId(result.customerId);
       setNotice({ tone: 'success', message: 'Khata account opened and linked to this bill.' });
     },
-    [branchId, khataSignup, saleId]
+    [branchId, khataSignup, saleId, unlinkedBill, refreshCart]
   );
   const khataSignupPatient = useMemo(
     () => (patient ? { patientId: patient.patientId, displayName: patient.displayName } : null),
@@ -4076,13 +4130,10 @@ function ScopedPharmacyCounterConsole({
     setPending('customer');
     try {
       const activeSaleId = await ensureSale();
-      const phoneLast4 = patient.phone?.replace(/\D/g, '').slice(-4);
       const linked = await linkCustomer.mutateAsync({
         branchId,
         saleId: activeSaleId,
-        patientId: patient.patientId,
-        displayName: patient.displayName,
-        ...(phoneLast4?.length === 4 ? { phoneLast4 } : {}),
+        ...customerLinkFields(patient),
       });
       setCustomerId(linked.id);
       setNotice({ tone: 'success', message: 'Loyalty customer linked to this bill.' });
@@ -6429,6 +6480,9 @@ function ScopedPharmacyCounterConsole({
           manualSettingsError={manualSettings.isError}
           onReloadManualSettings={() => void manualSettings.refetch()}
           loadKhataAccounts={loadKhataAccounts}
+          khataCustomerId={customerId}
+          searchKhataCustomers={unlinkedBill ? searchKhataCustomers : undefined}
+          linkKhataCustomer={unlinkedBill && !paidMinor ? linkKhataCustomer : undefined}
           reauthenticateOwner={reauthenticateOwner}
           loadKhataApprovers={loadKhataApprovers}
           printKhataStatement={printKhataStatement}
