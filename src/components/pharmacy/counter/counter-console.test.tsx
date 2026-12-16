@@ -2776,7 +2776,13 @@ it('#2397 requires explicit consent for a selected patient and drops the losing 
 it('#2397 keeps a resumed linked bill on its eligible account search even on a miss', async () => {
   mocks.queries.counterCart!.data = cart({ hasLinkedCustomer: true });
   mocks.khataAccounts.mockResolvedValue([]);
-  renderPayment(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+  render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+  const bill = within(screen.getByLabelText('Bill total'));
+  expect(bill.getByText('Customer')).toBeVisible();
+  expect(bill.getByText('Linked to this bill')).toBeVisible();
+  expect(bill.getByRole('button', { name: 'Change' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Loyalty and khata · linked' })).toBeEnabled();
+  fireEvent.keyDown(screen.getByLabelText('Scan or search'), { key: 'F9' });
   chooseTender('KHATA');
   const field = screen.getByRole('combobox', { name: 'Family Khata account' });
   fireEvent.change(field, { target: { value: '9876' } });
@@ -9843,9 +9849,11 @@ describe('DEV-977 Counter v2 sale screen (phase 1: frame, search, bill, totals)'
   });
 
   it('shows the customer on the bill and links one from the payment column', () => {
+    mocks.queries.counterCart!.data = cart({ hasLinkedCustomer: false });
     render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
     const rail = screen.getByLabelText('Bill total');
     expect(within(rail).getByText('Walk-in customer')).toBeInTheDocument();
+    expect(within(rail).getByText('No customer on this bill')).toBeVisible();
     fireEvent.click(within(rail).getByRole('button', { name: 'Link customer' }));
     expect(screen.getByRole('dialog', { name: 'Customer loyalty and khata' })).toBeInTheDocument();
   });

@@ -1744,9 +1744,6 @@ function ScopedPharmacyCounterConsole({
   const safetyLabel = blocked
     ? `${blockSummary} · payment locked`
     : `No safety blocks · ${alerts.length} ${alerts.length === 1 ? 'note' : 'notes'} to pass on`;
-  const loyaltyLabel = customerQuery.data
-    ? `${customerQuery.data.pointsBalance} loyalty points${customerQuery.data.customer.creditLimitMinor > 0 || customerQuery.data.creditBalanceMinor > 0 ? ' · Khata' : ''}`
-    : 'Loyalty and khata · not linked';
   const currentBill = hasValidBill(cart, saleId);
   const demandSaleId = currentBill && cart.status === 'OPEN' ? cart.saleId : undefined;
   const currentBillClosed = billClosed(cart, saleId);
@@ -1765,6 +1762,21 @@ function ScopedPharmacyCounterConsole({
   const sameVerifiedBill = Boolean(
     currentBill && previousBill && previousBill === billContents(cart)
   );
+  // A resumed bill can confirm the link without returning the customer's identity.
+  const billHasCustomer =
+    Boolean(customerQuery.data) ||
+    (branchAuthorized &&
+      currentBill &&
+      cart.status === 'OPEN' &&
+      cartQuery.isSuccess &&
+      !cartQuery.isPlaceholderData &&
+      (!cartQuery.isStale || sameVerifiedBill) &&
+      cart.hasLinkedCustomer === true);
+  const loyaltyLabel = customerQuery.data
+    ? `${customerQuery.data.pointsBalance} loyalty points${customerQuery.data.customer.creditLimitMinor > 0 || customerQuery.data.creditBalanceMinor > 0 ? ' · Khata' : ''}`
+    : billHasCustomer
+      ? 'Loyalty and khata · linked'
+      : 'Loyalty and khata · not linked';
   const changedInSheet =
     paymentOpen &&
     !tenderOutcome &&
@@ -6128,10 +6140,11 @@ function ScopedPharmacyCounterConsole({
             </span>
             <span className="min-w-0 flex-1">
               <span className="block text-sm font-semibold text-text-strong">
-                {customerQuery.data?.customer.displayName ?? 'Walk-in customer'}
+                {customerQuery.data?.customer.displayName ??
+                  (billHasCustomer ? 'Customer' : 'Walk-in customer')}
               </span>
               <span className="block text-xs text-text-muted">
-                {customerQuery.data ? 'Linked to this bill' : 'No customer on this bill'}
+                {billHasCustomer ? 'Linked to this bill' : 'No customer on this bill'}
               </span>
             </span>
             <Button
@@ -6140,7 +6153,7 @@ function ScopedPharmacyCounterConsole({
               className="h-11 shrink-0 px-3 text-[13px]"
               onClick={() => setLoyaltyOpen(true)}
             >
-              {customerQuery.data ? 'Change' : 'Link customer'}
+              {billHasCustomer ? 'Change' : 'Link customer'}
             </Button>
           </div>
           {/* DEV-972: the next item's voucher and discount sit in the bill total's own header
