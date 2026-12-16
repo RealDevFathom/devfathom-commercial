@@ -1749,9 +1749,8 @@ function ScopedPharmacyCounterConsole({
   const recoveryReady = branchAuthorized && recoveryBranch === branchId && !storageError;
   const billScope = JSON.stringify([branchId, saleId]);
   const failedBalanceRead = balanceFailure === billScope;
-  const lastPayable = useRef<{ scope: string; contents: string } | null>(null);
-  const previousBill =
-    lastPayable.current?.scope === billScope ? lastPayable.current.contents : null;
+  const [lastPayable, setLastPayable] = useState<{ scope: string; contents: string } | null>(null);
+  const previousBill = lastPayable?.scope === billScope ? lastPayable.contents : null;
   const sameVerifiedBill = Boolean(
     currentBill && previousBill && previousBill === billContents(cart)
   );
@@ -1790,21 +1789,14 @@ function ScopedPharmacyCounterConsole({
                     ? 'ready'
                     : 'unavailable';
 
-  useEffect(() => {
-    if (billState !== 'ready' || !currentBill) return;
-    const contents = billContents(cart);
-    const previous = lastPayable.current;
-    if (
-      paymentOpen &&
-      !tenderOutcome &&
-      previous?.scope === billScope &&
-      previous.contents !== contents
-    )
+  // Only a ready bill can establish a new baseline for background balance checks.
+  if (billState === 'ready' && currentBill && !sameVerifiedBill) {
+    if (paymentOpen && !tenderOutcome && previousBill !== null)
       setBalanceAnnouncement(
         `This bill changed. New balance: Rs ${formatMinor(cart.totals.netMinor - cart.totals.tenderedMinor)}`
       );
-    lastPayable.current = { scope: billScope, contents };
-  }, [billScope, billState, cart, currentBill, paymentOpen, tenderOutcome]);
+    setLastPayable({ scope: billScope, contents: billContents(cart) });
+  }
   // #1254: opening the drawer moves no money for this bill, so the bill re-read a
   // refused payment demands must not lock "Open cash drawer", the usual fix for that refusal.
   const drawerBusy =
@@ -1887,33 +1879,30 @@ function ScopedPharmacyCounterConsole({
     activeRow?.restriction.controlled ||
     (currentBill && cart?.lines.some((line) => line.controlled))
   );
-  const controlledFields:
-    ComponentProps<typeof CounterControlledAuthorization>['controlled'] | null =
-    controlledInPlay && controlledAuthorisable
-      ? {
-          ...controlledAuth,
-          pharmacists: pharmacistsQuery.data ?? [],
-          loading: pharmacistsQuery.isLoading,
-          error: pharmacistsQuery.isError,
-          patientAddress,
-          onChange: (field, value) => {
-            // A field being corrected is a new attempt: the last refusal no longer applies.
-            setControlledError(null);
-            if (field === 'patientAddress') {
-              if (typeof value === 'string') setPatientAddressDraft(value === '' ? null : value);
-              return;
-            }
-            closedBillPatient.current?.editedAuth.add(field);
-            setControlledAuth((current) => {
-              if (field === 'emergency' || field === 'rxSerialWritten') {
-                return { ...current, [field]: value === true };
-              }
-              if (typeof value !== 'string') return current;
-              return { ...current, [field]: value };
-            });
-          },
+  const showControlledFields = controlledInPlay && controlledAuthorisable;
+  const controlledFields: ComponentProps<typeof CounterControlledAuthorization>['controlled'] = {
+    ...controlledAuth,
+    pharmacists: pharmacistsQuery.data ?? [],
+    loading: pharmacistsQuery.isLoading,
+    error: pharmacistsQuery.isError,
+    patientAddress,
+    onChange: (field, value) => {
+      // A field being corrected is a new attempt: the last refusal no longer applies.
+      setControlledError(null);
+      if (field === 'patientAddress') {
+        if (typeof value === 'string') setPatientAddressDraft(value === '' ? null : value);
+        return;
+      }
+      closedBillPatient.current?.editedAuth.add(field);
+      setControlledAuth((current) => {
+        if (field === 'emergency' || field === 'rxSerialWritten') {
+          return { ...current, [field]: value === true };
         }
-      : null;
+        if (typeof value !== 'string') return current;
+        return { ...current, [field]: value };
+      });
+    },
+  };
   const controlledMissing = controlledAuthMissing(
     patient,
     patientAddress,
@@ -2130,6 +2119,7 @@ function ScopedPharmacyCounterConsole({
       ? notice
       : null;
 
+  const presentedReceiptSaleId = presentedReceipt?.saleId;
   const refreshTenderBill = useCallback(
     async (resolution = tenderOutcome?.status) => {
       if (
@@ -2191,7 +2181,7 @@ function ScopedPharmacyCounterConsole({
             throw new Error('Receipt unavailable');
           // Validate an issued print model before retaining it beyond this query.
           buildCounterBrowserReceipt(receipt.data, receiptLocale, receiptFormat);
-          if (presentedReceipt?.saleId !== receipt.data.saleId) setReceiptReprint(false);
+          if (presentedReceiptSaleId !== receipt.data.saleId) setReceiptReprint(false);
           setLastReceipt({ branchId, receipt: receipt.data });
           const intent = receiptIntent.current;
           if (
@@ -2232,14 +2222,13 @@ function ScopedPharmacyCounterConsole({
           }
         }
         if (currentSaleId.current !== saleId) return false;
-        const previous = lastPayable.current;
         const contents = billContents(read.data);
-        if (read.data.status === 'OPEN') lastPayable.current = { scope: billScope, contents };
+        if (read.data.status === 'OPEN') setLastPayable({ scope: billScope, contents });
         setBalanceFailure(null);
         if (
           !resolution &&
           ((original && original !== contents) ||
-            (previous?.scope === billScope && previous.contents !== contents))
+            (previousBill !== null && previousBill !== contents))
         ) {
           setBalanceAnnouncement(
             `This bill changed. New balance: Rs ${formatMinor(read.data.totals.netMinor - read.data.totals.tenderedMinor)}`
@@ -2277,7 +2266,8 @@ function ScopedPharmacyCounterConsole({
       receiptFormat,
       receiptLocale,
       receiptQuery,
-      presentedReceipt?.saleId,
+      presentedReceiptSaleId,
+      previousBill,
       recoveryScope,
       refreshingTenderBill,
       saleId,
@@ -2320,7 +2310,7 @@ function ScopedPharmacyCounterConsole({
           setBalanceAnnouncement(
             `This bill changed. New balance: Rs ${formatMinor(verified.totals.netMinor - verified.totals.tenderedMinor)}`
           );
-          lastPayable.current = { scope: billScope, contents };
+          setLastPayable({ scope: billScope, contents });
         }
         utils.pharmacySales.counterCart.setData(input, verified);
       })
@@ -3808,7 +3798,7 @@ function ScopedPharmacyCounterConsole({
         }
         if (!cart || billContents(verified) !== billContents(cart)) {
           printReservation?.cancel();
-          lastPayable.current = { scope: billScope, contents: billContents(verified) };
+          setLastPayable({ scope: billScope, contents: billContents(verified) });
           utils.pharmacySales.counterCart.setData({ branchId, saleId }, verified);
           const message = `This bill changed. New balance: Rs ${formatMinor(verified.totals.netMinor - verified.totals.tenderedMinor)}`;
           setBalanceAnnouncement(message);
@@ -4387,7 +4377,7 @@ function ScopedPharmacyCounterConsole({
   const pendingPrintAudits = useRef<CounterBrowserPrintAudit[]>([]);
   const printAuditRetry = useRef<ReturnType<typeof setTimeout> | null>(null);
   const flushPrintAudits = useCallback(
-    async (attempt = 0): Promise<void> => {
+    async function flush(attempt = 0): Promise<void> {
       if (printAuditRetry.current) {
         clearTimeout(printAuditRetry.current);
         printAuditRetry.current = null;
@@ -4415,7 +4405,7 @@ function ScopedPharmacyCounterConsole({
       }
       if (pendingPrintAudits.current.length > 0 && attempt < PRINT_AUDIT_MAX_RETRIES) {
         printAuditRetry.current = setTimeout(
-          () => void flushPrintAudits(attempt + 1),
+          () => void flush(attempt + 1),
           PRINT_AUDIT_RETRY_MS * 2 ** attempt
         );
       }
@@ -6629,7 +6619,7 @@ function ScopedPharmacyCounterConsole({
         finalFocus={searchRef}
         variant="side"
         footer={
-          controlledFields && controlledTarget ? (
+          showControlledFields && controlledTarget ? (
             <>
               {/* In the footer, so it stays on screen while focus is on the cleared PIN. */}
               {controlledError ? (
@@ -6673,7 +6663,7 @@ function ScopedPharmacyCounterConsole({
           data-counter-controlled-sheet=""
           className="grid gap-4 outline-none"
         >
-          {controlledFields ? (
+          {showControlledFields ? (
             <>
               {patient ? (
                 <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[13px]">
@@ -6754,7 +6744,7 @@ function ScopedPharmacyCounterConsole({
           if (!open) returnToControlled.current = false;
         }}
         summary={
-          controlledTarget && controlledFields && !pharmacistCheckOff ? (
+          controlledTarget && showControlledFields && !pharmacistCheckOff ? (
             <CounterNote tone="warning">
               <p>
                 {controlledTarget.displayName} is a controlled medicine. It is added once it is
