@@ -2505,7 +2505,7 @@ describe('PharmacyCounterConsole Khata wiring', () => {
   });
 });
 
-it('#2397 links only the chosen masked customer and reloads eligible Khata accounts', async () => {
+it('#2397 links only the chosen masked customer and reloads eligible Khata accounts independently', async () => {
   mocks.queries.counterCart!.data = cart({ hasLinkedCustomer: false });
   let linked = false;
   mocks.khataAccounts.mockImplementation(async () =>
@@ -2558,7 +2558,10 @@ it('#2397 links only the chosen masked customer and reloads eligible Khata accou
     phoneLast4: '4567',
     onlyIfUnlinked: true,
   });
-  expect(mocks.khataAccounts).toHaveBeenLastCalledWith({ branchId: 'branch-a', saleId: 'sale-a' });
+  expect(mocks.khataAccounts).toHaveBeenLastCalledWith(
+    { branchId: 'branch-a', saleId: 'sale-a' },
+    { context: { independentSection: true } }
+  );
   expect(mocks.mutations.khataSignup).not.toHaveBeenCalled();
   expect(mocks.mutations.tender).not.toHaveBeenCalled();
 });
@@ -2607,11 +2610,10 @@ it('#2397 keeps a resumed linked bill on its eligible account search even on a m
   const field = screen.getByRole('combobox', { name: 'Family Khata account' });
   fireEvent.change(field, { target: { value: '9876' } });
   expect(await screen.findByText("No account found for '9876'.")).toBeVisible();
-  expect(mocks.khataAccounts).toHaveBeenLastCalledWith({
-    branchId: 'branch-a',
-    saleId: 'sale-a',
-    query: '9876',
-  });
+  expect(mocks.khataAccounts).toHaveBeenLastCalledWith(
+    { branchId: 'branch-a', saleId: 'sale-a', query: '9876' },
+    { context: { independentSection: true } }
+  );
   expect(mocks.khataCustomers).not.toHaveBeenCalled();
   expect(mocks.mutations.linkCustomer).not.toHaveBeenCalled();
 });

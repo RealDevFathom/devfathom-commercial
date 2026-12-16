@@ -3572,11 +3572,12 @@ function ScopedPharmacyCounterConsole({
   const loadKhataAccounts = useCallback(
     async (query?: string) => {
       if (!saleId) return [];
-      return utils.client.pharmacySales.khataAccounts.query({
-        branchId,
-        saleId,
-        ...(query ? { query } : {}),
-      });
+      // A batched customerSnapshot can temporarily clear the transaction's branch for
+      // loyalty points. Read the branch-bound Khata accounts in their own request.
+      return utils.client.pharmacySales.khataAccounts.query(
+        { branchId, saleId, ...(query ? { query } : {}) },
+        { context: { independentSection: true } }
+      );
     },
     [branchId, saleId, utils]
   );
