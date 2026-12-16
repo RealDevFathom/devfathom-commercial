@@ -2917,6 +2917,17 @@ test('DEV-1040 keeps a verified cash field focused through expiry and checks the
   const before = await cash.boundingBox();
   expect(before).not.toBeNull();
   const height = (await sheet.boundingBox())?.height;
+  // Count only reads started during cash entry, even if a setup response arrives late.
+  const cartReads: { request: Request; index: number }[] = [];
+  const observeCart = (request: Request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() !== 'GET' || !path.startsWith('/api/trpc/')) return;
+    const procedures = path.slice('/api/trpc/'.length).split(',');
+    procedures.forEach((procedure, index) => {
+      if (procedure === 'pharmacySales.counterCart') cartReads.push({ request, index });
+    });
+  };
+  page.on('request', observeCart);
   const focusLeft = cash.evaluate(
     (el) =>
       new Promise<boolean>((resolve) => {
@@ -2926,12 +2937,21 @@ test('DEV-1040 keeps a verified cash field focused through expiry and checks the
       })
   );
   expect(await focusLeft).toBe(false);
+  await expect.poll(() => cartReads.length).toBe(1);
+  const read = cartReads[0]!;
+  const reply = await read.request.response();
+  expect(reply?.ok()).toBe(true);
+  const body = await reply!.json();
+  const entry = Array.isArray(body) ? body[read.index] : body;
+  expect(entry).toHaveProperty('result.data.json.totals.netMinor', 250);
   await expect(cash).toBeFocused();
   await expect(cash).toBeEnabled();
   await expect(cash).toHaveValue('10.00');
   expect(await cash.boundingBox()).toEqual(before);
   expect((await sheet.boundingBox())?.height).toBe(height);
   await expect(sheet.getByText('Unavailable', { exact: true })).toHaveCount(0);
+  page.off('request', observeCart);
+  expect(cartReads).toHaveLength(1);
   let payments = 0;
   page.on('request', (request) => {
     if (request.method() === 'POST' && /pharmacySales\.tender\b/.test(request.url())) payments++;
