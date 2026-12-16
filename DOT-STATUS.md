@@ -1,0 +1,538 @@
+# Dot · DevFathom work tracker
+
+[Repository](https://github.com/RealDevFathom/devfathom-commercial) · [Live file after initialization](https://github.com/RealDevFathom/devfathom-commercial/blob/coordination/dot-status/DOT-STATUS.md) · [History](https://github.com/RealDevFathom/devfathom-commercial/commits/coordination/dot-status/DOT-STATUS.md) · [Claims](#claims-and-runs) · [Checks](#test-log) · [Changes](#change-ledger)
+
+**Seed inventory at 2026-12-16T16:03:58+05:00** · [develop](https://github.com/RealDevFathom/devfathom-commercial/commit/0ce49cc1e4ca1408e268a50919cb6933f62a3278) `0ce49cc1e4ca1408e268a50919cb6933f62a3278` · 45 open issues and 33 open PRs mapped once to 39 workstreams. This is a dated snapshot. No Dot Cloud task is claimed by this seed. Reconcile active workers and all pages of GitHub results before first dispatch.
+
+**Next checkpoint** · On initialization, then on each event and at least every 10 minutes while active. Append the actual time and next check in the change ledger. Use PKT ISO 8601 with `+05:00`.
+
+Dot alone maintains `DOT-STATUS.md` at the repository root on `coordination/dot-status`. Preserve user edits and prior claims. Never merge this branch or use it as a product base. Read back each claim before dispatch. Workers return evidence to Dot. Keep all current state in the register. The briefs define ownership. Logs record past events only.
+
+## Dispatch
+
+**Every Cloud task and turn requires `gpt-6.3-astra`.** Set the register effort explicitly for the listed work. Log actual model and effort for each role. Hold if either cannot be verified. Increase effort for higher-risk follow-ups per Dot’s instructions. Use `max` for exclusive merges. Never use a lower setting to bypass a limit.
+
+1. Start [A01](#a01), [A02](#a02) and [A03](#a03) concurrently if each gap still exists, no other task owns it and resources are isolated. They can run beside [C01](#c01) on immutable inputs. Limit concurrency to distinct runnable work, available capacity and 200 tasks. Keep heavy tests on separate machines. No extra workers for completed comparisons.
+2. Fill slots as individual prerequisites clear. Examples include B09 for a masked Windows export fixture, B28 for approved website naming, and A04 for specific CTO edits. All three can proceed independently of C01 if their files remain separate. These examples do not authorize dispatch by themselves.
+3. Keep C01 exclusive through a written release. Then schedule only approved deltas. Use one writer for dispensing across B01, B02 and B08, one for catalogue and stock across B06, B07 and B11, and one for shared consent across A06, B21, B22 and B23. Lock any overlapping files, fixtures, contracts, tables, schema and ledger across groups too. Recheck after every handoff. Integrate one authorized PR at a time.
+4. Check current issue and PR text, comments, decisions, file lists, branch ancestry and Cloud claims before allocating new work. A prior report, clean diff or successful check grants no approval. Preserve existing work. No deployment, external side effects, live provider calls, credentials, customer data or infrastructure actions. Keep [#2812](https://github.com/RealDevFathom/devfathom-commercial/pull/2812) closed unmerged. Preserve its branch pending separate authorization.
+
+## Register
+
+Only the **Status** column tracks current state. `READY` permits the bounded task. `REVIEW` permits read-only analysis. `BLOCKED` needs the stated input. `RESERVED` protects another owner. `CLAIMED` records an exclusive reservation, `QUEUED` an accepted job and `RUNNING` observed execution. Use `VERIFY` for returned work, `FAILED` for a failed attempt and `DONE` for a verified deliverable. Require confirmed landing for product changes. An experiment ending does not close the issue. If a parent still has work, record the result and advance its next action.
+
+Dot owns unassigned coordination. Replace the owner on handoff. Use the current Cloud task URL or ID, full SHA links, concise evidence and next action. `—` means unrecorded or inapplicable. ID links jump to the only assignment list. Count tasks from distinct verified Cloud IDs, separately from issues, PRs and rows.
+
+| ID | Scope | Status | Effort | Owner | Cloud task | Progress / next action | Tested SHA | Landed SHA | Evidence | Updated PKT |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [A01](#a01) | Typecheck cost | READY | xhigh | Dot | — | Test Projects inference once | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [A02](#a02) | Medicines timing | READY | xhigh | Dot | — | Measure combined page impact | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [A03](#a03) | Actions upgrades | REVIEW | high | Dot | — | Inspect both action changes | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [C01](#c01) | Counter and Journey 3 | RESERVED | max | Existing lead | — | Lead owns remaining failures | [`1d405f8a7b`](https://github.com/RealDevFathom/devfathom-commercial/commit/1d405f8a7b989dcb83fb5e3f0436a05c99c728ad) | — | [Partial](#test-log) | 2026-12-16T16:09:02+05:00 |
+| [A04](#a04) | Agency and ops guides | BLOCKED | medium | Dot | — | Await CTO decision on both | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [A05](#a05) | Shared Select | BLOCKED | high | Dot | — | Await owner feedback | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [A06](#a06) | Growth and consent | BLOCKED | high | Dot | — | Hold closure and sends | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [A07](#a07) | Consolidation series | BLOCKED | xhigh | Dot | — | Wait for scoped owner decisions | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [A08](#a08) | Operating mode stack | BLOCKED | xhigh | Dot | — | Wait for mode and authority rules | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [A09](#a09) | Mixed QA remainder | BLOCKED | high | Dot | — | Wait for decisions on residuals | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [A10](#a10) | Assistant tool choice | BLOCKED | high | Dot | — | Wait for required sign-offs | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B01](#b01) | Clinical privacy | BLOCKED | max | Dot | — | Await visibility policy | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B02](#b02) | Controlled dispensing | BLOCKED | max | Dot | — | Confirm provincial rules | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B03](#b03) | Remaining Counter UX | BLOCKED | high | Dot | — | Hold preset and totals changes | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B04](#b04) | Offline cash | BLOCKED | max | Dot | — | Await six owner answers | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B05](#b05) | OPay terminal | BLOCKED | xhigh | Dot | — | Await vendor protocol | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B06](#b06) | Warehouse pilot | BLOCKED | max | Dot | — | Establish SQL history | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B07](#b07) | Starter catalogue | BLOCKED | xhigh | Dot | — | Obtain screened source | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B08](#b08) | Abuzar import | BLOCKED | max | Dot | — | Await approved mappings | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B09](#b09) | Windows export | BLOCKED | xhigh | Dot | — | Obtain masked schema | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B10](#b10) | Imported reports | BLOCKED | xhigh | Dot | — | Await reconciled fields | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B11](#b11) | Pharmacy storefront | BLOCKED | xhigh | Dot | — | Await commerce decisions | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B12](#b12) | Regulatory profiles | BLOCKED | xhigh | Dot | — | Await counsel and pharmacist | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B13](#b13) | DRAP feed | BLOCKED | xhigh | Dot | — | Await registrations | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B14](#b14) | FBR reporting | BLOCKED | xhigh | Dot | — | Await licensed integrator | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B15](#b15) | Hardware and playback | BLOCKED | high | Dot | — | Arrange real devices | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B16](#b16) | Restaurant printing | BLOCKED | high | Dot | — | Await pairing policy | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B17](#b17) | Operations hold | BLOCKED | xhigh | Dot | — | Await operator evidence | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B18](#b18) | SCIM remediation | BLOCKED | xhigh | Dot | — | Await human attestation | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B19](#b19) | Postgres privileges | BLOCKED | high | Dot | — | Await owner verification | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B20](#b20) | Owner decision log | BLOCKED | high | Dot | — | Await remaining owner calls | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B21](#b21) | Reminder providers | BLOCKED | xhigh | Dot | — | Await channel approvals | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B22](#b22) | Voucher messaging | BLOCKED | high | Dot | — | Await recorded owner decision | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B23](#b23) | Urdu and RTL | BLOCKED | xhigh | Dot | — | Await scope and suite decision | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B24](#b24) | Wallet identity | BLOCKED | xhigh | Dot | — | Await matching and issuers | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B25](#b25) | AI evaluation | BLOCKED | xhigh | Dot | — | Await funded provider plan | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B26](#b26) | University | BLOCKED | max | Dot | — | Await legal and access policy | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B27](#b27) | Hotel salvage | BLOCKED | xhigh | Dot | — | Await scope and migration plan | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B28](#b28) | Vertical names | BLOCKED | medium | Dot | — | Await website naming | — | — | — | 2026-12-16T16:03:58+05:00 |
+
+## Assignments
+
+Every linked issue and PR below has one accountable ID. Numbers in prose describe context only. Read each gate before the acceptance criteria. When a gate clears, record the source and authorize only the specific next deliverable. The listed boundary also limits follow-ups.
+
+### A01
+
+**Typecheck cost**
+
+- **Issues** [#2242](https://github.com/RealDevFathom/devfathom-commercial/issues/2242)
+- **PRs** —
+- **Boundary** · In isolated scratch only, pilot explicit, equivalent result types for expensive Projects queries in `src/server/routers/projects.ts` only. The earlier profile at `0b8c5ba10` attributed 92,559 instantiations here. First use can distort attribution. Measure the whole project. Skip the prior Smithy cleanup, refund hook study and TS7 trial.
+- **Gate** · Check for an existing equivalent pilot first. Preserve strictness, all inputs, dependencies, budgets and runtime. No router redesign, casts to silence errors or wider rollout.
+- **Acceptance** · Compare identical cold builds and `node scripts/check-typecheck-budget.mjs` at 8,192 MB before and after. Report files, types, instantiations, memory and elapsed time. Check public types both ways, focused Projects tests and temporary deliberate compile errors in consumer and server, then remove probes. Return the patch only for a reproducible net gain. No publication without a separate assignment. Report remaining violations even on compiler success. Issue needs all budgets, check and build headroom, targeting under 5 GB and 120 s.
+
+### A02
+
+**Medicines timing**
+
+- **Issues** [#1276](https://github.com/RealDevFathom/devfathom-commercial/issues/1276)
+- **PRs** —
+- **Boundary** · Local browser measurements only for `/pharmacy/medicines`. Compare `e3b447729` with `0ce49cc1e` after #2932 and #2934. Earlier tests counted reads and compared markup. This tests time to a usable page. No product edits, shared runtime changes or Counter runs.
+- **Gate** · Use isolated production builds, the same machine and synthetic staged rows. Confirm both commits and fixtures are available and the paired measurement is still missing. The interval includes #2933. Do not attribute the difference to one PR.
+- **Acceptance** · Alternate at least six pairs each with cold and warm servers and fresh browser contexts. Record raw timings, median first byte, first usable control, errors, list parity, pagination, first interaction and profiler evidence. Explain variation against the 3.2 s historical figure. Keep the 3.8 s Counter target separate until C01 releases it. A faster query alone proves neither target.
+
+### A03
+
+**Actions upgrades**
+
+- **Issues** —
+- **PRs** [#2935](https://github.com/RealDevFathom/devfathom-commercial/pull/2935)
+- **Boundary** · Read only the dependency diff and affected workflow references. Do not change pins, run workflows or approve the PR.
+- **Gate** · Check that this exact head lacks an equivalent review and still changes only the two expected dependencies. Stop on unrelated scope.
+- **Acceptance** · List both old and new references, upstream release provenance and any pin, permission, runtime, runner or input changes. Check workflow syntax locally and map required checks to head results. Return a supported recommendation or exact hold reason.
+
+### C01
+
+**Counter and Journey 3**
+
+- **Issues** [#2387](https://github.com/RealDevFathom/devfathom-commercial/issues/2387) [#2389](https://github.com/RealDevFathom/devfathom-commercial/issues/2389) [#2391](https://github.com/RealDevFathom/devfathom-commercial/issues/2391) [#2396](https://github.com/RealDevFathom/devfathom-commercial/issues/2396) [#2397](https://github.com/RealDevFathom/devfathom-commercial/issues/2397) [#2400](https://github.com/RealDevFathom/devfathom-commercial/issues/2400)
+- **PRs** [#2392](https://github.com/RealDevFathom/devfathom-commercial/pull/2392) [#2492](https://github.com/RealDevFathom/devfathom-commercial/pull/2492)
+- **Boundary** · Existing lead alone owns both diffs, all Counter files, payments, receipts and photos, Khata, demand, approvals, pack and stock logic, shared schema, migration ledger and related tests. Keep Journey 3 in this candidate. Never apply it twice. Confirmed decisions are unit first for eligible products, explicit demand only, optional transfer reference unless the audited branch rule requires it, and no re-sealing after removal or void.
+- **Gate** · No Dot worker on these files. No merge. Resolve the legacy card recovery mismatch, tender and support-session test contracts under revision, the existing #2892 SQL wrapping check and the failed standard-heap typecheck. The lead owns the candidate-specific #2242 follow-up. A01 must stay on its separate Projects experiment. Keep applied SQL intact. Require the lead’s explicit release with exact SHA, remaining gaps and ownership transfer recorded here. A clean GitHub result cannot release this task.
+- **Acceptance** · Prove scan and search pricing, pack-only enforcement, loose returns, no duplicate demand, aged and changed bill checks, masked Khata lookup, complete or blank card fields, audited transfer setting, recovery and photo access after removal. Reconcile fresh and upgrade migrations, focused PostgreSQL tests, signed journeys, test contracts, build and full gates on the final head. Record the separate disposition of the old SQL failure.
+
+### A04
+
+**Agency and ops guides**
+
+- **Issues** —
+- **PRs** [#58](https://github.com/RealDevFathom/devfathom-commercial/pull/58) [#59](https://github.com/RealDevFathom/devfathom-commercial/pull/59)
+- **Boundary** · Both guides share `docs/README.md`. Link checks covered 85 and 80 references and the trial combination succeeded.
+- **Gate** · Require recorded CTO disposition on each exact draft. No infrastructure work.
+- **Acceptance** · Address only requested text changes in series. Check affected anchors and the combined index after any change. Record approval or unresolved edits per guide.
+
+### A05
+
+**Shared Select**
+
+- **Issues** [#2295](https://github.com/RealDevFathom/devfathom-commercial/issues/2295)
+- **PRs** —
+- **Boundary** · Outside Counter only. All 362 interactive controls have selection-change evidence across revisions. Preserve justified native exceptions.
+- **Gate** · Wait for owner feedback, a changed control or a concrete uncovered persistence defect. No inventory sweep.
+- **Acceptance** · For each affected control prove label, keyboard, 44 px target, disabled and error states, form value after submit and reload, and Studio screenshots. Distinguish mocks from persisted values.
+
+### A06
+
+**Growth and consent**
+
+- **Issues** [#474](https://github.com/RealDevFathom/devfathom-commercial/issues/474) [#488](https://github.com/RealDevFathom/devfathom-commercial/issues/488) [#750](https://github.com/RealDevFathom/devfathom-commercial/issues/750)
+- **PRs** [#4](https://github.com/RealDevFathom/devfathom-commercial/pull/4) [#7](https://github.com/RealDevFathom/devfathom-commercial/pull/7) [#8](https://github.com/RealDevFathom/devfathom-commercial/pull/8)
+- **Boundary** · Keep one messaging and campaign path. Earlier comparisons covered the WhatsApp queue, engine, planner and both archives. #7 safeguards must survive #8. The win-back preview is read-only.
+- **Gate** · Automatic approval review rejected #474 closure over incomplete protections and outstanding owner and Meta approval. It rejected #488 closure over incomplete recovery, including five partial changes such as the receipt wallet and an absent logging-only scheduler. Do not retry closure. Require a decision for each residual, C01 release for shared surfaces, and coordination with B21, B22 and B24.
+- **Acceptance** · For approved gaps only, prove normalized STOP and ambiguous START, consent retention, quiet hours, medicine exclusions, branch scope, spend controls and opt-out after preview. Record the approved fate of each missing feature. Audience approval with fresh authorization and live acceptance remain external. Never send.
+
+### A07
+
+**Consolidation series**
+
+- **Issues** —
+- **PRs** [#21](https://github.com/RealDevFathom/devfathom-commercial/pull/21) [#22](https://github.com/RealDevFathom/devfathom-commercial/pull/22) [#23](https://github.com/RealDevFathom/devfathom-commercial/pull/23) [#24](https://github.com/RealDevFathom/devfathom-commercial/pull/24) [#63](https://github.com/RealDevFathom/devfathom-commercial/pull/63)
+- **Boundary** · One owner for the consolidation base and its restaurant, account, migration and Khata descendants. Preserve shipped fixes. The menu migration predates C01 and fails wrapping. No rewrite or replay of the legacy sweep.
+- **Gate** · Require #63 review outcome, authorized forward-only SQL plan, invitation roles, kitchen eligibility, small demo seat rules, credit policy and C01 release on overlaps. Serialize with A08, A09 and B16.
+- **Acceptance** · For approved changes test roles, inactive accounts and seats, rounding, linked dishonours and overrides. Replay the three distinct scripts separately on populated disposable tenants. Show no expanded access, lost overrides or delivery collisions. Resolve every failing base check before integration.
+
+### A08
+
+**Operating mode stack**
+
+- **Issues** —
+- **PRs** [#683](https://github.com/RealDevFathom/devfathom-commercial/pull/683) [#685](https://github.com/RealDevFathom/devfathom-commercial/pull/685) [#734](https://github.com/RealDevFathom/devfathom-commercial/pull/734) [#1428](https://github.com/RealDevFathom/devfathom-commercial/pull/1428)
+- **Boundary** · Keep the divergent security and demo changes together. Earlier QA failed and only 90 of 160 shared files matched. #1428 targets the demo branch.
+- **Gate** · Require explicit or automatic mode choice, device approver authority, variance owner, range, default and pending-count behavior. Serialize shared work after C01 and with A07, A09 and B16.
+- **Acceptance** · Preserve current solo approvals and audit. Prove allowed and denied device approvals, both staffing modes, boundary counts and changes while pending. Resolve prior QA failures and document which parent changes were retained.
+
+### A09
+
+**Mixed QA remainder**
+
+- **Issues** —
+- **PRs** [#1223](https://github.com/RealDevFathom/devfathom-commercial/pull/1223)
+- **Boundary** · Exclude meeting dates, invoice math, issuer and guide work already in #2894. Limit scope to an approved residual in meetings, custody, notifications or assistant behavior.
+- **Gate** · Require decisions on historical data, witness relationships, notifications and assistant changes. Coordinate with A07, A08, A10, B02 and B20. Wait for C01 on shared paths.
+- **Acceptance** · Show the approved change against the shipped baseline. Test legal holds, retention, denied access and unchanged history. Include recipient or assistant outcomes only for the selected residual.
+
+### A10
+
+**Assistant tool choice**
+
+- **Issues** —
+- **PRs** [#1007](https://github.com/RealDevFathom/devfathom-commercial/pull/1007)
+- **Boundary** · The existing integration removed forced leave selection and passed 129 offline checks. Do not repeat the same evaluation.
+- **Gate** · Require QA, security and owner decisions plus an authorized provider evaluation plan through B25. Serialize assistant changes with A09.
+- **Acceptance** · Provide missing selection evidence for leave, unrelated action and denied requests, with actual model tier and execution result. No paid calls from this queue.
+
+### B01
+
+**Clinical privacy**
+
+- **Issues** [#2343](https://github.com/RealDevFathom/devfathom-commercial/issues/2343)
+- **PRs** [#2419](https://github.com/RealDevFathom/devfathom-commercial/pull/2419)
+- **Boundary** · Branch clinical lists, returns and administrator scope. Preserve staged branch and witness checks.
+- **Gate** · Owner decides prescription visibility and support access. Wait for C01. Share a single dispensing writer with B02 and B08.
+- **Acceptance** · Test local and foreign branch access for pharmacist, administrator and support on reads, queues and mutations. Show refusal and audit behavior under the agreed policy.
+
+### B02
+
+**Controlled dispensing**
+
+- **Issues** [#2393](https://github.com/RealDevFathom/devfathom-commercial/issues/2393)
+- **PRs** [#2395](https://github.com/RealDevFathom/devfathom-commercial/pull/2395) [#25](https://github.com/RealDevFathom/devfathom-commercial/pull/25)
+- **Boundary** · Controlled sales, returns, voids, provincial registers and retention. Respect owner intent for single-pharmacist operation.
+- **Gate** · Require pharmacist and regulatory confirmation of witness rules and wording per province, B12 where applicable and C01 release. Coordinate A07 for #25 base and serialize with B01, B08 and A09.
+- **Acceptance** · Prove fresh authorization, branch, prescription, presence, patient and stock requirements. Exercise permitted solo and required witness cases, register wording, quantities, reversals and print ranges.
+
+### B03
+
+**Remaining Counter UX**
+
+- **Issues** —
+- **PRs** [#2424](https://github.com/RealDevFathom/devfathom-commercial/pull/2424)
+- **Boundary** · Only unresolved one-tap preset and hiding totals before first item. Retain completed keyboard, stock, quantity, price and phone fixes.
+- **Gate** · Wait for C01 and owner design decision on both items. Preserve the approved mobile layout.
+- **Acceptance** · Prove next-line scope, reset on next bill, opening count, keyboard focus and five visible results at 1366 × 768 plus Studio checks on affected layouts.
+
+### B04
+
+**Offline cash**
+
+- **Issues** [#2355](https://github.com/RealDevFathom/devfathom-commercial/issues/2355)
+- **PRs** [#2380](https://github.com/RealDevFathom/devfathom-commercial/pull/2380)
+- **Boundary** · Only retry, quarantine and rejected cash remain. Preserve the shipped supervisor history from #2926 and #2927. Keep offline selling disabled.
+- **Gate** · After C01, require receipt-gap policy, reconnect limit, shared till identity, rejected cash treatment, rebooking rules and credential rotation decision. Verify migration history before scheduling four remaining scripts.
+- **Acceptance** · Test correctable retry exactly once, preserved sequence, branch visibility, quarantine evidence, shift balancing and server refusals for excluded sales. Prove fresh and populated upgrades.
+
+### B05
+
+**OPay terminal**
+
+- **Issues** [#2359](https://github.com/RealDevFathom/devfathom-commercial/issues/2359)
+- **PRs** —
+- **Boundary** · Integrated terminal only. Do not change manual payment rules.
+- **Gate** · Require Pakistan merchant availability, vendor protocol, authorized test arrangement and physical device. Wait for C01.
+- **Acceptance** · Provide protocol-specific cases for completion, cancellation, unknown outcome, reconciliation and idempotent retry. Require operator proof on the approved terminal.
+
+### B06
+
+**Warehouse pilot**
+
+- **Issues** —
+- **PRs** [#2365](https://github.com/RealDevFathom/devfathom-commercial/pull/2365)
+- **Boundary** · Use the reviewed candidate, including shipment packaging and current authorization checks. Preserve original SQL and the shared approval queue.
+- **Gate** · Owner must identify where each of five scripts ran. Require C01 release and a forward-safe plan. Serialize with catalogue and schema work.
+- **Acceptance** · Resolve ledger, transaction and replay failures on fresh and historical upgrades. Verify combined stock movements, proposal queue, permission changes, typecheck at standard heap and build. Larger diagnostic heap is insufficient.
+
+### B07
+
+**Starter catalogue**
+
+- **Issues** [#2064](https://github.com/RealDevFathom/devfathom-commercial/issues/2064) [#2385](https://github.com/RealDevFathom/devfathom-commercial/issues/2385)
+- **PRs** [#970](https://github.com/RealDevFathom/devfathom-commercial/pull/970) [#2388](https://github.com/RealDevFathom/devfathom-commercial/pull/2388)
+- **Boundary** · Choose one setup or backfill path and one brand source. Existing input has 11 columns instead of 10 and failed privacy screening. Never package it.
+- **Gate** · Require a screened ten-column projection, verified aliases, owner examples and scope for existing tenants. Wait for C01 on approval paths and A02 on Medicines. Serialize with B06, B08 and B13.
+- **Acceptance** · Prove packaged release with screened inputs, duplicate-import cleanup, idempotent setup, zero stock, tenant approvals, exact brand and alias ranking and pharmacy verification. Synthetic loader checks alone are insufficient.
+
+### B08
+
+**Abuzar import**
+
+- **Issues** [#2065](https://github.com/RealDevFathom/devfathom-commercial/issues/2065) [#2366](https://github.com/RealDevFathom/devfathom-commercial/issues/2366)
+- **PRs** [#2411](https://github.com/RealDevFathom/devfathom-commercial/pull/2411)
+- **Boundary** · Importer and reconciliation only. Keep B09 extraction separate. Preserve the six-file validation patch and exclude shared catalogue and controlled work.
+- **Gate** · Require representative approved source shape, mappings, placeholder batch policy, B09 export contract and dispensing-file release. Serialize with C01, B01, B02 and B07.
+- **Acceptance** · Review staged products, branch stock, suppliers, customers, history, accounts and staff without passwords. Reject wrong dates, parties, batches and accounts despite equal totals. Demonstrate balanced trial, read-only history, refusal and rollback.
+
+### B09
+
+**Windows export**
+
+- **Issues** [#2126](https://github.com/RealDevFathom/devfathom-commercial/issues/2126)
+- **PRs** —
+- **Boundary** · Offline standalone Windows reader only. No application, database or importer changes.
+- **Gate** · Require oldest supported Windows version, confirmed Abuzar version, storage layout and authorized masked fixture. Agree output schema with B08.
+- **Acceptance** · Prove a no-install offline executable produces one validated export from a synthetic fixture. Verify source remains identical and failure leaves no partial output. Require operator acceptance separately.
+
+### B10
+
+**Imported reports**
+
+- **Issues** [#2399](https://github.com/RealDevFathom/devfathom-commercial/issues/2399)
+- **PRs** —
+- **Boundary** · Imported-history charts only. Preserve current live reports, branch and period behavior and export calculations.
+- **Gate** · Require B08 reconciled fields beyond daily sales and refunds. Coordinate Finance visibility with B20.
+- **Acceptance** · Tie chart, drilldown, comparison, Excel and PDF totals to source across role, branch and period boundaries. Check empty and populated states with keyboard, phone and desktop evidence.
+
+### B11
+
+**Pharmacy storefront**
+
+- **Issues** [#2429](https://github.com/RealDevFathom/devfathom-commercial/issues/2429)
+- **PRs** —
+- **Boundary** · Preserve disabled shop identity and pack and price protections. No public launch.
+- **Gate** · Owner chooses address format, provider and delivery arrangement. Require C01 release for ordering and inventory and explicit pharmacist workflow.
+- **Acceptance** · Use local synthetic checkout to test pharmacist review, concurrent reservation, changed lots, refunds and full rollback. Require separate authorized end-to-end acceptance.
+
+### B12
+
+**Regulatory profiles**
+
+- **Issues** [#708](https://github.com/RealDevFathom/devfathom-commercial/issues/708) [#712](https://github.com/RealDevFathom/devfathom-commercial/issues/712)
+- **PRs** —
+- **Boundary** · Sindh memo stays off everywhere. Punjab rules remain provisional.
+- **Gate** · Require counsel-approved walk-in details, line items and signature wording, verified provincial values and responsible pharmacist confirmation. Coordinate B02, B20 and C01 on shared paths.
+- **Acceptance** · Test draft output and province-specific confirmation against approved examples, denied access and audit history. Preserve defaults and record independent approvals.
+
+### B13
+
+**DRAP feed**
+
+- **Issues** [#1317](https://github.com/RealDevFathom/devfathom-commercial/issues/1317)
+- **PRs** —
+- **Boundary** · Preserve the adapter, scheduled job and human review queue. Keep the live feed disabled.
+- **Gate** · Require B07 registration mapping, network authorization and signed-in acceptance arrangements.
+- **Acceptance** · Use fixtures for exact, missing and ambiguous registrations, duplicate alerts, dates and reviewer actions. Obtain authorized feed evidence separately.
+
+### B14
+
+**FBR reporting**
+
+- **Issues** [#1303](https://github.com/RealDevFathom/devfathom-commercial/issues/1303)
+- **PRs** [#20](https://github.com/RealDevFathom/devfathom-commercial/pull/20)
+- **Boundary** · Separate fiscal project on the consolidation base. Preserve sandbox evidence.
+- **Gate** · Require a licensed integrator, approved interface, credentials managed by an operator and explicit project scope. Coordinate A07, C01 and B04.
+- **Acceptance** · Show mapped invoice, void, return, QR, offline enqueue and bounded admin retries without duplicates. Require external acceptance for live behavior.
+
+### B15
+
+**Hardware and playback**
+
+- **Issues** [#1698](https://github.com/RealDevFathom/devfathom-commercial/issues/1698) [#2403](https://github.com/RealDevFathom/devfathom-commercial/issues/2403)
+- **PRs** —
+- **Boundary** · A4, thermal, gateway and camera acceptance. Existing playback fixtures and loopback checks stay credited.
+- **Gate** · Authorized operator supplies real devices, recorder and branch/time mapping. Coordinate print policy with B16 and wait for C01 on checkout.
+- **Acceptance** · Collect redacted proof for both physical prints, gateway, snapshot and exact event playback. Demonstrate cross-branch refusal and audit entry. No real footage in tracker.
+
+### B16
+
+**Restaurant printing**
+
+- **Issues** [#2409](https://github.com/RealDevFathom/devfathom-commercial/issues/2409)
+- **PRs** —
+- **Boundary** · Only print job claim and acknowledgement remain of the six findings. Preserve five fixes in #2422.
+- **Gate** · Owner chooses dedicated bridges or permitted POS and kitchen pairings. Coordinate with A07, A08 and B15.
+- **Acceptance** · Show authorized device claim and acknowledgement, denial for unpaired or foreign devices and no duplicate delivery. Include regression evidence against the selected policy.
+
+### B17
+
+**Operations hold**
+
+- **Issues** [#715](https://github.com/RealDevFathom/devfathom-commercial/issues/715) [#1617](https://github.com/RealDevFathom/devfathom-commercial/issues/1617) [#1948](https://github.com/RealDevFathom/devfathom-commercial/issues/1948)
+- **PRs** —
+- **Boundary** · Track encrypted restore proof, outstanding AWS workflow decision and human Counter gate. Eight of nine November items were previously covered. No deployment work.
+- **Gate** · Require owner direction, approved isolated test environment, exact reviewer criteria, authorized operator and C01 release for Counter QA. Workers must not run infrastructure.
+- **Acceptance** · Collect redacted operator recovery and integrity results, disposition of the workflow gap and human cashier, pharmacist, manager and owner sign-off. Record missing evidence separately.
+
+### B18
+
+**SCIM remediation**
+
+- **Issues** [#324](https://github.com/RealDevFathom/devfathom-commercial/issues/324)
+- **PRs** —
+- **Boundary** · Operator-only credential remediation. No worker access to tenant secrets.
+- **Gate** · Require authorized inventory, tenant coordination and replacement plan.
+- **Acceptance** · Record sanitized affected and resolved counts, confirmation of replacement, invalidation and unresolved exceptions. Never store credentials or ciphertext.
+
+### B19
+
+**Postgres privileges**
+
+- **Issues** [#383](https://github.com/RealDevFathom/devfathom-commercial/issues/383)
+- **PRs** —
+- **Boundary** · Existing grant checks and fallback tests stand. Only target ownership and effective rights remain.
+- **Gate** · Require a redacted report from the authorized database operator. No production access.
+- **Acceptance** · Confirm extension owner, grant authority and effective runtime execution for `pg_trgm`. A warning-only grant or a local pass is insufficient.
+
+### B20
+
+**Owner decision log**
+
+- **Issues** [#1755](https://github.com/RealDevFathom/devfathom-commercial/issues/1755)
+- **PRs** —
+- **Boundary** · Tracking only. Preserve settled manager, DRAP, loyalty and archive decisions. Cross-reference the feature rows without reassigning their work.
+- **Gate** · Obtain dated decisions for remaining checklist items including regulatory profiles, Finance branch variance and refunds, retention and refill prescriptions. B17 covers human Counter QA.
+- **Acceptance** · Link each outstanding call to dated owner evidence and the affected task. Distinguish deferred decisions from approval. No implementation from this row.
+
+### B21
+
+**Reminder providers**
+
+- **Issues** [#385](https://github.com/RealDevFathom/devfathom-commercial/issues/385) [#2404](https://github.com/RealDevFathom/devfathom-commercial/issues/2404)
+- **PRs** —
+- **Boundary** · Khata language and WAHA delivery only. Preserve preference rechecks and independent SMS fallback.
+- **Gate** · Owner selects provider, approves Urdu copy and arranges pairing and phone proof. Obtain Meta approval for its templates. Serialize with A06, B22 and B23.
+- **Acceptance** · Prove cancellation on language change, consent, retry, disconnection, inbound routing and fallback with fixtures. Require separately authorized device and delivery evidence. No worker sends.
+
+### B22
+
+**Voucher messaging**
+
+- **Issues** [#2136](https://github.com/RealDevFathom/devfathom-commercial/issues/2136)
+- **PRs** —
+- **Boundary** · Voucher wording and send eligibility only.
+- **Gate** · No implementation before recorded owner decision, consent rules and approved non-drug wording. Coordinate A06, B21 and B24.
+- **Acceptance** · Show eligible and ineligible cases, opt-out, duplicate prevention and approved copy offline. Sending requires separate authorization.
+
+### B23
+
+**Urdu and RTL**
+
+- **Issues** —
+- **PRs** [#1379](https://github.com/RealDevFathom/devfathom-commercial/pull/1379) [#1932](https://github.com/RealDevFathom/devfathom-commercial/pull/1932)
+- **Boundary** · App locale and receipt presentation together. Preserve assistant and marketing language, unique sender lookup, fixed bilingual consent replies and isolated printing.
+- **Gate** · Require author decision on failed suite, localization scope and approved wording. Wait for C01 on Counter and serialize with A05, A06 and B21.
+- **Acceptance** · Check RTL focus, named expiry windows and days left, opt-out suppression, signed Urdu amounts, settlement text and print fonts. Supply Studio and suite evidence.
+
+### B24
+
+**Wallet identity**
+
+- **Issues** [#2433](https://github.com/RealDevFathom/devfathom-commercial/issues/2433) [#2441](https://github.com/RealDevFathom/devfathom-commercial/issues/2441)
+- **PRs** —
+- **Boundary** · Keep wallet programs in test mode. Preserve accepted initial patient linkage while retail identity remains undecided.
+- **Gate** · Owner chooses automatic or staff-confirmed matching. Require Google demo access and Apple issuer and device arrangements. Serialize with A06 and B22.
+- **Acceptance** · Show duplicate and ambiguous match handling, consent and isolation, then redacted operator installation and update proof for both platforms. Require owner acceptance.
+
+### B25
+
+**AI evaluation**
+
+- **Issues** [#1300](https://github.com/RealDevFathom/devfathom-commercial/issues/1300) [#2428](https://github.com/RealDevFathom/devfathom-commercial/issues/2428)
+- **PRs** —
+- **Boundary** · Insights and version comparison. Preserve prior diagnostics and scripted cases. No paid calls, prompt edits or default changes here.
+- **Gate** · Confirm charged account, current pricing and an authorized plan within the historical $100 ceiling. Prior upper estimate was $1,011.22. A higher ceiling needs new approval. Coordinate A10.
+- **Acceptance** · Require independently authorized provider evidence, actual answering model, same-prompt 6.1 and 6.2 cases, permission behavior, success, latency, spend and rollback. Evaluate prompt separately.
+
+### B26
+
+**University**
+
+- **Issues** [#2414](https://github.com/RealDevFathom/devfathom-commercial/issues/2414)
+- **PRs** [#2364](https://github.com/RealDevFathom/devfathom-commercial/pull/2364)
+- **Boundary** · Preserve reviewed conflict resolutions, rupee inputs, versioned import and signed archives.
+- **Gate** · Require retention, legal hold, CNIC access, signatory, purge and seat decisions plus independent review. Serialize shared schema after C01.
+- **Acceptance** · Reconcile original SQL checksums and failing SQL gate. Prove imports, transcripts, amounts, hold and access behavior, standard typecheck and full build on the actual candidate.
+
+### B27
+
+**Hotel salvage**
+
+- **Issues** —
+- **PRs** [#964](https://github.com/RealDevFathom/devfathom-commercial/pull/964)
+- **Boundary** · Preserve the 41-file draft and prior hotel, module and database evidence.
+- **Gate** · Confirm scope, review owners and deployment history of both pre-ledger files. Serialize schema after C01 and B26 if both scheduled.
+- **Acceptance** · Resolve three migration checks with safe transaction and replay evidence. Verify reservations, rates, folio and housekeeping on fresh and populated upgrades. Preserve immutable history.
+
+### B28
+
+**Vertical names**
+
+- **Issues** [#2415](https://github.com/RealDevFathom/devfathom-commercial/issues/2415)
+- **PRs** —
+- **Boundary** · Public name mapping only. Keep company identity and defer internal rebranding.
+- **Gate** · Require approved website names and explicit authority for any in-app scope.
+- **Acceptance** · Return the approved six-vertical mapping and affected public copy references. Record internal naming as deferred until a separate decision.
+
+## PR snapshot
+
+GitHub at the seed time. Commit links resolve full SHAs. Each base is the actual target at capture. Merge state and head check rollup are historical GitHub observations only. No review decision was returned for any head. A dash indicates no rollup. Refresh before acting. Compare changed heads and bases to prior evidence.
+
+| PR | Source branch | Head | Base branch | Base | Draft | Merge state | Checks |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 4 | `improve/ai-growth-whatsapp` | [`b1b69b0bbc`](https://github.com/RealDevFathom/devfathom-commercial/commit/b1b69b0bbc65122a24d32c4e60a25e148d9b128e) | `improve/ai-growth` | [`eb6517a7b5`](https://github.com/RealDevFathom/devfathom-commercial/commit/eb6517a7b5bf78e1887b49f80e7ff6fa4112b00a) | yes | CLEAN | SUCCESS |
+| 7 | `improve/ai-growth-g5` | [`96df66ced5`](https://github.com/RealDevFathom/devfathom-commercial/commit/96df66ced5cb646acd8ea9cfd2a402e19fb48c23) | `improve/ai-growth-g1` | [`fa7f216617`](https://github.com/RealDevFathom/devfathom-commercial/commit/fa7f2166173f87a5bb15c4f0b05dca0b411b8569) | no | CLEAN | — |
+| 8 | `improve/ai-growth-g6` | [`df45f506c0`](https://github.com/RealDevFathom/devfathom-commercial/commit/df45f506c0f3f774553e9029e9361a4f4584629e) | `improve/ai-growth-g1` | [`fa7f216617`](https://github.com/RealDevFathom/devfathom-commercial/commit/fa7f2166173f87a5bb15c4f0b05dca0b411b8569) | no | CLEAN | — |
+| 20 | `improve/fbr-integration` | [`9274268031`](https://github.com/RealDevFathom/devfathom-commercial/commit/9274268031cae6787db0655f57e3b6e96d95c2af) | `integration/consolidation-20261019` | [`1a2795df6f`](https://github.com/RealDevFathom/devfathom-commercial/commit/1a2795df6f696f7486493b0ccbce73ebdb57f0d2) | no | UNSTABLE | FAILURE |
+| 21 | `fix/qa-restaurant-invites` | [`716168a661`](https://github.com/RealDevFathom/devfathom-commercial/commit/716168a6618d75b993aea60e710001f89b19ec81) | `integration/consolidation-20261019` | [`1a2795df6f`](https://github.com/RealDevFathom/devfathom-commercial/commit/1a2795df6f696f7486493b0ccbce73ebdb57f0d2) | no | UNSTABLE | FAILURE |
+| 22 | `fix/sec-164-followups` | [`b677029164`](https://github.com/RealDevFathom/devfathom-commercial/commit/b677029164c715c64ae00a2a9846cddaf922e199) | `integration/consolidation-20261019` | [`1a2795df6f`](https://github.com/RealDevFathom/devfathom-commercial/commit/1a2795df6f696f7486493b0ccbce73ebdb57f0d2) | no | CLEAN | — |
+| 23 | `fix/migration-rls-218` | [`5c0e30d5d6`](https://github.com/RealDevFathom/devfathom-commercial/commit/5c0e30d5d6c7b646c549fc80bff832e833ce353c) | `integration/consolidation-20261019` | [`1a2795df6f`](https://github.com/RealDevFathom/devfathom-commercial/commit/1a2795df6f696f7486493b0ccbce73ebdb57f0d2) | no | UNSTABLE | FAILURE |
+| 24 | `fix/qa-udhar-postmerge` | [`cb65f0e6b4`](https://github.com/RealDevFathom/devfathom-commercial/commit/cb65f0e6b4c6f25c5ebf8780b7a515e6724547c1) | `integration/consolidation-20261019` | [`1a2795df6f`](https://github.com/RealDevFathom/devfathom-commercial/commit/1a2795df6f696f7486493b0ccbce73ebdb57f0d2) | yes | UNSTABLE | FAILURE |
+| 25 | `improve/narcotics-provinces` | [`32ec56062a`](https://github.com/RealDevFathom/devfathom-commercial/commit/32ec56062a8960ce79a7e3cc9cb6c878ed158fee) | `integration/consolidation-20261019` | [`1a2795df6f`](https://github.com/RealDevFathom/devfathom-commercial/commit/1a2795df6f696f7486493b0ccbce73ebdb57f0d2) | no | UNSTABLE | FAILURE |
+| 58 | `docs/agency-guide` | [`eb9101fd28`](https://github.com/RealDevFathom/devfathom-commercial/commit/eb9101fd281ca8187f914c7e66234c757b36c072) | `develop` | [`795f967504`](https://github.com/RealDevFathom/devfathom-commercial/commit/795f967504646841b524c49f0b0138348a570571) | no | CLEAN | SUCCESS |
+| 59 | `docs/deploy-ops-security` | [`7e05b576ea`](https://github.com/RealDevFathom/devfathom-commercial/commit/7e05b576eac8615607700bdfc090e9d80877099f) | `develop` | [`795f967504`](https://github.com/RealDevFathom/devfathom-commercial/commit/795f967504646841b524c49f0b0138348a570571) | no | CLEAN | SUCCESS |
+| 63 | `port/consolidation-20261019` | [`0d552d20f0`](https://github.com/RealDevFathom/devfathom-commercial/commit/0d552d20f0b8b1b41500ee3acbbad23bbe2cb02a) | `develop` | [`47518cbf94`](https://github.com/RealDevFathom/devfathom-commercial/commit/47518cbf94ac912d0d657122625af03b23bbd1c1) | no | DIRTY | — |
+| 683 | `sec/codex-h1` | [`32ef2d4a7d`](https://github.com/RealDevFathom/devfathom-commercial/commit/32ef2d4a7da7de59230a9c003ba61b80e5aaa5c9) | `develop` | [`47518cbf94`](https://github.com/RealDevFathom/devfathom-commercial/commit/47518cbf94ac912d0d657122625af03b23bbd1c1) | no | DIRTY | SUCCESS |
+| 685 | `sec/codex-h4` | [`506572b749`](https://github.com/RealDevFathom/devfathom-commercial/commit/506572b749f3dbe70e59836742a6f80cb9156496) | `develop` | [`47518cbf94`](https://github.com/RealDevFathom/devfathom-commercial/commit/47518cbf94ac912d0d657122625af03b23bbd1c1) | no | DIRTY | SUCCESS |
+| 734 | `codex/demo-operating-mode` | [`b4fdb45afe`](https://github.com/RealDevFathom/devfathom-commercial/commit/b4fdb45afefa4ec16e6df09bc3382cce8c14153a) | `develop` | [`47518cbf94`](https://github.com/RealDevFathom/devfathom-commercial/commit/47518cbf94ac912d0d657122625af03b23bbd1c1) | no | DIRTY | SUCCESS |
+| 964 | `salvage/hotel-p1-p2` | [`589ef1cac8`](https://github.com/RealDevFathom/devfathom-commercial/commit/589ef1cac83989b5354d209b6abfb6a680ba2c00) | `develop` | [`8b203969dc`](https://github.com/RealDevFathom/devfathom-commercial/commit/8b203969dc7d47800401bba4b1ead84491cd6dd7) | yes | DIRTY | — |
+| 970 | `inky/pharmacy-default-medicine-catalogue` | [`d9c34933f0`](https://github.com/RealDevFathom/devfathom-commercial/commit/d9c34933f06ed97609f3c5a74f7e311765d55007) | `develop` | [`df6103a703`](https://github.com/RealDevFathom/devfathom-commercial/commit/df6103a7034a2b467218ba0d79d454dfaf0b5ae9) | no | DIRTY | SUCCESS |
+| 1007 | `fix/af-tool-choice-auto` | [`ea71f38e08`](https://github.com/RealDevFathom/devfathom-commercial/commit/ea71f38e08c629c4f39aa9d6ebf424d6f023ed85) | `develop` | [`47518cbf94`](https://github.com/RealDevFathom/devfathom-commercial/commit/47518cbf94ac912d0d657122625af03b23bbd1c1) | no | DIRTY | SUCCESS |
+| 1223 | `saad/nice-thompson-99m17p` | [`f71d77aa59`](https://github.com/RealDevFathom/devfathom-commercial/commit/f71d77aa597f9c67725b40f614ad0c7a19ea290d) | `develop` | [`1906b53076`](https://github.com/RealDevFathom/devfathom-commercial/commit/1906b53076286b2e1438eb821969c0d50e5575c6) | no | DIRTY | — |
+| 1379 | `codex/dev-504-urdu-foundation` | [`af1b9389a1`](https://github.com/RealDevFathom/devfathom-commercial/commit/af1b9389a1caf937d87e0fce97cae95b1f641f89) | `develop` | [`92878a976a`](https://github.com/RealDevFathom/devfathom-commercial/commit/92878a976a823ed7fcfe87ff93f235ae269ba3ee) | yes | DIRTY | — |
+| 1428 | `saad/eloquent-mendel-jhv0et` | [`377dfe2463`](https://github.com/RealDevFathom/devfathom-commercial/commit/377dfe2463daa752ffc685275942c92b16d7d6a1) | `codex/demo-operating-mode` | [`b4fdb45afe`](https://github.com/RealDevFathom/devfathom-commercial/commit/b4fdb45afefa4ec16e6df09bc3382cce8c14153a) | no | CLEAN | — |
+| 1932 | `codex/dev-504` | [`915dd70646`](https://github.com/RealDevFathom/devfathom-commercial/commit/915dd70646b6fad6f574785494de606aef2ee208) | `develop` | [`37afe6d570`](https://github.com/RealDevFathom/devfathom-commercial/commit/37afe6d570527a893aabae8e4460751603999db8) | yes | DIRTY | — |
+| 2364 | `codex/pakistan-university-management` | [`4fa7d2b991`](https://github.com/RealDevFathom/devfathom-commercial/commit/4fa7d2b991bcfa5be8aa6dee07ce4f665b71027c) | `develop` | [`255b012f2a`](https://github.com/RealDevFathom/devfathom-commercial/commit/255b012f2a50436462f5a3d12491826bc1a4d061) | no | DIRTY | SUCCESS |
+| 2365 | `codex/pharmacy-warehouse-pilot` | [`99a2c19721`](https://github.com/RealDevFathom/devfathom-commercial/commit/99a2c197214c1f8b19d7e68684cbe5c92c472292) | `develop` | [`bfc6c14288`](https://github.com/RealDevFathom/devfathom-commercial/commit/bfc6c1428827eb1b58bbbb2c2f798ba1d47eb77c) | no | DIRTY | SUCCESS |
+| 2380 | `codex/dev-1027-offline-phase-4` | [`8a8a17de02`](https://github.com/RealDevFathom/devfathom-commercial/commit/8a8a17de02d2351ffb7dcf738ecef2b0c07f3bad) | `develop` | [`16b4b78190`](https://github.com/RealDevFathom/devfathom-commercial/commit/16b4b781909f56110237fd661c1b6bb47c75299c) | yes | DIRTY | — |
+| 2388 | `codex/dev-1038-starter-catalogue` | [`ed27fb8c14`](https://github.com/RealDevFathom/devfathom-commercial/commit/ed27fb8c146a7fddb36c1b17f4a993bdb2219add) | `develop` | [`ccae7a75c7`](https://github.com/RealDevFathom/devfathom-commercial/commit/ccae7a75c7284e0d8a326df1a2f60eb5d8d80fa0) | yes | DIRTY | — |
+| 2392 | `codex/dev-1041-counter-unit-default` | [`1d405f8a7b`](https://github.com/RealDevFathom/devfathom-commercial/commit/1d405f8a7b989dcb83fb5e3f0436a05c99c728ad) | `develop` | [`0ce49cc1e4`](https://github.com/RealDevFathom/devfathom-commercial/commit/0ce49cc1e4ca1408e268a50919cb6933f62a3278) | no | CLEAN | SUCCESS |
+| 2395 | `codex/dev-1043-controlled-single-pharmacist` | [`f29ca14292`](https://github.com/RealDevFathom/devfathom-commercial/commit/f29ca14292a2e734a48c291b4c88ae65df8bc1e4) | `develop` | [`16b4b78190`](https://github.com/RealDevFathom/devfathom-commercial/commit/16b4b781909f56110237fd661c1b6bb47c75299c) | no | DIRTY | SUCCESS |
+| 2411 | `codex/dev-1032-abuzar-import` | [`0d280155f4`](https://github.com/RealDevFathom/devfathom-commercial/commit/0d280155f470602a74bc356b4beb92d55b7b2534) | `develop` | [`ccae7a75c7`](https://github.com/RealDevFathom/devfathom-commercial/commit/ccae7a75c7284e0d8a326df1a2f60eb5d8d80fa0) | yes | DIRTY | — |
+| 2419 | `codex/dev-1021-branch-clinical` | [`63f89bdb63`](https://github.com/RealDevFathom/devfathom-commercial/commit/63f89bdb63c994703a6c1feea4bc598c6125583b) | `develop` | [`0c2af448e9`](https://github.com/RealDevFathom/devfathom-commercial/commit/0c2af448e966e76f17e18a49f278b69fb54e107d) | no | DIRTY | SUCCESS |
+| 2424 | `codex/pharmacy-counter-ux-sweep` | [`675446944e`](https://github.com/RealDevFathom/devfathom-commercial/commit/675446944ee18eb389b53a8974fc2465ccdcb766) | `develop` | [`c87546646f`](https://github.com/RealDevFathom/devfathom-commercial/commit/c87546646fecafcd5acea4374400d99896cbe46c) | no | DIRTY | SUCCESS |
+| 2492 | `codex/journey-3` | [`338cf41223`](https://github.com/RealDevFathom/devfathom-commercial/commit/338cf41223a23e0cfeabb6db5de67ae91bfb1e54) | `develop` | [`ccae7a75c7`](https://github.com/RealDevFathom/devfathom-commercial/commit/ccae7a75c7284e0d8a326df1a2f60eb5d8d80fa0) | yes | CLEAN | — |
+| 2935 | `dependabot/github_actions/develop/actions-245aabdf52` | [`4bc6787cf2`](https://github.com/RealDevFathom/devfathom-commercial/commit/4bc6787cf2c441d8135a6cce959224c8034c0918) | `develop` | [`0ce49cc1e4`](https://github.com/RealDevFathom/devfathom-commercial/commit/0ce49cc1e4ca1408e268a50919cb6933f62a3278) | no | CLEAN | SUCCESS |
+
+## Claims and runs
+
+Append a claim before dispatch and a receipt when confirmed. Use the same key across retries. Log each role, release, cancellation or transfer. Reconcile partial submissions with existing jobs before retrying. Include exact allowed and excluded paths plus claimed tests, including any common fixtures. Use a new key only for a distinct outcome.
+
+| PKT | ID and role | Key with base, source and deliverable | Owner | Cloud task URL or ID | Model and effort | Dependencies and locks | Event and proof |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| YYYY-MM-DDThh:mm:ss+05:00 | <ID> / <role> | <key> | <owner> | <receipt> | gpt-6.3-astra / <effort> | <paths and checks> | <claim or release> |
+
+## Test log
+
+Append each run including failures. Link redacted artifacts, commands, environment, exit codes, pass, fail and skip counts. A skipped or absent check remains unverified. Include baseline failures and what changed on retry. Never attach raw tenant records or secrets.
+
+C01 evidence below comes from the lead’s local synthetic checks. The database run used a working tree on `5fb49c287` with uncommitted changes then captured in `75e050727`. All six database test input hashes match that commit. The next commit changed only the end-to-end spec. The rows do not imply every suite ran on the final head.
+
+| PKT | ID and role | Tested input | Check | Result and evidence | Remaining gap |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-16T15:54:56+05:00 | C01 lead | Working tree → [`75e0507277`](https://github.com/RealDevFathom/devfathom-commercial/commit/75e0507277a96e98c6ba66b2312812c04a6c5585) | Local migration ledger | 408 applied | Separate SQL wrapping check |
+| 2026-12-16T15:56:39+05:00 | C01 lead | Working tree → [`75e0507277`](https://github.com/RealDevFathom/devfathom-commercial/commit/75e0507277a96e98c6ba66b2312812c04a6c5585) | PostgreSQL · six files | 218 passed | Final integrated gates |
+| 2026-12-16T15:59:24+05:00 | C01 lead | [`75e0507277`](https://github.com/RealDevFathom/devfathom-commercial/commit/75e0507277a96e98c6ba66b2312812c04a6c5585) | Application build | Passed · exit 0 | Separate typecheck required |
+| 2026-12-16T16:02:42+05:00 | C01 lead | [`1d405f8a7b`](https://github.com/RealDevFathom/devfathom-commercial/commit/1d405f8a7b989dcb83fb5e3f0436a05c99c728ad) | Playwright · signed-in Counter | 7 journeys and 1 keyboard check passed | Legacy recovery separate |
+| 2026-12-16T16:04:33+05:00 | C01 lead | [`1d405f8a7b`](https://github.com/RealDevFathom/devfathom-commercial/commit/1d405f8a7b989dcb83fb5e3f0436a05c99c728ad) | Previously paid card photo | 1 failed · expected link absent | See next attempt |
+| 2026-12-16T16:07:10+05:00 | C01 lead | [`1d405f8a7b`](https://github.com/RealDevFathom/devfathom-commercial/commit/1d405f8a7b989dcb83fb5e3f0436a05c99c728ad) | Reopened receipt photo | 1 passed · access withdrawn after removal | No recovery clearance |
+| 2026-12-16T16:09:02+05:00 | C01 lead | [`1d405f8a7b`](https://github.com/RealDevFathom/devfathom-commercial/commit/1d405f8a7b989dcb83fb5e3f0436a05c99c728ad) | Cold tsc · Node 22 · 8,192 MB | Failed · exit 134 · V8 heap limit after 9,026 listed paths. No complete metrics. | Strict gate failed · #2242 |
+| YYYY-MM-DDThh:mm:ss+05:00 | <ID and role> | <SHA, tree, environment> | <command> | <exit, counts, artifact URL> | <gap and owner> |
+
+## Change ledger
+
+Append decisions, scope changes and observed progress. Include the reviewer, candidate tree, exact PR, changed files, rollback, tested SHA and separately confirmed landed SHA when applicable. Check reachability from `develop` and refresh downstream owners. Keep signed decisions and sanitized durable evidence links here. At checkpoints record current branch SHA, open issue and PR totals, counts by state, distinct active tasks and next check. Use a verified tracker commit link in chat.
+
+| PKT | ID | Actor | Event and reason | Evidence or revision | Next action or checkpoint |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-16T16:03:58+05:00 | Inventory | Seed | GitHub GraphQL · all open pages complete. Earlier snapshot had 45 issues and 32 PRs. Added #2935 and refreshed #2392. | develop [`0ce49cc1e4`](https://github.com/RealDevFathom/devfathom-commercial/commit/0ce49cc1e4ca1408e268a50919cb6933f62a3278) | Reconcile live Cloud tasks on startup |
+| 2026-12-16T16:07:10+05:00 | C01 | Existing lead | Photo retry passed. Recovery and other gates remain. | [Local evidence](#test-log) | Await explicit release |
+| 2026-12-16T16:09:02+05:00 | C01 | Existing lead | Cold typecheck failed despite a passing build. | [Test log](#test-log) | Keep lead ownership and all merge holds |
+| YYYY-MM-DDThh:mm:ss+05:00 | <ID> | <actor> | <delta or decision> | <link, SHA, risk> | <owner and due time> |
+
+**Source note** · The seed combines the dated DevFathom integration report, its issue inventory and `disposition.json` notes with `lastcheck.json` and `latestopen.json` from 16 December 2026, the newer GitHub read and the separate C01 lead results. Treat older evidence as historical. The confirmed C01 decisions supersede earlier open questions. Workers need only the relevant brief, current repository evidence and approved inputs.
