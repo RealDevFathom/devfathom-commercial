@@ -536,6 +536,8 @@ C01 evidence below comes from the lead’s local synthetic checks. The database 
 
 ## Change ledger
 
+- 2026-12-16T16:29:48+05:00 · Scheduled check: A01 and A02 still running; A03 terminal and PR #2935 still held pending acceptable QA. No new evidence or dispatch. Next check 16:39 PKT or on a task result.
+
 - 2026-12-16T16:28:48+05:00 · A03 review found no blocking defect in the pins, but #2935 is held because both workflows report disabled and required QA evidence is absent. Do not enable, trigger, approve, or merge on this receipt. The repository owner must choose a QA route that will not deploy.
 
 - 2026-12-16T16:19:37+05:00 · Three separate Cloud turns observed running; no new checkout or QA result yet. Counter ownership unchanged.
