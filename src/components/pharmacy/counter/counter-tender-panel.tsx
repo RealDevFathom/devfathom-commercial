@@ -632,7 +632,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
           type="button"
           variant="outline"
           size="touch"
-          className="flex h-auto min-h-11 whitespace-normal"
+          className="my-2 flex h-auto min-h-11 whitespace-normal"
           onClick={() => {
             // Keep the full signup phone until the cashier edits the search again.
             startPayerSearch(customerTerm.slice(-4));
