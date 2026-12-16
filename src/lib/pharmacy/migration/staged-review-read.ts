@@ -141,19 +141,22 @@ export async function listStagedMedicines(
       },
     },
   });
-  const candidateCount = await db.pharmacyMigrationRow.count({ where: base });
-  const notCreated = new Map(
-    (
-      await db.pharmacyStagedMedicineLink.findMany({
-        where: {
-          organizationId,
-          outcome: 'NOT_CREATED',
-          sourceKey: { in: rows.map((row) => row.sourceKey) },
-        },
-        select: { sourceKey: true, notCreatedReason: true },
-      })
-    ).map((link) => [link.sourceKey, link.notCreatedReason])
-  );
+  const candidateCount =
+    input.query === '' && input.filter === 'all'
+      ? total
+      : await db.pharmacyMigrationRow.count({ where: base });
+  const refusals =
+    rows.length === 0
+      ? []
+      : await db.pharmacyStagedMedicineLink.findMany({
+          where: {
+            organizationId,
+            outcome: 'NOT_CREATED',
+            sourceKey: { in: rows.map((row) => row.sourceKey) },
+          },
+          select: { sourceKey: true, notCreatedReason: true },
+        });
+  const notCreated = new Map(refusals.map((link) => [link.sourceKey, link.notCreatedReason]));
   const groups = await db.pharmacyMigrationException.groupBy({
     by: ['bucket'],
     where: { organizationId, batchId: batch.id, status: 'OPEN' },

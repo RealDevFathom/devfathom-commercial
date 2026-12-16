@@ -69,7 +69,9 @@ describe('staged medicine review UI', () => {
     render(await MedicinePage({}));
     expect(screen.getByRole('heading', { name: 'Medicine catalog', level: 1 })).toBeTruthy();
     expect(mocks.batches).toHaveBeenCalledWith({ branchId: 'branch_a', page: 1 });
-    expect(screen.getByText('Existing workbench')).toBeTruthy();
+    expect(screen.queryByText('Existing workbench')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('Medicine reference connectors', { selector: 'summary' }));
+    expect(await screen.findByText('Existing workbench')).toBeVisible();
     expect(screen.getByText('Catalog approval queue')).toBeVisible();
   });
   it('builds the request context once and starts explicit-selection loads concurrently', async () => {
