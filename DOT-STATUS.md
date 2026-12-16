@@ -26,7 +26,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | ID | Scope | Status | Effort | Owner | Cloud task | Progress / next action | Tested SHA | Landed SHA | Evidence | Updated PKT |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | [A01](#a01) | Typecheck cost | DONE | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b2273af-f8d4-83ee-9332-3c2672f95085) | Experiment complete; reject patch. #2242 remains open. Next candidate: isolate compiler-input growth since the last passing budget, as a separate bounded claim. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` baseline; candidate tree `36c74c7ae84be1a39e7950800d9e1b3bdd5b08f6` | — | [Measurement receipt](https://chatgpt.com/c/6b2273af-f8d4-83ee-9332-3c2672f95085) | 2026-12-16T16:52:53+05:00 |
-| [A02](#a02) | Medicines timing | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b2273af-b080-83ee-bd31-eff06319608b) | Exact assignment admitted; awaiting new evidence | — | — | — | 2026-12-16T16:19:37+05:00 |
+| [A02](#a02) | Medicines timing | DONE | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b2273af-b080-83ee-bd31-eff06319608b) | Measurement complete: 12 fewer table reads, no repeatable browser speedup; #1276 stays open. | `e3b447729093069e28222afeef83c73921e1256a` → `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | [Measurement receipt](https://chatgpt.com/c/6b2273af-b080-83ee-bd31-eff06319608b) | 2026-12-16T16:54:58+05:00 |
 | [A03](#a03) | Actions upgrades | BLOCKED | high | Dot; repository owner for QA path | [Cloud task](https://chatgpt.com/c/6b2273af-cf44-83e8-9cc2-713e7a7510ab) | Read-only review complete; hold PR #2935 for approved non-deploy QA evidence. Both workflows disabled; no gate results. | `4bc6787cf2c441d8135a6cce959224c8034c0918` (static only) | — | [Review receipt](https://chatgpt.com/c/6b2273af-cf44-83e8-9cc2-713e7a7510ab) | 2026-12-16T16:28:48+05:00 |
 | [C01](#c01) | Counter and Journey 3 | RESERVED | max | Existing lead | — | Lead owns remaining failures | [`1d405f8a7b`](https://github.com/RealDevFathom/devfathom-commercial/commit/1d405f8a7b989dcb83fb5e3f0436a05c99c728ad) | — | [Partial](#test-log) | 2026-12-16T16:09:02+05:00 |
 | [A04](#a04) | Agency and ops guides | BLOCKED | medium | Dot | — | Await CTO decision on both | — | — | — | 2026-12-16T16:03:58+05:00 |
@@ -517,7 +517,11 @@ Append a claim before dispatch and a receipt when confirmed. Use the same key ac
 
 - 2026-12-16T16:52:53+05:00 · A01 Astra 6.3 xhigh Cloud turn `01a27e94-023a-7061-b348-19c999c83b48` completed; no remote product writes.
 
+- 2026-12-16T16:54:58+05:00 · A02 Astra 6.3 xhigh turn `01a27e93-fd6c-739e-8ddd-831ccdaa88ae` completed without product writes.
+
 ## Test log
+
+- 2026-12-16T16:54:58+05:00 · A02 Medicines: 10 alternating pairs per mode, 40/40 browser parity checks. Table reads cold 125→113, warm 124→112. First usable control medians cold 6.966→6.016 s, warm 0.948→0.935 s; paired differences −146 ms cold and +58 ms warm with intervals spanning zero. Startup/background activity differed; do not claim repeatable speedup or attribution to one PR. No Counter run. [Full receipt](https://chatgpt.com/c/6b2273af-b080-83ee-bd31-eff06319608b).
 
 - 2026-12-16T16:52:53+05:00 · A01 cold baseline/candidate: 241.04/242.51 seconds, 8,629,120/8,625,192 KiB peak RSS, identical 9,013 inputs. Candidate saves 1,675 instantiations (0.016%) but adds 299 types. Both budget guards exit 1 on all four limits. 69/69 focused tests each, identical emitted JS and seven equivalent deliberate compiler diagnostics. Not production-build evidence.
 
@@ -541,6 +545,8 @@ C01 evidence below comes from the lead’s local synthetic checks. The database 
 | YYYY-MM-DDThh:mm:ss+05:00 | <ID and role> | <SHA, tree, environment> | <command> | <exit, counts, artifact URL> | <gap and owner> |
 
 ## Change ledger
+
+- 2026-12-16T16:54:58+05:00 · Startup tasks terminal: A01 and A02 evidence delivered, underlying performance issues remain open, A03 review complete and #2935 held. No product commits, merges or deployments. C01 still reserved to existing lead.
 
 - 2026-12-16T16:52:53+05:00 · Retire A01 patch. This experiment is done; #2242 is not fixed or closed.
 
