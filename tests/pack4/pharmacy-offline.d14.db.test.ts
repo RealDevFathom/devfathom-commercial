@@ -30,6 +30,7 @@ const calls = {
   counters: (c, t) => c.counters({ branchId: t.branchId }),
   preparationPlan: (c, t) => c.preparationPlan(t),
   receiptNumberGaps: (c, t) => c.receiptNumberGaps({ branchId: t.branchId }),
+  refusedReceipts: (c, t) => c.refusedReceipts({ branchId: t.branchId }),
   offlineCashSelling: (c, t) => c.offlineCashSelling({ branchId: t.branchId }),
   setOfflineCashSelling: (c, t) =>
     c.setOfflineCashSelling({ branchId: t.branchId, enabled: false }),
@@ -310,7 +311,11 @@ describe.skipIf(!databaseUrl)('D14 pharmacy offline router', () => {
   }
 
   // DEV-957 already covers the other seven admin:access denials.
-  for (const procedure of ['offlineCashSelling', 'setOfflineCashSelling'] as const) {
+  for (const procedure of [
+    'refusedReceipts',
+    'offlineCashSelling',
+    'setOfflineCashSelling',
+  ] as const) {
     dbTest(
       procedure + ' requires admin:access for an assigned cashier even when selling is off',
       async ({ tx }) => {
@@ -327,6 +332,7 @@ describe.skipIf(!databaseUrl)('D14 pharmacy offline router', () => {
   // The remaining five unassigned-manager cases are in pharmacy-offline-enrolment.db.test.ts.
   for (const procedure of [
     'preparationPlan',
+    'refusedReceipts',
     'rotate',
     'revoke',
     'setOfflineCashSelling',
@@ -358,7 +364,13 @@ describe.skipIf(!databaseUrl)('D14 pharmacy offline router', () => {
     }
   );
 
-  for (const procedure of ['enroll', 'revoke', 'rotate', 'setOfflineCashSelling'] as const) {
+  for (const procedure of [
+    'enroll',
+    'revoke',
+    'rotate',
+    'refusedReceipts',
+    'setOfflineCashSelling',
+  ] as const) {
     dbTest(
       procedure + ' refuses support acting as the owner and preserves business rows',
       async ({ tx }) => {

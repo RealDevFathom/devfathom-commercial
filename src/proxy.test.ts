@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { unstable_doesMiddlewareMatch } from 'next/experimental/testing/server';
 import { config, proxy } from './proxy';
@@ -31,6 +31,31 @@ function authenticatedTenantRequest(path: string) {
 }
 
 describe('platform host routing', () => {
+  it('loads platform auth only on platform login after tenant pharmacy requests', async () => {
+    const getPlatformSession = vi.fn().mockResolvedValue(null);
+    const loadPlatformAuth = vi.fn(() => ({ getPlatformSession }));
+    vi.resetModules();
+    vi.doMock('@/lib/platform/auth', loadPlatformAuth);
+    try {
+      const { proxy: freshProxy } = await import('./proxy');
+      for (const path of ['/pharmacy/medicines', '/pharmacy/counter']) {
+        const response = await freshProxy(authenticatedTenantRequest(path));
+        expect(response.headers.get('x-middleware-next'), path).toBe('1');
+      }
+      await vi.dynamicImportSettled();
+      expect(loadPlatformAuth).not.toHaveBeenCalled();
+
+      const login = adminRequest('/platform/login');
+      const response = await freshProxy(login);
+      expect(loadPlatformAuth).toHaveBeenCalledOnce();
+      expect(getPlatformSession).toHaveBeenCalledWith(login);
+      expect(response.headers.get('x-middleware-next')).toBe('1');
+    } finally {
+      vi.doUnmock('@/lib/platform/auth');
+      vi.resetModules();
+    }
+  });
+
   it('sets a unique nonce policy on document requests without unsafe-inline scripts', async () => {
     const first = await proxy(tenantRequest('/login'));
     const second = await proxy(tenantRequest('/login'));

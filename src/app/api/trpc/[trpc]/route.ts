@@ -386,6 +386,14 @@ async function serveInTenantScope(
       })
     );
   }
+  // The preview's nested transaction reuses this one. Choose its snapshot before
+  // even the first tenant statement, including when the preview is a batch sibling.
+  const paths = actor.session && req.method === 'GET' ? procedurePaths(req) : [];
+  const batch = paths.length > 1 && new URL(req.url).searchParams.get('batch') === '1';
+  const preview = paths.includes('pharmacyReports.winBackPreview') && (paths.length === 1 || batch);
+  // Receipt history also sets the transaction-local branch, but needs no snapshot upgrade.
+  const serializeBranchReads =
+    batch && (preview || paths.includes('pharmacyOffline.refusedReceipts'));
   return withTenantDb(
     organization.id,
     async (scopedDb) => {
@@ -401,6 +409,7 @@ async function serveInTenantScope(
             db: scopedDb,
             organization,
             support: actor.support,
+            ...(serializeBranchReads && { serializeBranchReads: true }),
           }),
         onError: ({ error, path }) => {
           procedureFailed = true;
@@ -414,7 +423,11 @@ async function serveInTenantScope(
       if (procedureFailed) throw new TransactionAborted(response);
       return response;
     },
-    { timeout: 60_000, userId: actor.session?.user?.id }
+    {
+      timeout: 60_000,
+      userId: actor.session?.user?.id,
+      ...(preview && { isolationLevel: 'RepeatableRead' }),
+    }
   ).catch((error: unknown) => {
     if (!(error instanceof TransactionAborted)) throw error;
     return req.method === 'POST' ? withoutDiscardedResults(req, error.response) : error.response;

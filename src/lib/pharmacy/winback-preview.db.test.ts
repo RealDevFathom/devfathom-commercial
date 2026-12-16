@@ -1,8 +1,29 @@
+// @vitest-environment node
 /** Run on the local migrated pharmacy test database as the restricted runtime role. */
 import { randomUUID } from 'node:crypto';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { createTRPCUntypedClient, httpBatchLink, httpLink } from '@trpc/client';
+import type { AnyTRPCRouter } from '@trpc/server';
+import superjson from 'superjson';
+import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { seedDepartments } from '@/lib/test-support/departments';
 import type { TRPCContext } from '@/server/trpc';
+
+// Exercise the real HTTP adapter and middleware with only the reports router mounted.
+const resolveTenantActor = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor }));
+vi.mock('@/lib/entitlements', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/entitlements')>()),
+  resolveOrganizationEntitlements: async (organizationId: string) => ({
+    organizationId,
+    enabledModules: ['pharmacy-reports'],
+    modules: [],
+  }),
+}));
+vi.mock('@/server/routers/_app', async () => {
+  const { router } = await import('@/server/trpc');
+  const { pharmacyReportsRouter } = await import('@/server/routers/pharmacy-reports');
+  return { appRouter: router({ pharmacyReports: pharmacyReportsRouter }) };
+});
 
 const url = process.env.TEST_DATABASE_URL;
 if (url) process.env.DATABASE_URL = url;
@@ -389,12 +410,14 @@ describe.skipIf(!url)('win-back preview on restricted PostgreSQL', () => {
     expect(Object.values(result.segmentCounts).reduce((a, b) => a + b, 0)).toBe(10);
   });
 
-  async function reportsPage(organizationId: string, branchId: string) {
-    const { pharmacyReportsRouter } = await import('@/server/routers/pharmacy-reports');
+  async function grantReportAccess(
+    db: import('@/lib/tenancy/scoped-db').ScopedDb,
+    organizationId: string,
+    branches: string[]
+  ) {
     const userId = `${organizationId}_user`;
-    const db = scoped.createTenantDb(organizationId, userId);
-    await db.pharmacyBranchAssignment.create({
-      data: { organizationId, branchId, userId },
+    await db.pharmacyBranchAssignment.createMany({
+      data: branches.map((branchId) => ({ organizationId, branchId, userId })),
     });
     await db.userPermissionOverride.createMany({
       data: ['reports:operational', 'reports:financial'].map((capability) => ({
@@ -405,6 +428,13 @@ describe.skipIf(!url)('win-back preview on restricted PostgreSQL', () => {
         reason: 'Win-back preview fixture',
       })),
     });
+  }
+
+  async function reportsPage(organizationId: string, branchId: string) {
+    const { pharmacyReportsRouter } = await import('@/server/routers/pharmacy-reports');
+    const userId = `${organizationId}_user`;
+    const db = scoped.createTenantDb(organizationId, userId);
+    await grantReportAccess(db, organizationId, [branchId]);
     const caller = pharmacyReportsRouter.createCaller({
       db,
       organization: { id: organizationId, vertical: 'PHARMACY', timezone: 'Asia/Karachi' },
@@ -419,6 +449,148 @@ describe.skipIf(!url)('win-back preview on restricted PostgreSQL', () => {
     } as unknown as TRPCContext);
     return { db, refresh: () => caller.winBackPreview({ branchId, page: 1 }) };
   }
+
+  async function httpFixture(link: typeof httpLink | typeof httpBatchLink) {
+    // Freeze Date only so the batch link can still dispatch on its real timer.
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.setSystemTime(now);
+
+    const organizationId = `winback_http_${randomUUID()}`;
+    const branches = [`${organizationId}_a`, `${organizationId}_b`];
+    const userId = `${organizationId}_user`;
+    await scoped.withTenantDb(organizationId, async (db) => {
+      await seedOrg(db, organizationId, branches);
+      await grantReportAccess(db, organizationId, branches);
+    });
+    resolveTenantActor.mockResolvedValue({
+      session: {
+        expires: new Date(Date.now() + 3_600_000).toISOString(),
+        user: {
+          id: userId,
+          organizationId,
+          role: 'ADMIN',
+          status: 'ACTIVE',
+          department: 'LEADERSHIP',
+        },
+      },
+      support: null,
+    });
+    const { GET } = await import('@/app/api/trpc/[trpc]/route');
+    const routeFetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      expect(request.method).toBe('GET');
+      return GET(request);
+    });
+    const client = createTRPCUntypedClient<AnyTRPCRouter>({
+      links: [
+        link({
+          url: 'http://app.localhost/api/trpc',
+          headers: { host: 'app.localhost' },
+          transformer: superjson,
+          fetch: routeFetch,
+        }),
+      ],
+    });
+    const query = (branchId: string) =>
+      client.query('pharmacyReports.winBackPreview', { branchId });
+    return { organizationId, branches, query, routeFetch };
+  }
+
+  it('HTTP preview keeps the original snapshot until the next GET after an opt-out', async () => {
+    const {
+      organizationId,
+      branches: [branchId],
+      query,
+    } = await httpFixture(httpLink);
+    const id = `${organizationId}_offer`;
+    await scoped.withTenantDb(organizationId, async (db) => {
+      await seedCustomer(db, {
+        organizationId,
+        branchId,
+        id,
+        bought: 'shop',
+        optIn: true,
+        consent: { purpose: 'MARKETING', granted: true },
+      });
+      await db.pharmacyMarketingTemplate.create({
+        data: {
+          organizationId,
+          branchId,
+          name: 'Offer',
+          channel: 'WHATSAPP',
+          body: OFFER,
+          approvedByUserId: `${organizationId}_user`,
+          approvedAt: new Date(),
+        },
+      });
+    });
+
+    const catalogue = await import('./medicine-names');
+    const readNames = catalogue.readTenantMedicineNames;
+    const names = vi
+      .spyOn(catalogue, 'readTenantMedicineNames')
+      .mockImplementationOnce(async (...args) => {
+        // Commit on a second connection between the template and eligibility reads.
+        await scoped.withTenantDb(organizationId, (db) =>
+          db.pharmacyCustomer.update({
+            where: { organizationId_id: { organizationId, id } },
+            data: { whatsappOptIn: false },
+          })
+        );
+        return readNames(...args);
+      });
+    try {
+      expect(await query(branchId)).toMatchObject({
+        branchId,
+        total: 1,
+        items: [{ customerId: id, kind: 'NON_DRUG_MARKETING', text: OFFER }],
+      });
+      expect(names).toHaveBeenCalledOnce();
+      expect(await query(branchId)).toMatchObject({ branchId, total: 0, items: [] });
+    } finally {
+      names.mockRestore();
+    }
+  }, 30_000);
+
+  it('HTTP preview keeps each branch’s medicine refills separate in one GET batch', async () => {
+    const { organizationId, branches, query, routeFetch } = await httpFixture(httpBatchLink);
+    await scoped.withTenantDb(organizationId, async (db) => {
+      for (const branchId of branches) {
+        const customerId = `${branchId}_refill`;
+        // Only the branch-scoped subscription can qualify this retail shopper for a reminder.
+        await seedCustomer(db, {
+          organizationId,
+          branchId,
+          id: customerId,
+          bought: 'shop',
+          optIn: true,
+          consent: { purpose: 'REMINDERS', granted: true },
+        });
+        await seedSubscription(db, {
+          organizationId,
+          branchId,
+          customerId,
+          product: 'drug',
+          nextDueAt: new Date(),
+        });
+      }
+    });
+
+    const results = await Promise.all(branches.map(query));
+    expect(routeFetch).toHaveBeenCalledOnce();
+    expect(results).toMatchObject(
+      branches.map((branchId) => ({
+        branchId,
+        scoredCustomers: 1,
+        total: 1,
+        items: [
+          { customerId: `${branchId}_refill`, kind: 'REFILL_DUE_UTILITY', includesOffer: false },
+        ],
+      }))
+    );
+  }, 30_000);
 
   it('keeps the reports page on one branch snapshot and sees a concurrent opt-out on refresh', async () => {
     const catalogue = await import('./medicine-names');

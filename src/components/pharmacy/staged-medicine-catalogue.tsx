@@ -2,10 +2,8 @@ import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import Link from 'next/link';
 import { MigrationStagingForm } from './migration-staging-form';
 import { StagedMedicineCreation } from './staged-medicine-creation';
-import {
-  readNotCreatedStagedRows,
-  readStagedMedicineCreation,
-} from './staged-medicine-creation-actions';
+import { readCreationProgress, readNotCreatedRows } from './staged-medicine-creation-read';
+import { NOT_CREATED_LISTED, notCreatedList } from './staged-not-created';
 import { MedicineImportTemplate } from './medicine-import-template';
 import { TRPCError } from '@trpc/server';
 import { PageHeader } from '@/components/ui/page-header';
@@ -92,7 +90,7 @@ async function loadReview(
     const detail =
       parallelDetail ??
       (text('rowId') ? await caller.stagedDetail({ ...selected, rowId: text('rowId') }) : null);
-    return { branches, branchId, batchPage, batches: loadedBatches, selected, result, detail };
+    return { ctx, branches, branchId, batchPage, batches: loadedBatches, selected, result, detail };
   } catch (error) {
     if (
       !(error instanceof TRPCError) ||
@@ -172,15 +170,31 @@ export async function StagedMedicineCatalogue({
   const { branches, branchId, batchPage, batches, selected, result, detail } = loaded;
   // DEV-912: bulk creation controls, shown to a catalogue editor or reviewer only.
   const creationRead =
-    result && selected.batchId ? await readStagedMedicineCreation(selected.batchId) : null;
+    result && selected.batchId ? await readCreationProgress(selected.batchId, loaded.ctx) : null;
   const creation = creationRead && 'data' in creationRead ? creationRead.data : null;
   const createdCount =
     creation && creation.request?.status === 'APPROVED' && creation.remaining === 0
       ? creation.done
       : 0;
-  // DEV-1002: the first rows that could not be created, read through the review itself.
-  const notCreatedRead =
-    creation && creation.notCreated > 0 ? await readNotCreatedStagedRows(selected) : null;
+  // DEV-1002: reuse this branch's authorized review only if it covers the whole panel.
+  let notCreatedRead = null;
+  if (creation && creation.notCreated > 0) {
+    const listed =
+      result &&
+      text('filter') === 'not-created' &&
+      !text('query').trim() &&
+      Number(text('page') || '1') === 1 &&
+      result.page === 1 &&
+      result.batch?.id === selected.batchId &&
+      result.batch.source?.id === selected.sourceId &&
+      result.total === creation.notCreated
+        ? notCreatedList(result)
+        : null;
+    notCreatedRead =
+      listed && listed.rows.length === Math.min(creation.notCreated, NOT_CREATED_LISTED)
+        ? { data: listed }
+        : await readNotCreatedRows(selected, loaded.ctx);
+  }
   return (
     <div className="min-w-0 space-y-6">
       {header}

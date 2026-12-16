@@ -540,6 +540,31 @@ describe.each(['mobile', 'desktop'] as const)('%s Pharmacy navigation', (surface
     }
   });
 
+  it.each([
+    { role: 'EMPLOYEE', capabilities: ['admin:access'] },
+    { role: 'ADMIN', capabilities: [] },
+  ])('offers Counter computers to an authorized $role', ({ role, capabilities }) => {
+    renderNavigation({ role, capabilities });
+    expect(screen.getByRole('link', { name: /Counter computers$/ })).toHaveAttribute(
+      'href',
+      '/pharmacy/settings/counters'
+    );
+  });
+
+  it('hides Counter computers from a cashier without admin:access', () => {
+    renderNavigation({ role: 'EMPLOYEE', capabilities: ['pharmacy:counter'] });
+    expect(screen.queryByRole('link', { name: /Counter computers$/ })).not.toBeInTheDocument();
+  });
+
+  it('hides Counter computers without the counter module even with admin:access', () => {
+    renderNavigation({
+      role: 'EMPLOYEE',
+      capabilities: ['admin:access'],
+      granted: pharmacyModules.filter((key) => key !== 'pharmacy-counter'),
+    });
+    expect(screen.queryByRole('link', { name: /Counter computers$/ })).not.toBeInTheDocument();
+  });
+
   it('offers a Pharmacist granted pharmacy:close the Day close destination (DEV-127)', () => {
     renderNavigation({
       role: 'MEMBER',

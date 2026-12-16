@@ -1,5 +1,4 @@
 import { NextResponse } from 'next/server';
-import { getPlatformSession } from '@/lib/platform/auth';
 import { proxyRequestHeaders } from '@/lib/security/proxy-request-headers';
 import {
   canReadPlatformRoute,
@@ -118,6 +117,8 @@ export async function proxy(request: Request) {
     if (!isPlatformHost) {
       return NextResponse.redirect(new URL('/dashboard', request.url));
     }
+    // Keep platform auth and its database dependencies off the tenant proxy path.
+    const { getPlatformSession } = await import('@/lib/platform/auth');
     if (pathname === '/platform/login') {
       // The verifier is the source of truth here, rather than the presence of
       // a cookie. This also keeps the successful destination server-owned and

@@ -38,6 +38,33 @@ import { refusalReasonOf } from '@/server/refusal-reason';
 import { tagProcedureGate, type ProcedureGateTag } from '@/server/procedure-gate-tag';
 import { runInBranchReachScope } from '@/lib/pharmacy/branch-reach-scope';
 
+// A preview batch shares one transaction-local branch setting. Serializing SQL
+// statements alone would let a sibling change that setting between reads.
+function branchQueryQueue(db: ScopedDb) {
+  let tail = Promise.resolve();
+  let restored = true;
+  return function runBranchQuery<T>(run: () => Promise<T>): Promise<T> {
+    const result = tail.then(async () => {
+      // A failed capture or restore leaves the scope unsafe for every later call.
+      if (!restored) throw new Error('Could not restore the transaction branch.');
+      restored = false;
+      const [{ previous }] = await db.$queryRaw<{ previous: string | null }[]>`
+        SELECT current_setting('app.current_branch_id', true) AS previous`;
+      try {
+        return await run();
+      } finally {
+        await db.$queryRaw`SELECT set_config('app.current_branch_id', ${previous ?? ''}, true)`;
+        restored = true;
+      }
+    });
+    tail = result.then(
+      () => undefined,
+      () => undefined
+    );
+    return result;
+  };
+}
+
 /**
  * The fetch adapter passes `{ req }` to createContext; the RSC SSR helper calls
  * it with no args. We capture request metadata (IP, user-agent) when present so
@@ -47,6 +74,7 @@ export const createTRPCContext = async (opts?: {
   req?: Request;
   session?: Session | null;
   db?: ScopedDb;
+  serializeBranchReads?: boolean;
   /** Bind seed audit rows to the transaction that creates their actor. */
   auditDb?: ScopedDb;
   organization?: TenantOrganization;
@@ -82,6 +110,7 @@ export const createTRPCContext = async (opts?: {
 
   return {
     db: scopedDb,
+    ...(opts?.serializeBranchReads && opts.db && { runBranchQuery: branchQueryQueue(opts.db) }),
     entitlements,
     session,
     organization,
@@ -217,9 +246,14 @@ function gated<M extends { _middlewares: readonly object[] }>(
  * DEV-877: a posting refused because its accounting period is closed becomes
  * BAD_REQUEST `PERIOD_CLOSED` on every router that can post a journal entry.
  */
-const mapDatabaseErrors = t.middleware(async ({ next }) => {
+const mapDatabaseErrors = t.middleware(async ({ ctx, next }) => {
   // OW3: one request scope per procedure call for the branch-reach memo.
-  const result = await runInBranchReachScope(() => next());
+  // A nested createCaller already owns its parent's turn in the queue.
+  const result = await runInBranchReachScope(() =>
+    ctx.runBranchQuery
+      ? ctx.runBranchQuery(() => next({ ctx: { runBranchQuery: undefined } }))
+      : next()
+  );
   if (result.ok) return result;
   const mapped = mapAccountingPeriodError(result.error) ?? mapPrismaError(result.error);
   if (mapped) throw mapped;

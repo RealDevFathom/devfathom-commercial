@@ -288,6 +288,13 @@ const orderLine = z
     packLevelId: z.string().min(1),
     saleUnit: z.literal('PACK'),
     quantity: z.number().int().positive().max(100),
+    quotedPack: z
+      .object({
+        unitsPerPack: z.number().int().positive(),
+        unitPriceMinor: z.number().int().nonnegative(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 

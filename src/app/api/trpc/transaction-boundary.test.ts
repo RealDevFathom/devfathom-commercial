@@ -28,6 +28,8 @@ const harness = vi.hoisted(() => ({
   writes: [] as string[],
   /** One entry per transaction, in order. */
   outcomes: [] as string[],
+  isolationLevels: [] as (string | undefined)[],
+  serializeBranchReads: false,
   /** GUC statements the tenant scope issued before handing over the client. */
   scopeStatements: [] as string[],
   scopeTenants: [] as string[],
@@ -75,7 +77,11 @@ vi.mock('@/lib/db', () => {
 
   return {
     db: {
-      async $transaction(run: (client: typeof tx) => Promise<unknown>) {
+      async $transaction(
+        run: (client: typeof tx) => Promise<unknown>,
+        options?: { isolationLevel?: string }
+      ) {
+        harness.isolationLevels.push(options?.isolationLevel);
         const snapshot = [...harness.writes];
         // Each connection buffers its own credential writes. An outer rollback
         // cannot undo a credential update committed on a separate connection.
@@ -175,6 +181,13 @@ vi.mock('@/server/routers/_app', async () => {
         importBoard: t.procedure.input((value: unknown) => value).mutation(({ input }) => input),
       }),
       read: t.procedure.query(() => ({ read: true })),
+      pharmacyOffline: t.router({
+        refusedReceipts: t.procedure.query(() => []),
+      }),
+      pharmacyReports: t.router({
+        winBackPreview: t.procedure.query(() => ({ preview: true })),
+        winBackPreviewHistory: t.procedure.query(() => []),
+      }),
       // A deliberate refusal: the caller is told exactly this, and nothing failed.
       refuse: t.procedure.mutation(() => {
         throw new TRPCError({ code: 'CONFLICT', message: 'Already taken.' });
@@ -199,7 +212,10 @@ vi.mock('@/server/routers/_app', async () => {
 });
 
 vi.mock('@/server/trpc', () => ({
-  createTRPCContext: async (opts: { db: unknown }) => ({ db: opts.db }),
+  createTRPCContext: async (opts: { db: unknown; serializeBranchReads?: boolean }) => {
+    harness.serializeBranchReads = opts.serializeBranchReads ?? false;
+    return { db: opts.db };
+  },
 }));
 
 const mocks = vi.hoisted(() => ({
@@ -303,6 +319,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   harness.writes.length = 0;
   harness.outcomes.length = 0;
+  harness.isolationLevels.length = 0;
+  harness.serializeBranchReads = false;
   harness.scopeStatements.length = 0;
   harness.scopeTenants.length = 0;
   harness.scopeActors.length = 0;
@@ -482,6 +500,80 @@ describe('the server-side record of a failure', () => {
     } finally {
       logged.mockRestore();
     }
+  });
+});
+
+describe('branch read serialization and preview snapshot', () => {
+  const history = 'pharmacyOffline.refusedReceipts';
+  const preview = 'pharmacyReports.winBackPreview';
+  const previewResult = { result: { data: { json: { preview: true } } } };
+
+  it.each([
+    [`${history},${history}`, undefined],
+    [`read,${history}`, undefined],
+    [`${history},${preview}`, 'RepeatableRead'],
+  ] as const)('serializes branch reads for GET batch %s', async (paths, isolation) => {
+    expect((await GET(new Request(url(paths, '?batch=1')))).status).toBe(200);
+    expect(harness.serializeBranchReads).toBe(true);
+    expect(harness.isolationLevels).toStrictEqual([isolation]);
+  });
+
+  it('opens one repeatable-read transaction for the signed-in preview GET', async () => {
+    const response = await GET(new Request(url(preview)));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(previewResult);
+    expect(harness.scopeTenants).toEqual([ORGANIZATION.id]);
+    expect(harness.scopeActors).toEqual([SESSION.user.id]);
+    expect(harness.isolationLevels).toEqual(['RepeatableRead']);
+    expect(harness.serializeBranchReads).toBe(false);
+    expect(harness.outcomes).toEqual(['COMMIT']);
+  });
+
+  it('shares one snapshot when the second GET batch path is encoded', async () => {
+    const response = await GET(
+      new Request(url('read%2CpharmacyReports%2EwinBackPreview', '?batch=1'))
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([
+      { result: { data: { json: { read: true } } } },
+      previewResult,
+    ]);
+    expect(harness.isolationLevels).toEqual(['RepeatableRead']);
+    expect(harness.serializeBranchReads).toBe(true);
+    expect(harness.outcomes).toEqual(['COMMIT']);
+  });
+
+  it('preserves the preview in a 207 response while rolling back a failed sibling write', async () => {
+    const response = await GET(new Request(url(`${preview},readThenFail`, '?batch=1')));
+    expect(response.status).toBe(207);
+    expect(await response.json()).toMatchObject([
+      previewResult,
+      { error: { json: { message: 'lookup failed', data: { path: 'readThenFail' } } } },
+    ]);
+    expect(harness.isolationLevels).toEqual(['RepeatableRead']);
+    expect(harness.outcomes).toEqual(['ROLLBACK']);
+    expect(harness.writes).toEqual([]);
+  });
+
+  it.each([
+    [history, 200],
+    [`read,${history}`, 404],
+    ['pharmacyReports.winBackPreviewHistory', 200],
+    ['read,read?batch=1', 200],
+    [`read,${preview}`, 404], // A comma alone does not make a tRPC batch.
+  ] as const)('keeps default isolation for GET %s', async (path, status) => {
+    expect((await GET(new Request(url(path)))).status).toBe(status);
+    expect(harness.isolationLevels).toStrictEqual([undefined]);
+    expect(harness.serializeBranchReads).toBe(false);
+  });
+
+  it.each([
+    ['write', 200],
+    [preview, 405],
+  ] as const)('keeps default isolation for POST %s', async (path, status) => {
+    expect((await mutate([path])).status).toBe(status);
+    expect(harness.isolationLevels).toStrictEqual([undefined]);
+    expect(harness.serializeBranchReads).toBe(false);
   });
 });
 

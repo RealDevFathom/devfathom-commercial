@@ -29,7 +29,15 @@ type CollectionClosure = {
   verifiedLotIds?: string[];
 };
 type CartLine = CatalogItem & { quantity: number };
-type Notice = { tone: 'success' | 'danger' | 'neutral'; message: string };
+type Notice = { tone: 'success' | 'danger' | 'neutral'; message: string; quoteIssue?: boolean };
+
+function focusQuoteAlert(alert: HTMLDivElement | null) {
+  alert?.focus();
+}
+
+function packSizeLabel(units: number) {
+  return `${units} ${units === 1 ? 'unit' : 'units'} per pack`;
+}
 
 export function customerOrderingErrorMessage(error: { message: string }) {
   const messages: Record<string, string> = {
@@ -39,6 +47,10 @@ export function customerOrderingErrorMessage(error: { message: string }) {
     CUSTOMER_ACCOUNT_REQUIRED: 'Ask pharmacy staff to link this sign-in to your customer account.',
     ITEM_NOT_ORDERABLE: 'That item is not available for customer ordering.',
     INSUFFICIENT_STOCK: 'Stock changed before placement. Review the basket and try again.',
+    QUOTE_CHANGED:
+      'A pack size or price changed. No order was placed. Review the catalog, then remove each changed pack from your basket and add it again.',
+    QUOTE_QUANTITY_UNAVAILABLE:
+      'There aren’t enough packs at this price and size. No order was placed. Try fewer packs or ask the pharmacy.',
     INVALID_STATE: 'That order has already moved to another stage. Refresh and try again.',
     RUNNER_REQUIRED: 'This person cannot deliver for this branch',
     INVALID_FULFILLMENT: 'This action does not apply to this collection or delivery order.',
@@ -342,7 +354,24 @@ export function PharmacyCustomerOrderingConsole() {
 
   const branchesQuery = trpc.pharmacyOrdering.branches.useQuery();
   const branches = branchesQuery.data?.branches ?? [];
-  const branchId = selectedBranchId || branches[0]?.id || '';
+  const branchesReady = Boolean(
+    branchesQuery.data && !branchesQuery.isError && !branchesQuery.isLoading
+  );
+  const branchId = branches.some((branch) => branch.id === selectedBranchId)
+    ? selectedBranchId
+    : (branches[0]?.id ?? '');
+  // Reset before rendering another branch with the old basket. A failed refresh keeps the draft.
+  if (branchesReady && selectedBranchId && selectedBranchId !== branchId) {
+    setSelectedBranchId(branchId);
+    if (cart.length) {
+      setCart([]);
+      setNotice({
+        tone: 'danger',
+        message:
+          'Your branch is no longer available. We cleared your basket. Review the branch before adding packs again.',
+      });
+    }
+  }
   const catalogQuery = trpc.pharmacyOrdering.catalog.useQuery(
     { branchId, search },
     { enabled: Boolean(branchId), staleTime: 5_000 }
@@ -381,6 +410,7 @@ export function PharmacyCustomerOrderingConsole() {
     () => cart.reduce((sum, line) => sum + line.unitPriceMinor * line.quantity, 0),
     [cart]
   );
+  const changingBranchClearsBasket = cart.length > 0 && branches.length > 1;
 
   async function refresh() {
     await Promise.all([
@@ -391,6 +421,8 @@ export function PharmacyCustomerOrderingConsole() {
   }
 
   function add(item: CatalogItem) {
+    // Pin even the default branch in case a branch refresh changes the list order.
+    setSelectedBranchId(branchId);
     setCart((current) => {
       const existing = current.find((line) => line.packLevelId === item.packLevelId);
       if (!existing) return [...current, { ...item, quantity: 1 }];
@@ -423,6 +455,10 @@ export function PharmacyCustomerOrderingConsole() {
           packLevelId: line.packLevelId,
           saleUnit: 'PACK' as const,
           quantity: line.quantity,
+          quotedPack: {
+            unitsPerPack: line.unitsPerPack,
+            unitPriceMinor: line.unitPriceMinor,
+          },
         })),
       };
       const signature = JSON.stringify(payload);
@@ -435,10 +471,13 @@ export function PharmacyCustomerOrderingConsole() {
       setNotice({ tone: 'success', message: 'Order proposed and branch stock reserved.' });
       await refresh();
     } catch (error) {
-      setNotice({
-        tone: 'danger',
-        message: customerOrderingErrorMessage(error as { message: string }),
-      });
+      const failure = error as { message: string };
+      const quoteIssue =
+        failure.message === 'QUOTE_CHANGED' || failure.message === 'QUOTE_QUANTITY_UNAVAILABLE';
+      setNotice({ tone: 'danger', message: customerOrderingErrorMessage(failure), quoteIssue });
+      if (quoteIssue) {
+        await utils.pharmacyOrdering.catalog.invalidate({ branchId });
+      }
     } finally {
       setPending(null);
     }
@@ -519,7 +558,14 @@ export function PharmacyCustomerOrderingConsole() {
                 id="order-branch"
                 className="h-11 w-full rounded-sm border border-border-default bg-surface-raised px-3 text-sm"
                 value={branchId}
-                onChange={(event) => setSelectedBranchId(event.target.value)}
+                disabled={pending === 'place' || !branchesReady}
+                aria-describedby={changingBranchClearsBasket ? 'order-branch-hint' : undefined}
+                onChange={(event) => {
+                  if (event.target.value === branchId) return;
+                  setSelectedBranchId(event.target.value);
+                  setCart([]);
+                  setNotice(null);
+                }}
               >
                 {branches.map((branch) => (
                   <option key={branch.id} value={branch.id}>
@@ -527,6 +573,11 @@ export function PharmacyCustomerOrderingConsole() {
                   </option>
                 ))}
               </StudioSelect>
+              {changingBranchClearsBasket ? (
+                <p id="order-branch-hint" className="mt-2 text-xs text-text-muted">
+                  Changing branches clears your basket.
+                </p>
+              ) : null}
             </div>
             {staff ? (
               <div>
@@ -577,36 +628,62 @@ export function PharmacyCustomerOrderingConsole() {
             </div>
           ) : catalogQuery.data?.length ? (
             <div className="grid gap-3 sm:grid-cols-2">
-              {catalogQuery.data.map((item) => (
-                <article
-                  key={`${item.medicineId}:${item.packLevelId}`}
-                  className="rounded-md border border-border-subtle p-4"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="font-semibold text-text-strong">
-                        {item.brandName ?? item.productName}
-                      </p>
-                      <p className="mt-1 text-xs text-text-muted">
-                        {item.presentation} · {item.packLabel}
-                      </p>
+              {catalogQuery.data.map((item) => {
+                const inBasket = cart.find((line) => line.packLevelId === item.packLevelId);
+                const quoteChanged =
+                  inBasket &&
+                  (inBasket.unitsPerPack !== item.unitsPerPack ||
+                    inBasket.unitPriceMinor !== item.unitPriceMinor);
+                return (
+                  <article
+                    key={`${item.medicineId}:${item.packLevelId}`}
+                    className="rounded-md border border-border-subtle p-4"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="font-semibold text-text-strong">
+                          {item.brandName ?? item.productName}
+                        </p>
+                        <p className="mt-1 text-xs text-text-muted">
+                          {item.presentation} · {item.packLabel}
+                        </p>
+                        <p className="text-xs text-text-muted">
+                          {packSizeLabel(item.unitsPerPack)}
+                        </p>
+                      </div>
+                      <StatusPill
+                        status="in stock"
+                        tone="success"
+                        label={`${item.availablePacks} ${item.availablePacks === 1 ? 'pack' : 'packs'}`}
+                      />
                     </div>
-                    <StatusPill
-                      status="in stock"
-                      tone="success"
-                      label={`${item.availablePacks} ${item.availablePacks === 1 ? 'pack' : 'packs'}`}
-                    />
-                  </div>
-                  <div className="mt-4 flex items-center justify-between">
-                    <span className="font-mono text-sm tabular-nums text-text-strong">
-                      {formatOrderMoney(item.unitPriceMinor, currency)}
-                    </span>
-                    <Button size="lg" disabled={item.availablePacks < 1} onClick={() => add(item)}>
-                      Add
-                    </Button>
-                  </div>
-                </article>
-              ))}
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-sm tabular-nums text-text-strong">
+                        {formatOrderMoney(item.unitPriceMinor, currency)} per pack
+                      </span>
+                      <Button
+                        size="touch"
+                        disabled={
+                          pending === 'place' ||
+                          !branchesReady ||
+                          !branchId ||
+                          item.availablePacks < 1 ||
+                          quoteChanged
+                        }
+                        onClick={() => add(item)}
+                      >
+                        Add
+                      </Button>
+                    </div>
+                    {quoteChanged ? (
+                      <p className="mt-2 text-sm text-warning">
+                        The pack size or price changed. Remove this pack from your basket before
+                        adding it again.
+                      </p>
+                    ) : null}
+                  </article>
+                );
+              })}
             </div>
           ) : (
             <div className="rounded-md border border-border-subtle bg-surface-sunken p-6 text-sm text-text-muted">
@@ -697,6 +774,16 @@ export function PharmacyCustomerOrderingConsole() {
 
       <aside className="space-y-6 xl:sticky xl:top-6 xl:self-start">
         <SectionCard eyebrow="Basket" title="Order proposal" titleLevel={2}>
+          {notice?.quoteIssue ? (
+            <div
+              role="alert"
+              tabIndex={-1}
+              ref={focusQuoteAlert}
+              className="mb-4 rounded-md border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {notice.message}
+            </div>
+          ) : null}
           {cart.length ? (
             <ul className="space-y-3">
               {cart.map((line) => (
@@ -711,15 +798,21 @@ export function PharmacyCustomerOrderingConsole() {
                     <p className="text-xs text-text-muted">
                       {line.quantity} × {line.packLabel}
                     </p>
+                    <p className="text-xs tabular-nums text-text-muted">
+                      {packSizeLabel(line.unitsPerPack)} ·{' '}
+                      {formatOrderMoney(line.unitPriceMinor, currency)} per pack
+                    </p>
                   </div>
                   <Button
-                    size="sm"
+                    size="touch"
                     variant="outline"
-                    onClick={() =>
+                    disabled={pending === 'place'}
+                    onClick={() => {
                       setCart((current) =>
                         current.filter((item) => item.packLevelId !== line.packLevelId)
-                      )
-                    }
+                      );
+                      if (notice?.quoteIssue) setNotice(null);
+                    }}
                   >
                     Remove
                   </Button>
@@ -814,6 +907,7 @@ export function PharmacyCustomerOrderingConsole() {
               disabled={
                 pending !== null ||
                 cart.length === 0 ||
+                !branchesReady ||
                 !branchId ||
                 (staff && !actingCustomerId) ||
                 (!staff && !branchesQuery.data?.customer) ||
@@ -826,7 +920,7 @@ export function PharmacyCustomerOrderingConsole() {
           </div>
         </SectionCard>
 
-        {notice ? (
+        {notice && !notice.quoteIssue ? (
           <div
             role={notice.tone === 'danger' ? 'alert' : 'status'}
             className={

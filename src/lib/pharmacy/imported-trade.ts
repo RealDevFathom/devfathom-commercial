@@ -1,6 +1,6 @@
 import 'server-only';
 import { TRPCError } from '@trpc/server';
-import { open, readFile, type FileHandle } from 'node:fs/promises';
+import { open, type FileHandle } from 'node:fs/promises';
 import { z } from 'zod';
 import { dashboardDay, dashboardRangeTooLong } from './dashboard-period';
 
@@ -66,18 +66,17 @@ function unavailable() {
   });
 }
 
+type TradeWindow = { first: string; last: string };
+
 /** Read only after dashboard and financial authorization; never expose the path or source errors. */
 export async function readImportedTrade(
   organizationId: string,
-  branchIds: string[]
+  branchIds: string[],
+  window?: TradeWindow
 ): Promise<ImportedTrade | null> {
   const binding = configuredTrade(organizationId);
   if (!binding || !branchIds.includes(binding.branchId)) return null;
-  try {
-    return validateTrade(await readFile(binding.path, 'utf8'), binding);
-  } catch {
-    throw unavailable();
-  }
+  return (await readSelection(binding, window)).trade;
 }
 
 async function fingerprint(handle: FileHandle) {
@@ -124,27 +123,43 @@ export async function readImportedTradeWindow(
   if (!binding) return null;
   const window = windows.find((w) => w.id === binding.branchId);
   if (!window) return null;
-  const { first, last } = window;
+  const { trade, coverage } = await readSelection(binding, window);
+  return { days: trade.days, coverage };
+}
+
+async function readSelection(binding: Binding, window?: TradeWindow) {
   try {
-    calendarDay.parse(first);
-    calendarDay.parse(last);
-    if (first > last || dashboardRangeTooLong(first, last)) throw new RangeError('Invalid period');
-    const { days, lastImportedDay } = await reportIndex(binding);
-    let start = 0;
-    let end = days.length;
-    while (start < end) {
-      const mid = Math.floor((start + end) / 2);
-      if (days[mid]!.date < first) start = mid + 1;
-      else end = mid;
-    }
-    const selected: ImportedTrade['days'] = [];
-    for (let i = start; i < days.length && days[i]!.date <= last; i++)
-      selected.push({ ...days[i]! });
+    const range = window === undefined ? undefined : validateWindow(window);
+    const file = await reportIndex(binding);
+    const from = file.days[0]?.date;
     return {
-      days: selected,
-      coverage: days[0] ? { from: days[0].date, to: lastImportedDay } : null,
+      trade: {
+        ...file,
+        days: range ? selectDays(file.days, range) : file.days.map((day) => ({ ...day })),
+      },
+      coverage: from ? { from, to: file.lastImportedDay } : null,
     };
   } catch {
     throw unavailable();
   }
+}
+
+function validateWindow({ first, last }: TradeWindow) {
+  calendarDay.parse(first);
+  calendarDay.parse(last);
+  if (first > last || dashboardRangeTooLong(first, last)) throw new RangeError('Invalid period');
+  return { first, last };
+}
+
+function selectDays(days: ImportedTrade['days'], { first, last }: TradeWindow) {
+  let start = 0;
+  let end = days.length;
+  while (start < end) {
+    const mid = Math.floor((start + end) / 2);
+    if (days[mid]!.date < first) start = mid + 1;
+    else end = mid;
+  }
+  const selected: ImportedTrade['days'] = [];
+  for (let i = start; i < days.length && days[i]!.date <= last; i++) selected.push({ ...days[i]! });
+  return selected;
 }
