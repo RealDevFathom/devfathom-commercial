@@ -90,11 +90,11 @@ export function validateManualTenderPolicy(policies: unknown, capture: unknown) 
  */
 export const MANUAL_CARD_PROVIDER = 'MANUAL_TERMINAL';
 /**
- * Last 4 digits or a terminal reference (an RRN is 12 digits). An all-digit
- * value of 13 or more digits is refused: it could be a full card number, which
- * must never be stored (PCI DSS).
+ * Allow the last four digits or a terminal reference (an RRN is 12 digits).
+ * Reject any run of 13 or more digits, even inside a reference with letters,
+ * because it could contain a full card number.
  */
-export const MANUAL_CARD_REFERENCE = /^(?!\d{13,}$)[A-Za-z0-9]{4,24}$/;
+export const MANUAL_CARD_REFERENCE = /^(?!.*\d{13})[A-Za-z0-9]{4,24}$/;
 /** The approval code printed on the terminal slip. */
 export const MANUAL_CARD_APPROVAL_CODE = /^[A-Za-z0-9]{2,12}$/;
 export const manualCardCaptureSchema = z

@@ -174,6 +174,7 @@ vi.mock('@/lib/trpc', async () => {
       counterCart: {
         cancel: mocks.cancel,
         invalidate: vi.fn(),
+        getData: () => mocks.queries.counterCart!.data,
         setData: (_input: unknown, data: unknown) =>
           Object.assign(mocks.queries.counterCart!, {
             data,
@@ -954,6 +955,114 @@ describe('PharmacyCounterConsole authoritative bill state', () => {
     expect(
       await screen.findAllByText('This bill changed. New balance: Rs 260.00')
     ).not.toHaveLength(0);
+    expect(mocks.mutations.tender).not.toHaveBeenCalled();
+  });
+
+  it.each(['before opening', 'while open'])(
+    '#2387 checks once when a verified bill ages %s without disturbing cash entry',
+    async (when) => {
+      const current = mocks.queries.counterCart!;
+      const counter = () => (
+        <PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />
+      );
+      const view = render(counter());
+      const open = () => fireEvent.keyDown(screen.getByLabelText('Scan or search'), { key: 'F9' });
+      let finish!: (value: CounterCart) => void;
+      mocks.cartRead.mockReturnValueOnce(new Promise<CounterCart>((resolve) => (finish = resolve)));
+      if (when === 'before opening') {
+        current.isStale = true;
+        view.rerender(counter());
+        expect(mocks.cartRead).not.toHaveBeenCalled();
+      }
+      open();
+      const cash = screen.getByLabelText('Cash received');
+      cash.focus();
+      fireEvent.change(cash, { target: { value: '300.00' } });
+      current.isStale = true;
+      view.rerender(counter());
+      view.rerender(counter());
+      expect(mocks.cartRead).toHaveBeenCalledExactlyOnceWith({
+        branchId: 'branch-a',
+        saleId: 'sale-a',
+      });
+      expect(screen.getByText('Checking the bill balance…')).toBeVisible();
+      expect(cash).toBeEnabled();
+      expect(cash).toHaveFocus();
+      expect(screen.queryByRole('button', { name: 'Refresh bill' })).not.toBeInTheDocument();
+      await act(async () => finish(cart()));
+      view.rerender(counter());
+      expect(current.isStale).toBe(false);
+      expect(cash).toHaveFocus();
+      expect(cash).toHaveValue('300.00');
+      expect(mocks.cartRead).toHaveBeenCalledTimes(1);
+      expect(mocks.refetch).not.toHaveBeenCalled();
+      expect(mocks.mutations.tender).not.toHaveBeenCalled();
+    }
+  );
+
+  it('#2387 announces an aged bill change and verifies again before submitting', async () => {
+    const counter = () => (
+      <PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />
+    );
+    const view = renderPayment(counter());
+    mocks.cartRead.mockResolvedValueOnce(
+      cart({
+        totals: { grossMinor: 26000, netMinor: 26000, discountMinor: 0, tenderedMinor: 0 },
+      })
+    );
+    mocks.queries.counterCart!.isStale = true;
+    view.rerender(counter());
+    expect(await screen.findByText('This bill changed. New balance: Rs 260.00')).toBeVisible();
+    expect(mocks.cartRead).toHaveBeenCalledTimes(1);
+    expect(mocks.refetch).not.toHaveBeenCalled();
+    expect(mocks.mutations.tender).not.toHaveBeenCalled();
+    mocks.cartRead.mockResolvedValueOnce(cart());
+    fireEvent.click(screen.getByRole('button', { name: 'Take payment', hidden: true }));
+    await waitFor(() => expect(mocks.cartRead).toHaveBeenCalledTimes(2));
+    expect(
+      await screen.findAllByText(/This bill changed. New balance: Rs 250.00/)
+    ).not.toHaveLength(0);
+    expect(mocks.mutations.tender).not.toHaveBeenCalled();
+  });
+
+  it('#2387 offers manual retry after an aged bill read fails without retrying on its own', async () => {
+    const counter = () => (
+      <PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />
+    );
+    const view = renderPayment(counter());
+    mocks.cartRead.mockRejectedValueOnce(new Error('offline'));
+    mocks.queries.counterCart!.isStale = true;
+    view.rerender(counter());
+    const retry = await screen.findByRole('button', { name: 'Refresh bill' });
+    view.rerender(counter());
+    expect(screen.getByRole('button', { name: 'Take payment', hidden: true })).toBeDisabled();
+    expect(mocks.cartRead).toHaveBeenCalledTimes(1);
+    expect(mocks.refetch).not.toHaveBeenCalled();
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.getByLabelText('Cash received')).toBeEnabled());
+    expect(mocks.refetch).toHaveBeenCalledTimes(1);
+    expect(mocks.mutations.tender).not.toHaveBeenCalled();
+  });
+
+  it('#2387 ignores an aged reply superseded by a newer cart read', async () => {
+    const counter = () => (
+      <PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />
+    );
+    const view = renderPayment(counter());
+    const current = mocks.queries.counterCart!;
+    let finish!: (value: CounterCart) => void;
+    mocks.cartRead.mockReturnValueOnce(new Promise<CounterCart>((resolve) => (finish = resolve)));
+    current.isStale = true;
+    view.rerender(counter());
+    expect(mocks.cartRead).toHaveBeenCalledTimes(1);
+    // The cache may already be newer before React renders that notification.
+    const newer = cart({
+      totals: { grossMinor: 28000, netMinor: 28000, discountMinor: 0, tenderedMinor: 0 },
+    });
+    current.data = newer;
+    current.isStale = false;
+    await act(async () => finish(cart()));
+    expect(current.data).toBe(newer);
     expect(mocks.mutations.tender).not.toHaveBeenCalled();
   });
 

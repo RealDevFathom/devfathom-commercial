@@ -873,6 +873,66 @@ describeIfDatabase('DEV-1049 counter pack opening', () => {
     await bill(ids.cashier, [(id) => ({ ...strip(item, id, 1), saleUnit: 'PACK' })]);
     expect(await balance(item)).toMatchObject({ sealedPacks: 1, looseUnits: 0 });
   });
+  it.each([5, 10])(
+    'after a whole-pack-only change, skips %i loose units for pricing, allocation and shortages',
+    async (left) => {
+      const item = await stockedItem(
+        'Sealed stock after rule change',
+        [
+          { expiresAt: '2031-01-01', units: 10, mrp: 2000 },
+          { expiresAt: '2032-01-01', units: 10, mrp: 2400 },
+        ],
+        { openedUnits: 0 }
+      );
+      const initial = await bill(ids.cashier, [(id) => loose(item, id, 5)]);
+      if (left === 10) {
+        await act(ids.cashier, (api) =>
+          api.removeLine(
+            remove({
+              saleId: initial.saleId,
+              saleLineId: initial.lineIds[0]!,
+            })
+          )
+        );
+      }
+      const before = await history(item);
+      const medicine = await withTenantDb(ids.org, (db) =>
+        db.medicine.update({ where: { id: item.medicineId }, data: { wholePackOnly: true } })
+      );
+      const { searchCounterCatalog } = await import('@/lib/pharmacy/counter');
+      const preview = () =>
+        withTenantDb(ids.org, async (db) => {
+          const result = await searchCounterCatalog(
+            db,
+            { organizationId: ids.org, branchId: ids.branch },
+            { query: medicine.productName }
+          );
+          return result.rows.find((row) => row.medicineId === item.medicineId);
+        });
+      expect.soft(await preview()).toMatchObject({
+        recommendedLotId: item.lots[1],
+        onHandUnits: 10,
+        printedMrpMinor: 2400,
+        saleableUnits: [{ kind: 'PACK', wholeUnits: 1, unitPriceMinor: 2400 }],
+      });
+      const buy = (quantity: number) =>
+        bill(ids.cashier, [(id) => ({ ...strip(item, id, quantity), saleUnit: 'PACK' })]);
+      await expect(buy(2)).rejects.toThrow(/10 units available/i);
+      const sale = await buy(1);
+      expect((await cartOf(sale.saleId)).lines).toMatchObject([
+        {
+          lineTotalMinor: 2400,
+          allocations: [{ inventoryLotId: item.lots[1], canonicalUnits: 10 }],
+        },
+      ]);
+      expect(await preview()).toMatchObject({ recommendedLotId: null, onHandUnits: 0 });
+      await expect(buy(1)).rejects.toThrow(/0 units available/i);
+      expect(await history(item)).toEqual(before);
+      expect(await balance(item)).toMatchObject({ sealedPacks: 0, looseUnits: left });
+      expect(await onHand(item.medicineId)).toBe(left);
+    }
+  );
+
   it('does not break single-unit packs or whole-pack-only catalogue items', async () => {
     const single = await stock(4, 0, 1);
     await bill(ids.cashier, [(id) => loose(single, id, 1)]);

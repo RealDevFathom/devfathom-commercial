@@ -753,6 +753,7 @@ export async function saleLineBuckets<
     unitsPerPack: number;
     packLevelId?: string | null;
     sealedPacks?: number;
+    wholePackOnly?: boolean;
   },
 >(
   db: ScopedDb,
@@ -783,11 +784,13 @@ export async function saleLineBuckets<
     if (lotMisSized && samePresentation) misSized = true;
     if (fit === null) {
       skipped.add(row.inventoryLotId);
-    } else if (fit === 'WHOLE_PACKS') {
-      wholePacks.add(row.inventoryLotId);
+    } else if (fit === 'WHOLE_PACKS' || row.wholePackOnly) {
+      // The counter reads the current catalogue rule under lock. Exclude existing
+      // loose stock before FEFO without treating a valid pack size as a mismatch.
+      if (fit === 'WHOLE_PACKS') wholePacks.add(row.inventoryLotId);
       kept.push({
         ...row,
-        availableUnits: saleLineServableUnits(fit, {
+        availableUnits: saleLineServableUnits('WHOLE_PACKS', {
           unitsPerPack: row.unitsPerPack,
           sealedPacks: Number(row.sealedPacks ?? 0),
           availableUnits: candidate.availableUnits,

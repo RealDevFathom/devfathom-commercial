@@ -545,8 +545,14 @@ test.each([false, true])(
       providerRef: '1234',
       approvalCode: 'OK12',
     });
+    const validSlip = { providerRef: 'A123456789012B', approvalCode: 'OK12' };
+    await expect(card(validSlip)).resolves.toMatchObject(validSlip);
+    await expect(card({ providerRef: 'A1234567890123B', approvalCode: 'OK12' })).rejects.toThrow(
+      /pharmacy_manual_card_reference_check/
+    );
+    // Both constraints reject an entirely numeric card number.
     await expect(card({ providerRef: '1234567890123456', approvalCode: 'OK12' })).rejects.toThrow(
-      /pharmacy_manual_card_tender_capture_check/
+      /pharmacy_manual_card_(reference|tender_capture)_check/
     );
     await expect(card({ providerRef: '1234', approvalCode: '!' })).rejects.toThrow(
       /pharmacy_manual_card_tender_capture_check/

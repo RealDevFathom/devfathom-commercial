@@ -85,6 +85,7 @@ const mocks = vi.hoisted(() => ({
   place: vi.fn(),
   branches: vi.fn(),
   catalog: vi.fn(),
+  customers: vi.fn(),
   invalidateCatalog: vi.fn(),
   invalidate: vi.fn(),
   queue: vi.fn(),
@@ -111,7 +112,7 @@ vi.mock('@/lib/trpc', () => {
         catalog: { useQuery: (input: unknown) => ({ data: mocks.catalog(input) }) },
         mine: empty,
         staffQueue: { useQuery: () => mocks.queue() ?? { data: [] } },
-        customers: empty,
+        customers: { useQuery: (input: unknown) => ({ data: mocks.customers(input) ?? [] }) },
         runners: empty,
         place: { useMutation: () => ({ mutateAsync: mocks.place }) },
         cancelMine: mutation,
@@ -151,6 +152,8 @@ describe('order placement', () => {
   afterEach(() => {
     mocks.branches.mockReset();
     mocks.catalog.mockReset();
+    mocks.customers.mockReset();
+    mocks.queue.mockReset();
   });
 
   async function submit() {
@@ -290,6 +293,58 @@ describe('order placement', () => {
       clientRequestKey: expect.any(String),
     });
     expect(retry.clientRequestKey).not.toBe(first.clientRequestKey);
+  });
+
+  it('keeps the staff-selected customer through a quote refresh until the phone search changes', async () => {
+    const customer = {
+      id: 'linked-customer',
+      displayName: 'Synthetic customer',
+      phoneLast4: '8745',
+    };
+    const updatedQuote = { unitsPerPack: 12, unitPriceMinor: 2450 };
+    mocks.queue.mockReturnValue({ isSuccess: true, data: [] });
+    mocks.customers.mockImplementation(({ query }) =>
+      query === '8745' || query === '874' ? [customer] : []
+    );
+    mocks.place.mockRejectedValueOnce(new Error('QUOTE_CHANGED')).mockResolvedValueOnce({});
+    mocks.invalidateCatalog.mockImplementationOnce(() => {
+      mocks.catalog.mockReturnValue([{ ...strip, ...updatedQuote }]);
+    });
+    render(<PharmacyCustomerOrderingConsole />);
+    const search = screen.getByRole('combobox', { name: 'Ordering for customer' });
+    const place = screen.getByRole('button', { name: 'Place order' });
+    const add = () => fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    fireEvent.input(search, { target: { value: '8745' }, inputType: 'insertText' });
+    fireEvent.click(await screen.findByRole('option', { name: 'Synthetic customer · •••• 8745' }));
+    add();
+    fireEvent.click(place);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/pack size or price changed/i);
+    expect(mocks.place.mock.calls[0]![0]).toMatchObject({
+      branchId: 'main',
+      customerId: customer.id,
+      lines: [{ quotedPack: { unitsPerPack: 10, unitPriceMinor: 2000 } }],
+    });
+    await screen.findByText(/12 units per pack/);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    add();
+    fireEvent.click(place);
+    expect(await screen.findByText(/Order proposed and branch stock reserved/)).toBeVisible();
+    expect(mocks.place.mock.calls[1]![0]).toMatchObject({
+      branchId: 'main',
+      customerId: customer.id,
+      lines: [{ quotedPack: updatedQuote }],
+    });
+
+    // A fresh basket must require a new selection even if the same customer still matches.
+    add();
+    expect(place).toBeEnabled();
+    fireEvent.input(search, { target: { value: '874' }, inputType: 'deleteContentBackward' });
+    expect(mocks.customers).toHaveBeenLastCalledWith({ query: '874' });
+    expect(screen.getByRole('option', { name: 'Synthetic customer · •••• 8745' })).toBeVisible();
+    expect(place).toBeDisabled();
+    fireEvent.click(place);
+    expect(mocks.place).toHaveBeenCalledTimes(2);
   });
 
   it('suggests fewer packs and keeps the requested quantity if the quote cannot cover it', async () => {

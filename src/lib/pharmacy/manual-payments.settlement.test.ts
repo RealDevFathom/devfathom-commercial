@@ -30,7 +30,11 @@ import {
   type PharmacyPaymentAdapter,
 } from './settlement';
 import { completePaidPharmacySale } from './sale-completion';
-import { MANUAL_TENDER_TYPES, optionalCardCaptureSchema } from './manual-payments';
+import {
+  MANUAL_TENDER_TYPES,
+  hasValidTenderProviderReference,
+  optionalCardCaptureSchema,
+} from './manual-payments';
 
 const scope = { organizationId: 'org', branchId: 'branch', actorId: 'cashier' };
 beforeEach(() => vi.clearAllMocks());
@@ -307,6 +311,26 @@ describe('DEV-1045 optional details in settlement', () => {
     expect(
       optionalCardCaptureSchema.parse({ providerRef: ' 4242 ', approvalCode: ' A1B2 ' })
     ).toEqual({ providerRef: '4242', approvalCode: 'A1B2' });
+  });
+  it.each(['R1234567890123', '1234567890123456X', 'REF1234567890123456789OK'])(
+    'refuses a card number within an alphanumeric terminal reference %s',
+    async (providerRef) => {
+      const capture = { providerRef, approvalCode: 'OK42' };
+      const input = { ...cardBase, ...capture };
+      expect(hasValidTenderProviderReference(input)).toBe(false);
+      expect(optionalCardCaptureSchema.safeParse(capture).success).toBe(false);
+      const { db, scoped } = fixture(input);
+      await expect(applyPharmacyTender(scoped, scope, input)).rejects.toMatchObject({
+        reason: 'INVALID_MANUAL_CAPTURE',
+      });
+      expect(db.pharmacyTender.create).not.toHaveBeenCalled();
+      expect(completePaidPharmacySale).not.toHaveBeenCalled();
+    }
+  );
+  it('preserves terminal references with up to twelve consecutive digits', () => {
+    const capture = { providerRef: 'RRN123456789012T345', approvalCode: 'OK42' };
+    expect(hasValidTenderProviderReference({ type: 'CARD', ...capture })).toBe(true);
+    expect(optionalCardCaptureSchema.parse(capture)).toEqual(capture);
   });
   it('settles a manual card without slip details when the branch allows it', async () => {
     const { db, scoped } = fixture(cardBase);

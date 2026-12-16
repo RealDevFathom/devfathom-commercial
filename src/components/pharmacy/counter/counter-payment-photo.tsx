@@ -1,11 +1,12 @@
 'use client';
 
-import { useId, useState } from 'react';
+import { type ChangeEvent, useId, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
 type Photo = { attached: boolean; editable: boolean };
+const photoTypes = 'image/jpeg,image/png,image/webp';
 
 export function CounterPaymentPhoto({
   tenderId,
@@ -15,6 +16,8 @@ export function CounterPaymentPhoto({
   onSaved: () => void;
 }) {
   const inputId = useId();
+  const hintId = useId();
+  const camera = useRef<HTMLInputElement>(null);
   const query = '?tender=' + encodeURIComponent(tenderId);
   const path = '/api/pharmacy/payment-photo';
   const [photo, setPhoto] = useState<Photo | null>(null);
@@ -61,9 +64,14 @@ export function CounterPaymentPhoto({
       setPending(false);
     }
   }
+  function choosePhoto(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (file) void save(file);
+  }
   return (
     <details
-      className="basis-full space-y-2 text-sm print:hidden"
+      className="min-w-0 basis-full space-y-2 text-sm print:hidden"
       onToggle={(event) => {
         if (event.currentTarget.open) void load();
         else {
@@ -92,21 +100,41 @@ export function CounterPaymentPhoto({
           {photo.editable ? (
             <>
               <Label htmlFor={inputId}>{photo.attached ? 'Replace photo' : 'Add photo'}</Label>
-              <p>
+              <p id={hintId}>
                 Use a JPEG, PNG or WebP up to 10 MB. Cover card numbers and security codes first.
               </p>
-              <Input
-                id={inputId}
-                className="min-h-11"
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                disabled={pending}
-                onChange={(event) => {
-                  const file = event.currentTarget.files?.[0];
-                  event.currentTarget.value = '';
-                  if (file) void save(file);
-                }}
-              />
+              <div className="flex flex-wrap gap-2">
+                <Input
+                  id={inputId}
+                  className="min-h-11 grow basis-56"
+                  type="file"
+                  accept={photoTypes}
+                  aria-describedby={hintId}
+                  disabled={pending}
+                  onChange={choosePhoto}
+                />
+                <input
+                  hidden
+                  ref={camera}
+                  type="file"
+                  aria-label="Payment photo from rear camera"
+                  capture="environment"
+                  accept={photoTypes}
+                  disabled={pending}
+                  onChange={choosePhoto}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="touch"
+                  aria-label="Take photo with rear camera"
+                  aria-describedby={hintId}
+                  disabled={pending}
+                  onClick={() => camera.current?.click()}
+                >
+                  Take photo
+                </Button>
+              </div>
               {photo.attached && (
                 <Button
                   type="button"

@@ -2273,6 +2273,61 @@ function ScopedPharmacyCounterConsole({
     ]
   );
 
+  // React Query marks a read stale after 30 seconds but does not fetch on age alone.
+  // Keep the verified draft editable. Submission still checks the bill independently.
+  const checkingAgedBill =
+    paymentOpen &&
+    canSettlePayments &&
+    billState === 'ready' &&
+    sameVerifiedBill &&
+    cartQuery.isStale &&
+    !cartQuery.isFetching &&
+    !busy;
+  useEffect(() => {
+    if (!checkingAgedBill || !saleId) return;
+    const input = { branchId, saleId };
+    let live = true;
+    // A submit, a bill switch or a newer cache write supersedes this background read.
+    const stillCurrent = () =>
+      live &&
+      !tenderInFlight.current &&
+      !attemptRef.current &&
+      currentSaleId.current === saleId &&
+      utils.pharmacySales.counterCart.getData(input) === cart;
+    void utils.client.pharmacySales.counterCart
+      .query(input)
+      .then((verified) => {
+        if (!stillCurrent()) return;
+        if (!hasValidBill(verified, saleId)) {
+          setBalanceFailure(billScope);
+          return;
+        }
+        const contents = billContents(verified);
+        if (contents !== previousBill) {
+          setBalanceAnnouncement(
+            `This bill changed. New balance: Rs ${formatMinor(verified.totals.netMinor - verified.totals.tenderedMinor)}`
+          );
+          lastPayable.current = { scope: billScope, contents };
+        }
+        utils.pharmacySales.counterCart.setData(input, verified);
+      })
+      .catch(() => {
+        if (stillCurrent()) setBalanceFailure(billScope);
+      });
+    return () => {
+      live = false;
+    };
+  }, [
+    billScope,
+    branchId,
+    cart,
+    cartQuery.dataUpdatedAt,
+    checkingAgedBill,
+    previousBill,
+    saleId,
+    utils,
+  ]);
+
   // Verify a changed or initially stale snapshot once. Age alone never locks a verified bill.
   // Payment attempts retain their own outcome recovery path.
   useEffect(() => {
@@ -6325,7 +6380,13 @@ function ScopedPharmacyCounterConsole({
         title="Take payment"
         // Counter v2 (A2, C4): the sheet's name carries the bill total, as drawn.
         titleDetail={currentBill ? formatMinor(cart.totals.netMinor) : undefined}
-        eyebrow={`Bill · ${lineCount} ${lineCount === 1 ? 'line' : 'lines'}`}
+        eyebrow={
+          checkingAgedBill ? (
+            <span role="status">Checking the bill balance…</span>
+          ) : (
+            `Bill · ${lineCount} ${lineCount === 1 ? 'line' : 'lines'}`
+          )
+        }
         variant="wide"
         enabled={canSettlePayments}
         open={paymentOpen}

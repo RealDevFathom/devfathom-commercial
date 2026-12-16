@@ -138,3 +138,4 @@
 20261216110002_counter_pack_opening
 20261216110003_counter_payment_photos
 20261216110004_counter_manual_slip_pair
+20261216110005_counter_manual_card_reference

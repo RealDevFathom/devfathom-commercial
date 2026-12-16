@@ -888,7 +888,19 @@ async function hydrateCounterRows(
         };
       }
       let lotBlockedBy: BlockReason | null = null;
-      for (const balance of balancesByLot.get(lot.id) ?? []) {
+      for (const stock of balancesByLot.get(lot.id) ?? []) {
+        // A catalogue change can leave loose units in an earlier lot. Price the first
+        // sellable sealed pack, and use the same capped quantity for labels and previews.
+        const balance = medicine.wholePackOnly
+          ? {
+              ...stock,
+              onHandUnits: saleLineServableUnits('WHOLE_PACKS', {
+                unitsPerPack: lot.unitsPerPack,
+                sealedPacks: stock.sealedPacks,
+                availableUnits: stock.onHandUnits,
+              }),
+            }
+          : stock;
         const candidate = candidateFrom(scope, lot, balance);
         const reason = blockReasonFor(candidate, scope_);
         if (reason !== null) {
