@@ -12,6 +12,12 @@ describe('readCounterCart split tender rows (#722)', () => {
       tenders: [
         { id: 'cash-a', type: 'CASH', amountMinor: 60000, actorId: 'private-actor' },
         { id: 'credit-a', type: 'CREDIT', amountMinor: 40000, providerRef: 'private-ref' },
+        {
+          id: 'bank-a',
+          type: 'BANK_TRANSFER',
+          amountMinor: 25000,
+          paymentPhoto: { id: 'private-photo' },
+        },
       ],
     });
     const cart = await readCounterCart(
@@ -23,15 +29,20 @@ describe('readCounterCart split tender rows (#722)', () => {
       expect.objectContaining({
         where: { id: 'sale-a', organizationId: 'org-a', branchId: 'branch-a' },
         include: expect.objectContaining({
-          tenders: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
+          tenders: {
+            include: { paymentPhoto: { select: { id: true } } },
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          },
         }),
       })
     );
-    expect(cart.tenders).toEqual([
+    expect(cart.tenders).toStrictEqual([
       { tenderId: 'cash-a', type: 'CASH', amountMinor: 60000 },
       { tenderId: 'credit-a', type: 'CREDIT', amountMinor: 40000 },
+      { tenderId: 'bank-a', type: 'BANK_TRANSFER', amountMinor: 25000 },
     ]);
-    expect(cart.totals.tenderedMinor).toBe(100000);
+    expect(JSON.stringify(cart)).not.toMatch(/private-(actor|ref|photo)/);
+    expect(cart.totals.tenderedMinor).toBe(125000);
   });
 });
 

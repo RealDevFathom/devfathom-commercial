@@ -9,10 +9,9 @@
  * it would outlive the support session. Those procedures carry `.meta(refuseSupportSession)`
  * and the central rule in `src/server/trpc.ts` refuses them.
  *
- * May: reading, and fixing the data a ticket is about. The one read a support session may
- * not do is a member's connected mailbox: those queries are listed in
- * `SUPPORT_MAY_NOT_QUERIES`, and the test fails when a query is under the rule without being
- * listed there, or listed without being under the rule.
+ * Support sessions can generally read and fix the data a ticket is about. The central
+ * rule blocks access to connected mailboxes and offline receipt refusals. The test
+ * checks that `SUPPORT_MAY_NOT_QUERIES` matches the queries the rule refuses.
  */
 
 /** Refused by the central rule. Keys are paths; `standalone:` marks a router outside `appRouter`. */
@@ -190,10 +189,7 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{
   },
 ];
 
-/**
- * Queries refused by the central rule. Reading is otherwise open to a support session; a
- * query is listed here only when the read itself would hand over lasting access.
- */
+/** Queries refused by the central rule, with the reason each read is restricted. */
 export const SUPPORT_MAY_NOT_QUERIES: ReadonlyArray<{
   reason: string;
   queries: readonly string[];
@@ -202,6 +198,11 @@ export const SUPPORT_MAY_NOT_QUERIES: ReadonlyArray<{
     reason:
       'A member\u2019s connected mailbox. It receives password reset links and invitations, so reading it is a way to take the account over. A support session cannot list the mailboxes, list the messages or open one.',
     queries: ['email.listMailboxes', 'email.listMessages', 'email.getMessage'],
+  },
+  {
+    reason:
+      'Offline receipt refusals include receipt numbers, device identifiers and reasons for refusal. Branch supervisors review these records outside support sessions.',
+    queries: ['pharmacyOffline.refusedReceipts'],
   },
 ];
 
