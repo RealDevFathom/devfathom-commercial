@@ -290,6 +290,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
     } = form;
     const [totp, setTotp] = useState('');
     const [statementPending, setStatementPending] = useState(false);
+    const [statementFailedFor, setStatementFailedFor] = useState<string | null>(null);
     const [khataReload, setKhataReload] = useState(0);
     const [signupName, setSignupName] = useState('');
     const [signupPhone, setSignupPhone] = useState('');
@@ -471,26 +472,36 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
       amountMinor !== null &&
       account.balanceMinor + amountMinor > account.creditLimitMinor
     );
-    function clearPayerSearch() {
+    // Approval and consent belong to one payer, including when a search is broadened.
+    function clearPayerChoice() {
+      setStatementFailedFor(null);
       setCustomers([]);
       setCustomerChoice('');
-      setAccountSearch('');
-      setSignupName('');
-      setSignupPhone('');
+      setAccountId('');
       setSignupConsent(false);
       setNeedsConsent(false);
       setOwnerOverride(false);
-    }
-    // The sheet stays mounted when a different payer is linked. Approval belongs to one payer.
-    const resetPayerDraft = useEffectEvent(() => {
-      clearPayerSearch();
-      setAccountId('');
       setOverrideReason('');
       setApprovalMethod('PIN');
       setPassword('');
       setTotp('');
       form.reset();
-    });
+    }
+    function clearPayerSearch() {
+      clearPayerChoice();
+      setAccountSearch('');
+      setSignupName('');
+      setSignupPhone('');
+    }
+    function startPayerSearch(query: string) {
+      clearPayerChoice();
+      setKhataLoading(Boolean(loadKhataAccounts));
+      setAccountSearch(query);
+      setAccounts([]);
+      setLinkError('');
+      setSignupError('');
+    }
+    const resetPayerDraft = useEffectEvent(clearPayerSearch);
     useEffect(() => {
       resetPayerDraft();
     }, [khataCustomerId, walkIn]);
@@ -606,6 +617,31 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
       }
     }
     const consentCustomer = needsConsent ? customer : undefined;
+    // Offer a broader search only on a completed miss for a full Pakistani mobile.
+    const retryByLastFour =
+      loadKhataAccounts &&
+      editable &&
+      !blocked &&
+      !queued &&
+      !checkingOutcome &&
+      !linkPending &&
+      !signupPending &&
+      !customers.length &&
+      /^(?:0|(?:00|\+)?92)?3\d{9}$/.test(term.replace(/[\s()-]/g, '')) ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="touch"
+          className="flex h-auto min-h-11 whitespace-normal"
+          onClick={() => {
+            // Keep the full signup phone until the cashier edits the search again.
+            startPayerSearch(customerTerm.slice(-4));
+            accountField.current?.focus();
+          }}
+        >
+          Search by last 4 digits
+        </Button>
+      ) : null;
     const linkedPayer =
       linkedCustomer && linkedCustomer.id === khataCustomerId
         ? linkedCustomer.payer
@@ -1468,17 +1504,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                   loading: khataLoading,
                   placeholder: walkIn ? 'Name or last phone digits' : 'Search by name or phone',
                   onChange: (term) => {
-                    setKhataLoading(Boolean(loadKhataAccounts));
-                    setAccountSearch(term);
-                    setAccountId('');
-                    setAccounts([]);
-                    setCustomers([]);
-                    setCustomerChoice('');
-                    setNeedsConsent(false);
-                    setLinkError('');
-                    setSignupError('');
-                    setOwnerOverride(false);
-                    setSignupConsent(false);
+                    startPayerSearch(term);
                     const phone = /^[+\d\s()-]+$/.test(term);
                     setSignupName(phone ? '' : term);
                     // Search accepts parentheses. Carry the same digits into the stricter signup field.
@@ -1496,9 +1522,9 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                     setSignupConsent(false);
                     setLinkError('');
                   } else {
+                    clearPayerChoice();
                     setAccountId(event.target.value);
                   }
-                  setOwnerOverride(false);
                 }}
               >
                 <option value="">Choose family account</option>
@@ -1561,6 +1587,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                           : walkIn
                             ? 'Search for an existing customer above or sign up a new customer below.'
                             : 'No Khata account on this bill. Sign the customer up to open one.'}
+                      {retryByLastFour}
                       {term && !consentCustomer && (
                         <Button
                           type="button"
@@ -1642,7 +1669,10 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                     </Button>
                   </div>
                 ) : (
-                  <p>Link a customer with an active family account before using Khata.</p>
+                  <>
+                    <p>Link a customer with an active family account before using Khata.</p>
+                    {retryByLastFour}
+                  </>
                 )
               ) : null}
               {account ? (
@@ -1807,6 +1837,11 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                   ) : null}
                 </>
               ) : null}
+              {account && statementFailedFor === account.id ? (
+                <p role="alert" className="text-sm text-destructive">
+                  Statement unavailable. Allow pop-ups and retry after refreshing the bill.
+                </p>
+              ) : null}
               <Button
                 type="button"
                 variant="outline"
@@ -1817,13 +1852,12 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                 onClick={async () => {
                   if (!account || !printKhataStatement) return;
                   setStatementPending(true);
+                  // A late print must never clear or replace a subsequent lookup denial.
+                  setStatementFailedFor(null);
                   try {
                     await printKhataStatement(account.id);
-                    setKhataError('');
                   } catch {
-                    setKhataError(
-                      'Statement unavailable. Allow pop-ups and retry after refreshing the bill.'
-                    );
+                    setStatementFailedFor(account.id);
                   } finally {
                     setStatementPending(false);
                   }
