@@ -4,7 +4,7 @@
 
 **Seed inventory at 2026-12-16T16:03:58+05:00** · [develop](https://github.com/RealDevFathom/devfathom-commercial/commit/0ce49cc1e4ca1408e268a50919cb6933f62a3278) `0ce49cc1e4ca1408e268a50919cb6933f62a3278` · 45 open issues and 33 open PRs mapped once to 39 workstreams. This is a dated snapshot. No Dot Cloud task is claimed by this seed. Reconcile active workers and all pages of GitHub results before first dispatch.
 
-**Next checkpoint** · On initialization, then on each event and at least every 10 minutes while active. Append the actual time and next check in the change ledger. Use PKT ISO 8601 with `+05:00`.
+**Next checkpoint** · Startup checked 2026-12-16T16:18:50+05:00; next on task admission or a new result.
 
 Dot alone maintains `DOT-STATUS.md` at the repository root on `coordination/dot-status`. Preserve user edits and prior claims. Never merge this branch or use it as a product base. Read back each claim before dispatch. Workers return evidence to Dot. Keep all current state in the register. The briefs define ownership. Logs record past events only.
 
@@ -25,9 +25,9 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 
 | ID | Scope | Status | Effort | Owner | Cloud task | Progress / next action | Tested SHA | Landed SHA | Evidence | Updated PKT |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [A01](#a01) | Typecheck cost | READY | xhigh | Dot | — | Test Projects inference once | — | — | — | 2026-12-16T16:03:58+05:00 |
-| [A02](#a02) | Medicines timing | READY | xhigh | Dot | — | Measure combined page impact | — | — | — | 2026-12-16T16:03:58+05:00 |
-| [A03](#a03) | Actions upgrades | REVIEW | high | Dot | — | Inspect both action changes | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [A01](#a01) | Typecheck cost | CLAIMED | xhigh | Dot | — | Exclusive Cloud claim; awaiting verified admission | — | — | — | 2026-12-16T16:18:50+05:00 |
+| [A02](#a02) | Medicines timing | CLAIMED | xhigh | Dot | — | Exclusive Cloud claim; awaiting verified admission | — | — | — | 2026-12-16T16:18:50+05:00 |
+| [A03](#a03) | Actions upgrades | CLAIMED | high | Dot | — | Exclusive Cloud claim; awaiting verified admission | — | — | — | 2026-12-16T16:18:50+05:00 |
 | [C01](#c01) | Counter and Journey 3 | RESERVED | max | Existing lead | — | Lead owns remaining failures | [`1d405f8a7b`](https://github.com/RealDevFathom/devfathom-commercial/commit/1d405f8a7b989dcb83fb5e3f0436a05c99c728ad) | — | [Partial](#test-log) | 2026-12-16T16:09:02+05:00 |
 | [A04](#a04) | Agency and ops guides | BLOCKED | medium | Dot | — | Await CTO decision on both | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [A05](#a05) | Shared Select | BLOCKED | high | Dot | — | Await owner feedback | — | — | — | 2026-12-16T16:03:58+05:00 |
@@ -536,3 +536,15 @@ Append decisions, scope changes and observed progress. Include the reviewer, can
 | YYYY-MM-DDThh:mm:ss+05:00 | <ID> | <actor> | <delta or decision> | <link, SHA, risk> | <owner and due time> |
 
 **Source note** · The seed combines the dated DevFathom integration report, its issue inventory and `disposition.json` notes with `lastcheck.json` and `latestopen.json` from 16 December 2026, the newer GitHub read and the separate C01 lead results. Treat older evidence as historical. The confirmed C01 decisions supersede earlier open questions. Workers need only the relevant brief, current repository evidence and approved inputs.
+
+
+### Cloud claims at 2026-12-16T16:18:50+05:00
+
+- A01/experiment/0ce49cc1e4ca1408e268a50919cb6933f62a3278/0ce49cc1e4ca1408e268a50919cb6933f62a3278/projects-result-types · Dot coordinates; Astra 6.3 xhigh. Scratch only, Projects router and temporary probes; no remote writes.
+- A02/measurement/0ce49cc1e4ca1408e268a50919cb6933f62a3278/e3b447729093069e28222afeef83c73921e1256a/medicines-paired-timing · Dot coordinates; Astra 6.3 xhigh. Synthetic Medicines browser measurements only; isolated scratch, no Counter or remote writes.
+- A03/review/0ce49cc1e4ca1408e268a50919cb6933f62a3278/4bc6787cf2c441d8135a6cce959224c8034c0918/actions-pin-review · Dot coordinates; Astra 6.3 high. Read-only two affected workflows; no execution, edits or approval.
+
+### Live reconciliation at 2026-12-16T16:18:50+05:00
+
+- Develop 0ce49cc1e4ca1408e268a50919cb6933f62a3278. GitHub returned 45 open issues and 33 open PRs. No equivalent result for these exact three scopes found in recent visible Cloud history or the issue/PR records checked; workers must check once more before writing or measuring.
+- C01 remains reserved. PR #2392 head `eec48284d290a843efa9e9a18432c295d95141fc`; existing lead remains active. No Counter assignment or independent retest. PR #2935 has two workflow paths; its exact head returned no workflow runs in the check queried. Missing runs are not passing checks.
