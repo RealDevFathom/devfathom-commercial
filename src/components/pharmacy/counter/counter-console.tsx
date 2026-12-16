@@ -37,6 +37,7 @@ import { useEntitlements } from '@/components/entitlements-provider';
 import { evaluateSessionUser } from '@/lib/auth/session-state';
 import { isModuleGranted } from '@/lib/module-catalog';
 import {
+  clearAcceptedLegacyCard,
   clearTenderAttempt,
   freshTenderKey,
   persistTenderAttempt,
@@ -955,6 +956,7 @@ function ScopedPharmacyCounterConsole({
   const [storageError, setStorageError] = useState(false);
   const [attempt, setAttempt] = useState<TenderAttempt | null>(null);
   const attemptRef = useRef<TenderAttempt | null>(null);
+  const acceptedLegacyCard = useRef<TenderAttempt | null>(null);
   const [restoredAttempt, setRestoredAttempt] = useState<TenderAttempt | null>(null);
   const [checkingOutcome, setCheckingOutcome] = useState(false);
   const outcomeInFlight = useRef(false);
@@ -2208,7 +2210,12 @@ function ScopedPharmacyCounterConsole({
         }
         if (attemptRef.current && (resolution === 'accepted' || resolution === 'rejected')) {
           try {
-            clearTenderAttempt(attemptRef.current);
+            if (attemptRef.current.legacyProof) {
+              if (resolution !== 'accepted' || acceptedLegacyCard.current !== attemptRef.current)
+                return false;
+              await clearAcceptedLegacyCard(attemptRef.current);
+              acceptedLegacyCard.current = null;
+            } else clearTenderAttempt(attemptRef.current);
             attemptRef.current = null;
             setAttempt(null);
             setStorageError(false);
@@ -3924,7 +3931,11 @@ function ScopedPharmacyCounterConsole({
     try {
       // Use the actual typed read procedure, bypassing query-cache replay. The
       // original device, full Date, optional cash and key are never regenerated.
-      const result = await utils.client.pharmacySales.tenderOutcome.query(original.input);
+      const proof = original.legacyProof && (await original.legacyProof);
+      if (original.legacyProof && !proof) throw new Error(TENDER_STORAGE_MESSAGE);
+      const result = await utils.client.pharmacySales.tenderOutcome.query(
+        proof ? { ...original.input, type: 'CARD', ...proof } : original.input
+      );
       if (
         result.status === 'ACCEPTED' &&
         result.replayUnsafe === true &&
@@ -3943,6 +3954,7 @@ function ScopedPharmacyCounterConsole({
         };
         setTenderOutcome(outcome);
         setTenderReadRequired(true);
+        if (proof) acceptedLegacyCard.current = original;
         // This acknowledgement is historical; only fresh bill/receipt reads
         // may establish today's balance and unlock the next payment.
         await refreshTenderBill('accepted');
@@ -3988,6 +4000,7 @@ function ScopedPharmacyCounterConsole({
       };
       if (
         !original ||
+        original.legacyProof ||
         !branchAuthorized ||
         original.input.saleId !== saleId ||
         tenderInFlight.current ||
@@ -6460,7 +6473,7 @@ function ScopedPharmacyCounterConsole({
           onCheckOutcome={
             attempt && tenderOutcome?.status === 'unknown' ? checkPaymentOutcome : undefined
           }
-          onDiscardAttempt={discardPaymentAttempt}
+          onDiscardAttempt={attempt?.legacyProof ? undefined : discardPaymentAttempt}
           loadDiscardApprovers={loadDiscardApprovers}
           balanceAnnouncement={balanceAnnouncement}
           error={

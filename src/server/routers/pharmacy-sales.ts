@@ -417,11 +417,26 @@ const tenderInput = z
     path: ['providerRef'],
     message: 'Invalid payment reference.',
   });
-// The outcome and write have the same public type. Only a write takes an anonymous code.
+// Only a write takes an anonymous code.
 const tenderReadInput = tenderInput.refine(
   (input) => !input.overLimitApproval || 'staffProfileId' in input.overLimitApproval,
   { message: 'Approval codes are only accepted when taking payment.' }
 );
+// Only the read accepts this proof. Keep the original command's field order for hashing.
+const legacyCardOutcome = z.strictObject({
+  branchId,
+  saleId: z.string().min(1).max(128),
+  deviceId: z.string().min(1).max(128),
+  businessDate: z.date(),
+  type: z.literal('CARD'),
+  amountMinor: z.number().int().positive(),
+  idempotencyKey: z.string().trim().min(1).max(160),
+  legacyCardDigest: z.string().regex(/^[a-f0-9]{64}$/),
+  slipDigest: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
+});
 const saleUnit = z.enum(['PACK', 'STRIP', 'UNIT']);
 const demandReason = z.enum([
   'STOCKOUT',
@@ -2847,22 +2862,30 @@ export const pharmacySalesRouter = router({
         fail(error);
       }
     }),
-  tenderOutcome: protectedProcedure.input(tenderReadInput).query(async ({ ctx, input }) => {
-    if (
-      isManualTender(input.type) ||
-      input.approvalCode !== undefined ||
-      input.buyerName !== undefined
-    )
-      annotateAudit(ctx, { skipInput: true });
-    const scope =
-      input.type === 'KHATA' || input.type === 'CREDIT' || input.familyAccountId
-        ? await khataScope(ctx, input.branchId, 'read')
-        : // DEV-713: a card outcome needs the same counter access as the card write.
-          isManualTender(input.type) || input.type === 'CARD'
-          ? await requireCounterReceiptAccess(ctx, input.branchId, true)
-          : await assignedBranchScope(ctx, input.branchId);
-    return readPharmacyTenderOutcome(ctx.db, scope, ledgerTender(input));
-  }),
+  tenderOutcome: protectedProcedure
+    .input(z.union([tenderReadInput, legacyCardOutcome]))
+    .query(async ({ ctx, input }) => {
+      if ('legacyCardDigest' in input) {
+        annotateAudit(ctx, { skipInput: true });
+        const scope = await requireCounterReceiptAccess(ctx, input.branchId, true);
+        const { legacyCardDigest, slipDigest, ...card } = input;
+        return readPharmacyTenderOutcome(ctx.db, scope, card, { legacyCardDigest, slipDigest });
+      }
+      if (
+        isManualTender(input.type) ||
+        input.approvalCode !== undefined ||
+        input.buyerName !== undefined
+      )
+        annotateAudit(ctx, { skipInput: true });
+      const scope =
+        input.type === 'KHATA' || input.type === 'CREDIT' || input.familyAccountId
+          ? await khataScope(ctx, input.branchId, 'read')
+          : // DEV-713: a card outcome needs the same counter access as the card write.
+            isManualTender(input.type) || input.type === 'CARD'
+            ? await requireCounterReceiptAccess(ctx, input.branchId, true)
+            : await assignedBranchScope(ctx, input.branchId);
+      return readPharmacyTenderOutcome(ctx.db, scope, ledgerTender(input));
+    }),
   /**
    * DEV-712: who can approve discarding a payment attempt whose outcome is unknown: other
    * active managers or owners with a live counter PIN or, when there is nobody else (solo

@@ -7,12 +7,14 @@ import {
   MANUAL_CARD_APPROVAL_CODE,
   BANK_TRANSFER_REFERENCE_MAX_LENGTH,
   hasValidTenderProviderReference,
+  legacyCardSlip,
   optionalCardCaptureSchema,
   manualCardCaptureSchema,
   manualTenderCaptureSchema,
 } from '@/lib/pharmacy/manual-payments';
 
-export type TenderAttemptInput = inferRouterInputs<AppRouter>['pharmacySales']['tenderOutcome'];
+export type TenderAttemptInput = inferRouterInputs<AppRouter>['pharmacySales']['tender'];
+type LegacyProof = { legacyCardDigest: string; slipDigest?: string };
 export type TenderAttemptScope = { organizationId: string; accountId: string; branchId: string };
 export type TenderDraft = { amount: string; cashReceived: string };
 export type TenderAttempt = {
@@ -20,6 +22,8 @@ export type TenderAttempt = {
   scope: TenderAttemptScope;
   input: TenderAttemptInput;
   draft: TenderDraft;
+  /** In memory only. A historic card may be checked, never submitted or discarded. */
+  legacyProof?: Promise<LegacyProof | null>;
 };
 
 const id = z.string().trim().min(1).max(128);
@@ -62,11 +66,7 @@ const storedSchema = z
         approvalCode: z.string().regex(MANUAL_CARD_APPROVAL_CODE).optional(),
         buyerName: z.string().trim().min(1).max(200).optional(),
       })
-      .strict()
-      .refine(hasValidTenderProviderReference, {
-        path: ['providerRef'],
-        message: 'Invalid payment reference.',
-      }),
+      .strict(),
     draft: z.object({ amount: amountText, cashReceived: amountText }).strict(),
   })
   .strict();
@@ -100,10 +100,19 @@ function textMinor(value: string): number | null {
   return Number(major) * 100 + Number(fraction.padEnd(2, '0'));
 }
 
-function decode(raw: string, scope: TenderAttemptScope): TenderAttempt {
+async function digest(input: unknown) {
+  const bytes = new TextEncoder().encode(JSON.stringify(input));
+  const result = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(result), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function decode(raw: string, scope: TenderAttemptScope, recovering = false): TenderAttempt {
   if (raw.length > 4096) throw new Error(TENDER_STORAGE_MESSAGE);
   const stored = storedSchema.parse(JSON.parse(raw));
   const input = stored.input;
+  const legacy =
+    recovering && input.type === 'CARD' && legacyCardSlip(input.providerRef, input.approvalCode);
+  if (!legacy && !hasValidTenderProviderReference(input)) throw new Error(TENDER_STORAGE_MESSAGE);
   if (stored.version === 2 && input.type !== 'CARD') throw new Error(TENDER_STORAGE_MESSAGE);
   const date = new Date(input.businessDate);
   if (isManualTender(input.type)) {
@@ -121,10 +130,11 @@ function decode(raw: string, scope: TenderAttemptScope): TenderAttempt {
       stored.version === 1 && (input.providerRef !== undefined || input.approvalCode !== undefined)
         ? manualCardCaptureSchema
         : optionalCardCaptureSchema;
-    schema.parse({
-      providerRef: input.providerRef,
-      approvalCode: input.approvalCode,
-    });
+    if (!legacy)
+      schema.parse({
+        providerRef: input.providerRef,
+        approvalCode: input.approvalCode,
+      });
   } else if (input.type === 'BANK_TRANSFER') {
     // Old uncertain transfers without references still need outcome recovery.
     if (
@@ -160,6 +170,31 @@ function decode(raw: string, scope: TenderAttemptScope): TenderAttempt {
   ) {
     throw new Error(TENDER_STORAGE_MESSAGE);
   }
+  if (legacy) {
+    // The storage schema preserves the router's original field order. Never put the old
+    // reference, approval or buyer in a draft, URL or result returned to the counter.
+    const { buyerName, ...slip } = input;
+    const { branchId, saleId, deviceId, amountMinor, idempotencyKey } = input;
+    const legacyProof = Promise.all([digest(input), buyerName ? digest(slip) : undefined])
+      .then(([legacyCardDigest, slipDigest]) => ({
+        legacyCardDigest,
+        ...(slipDigest && { slipDigest }),
+      }))
+      .catch(() => null);
+    return {
+      ...stored,
+      input: {
+        branchId,
+        saleId,
+        deviceId,
+        businessDate: date,
+        type: 'CARD',
+        amountMinor,
+        idempotencyKey,
+      },
+      legacyProof,
+    };
+  }
   return { ...stored, input: { ...input, businessDate: date } };
 }
 
@@ -170,7 +205,9 @@ export function readTenderAttempt(scope: TenderAttemptScope): TenderAttemptRead 
   try {
     // Read exactly the authenticated scope's key; never enumerate other accounts.
     const raw = window.localStorage.getItem(tenderAttemptStorageKey(scope));
-    return raw === null ? { status: 'empty' } : { status: 'pending', attempt: decode(raw, scope) };
+    return raw === null
+      ? { status: 'empty' }
+      : { status: 'pending', attempt: decode(raw, scope, true) };
   } catch {
     return { status: 'blocked' };
   }
@@ -197,11 +234,30 @@ export function freshTenderKey(key: string, discarded: ReadonlySet<string>): str
 
 /** Only call after server acceptance or a proven transactional rejection. */
 export function clearTenderAttempt(attempt: TenderAttempt): void {
+  if (attempt.legacyProof) throw new Error(TENDER_STORAGE_MESSAGE);
   const key = tenderAttemptStorageKey(attempt.scope);
   const raw = window.localStorage.getItem(key);
   if (raw !== null && JSON.stringify(decode(raw, attempt.scope)) !== JSON.stringify(attempt)) {
     throw new Error(TENDER_STORAGE_MESSAGE);
   }
+  window.localStorage.removeItem(key);
+  if (window.localStorage.getItem(key) !== null) throw new Error(TENDER_STORAGE_MESSAGE);
+}
+
+/** Clear only the exact legacy card that an authenticated outcome read confirmed. */
+export async function clearAcceptedLegacyCard(attempt: TenderAttempt) {
+  const key = tenderAttemptStorageKey(attempt.scope);
+  const raw = window.localStorage.getItem(key);
+  if (!raw) throw new Error(TENDER_STORAGE_MESSAGE);
+  const current = decode(raw, attempt.scope, true);
+  const proof = await attempt.legacyProof;
+  if (
+    !proof ||
+    proof.legacyCardDigest !== (await current.legacyProof)?.legacyCardDigest ||
+    JSON.stringify(attempt) !== JSON.stringify(current) ||
+    window.localStorage.getItem(key) !== raw
+  )
+    throw new Error(TENDER_STORAGE_MESSAGE);
   window.localStorage.removeItem(key);
   if (window.localStorage.getItem(key) !== null) throw new Error(TENDER_STORAGE_MESSAGE);
 }

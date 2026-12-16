@@ -97,6 +97,18 @@ export const MANUAL_CARD_PROVIDER = 'MANUAL_TERMINAL';
 export const MANUAL_CARD_REFERENCE = /^(?!.*\d{13})[A-Za-z0-9]{4,24}$/;
 /** The approval code printed on the terminal slip. */
 export const MANUAL_CARD_APPROVAL_CODE = /^[A-Za-z0-9]{2,12}$/;
+/** Only for reading old paired slips. Purely numeric card numbers were never valid. */
+export function legacyCardSlip(
+  reference: string | null | undefined,
+  approval: string | null | undefined
+) {
+  return Boolean(
+    reference &&
+    /^(?=.*[A-Za-z])(?=.*\d{13})[A-Za-z0-9]{14,24}$/.test(reference) &&
+    approval &&
+    MANUAL_CARD_APPROVAL_CODE.test(approval)
+  );
+}
 export const manualCardCaptureSchema = z
   .object({
     providerRef: z.string().trim().regex(MANUAL_CARD_REFERENCE),
@@ -191,7 +203,8 @@ export function paymentDetailLabel(tender: {
       : 'Reference unavailable';
     return [reference, photo].filter(Boolean).join(' · ');
   }
-  if (tender.type === 'CARD' && tender.provider === MANUAL_CARD_PROVIDER)
+  if (tender.type === 'CARD' && tender.provider === MANUAL_CARD_PROVIDER) {
+    if (legacyCardSlip(tender.providerRef, tender.approvalCode)) return photo ?? 'No slip details';
     return (
       [
         tender.providerRef &&
@@ -207,6 +220,7 @@ export function paymentDetailLabel(tender: {
         .filter(Boolean)
         .join(' · ') || 'No slip details'
     );
+  }
   return null;
 }
 

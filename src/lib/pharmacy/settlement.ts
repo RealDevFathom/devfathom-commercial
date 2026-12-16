@@ -40,6 +40,7 @@ import {
   type ManualTenderType,
   aggregateTenderTotals,
   MANUAL_CARD_PROVIDER,
+  legacyCardSlip,
   manualCardCaptureSchema,
   optionalCardCaptureSchema,
   optionalTransferCaptureSchema,
@@ -279,7 +280,8 @@ export type PharmacyTenderOutcome =
 export async function readPharmacyTenderOutcome(
   db: ScopedDb,
   scope: LedgerScope,
-  input: Omit<Parameters<typeof applyPharmacyTender>[2], 'adapter'>
+  input: Omit<Parameters<typeof applyPharmacyTender>[2], 'adapter'>,
+  legacy?: { legacyCardDigest: string; slipDigest?: string }
 ): Promise<PharmacyTenderOutcome> {
   const unknown = { status: 'UNKNOWN', replayUnsafe: true } as const;
   try {
@@ -320,7 +322,7 @@ export async function readPharmacyTenderOutcome(
       prior.deviceId !== input.deviceId ||
       prior.key !== input.idempotencyKey ||
       prior.commandType !== 'tender' ||
-      prior.payloadHash !== hash(input)
+      prior.payloadHash !== (legacy?.legacyCardDigest ?? hash(input))
     )
       return unknown;
 
@@ -372,6 +374,22 @@ export async function readPharmacyTenderOutcome(
         (cashReceivedMinor === null ? null : cashReceivedMinor - input.amountMinor)
     )
       return unknown;
+
+    if (legacy) {
+      // Match both the original command and the terminal evidence on its posted tender.
+      // The latter digest excludes an optional buyer name, which is not stored on a tender.
+      if (
+        input.type !== 'CARD' ||
+        tender.provider !== MANUAL_CARD_PROVIDER ||
+        !tender.confirmedById ||
+        tender.confirmedById !== scope.actorId ||
+        !legacyCardSlip(tender.providerRef, tender.approvalCode) ||
+        hash({ ...input, providerRef: tender.providerRef, approvalCode: tender.approvalCode }) !==
+          (legacy.slipDigest ?? legacy.legacyCardDigest)
+      )
+        return unknown;
+      return { status: 'ACCEPTED', replayUnsafe: true, result };
+    }
 
     if (
       isManualTender(input.type) &&

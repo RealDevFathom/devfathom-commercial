@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -1998,6 +1999,61 @@ function savedAttempt(): TenderAttempt {
 }
 
 describe('PharmacyCounterConsole durable tender recovery', () => {
+  it.each(['accepted', 'unknown', 'replaced', 'refresh failed'])(
+    'keeps a legacy card slip private and clears only the verified payment (%s)',
+    async (outcome) => {
+      const attempt = savedAttempt();
+      delete attempt.input.cashReceivedMinor;
+      attempt.draft.cashReceived = '';
+      const identity = { ...attempt.input, type: 'CARD' as const };
+      const slip = { ...identity, providerRef: 'R1234567890123', approvalCode: 'OK42' };
+      attempt.input = { ...slip, buyerName: 'Buyer' };
+      expect(() => persistTenderAttempt(attempt)).toThrow();
+      const key = tenderAttemptStorageKey(scope);
+      const raw = JSON.stringify(attempt);
+      window.localStorage.setItem(key, raw);
+      const restored = readTenderAttempt(scope);
+      expect(restored).toMatchObject({ status: 'pending' });
+      expect(JSON.stringify(restored)).not.toMatch(/R1234567890123|OK42|Buyer/);
+      const changed = raw.replace('OK42', 'OK43');
+      if (outcome !== 'unknown')
+        mocks.outcomeQuery.mockImplementation(async () => {
+          if (outcome === 'replaced') window.localStorage.setItem(key, changed);
+          return { status: 'ACCEPTED', replayUnsafe: true, result: accepted(12450) };
+        });
+      if (outcome === 'refresh failed') mocks.refetch.mockRejectedValueOnce(new Error('offline'));
+      renderPayment(<PharmacyCounterConsole />);
+      expect(document.body.innerHTML).not.toMatch(/R1234567890123|OK42/);
+      expect(screen.queryByText(/Supervisor: discard this attempt/)).toBeNull();
+      expect(mocks.outcomeQuery).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Check payment outcome' }));
+      const hash = (input: unknown) =>
+        createHash('sha256').update(JSON.stringify(input)).digest('hex');
+      await waitFor(() =>
+        expect(mocks.outcomeQuery).toHaveBeenCalledExactlyOnceWith({
+          ...identity,
+          legacyCardDigest: hash(attempt.input),
+          slipDigest: hash(slip),
+        })
+      );
+      if (outcome === 'accepted') {
+        await waitFor(() => expect(window.localStorage.getItem(key)).toBeNull());
+      } else {
+        await screen.findByText(
+          outcome === 'unknown'
+            ? /still unconfirmed/
+            : outcome === 'replaced'
+              ? /Payment recovery storage is unavailable/
+              : /bill refresh is incomplete/
+        );
+        expect(window.localStorage.getItem(key)).toBe(outcome === 'replaced' ? changed : raw);
+        expect(screen.getByRole('button', { name: 'Take payment', hidden: true })).toBeDisabled();
+      }
+      expect(mocks.mutations.tender).not.toHaveBeenCalled();
+      expect(mocks.discardAttempt).not.toHaveBeenCalled();
+    }
+  );
+
   it('recovers the saved cash change after settlement when Amount was blank and the receipt read fails', async () => {
     mocks.queries.counterCart!.data = cart({
       totals: { grossMinor: 5000, discountMinor: 0, netMinor: 5000, tenderedMinor: 0 },
