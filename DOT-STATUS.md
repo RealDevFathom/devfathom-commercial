@@ -25,7 +25,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 
 | ID | Scope | Status | Effort | Owner | Cloud task | Progress / next action | Tested SHA | Landed SHA | Evidence | Updated PKT |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [A01](#a01) | Typecheck cost | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b2273af-f8d4-83ee-9332-3c2672f95085) | Exact assignment admitted; awaiting new evidence | — | — | — | 2026-12-16T16:19:37+05:00 |
+| [A01](#a01) | Typecheck cost | DONE | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b2273af-f8d4-83ee-9332-3c2672f95085) | Experiment complete; reject patch. #2242 remains open. Next candidate: isolate compiler-input growth since the last passing budget, as a separate bounded claim. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` baseline; candidate tree `36c74c7ae84be1a39e7950800d9e1b3bdd5b08f6` | — | [Measurement receipt](https://chatgpt.com/c/6b2273af-f8d4-83ee-9332-3c2672f95085) | 2026-12-16T16:52:53+05:00 |
 | [A02](#a02) | Medicines timing | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b2273af-b080-83ee-bd31-eff06319608b) | Exact assignment admitted; awaiting new evidence | — | — | — | 2026-12-16T16:19:37+05:00 |
 | [A03](#a03) | Actions upgrades | BLOCKED | high | Dot; repository owner for QA path | [Cloud task](https://chatgpt.com/c/6b2273af-cf44-83e8-9cc2-713e7a7510ab) | Read-only review complete; hold PR #2935 for approved non-deploy QA evidence. Both workflows disabled; no gate results. | `4bc6787cf2c441d8135a6cce959224c8034c0918` (static only) | — | [Review receipt](https://chatgpt.com/c/6b2273af-cf44-83e8-9cc2-713e7a7510ab) | 2026-12-16T16:28:48+05:00 |
 | [C01](#c01) | Counter and Journey 3 | RESERVED | max | Existing lead | — | Lead owns remaining failures | [`1d405f8a7b`](https://github.com/RealDevFathom/devfathom-commercial/commit/1d405f8a7b989dcb83fb5e3f0436a05c99c728ad) | — | [Partial](#test-log) | 2026-12-16T16:09:02+05:00 |
@@ -515,7 +515,11 @@ Append a claim before dispatch and a receipt when confirmed. Use the same key ac
 
 - 2026-12-16T16:28:48+05:00 · A03 exact Cloud turn `01a27e93-f93f-71cb-9747-8a61c1252fdd` completed; Astra 6.3 high. No product writes. [Review receipt](https://chatgpt.com/c/6b2273af-cf44-83e8-9cc2-713e7a7510ab).
 
+- 2026-12-16T16:52:53+05:00 · A01 Astra 6.3 xhigh Cloud turn `01a27e94-023a-7061-b348-19c999c83b48` completed; no remote product writes.
+
 ## Test log
+
+- 2026-12-16T16:52:53+05:00 · A01 cold baseline/candidate: 241.04/242.51 seconds, 8,629,120/8,625,192 KiB peak RSS, identical 9,013 inputs. Candidate saves 1,675 instantiations (0.016%) but adds 299 types. Both budget guards exit 1 on all four limits. 69/69 focused tests each, identical emitted JS and seven equivalent deliberate compiler diagnostics. Not production-build evidence.
 
 - 2026-12-16T16:47:42+05:00 · A03 evidence boundary: application/browser QA is separate from execution of the changed setup-node pin. A candidate checkout SHA passed to an old workflow does not select the candidate workflow definition. The changed AWS credential action runs only in deployment, so even a genuine candidate QA run would leave its runtime unverified. Retain static evidence; do not rerun static review, enable workflows, or deploy.
 
@@ -537,6 +541,8 @@ C01 evidence below comes from the lead’s local synthetic checks. The database 
 | YYYY-MM-DDThh:mm:ss+05:00 | <ID and role> | <SHA, tree, environment> | <command> | <exit, counts, artifact URL> | <gap and owner> |
 
 ## Change ledger
+
+- 2026-12-16T16:52:53+05:00 · Retire A01 patch. This experiment is done; #2242 is not fixed or closed.
 
 - 2026-12-16T16:49:48+05:00 · A01 and A02 are still in progress; no new result. A03 remains complete with #2935 held. No new dispatch. Next check 16:59 PKT or on a task result.
 
