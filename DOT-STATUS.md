@@ -25,9 +25,9 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 
 | ID | Scope | Status | Effort | Owner | Cloud task | Progress / next action | Tested SHA | Landed SHA | Evidence | Updated PKT |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [A01](#a01) | Typecheck cost | CLAIMED | xhigh | Dot | — | Exclusive Cloud claim; awaiting verified admission | — | — | — | 2026-12-16T16:18:50+05:00 |
-| [A02](#a02) | Medicines timing | CLAIMED | xhigh | Dot | — | Exclusive Cloud claim; awaiting verified admission | — | — | — | 2026-12-16T16:18:50+05:00 |
-| [A03](#a03) | Actions upgrades | CLAIMED | high | Dot | — | Exclusive Cloud claim; awaiting verified admission | — | — | — | 2026-12-16T16:18:50+05:00 |
+| [A01](#a01) | Typecheck cost | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b2273af-f8d4-83ee-9332-3c2672f95085) | Exact assignment admitted; awaiting new evidence | — | — | — | 2026-12-16T16:19:37+05:00 |
+| [A02](#a02) | Medicines timing | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b2273af-b080-83ee-bd31-eff06319608b) | Exact assignment admitted; awaiting new evidence | — | — | — | 2026-12-16T16:19:37+05:00 |
+| [A03](#a03) | Actions upgrades | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b2273af-cf44-83e8-9cc2-713e7a7510ab) | Exact assignment admitted; awaiting new evidence | — | — | — | 2026-12-16T16:19:37+05:00 |
 | [C01](#c01) | Counter and Journey 3 | RESERVED | max | Existing lead | — | Lead owns remaining failures | [`1d405f8a7b`](https://github.com/RealDevFathom/devfathom-commercial/commit/1d405f8a7b989dcb83fb5e3f0436a05c99c728ad) | — | [Partial](#test-log) | 2026-12-16T16:09:02+05:00 |
 | [A04](#a04) | Agency and ops guides | BLOCKED | medium | Dot | — | Await CTO decision on both | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [A05](#a05) | Shared Select | BLOCKED | high | Dot | — | Await owner feedback | — | — | — | 2026-12-16T16:03:58+05:00 |
@@ -507,6 +507,12 @@ Append a claim before dispatch and a receipt when confirmed. Use the same key ac
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | YYYY-MM-DDThh:mm:ss+05:00 | <ID> / <role> | <key> | <owner> | <receipt> | gpt-6.3-astra / <effort> | <paths and checks> | <claim or release> |
 
+### Admission at 2026-12-16T16:19:37+05:00
+
+- A01 · task 6b2273af-f8d4-83ee-9332-3c2672f95085 · turn 01a27e94-023a-7061-b348-19c999c83b48 · gpt-6.3-astra · xhigh · inProgress.
+- A02 · task 6b2273af-b080-83ee-bd31-eff06319608b · turn 01a27e93-fd6c-739e-8ddd-831ccdaa88ae · gpt-6.3-astra · xhigh · inProgress.
+- A03 · task 6b2273af-cf44-83e8-9cc2-713e7a7510ab · turn 01a27e93-f93f-71cb-9747-8a61c1252fdd · gpt-6.3-astra · high · inProgress.
+
 ## Test log
 
 Append each run including failures. Link redacted artifacts, commands, environment, exit codes, pass, fail and skip counts. A skipped or absent check remains unverified. Include baseline failures and what changed on retry. Never attach raw tenant records or secrets.
@@ -525,6 +531,8 @@ C01 evidence below comes from the lead’s local synthetic checks. The database 
 | YYYY-MM-DDThh:mm:ss+05:00 | <ID and role> | <SHA, tree, environment> | <command> | <exit, counts, artifact URL> | <gap and owner> |
 
 ## Change ledger
+
+- 2026-12-16T16:19:37+05:00 · Three separate Cloud turns observed running; no new checkout or QA result yet. Counter ownership unchanged.
 
 Append decisions, scope changes and observed progress. Include the reviewer, candidate tree, exact PR, changed files, rollback, tested SHA and separately confirmed landed SHA when applicable. Check reachability from `develop` and refresh downstream owners. Keep signed decisions and sanitized durable evidence links here. At checkpoints record current branch SHA, open issue and PR totals, counts by state, distinct active tasks and next check. Use a verified tracker commit link in chat.
 
