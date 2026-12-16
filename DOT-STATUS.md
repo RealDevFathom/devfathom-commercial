@@ -517,6 +517,8 @@ Append a claim before dispatch and a receipt when confirmed. Use the same key ac
 
 ## Test log
 
+- 2026-12-16T16:47:42+05:00 · A03 evidence boundary: application/browser QA is separate from execution of the changed setup-node pin. A candidate checkout SHA passed to an old workflow does not select the candidate workflow definition. The changed AWS credential action runs only in deployment, so even a genuine candidate QA run would leave its runtime unverified. Retain static evidence; do not rerun static review, enable workflows, or deploy.
+
 - 2026-12-16T16:28:48+05:00 · A03 #2935 head `4bc6787cf2c441d8135a6cce959224c8034c0918`: official tag targets match all four pin replacements. Two workflow files, three jobs and 39 steps validated with zero YAML schema errors. No WHA-1125 or WHA-1132 evidence or Actions runs. Repository-level Actions configuration lookup returned HTTP 403. No workflows executed.
 
 Append each run including failures. Link redacted artifacts, commands, environment, exit codes, pass, fail and skip counts. A skipped or absent check remains unverified. Include baseline failures and what changed on retry. Never attach raw tenant records or secrets.
