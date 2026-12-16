@@ -12,6 +12,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { withPlatformDb, withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
   listStorefrontCatalog,
+  PharmacyCustomerOrderError,
   placeCustomerOrder,
   reservableOrderPacks,
   reservableOrderPacksBatch,
@@ -766,4 +767,123 @@ test('PF1: a reservation between storefront reads changes the quote with the pac
     quote.unitPriceMinor
   );
   expect(empty).toMatchObject([{ ...pair, availableUnits: 0, availablePacks: 0 }]);
+}, 180_000);
+
+test.each([
+  { change: 'pack size', unitsPerPack: 30, unitPriceMinor: 2_345 },
+  { change: 'price', unitsPerPack: 10, unitPriceMinor: 4_125 },
+])(
+  'PF1: a reservation changing only the $change rolls back checkout until the quote is refreshed',
+  async ({ change, unitsPerPack, unitPriceMinor }) => {
+    const prefix = `${tag} checkout ${change}`;
+    const first = await tenant(async (db) => {
+      const stable = await medicineWith(db, `${prefix} A`, [
+        { unitsPerPack: 10, quantityUnits: 10 },
+      ]);
+      await medicineWith(db, `${prefix} B`, [
+        { unitsPerPack: 10, quantityUnits: 10, printedMrpMinor: 2_345, expiresAt: '2091-01-01' },
+        {
+          unitsPerPack,
+          quantityUnits: unitsPerPack,
+          printedMrpMinor: unitPriceMinor,
+          expiresAt: '2092-01-01',
+        },
+      ]);
+      return stable;
+    });
+    const basket = async () => {
+      const rows = await tenant((db) => listStorefrontCatalog(db, scope, prefix));
+      return rows.map((row) => ({
+        medicineId: row.medicineId,
+        presentationId: row.presentationId,
+        packLevelId: row.packLevelId,
+        saleUnit: 'PACK' as const,
+        quantity: 1,
+        quotedPack: { unitsPerPack: row.unitsPerPack, unitPriceMinor: row.unitPriceMinor },
+      }));
+    };
+    const place = (lines: Awaited<ReturnType<typeof basket>>, clientRequestKey: string) =>
+      tenant((db) =>
+        placeCustomerOrder(db, scope, {
+          staff: false,
+          fulfillment: 'COLLECT',
+          intendedPaymentMethod: 'CASH',
+          clientRequestKey,
+          lines,
+        })
+      );
+
+    const stale = await basket();
+    expect(stale[0]!.medicineId).toBe(first.medicine.id);
+    expect(stale[1]!.quotedPack).toEqual({ unitsPerPack: 10, unitPriceMinor: 2_345 });
+    // A separate checkout takes the first lot of B while the original basket is open.
+    await place([stale[1]!], randomUUID());
+    const key = randomUUID();
+    const attempt = place(stale, key);
+    await expect(attempt).rejects.toBeInstanceOf(PharmacyCustomerOrderError);
+    await expect(attempt).rejects.toMatchObject({ reason: 'QUOTE_CHANGED' });
+    await tenant(async (db) => {
+      expect(
+        await db.pharmacyCustomerOrder.count({
+          where: { organizationId: org, clientRequestKey: key },
+        })
+      ).toBe(0);
+      expect(
+        await db.pharmacyRestockReservation.count({
+          where: { organizationId: org, inventoryLotId: first.lots[0]!.id },
+        })
+      ).toBe(0);
+    });
+
+    const refreshed = await basket();
+    expect(refreshed).toEqual([
+      stale[0],
+      { ...stale[1], quotedPack: { unitsPerPack, unitPriceMinor } },
+    ]);
+    const order = await place(refreshed, key);
+    const changedLine = order!.lines.find((line) => line.medicineId === refreshed[1]!.medicineId);
+    expect(changedLine).toMatchObject({ canonicalUnitsPerSaleUnit: unitsPerPack, unitPriceMinor });
+    // Replay precedes stock checks, but the original quote cannot reuse the successful key.
+    expect(await basket()).toEqual([]);
+    expect((await place(refreshed, key))!.id).toBe(order!.id);
+    await expect(place(stale, key)).rejects.toMatchObject({ reason: 'REQUEST_KEY_CONFLICT' });
+  },
+  180_000
+);
+
+test('PF1: a quoted order can span lots only at the quoted price', async () => {
+  const name = `${tag} mixed prices`;
+  await tenant((db) =>
+    medicineWith(db, name, [
+      { unitsPerPack: 10, quantityUnits: 10, printedMrpMinor: 2_345, expiresAt: '2091-01-01' },
+      { unitsPerPack: 10, quantityUnits: 10, printedMrpMinor: 2_345, expiresAt: '2092-01-01' },
+      { unitsPerPack: 10, quantityUnits: 10, printedMrpMinor: 4_125, expiresAt: '2093-01-01' },
+    ])
+  );
+  const catalog = () => tenant((db) => listStorefrontCatalog(db, scope, name));
+  const { medicineId, presentationId, packLevelId, unitsPerPack, unitPriceMinor } = (
+    await catalog()
+  )[0]!;
+  const line = {
+    medicineId,
+    presentationId,
+    packLevelId,
+    quotedPack: { unitsPerPack, unitPriceMinor },
+  };
+  const place = (quantity: number) =>
+    tenant((db) =>
+      placeCustomerOrder(db, scope, {
+        staff: false,
+        fulfillment: 'COLLECT',
+        intendedPaymentMethod: 'CASH',
+        lines: [{ ...line, saleUnit: 'PACK', quantity }],
+      })
+    );
+
+  await expect(place(3)).rejects.toMatchObject({ reason: 'QUOTE_QUANTITY_UNAVAILABLE' });
+  const order = await place(2);
+  expect(order?.lines).toMatchObject([
+    { canonicalUnits: 20, unitPriceMinor: 2_345, lineTotalMinor: 4_690 },
+  ]);
+  expect(await catalog()).toMatchObject([{ availablePacks: 1, unitPriceMinor: 4_125 }]);
 }, 180_000);

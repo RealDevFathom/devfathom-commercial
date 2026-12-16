@@ -51,6 +51,8 @@ export class PharmacyCustomerOrderError extends Error {
       | 'STAFF_ACCESS_REQUIRED'
       | 'ITEM_NOT_ORDERABLE'
       | 'INSUFFICIENT_STOCK'
+      | 'QUOTE_CHANGED'
+      | 'QUOTE_QUANTITY_UNAVAILABLE'
       | 'INVALID_FULFILLMENT'
       | 'INVALID_STATE'
       | 'ORDER_NOT_FOUND'
@@ -436,6 +438,8 @@ async function orderPackQuotesBatch(
   return result;
 }
 
+type QuotedPack = { unitsPerPack: number; unitPriceMinor: number };
+
 async function reserveOrderLine(
   db: ScopedDb,
   scope: LedgerScope,
@@ -448,6 +452,7 @@ async function reserveOrderLine(
     saleUnit: 'PACK' | 'STRIP' | 'UNIT';
     canonicalUnitsPerSaleUnit: number;
     requiredUnits: number;
+    quotedPack?: QuotedPack;
   }
 ) {
   const candidates = await reservationCandidates(db, scope, input.medicineId, input.packLevelId);
@@ -480,6 +485,22 @@ async function reserveOrderLine(
       throw new PharmacyCustomerOrderError('INSUFFICIENT_STOCK');
     }
     throw error;
+  }
+
+  // A larger order may draw from later FEFO lots. A full pack costs its printed MRP.
+  const { quotedPack } = input;
+  if (quotedPack) {
+    const lots = new Map(sized.rows.map((row) => [row.inventoryLotId, row]));
+    for (const allocation of plan.allocations) {
+      const lot = lots.get(allocation.inventoryLotId);
+      if (
+        !lot ||
+        Number(lot.unitsPerPack) !== quotedPack.unitsPerPack ||
+        Number(lot.printedMrpMinor) !== quotedPack.unitPriceMinor
+      ) {
+        throw new PharmacyCustomerOrderError('QUOTE_QUANTITY_UNAVAILABLE');
+      }
+    }
   }
 
   for (const allocation of plan.allocations) {
@@ -566,6 +587,7 @@ export async function placeCustomerOrder(
       packLevelId: string;
       saleUnit: 'PACK';
       quantity: number;
+      quotedPack?: QuotedPack;
     }>;
   }
 ) {
@@ -609,6 +631,10 @@ export async function placeCustomerOrder(
             line.packLevelId,
             line.saleUnit,
             line.quantity,
+            // Keep the original fingerprint for requests without a quote.
+            ...(line.quotedPack
+              ? [line.quotedPack.unitsPerPack, line.quotedPack.unitPriceMinor]
+              : []),
           ]),
         ])
       )
@@ -647,7 +673,7 @@ export async function placeCustomerOrder(
     },
   });
 
-  for (const inputLine of input.lines) {
+  for (const { quotedPack, ...inputLine } of input.lines) {
     const medicine = await db.medicine.findFirst({
       where: {
         id: inputLine.medicineId,
@@ -698,6 +724,13 @@ export async function placeCustomerOrder(
       canonicalUnitsInPack: Number(firstLot.unitsPerPack),
       canonicalUnitsPerSaleUnit,
     });
+    if (
+      quotedPack &&
+      (quotedPack.unitsPerPack !== canonicalUnitsPerSaleUnit ||
+        quotedPack.unitPriceMinor !== pricing.unitPriceMinor)
+    ) {
+      throw new PharmacyCustomerOrderError('QUOTE_CHANGED');
+    }
     const line = await db.pharmacyCustomerOrderLine.create({
       data: {
         organizationId: scope.organizationId,
@@ -719,6 +752,7 @@ export async function placeCustomerOrder(
       saleUnit: line.saleUnit,
       canonicalUnitsPerSaleUnit,
       requiredUnits,
+      quotedPack,
     });
   }
   await appendOrderEvent(db, scope, order.id, 'PLACED', null, 'PROPOSED');
