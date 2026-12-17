@@ -3,7 +3,8 @@ import 'server-only';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
-import type { Prisma } from '@/generated/prisma/client';
+import { Prisma } from '@/generated/prisma/client';
+import { lockStockRowsFrom } from './stock-lock-order';
 import { PharmacyProductClassError, validateRetailFields } from './product-class';
 import { isSoloPharmacyOwner } from './solo-owner';
 import { verifyOwnerExportPin } from './owner-data-export-pin';
@@ -355,11 +356,12 @@ export async function submitCatalogueEdit(
   return db.$transaction(async (tx) => {
     // Serialize proposals for the same item so simultaneous retries cannot
     // both see an empty queue. Never reuse another editor's request.
-    await tx.$queryRaw`
-      SELECT id FROM pharmacy_medicines
-       WHERE "organizationId" = ${scope.organizationId} AND id = ${medicineId}
-       FOR NO KEY UPDATE
-    `;
+    await lockStockRowsFrom(
+      tx,
+      scope.organizationId,
+      Prisma.sql`SELECT ${medicineId}::text AS "medicineId"`,
+      { medicine: 'update' }
+    );
     const medicine = await tx.medicine.findFirst({
       where: { id: medicineId, organizationId: scope.organizationId },
     });

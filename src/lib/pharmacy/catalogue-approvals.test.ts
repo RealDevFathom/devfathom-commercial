@@ -10,6 +10,7 @@ import {
   requireIndependentCatalogueReviewer,
   submitCatalogueEdit,
 } from './catalogue-approvals';
+import type { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { NO_PIN_SET_MESSAGE } from './own-pin-policy';
 
@@ -80,7 +81,7 @@ function fixture(editorId = 'editor') {
   const db = Object.assign(raw, {
     $transaction: vi.fn(async (run: (tx: typeof raw) => unknown) => run(raw)),
   });
-  return { db: db as unknown as ScopedDb, raw, proposal };
+  return { db: db as unknown as ScopedDb, raw, proposal, transaction: db.$transaction };
 }
 
 beforeEach(() => {
@@ -150,6 +151,28 @@ describe('DEV-961 the owner approves a catalogue edit the way approvals work her
 });
 
 describe('DEV-766 durable catalogue approvals', () => {
+  it('locks only the tenant medicine before checking for a pending proposal', async () => {
+    const outer = fixture();
+    const { raw, proposal } = fixture(scope.actorId);
+    outer.transaction.mockImplementationOnce(async (run) => run(raw));
+    raw.pharmacyCatalogueEdit.findFirst.mockResolvedValueOnce(proposal);
+    raw.$queryRaw.mockImplementationOnce(async (query: Prisma.Sql) => {
+      expect(query).toHaveProperty('sql', expect.stringContaining('stock_lock:medicine'));
+      expect(query.sql).toContain('WHERE "organizationId" = ?');
+      expect(query.sql).toContain('FOR NO KEY UPDATE');
+      expect(query.values).toEqual([scope.organizationId, proposal.medicineId]);
+      return [{ id: proposal.medicineId }];
+    });
+    await expect(
+      submitCatalogueEdit(outer.db, scope, proposal.medicineId, proposal.changes)
+    ).resolves.toEqual(proposal);
+    expect(outer.raw.$queryRaw).not.toHaveBeenCalled();
+    expect(raw.$queryRaw).toHaveBeenCalledOnce();
+    expect(raw.$queryRaw).toHaveBeenCalledBefore(raw.medicine.findFirst);
+    expect(raw.$queryRaw).toHaveBeenCalledBefore(raw.pharmacyCatalogueEdit.findFirst);
+    expect(raw.pharmacyCatalogueEdit.create).not.toHaveBeenCalled();
+  });
+
   it('holds a validated edit with editor and version evidence without changing the catalogue', async () => {
     const f = fixture();
     await submitCatalogueEdit(f.db, scope, 'medicine', {
