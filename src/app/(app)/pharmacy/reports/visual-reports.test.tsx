@@ -301,11 +301,103 @@ it('labels the source and date range for imported sales and leaves missing days 
   expect(within(figure).getAllByText('Unavailable').length).toBeGreaterThan(0);
 });
 
+it.each<['Returns' | 'Imported history' | 'Profit', string, string, string, number]>([
+  ['Returns', 'returnsDay', 'returnRate', 'Return rate', 20],
+  ['Imported history', 'importedDay', 'importedRate', 'Imported refund rate', 0],
+  ['Profit', 'profitDay', 'marginDay', 'Gross margin by day', 20],
+])('keeps gaps unavailable in %s daily rates', (report, main, rate, title, second) => {
+  const period = { from: '2026-06-01', to: '2026-06-10' };
+  const dates = Array.from({ length: 10 }, (_, i) => '2026-06-' + String(i + 1).padStart(2, '0'));
+  const rates = [10, second, 30].map((value, i) => {
+    const key = i === 2 ? period.to : dates[i]!;
+    return { key, label: key, amount: value * 100, base: 10000, value, excluded: 0 };
+  });
+  const daily = rates.map((row) =>
+    main === 'importedDay'
+      ? { ...row, amount: row.base, base: row.amount, value: row.base }
+      : { ...row, value: row.amount }
+  );
+  read.mockImplementation(({ chart, previous }) => ({
+    data: {
+      period: previous ? { from: '2026-05-22', to: '2026-05-31' } : period,
+      coverage: report === 'Imported history' ? period : null,
+      rows: previous ? [] : chart === rate ? rates : chart === main ? daily : [],
+    },
+  }));
+  render(
+    <VisualReports
+      initialReport={report}
+      initialPeriod={period}
+      branches={[{ id: 'main', name: 'Main' }]}
+      access={{ 'Imported history': true }}
+      currency="PKR"
+      today={period.to}
+    />
+  );
+
+  // The details and the chart's categorical x-axis share the same ordered points.
+  const figure = within(screen.getByRole('figure', { name: title }));
+  fireEvent.click(figure.getByText('Chart values and details'));
+  expect(figure.getAllByRole('rowheader').map((cell) => cell.textContent)).toEqual(dates);
+  expect(figure.getAllByRole('cell').map((cell) => cell.textContent)).toEqual([
+    '10%',
+    second + '%',
+    ...Array(7).fill('Unavailable'),
+    '30%',
+  ]);
+});
+
 const operations = () => screen.getByRole('link', { name: 'Operational reports' });
 const choose = (name: string, value: string) =>
   fireEvent.change(selectFieldControl(screen.getByRole('combobox', { name })), {
     target: { value },
   });
+
+it.each([1, 0])('checks empty margin ranking actions (exclusions %i)', async (excludedLines) => {
+  const period = { from: '2026-11-24', to: '2026-11-24' };
+  read.mockReturnValue({ data: { period, excludedLines, rows: [] } });
+  render(
+    <VisualReports
+      initialReport="Profit"
+      initialPeriod={period}
+      initialBranch="main"
+      branches={[{ id: 'main', name: 'Main' }]}
+      currency="PKR"
+      today={period.to}
+    />
+  );
+  choose('Figures to show', 'topMargin');
+  const title = 'Medicines with the highest margin';
+  const figures = screen.getByRole('region', { name: title + ' · figures' });
+  expect(within(figures).queryAllByRole('cell')).toHaveLength(0);
+  const print = screen.getByRole('button', { name: 'Print / Save as PDF' });
+  const excel = screen.getByRole('button', { name: 'Export to Excel' });
+  if (!excludedLines) {
+    expect(print).toBeDisabled();
+    expect(excel).toBeDisabled();
+    return;
+  }
+
+  const scope =
+    'Main · 2026-11-24 · 1 line excluded across the whole period due to a missing ledger posting.';
+  const disclosure = screen.getByText(scope);
+  expect(disclosure).toBeVisible();
+  expect(disclosure.closest('[class~="print:hidden"]')).toBeNull();
+  expect(print).toBeEnabled();
+  expect(excel).toBeEnabled();
+  const dialog = vi.spyOn(window, 'print').mockImplementation(() => {});
+  try {
+    fireEvent.click(print);
+    expect(dialog).toHaveBeenCalledOnce();
+  } finally {
+    dialog.mockRestore();
+  }
+  const sheet = await exportFigures();
+  expect(sheet.getCell('A1').value).toBe(title);
+  expect(sheet.getCell('A2').value).toBe(scope);
+  expect(sheet.getCell('D3').value).toBe('Excluded lines');
+  expect(sheet.rowCount).toBe(3);
+});
 
 it('keeps unranked exclusions in printable margin figures and Excel', async () => {
   const period = { from: '2026-11-24', to: '2026-11-24' };
@@ -340,6 +432,14 @@ it('keeps unranked exclusions in printable margin figures and Excel', async () =
   const disclosure = screen.getByText(scope);
   expect(disclosure).toBeVisible();
   expect(disclosure.closest('[class~="print:hidden"]')).toBeNull();
+
+  // An unmatched search still exports the full ranking but has nothing to print.
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Search figures' }), {
+    target: { value: 'No match' },
+  });
+  expect(screen.getByText('No matching groups. Change the search.')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Print / Save as PDF' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Export to Excel' })).toBeEnabled();
 
   read.mockReturnValue({ data: { period, excludedLines: 0, rows: [] } });
   fireEvent.click(screen.getByRole('button', { name: 'Sales' }));

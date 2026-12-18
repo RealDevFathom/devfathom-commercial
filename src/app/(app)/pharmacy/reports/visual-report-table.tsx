@@ -69,6 +69,9 @@ export function VisualReportTable({
   const matching = sorted.filter((row) => row.label.toLowerCase().includes(search.toLowerCase()));
   const visible = ranking && !showAll && !search ? matching.slice(0, 10) : matching;
   const exportRows = ranking ? sorted : matching;
+  const exclusionsOnly = rows.length === 0 && excludedLines > 0;
+  const canExport = exportRows.length > 0 || exclusionsOnly;
+  const canPrint = visible.length > 0 || exclusionsOnly;
   function sortBy(next: 'label' | 'value') {
     setAsc(next === sort ? !asc : next === 'label');
     setSort(next);
@@ -108,10 +111,10 @@ export function VisualReportTable({
       title={figuresTitle}
       actions={
         <div className="flex flex-wrap gap-2 print:hidden">
-          <Button variant="outline" disabled={!exportRows.length || exporting} onClick={excel}>
+          <Button variant="outline" disabled={!canExport || exporting} onClick={excel}>
             {exporting ? 'Preparing workbook…' : 'Export to Excel'}
           </Button>
-          <Button variant="outline" disabled={!visible.length} onClick={() => window.print()}>
+          <Button variant="outline" disabled={!canPrint} onClick={() => window.print()}>
             Print / Save as PDF
           </Button>
         </div>
@@ -205,7 +208,9 @@ export function VisualReportTable({
         <p className="py-4 text-sm text-text-muted">
           {rows.length
             ? 'No matching groups. Change the search.'
-            : 'No figures for these dates and branches.'}
+            : exclusionsOnly && ranking
+              ? 'No medicine had positive net revenue from posted sales and returns.'
+              : 'No figures for these dates and branches.'}
         </p>
       )}
     </SectionCard>

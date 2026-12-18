@@ -109,7 +109,8 @@ const caption: Record<ChartId, string> = {
 const rangeLabel = (p: ReportPeriod) => (p.from === p.to ? p.from : p.from + ' to ' + p.to);
 const snapshot = (chart: ChartId) => ['creditAge', 'stockExpiry', 'stockout'].includes(chart);
 const hasGaps = (chart: ChartId) =>
-  isProfit(chart) || ['importedDay', 'stockDay', 'cashDay'].includes(chart);
+  isProfit(chart) ||
+  ['importedDay', 'importedRate', 'returnRate', 'stockDay', 'cashDay'].includes(chart);
 const secondary: Partial<Record<ChartId, string>> = {
   purchaseDay: 'Completed sales',
   creditDay: 'Collected',
@@ -277,7 +278,8 @@ function ChartPanel({
   const period = chartData?.period;
   const previousRows = new Map(before.map((row) => [row.key, row]));
   const points: BusinessChartPoint[] = [];
-  if (main && period && isDaily(chart) && (rows.length || before.length)) {
+  // Keep daily rates on the same calendar as totals, with gaps for unavailable rates.
+  if (period && isDaily(chart) && (rows.length || before.length)) {
     const currentRows = new Map(rows.map((r) => [r.key, r]));
     for (let date = period.from, i = 0; date <= period.to; date = shiftPharmacyDay(date, 1), i++) {
       const row = currentRows.get(date);
