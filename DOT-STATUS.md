@@ -1517,3 +1517,7 @@ For #2955’s already-needed signed-in review, include a profit period with an e
 ### 23:55 PKT
 
 [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) published exact-head evidence for `273500c70d671a562a94417ef8b2190af3812ede`: 43 focused tests, 16 Chromium combinations, incremental 8 GiB TypeScript, and 284-page build with Next's duplicate typecheck skipped. Signed-in synthetic evidence covered equal margins at the cutoff, print and reopened Excel, with no writes. Full suites, combined app checks and independent review remain open. No new head, campaign task, PR, merge or issue closure.
+
+### 00:05 PKT, 19 December
+
+The author of [#2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) tested a temporary combined source tree with Finance #2952 `60d7da76e`, Reports #2955 `273500c70`, and chart #2956 `1d7d5a295` on develop `0ce49cc1e`. Twelve focused checks passed. In signed-in synthetic PostgreSQL/Chromium, a single assigned-branch Finance employee saw the refund total without restricted details or exports; Profit showed its authorized ranking, calendar gap and workbook. No restricted detail requests or writes were reported. Incremental 8 GiB typecheck and a 284-page build with Next's typecheck skipped do not clear the standard integrated build. Counter, multi-branch and additional-role cases, full suites and independent review remain outstanding. PR heads unchanged; no merge, dispatch or issue closure.
