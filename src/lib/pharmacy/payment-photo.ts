@@ -5,6 +5,7 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { claimUploadReference, registerUpload } from '@/lib/uploads/registry';
 import { recordAudit, categoryForPath } from '@/server/audit';
 import { branchReach } from './branch-admission';
+import { canAccessPharmacyFinance } from './finance-access';
 import { MANUAL_CARD_PROVIDER } from './manual-payments';
 import { assertSingleFrameImage } from './prescription-files';
 import { requirePharmacyDayOpen } from './settlement';
@@ -59,7 +60,7 @@ export async function photoPayment(db: ScopedDb, user: PaymentActor, id: string)
   const subject = subjectFromSession(user);
   if (
     (await can(subject, 'pharmacy:manage', undefined, { db, source: 'REST' })) ||
-    (await can(subject, 'finance:read', undefined, { db, source: 'REST' }))
+    (await canAccessPharmacyFinance(user, { db, source: 'REST' }, 'finance:read'))
   )
     return payment;
   return null;
