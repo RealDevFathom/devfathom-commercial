@@ -214,6 +214,8 @@ Every linked issue and PR below has one accountable ID. Numbers in prose describ
 
 ### A05
 
+A05 migration is already landed; do not assign it again. [#2302](https://github.com/RealDevFathom/devfathom-commercial/pull/2302) merged 2026-11-21 16:16 UTC; 369 controls, with nine native exceptions and 31 reserved Counter controls excluded. Open issue #2295 and stale draft wording do not negate merge evidence. [#2954](https://github.com/RealDevFathom/devfathom-commercial/pull/2954) at `2328a8e7` is an independent existing focus repair. Existing component evidence 51 single-line and 160 wrapped observations. Signed-in Team/Organization tested another Counter build; candidate build skipped internal type validation. For existing reviewer only, targeted signed-in Team keyboard focus on bottom wrapped option, select/reopen and verify form value, then Escape leaves it unchanged; no duplicate matrix, source snapshots, large screenshot artifacts or protected Counter changes. Not a merge receipt.
+
 **Shared Select**
 
 - **Issues** [#2295](https://github.com/RealDevFathom/devfathom-commercial/issues/2295)
