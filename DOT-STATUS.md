@@ -1401,3 +1401,8 @@ Reconciled existing lead's [Counter #2392](https://github.com/RealDevFathom/devf
 ### 14:05 PKT
 
 [Counter #2392](https://github.com/RealDevFathom/devfathom-commercial/pull/2392) is still at `35059688d7c7c31207aeff3ccedc18c96f46a885`. Its lead records a fresh exact-head cold 8 GiB typecheck that exhausted the Node heap after 476.20 seconds (exit 134, no machine OOM kill). The separate 12 GiB incremental pass does not clear this gate: both heap and cache conditions differed. The obsolete automatic Unknown wording is no longer present in the PR description. No new code commit, no rerun assignment, and no release. Campaign inventory unchanged: 0 running, 0 queued, 17 drafts, 0 merges or closures; GitHub has 45 open issues and 51 open PRs.
+
+
+### 14:15 PKT
+
+[Counter #2392](https://github.com/RealDevFathom/devfathom-commercial/pull/2392) stays at `35059688d7c7c31207aeff3ccedc18c96f46a885`. The existing lead added a matching cold 12 GiB typecheck with no prior build info: zero errors on 9,030 files in 365.11 seconds. This controls for cache state against the 476.20-second cold 8 GiB failure, but only establishes that the larger temporary heap passes isolated typecheck. The standard check, integrated build, #2242 file budget and release hold remain. No new dispatch, PR or merge.
