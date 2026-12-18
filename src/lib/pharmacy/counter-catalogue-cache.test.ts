@@ -65,6 +65,40 @@ describe('counter catalogue hints', () => {
     expect(cache.get(branch, '123456789')).toBeUndefined();
   });
 
+  it('never reuses sticker capacity after a partial sale of the same medicine', () => {
+    const cache = new CounterCatalogueCache();
+    const sticker = '7100000000000411';
+    const unit = { kind: 'UNIT' as const, levelLabel: 'UNIT', canonicalUnitsPerSaleUnit: 1 };
+    const pinned = row({
+      medicineOnHandUnits: 5,
+      saleUnits: [{ ...unit, packLevelId: 'synthetic-pack' }],
+      saleableUnits: [
+        {
+          ...unit,
+          wholeUnits: 2,
+          pricedLotWholeUnits: 2,
+          unpinnedWholeUnits: 5,
+          unitPriceMinor: 100,
+          proRataCeilingMinor: 100,
+        },
+      ],
+      labelLot: {
+        inventoryLotId: 'synthetic-lot',
+        batchNumber: 'fixture',
+        expiresAt: '2030-01-01T00:00:00.000Z',
+        printedMrpMinor: 100,
+        sellableUnits: 2,
+        blockedBy: null,
+      },
+    });
+    cache.put(branch, code, row({ onHandUnits: 5 }));
+    cache.put(branch, sticker, pinned);
+    cache.sold(pinned.medicineId, 1);
+    expect(cache.get(branch, sticker)).toBeUndefined();
+    expect(cache.get(branch, code)?.onHandUnits).toBe(4);
+    expect(pinned.saleableUnits[0]?.unpinnedWholeUnits).toBe(5);
+  });
+
   it.each(['rx', 'controlled', 'restricted', 'highAlert', 'lasa'] as const)(
     'never reuses a %s catalogue hint',
     (flag) => {

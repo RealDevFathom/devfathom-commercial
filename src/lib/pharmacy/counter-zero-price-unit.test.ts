@@ -3,6 +3,7 @@
  * the stock alternatives, the sale writer's refusal and the offline bill all keep working.
  */
 import { describe, expect, it, vi } from 'vitest';
+import { counterSearchBalances } from '@/lib/test-support/counter-search-balances';
 
 import { searchCounterCatalog } from './counter';
 import { ZERO_PRICE_UNIT_REASON } from './counter-pricing';
@@ -85,17 +86,16 @@ function counterDb(pack: { printedMrpMinor: number; roundingIncrementMinor: numb
         },
       ]),
     },
-    pharmacyDeviceLotQuota: { findMany: vi.fn(async () => []) },
-    pharmacyStockBalance: {
-      findMany: vi.fn(async () => [
-        {
-          inventoryLotId: lot.id,
-          stockLocationId: 'shelf',
-          disposition: 'AVAILABLE',
-          onHandUnits: 30,
-        },
-      ]),
-    },
+    ...counterSearchBalances(scope, [
+      {
+        ...scope,
+        inventoryLotId: lot.id,
+        stockLocationId: 'shelf',
+        disposition: 'AVAILABLE',
+        onHandUnits: 30,
+        sealedPacks: 3,
+      },
+    ]),
     pharmacyStockLocation: {
       findMany: vi.fn(async () => [{ id: 'shelf', kind: 'SHELF', code: 'A1', name: 'Shelf A' }]),
     },

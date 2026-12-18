@@ -2454,8 +2454,11 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['take-payment/take-payment-branches-by'],
   },
   'pharmacySales.demandAggregate': {
-    gate: 'requireDrawerManagerAccess -> pharmacy:manage, branch reach (assigned, owner or all-branches holder)',
-    lines: ['run-branches/see-demand-lostsales-restockrecovery'],
+    gate: 'requireDrawerManagerAccess -> pharmacy:manage, branch reach (assigned, owner or all-branches holder). Estimated value and margin both require reports:financial (null otherwise)',
+    lines: [
+      'run-branches/see-demand-lostsales-restockrecovery',
+      'financial-reports/view-demand-estimates',
+    ],
   },
   'pharmacySales.disablePromotion': {
     gate: "capabilityProcedure('pharmacy:manage') + promotionScope",
@@ -2730,6 +2733,14 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
   'pharmacySales.saveBillDiscountSetting': {
     gate: "protectedProcedure + owner (readMaxDiscountSettings canChange) + the owner's fresh approval code; support sessions refused; audited",
     none: 'owner only, with a fresh approval code',
+  },
+  'pharmacySales.saveCounterDefaultSaleUnit': {
+    gate: 'protectedProcedure + active branch + live organization owner; support sessions refused',
+    none: 'owner only',
+  },
+  'pharmacySales.saveCounterPaymentDetails': {
+    gate: 'protectedProcedure + active branch + live organization owner; support sessions refused',
+    none: 'owner only',
   },
   'pharmacySales.saveDayEndHour': {
     gate: 'auditedProtectedProcedure + requireDrawerManagerAccess -> pharmacy:manage (counter family not DENIED), branch reach (assigned, owner or all-branches holder); revision-checked and audited; no PIN',

@@ -329,6 +329,27 @@ describe('DEV-716 inline Khata signup', () => {
     expect(db.pharmacyFamilyAccount.create).not.toHaveBeenCalled();
   });
 
+  it('#2397 preserves the link guard for a selected walk-in after explicit consent', async () => {
+    const db = fakeDb({ patient: { id: 'patient_1', displayName: 'Bilal', phone: null } });
+    vi.mocked(linkCustomerToSale).mockRejectedValueOnce(new Error('SALE_ALREADY_LINKED'));
+    await expect(
+      signUpSaleKhata(db as never, scope, {
+        saleId: 'sale_1',
+        patientId: 'patient_1',
+        displayName: 'Bilal',
+        consentGranted: true,
+        onlyIfUnlinked: true,
+      })
+    ).rejects.toThrow('SALE_ALREADY_LINKED');
+    expect(linkCustomerToSale).toHaveBeenCalledWith(
+      db,
+      scope,
+      expect.objectContaining({ onlyIfUnlinked: true, patientId: 'patient_1' })
+    );
+    expect(db.pharmacyFamilyAccount.create).not.toHaveBeenCalled();
+    expect(db.pharmacyFamilyMember.create).not.toHaveBeenCalled();
+  });
+
   it('does not open an account when the sale cannot be linked', async () => {
     const db = fakeDb({ patient: { id: 'patient_1', displayName: 'Bilal', phone: null } });
     vi.mocked(linkCustomerToSale).mockRejectedValueOnce(new Error('SALE_NOT_OPEN'));

@@ -1,8 +1,11 @@
+import 'server-only';
+
 import { SectionCard } from '@/components/ui/section-card';
 import { Stat } from '@/components/ui/stat';
 import type { demandAggregate } from '@/lib/pharmacy/sales';
 import { workspaceZoneLabel } from '@/lib/timezone';
 import { pharmacyCalendarDay, shiftPharmacyDay } from '@/lib/pharmacy/business-day';
+import { DemandReasons } from './demand-reasons';
 
 type Demand = Awaited<ReturnType<typeof demandAggregate>>;
 
@@ -17,8 +20,28 @@ const reasonLabels = {
   PHARMACIST_RESTRICTION: 'Pharmacist requirement not met',
   SUBSTITUTE_DECLINED: 'Customer declined the replacement',
   SEARCH_FAILURE: 'Item not found in search',
-  SERVICE_FAILURE: 'Request could not be completed',
+  SERVICE_FAILURE: 'Service record',
 } satisfies Record<Demand['rows'][number]['reason'], string>;
+
+function demandPeriod(window: Demand['window'], timeZone: string | null | undefined) {
+  const from = pharmacyCalendarDay(timeZone, window.from);
+  const through = shiftPharmacyDay(pharmacyCalendarDay(timeZone, window.to), -1);
+  return `${from} to ${through} in ${workspaceZoneLabel(timeZone)}`;
+}
+
+function summarizeReasons(rows: Demand['rows']) {
+  // Start in label order so equal counts stay in the same order across reports.
+  const keys = Object.keys(reasonLabels) as (keyof typeof reasonLabels)[];
+  const totals = new Map(keys.map((reason) => [reason, { reason, count: 0, groups: 0 }]));
+  for (const { reason, _count } of rows) {
+    const total = totals.get(reason);
+    if (total) {
+      total.count += _count._all;
+      total.groups++;
+    }
+  }
+  return [...totals.values()].filter(({ count }) => count > 0).sort((a, b) => b.count - a.count);
+}
 
 export function ObservedDemand({
   report,
@@ -33,14 +56,16 @@ export function ObservedDemand({
   financial: boolean;
   timeZone: string | null | undefined;
 }) {
-  const events = report?.rows.reduce((total, row) => total + row._count._all, 0) ?? 0;
-  const stockouts = report?.rows.filter((row) => row.reason === 'STOCKOUT') ?? [];
+  const reasons = report ? summarizeReasons(report.rows) : [];
+  const events = reasons.reduce((total, row) => total + row.count, 0);
+  const stockouts = reasons.find((row) => row.reason === 'STOCKOUT')?.count ?? 0;
+  const period = report ? demandPeriod(report.window, timeZone) : '';
   return (
     <SectionCard title="Medicines customers asked for" titleLevel={2}>
       {!report ? (
         <p className="text-sm text-text-muted" role={failed ? 'alert' : 'status'}>
           {failed
-            ? 'Demand unavailable. Access or the selected period could not be verified; retry.'
+            ? 'Demand unavailable. Access or the selected period could not be verified. Try again.'
             : selected
               ? 'Demand unavailable for this branch or date range.'
               : 'Choose one authorized branch to view recorded customer requests.'}
@@ -48,24 +73,29 @@ export function ObservedDemand({
       ) : (
         <>
           <p className="mb-4 text-sm text-text-muted">
-            Explicit recorded requests, not unique customers or total market demand. Selected
-            branch; event dates {pharmacyCalendarDay(timeZone, report.window.from)} to{' '}
-            {shiftPharmacyDay(pharmacyCalendarDay(timeZone, report.window.to), -1)} in{' '}
-            {workspaceZoneLabel(timeZone)}. Supplier, ingredient and batch filters do not apply.
-            Events may subsequently be recovered; this is not an open backlog.
+            Selected branch, event dates {period}. Supplier, ingredient and batch filters do not
+            apply. Older searches with no match may have been recorded automatically and can make
+            demand look higher. Purchasing advice skips records marked as automatic searches with an
+            unknown outcome.
+            {reasons.some((row) => row.reason === 'SERVICE_FAILURE') &&
+              ' Reserving stock for one order or refill can add several service records.'}
           </p>
           <div className="grid gap-4 sm:grid-cols-2">
             <Stat label="Requests recorded" value={events} />
-            <Stat
-              label="Times out of stock"
-              value={stockouts.reduce((n, row) => n + row._count._all, 0)}
-            />
+            <Stat label="Times out of stock" value={stockouts} />
           </div>
           {!events ? (
             <p className="mt-3 text-sm text-text-muted">
               No recorded events. This does not prove no unmet demand.
             </p>
-          ) : null}
+          ) : (
+            <>
+              <DemandReasons key={period} period={period} reasons={reasons} />
+              <h3 className="mt-5 text-base font-semibold text-text-strong">
+                Top groups by request count
+              </h3>
+            </>
+          )}
           <ul className="mt-4 divide-y divide-border-subtle text-sm text-text-body">
             {report.rows.slice(0, 10).map((row, index) => {
               const count = row._count._all;
@@ -95,11 +125,12 @@ export function ObservedDemand({
             })}
           </ul>
           <p className="mt-4 text-sm text-text-muted">
-            Showing up to 10 groups by item and reason. The totals count all requests staff recorded
-            at the counter. Pack sizes have not been checked, so units are not added across items.
-            Estimates add up the values staff recorded, leaving out requests without a value.
-            Estimate coverage is unknown. These are not sales or actual losses. Searches without a
-            recorded request and abandoned carts are not counted.
+            Showing up to 10 groups with the most records by item and reason, including unidentified
+            items. Totals count records across all groups, not unique customers or total market
+            demand. Some requests may have been filled later. This is not an open backlog.
+            Unrecorded searches and abandoned carts are excluded. Pack sizes have not been checked,
+            so units are not added across items. Estimates sum only recorded values. Estimate
+            coverage is unknown. These figures do not show sales or actual losses.
           </p>
         </>
       )}

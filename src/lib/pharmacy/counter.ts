@@ -1,4 +1,5 @@
 import { readSaleLineReviews } from './review-release';
+import { paymentDetailLabel } from './manual-payments';
 import { readPrepaidAccount } from './prepaid-tiers';
 import { pricePrepaidSale } from './prepaid-discount';
 /**
@@ -15,6 +16,7 @@ import { pricePrepaidSale } from './prepaid-discount';
  * READ-ONLY. Nothing here writes, allocates, or issues a receipt number.
  */
 
+import { Prisma } from '@/generated/prisma/client';
 import { counterLabel } from './counter-label';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
@@ -38,7 +40,8 @@ import { counterReceiptTotals, type CounterReceipt } from './counter-receipt';
 import { mrpRoundingIncrementForLot, normalizeMedicineText } from './medicine';
 import { readReceiptIdentity } from './receipt-identity';
 import { parseShelfLabelCode } from './shelf-label-code';
-import type { LedgerScope } from './stock-ledger';
+import { DEVICE_QUOTA_HELD, type LedgerScope } from './stock-ledger';
+import { counterStockReservationReader } from './counter-stock-holds';
 import { BATCH_NOT_RECORDED, compareKnownExpiryFirst } from './unrecorded-batch';
 import { counterSetAsidesInForce } from './offline-cash-selling';
 
@@ -93,6 +96,10 @@ export type CounterCatalogRow = {
     levelLabel: string;
     canonicalUnitsPerSaleUnit: number;
     wholeUnits: number;
+    /** Whole sale units covered by the quoted lot across its locations at search time. */
+    pricedLotWholeUnits?: number;
+    /** Sticker only. Ordinary branch capacity when this exact sale option survives release. */
+    unpinnedWholeUnits?: number;
     unitPriceMinor: number;
     proRataCeilingMinor: number;
   }>;
@@ -143,6 +150,7 @@ export type CounterLabelLot = {
 };
 
 export type CounterSearchRow = CounterCatalogRow & {
+  barcodePackLevelId?: string | null;
   /** DEV-878: server-resolved suggestions for an unavailable search match. */
   stockAlternatives?: {
     ingredientRecorded: boolean;
@@ -239,6 +247,7 @@ async function matchMedicineIds(
 ): Promise<{
   matches: Map<string, { kind: CounterMatchKind; rank: number }>;
   labelLotId: string | null;
+  barcodePackLevelId?: string | null;
 }> {
   const trimmed = query.trim();
   if (trimmed.length < 2) throw new PharmacyCounterError('INVALID_QUERY');
@@ -259,7 +268,7 @@ async function matchMedicineIds(
             medicine: { organizationId: scope.organizationId, saleable: true },
           },
         },
-        select: { presentation: { select: { medicineId: true } } },
+        select: { packLevelId: true, presentation: { select: { medicineId: true } } },
       })
     : null;
   if (barcode) {
@@ -267,7 +276,7 @@ async function matchMedicineIds(
     // fuzzy lookups keeps scan-to-cart to one indexed read, and a lone row lets
     // the scanner path add it without a pick list.
     remember(barcode.presentation.medicineId, 'BARCODE', 0);
-    return { matches, labelLotId: null };
+    return { matches, labelLotId: null, barcodePackLevelId: barcode.packLevelId };
   }
 
   // A shelf code resolves only inside this organization and branch. Invalid
@@ -422,7 +431,12 @@ export async function searchCounterCatalog(
 ): Promise<{ rows: CounterSearchRow[]; truncated: boolean }> {
   const limit = Math.min(Math.max(input.limit ?? DEFAULT_LIMIT, 1), MAX_LIMIT);
   const at = input.at ?? new Date();
-  const { matches, labelLotId } = await matchMedicineIds(db, scope, input.query, limit);
+  const { matches, labelLotId, barcodePackLevelId } = await matchMedicineIds(
+    db,
+    scope,
+    input.query,
+    limit
+  );
   const medicineIds = [...matches.keys()];
   if (medicineIds.length > limit) {
     // Relevance must decide admission too, before hydration. Keep the original
@@ -440,6 +454,8 @@ export async function searchCounterCatalog(
     at,
     labelLotId
   );
+  for (const row of rows)
+    if (row.matchedOn === 'BARCODE') row.barcodePackLevelId = barcodePackLevelId ?? null;
   const unavailable = rows.filter((row) => !hasSellableUnit(row));
   const sourceById = new Map(medicines.map((medicine) => [medicine.id, medicine]));
   const ingredientSets = unavailable.flatMap((row) => {
@@ -698,6 +714,47 @@ function compareStockAlternatives(left: CounterSearchRow, right: CounterSearchRo
   );
 }
 
+/**
+ * Read each balance and its holds together. Claims apply to every location of
+ * their lot. Restock reservations and offline quotas apply to one location only.
+ * Keep blocked and empty buckets so the caller can still explain a refusal.
+ */
+async function readCounterBalances(db: ScopedDb, scope: CounterScope, lotIds: string[]) {
+  if (!lotIds.length) return [];
+  // The server-rendered shelf search also uses this path. Its tenant facade
+  // needs one transaction for the branch binding, stock read and restoration.
+  return db.$transaction(async (tx) => {
+    const scoped = tx as ScopedDb;
+    const read = await counterStockReservationReader(scoped, scope.branchId);
+    const quotas = await counterSetAsidesInForce(scoped, scope.organizationId);
+    const matched = Prisma.sql`"organizationId" = ${scope.organizationId}
+      AND "branchId" = ${scope.branchId} AND "inventoryLotId" = ANY(${lotIds}::text[])`;
+    return read<BalanceRow>(Prisma.sql`
+      WITH claims AS (
+        SELECT "inventoryLotId", SUM("reservedUnits") AS units
+        FROM pharmacy_supplier_claims
+        WHERE ${matched} AND status = 'RESERVED'
+        GROUP BY "inventoryLotId"
+      ), reservations AS (
+        SELECT "inventoryLotId", "stockLocationId", SUM("reservedUnits") AS units
+        FROM pharmacy_restock_reservations
+        WHERE ${matched} AND status = 'RESERVED'
+        GROUP BY "inventoryLotId", "stockLocationId"
+      )
+      SELECT balance."inventoryLotId", balance."stockLocationId",
+        balance.disposition::text AS disposition, balance."sealedPacks",
+        CASE WHEN balance.disposition = 'AVAILABLE' THEN
+          GREATEST(0, balance."onHandUnits" - COALESCE(claims.units, 0)
+            - COALESCE(reservations.units, 0) - ${quotas ? DEVICE_QUOTA_HELD : Prisma.sql`0`})::int
+        ELSE balance."onHandUnits" END AS "onHandUnits"
+      FROM pharmacy_stock_balances balance
+      LEFT JOIN claims USING ("inventoryLotId")
+      LEFT JOIN reservations USING ("inventoryLotId", "stockLocationId")
+      WHERE ${matched}
+    `);
+  });
+}
+
 /** Shared stock, pack and pricing read; suggestions use the same kernels as search. */
 async function hydrateCounterRows(
   db: ScopedDb,
@@ -767,57 +824,11 @@ async function hydrateCounterRows(
     }),
   ]);
 
-  const lotIds = lots.map((lot) => lot.id);
-  const balances = lotIds.length
-    ? await db.pharmacyStockBalance.findMany({
-        where: {
-          organizationId: scope.organizationId,
-          branchId: scope.branchId,
-          inventoryLotId: { in: lotIds },
-        },
-        select: {
-          inventoryLotId: true,
-          stockLocationId: true,
-          disposition: true,
-          onHandUnits: true,
-          sealedPacks: true,
-        },
-      })
-    : [];
-
-  // DEV-957 phase 2: units set aside for an enrolled counter to sell offline are not
-  // offered here, exactly as the sale allocation leaves them out (stock-ledger.ts).
-  // Review round 2: only while offline cash selling is in force (offline-cash-selling.ts).
-  const held =
-    lotIds.length && (await counterSetAsidesInForce(db, scope.organizationId))
-      ? await db.pharmacyDeviceLotQuota.findMany({
-          where: {
-            organizationId: scope.organizationId,
-            branchId: scope.branchId,
-            inventoryLotId: { in: lotIds },
-            releasedAt: null,
-          },
-          select: {
-            inventoryLotId: true,
-            stockLocationId: true,
-            quotaUnits: true,
-            consumedUnits: true,
-          },
-        })
-      : [];
-  if (held.length) {
-    const heldByBucket = new Map<string, number>();
-    for (const quota of held) {
-      const key = `${quota.inventoryLotId}:${quota.stockLocationId}`;
-      heldByBucket.set(key, (heldByBucket.get(key) ?? 0) + quota.quotaUnits - quota.consumedUnits);
-    }
-    for (const balance of balances) {
-      if (balance.disposition !== 'AVAILABLE') continue;
-      const units = heldByBucket.get(`${balance.inventoryLotId}:${balance.stockLocationId}`) ?? 0;
-      if (units > 0) balance.onHandUnits = Math.max(0, balance.onHandUnits - units);
-    }
-  }
-
+  const balances = await readCounterBalances(
+    db,
+    scope,
+    lots.map((lot) => lot.id)
+  );
   const locationIds = [...new Set(balances.map((balance) => balance.stockLocationId))];
   const locations = locationIds.length
     ? await db.pharmacyStockLocation.findMany({
@@ -836,7 +847,7 @@ async function hydrateCounterRows(
   const balancesByLot = new Map<string, BalanceRow[]>();
   for (const balance of balances) {
     const bucket = balancesByLot.get(balance.inventoryLotId) ?? [];
-    bucket.push(balance as BalanceRow);
+    bucket.push(balance);
     balancesByLot.set(balance.inventoryLotId, bucket);
   }
   const packLevelsByPresentation = new Map<string, (typeof packLevels)[number][]>();
@@ -878,7 +889,19 @@ async function hydrateCounterRows(
         };
       }
       let lotBlockedBy: BlockReason | null = null;
-      for (const balance of balancesByLot.get(lot.id) ?? []) {
+      for (const stock of balancesByLot.get(lot.id) ?? []) {
+        // A catalogue change can leave loose units in an earlier lot. Price the first
+        // sellable sealed pack, and use the same capped quantity for labels and previews.
+        const balance = medicine.wholePackOnly
+          ? {
+              ...stock,
+              onHandUnits: saleLineServableUnits('WHOLE_PACKS', {
+                unitsPerPack: lot.unitsPerPack,
+                sealedPacks: stock.sealedPacks,
+                availableUnits: stock.onHandUnits,
+              }),
+            }
+          : stock;
         const candidate = candidateFrom(scope, lot, balance);
         const reason = blockReasonFor(candidate, scope_);
         if (reason !== null) {
@@ -921,43 +944,74 @@ async function hydrateCounterRows(
       medicine.presentations.find((entry) => entry.id === presentationId) ??
       medicine.presentations[0]!;
 
-    let saleUnits: SaleUnitOption[] = [];
-    let packMismatch: CounterPackMismatch | null = null;
-    if (priced) {
+    const unitsForLot = (lot: LotRow, pinned: boolean) => {
       // A lot whose received pack disagrees with the medicine's pack setup is
       // still sold through that setup, priced from the same lot exactly as the
       // server prices the line; only a setup that cannot price it reports why.
-      ({ saleUnits, packMismatch } = resolveCounterSaleUnits({
+      const resolved = resolveCounterSaleUnits({
         packLevels: packLevelsByPresentation.get(presentationId) ?? [],
-        lotPackLevelId: priced.packLevelId,
-        lotPackLevelLabel: levelLabelByPackLevel.get(priced.packLevelId) ?? null,
-        lotUnitsPerPack: priced.unitsPerPack,
-        otherLotUnitsPerPack: (labelLotId ? [] : [...sellableLots.values()])
-          .filter((lot) => lot.id !== priced!.id)
-          .map((lot) => lot.unitsPerPack),
+        lotPackLevelId: lot.packLevelId,
+        lotPackLevelLabel: levelLabelByPackLevel.get(lot.packLevelId) ?? null,
+        lotUnitsPerPack: lot.unitsPerPack,
+        otherLotUnitsPerPack: (pinned ? [] : [...sellableLots.values()])
+          .filter((other) => other.id !== lot.id)
+          .map((other) => other.unitsPerPack),
         dosageForm: presentation.dosageForm,
         presentation: presentation.presentation,
         at,
-      }));
-    }
-
-    // The same (pack level, batch) lookup the sale writer uses, so the quoted
-    // price is the charged price even when batches carry different increments.
-    const roundingIncrementMinor = priced
-      ? mrpRoundingIncrementForLot(mrps, {
-          packLevelId: priced.packLevelId,
-          batchNumber: priced.batch.batchNumber,
-        })
-      : 1;
-
-    // A unit whose price would be zero stays listed, marked, and is never quoted.
-    if (priced) {
-      saleUnits = markUnsellableSaleUnits(saleUnits, {
-        printedMrpMinor: priced.printedMrpMinor,
-        unitsPerPack: priced.unitsPerPack,
-        roundingIncrementMinor,
       });
-    }
+      const options = medicine.wholePackOnly
+        ? resolved.saleUnits.filter(
+            (option) =>
+              option.kind === 'PACK' && option.canonicalUnitsPerSaleUnit === lot.unitsPerPack
+          )
+        : resolved.saleUnits;
+      // Use the sale writer's rounding rule for this lot, including zero-price exclusions.
+      const rounding = mrpRoundingIncrementForLot(mrps, {
+        packLevelId: lot.packLevelId,
+        batchNumber: lot.batch.batchNumber,
+      });
+      return {
+        saleUnits: markUnsellableSaleUnits(options, {
+          printedMrpMinor: lot.printedMrpMinor,
+          unitsPerPack: lot.unitsPerPack,
+          roundingIncrementMinor: rounding,
+        }),
+        packMismatch: resolved.packMismatch,
+        roundingIncrementMinor: rounding,
+      };
+    };
+    const { saleUnits, packMismatch, roundingIncrementMinor } = priced
+      ? unitsForLot(priced, Boolean(labelLotId))
+      : { saleUnits: [], packMismatch: null, roundingIncrementMinor: 1 };
+
+    // Even a FEFO sticker can offer a legacy strip that other lot sizes rule out.
+    // Only compare options within a verified presentation, never a display fallback.
+    const ordinaryUnits =
+      labelLot?.blockedBy === null &&
+      best &&
+      Number.isSafeInteger(best.lot.unitsPerPack) &&
+      best.lot.unitsPerPack > 0 &&
+      presentation.id === presentationId &&
+      [...sellableLots.values()].every(
+        (lot) => presentationByPackLevel.get(lot.packLevelId) === presentationId
+      )
+        ? unitsForLot(best.lot, false).saleUnits
+        : [];
+    const survivesRelease = (option: SaleUnitOption) => {
+      // The counter selects by kind. Ambiguous kinds cannot safely change scope.
+      const matches = ordinaryUnits.filter((unit) => unit.kind === option.kind);
+      const [match] = matches;
+      return (
+        matches.length === 1 &&
+        match &&
+        !match.notSellableReason &&
+        match.packLevelId === option.packLevelId &&
+        match.levelLabel === option.levelLabel &&
+        match.canonicalUnitsPerSaleUnit === option.canonicalUnitsPerSaleUnit &&
+        saleUnits.filter((unit) => unit.kind === option.kind).length === 1
+      );
+    };
 
     // T3e review 3: a sale unit's count comes only from the lots the sale allocator lets
     // it take (`saleLineLotFits`): never a mis-sized lot's loose units, never a lot at
@@ -965,10 +1019,12 @@ async function hydrateCounterRows(
     const medicineLevels = packLevels.filter((level) =>
       medicine.presentations.some((entry) => entry.id === level.presentationId)
     );
-    const servingBuckets = labelLot
+    const pinnedBuckets = labelLot
       ? sellableBuckets.filter((bucket) => bucket.lot.id === labelLot!.inventoryLotId)
       : sellableBuckets;
-    const servableUnits = (option: SaleUnitOption) => {
+    const saleUnitCounts = (option: SaleUnitOption, pricedLotId: string) => {
+      const unpinned = ordinaryUnits.length > 0 && survivesRelease(option);
+      const servingBuckets = unpinned ? sellableBuckets : pinnedBuckets;
       const fits = saleLineLotFits({
         packLevels: medicineLevels,
         presentations: new Map(
@@ -985,16 +1041,34 @@ async function hydrateCounterRows(
         lots: servingBuckets.map((bucket) => bucket.lot),
         at,
       });
-      return servingBuckets.reduce(
-        (total, bucket, index) =>
-          total +
-          saleLineServableUnits(fits[index]!.fit, {
-            unitsPerPack: bucket.lot.unitsPerPack,
-            sealedPacks: bucket.balance.sealedPacks,
-            availableUnits: bucket.balance.onHandUnits,
-          }),
-        0
-      );
+      let total = 0;
+      let fromPricedLot = 0;
+      for (const [index, bucket] of servingBuckets.entries()) {
+        const units = saleLineServableUnits(fits[index]!.fit, {
+          unitsPerPack: bucket.lot.unitsPerPack,
+          sealedPacks: bucket.balance.sealedPacks,
+          availableUnits: bucket.balance.onHandUnits,
+        });
+        total += units;
+        if (bucket.lot.id === pricedLotId) fromPricedLot += units;
+      }
+      // Loose units on different shelves of the same lot share the quoted rate.
+      const size = option.canonicalUnitsPerSaleUnit;
+      const wholeUnits = Math.floor(total / size);
+      const pricedLotWholeUnits = Math.floor(fromPricedLot / size);
+      const proven =
+        unpinned &&
+        Number.isSafeInteger(size) &&
+        size > 0 &&
+        Number.isSafeInteger(onHandUnits) &&
+        Number.isSafeInteger(total) &&
+        total >= 0 &&
+        total <= onHandUnits;
+      return {
+        wholeUnits: labelLot ? pricedLotWholeUnits : wholeUnits,
+        pricedLotWholeUnits,
+        ...(proven ? { unpinnedWholeUnits: wholeUnits } : {}),
+      };
     };
 
     const saleableUnits = priced
@@ -1013,7 +1087,7 @@ async function hydrateCounterRows(
               kind: option.kind,
               levelLabel: option.levelLabel,
               canonicalUnitsPerSaleUnit: option.canonicalUnitsPerSaleUnit,
-              wholeUnits: Math.floor(servableUnits(option) / option.canonicalUnitsPerSaleUnit),
+              ...saleUnitCounts(option, priced!.id),
               unitPriceMinor: preview.unitPriceMinor,
               proRataCeilingMinor: preview.proRataCeilingMinor,
             };
@@ -1080,7 +1154,12 @@ async function hydrateCounterRows(
 }
 
 export type CounterCartLine = {
+  /** A sold pack record prevents both change and removal on an open bill. */
+  hasSoldPackSerial?: boolean;
+  /** Incomplete or inconsistent debit evidence cannot establish a batch choice. */
+  batchSelectionUnverified?: boolean;
   packCheckBlocked?: boolean;
+  wholePackOnly?: boolean;
   saleLineId: string;
   medicineId: string;
   medicineName: string;
@@ -1126,7 +1205,7 @@ export type CounterCartLine = {
     expiresAt: string | null;
     canonicalUnits: number;
     stockLocationCode: string | null;
-    /** True when this lot is not the one FEFO recommended first. */
+    /** True only for the lot selected by a recorded batch override. */
     overridden: boolean;
   }>;
 };
@@ -1139,6 +1218,8 @@ export type CounterCartTender = {
 };
 
 export type CounterCart = {
+  /** Absent on older cached bills. Only an explicit false admits customer lookup in payment. */
+  hasLinkedCustomer?: boolean;
   prepaidBalanceMinor?: number;
   saleId: string;
   status: string;
@@ -1153,7 +1234,10 @@ async function saleInScope(db: ScopedDb, scope: CounterScope, saleId: string) {
   const sale = await db.pharmacySale.findFirst({
     where: { id: saleId, organizationId: scope.organizationId, branchId: scope.branchId },
     include: {
-      tenders: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
+      tenders: {
+        include: { paymentPhoto: { select: { id: true } } },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      },
       lines: {
         orderBy: { createdAt: 'asc' },
         include: {
@@ -1182,16 +1266,77 @@ export async function readCounterCart(
   saleId: string
 ): Promise<CounterCart> {
   const sale = await pricePrepaidSale(db, await saleInScope(db, scope, saleId));
-  const locationIds = [
-    ...new Set(sale.lines.flatMap((line) => line.allocations.map((a) => a.stockLocationId))),
-  ];
-  const locations = locationIds.length
-    ? await db.pharmacyStockLocation.findMany({
-        where: { organizationId: scope.organizationId, id: { in: locationIds } },
-        select: { id: true, code: true },
-      })
-    : [];
+  // A quantity change replaces the line. Follow only the current allocations' SALE debits.
+  const allocations = sale.lines.flatMap((line) => line.allocations);
+  const locationIds = [...new Set(allocations.map((a) => a.stockLocationId))];
+  const movementIds = allocations.map((a) => a.stockMovementId);
+  const { organizationId, branchId } = scope;
+  const [locations, movements, serials] = await Promise.all([
+    locationIds.length
+      ? db.pharmacyStockLocation.findMany({
+          where: { organizationId, id: { in: locationIds } },
+          select: { id: true, code: true },
+        })
+      : [],
+    movementIds.length
+      ? db.pharmacyStockMovement.findMany({
+          where: { organizationId, branchId, kind: 'SALE', id: { in: movementIds } },
+          select: {
+            id: true,
+            inventoryLotId: true,
+            stockLocationId: true,
+            allocationOverrideId: true,
+            override: { select: { branchId: true, selectedLotId: true, recommendedLotId: true } },
+          },
+        })
+      : [],
+    sale.status === 'OPEN' && sale.lines.length
+      ? db.pharmacySoldPackSerial.findMany({
+          where: {
+            organizationId,
+            branchId,
+            saleId,
+            saleLineId: { in: sale.lines.map((line) => line.id) },
+          },
+          select: { saleLineId: true },
+        })
+      : [],
+  ]);
   const locationById = new Map(locations.map((location) => [location.id, location.code]));
+  const movementById = new Map(movements.map((movement) => [movement.id, movement]));
+  const serialLineIds = new Set(serials.map((serial) => serial.saleLineId));
+
+  // The ledger links the same override to every debit, including any automatic remainder.
+  // null means no override. undefined means the selection could not be verified.
+  function selectedLotFor(parts: typeof allocations): string | null | undefined {
+    const first = parts[0] && movementById.get(parts[0].stockMovementId);
+    if (!first) return undefined;
+    const selected = first.override?.selectedLotId ?? null;
+    for (const part of parts) {
+      const movement = movementById.get(part.stockMovementId);
+      if (
+        !movement ||
+        movement.inventoryLotId !== part.inventoryLotId ||
+        movement.stockLocationId !== part.stockLocationId ||
+        movement.allocationOverrideId !== first.allocationOverrideId
+      )
+        return undefined;
+      const evidence = movement.override;
+      if (movement.allocationOverrideId === null) {
+        if (evidence) return undefined;
+      } else if (
+        !evidence ||
+        evidence.branchId !== branchId ||
+        evidence.selectedLotId !== selected ||
+        evidence.recommendedLotId === selected
+      )
+        return undefined;
+    }
+    if (selected !== null && !parts.some((part) => part.inventoryLotId === selected))
+      return undefined;
+    return selected;
+  }
+
   const controlledLineIds = sale.lines
     .filter((line) => line.medicine.controlled)
     .map((line) => line.id);
@@ -1212,17 +1357,12 @@ export async function readCounterCart(
   );
 
   const lines: CounterCartLine[] = sale.lines.map((line) => {
-    // The earliest expiry among this line's own allocations is what FEFO would
-    // have taken first; anything later on the same line was a batch override.
-    // DEV-853: only known expiries take part; an unrecorded one is never an override.
-    const earliest = line.allocations.reduce<Date | null>((best, allocation) => {
-      const expiresAt = allocation.lot.batch.expiresAt;
-      return expiresAt !== null && (best === null || expiresAt.getTime() < best.getTime())
-        ? expiresAt
-        : best;
-    }, null);
+    const selectedLotId = selectedLotFor(line.allocations);
     return {
+      ...(serialLineIds.has(line.id) ? { hasSoldPackSerial: true } : {}),
+      ...(selectedLotId === undefined ? { batchSelectionUnverified: true } : {}),
       ...(line.packCheckBlocked ? { packCheckBlocked: true } : {}),
+      ...(line.medicine.wholePackOnly ? { wholePackOnly: true } : {}),
       saleLineId: line.id,
       medicineId: line.medicineId,
       medicineName: line.medicine.productName,
@@ -1261,10 +1401,7 @@ export async function readCounterCart(
         expiresAt: allocation.lot.batch.expiresAt?.toISOString() ?? null,
         canonicalUnits: allocation.canonicalUnits,
         stockLocationCode: locationById.get(allocation.stockLocationId) ?? null,
-        overridden:
-          earliest !== null &&
-          allocation.lot.batch.expiresAt !== null &&
-          allocation.lot.batch.expiresAt.getTime() > earliest.getTime(),
+        overridden: allocation.inventoryLotId === selectedLotId,
       })),
     };
   });
@@ -1272,6 +1409,7 @@ export async function readCounterCart(
   const grossMinor = sale.lines.reduce((total, line) => total + line.grossMinor, 0);
   const discountMinor = lines.reduce((total, line) => total + line.discountMinor, 0);
   return {
+    hasLinkedCustomer: Boolean(sale.customerId),
     prepaidBalanceMinor: sale.customerId
       ? ((await readPrepaidAccount(db, scope.organizationId, sale.customerId))?.balanceMinor ?? 0)
       : 0,
@@ -1381,6 +1519,7 @@ export async function readCounterReceipt(
   const tenders = sale.tenders.map((tender) => ({
     tenderId: tender.id,
     type: tender.type,
+    ...(paymentDetailLabel(tender) ? { paymentDetails: paymentDetailLabel(tender) } : {}),
     amountMinor: tender.amountMinor,
     cashReceivedMinor: tender.cashReceivedMinor,
     changeGivenMinor: tender.changeGivenMinor,

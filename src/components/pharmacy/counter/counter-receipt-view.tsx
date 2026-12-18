@@ -1,4 +1,5 @@
 'use client';
+import { CounterPaymentPhoto } from './counter-payment-photo';
 import { usePlaybackBranches, WatchRecording } from '@/components/camera/watch-recording';
 import { ReceiptPaperPreview } from '../receipt-paper-preview';
 import { receiptTierLines } from '@/lib/pharmacy/counter-receipt';
@@ -26,6 +27,7 @@ import {
   formatMinor,
   formatReceiptDate,
   formatReceiptIssuedAt,
+  missingReceiptPaymentDetails,
   receiptCashReceived,
   receiptPromotionLabel,
   receiptTitle,
@@ -83,6 +85,7 @@ export type CounterReceiptViewProps = {
   onFormatChange: (format: CounterReceiptFormat) => void;
   onPrint: (reservation?: CounterBrowserPrintReservation) => Promise<boolean>;
   onRetry: () => void;
+  onPaymentPhotoSaved: (tenderId: string) => void;
   /** Only a newly settled, authoritatively read sale; never a historical load. */
   branchId?: string;
   settlement?: CounterReceiptSettlement | null;
@@ -260,6 +263,7 @@ export function CounterReceiptView({
   onFormatChange,
   onPrint,
   onRetry,
+  onPaymentPhotoSaved,
   branchId,
   settlement,
   onSettlementPresented,
@@ -685,15 +689,23 @@ export function CounterReceiptView({
           <div className="space-y-1 border-t border-border-subtle pt-3">
             <p className="text-text-muted">{strings.tenders}</p>
             {receipt.tenders.map((tender) => (
-              <div key={tender.tenderId} className="flex justify-between gap-3">
+              <div key={tender.tenderId} className="flex flex-wrap justify-between gap-3">
                 <span className="text-text-strong">
                   {Object.hasOwn(strings.tenderName, tender.type)
                     ? strings.tenderName[tender.type]
                     : tenderTypeLabel(tender.type)}
+                  {tender.paymentDetails &&
+                    ` · ${missingReceiptPaymentDetails(tender.type, tender.paymentDetails, locale) ?? tender.paymentDetails}`}
                 </span>
                 <span className="tabular-nums text-text-strong">
                   {formatMinor(tender.amountMinor, locale)}
                 </span>
+                {tender.paymentDetails && (
+                  <CounterPaymentPhoto
+                    onSaved={() => onPaymentPhotoSaved(tender.tenderId)}
+                    tenderId={tender.tenderId}
+                  />
+                )}
               </div>
             ))}
           </div>

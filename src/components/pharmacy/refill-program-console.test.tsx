@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   prescriptions: {} as Query,
   approvers: {} as Query,
   catalog: {} as Query,
+  customers: vi.fn(),
   setStatus: vi.fn(),
   openCycle: vi.fn(),
   openDue: vi.fn(),
@@ -35,9 +36,7 @@ vi.mock('@/lib/trpc', () => ({
           isSuccess: true,
         }),
       },
-      customers: {
-        useQuery: () => ({ data: [{ id: 'cust-1', displayName: 'Ayesha', phoneLast4: '4567' }] }),
-      },
+      customers: { useQuery: mocks.customers },
       refillProgram: { useQuery: () => mocks.program },
       subscriptionCatalog: { useQuery: () => mocks.catalog },
       subscriptionCyclePrescriptions: { useQuery: () => mocks.prescriptions },
@@ -54,6 +53,7 @@ vi.mock('@/lib/trpc', () => ({
   },
 }));
 
+const firstCustomer = { id: 'cust-1', displayName: 'Ayesha', phoneLast4: '4567' };
 const DUE = new Date('2026-12-01T00:00:00.000Z');
 
 function subscription(overrides: Record<string, unknown> = {}) {
@@ -82,6 +82,7 @@ function subscription(overrides: Record<string, unknown> = {}) {
 beforeEach(() => {
   mocks.required = false;
   vi.clearAllMocks();
+  mocks.customers.mockReturnValue({ data: [firstCustomer] });
   mocks.program = { data: [subscription()], isLoading: false };
   mocks.catalog = {
     data: [
@@ -301,16 +302,18 @@ describe('DEV-73 refill program screen', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/already moved on/);
   });
 
-  it('creates a subscription for a customer and item', async () => {
+  it('creates a subscription only for the current search selection, including a later match', async () => {
+    mocks.customers.mockImplementation(({ query }: { query: string }) => ({
+      data:
+        query === '8745'
+          ? [{ id: 'cust-201', displayName: 'Zain', phoneLast4: '8745' }]
+          : [firstCustomer],
+    }));
     render(<RefillProgramConsole />);
-    fireEvent.change(
-      selectFieldControl(
-        screen.getByLabelText('Customer', {
-          selector: ':not([data-select-field-native][aria-hidden="true"])',
-        })
-      ),
-      { target: { value: 'cust-1' } }
-    );
+    expect(mocks.customers).toHaveBeenCalledWith({ query: '' }, { retry: false });
+    const search = screen.getByPlaceholderText('Search by name or phone');
+    expect(search).toHaveAccessibleName('Customer');
+    fireEvent.click(await screen.findByRole('option', { name: 'Ayesha · •••• 4567' }));
     fireEvent.change(
       selectFieldControl(
         screen.getByLabelText('Item and pack', {
@@ -325,12 +328,33 @@ describe('DEV-73 refill program screen', () => {
     fireEvent.change(screen.getByLabelText('First due date'), {
       target: { value: '2026-12-10' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Create subscription' }));
+    const create = screen.getByRole('button', { name: 'Create subscription' });
+    expect(create).toBeEnabled();
+
+    // A new search must clear the old choice even when the same customer still matches.
+    search.focus();
+    fireEvent.input(search, { target: { value: ' Aye ' }, inputType: 'insertText' });
+    expect(mocks.customers).toHaveBeenLastCalledWith({ query: 'Aye' }, { retry: false });
+    expect(create).toBeDisabled();
+    fireEvent.submit(create.closest('form')!);
+    expect(mocks.create).not.toHaveBeenCalled();
+
+    fireEvent.input(search, { target: { value: '8745' }, inputType: 'insertText' });
+    expect(mocks.customers).toHaveBeenLastCalledWith({ query: '8745' }, { retry: false });
+    const match = await screen.findByRole('option', { name: 'Zain · •••• 8745' });
+    expect(create).toBeDisabled();
+    fireEvent.keyDown(search, { key: 'ArrowDown' });
+    await waitFor(() => expect(match).toHaveAttribute('data-highlighted'));
+    fireEvent.keyDown(search, { key: 'Enter' });
+    await waitFor(() => expect(create).toBeEnabled());
+    expect(search).toHaveAccessibleDescription('Selected Zain · •••• 8745.');
+    expect(mocks.create).not.toHaveBeenCalled();
+    fireEvent.click(create);
     await waitFor(() =>
       expect(mocks.create).toHaveBeenCalledWith(
         expect.objectContaining({
           branchId: 'branch-a',
-          customerId: 'cust-1',
+          customerId: 'cust-201',
           medicineId: 'med-1',
           presentationId: 'pres-1',
           packLevelId: 'pack-1',
@@ -343,6 +367,24 @@ describe('DEV-73 refill program screen', () => {
         })
       )
     );
+  });
+
+  it('withholds stale matches while searching or after a failed or empty result', () => {
+    mocks.customers.mockReturnValue({ data: [firstCustomer], isFetching: true });
+    const { rerender } = render(<RefillProgramConsole />);
+    const search = screen.getByPlaceholderText('Search by name or phone');
+    expect(search).toHaveAccessibleDescription('Searching customers…');
+    expect(screen.queryByRole('option', { name: /Ayesha/ })).toBeNull();
+
+    mocks.customers.mockReturnValue({ data: [firstCustomer], isError: true });
+    rerender(<RefillProgramConsole />);
+    expect(search).toHaveAccessibleDescription(/Customers could not be loaded/);
+    expect(screen.queryByRole('option', { name: /Ayesha/ })).toBeNull();
+
+    mocks.customers.mockReturnValue({ data: [] });
+    rerender(<RefillProgramConsole />);
+    expect(search).toHaveAccessibleDescription(/No matching customers/);
+    expect(search).toBeEnabled();
   });
 
   it('explains the empty list and a refused role', () => {

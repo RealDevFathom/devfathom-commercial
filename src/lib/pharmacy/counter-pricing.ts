@@ -14,6 +14,8 @@
  * raises rather than rounding.
  */
 
+import { countableDosageForm } from './countable-dosage-form';
+import type { Allocation } from './inventory';
 import { PharmacyMedicineError, priceFromLot, parseDefaultPackSize } from './medicine';
 import { basePackUnitsDownChain, effectivePackLevels, isMisSizedLot } from './pack-conversion';
 
@@ -485,6 +487,70 @@ export function saleLineServableUnits(
   );
 }
 
+type CounterPackBalance = {
+  packLevelId?: string | null;
+  unitsPerPack: number;
+  availableUnits: number;
+  sealedPacks: number;
+  looseUnits: number;
+  wholePackOnly?: boolean;
+};
+
+/**
+ * An ordinary PACK can use loose units but cannot open a pack. FEFO empties
+ * every bucket before the last. If the last cannot give its partial amount,
+ * take the next whole pack there and leave the excess loose units on the
+ * earlier shelves, latest first. Keep every already feasible split unchanged.
+ */
+export function fitCounterPackAllocation(
+  allocations: readonly Allocation[],
+  packLevelId: string,
+  unitsPerPack: number,
+  balanceFor: (part: Allocation) => CounterPackBalance | undefined
+): readonly Allocation[] {
+  const end = allocations.length - 1;
+  if (end < 1 || !Number.isSafeInteger(unitsPerPack) || unitsPerPack <= 1) return allocations;
+  const last = allocations[end]!;
+  const remainder = last.units % unitsPerPack;
+  if (!remainder) return allocations;
+  const balances = allocations.map(balanceFor);
+  const tail = balances[end];
+  if (!tail || remainder <= tail.looseUnits) return allocations;
+
+  let excess = unitsPerPack - remainder;
+  if (last.units + excess > Number(tail.availableUnits)) return allocations;
+  let total = 0;
+  for (const [index, part] of allocations.entries()) {
+    const row = balances[index];
+    // A net balance below physical stock signals a claim, reservation or quota.
+    if (
+      !row ||
+      row.wholePackOnly !== false ||
+      row.packLevelId !== packLevelId ||
+      row.unitsPerPack !== unitsPerPack ||
+      Number(row.availableUnits) !== row.sealedPacks * unitsPerPack + row.looseUnits ||
+      !Number.isSafeInteger(part.units) ||
+      part.units <= 0 ||
+      (index < end && part.units !== Number(row.availableUnits))
+    )
+      return allocations;
+    total += part.units;
+  }
+  if (!Number.isSafeInteger(total) || total % unitsPerPack !== 0) return allocations;
+
+  const adjusted = allocations.map((part) => ({ ...part }));
+  adjusted[end]!.units += excess;
+  for (let index = end - 1; index >= 0 && excess > 0; index--) {
+    // A previously opened pack may still have all its units on the shelf.
+    const leave = Math.min(excess, balances[index]!.looseUnits);
+    adjusted[index]!.units -= leave;
+    excess -= leave;
+  }
+  // Never replace the recommended first bucket or change the quantity sold.
+  if (excess || !adjusted[0]!.units) return allocations;
+  return adjusted.filter((part) => part.units > 0);
+}
+
 /** The unit a manually staged line starts on: one loose tablet or capsule (else its
  * strip), otherwise the largest unit. The operator can still pick any offered unit. */
 export function preferredSaleUnitOption<T extends SaleUnitOption>(
@@ -679,12 +745,12 @@ export function describePackSetup(
   return `1 ${packWord(top.level)} = ${parts.join(' × ')}`;
 }
 
-/** `TABLET` dosage forms count in tablets, capsules in capsules, anything else in units. */
+/**
+ * Tablet forms count in tablets, capsules in capsules, anything else in units. The
+ * stock ledger auto-opens a pack by the same `countableDosageForm` rule.
+ */
 export function counterUnitNoun(dosageForm: string | null | undefined): string {
-  const form = (dosageForm ?? '').toLowerCase();
-  if (form.includes('tablet')) return 'tablet';
-  if (form.includes('capsule')) return 'capsule';
-  return 'unit';
+  return countableDosageForm(dosageForm) ?? 'unit';
 }
 
 export function plural(noun: string, count: number): string {

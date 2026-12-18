@@ -173,6 +173,29 @@ beforeEach(() => {
   };
 });
 afterEach(() => vi.restoreAllMocks());
+it('keeps the original payment photo on a return when recording access is for another branch', async () => {
+  const data = mocks.history.data as { tenders: unknown[] };
+  data.tenders = [
+    {
+      id: 'card',
+      type: 'CARD',
+      amountMinor: 1000,
+      refundedMinor: 0,
+      refunds: [],
+      paymentDetails: 'Synthetic slip',
+    },
+  ];
+  const request = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(Response.json({ branches: ['another-branch'] }));
+  render(<ReturnForm {...props} />);
+  chooseReceipt();
+  expect(await screen.findByText('Payment photo (optional)')).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Watch recording' })).toBeNull();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request.mock.calls[0][0]).toBe('/api/cameras/playback?source=sale');
+});
+
 describe('DEV-961 the manager’s own field follows the authenticator setting', () => {
   it.each(['NOT_SET', 'RESET'])(
     'DEV-769: offers Your PIN before entering a refund when the credential is %s',

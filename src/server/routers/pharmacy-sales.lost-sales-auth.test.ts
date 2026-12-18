@@ -34,7 +34,7 @@ vi.mock('@/lib/pharmacy/sales', async (original) => ({
   recordCounterDemand: vi.fn(async () => ({ id: 'record-1' })),
   captureDemand: vi.fn(async () => ({ ...DEMAND_ROW })),
   recoverDemandWithAlternate: vi.fn(async () => ({ ...DEMAND_ROW, status: 'RECOVERED' })),
-  demandAggregate: vi.fn(async () => ({ label: 'Estimate', rows: [] })),
+  demandAggregate: vi.fn(async () => demandReport()),
   addRestockInterest: vi.fn(async () => ({ id: 'interest-1' })),
   // DEV-845: the whole notification row, as Prisma returns it without a select.
   captureSafeRestockArrival: vi.fn(async () => [
@@ -437,6 +437,67 @@ describe('DEV-817 demand-event manager reports', () => {
     const { caller } = fixture([MANAGER, COUNTER], { assigned: ['branch-b'] });
     await expect(path.run(caller())).rejects.toMatchObject(OUTSIDE);
     expect(path.command()).not.toHaveBeenCalled();
+  });
+});
+
+function demandReport(redacted = false) {
+  return {
+    label: 'Estimate',
+    rows: [
+      {
+        requestedMedicineId: 'med-1',
+        medicineName: 'Synthetic item',
+        requestedText: null,
+        reason: 'STOCKOUT',
+        _count: { _all: 3 },
+        _sum: {
+          quantity: 5,
+          estimatedValueMinor: redacted ? null : 2500,
+          estimatedMarginMinor: redacted ? null : 430,
+        },
+      },
+      {
+        requestedMedicineId: null,
+        medicineName: null,
+        requestedText: 'Unlisted item',
+        reason: 'NOT_CARRIED',
+        _count: { _all: 1 },
+        _sum: { quantity: 2, estimatedValueMinor: redacted ? null : 0, estimatedMarginMinor: null },
+      },
+    ],
+  };
+}
+
+describe('demandAggregate financial visibility', () => {
+  const { run } = managerPaths.find((path) => path.name === 'demandAggregate')!;
+  const financial: Rule = { capability: 'reports:financial', effect: 'ALLOW' };
+
+  it('keeps demand details but hides both estimates for an assigned manager without financial access', async () => {
+    const { caller } = fixture([MANAGER], { assigned: ['branch-a'] });
+    await expect(run(caller())).resolves.toEqual(demandReport(true));
+  });
+
+  it.each(['reports:financial', 'reports:*'])(
+    'preserves amounts, zero and null until a %s override denies the next request',
+    async (capability) => {
+      const overrides: Rule[] = [];
+      const { caller } = fixture([MANAGER, financial], { assigned: ['branch-a'], overrides });
+      await expect(run(caller())).resolves.toEqual(demandReport());
+      overrides.push({ capability, effect: 'DENY' });
+      await expect(run(caller())).resolves.toEqual(demandReport(true));
+    }
+  );
+
+  it('refuses financial access alone before reading demand', async () => {
+    const { caller } = fixture([financial], { assigned: ['branch-a'] });
+    await expect(run(caller())).rejects.toMatchObject(NO_PERMISSION);
+    expect(demandAggregate).not.toHaveBeenCalled();
+  });
+
+  it('refuses a manager with financial access outside the assigned branch', async () => {
+    const { caller } = fixture([MANAGER, financial], { assigned: ['branch-b'] });
+    await expect(run(caller())).rejects.toMatchObject(OUTSIDE);
+    expect(demandAggregate).not.toHaveBeenCalled();
   });
 });
 
