@@ -210,6 +210,7 @@ describeIfDatabase('lost-demand advice tables (DEV-80)', () => {
 describeIfDatabase('DEV-991 customer asked for it', () => {
   it('excludes only exact automatic UNKNOWN misses from advice and owner briefings', async () => {
     const { readLostDemandAdvice } = await import('./lost-demand-advice-reader');
+    const { readLostSalesRecovery } = await import('./lost-sales-recovery-report');
     const { ownerBriefingWindow, readOwnerBriefingDemand } = await import('./owner-briefing');
     const { readPharmacyOwnerCommandCentre } = await import('./reports');
     const { demandAggregate } = await import('./sales');
@@ -231,7 +232,7 @@ describeIfDatabase('DEV-991 customer asked for it', () => {
     await inOrg(orgA, async (dbx) => {
       await dbx.unfulfilledDemandEvent.createMany({
         data: [
-          { ...event, outcome: 'UNKNOWN', quantity: 5 },
+          { ...event, outcome: 'UNKNOWN', quantity: 5, estimatedValueMinor: 9000 },
           { ...event, outcome: 'WILL_RETURN' },
           { ...event, outcome: 'WENT_ELSEWHERE' },
           { ...event, outcome: 'UNKNOWN', inventoryRuleSnapshot: { source: 'CUSTOMER_REQUEST' } },
@@ -265,14 +266,18 @@ describeIfDatabase('DEV-991 customer asked for it', () => {
         unvaluedWalkOuts: 3,
         topGap: { displayName: event.requestedText, lostMinor: 875, walkOuts: 4 },
       });
-      const dashboard = await readPharmacyOwnerCommandCentre(
-        dbx,
-        { branchIds: [branchA2], from: window.from, to: window.to },
-        now
-      );
+      const filters = { branchIds: [branchA2], from: window.from, to: window.to };
+      const dashboard = await readPharmacyOwnerCommandCentre(dbx, filters, now);
       const history = await demandAggregate(dbx, scope, window.startsAt, window.endsBefore);
-      expect(history.rows).toMatchObject([{ _count: { _all: 5 }, _sum: { quantity: 9 } }]);
+      expect(history.rows).toMatchObject([
+        { _count: { _all: 5 }, _sum: { quantity: 9, estimatedValueMinor: 9875 } },
+      ]);
       expect(dashboard.metrics.lostDemandEvents).toBe(4);
+      expect(await readLostSalesRecovery(dbx, orgA, filters)).toMatchObject({
+        totals: { events: 4, estimatedLostMinor: 875, recoveredMinor: 0, netMinor: 875 },
+        missingEstimates: 3,
+        byBranch: [{ key: branchA2, events: 4, estimatedLostMinor: 875 }],
+      });
     });
   });
 
@@ -605,6 +610,7 @@ describeIfDatabase('purchasing advice for reserved stock', () => {
   it('keeps order and refill allocations out of requests and the branch rate, even after release', async () => {
     const { readPharmacyBranchComparison } = await import('./branch-comparison');
     const { readLostDemandAdvice } = await import('./lost-demand-advice-reader');
+    const { readLostSalesRecovery } = await import('./lost-sales-recovery-report');
     const { readPharmacyOwnerCommandCentre } = await import('./reports');
     const { addRestockInterest, captureDemand, demandAggregate } = await import('./sales');
     const { transitionCustomerOrder } = await import('./customer-ordering');
@@ -618,13 +624,10 @@ describeIfDatabase('purchasing advice for reserved stock', () => {
     // Include the preceding minute even if allocation finishes just after midnight.
     const window = ownerBriefingWindow(now.toISOString().slice(0, 10), 'WEEKLY');
     const briefing = (tx: ScopedDb) => readOwnerBriefingDemand(tx, scope, window);
+    const filters = { branchIds: [reservationBranch], from: window.from, to: window.to };
+    const recovery = (tx: ScopedDb) => readLostSalesRecovery(tx, orgA, filters);
     const lostDemandEvents = async (tx: ScopedDb, ingredientId?: string) => {
-      const report = await readPharmacyOwnerCommandCentre(tx, {
-        branchIds: [reservationBranch],
-        from: window.from,
-        to: window.to,
-        ingredientId,
-      });
+      const report = await readPharmacyOwnerCommandCentre(tx, { ...filters, ingredientId });
       return report.metrics.lostDemandEvents;
     };
     const comparison = async (tx: ScopedDb) =>
@@ -656,6 +659,19 @@ describeIfDatabase('purchasing advice for reserved stock', () => {
         topGap: null,
       });
       expect.soft(await lostDemandEvents(tx), 'reserved stock only').toBe(0);
+      expect.soft(await recovery(tx), 'reserved stock only').toMatchObject({
+        totals: {
+          events: 0,
+          estimatedLostMinor: 0,
+          recoveredEvents: 0,
+          recoveredMinor: 0,
+          netMinor: 0,
+        },
+        missingEstimates: 0,
+        byBranch: [],
+        bySalt: [],
+        byDistributor: [],
+      });
       // The read must leave an organization-only caller unable to see branch-only records.
       expect(await tx.pharmacyRestockReservation.count({ where: branch })).toBe(0);
       expect.soft(await comparison(tx), 'reserved stock only').toMatchObject({
@@ -700,6 +716,11 @@ describeIfDatabase('purchasing advice for reserved stock', () => {
         lostDemandEstimateMinor: null,
       });
       expect.soft(await lostDemandEvents(tx), 'one local request after release').toBe(1);
+      expect.soft(await recovery(tx), 'one local request after release').toMatchObject({
+        totals: { events: 1, estimatedLostMinor: 0 },
+        missingEstimates: 1,
+        byBranch: [{ key: reservationBranch, events: 1 }],
+      });
     });
 
     await inOrg(
@@ -772,6 +793,16 @@ describeIfDatabase('purchasing advice for reserved stock', () => {
           },
         });
         expect.soft(await lostDemandEvents(tx, ingredient.id), 'requested medicine only').toBe(6);
+        expect.soft(await recovery(tx), 'requests with similar snapshots').toMatchObject({
+          totals: { events: 7, estimatedLostMinor: 0 },
+          missingEstimates: 7,
+          byBranch: [{ key: reservationBranch, events: 7 }],
+          bySalt: [
+            { key: ingredient.name, events: 6 },
+            { key: 'Unresolved salt', events: 1 },
+          ],
+          byDistributor: [{ events: 7 }],
+        });
       },
       bound
     );
