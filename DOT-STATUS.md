@@ -104,7 +104,8 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B12-07](#b12-07) | Province field integration gate | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b24924c-e8c4-83ee-854d-3776b2d5d04e) | #2942 exact-head check. | — | — | Turn `01a286db-97b0-77be-b26d-d1a90661d25a` | 2026-12-18T06:54:59+05:00 |
 
 | [A06-01](#a06-01) | Sandbox campaign delivery safeguards | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b24930f-8304-83ee-b0fd-7b9635155071) | Owner-approved scoped step. | — | — | Turn `01a286de-9078-7324-91ac-5c11436c1032` | 2026-12-18T06:58:07+05:00 |
-| [B11-01](#b11-01) | Pharmacy-owned domain setup | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b24930f-8c00-83e8-b58c-401498a9405f) | Owner-approved scoped step. | — | — | Turn `01a286de-9374-7735-a062-61ee2bbc34fc` | 2026-12-18T06:58:07+05:00 |
+| [B11-01](#b11-01) | Pharmacy-owned domain setup | VERIFY | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b24930f-8c00-83e8-b58c-401498a9405f) | [Draft #2945](https://github.com/RealDevFathom/devfathom-commercial/pull/2945); 100 tests/16 offline browser checks passed; still unmounted. | `e932f826bb2cd23c2d109a3e423714d3c2bdcf9a` | — | Turn `01a286de-9374-7735-a062-61ee2bbc34fc` | 2026-12-18T06:58:07+05:00 |
+| [B11-05](#b11-05) | Domain setup independent review | CLAIMED | xhigh | Dot | — | #2945 exact-head review; tenant and host authorization boundary. | `e932f826bb2cd23c2d109a3e423714d3c2bdcf9a` | — | — | 2026-12-18T07:14:00+05:00 |
 | [B11-02](#b11-02) | Disabled COD storefront slice | VERIFY | medium | Dot | [Cloud task](https://chatgpt.com/c/6b24930f-4d94-83ee-bca2-ccebbc7fa07b) | [Draft #2944](https://github.com/RealDevFathom/devfathom-commercial/pull/2944); 220 tests and 80 offline Chromium cases passed. No public route. | `7715ae9cc9d42f82344a31ceafbb0cf899af39f9` | — | Turn `01a286de-9574-753c-88e3-9d12769b146b` | 2026-12-18T06:58:07+05:00 |
 | [B11-03](#b11-03) | Disabled COD storefront independent review | PASS | high | Dot | [Cloud task](https://chatgpt.com/c/6b2495cb-5000-83e8-866f-e8a1ecb7d044) | #2944 dormant slice ready, one low copy issue; no activation or integration release. | `7715ae9cc9d42f82344a31ceafbb0cf899af39f9` | — | Turn `01a286e9-39e2-70d4-bbaa-fb49e75f63ea` | 2026-12-18T07:09:20+05:00 |
 | [B11-04](#b11-04) | Clarify prescription referral copy | VERIFY | low (requested) | Existing B11-02 author | [Cloud task](https://chatgpt.com/c/6b24930f-4d94-83ee-bca2-ccebbc7fa07b) | #2944 wording fixed, 9 focused passes; shared integration holds. | `84f2abcb0c2e3a2bf9c1dcd9a73e2b50a13be42c` | — | Turn `01a286eb-c0d4-700f-b776-2c6c50e58f72` | 2026-12-18T07:11:10+05:00 |
@@ -914,3 +915,8 @@ Claim `B11-04:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:7715ae9cc9d42f82
 ### B22-04
 
 Claim `B22-04:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:04b8944d8e8ef8a71990ef1a93344ef3f223da45`. Astra/high review follow-up on same draft and author for temporal disclosure and accessibility interactions. Read-only B22-03 is pinned to old head; let it finish uninterrupted. Recheck only changed behavior on new head, no duplicate work or unrelated policy change.
+
+
+### B11-05
+
+Claim `B11-05:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:e932f826bb2cd23c2d109a3e423714d3c2bdcf9a`. GPT-6.3 Astra/xhigh because scope includes tenant and host trust. Read-only independent source review of dormant synthetic DNS preview, fail-closed contracts and no live effects. Do not repeat 100 author tests or 16 offline browser checks. Await authoritative DNS/provider details before any merchant-facing guide or routing; no deployment or shared schema change.
