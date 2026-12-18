@@ -70,8 +70,12 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [A01-01](#a01-01) | Typecheck non-Projects hotspot | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b248c36-6ee8-83e8-8803-540de2d04051) | Service admitted as started; execution receipt pending. | — | — | Turn `01a286c3-d3e2-7028-936f-6494119f4c57` | 2026-12-18T06:30:05+05:00 |
 | [A03-01](#a03-01) | Actions pins isolated QA | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b248c36-7538-83ee-99eb-d09d8a4d3063) | Service admitted as started; execution receipt pending. | — | — | Turn `01a286c3-d7e0-7028-8cc7-a0f6182f371c` | 2026-12-18T06:30:05+05:00 |
 
-| [B21-01](#b21-01) | WAHA reconnect language regression | CLAIMED | max | Dot | — | Admission pending. | — | — | — | 2026-12-18T06:30:05+05:00 |
-| [B25-01](#b25-01) | Benchmark report evidence validation | CLAIMED | xhigh | Dot | — | Admission pending. | — | — | — | 2026-12-18T06:30:05+05:00 |
+| [B21-01](#b21-01) | WAHA reconnect language regression | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248ca3-4d6c-83ee-89c2-298e720ea054) | Cloud readback in progress. | — | — | Turn `01a286c5-7780-76b4-b59d-71f353ef98d6` | 2026-12-18T06:31:22+05:00 |
+| [B25-01](#b25-01) | Benchmark report evidence validation | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b248ca3-2654-83ee-9943-9db55779b059) | Cloud readback in progress. | — | — | Turn `01a286c5-6f82-7644-98d0-4daae9c5cc6a` | 2026-12-18T06:31:22+05:00 |
+
+| [B14-01](#b14-01) | Fiscal sandbox stable retry | CLAIMED | max | Dot | — | Admission pending. | — | — | — | 2026-12-18T06:31:22+05:00 |
+| [B12-01](#b12-01) | Regulatory province switch evidence | CLAIMED | max | Dot | — | Admission pending. | — | — | — | 2026-12-18T06:31:22+05:00 |
+| [B24-01](#b24-01) | Wallet existing enrollment isolation | CLAIMED | max | Dot | — | Admission pending. | — | — | — | 2026-12-18T06:31:22+05:00 |
 
 ## Assignments
 
@@ -641,3 +645,21 @@ Claim `B21-01:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:6edf61e068ead00a
 #1300/#2428; landed #2443, live blocked, retired pricing assumption. Summary currently counts unknown costs separately but likely lacks precise completeness labels. Check whether off-line fixtures can flag missing answerer model ID, mismatched same-case prompt fingerprints and unknown costs without a new provider contract. If missing implement narrow offline evidence validation without changing case prompts, models, defaults, budget, reservations or live path. No API calls, billing or source assistant changes. Skip existing checks; do not claim paid parity.
 
 Claim `B25-01:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:e2463277e846e74970d799451aff2ed38c1200d0` at 2026-12-18T06:30:05+05:00. GPT-6.3 Astra, xhigh. Lock: scripts/assistant-benchmark-results.ts and dedicated adjacent/existing benchmark test only.
+
+### B14-01
+
+Issue #1303; old PR #20 alternate base, do not activate or transplant it. Current store has bounded retry and stable localReference/payloadHash, existing tests cover retries but not known lost-ack correlation. In existing sandbox mock prove a repeated attempt after lost acknowledgment uses the same reference and payload; identical queue/event behavior and bounded steps. Do not invent vendor idempotency or claim live dedupe; only narrowly repair a confirmed local defect. Test-only PR only for distinct coverage.
+
+Claim `B14-01:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:46b5a6d46026a5cb6cf61994d619c72fe6307bca` at 2026-12-18T06:31:22+05:00. GPT-6.3 Astra, max. Lock: src/lib/pharmacy/fiscal-store.ts and fiscal-store.db.test.ts only.
+
+### B12-01
+
+Issues #708/#712. Existing tests cover Sindh static branch refusal; independently cover same synthetic branch changing from Punjab (confirmed historical profile) to Sindh (unpublished) and verify prior confirmation does not carry, draft memo stays unexposed and history stays intact. Confirm exact case not already covered. Fix isolated state propagation only if proven, no published rules/activation, wording decisions, lock or protected paths.
+
+Claim `B12-01:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:07c4daf737570bd5c94031a8617cfc664acea931` at 2026-12-18T06:31:22+05:00. GPT-6.3 Astra, max. Lock: pharmacy-onboarding.ts and pharmacy-onboarding-province.test.ts or narrowly dedicated test only.
+
+### B24-01
+
+Issues #2433/#2441, #2434 merged. Verify authorized in-tenant working card selection stays correct when synthetic pharmacies share the same phone/card lookup shape; no unintended links or external calls. Distinguish established existing-card/shell behavior from unresolved retail matching policy. Test only existing invariant using authorized scoped fixture; no crafted request attack, no policy decision. Avoid duplicate coverage; keep only a distinct meaningful regression or supported bounded correction. Test mode only, no Google, Apple, real device, provider or clinical records.
+
+Claim `B24-01:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:8861369f3cab8e0c8a292d996c49b99e1b86547e` at 2026-12-18T06:31:22+05:00. GPT-6.3 Astra, max. Lock: src/lib/wallet/pharmacy-enrollment.ts, dedicated isolated wallet enrollment DB test only.
