@@ -36,7 +36,9 @@ describe('Storefront direct entry', () => {
     expect(html).toContain('Cash on delivery');
     expect(html).toContain('Checkout closed');
     expect(html).toContain('does not reserve stock');
-    expect(html).toContain('A pharmacist must approve');
+    expect(html).toContain(
+      'You cannot order prescription or controlled medicines here. For a separate prescription review, sign in to My pharmacy.'
+    );
     expect(html.match(/href="[^"]+"/g)).toEqual(['href="/my-pharmacy"']);
     expect(html).not.toMatch(
       /private-|fixture-|<form|<button|<input|online payment|pay now|pickup|runner|\/api\//i

@@ -46,8 +46,8 @@ export function Storefront({ shop, organizationId, catalogue }: StorefrontProps)
           accepting an order.
         </p>
         <p className="mt-3">
-          For prescription or controlled medicines, upload your prescription in My pharmacy. A
-          pharmacist must approve it before the pharmacy can accept the order.
+          You cannot order prescription or controlled medicines here. For a separate prescription
+          review, sign in to My pharmacy.
         </p>
         <a
           href="/my-pharmacy"
