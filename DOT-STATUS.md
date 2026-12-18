@@ -154,6 +154,8 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 
 | [B24-04](#b24-04) | Wallet logo route inventory compliance | BLOCKED | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b24a460-ae58-83ee-ac55-7ea7ff49106b) | Needs owner decision on exact already-public logo classification; no route-only remedy. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | Turn `01a28722-2de2-7031-874f-94aed19c448e` | 2026-12-18T08:11:00+05:00 |
 
+| [B10-23](#b10-23) | Finance exact-head standard build | CLAIMED | high | Dot | — | Latest #2952 source, DB and browser passed; build on this SHA only. | `60d7da76e4d2d0b839ed2f15600770174d79ccc6` | — | — | 2026-12-18T08:52:30+05:00 |
+
 ## Assignments
 
 Every linked issue and PR below has one accountable ID. Numbers in prose describe context only. Read each gate before the acceptance criteria. When a gate clears, record the source and authorize only the specific next deliverable. The listed boundary also limits follow-ups.
@@ -1266,3 +1268,7 @@ Claim `B10-21:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:60d7da76e4d2d0b8
 Nine signed-in coverage checks passed at `60d7da76e4d2d0b839ed2f15600770174d79ccc6`. HTML and CSV say assigned branches only, other authorized cash stays unchanged, and missing close differs from no assigned branch. Standalone unassigned chart returns 403 and generic retry copy, no restricted figures; non-blocking UX note, no duplicate task. [Browser receipt](https://chatgpt.com/c/6b24a02b-6588-83ec-864d-ef91785db043). Exact-head code, PG and browser checks passed; build is previous-head evidence and shared QA gates remain. No merge or deployment.
 
 Claim `B10-22:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:60d7da76e4d2d0b839ed2f15600770174d79ccc6`. Astra/medium, same prior verifier. Only #2952 delta from `919d865c6a229b5e16123bb1752a0c8cfea54184`: 8 failure-first, 191 focused passes and strict types, lint, formatting, diff check. Earlier official 284-page build remains previous-head evidence. No repeat of unaffected tests, deployment, production or merge.
+
+### B10-23
+
+Claim `B10-23:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:60d7da76e4d2d0b839ed2f15600770174d79ccc6`. Astra/high exact-head standard 8 GiB production build of #2952. Prior 284-page build is previous-head only. Reuse 191 exact-head author and targeted independent results; no duplicate suites or base rerun. Known QA-12 and hosted status remain separate; do not claim merge eligible, dispatch workflows or waive. No external services or deployment.
