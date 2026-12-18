@@ -181,7 +181,8 @@ it('runs each synthetic case through both candidate configurations with identica
       expect.soft(error, modelId + ' ' + scenario.id).toBeUndefined();
       expect.soft(row.answerer).toEqual({ provider: 'openai', modelId });
       expect.soft(tokens).toBeGreaterThan(0);
-      if (baseline.has(row.id)) expect(prompts).toEqual(baseline.get(row.id));
+      if (baseline.has(row.id))
+        expect(prompts, `Prompt fingerprint mismatch for ${row.id}`).toEqual(baseline.get(row.id));
       else baseline.set(row.id, prompts);
       rows.push(row);
     }
@@ -200,6 +201,7 @@ it('runs each synthetic case through both candidate configurations with identica
       total: 12,
       fallbackRate: 0,
       costPerSuccessUsd: 0,
+      evidenceGaps: { missingAnswererModelId: [], unknownCost: [] },
     });
   }
 }, 60_000);
@@ -258,6 +260,35 @@ it('charges all measured attempts, counts fallback answers against the candidate
     p95Ms: 800,
     fallbackRate: 1 / 3,
     costPerSuccessUsd: 0.06,
+    evidenceGaps: { missingAnswererModelId: ['read'], unknownCost: [] },
   });
   expect(summarizeCases([{ ...row, costUsd: null }]).costPerSuccessUsd).toBeNull();
+});
+
+it('identifies missing answerer IDs and unknown costs by case, including failed attempts', () => {
+  const candidate = { provider: 'fixture', modelId: 'candidate' };
+  const row = {
+    candidate,
+    answerer: candidate,
+    steps: [candidate],
+    passed: true,
+    elapsedMs: 1,
+    costUsd: 0,
+  };
+  const summary = summarizeCases([
+    { ...row, id: 'known' },
+    { ...row, id: 'unattributed', answerer: null },
+    { ...row, id: 'blank', answerer: { ...candidate, modelId: '  ' } },
+    { ...row, id: 'failed', passed: false, costUsd: null },
+    { ...row, id: 'unpriced', costUsd: NaN },
+  ]);
+  expect(summary).toMatchObject({
+    successes: 2,
+    fallbackRate: 0,
+    costPerSuccessUsd: null,
+    evidenceGaps: {
+      missingAnswererModelId: ['unattributed', 'blank'],
+      unknownCost: ['failed', 'unpriced'],
+    },
+  });
 });

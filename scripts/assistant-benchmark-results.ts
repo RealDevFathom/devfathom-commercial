@@ -14,21 +14,35 @@ export type MeasuredCase = {
 
 export function summarizeCases(cases: readonly MeasuredCase[]) {
   if (!cases.length) throw new Error('Expected measured cases');
-  const fallback = (r: MeasuredCase) =>
-    [...r.steps, ...(r.answerer ? [r.answerer] : [])].some(
-      (s) => s.provider !== r.candidate.provider || s.modelId !== r.candidate.modelId
+  const hasModelId = (route: Answerer | null) => Boolean(route?.modelId?.trim());
+  const missingAnswererModelId: string[] = [];
+  const unknownCost: string[] = [];
+  let successes = 0;
+  let fallbacks = 0;
+  let knownCostUsd = 0;
+  for (const row of cases) {
+    const routes = row.answerer ? [...row.steps, row.answerer] : row.steps;
+    // An absent model ID proves neither candidate success nor a switch to another model.
+    const fallback = routes.some(
+      (route) =>
+        route.provider !== row.candidate.provider ||
+        (hasModelId(route) && route.modelId !== row.candidate.modelId)
     );
-  const successes = cases.filter((r) => r.passed && r.answerer && !fallback(r)).length;
+    if (fallback) fallbacks++;
+    if (!hasModelId(row.answerer)) missingAnswererModelId.push(row.id);
+    else if (row.passed && !fallback && row.steps.every(hasModelId)) successes++;
+
+    if (row.costUsd === null || !Number.isFinite(row.costUsd)) unknownCost.push(row.id);
+    else knownCostUsd += row.costUsd;
+  }
   const durations = cases.map((r) => r.elapsedMs).sort((a, b) => a - b);
   return {
     successes,
     total: cases.length,
     taskSuccess: successes / cases.length,
     p95Ms: durations[Math.ceil(durations.length * 0.95) - 1],
-    fallbackRate: cases.filter(fallback).length / cases.length,
-    costPerSuccessUsd:
-      successes && cases.every((r) => r.costUsd !== null)
-        ? cases.reduce((sum, r) => sum + r.costUsd!, 0) / successes
-        : null,
+    fallbackRate: fallbacks / cases.length,
+    costPerSuccessUsd: successes && !unknownCost.length ? knownCostUsd / successes : null,
+    evidenceGaps: { missingAnswererModelId, unknownCost },
   };
 }
