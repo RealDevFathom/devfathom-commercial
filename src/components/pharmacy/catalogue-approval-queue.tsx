@@ -5,7 +5,7 @@ import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { ReviewerApprovedImport, ProposedImport } from './proposed-import';
 import { useState } from 'react';
 import { trpc } from '@/lib/trpc';
-import { formatMinor } from '@/lib/pharmacy/counter-receipt';
+import { formatMinor } from '@/lib/pharmacy/receipt-number';
 import { PinAwareMessage } from '@/components/pharmacy/pin-aware-message';
 import { useOwnerSelfApprovalCopy } from '@/components/pharmacy/own-approval-copy';
 import { Button } from '@/components/ui/button';
