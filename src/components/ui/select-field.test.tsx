@@ -50,6 +50,10 @@ describe('SelectField native form parity', () => {
       expect(option.classList.contains('[&>:first-child]:whitespace-normal')).toBe(
         Boolean(wrapLabels)
       );
+      expect(option.classList.contains('py-1.5')).toBe(Boolean(wrapLabels));
+      expect(option.classList.contains('pl-2.5')).toBe(Boolean(wrapLabels));
+      expect(option.classList.contains('py-1')).toBe(!wrapLabels);
+      expect(option.classList.contains('pl-1.5')).toBe(!wrapLabels);
       expect(bridge(trigger)).not.toHaveAttribute('wraplabels');
     }
   );

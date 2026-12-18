@@ -310,7 +310,7 @@ export function SelectField(allProps: SelectFieldProps) {
           data-value={option.value}
           className={
             wrapLabels
-              ? '[&>:first-child]:whitespace-normal [&>:first-child]:wrap-anywhere'
+              ? 'py-1.5 pl-2.5 [&>:first-child]:whitespace-normal [&>:first-child]:wrap-anywhere'
               : undefined
           }
         >
