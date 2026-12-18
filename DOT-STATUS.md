@@ -1281,3 +1281,10 @@ Claim `B10-23:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:60d7da76e4d2d0b8
 3 verified running, 0 queued/unconfirmed. GitHub 45 open issues and 50 open PRs. Campaign: 17 drafts (5 fixes, 8 partial, 4 regression-only); 0 merged or closed. #2952 new tip 60d7da76: 191 focused passes, independent source pass, 1 PG16 and 9 signed-in checks passed; exact-head standard build running. Earlier 284 pages only prior revision. Existing migration, formatting, hosted and reserved-scope holds unchanged.
 
 Running: [B13-04](https://chatgpt.com/c/6b248f32-de74-83ee-9cc7-191f78b5b05c), [B12-03](https://chatgpt.com/c/6b24905e-d668-83ee-94fe-7816f6ab606f), [B10-23](https://chatgpt.com/c/6b24ae1f-b3d4-83e8-8875-6c54c1b7a06c).
+
+
+### 09:05 PKT
+
+2 verified running, 0 queued/unconfirmed. GitHub 45 open issues and 50 open PRs. Campaign: 17 drafts (5 fixes, 8 partial, 4 regression-only); 0 merged or closed. #2952 exact-head 8 GiB build failed after compilation during Next typechecking; lock and code, DB, browser results retained. No waiver. No independent slots released.
+
+Running: [B13-04](https://chatgpt.com/c/6b248f32-de74-83ee-9cc7-191f78b5b05c), [B12-03](https://chatgpt.com/c/6b24905e-d668-83ee-94fe-7816f6ab606f).
