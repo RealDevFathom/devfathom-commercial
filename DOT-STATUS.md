@@ -1426,3 +1426,8 @@ Anchors: [Counter #2392](https://github.com/RealDevFathom/devfathom-commercial/p
 ### 16:35 PKT
 
 [Counter #2392](https://github.com/RealDevFathom/devfathom-commercial/pull/2392) moved to `baa8695921ba6d781f4eb69b1e17117a9a9cb61c`. Search subtracts reservations, supplier claims and offline set-asides before quoting an available lot. The lead reports 2,057 non-database tests and 124/125 PostgreSQL tests passed. Till enrolment measured 30 days and five hours in Pakistan time on both this and the prior revision; the isolated UTC rerun passed but does not resolve the local-time case. Counter lead keeps ownership. No combined build, release, deployment, campaign dispatch, merge or issue closure.
+
+
+### Counter till-enrolment local-time diagnostic (existing owner)
+
+At Counter `baa869592` and its develop base, the same existing migration defaults the timezone-less `secretExpiresAt` column to `CURRENT_TIMESTAMP + INTERVAL '30 days'`. Enrolment relies on this default while rotation uses a 30-elapsed-day helper. This suggests a session-time-zone conversion behind the five-hour difference, not proof of a product fix or production behavior. For the existing Counter lead's next scoped review: compare one disposable stored and Prisma-read expiry under UTC and Asia/Karachi at a fixed reference instant; retain the original local-time assertion and a rotation control. No broad rerun, schema/history edit, rewrite of issued expiries or new assignment. A separate reported shortcut-label duplication should be checked by the same lead on desktop without changing keyboard behavior.
