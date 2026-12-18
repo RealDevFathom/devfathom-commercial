@@ -276,18 +276,23 @@ function ChartPanel({
       currencies[0] !== priorCurrencies[0]);
   if (current.data?.financeTotalMinor !== undefined) {
     const cash = chart === 'cashDay';
+    const imported = chart === 'importedRate';
     return (
-      <SectionCard title={cash ? 'Cash variance' : 'Refunds'}>
+      <SectionCard title={cash ? 'Cash variance' : imported ? 'Imported refunds' : 'Refunds'}>
         <p className="mb-4 text-sm text-text-muted">
-          {cash ? 'Counted cash less expected cash on final daily closes' : 'Refunds paid'} ·{' '}
-          {rangeLabel(current.data.period)}
+          {cash
+            ? 'Counted cash less expected cash on final daily closes'
+            : imported
+              ? 'Imported daily summaries'
+              : 'Refunds paid'}{' '}
+          · {rangeLabel(current.data.period)}
         </p>
         <ChangeStat
           label={cash ? 'Total cash variance' : 'Total refunds'}
           value={current.data.financeTotalMinor}
           prior={priorData?.financeTotalMinor ?? null}
           compare={compare}
-          format={formatter(chart, currency)}
+          format={formatter(imported ? 'returnsDay' : chart, currency)}
         />
         {cash && current.data.financeTotalMinor === null && (
           <p className="text-sm text-text-muted">No final close for this period.</p>
@@ -320,6 +325,12 @@ function ChartPanel({
     rows = current.data?.rows ?? [],
     before = comparisonData?.rows ?? [];
   const chartData = current.data;
+  const salesOnly = chartData?.financeSalesOnly;
+  const title = salesOnly
+    ? chart === 'importedWeekday'
+      ? 'Imported sales by weekday'
+      : 'Imported sales by day'
+    : CHARTS[chart];
   const period = chartData?.period;
   const previousRows = new Map(before.map((row) => [row.key, row]));
   const points: BusinessChartPoint[] = [];
@@ -359,11 +370,7 @@ function ChartPanel({
       points.push({ key: row.key, label: row.label, value: row.value, secondary: row.base });
   const excluded = current.data?.excludedLines ?? 0;
   return (
-    <SectionCard
-      title={CHARTS[chart]}
-      className={main ? 'min-w-0' : 'min-w-0 h-full'}
-      compact={!main}
-    >
+    <SectionCard title={title} className={main ? 'min-w-0' : 'min-w-0 h-full'} compact={!main}>
       {!chartData ? (
         current.isError ? (
           <p role="alert">
@@ -407,7 +414,7 @@ function ChartPanel({
                   compare={compare}
                   format={formatter('returnRate', currency)}
                 />
-              ) : secondary[chart] ? (
+              ) : secondary[chart] && !salesOnly ? (
                 <ChangeStat
                   label={secondary[chart]!}
                   value={baseTotal(chart, chartData.rows)}
@@ -439,7 +446,7 @@ function ChartPanel({
             </p>
           )}
           <BusinessChart
-            title={CHARTS[chart]}
+            title={title}
             points={points}
             empty={
               snapshot(chart)
@@ -451,7 +458,7 @@ function ChartPanel({
             format={format}
             line={isDaily(chart)}
             comparison={compare && main && !!comparisonData}
-            secondaryLabel={secondary[chart]}
+            secondaryLabel={salesOnly ? undefined : secondary[chart]}
             unitScale={percent(chart) || unitCount(chart) ? 1 : 100}
             onSelectPrevious={
               compare && main
@@ -541,7 +548,7 @@ function DetailPanel({
                 <span className="min-w-0 break-words">{row.label}</span>
                 <span className="tabular-nums">
                   {row.excluded ? 'Excluded' : amount(row.amount)}
-                  {extraLabel(selection.chart) && row.base !== 0
+                  {!q.data?.financeSalesOnly && extraLabel(selection.chart) && row.base !== 0
                     ? ' · ' +
                       extraLabel(selection.chart) +
                       ' ' +
@@ -592,6 +599,7 @@ function Figures({
   );
   if (!q.data)
     return <p role="status">{q.isError ? 'Figures could not be loaded.' : 'Loading figures…'}</p>;
+  if (q.data.financeTotalMinor !== undefined) return null;
   const currencies = q.data.postedCurrencies ?? [];
   if (
     currencies.length > 1 ||
@@ -613,11 +621,11 @@ function Figures({
       rankingTruncated={q.data.rankingTruncated}
       unit={percent(chart) ? 'percent' : unitCount(chart) ? 'units' : 'money'}
       currency={postedCurrency}
-      title={CHARTS[chart]}
+      title={q.data.financeSalesOnly ? 'Imported sales' : CHARTS[chart]}
       scope={branchLabel + ' · ' + scopeLabel(chart, q.data.period, q.data.coverage)}
       format={formatter(chart, postedCurrency)}
       extra={
-        extraLabel(chart)
+        !q.data.financeSalesOnly && extraLabel(chart)
           ? {
               label: extraLabel(chart)!,
               format: (r) => reportMoney(r.base, postedCurrency),
@@ -824,11 +832,17 @@ export function VisualReports({
               <label className="block max-w-sm text-sm font-medium print:hidden">
                 Figures to show
                 <SelectField value={table} onChange={(e) => setTable(e.target.value as ChartId)}>
-                  {charts.map((id) => (
-                    <option key={id} value={id}>
-                      {CHARTS[id]}
-                    </option>
-                  ))}
+                  {charts
+                    .filter((id) => !current.data?.financeSalesOnly || id !== 'importedRate')
+                    .map((id) => (
+                      <option key={id} value={id}>
+                        {current.data?.financeSalesOnly
+                          ? id === 'importedWeekday'
+                            ? 'Imported sales by weekday'
+                            : 'Imported sales by day'
+                          : CHARTS[id]}
+                      </option>
+                    ))}
                 </SelectField>
               </label>
               <Figures

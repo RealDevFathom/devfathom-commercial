@@ -277,6 +277,7 @@ export function OwnerCharts({
           <TradeTiles
             points={days.data}
             total={trade.data?.total}
+            cashRefundTotalsOnly={trade.data?.cashRefundTotalsOnly}
             periodLabel={
               period.view === 'live' && period.preset === 'today' ? undefined : periodText
             }
@@ -502,8 +503,9 @@ function SalesSources({ sources, money }: { sources: DashboardTradeSources; mone
     from: string;
     to: string;
     salesMinor: number;
-    refundsMinor: number;
+    refundsMinor?: number;
   }[];
+  const showRefunds = rows.some((row) => row.refundsMinor !== undefined);
   return (
     <SectionCard
       role="region"
@@ -525,9 +527,11 @@ function SalesSources({ sources, money }: { sources: DashboardTradeSources; mone
               <th scope="col" className="py-2 pr-3 text-right font-medium">
                 Sales
               </th>
-              <th scope="col" className="py-2 text-right font-medium">
-                Refunds
-              </th>
+              {showRefunds && (
+                <th scope="col" className="py-2 text-right font-medium">
+                  Refunds
+                </th>
+              )}
             </tr>
           </thead>
           <tbody>
@@ -540,9 +544,11 @@ function SalesSources({ sources, money }: { sources: DashboardTradeSources; mone
                 <td className="py-2 pr-3 text-right align-top whitespace-nowrap tabular-nums">
                   {money(row.salesMinor)}
                 </td>
-                <td className="py-2 text-right align-top whitespace-nowrap tabular-nums">
-                  {money(row.refundsMinor)}
-                </td>
+                {showRefunds && (
+                  <td className="py-2 text-right align-top whitespace-nowrap tabular-nums">
+                    {money(row.refundsMinor)}
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>

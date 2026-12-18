@@ -1,13 +1,7 @@
 import 'server-only';
 import { TRPCError } from '@trpc/server';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
-import {
-  branchReach,
-  SWITCHED_PATH_REACH,
-  type BranchActor,
-  type BranchReachOptions,
-} from '../branch-admission';
-import { assignedRegisterBranchIds } from '../controlled-register';
+import type { BranchActor } from '../branch-admission';
 
 // This is only a restriction. The live permission and module checks still run on each read.
 // A custom role named "Finance" must never acquire access by matching a display name.
@@ -21,23 +15,30 @@ export async function financeTotalsOnly(db: ScopedDb, actor: BranchActor) {
   return user.organizationRole?.isSystem === true && user.organizationRole.key === 'finance';
 }
 
-export async function cashRefundReach(
+export function isCashRefundMetric(key: string) {
+  return key === 'cashVarianceMinor' || key === 'refundsMinor';
+}
+
+// Only narrow a report's already-authorized branches. Undefined keeps the ordinary
+// report policy. An empty list withholds both measures without discarding sales.
+// A live ADMIN wildcard can yield owner-like reach even on the system Finance role.
+export async function cashRefundScope(
   db: ScopedDb,
   actor: BranchActor,
-  options: BranchReachOptions = SWITCHED_PATH_REACH
+  branches: readonly string[]
 ) {
-  const reach = await branchReach(db, actor, undefined, options);
-  // A personal all-branches grant is independent of an active assignment. For Finance,
-  // even an unfiltered total must be restricted to assigned active branches.
-  if (reach.reason !== 'all-branches-holder' || !(await financeTotalsOnly(db, actor))) return reach;
-  const assigned = new Set(
-    await assignedRegisterBranchIds(db, actor.organizationId, actor.actorId)
-  );
-  return {
-    organisationWide: false,
-    reason: null,
-    branchIds: reach.branchIds.filter((id) => assigned.has(id)),
-  };
+  if (!(await financeTotalsOnly(db, actor))) return undefined;
+  const assignments = await db.pharmacyBranchAssignment.findMany({
+    where: {
+      organizationId: actor.organizationId,
+      userId: actor.actorId,
+      active: true,
+      branch: { organizationId: actor.organizationId, active: true },
+    },
+    select: { branchId: true },
+  });
+  const assigned = new Set(assignments.map((row) => row.branchId));
+  return branches.filter((id) => assigned.has(id));
 }
 
 export function isCashRefundSignal(row: { kind: string }) {

@@ -25,6 +25,7 @@ const state = vi.hoisted(() => ({
   sources: null as unknown,
   branches: undefined as unknown,
   loadingSeries: false,
+  cashRefundTotalsOnly: false,
   series: [] as {
     date: string;
     salesMinor: number;
@@ -84,6 +85,7 @@ vi.mock('@/lib/trpc', () => ({
               ? undefined
               : {
                   points: state.series,
+                  cashRefundTotalsOnly: state.cashRefundTotalsOnly,
                   closedDays: 2,
                   total: state.series.at(-1),
                   rows: state.compare,
@@ -173,6 +175,7 @@ beforeEach(() => {
   state.lastImportedDay = null;
   state.sources = null;
   state.loadingSeries = false;
+  state.cashRefundTotalsOnly = false;
   state.expiry = undefined;
   state.approvals = [];
   state.enabledModules = [...WITHOUT_REPORTS, 'pharmacy-reports'];
@@ -674,6 +677,23 @@ describe('owner chart dashboard', () => {
     expect(screen.queryByText(/imported|previous system|Abuzar/i)).toBeNull();
     expect(screen.queryByRole('region', { name: 'Where these sales come from' })).toBeNull();
   });
+  it('keeps sales detail while presenting only scalar cash and refund amounts to Finance', () => {
+    state.cashRefundTotalsOnly = true;
+    state.branches = query({
+      owner: false,
+      administrator: true,
+      branches: [{ id: 'b1', name: 'Main' }],
+    });
+    Object.assign(state.series.at(-1)!, { cashVarianceMinor: -50000, shortBranches: ['b1'] });
+    show();
+    expect(screen.getAllByText('Assigned branches')).toHaveLength(2);
+    expect(screen.getByText('−Rs 500')).toBeVisible();
+    expect(screen.getByText('Rs 2')).toBeVisible();
+    expect(screen.queryByText(/Short at Main|Balanced at|days closed/)).toBeNull();
+    expect(screen.queryByRole('link', { name: /^(Cash over or short|Refunds)/ })).toBeNull();
+    expect(screen.getByRole('link', { name: /^Sales today/ })).toBeVisible();
+  });
+
   it('hides previously loaded refunds and variance after a dashboard assignment refusal', () => {
     const page = show();
     const amounts = () => screen.queryAllByRole('link', { name: /^(Cash over or short|Refunds)/ });

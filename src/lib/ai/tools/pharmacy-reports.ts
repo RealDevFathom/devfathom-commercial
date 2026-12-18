@@ -30,7 +30,11 @@ import {
   REPEAT_DEFINITION,
   REPEAT_LIMITS,
 } from '@/lib/pharmacy/repeat-purchasing';
-import { cashRefundReach } from '@/lib/pharmacy/reports/finance-totals';
+import {
+  cashRefundScope,
+  financeTotalsOnly,
+  isCashRefundMetric,
+} from '@/lib/pharmacy/reports/finance-totals';
 import { reachedBranchIds } from '@/lib/pharmacy/finance-branch-reach';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
@@ -38,12 +42,12 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
  * OW4: the assistant answers about one exact branch, and only one the person reaches (assigned to
  * it, the owner, or an all-branches holder). A branch they do not reach reads as not found.
  */
-async function reachedBranchWhere(h: AssistantHelpers, metrics: readonly string[] = []) {
-  const actor = { organizationId: h.ctx.organizationId, actorId: h.ctx.userId };
-  const db = h.db as unknown as ScopedDb;
-  const ids = metrics.some((key) => key === 'cashVarianceMinor' || key === 'refundsMinor')
-    ? (await cashRefundReach(db, actor)).branchIds
-    : await reachedBranchIds(db, actor);
+function reportActor(h: AssistantHelpers) {
+  return { organizationId: h.ctx.organizationId, actorId: h.ctx.userId };
+}
+
+async function reachedBranchWhere(h: AssistantHelpers) {
+  const ids = await reachedBranchIds(h.db as unknown as ScopedDb, reportActor(h));
   return { organizationId: h.ctx.organizationId, active: true, id: { in: ids } };
 }
 
@@ -623,14 +627,25 @@ export function buildPharmacyReportTools(h: AssistantHelpers): ToolSet {
 
         try {
           const branches = await h.db.pharmacyBranch.findMany({
-            where: await reachedBranchWhere(h, metricKeys),
+            where: await reachedBranchWhere(h),
             orderBy: { name: 'asc' },
             select: { id: true, name: true, businessDayEndsAtHistory: true },
           });
+          const restricted = metricKeys.some(isCashRefundMetric)
+            ? await cashRefundScope(
+                h.db as unknown as ScopedDb,
+                reportActor(h),
+                branches.map((b) => b.id)
+              )
+            : undefined;
+          const available =
+            restricted && metricKeys.every(isCashRefundMetric)
+              ? branches.filter((b) => restricted.includes(b.id))
+              : branches;
           const selected = branch
-            ? branches.filter((candidate) => branchMatches(candidate, branch))
-            : branches;
-          if (branch && selected.length === 0) return branchNotFound(branch, branches);
+            ? available.filter((candidate) => branchMatches(candidate, branch))
+            : available;
+          if (branch && selected.length === 0) return branchNotFound(branch, available);
           if (!selected.length || (branch && selected.length !== 1)) {
             return { kind: 'refusal', message: REFUSAL };
           }
@@ -657,29 +672,42 @@ export function buildPharmacyReportTools(h: AssistantHelpers): ToolSet {
               selected.map((row) => ({ id: row.id, dayEnd: row.businessDayEndsAtHistory }))
             ),
           };
-          const report = await readPharmacyOwnerCommandCentre(h.db, filters);
+          const branchIds = restricted?.filter((id) => filters.branchIds.includes(id));
+          const report = await readPharmacyOwnerCommandCentre(
+            h.db,
+            filters,
+            undefined,
+            undefined,
+            branchIds
+          );
           const values = report.metrics as Record<string, number | null>;
           return {
             kind: 'answer',
             branches: selected.map(({ id, name }) => ({ id, name })),
             period: { from: filters.from, to: filters.to },
             currency: organization?.currency ?? null,
-            claims: contracts.map((metric) => ({
-              metricKey: metric!.key,
-              label: periodLabel(metric!.label, filters, pharmacyBusinessDay(clock)),
-              value: values[metric!.key],
-              ...moneyFields(metric!.key, values[metric!.key], organization?.currency),
-              definition: metric!.definition,
-              source: metric!.source,
-              scope: {
-                contract: metric!.scope,
-                branchIds: filters.branchIds,
-                from: filters.from,
-                to: filters.to,
-              },
-              freshness: report.freshness,
-              drillThrough: drillThrough(metric!.drillThrough!, filters),
-            })),
+            claims: contracts.map((metric) => {
+              const scope =
+                branchIds && isCashRefundMetric(metric!.key) ? { ...filters, branchIds } : filters;
+              return {
+                metricKey: metric!.key,
+                label: periodLabel(metric!.label, filters, pharmacyBusinessDay(clock)),
+                value: values[metric!.key],
+                ...moneyFields(metric!.key, values[metric!.key], organization?.currency),
+                definition: metric!.definition,
+                source: metric!.source,
+                scope: {
+                  contract: metric!.scope,
+                  branchIds: scope.branchIds,
+                  from: filters.from,
+                  to: filters.to,
+                },
+                freshness: report.freshness,
+                drillThrough: scope.branchIds.length
+                  ? drillThrough(metric!.drillThrough!, scope)
+                  : null,
+              };
+            }),
             instruction:
               'Use only these claims. Every numeric statement must retain its metric definition, scope, freshness, and drill-through link. State money using the claim display amount and currency, never raw minor units.',
           };
@@ -760,15 +788,22 @@ function cashCloseCheckTool(h: AssistantHelpers) {
         // pharmacy is already on a day UTC has not reached.
         const organization = await h.db.organization.findUnique({
           where: { id: h.ctx.organizationId },
-          select: { timezone: true },
+          select: { timezone: true, currency: true },
         });
         // A day after today's calendar date is future on any clock.
         if (parsed.data.businessDate > pharmacyCalendarDay(organization?.timezone)) return invalid;
-        const branches = await h.db.pharmacyBranch.findMany({
+        const reached = await h.db.pharmacyBranch.findMany({
           where: await reachedBranchWhere(h),
           orderBy: { name: 'asc' },
           select: { id: true, name: true, businessDayEndsAtHistory: true },
         });
+        const restricted = await cashRefundScope(
+          h.db as unknown as ScopedDb,
+          reportActor(h),
+          reached.map((b) => b.id)
+        );
+        const branches = restricted ? reached.filter((b) => restricted.includes(b.id)) : reached;
+        if (!branches.length && restricted) return { kind: 'refusal', message: REFUSAL };
         const selected = branches.filter((row) => branchMatches(row, parsed.data.branch));
         if (selected.length === 0) return branchNotFound(parsed.data.branch, branches);
         if (selected.length !== 1) return { kind: 'refusal', message: REFUSAL };
@@ -782,6 +817,36 @@ function cashCloseCheckTool(h: AssistantHelpers) {
         )
           return invalid;
         const branchId = selected[0].id;
+        if (restricted) {
+          // The close-check reader includes drawer, staff and event evidence. Finance
+          // instead receives just the two report-contract amounts for the day.
+          const day = parsed.data.businessDate;
+          const { metrics } = await readPharmacyOwnerCommandCentre(
+            h.db,
+            {
+              branchIds: [branchId],
+              from: day,
+              to: day,
+              timeZone: organization?.timezone,
+              ...pharmacyBranchDayEndsField([
+                { id: branchId, dayEnd: selected[0].businessDayEndsAtHistory },
+              ]),
+            },
+            undefined,
+            undefined,
+            restricted
+          );
+          return {
+            kind: 'answer',
+            businessDate: day,
+            moneyUnit: 'integer_minor',
+            currency: organization?.currency ?? null,
+            totals: {
+              cashVarianceMinor: metrics.cashVarianceMinor,
+              refundsMinor: metrics.refundsMinor,
+            },
+          };
+        }
         const check = await readPharmacyCashCloseCheck(
           h.db,
           { organizationId: h.ctx.organizationId, branchId },
@@ -896,7 +961,13 @@ function pharmacyWorkPackTool(h: AssistantHelpers) {
           });
           const workPack = await readPharmacyDailyWorkPack(
             h.db,
-            { ...resolved, branchIds: [branchId], timeZone: organization?.timezone },
+            {
+              ...resolved,
+              branchIds: [branchId],
+              timeZone: organization?.timezone,
+              cashRefundTotalsOnly:
+                financial && (await financeTotalsOnly(h.db as unknown as ScopedDb, reportActor(h))),
+            },
             readAt
           );
           if (

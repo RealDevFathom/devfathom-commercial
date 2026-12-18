@@ -490,7 +490,8 @@ export async function readPharmacyOwnerCommandCentre(
   db: Prisma.TransactionClient,
   filters: PharmacyReportFilters,
   dashboardAt?: Date,
-  ledger?: { organizationId: string; currency: string }
+  ledger?: { organizationId: string; currency: string },
+  cashRefundBranches?: readonly string[]
 ) {
   const parsed = validatePharmacyReportFilters(filters);
   // An explicit report uses its chosen dates. On the live dashboard, branches
@@ -564,9 +565,19 @@ export async function readPharmacyOwnerCommandCentre(
   const salesQuery = lotScoped
     ? Prisma.sql`(SELECT CASE WHEN BOOL_OR(a."grossMinor" IS NULL OR a."discountMinor" IS NULL) THEN NULL ELSE COALESCE(SUM(a."grossMinor" - a."discountMinor" - ${PREPAID_ALLOCATION_TIER_DISCOUNT} - ${BILL_ALLOCATION_DISCOUNT}) - SUM(${LINE_ALLOCATION_DISCOUNT}),0) END FROM "pharmacy_sale_line_allocations" a JOIN "pharmacy_sale_lines" l ON l."organizationId"=a."organizationId" AND l."branchId"=a."branchId" AND l."id"=a."saleLineId" JOIN "pharmacy_sales" s ON ${reportSaleLineJoin} JOIN "pharmacy_inventory_lots" lot ON lot."organizationId"=a."organizationId" AND lot."branchId"=a."branchId" AND lot."id"=a."inventoryLotId" WHERE ${saleWindow} ${ingredientOf(Prisma.sql`l."organizationId"`, Prisma.sql`l."medicineId"`)} ${lotDimension(lot, filters, false)})::bigint`
     : Prisma.sql`COALESCE((SELECT SUM(${reportSaleLineMinor}) FROM "pharmacy_sale_lines" l JOIN "pharmacy_sales" s ON ${reportSaleLineJoin} WHERE ${saleWindow} ${ingredientOf(Prisma.sql`l."organizationId"`, Prisma.sql`l."medicineId"`)}),0)::bigint`;
+  // The tender, ledger and operational measures keep the original branch scope.
+  const admitted =
+    cashRefundBranches === undefined
+      ? filters.branchIds
+      : filters.branchIds.filter((id) => cashRefundBranches.includes(id));
+  const limited = admitted.length ? Prisma.join(admitted) : null;
+  const cashRefunds =
+    dimensional || !limited
+      ? Prisma.sql`NULL::bigint AS "refundsMinor", NULL::bigint AS "cashVarianceMinor"`
+      : Prisma.sql`${refundTotalSql(limited, dateWindow('r'))} AS "refundsMinor", ${cashVarianceSql(limited, dateWindow('c'))} AS "cashVarianceMinor"`;
   const tenderMoney = dimensional
-    ? Prisma.sql`NULL::bigint AS "cashMinor", NULL::bigint AS "refundsMinor", NULL::bigint AS "cashVarianceMinor"`
-    : Prisma.sql`COALESCE((SELECT ${reportTenderTotal} FROM "pharmacy_tenders" t WHERE t."branchId" IN (${branches}) AND t."type"='CASH' AND ${dateWindow('t')}),0)::bigint AS "cashMinor", ${refundTotalSql(branches, dateWindow('r'))} AS "refundsMinor", ${cashVarianceSql(branches, dateWindow('c'))} AS "cashVarianceMinor"`;
+    ? Prisma.sql`NULL::bigint AS "cashMinor", ${cashRefunds}`
+    : Prisma.sql`COALESCE((SELECT ${reportTenderTotal} FROM "pharmacy_tenders" t WHERE t."branchId" IN (${branches}) AND t."type"='CASH' AND ${dateWindow('t')}),0)::bigint AS "cashMinor", ${cashRefunds}`;
   const signalScope = Prisma.sql`${ingredientOf(Prisma.sql`s."organizationId"`, Prisma.sql`s."medicineId"`)} ${
     lotScoped
       ? Prisma.sql`AND EXISTS (SELECT 1 FROM "pharmacy_inventory_lots" lot WHERE lot."organizationId"=s."organizationId" AND lot."branchId"=s."branchId" AND lot."id"=s."inventoryLotId" ${lotDimension(lot, filters, false)})`
@@ -665,7 +676,7 @@ export async function readPharmacyOwnerCommandCentre(
         salesMinor: 0,
         marginMinor: null,
         cashMinor: dimensional ? null : 0,
-        refundsMinor: dimensional ? null : 0,
+        refundsMinor: dimensional || !limited ? null : 0,
         cashVarianceMinor: null,
       };
   const s = stock.reduce(
@@ -705,6 +716,7 @@ export async function readPharmacyOwnerCommandCentre(
     },
     metrics: {
       ...m,
+      ...(!limited && { refundsMinor: null, cashVarianceMinor: null }),
       openStockSignals: signalsCalculated ? s.open : null,
       lostDemandEvents: lostDemand ? (lostDemand[0]?.value ?? 0) : null,
       recommendedOrders: signalsCalculated ? s.recommended : null,

@@ -86,3 +86,30 @@ it('rechecks the imported daily summaries before allowing cached refunds to be e
     screen.queryAllByText(/cached history|999\.00|export to excel|print \/ save|figures to show/i)
   ).toHaveLength(0);
 });
+
+it('presents imported Finance refunds as a currency total and preserves the sales figures', () => {
+  read.mockImplementation(({ chart }) => ({
+    data:
+      chart === 'importedRate'
+        ? { period, rows: [], financeTotalMinor: 12345 }
+        : {
+            period,
+            financeSalesOnly: true,
+            rows: [
+              {
+                key: period.from,
+                label: period.from,
+                amount: 45100,
+                value: 45100,
+                base: 0,
+                excluded: 0,
+              },
+            ],
+          },
+  }));
+  render(panel('Imported history'));
+  expect(screen.getByText('PKR 123.45')).toBeVisible();
+  expect(screen.getAllByText('PKR 451.00').length).toBeGreaterThan(0);
+  expect(screen.queryByText(/imported refund rate|123\.45%|sales and refunds/i)).toBeNull();
+  expect(screen.getByRole('heading', { name: 'Imported sales by weekday' })).toBeInTheDocument();
+});

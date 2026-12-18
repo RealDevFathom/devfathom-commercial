@@ -2769,6 +2769,7 @@ describe('Reports CSV export (reports:financial, organization scoped, audited)',
   }
 
   beforeEach(() => {
+    mocks.userFindUnique.mockResolvedValue({ organizationRole: null });
     vi.mocked(hasModule).mockReturnValue(true);
     mocks.can.mockResolvedValue(true);
     mocks.branchFindMany.mockImplementation(

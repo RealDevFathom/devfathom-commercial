@@ -7,6 +7,8 @@ import type { TRPCContext } from '../trpc';
 import { pharmacyReportsRouter } from './pharmacy-reports';
 
 vi.mock('server-only', () => ({}));
+const readArchive = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/pharmacy/imported-trade', () => ({ readImportedTradeWindow: readArchive }));
 vi.mock('@/server/audit', () => ({
   annotateAudit: vi.fn(),
   ipFromHeaders: vi.fn(),
@@ -21,10 +23,10 @@ const totals = { cashVarianceMinor: -1234, refundsMinor: 3456 };
 
 // Use real permissions, branch reach, procedures and SQL builders. The synthetic database
 // returns different amounts for a query that accidentally includes the second branch.
-function fixture({ wide = false, business = 'shop', role = 'finance' } = {}) {
+function fixture({ wide = false, business = 'shop', role = 'finance', wildcard = false } = {}) {
   const template = PHARMACY_ROLE_TEMPLATES.find((item) => item.key === role)!;
   const actor = {
-    role: role === 'owner' ? 'ADMIN' : 'EMPLOYEE',
+    role: role === 'owner' || wildcard ? 'ADMIN' : 'EMPLOYEE',
     status: 'ACTIVE',
     organization: { vertical: 'PHARMACY' },
     organizationRole: {
@@ -32,21 +34,59 @@ function fixture({ wide = false, business = 'shop', role = 'finance' } = {}) {
       isSystem: true,
       permissions: template.capabilities.map((capability) => ({ capability, effect: 'ALLOW' })),
     },
-    permissionOverrides: wide ? [{ capability: 'pharmacy:all-branches', effect: 'ALLOW' }] : [],
+    permissionOverrides: wildcard
+      ? [{ capability: '*', effect: 'ALLOW' }]
+      : wide
+        ? [{ capability: 'pharmacy:all-branches', effect: 'ALLOW' }]
+        : [],
   };
   const branches = ['north', 'south'].map((id) => ({ id, name: id }));
   const assignment = vi.fn().mockResolvedValue([{ branchId: 'north' }]);
   const read = vi.fn(async (sql: { text: string; values: unknown[] }) => {
+    if (sql.text.includes('Abuzar daily summary')) {
+      return [
+        {
+          key: period.from,
+          label: period.from,
+          amount: BigInt(5100),
+          base: BigInt(0),
+          included: 1,
+          excluded: BigInt(0),
+        },
+      ];
+    }
+    if (sql.text.includes('WITH windows AS')) {
+      const windows = JSON.parse(
+        String(sql.values.find((value) => typeof value === 'string' && value.startsWith('[{')))
+      ) as { id: string; date: string }[];
+      return windows.map(({ id, date }) => ({
+        date,
+        salesMinor: 100,
+        marginMinor: 40,
+        refundsMinor: id === 'north' ? 200 : 800,
+        cashVarianceMinor: id === 'north' ? -50 : 150,
+        shortBranches: [id],
+        overBranches: [],
+        closedBranches: 1,
+      }));
+    }
     if (sql.text.includes('"cashVarianceMinor"') || sql.text.includes('"refundsMinor"')) {
-      const money = sql.values.includes('south')
-        ? { cashVarianceMinor: 9911, refundsMinor: 9922 }
-        : totals;
+      const refundBranches =
+        sql.text.match(/FROM "pharmacy_refunds" r[\s\S]*?IN \(([^)]+)\)/)?.[1] ?? '';
+      const money =
+        !refundBranches && !sql.text.includes('FROM "pharmacy_daily_closes" c')
+          ? { cashVarianceMinor: null, refundsMinor: null }
+          : refundBranches
+                .split(',')
+                .some((key) => sql.values[Number(key.trim().slice(1)) - 1] === 'south')
+            ? { cashVarianceMinor: 9911, refundsMinor: 9922 }
+            : totals;
       return [
         {
           ...money,
-          salesMinor: 50000,
-          marginMinor: 500,
-          cashMinor: 1000,
+          salesMinor: sql.values.includes('south') ? 90000 : 50000,
+          marginMinor: sql.values.includes('south') ? 500 : 100,
+          cashMinor: sql.values.includes('south') ? 1000 : 600,
           reason: 'private note',
           receiptId: 'private bill',
         },
@@ -68,11 +108,38 @@ function fixture({ wide = false, business = 'shop', role = 'finance' } = {}) {
       findMany: async ({ where }: { where: { id?: { in: string[] } } }) =>
         branches.filter(({ id }) => !where.id || where.id.in.includes(id)),
     },
-    organization: { findUnique: async () => ({ timezone: 'UTC', currency: 'PKR' }) },
+    organization: {
+      findUniqueOrThrow: async () => ({ createdAt: new Date('2020-01-01') }),
+      findUnique: async () => ({ timezone: 'UTC', currency: 'PKR' }),
+    },
+    pharmacyOwnerDigestSetting: { findMany: async () => [] },
+    pharmacyOwnerDigestCapture: {
+      findMany: vi.fn(async ({ select }: { select: { metrics: boolean; rendered: boolean } }) => [
+        {
+          id: 'capture',
+          branchId: 'north',
+          businessDate: period.from,
+          capturedAt: new Date(),
+          branch: { name: 'North' },
+          rendered: select.rendered ? 'private old close' : undefined,
+          metrics: select.metrics
+            ? [
+                { key: 'salesMinor', value: 500, label: 'private text' },
+                { key: 'refundsMinor', value: 234 },
+                { key: 'cashVarianceMinor', value: 876 },
+              ]
+            : undefined,
+        },
+      ]),
+    },
     pharmacyAnomalySignal: {
       findMany: async () =>
         ['CASH_VARIANCE', 'TENDER_MISMATCH', 'GHOST_RETURN', 'SHRINKAGE'].map((kind) => ({
           kind,
+          id: kind,
+          status: 'OPEN',
+          computedAt: new Date('2026-12-03'),
+          sourceObservedAt: new Date('2026-12-03'),
           scope: {},
           branchId: 'north',
           organizationId: 'shop',
@@ -123,8 +190,8 @@ describe('Finance cash variance and refunds', () => {
         expect(JSON.stringify(result)).not.toContain('private');
       }
       const command = await api.commandCentre(period);
-      expect(command.filters.branchIds).toEqual(['north']);
-      expect(command.metrics).toMatchObject({ ...totals, safetyQueue: null });
+      expect(command.filters.branchIds).toEqual(wide ? ['north', 'south'] : ['north']);
+      expect(command.metrics).toMatchObject({ ...totals, salesMinor: wide ? 90000 : 50000 });
       const file = await api.exportCsv({ ...period, report: 'period-summary' });
       expect(file.content).toContain('34.56');
       expect(file.content).not.toMatch(/private|99\.22/);
@@ -176,22 +243,179 @@ describe('Finance cash variance and refunds', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
-  it('refuses all total paths when the last assignment is removed but a personal grant remains', async () => {
-    const { api, assignment, read } = fixture({ wide: true });
+  it.each(['personal', 'wildcard'])(
+    'preserves other authorized metrics across revocation with a %s grant',
+    async (grant) => {
+      const { api, assignment } = fixture({ wide: true, wildcard: grant === 'wildcard' });
+      const params = { ...filters, chart: 'returnsDay' as const };
+      expect((await api.visualChart(params)).financeTotalMinor).toBe(3456);
+      await expect(api.visualChart({ ...params, branchId: 'south' })).rejects.toMatchObject(denied);
+      const command = await api.commandCentre(period);
+      expect(command.filters.branchIds).toEqual(['north', 'south']);
+      expect(command.metrics).toMatchObject({
+        ...totals,
+        salesMinor: 90000,
+        marginMinor: 500,
+        cashMinor: 1000,
+      });
+      const south = await api.commandCentre({ ...period, branchId: 'south' });
+      expect(south.metrics).toMatchObject({
+        salesMinor: 90000,
+        refundsMinor: null,
+        cashVarianceMinor: null,
+      });
+      assignment.mockResolvedValue([]);
+      await expect(api.visualChart(params)).rejects.toMatchObject(denied);
+      const after = await api.commandCentre(period);
+      expect(after.metrics).toMatchObject({
+        salesMinor: 90000,
+        marginMinor: 500,
+        cashMinor: 1000,
+        refundsMinor: null,
+        cashVarianceMinor: null,
+      });
+      const daily = await api.dailyTrade({ days: 1 });
+      expect(daily.reduce((sum, p) => sum + p.salesMinor, 0)).toBe(200);
+      expect(daily.reduce((sum, p) => sum + (p.marginMinor ?? 0), 0)).toBe(80);
+      const dash = await api.dashboardTrade({ ...period, preset: 'custom' });
+      expect(dash.total).toMatchObject({
+        salesMinor: 600,
+        marginMinor: 240,
+        refundsMinor: null,
+        cashVarianceMinor: null,
+      });
+      const file = await api.exportCsv({ ...period, report: 'period-summary' });
+      expect(file.content).toContain('900.00');
+      expect(file.content).toContain('10.00');
+      expect(file.content).toContain('5.00');
+      expect(file.content).not.toMatch(/34\.56|99\.22/);
+    }
+  );
+
+  it('keeps the dashboard period scalar separate from daily, branch, source and close context', async () => {
+    const { api, assignment } = fixture({ wildcard: true });
+    const input = { ...period, preset: 'custom' as const };
+    const view = await api.dashboardTrade(input);
+    expect(view.total).toMatchObject({
+      salesMinor: 600,
+      refundsMinor: 600,
+      cashVarianceMinor: -150,
+    });
+    expect(view.total).not.toHaveProperty('shortBranches');
+    expect(view).not.toHaveProperty('closedDays');
+    expect(view.rows).toHaveLength(2);
+    expect(view.points.length).toBeGreaterThan(3);
+    const daily = await api.dailyTrade({ days: 2 });
+    for (const point of [...daily, ...view.rows, ...view.points]) {
+      expect(point).toHaveProperty('salesMinor');
+      expect(point).not.toHaveProperty('refundsMinor');
+      expect(JSON.stringify(point)).not.toMatch(
+        /cashVariance|closedBranches|shortBranches|overBranches/
+      );
+    }
     assignment.mockResolvedValue([]);
-    await expect(api.visualChart({ ...filters, chart: 'returnsDay' })).rejects.toMatchObject(
-      denied
+    expect((await api.dashboardTrade(input)).total).toMatchObject({
+      salesMinor: 600,
+      refundsMinor: null,
+      cashVarianceMinor: null,
+    });
+    const owner = await fixture({ role: 'owner' }).api.dashboardTrade(input);
+    expect(owner.total).toMatchObject({
+      salesMinor: 600,
+      refundsMinor: 3000,
+      cashVarianceMinor: 300,
+      closedBranches: 6,
+    });
+    expect(owner.rows[1]).toMatchObject({ refundsMinor: 2400 });
+  });
+
+  it('separates offline mixed claims and does not disclose a detailed cash close with a wildcard', async () => {
+    const { db, assignment } = fixture({ wildcard: true });
+    const tools = buildPharmacyReportTools(
+      createAssistantHelpers(
+        {
+          organizationId: 'shop',
+          userId: 'member',
+          role: 'ADMIN',
+          enabledModules: ['pharmacy-reports'],
+        },
+        db as unknown as TRPCContext['db']
+      )
     );
-    await expect(api.visualChart({ ...filters, chart: 'importedDay' })).rejects.toMatchObject(
-      denied
+    const metrics = tools.askPharmacyReports.execute! as (input: unknown) => Promise<unknown>;
+    const close = tools.askPharmacyCashCloseCheck.execute! as (input: unknown) => Promise<unknown>;
+    const pack = tools.askPharmacyWorkPacks.execute! as (input: unknown) => Promise<unknown>;
+    const work = await pack({
+      report: 'daily_work_pack',
+      branch: 'north',
+      ...period,
+      asOf: '2026-12-05T00:00:00Z',
+    });
+    expect(JSON.stringify(work)).toContain('SHRINKAGE');
+    expect(JSON.stringify(work)).not.toMatch(/CASH_VARIANCE|TENDER_MISMATCH|GHOST_RETURN/);
+    const ask = {
+      ...period,
+      metricKeys: ['salesMinor', 'cashMinor', 'marginMinor', 'refundsMinor'],
+    };
+    expect(await metrics(ask)).toMatchObject({
+      claims: [
+        { value: 90000, scope: { branchIds: ['north', 'south'] } },
+        { value: 1000 },
+        { value: 500 },
+        { value: 3456, scope: { branchIds: ['north'] } },
+      ],
+    });
+    const answer = await close({ branch: 'north', businessDate: period.from });
+    expect(answer).toMatchObject({ kind: 'answer', totals });
+    expect(JSON.stringify(answer)).not.toMatch(/drawer|finding|narrative|staff|private|counter/);
+    assignment.mockResolvedValue([]);
+    expect(await close({ branch: 'north', businessDate: period.from })).toMatchObject({
+      kind: 'refusal',
+    });
+    expect(await metrics(ask)).toMatchObject({
+      claims: [
+        { value: 90000 },
+        { value: 1000 },
+        { value: 500 },
+        { value: null, scope: { branchIds: [] } },
+      ],
+    });
+  });
+
+  it('keeps imported sales readable but only returns assigned imported refunds as a scalar', async () => {
+    const { api, assignment, read } = fixture({ wildcard: true });
+    readArchive.mockResolvedValue({
+      coverage: period,
+      days: [{ date: period.from, salesMinor: 5100, refundsMinor: 4242 }],
+    });
+    const imported = { ...filters, chart: 'importedRate' as const };
+    expect(await api.visualChart(imported)).toMatchObject({ financeTotalMinor: 4242, rows: [] });
+    expect(readArchive).toHaveBeenLastCalledWith('shop', [
+      expect.objectContaining({ id: 'north' }),
+    ]);
+    await expect(api.visualChart({ ...imported, bucket: 'weekday' })).rejects.toMatchObject(denied);
+    expect(assignment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          organizationId: 'shop',
+          userId: 'member',
+          active: true,
+          branch: { organizationId: 'shop', active: true },
+        },
+      })
     );
-    await expect(api.commandCentre({ ...period, dashboard: true })).rejects.toMatchObject(denied);
-    await expect(api.dashboardTrade({})).rejects.toMatchObject(denied);
-    await expect(api.dailyTrade({ days: 1 })).rejects.toMatchObject(denied);
-    await expect(api.exportCsv({ ...period, report: 'period-summary' })).rejects.toMatchObject(
-      denied
-    );
-    expect(read).not.toHaveBeenCalled();
+    assignment.mockResolvedValue([]);
+    await expect(api.visualChart(imported)).rejects.toMatchObject(denied);
+    for (const chart of ['importedDay', 'importedWeekday'] as const) {
+      const sales = await api.visualChart({ ...filters, chart });
+      expect(sales).toMatchObject({
+        financeSalesOnly: true,
+        rows: [{ amount: 5100, value: 5100 }],
+      });
+      const values = JSON.stringify(read.mock.calls.at(-1)![0].values);
+      expect(values).toContain('5100');
+      expect(values).not.toContain('4242');
+    }
   });
 
   it('checks the current business before reading any totals', async () => {
@@ -246,6 +470,22 @@ describe('Finance cash variance and refunds', () => {
     });
     await expect(api.visualChart({ ...filters, chart: 'cashShift' })).rejects.toMatchObject(denied);
     expect(read).not.toHaveBeenCalled();
+  });
+
+  it('never forwards captured owner text or a daily refund series after a role change', async () => {
+    const { db, api } = fixture({ wildcard: true });
+    const finance = await api.digestOverview();
+    expect(db.pharmacyOwnerDigestCapture.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({ metrics: true, rendered: false }),
+      })
+    );
+    expect(finance.history[0]).toMatchObject({ branch: { name: 'North' } });
+    expect(finance.history[0]).not.toHaveProperty('metrics');
+    expect(finance.history[0].rendered).toContain('5.00');
+    expect(JSON.stringify(finance.history)).not.toMatch(/private|2\.34|8\.76|refundsMinor/);
+    const owner = await fixture({ role: 'owner' }).api.digestOverview();
+    expect(owner.history[0].rendered).toBe('private old close');
   });
 
   it('retains the owner’s independent detail access', async () => {
