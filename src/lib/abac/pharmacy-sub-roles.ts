@@ -1086,6 +1086,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
         },
       },
       {
+        id: 'view-demand-estimates',
+        text: 'See estimated value and margin in demand reports for branches they already have permission to manage',
+        sites: { 'src/server/routers/pharmacy-sales.ts': 1 },
+      },
+      {
         id: 'view-customer-khata-accounts',
         text: 'View customer khata accounts, statements and khata payments at their branches, even without Take payment',
         sites: { 'src/server/routers/pharmacy-sales.ts': 1 },

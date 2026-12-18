@@ -5277,15 +5277,25 @@ export const pharmacySalesRouter = router({
     }),
   demandAggregate: protectedProcedure
     .input(z.object({ branchId, from: z.date(), to: z.date() }).strict())
-    // DEV-817: a branch report with estimated value and margin; manager or owner only.
-    .query(async ({ ctx, input }) =>
-      demandAggregate(
-        ctx.db,
-        await requireDrawerManagerAccess(ctx, input.branchId),
-        input.from,
-        input.to
-      )
-    ),
+    // DEV-817: managers and owners can see demand, but estimates require financial reports.
+    .query(async ({ ctx, input }) => {
+      const scope = await requireDrawerManagerAccess(ctx, input.branchId);
+      const financial = await can(
+        subjectFromSession(ctx.session!.user),
+        'reports:financial',
+        undefined,
+        { db: ctx.db, source: 'TRPC' }
+      );
+      const report = await demandAggregate(ctx.db, scope, input.from, input.to);
+      if (financial) return report;
+      return {
+        ...report,
+        rows: report.rows.map((row) => ({
+          ...row,
+          _sum: { ...row._sum, estimatedValueMinor: null, estimatedMarginMinor: null },
+        })),
+      };
+    }),
   addRestockInterest: protectedProcedure
     .input(
       z

@@ -2454,8 +2454,11 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     lines: ['take-payment/take-payment-branches-by'],
   },
   'pharmacySales.demandAggregate': {
-    gate: 'requireDrawerManagerAccess -> pharmacy:manage, branch reach (assigned, owner or all-branches holder)',
-    lines: ['run-branches/see-demand-lostsales-restockrecovery'],
+    gate: 'requireDrawerManagerAccess -> pharmacy:manage, branch reach (assigned, owner or all-branches holder). Estimated value and margin both require reports:financial (null otherwise)',
+    lines: [
+      'run-branches/see-demand-lostsales-restockrecovery',
+      'financial-reports/view-demand-estimates',
+    ],
   },
   'pharmacySales.disablePromotion': {
     gate: "capabilityProcedure('pharmacy:manage') + promotionScope",
