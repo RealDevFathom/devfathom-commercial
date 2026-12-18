@@ -131,6 +131,10 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B08-01](#b08-01) | Prepared catalogue upload preview validation | BLOCKED | high | Dot | [Cloud task](https://chatgpt.com/c/6b2497c8-f360-83e8-8ea4-afd76e71f07c) | 41 scratch preview cases passed; four missing cases proved; existing-stack publication held. | `0d280155f470602a74bc356b4beb92d55b7b2534` | — | Turn `01a286f1-0764-714a-921b-b3b5c904fe0d` | 2026-12-18T07:17:40+05:00 |
 | [B26-01](#b26-01) | University seat packages candidate review | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b2497c8-cbc8-83ee-b111-33b9df01f056) | New scoped step; existing owners preserved. | `4fa7d2b991bcfa5be8aa6dee07ce4f665b71027c` | — | Turn `01a286f1-0f53-70c5-8809-5c70035dbf73` | 2026-12-18T07:17:40+05:00 |
 
+| [B10-07](#b10-07) | Purchasing period reconciliation | CLAIMED | xhigh | Dot | — | Checked for tracker overlap; reconcile exact code before writing. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | — | 2026-12-18T07:35:20+05:00 |
+| [B10-08](#b10-08) | Customer credit reporting reconciliation | CLAIMED | xhigh | Dot | — | Checked for tracker overlap; reconcile exact code before writing. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | — | 2026-12-18T07:35:20+05:00 |
+| [B22-07](#b22-07) | Voucher scope contract and forward migration review | CLAIMED | xhigh | Dot | — | Checked for tracker overlap; reconcile exact code before writing. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | — | 2026-12-18T07:35:20+05:00 |
+
 ## Assignments
 
 Every linked issue and PR below has one accountable ID. Numbers in prose describe context only. Read each gate before the acceptance criteria. When a gate clears, record the source and authorize only the specific next deliverable. The listed boundary also limits follow-ups.
@@ -1048,3 +1052,22 @@ Claim `B10-05:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:8eeafeeb0d80f803
 Independent arithmetic review passed at `14cc49fe4a9161f643f45e3ef490506eb4f82a6f`: BigInt count/ticket effects reconcile gross and refunds reconcile net. Shared report totals and prior period helper preserved; zero invoices/refund-only/missing prior distinct. Integration must supply authorized same tenant/currency/cutoff/snapshot, compare partial days by elapsed coverage and handle a failed prior count without misleading current figures. Mocked reads, no browser or live acceptance; reused 92 passes and 3,969 fixture comparisons. [Review](https://chatgpt.com/c/6b249b04-4630-83ee-940b-fe086f12d042). No release authority or gate clearance.
 
 Claim `B10-06:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:14cc49fe4a9161f643f45e3ef490506eb4f82a6f`. Astra/high for independent review of read-only calculations. Verify exact integer reconciliation, reporting definitions, comparison periods and zero versus missing, and no duplicate formulas. Reuse 92 author passes and 3,969 fixture reconciliations. Mocked reads and unmounted scope only; future integration must use verified branch admission and ledger data. No runtime writes or release.
+
+
+### 07:35 independent follow-ons
+
+Sales and Insights reviews released source review slots; new work addresses two disjoint verified-report areas and voucher contract backlog without touching reserved paths.
+
+### B10-07
+
+Claim `B10-07:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:0ce49cc1e4ca1408e268a50919cb6933f62a3278`; GPT-6.3 Astra/xhigh, for exact finance or eligibility correctness. Dedicated new src/lib/pharmacy/reports/purchasing-comparison/ only. Compare existing production read-only purchasing totals, returns credits and sales on the same branch and period without a second ledger calculation; expose only verified measures. Look up existing report coverage and candidate work first, and do not duplicate. Write only a new bounded adapter and synthetic tests if a concrete gap exists. Preserve unpaid/outstanding semantics, exact currency minor units, missing versus zero, and branch/time cutoff contracts. No product/finance ledger writers, shared Reports gates/router, print, imported unverified costs, schema, Counter/Warehouse.
+
+
+### B10-08
+
+Claim `B10-08:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:0ce49cc1e4ca1408e268a50919cb6933f62a3278`; GPT-6.3 Astra/xhigh, for exact finance or eligibility correctness. Dedicated new src/lib/pharmacy/reports/credit-comparison/ only. Check existing reports and shipped PR coverage first. Implement only missing read-only comparison/interpretation of already authorized customer credit aggregates (collections, new credit, aging or concentration) using existing ledger source; no duplicated calculations, individual profiles, new access, debts through unprivileged output, patient identity, or use of unverified imported history. Show comparable periods, cohort sizes, zero/missing, no invented denominators. Isolated adapter/tests only; do not touch shared Reports modules, existing permissions, finance writers, Counter/Warehouse or schema.
+
+
+### B22-07
+
+Claim `B22-07:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:0ce49cc1e4ca1408e268a50919cb6933f62a3278`; GPT-6.3 Astra/xhigh, for exact finance or eligibility correctness. Scratch-only for #2136, read-only on develop. Inspect current voucher-scope, historical constraint pharmacy_vouchers_non_drug_only, existing discount and preview evidence and C01 ownership. Draft one forward-compatible specification and failing synthetic scope cases for five approved modes, existing NON_DRUG preserved, product ID membership in a trusted catalogue, skip/no use for zero qualifying lines. No duplicate evaluator, production code, migration, checkout, audit, UI, schema or shared messaging write, no real sends, no overlap with #2943 preview. Document exact slots blocked on schema/C01 and the one existing rule to extend. Do not open PR or push.
