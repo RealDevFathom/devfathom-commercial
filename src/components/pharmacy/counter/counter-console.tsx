@@ -1471,7 +1471,11 @@ function ScopedPharmacyCounterConsole({
     { branchId },
     { enabled: branchAuthorized, staleTime: 15_000 }
   );
-  const refetchOpenBills = openBillsQuery.refetch;
+  const refetchOpenBills = useCallback(async () => {
+    // A refetch can reuse the first, still pending list from before the bill changed.
+    await utils.pharmacySales.openBills.cancel({ branchId });
+    await utils.pharmacySales.openBills.invalidate({ branchId });
+  }, [branchId, utils]);
 
   // POS-07: one OPEN drawer per counter device. The header offers "Open cash drawer"
   // only once the server has said this device has none; while one is open it
@@ -5414,7 +5418,7 @@ function ScopedPharmacyCounterConsole({
             error={openBillsQuery.isError ? messageFrom(openBillsQuery.error) : null}
             activeSaleId={saleId}
             disabled={busy}
-            onRefresh={() => void refetchOpenBills()}
+            onRefresh={() => void openBillsQuery.refetch()}
             onResume={resumeOpenBill}
             onVoid={voidOpenBill}
             timeZone={workspaceZone}

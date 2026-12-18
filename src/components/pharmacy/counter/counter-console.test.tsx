@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { QueryClient } from '@tanstack/react-query';
+import { createTRPCQueryUtils, createTRPCReact, TRPCUntypedClient } from '@trpc/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -7,6 +9,7 @@ import {
   COUNTER_UNKNOWN_ERROR_MESSAGE,
 } from '@/lib/pharmacy/counter-messages';
 import type { ComponentProps } from 'react';
+import type { AppRouter } from '@/server/routers/_app';
 import { installFakePrintWindows } from '@/lib/testing/print-window';
 import { COUNTER_SETUP_GUIDANCE, PROFILE_WAITS_FOR_DEVFATHOM } from '@/lib/pharmacy/counter-setup';
 import {
@@ -58,6 +61,7 @@ const mocks = vi.hoisted(() => ({
   voucherFetch: vi.fn(),
   cancel: vi.fn(),
   receiptInvalidate: vi.fn(),
+  openBills: { cancel: vi.fn(), invalidate: vi.fn() },
   mutationOptions: vi.fn(),
   receiptProps: vi.fn(),
   printReceipt: vi.fn(),
@@ -192,6 +196,7 @@ vi.mock('@/lib/trpc', async () => {
             isPlaceholderData: false,
           }),
       },
+      openBills: mocks.openBills,
       counterReceipt: { invalidate: mocks.receiptInvalidate },
       counterEvidence: { reset: vi.fn() },
       tradingDayStatus: { invalidate: vi.fn() },
@@ -715,6 +720,8 @@ beforeEach(() => {
     .mockImplementation((...args: unknown[]) => mocks.searchQuery(...args));
   mocks.cancel.mockResolvedValue(undefined);
   mocks.receiptInvalidate.mockResolvedValue(undefined);
+  mocks.openBills.cancel.mockReset().mockResolvedValue(undefined);
+  mocks.openBills.invalidate.mockReset().mockResolvedValue(undefined);
   mocks.refetch.mockImplementation(async () => {
     Object.assign(mocks.queries.counterCart!, {
       isSuccess: true,
@@ -9147,6 +9154,79 @@ describe('PharmacyCounterConsole open bills (DEV-623)', () => {
         expect.objectContaining({ saleId: 'sale-a', medicineId: 'med-a', quantity: 2 })
       );
     });
+
+    it.each(['OPEN', 'HELD'] as const)(
+      'keeps the latest %s bill in this branch when the first empty list arrives last',
+      async (status) => {
+        const rpc = createTRPCReact<AppRouter>();
+        const client = new TRPCUntypedClient<AppRouter>({ links: [] });
+        const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } });
+        const bills = createTRPCQueryUtils({ client, queryClient }).pharmacySales.openBills;
+        vi.spyOn(trpc.pharmacySales.openBills, 'useQuery').mockImplementation(
+          rpc.pharmacySales.openBills.useQuery
+        );
+        mocks.openBills.cancel.mockImplementation(bills.cancel);
+        mocks.openBills.invalidate.mockImplementation(bills.invalidate);
+
+        // Capture the rows when each read starts. The transport can still reply after cancellation.
+        let rows: ReturnType<typeof listed>[] = [];
+        const replies: Array<() => void> = [];
+        const other = Promise.withResolvers<unknown>();
+        const otherRead = vi.fn(() => other.promise);
+        vi.spyOn(client, 'query').mockImplementation((_, input) => {
+          if ((input as { branchId: string }).branchId === 'branch-b') return otherRead();
+          const snapshot = rows;
+          return new Promise((resolve) => {
+            replies.push(() => resolve(snapshot));
+          });
+        });
+        function OtherBranch() {
+          rpc.pharmacySales.openBills.useQuery({ branchId: 'branch-b' });
+          return null;
+        }
+
+        mocks.queries.counterCart = query();
+        mocks.mutations.create!.mockImplementation(async () => {
+          rows = [listed('sale-a', 'OPEN')];
+          mocks.queries.counterCart = query(cart());
+          return { id: 'sale-a' };
+        });
+        mocks.mutations.transition!.mockImplementation(async () => {
+          rows = [listed('sale-a', 'HELD')];
+          return {};
+        });
+        render(
+          <rpc.Provider client={client} queryClient={queryClient}>
+            <OtherBranch />
+            <PharmacyCounterConsole initialBranchId="branch-a" />
+          </rpc.Provider>
+        );
+        expect(replies).toHaveLength(1);
+        expect(otherRead).toHaveBeenCalledOnce();
+        await stageMedicine();
+        await pressAdd();
+        expect(mocks.mutations.addLine).toHaveBeenCalledOnce();
+        if (status === 'HELD') {
+          fireEvent.click(screen.getByRole('button', { name: /^Hold/ }));
+          await screen.findByText('Bill held.');
+        }
+
+        await act(async () => {
+          for (const reply of replies.reverse()) reply();
+          other.resolve([]);
+        });
+        expect(bills.getData({ branchId: 'branch-a' })).toEqual([listed('sale-a', status)]);
+        expect(otherRead).toHaveBeenCalledOnce();
+        expect(bills.getData({ branchId: 'branch-b' })).toEqual([]);
+        const reads = status === 'HELD' ? 3 : 2;
+        expect(replies).toHaveLength(reads);
+        fireEvent.click(await screen.findByRole('button', { name: 'Open bills (1)' }));
+        const list = await screen.findByRole('list', { name: 'Open and held bills' });
+        expect(within(list).getByText(status === 'HELD' ? 'Held' : 'Open')).toBeInTheDocument();
+        expect(replies).toHaveLength(reads + 1);
+        await act(async () => replies.at(-1)!());
+      }
+    );
 
     it('uses the staged quantity when the first add opens a bill', async () => {
       mocks.queries.counterCart = query();
