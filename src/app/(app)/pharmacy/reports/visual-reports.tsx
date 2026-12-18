@@ -275,6 +275,8 @@ function ChartPanel({
       priorCurrencies.length === 1 &&
       currencies[0] !== priorCurrencies[0]);
   if (current.data?.financeTotalMinor !== undefined) {
+    const sameScope =
+      current.data.financeScope && current.data.financeScope === priorData?.financeScope;
     const cash = chart === 'cashDay';
     const imported = chart === 'importedRate';
     return (
@@ -285,12 +287,12 @@ function ChartPanel({
             : imported
               ? 'Imported daily summaries'
               : 'Refunds paid'}{' '}
-          · {rangeLabel(current.data.period)}
+          · Assigned branches only · {rangeLabel(current.data.period)}
         </p>
         <ChangeStat
           label={cash ? 'Total cash variance' : 'Total refunds'}
           value={current.data.financeTotalMinor}
-          prior={priorData?.financeTotalMinor ?? null}
+          prior={sameScope && !differentCurrency ? (priorData?.financeTotalMinor ?? null) : null}
           compare={compare}
           format={formatter(imported ? 'returnsDay' : chart, currency)}
         />

@@ -23,7 +23,7 @@ it.each(['Returns', 'Cash and shifts'] as const)(
   'renders %s totals without requesting details or offering a workbook',
   (report) => {
     read.mockClear().mockImplementation(({ previous }) => ({
-      data: { period, financeTotalMinor: previous ? 0 : 3456, rows: [] },
+      data: { period, financeScope: 'scope-a', financeTotalMinor: previous ? 0 : 3456, rows: [] },
     }));
     render(panel(report));
     expect(screen.getByText('PKR 34.56')).toBeVisible();
@@ -35,6 +35,25 @@ it.each(['Returns', 'Cash and shifts'] as const)(
       expect(input.chart).toBe(report === 'Returns' ? 'returnsDay' : 'cashDay');
       expect(input.bucket).toBeUndefined();
     }
+  }
+);
+
+it.each(['scope-b', undefined])(
+  'withholds a comparison with a different or unknown assignment (%s)',
+  (scope) => {
+    read.mockImplementation(({ previous }) => ({
+      data: {
+        period,
+        financeScope: previous ? scope : 'scope-a',
+        financeTotalMinor: previous ? 0 : 3456,
+        rows: [],
+      },
+    }));
+    render(panel('Returns'));
+    expect(screen.getByText('PKR 34.56')).toBeVisible();
+    expect(screen.getByText(/Assigned branches only/)).toBeVisible();
+    expect(screen.getByText('Comparison unavailable')).toBeVisible();
+    expect(screen.queryByText('Up PKR 34.56')).toBeNull();
   }
 );
 

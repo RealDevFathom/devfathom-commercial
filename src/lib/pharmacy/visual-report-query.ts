@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { workspaceTimezone } from '@/lib/timezone';
@@ -131,6 +132,7 @@ export async function readVisualChart(
   coverage: ReportPeriod | null;
   comparisonDates?: string[];
   financeTotalMinor?: number | null;
+  financeScope?: string;
   financeSalesOnly?: boolean;
   excludedLines: number;
   postedCurrencies: string[];
@@ -172,6 +174,13 @@ export async function readVisualChart(
     if (drill || !['cashDay', 'returnsDay', 'importedRate'].includes(input.chart))
       throw new RangeError('Choose a cash or refund total.');
     const summary = {
+      // Independent current/prior reads may straddle a reassignment. Compare sets
+      // without putting a branch list in the restricted total.
+      financeScope: createHash('sha256')
+        .update(
+          JSON.stringify([organizationId, input.chart, branches.map((branch) => branch.id).sort()])
+        )
+        .digest('hex'),
       period,
       periodAnchor: anchor.toISOString(),
       coverage: null,

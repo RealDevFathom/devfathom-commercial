@@ -1,5 +1,7 @@
 import 'server-only';
 
+import { pharmacyReportKpiFlags } from './report-kpi-flags';
+
 import { MAX_PHARMACY_REPORT_DAYS } from './operational-reports-href';
 import { dashboardLedgerBalances } from './financial-statements';
 import { Prisma } from '@/generated/prisma/client';
@@ -557,20 +559,30 @@ export async function readPharmacyOwnerCommandCentre(
       }`,
     }
   );
-  const saleWindow = Prisma.sql`l."branchId" IN (${branches}) AND s."status"='COMPLETED' AND ${dateWindow('s')}`;
+  const saleWindow = (ids: Prisma.Sql) =>
+    Prisma.sql`l."branchId" IN (${ids}) AND s."status"='COMPLETED' AND ${dateWindow('s')}`;
+  const completedSales = (ids: Prisma.Sql) =>
+    Prisma.sql`COALESCE((SELECT SUM(${reportSaleLineMinor}) FROM "pharmacy_sale_lines" l JOIN "pharmacy_sales" s ON ${reportSaleLineJoin} WHERE ${saleWindow(ids)} ${ingredientOf(Prisma.sql`l."organizationId"`, Prisma.sql`l."medicineId"`)}),0)::bigint`;
   // Batch and supplier live on the lots a line drew from: sum each allocation's charged money.
   // Historical allocations without that snapshot make the filtered total unknown, not guessed.
   // DEV-863: a prepaid tier discount is kept per allocation in the line's own snapshot, since
   // allocation rows are append-only; subtract it so the filtered total matches the charged bill.
   const salesQuery = lotScoped
-    ? Prisma.sql`(SELECT CASE WHEN BOOL_OR(a."grossMinor" IS NULL OR a."discountMinor" IS NULL) THEN NULL ELSE COALESCE(SUM(a."grossMinor" - a."discountMinor" - ${PREPAID_ALLOCATION_TIER_DISCOUNT} - ${BILL_ALLOCATION_DISCOUNT}) - SUM(${LINE_ALLOCATION_DISCOUNT}),0) END FROM "pharmacy_sale_line_allocations" a JOIN "pharmacy_sale_lines" l ON l."organizationId"=a."organizationId" AND l."branchId"=a."branchId" AND l."id"=a."saleLineId" JOIN "pharmacy_sales" s ON ${reportSaleLineJoin} JOIN "pharmacy_inventory_lots" lot ON lot."organizationId"=a."organizationId" AND lot."branchId"=a."branchId" AND lot."id"=a."inventoryLotId" WHERE ${saleWindow} ${ingredientOf(Prisma.sql`l."organizationId"`, Prisma.sql`l."medicineId"`)} ${lotDimension(lot, filters, false)})::bigint`
-    : Prisma.sql`COALESCE((SELECT SUM(${reportSaleLineMinor}) FROM "pharmacy_sale_lines" l JOIN "pharmacy_sales" s ON ${reportSaleLineJoin} WHERE ${saleWindow} ${ingredientOf(Prisma.sql`l."organizationId"`, Prisma.sql`l."medicineId"`)}),0)::bigint`;
+    ? Prisma.sql`(SELECT CASE WHEN BOOL_OR(a."grossMinor" IS NULL OR a."discountMinor" IS NULL) THEN NULL ELSE COALESCE(SUM(a."grossMinor" - a."discountMinor" - ${PREPAID_ALLOCATION_TIER_DISCOUNT} - ${BILL_ALLOCATION_DISCOUNT}) - SUM(${LINE_ALLOCATION_DISCOUNT}),0) END FROM "pharmacy_sale_line_allocations" a JOIN "pharmacy_sale_lines" l ON l."organizationId"=a."organizationId" AND l."branchId"=a."branchId" AND l."id"=a."saleLineId" JOIN "pharmacy_sales" s ON ${reportSaleLineJoin} JOIN "pharmacy_inventory_lots" lot ON lot."organizationId"=a."organizationId" AND lot."branchId"=a."branchId" AND lot."id"=a."inventoryLotId" WHERE ${saleWindow(branches)} ${ingredientOf(Prisma.sql`l."organizationId"`, Prisma.sql`l."medicineId"`)} ${lotDimension(lot, filters, false)})::bigint`
+    : completedSales(branches);
   // The tender, ledger and operational measures keep the original branch scope.
   const admitted =
     cashRefundBranches === undefined
       ? filters.branchIds
       : filters.branchIds.filter((id) => cashRefundBranches.includes(id));
   const limited = admitted.length ? Prisma.join(admitted) : null;
+  // Only a mixed-scope period summary needs a second sales base. Keep it inside the
+  // reader and use the same completed lines, discounts and business days as the sales card.
+  const restrictedSummary = cashRefundBranches !== undefined && !dashboardAt;
+  const refundSales =
+    restrictedSummary && !dimensional && limited && admitted.length < filters.branchIds.length
+      ? completedSales(limited)
+      : null;
   const cashRefunds =
     dimensional || !limited
       ? Prisma.sql`NULL::bigint AS "refundsMinor", NULL::bigint AS "cashVarianceMinor"`
@@ -586,8 +598,8 @@ export async function readPharmacyOwnerCommandCentre(
   const none = Promise.resolve(null);
   const [money, stock, lostDemand, expiry, recalls, claims, receiving, coverage, safety, fiscal] =
     await Promise.all([
-      db.$queryRaw<MoneyCountsRead[]>(
-        Prisma.sql`SELECT ${salesQuery} AS "salesMinor", (SELECT SUM("grossMarginMinor")::bigint FROM (${marginQuery}) journal_margin) AS "marginMinor", ${tenderMoney}`
+      db.$queryRaw<Array<MoneyCountsRead & { refundSalesMinor?: bigint }>>(
+        Prisma.sql`SELECT ${salesQuery} AS "salesMinor", ${refundSales ? Prisma.sql`${refundSales} AS "refundSalesMinor",` : Prisma.empty} (SELECT SUM("grossMarginMinor")::bigint FROM (${marginQuery}) journal_margin) AS "marginMinor", ${tenderMoney}`
       ),
       db.$queryRaw<Array<{ branchId?: string; open: number; recommended: number }>>(
         Prisma.sql`SELECT ${dashboardAt ? Prisma.sql`s."branchId",` : Prisma.empty} COUNT(*)::int AS "open", COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM "pharmacy_stock_signal_actions" a WHERE a."organizationId"=s."organizationId" AND a."branchId"=s."branchId" AND a."signalId"=s."id" AND a."kind"='DRAFT_REQUISITION' AND a."requisitionId" IS NOT NULL))::int AS "recommended" FROM "pharmacy_stock_signals" s WHERE s."branchId" IN (${branches}) AND s."status" IN ('OPEN','ACKNOWLEDGED','SNOOZED') ${signalScope} ${dashboardAt ? Prisma.sql`GROUP BY s."branchId"` : Prisma.empty}`
@@ -708,6 +720,23 @@ export async function readPharmacyOwnerCommandCentre(
       : {}),
     metricScopes: {
       safetyQueue: 'organization' as const,
+      ...(restrictedSummary && {
+        cashRefunds: {
+          available: !!limited && !dimensional,
+          coverage: !limited
+            ? 'Unavailable · no assigned branch in this selection'
+            : dimensional
+              ? 'Unavailable with stock filters'
+              : `Assigned branches only (${admitted.length} of ${filters.branchIds.length} selected)`,
+          flags:
+            limited && !dimensional
+              ? pharmacyReportKpiFlags({
+                  ...m,
+                  salesMinor: refundSales ? safeMinor(money[0]?.refundSalesMinor) : m.salesMinor,
+                })
+              : {},
+        },
+      }),
     },
     freshness: {
       status: 'CURRENT' as const,

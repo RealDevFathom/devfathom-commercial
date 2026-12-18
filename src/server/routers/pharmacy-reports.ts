@@ -1581,6 +1581,7 @@ export const pharmacyReportsRouter = router({
         ...base,
         branchScope,
         branchSelected: !!input.branchId,
+        cashRefundCoverage: result.metricScopes?.cashRefunds?.coverage,
       });
       rowCount = periodSummaryRows(metrics, !!input.branchId).length + 1;
     } else if (input.report === 'branch-comparison') {

@@ -23,7 +23,13 @@ const totals = { cashVarianceMinor: -1234, refundsMinor: 3456 };
 
 // Use real permissions, branch reach, procedures and SQL builders. The synthetic database
 // returns different amounts for a query that accidentally includes the second branch.
-function fixture({ wide = false, business = 'shop', role = 'finance', wildcard = false } = {}) {
+function fixture({
+  wide = false,
+  business = 'shop',
+  role = 'finance',
+  wildcard = false,
+  highRefunds = false,
+} = {}) {
   const template = PHARMACY_ROLE_TEMPLATES.find((item) => item.key === role)!;
   const actor = {
     role: role === 'owner' || wildcard ? 'ADMIN' : 'EMPLOYEE',
@@ -80,11 +86,27 @@ function fixture({ wide = false, business = 'shop', role = 'finance', wildcard =
                 .split(',')
                 .some((key) => sql.values[Number(key.trim().slice(1)) - 1] === 'south')
             ? { cashVarianceMinor: 9911, refundsMinor: 9922 }
-            : totals;
+            : highRefunds
+              ? { ...totals, refundsMinor: 50_000 }
+              : totals;
+      const assignedSales = sql.text
+        .split('AS "salesMinor"')
+        .at(-1)!
+        .match(
+          /FROM "pharmacy_sale_lines" l JOIN "pharmacy_sales" s ON [^;]*?WHERE l\."branchId" IN \(([^)]+)\) AND s\."status"='COMPLETED'[^;]*?AS "refundSalesMinor"/
+        );
       return [
         {
           ...money,
-          salesMinor: sql.values.includes('south') ? 90000 : 50000,
+          salesMinor: highRefunds ? 1_000_000 : sql.values.includes('south') ? 90000 : 50000,
+          refundSalesMinor:
+            assignedSales &&
+            assignedSales[1]!
+              .split(',')
+              .map((key) => sql.values[Number(key.trim().slice(1)) - 1])
+              .join(',') === 'north'
+              ? 250_000
+              : null,
           marginMinor: sql.values.includes('south') ? 500 : 100,
           cashMinor: sql.values.includes('south') ? 1000 : 600,
           reason: 'private note',
@@ -198,6 +220,52 @@ describe('Finance cash variance and refunds', () => {
     }
   );
 
+  it('uses only matched completed sales for the refund warning and labels the two scoped CSV rows', async () => {
+    const { api } = fixture({ wide: true, highRefunds: true });
+    const result = await api.commandCentre(period);
+    expect(result.metrics).toMatchObject({ salesMinor: 1_000_000, refundsMinor: 50_000 });
+    expect(result.metricScopes).toMatchObject({
+      cashRefunds: {
+        available: true,
+        coverage: 'Assigned branches only (1 of 2 selected)',
+        flags: { refundsMinor: { detail: expect.stringContaining('20.00%') } },
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain('refundSalesMinor');
+    const csv = (await api.exportCsv({ ...period, report: 'period-summary' })).content;
+    expect(csv).toMatch(/Sales.*10000\.00.*All available branches/);
+    for (const label of ['Cash variance', 'Refunds']) {
+      const row = csv
+        .split('\n')
+        .find((line) => line.startsWith(label) || line.startsWith('"' + label + '"'));
+      expect(row).toContain('Assigned branches only (1 of 2 selected)');
+      expect(row).not.toContain('All available branches');
+    }
+  });
+
+  it('keeps owner summary scope and CSV unchanged', async () => {
+    const { api, read } = fixture({ role: 'owner' });
+    const result = await api.commandCentre(period);
+    expect(result.metricScopes).toEqual({ safetyQueue: 'organization' });
+    expect(result.metrics).toMatchObject({ salesMinor: 90000, refundsMinor: 9922 });
+    expect(read.mock.calls.some(([sql]) => sql.text.includes('refundSalesMinor'))).toBe(false);
+    const csv = (await api.exportCsv({ ...period, report: 'period-summary' })).content;
+    expect(csv).toMatch(/Refunds.*99\.22.*All available branches/);
+    expect(csv).not.toContain('Assigned branches only');
+  });
+
+  it('distinguishes different assignments of the same size across comparison periods', async () => {
+    const { api, assignment } = fixture({ wide: true });
+    const query = { ...filters, chart: 'returnsDay' as const };
+    const current = await api.visualChart(query);
+    const prior = await api.visualChart({ ...query, previous: true });
+    expect(current.financeScope).toEqual(expect.any(String));
+    expect(prior.financeScope).toEqual(current.financeScope);
+    assignment.mockResolvedValue([{ branchId: 'south' }]);
+    const changed = await api.visualChart({ ...query, previous: true });
+    expect(changed.financeScope).not.toEqual(current.financeScope);
+  });
+
   it('refuses detailed cash and return charts, including previous-period and table reads', async () => {
     const { api, read } = fixture();
     for (const chart of [
@@ -286,6 +354,10 @@ describe('Finance cash variance and refunds', () => {
       });
       const file = await api.exportCsv({ ...period, report: 'period-summary' });
       expect(file.content).toContain('900.00');
+      expect(file.content).toMatch(
+        /Cash variance.*Unavailable · no assigned branch in this selection/
+      );
+      expect(file.content).toMatch(/Refunds.*Unavailable · no assigned branch in this selection/);
       expect(file.content).toContain('10.00');
       expect(file.content).toContain('5.00');
       expect(file.content).not.toMatch(/34\.56|99\.22/);
