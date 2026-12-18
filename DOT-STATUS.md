@@ -1545,3 +1545,7 @@ Existing draft [#2957](https://github.com/RealDevFathom/devfathom-commercial/pul
 ### 02:15 PKT, 19 December
 
 [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) moved to `acd2a8f296ab09a80b6c3163624e2df0a53c75e1`. Filtered and collapsed printouts identify the subset and counts without printing the user's search text. Stockout freshness includes the exact final millisecond; author reports identical UTC, Karachi and New York results. 134 focused tests and 16 isolated Chromium combinations were reported on this head, with four regressions also passing on a temporary Finance/chart combination. Signed-in and physical print checks, full suites and independent review remain outstanding. Keep #2399 open. No campaign task, merge or closure.
+
+### 02:25 PKT, 19 December
+
+[Medicines #2957](https://github.com/RealDevFathom/devfathom-commercial/pull/2957) is unchanged at `b82503d2fc09704a636ed5adfd1260f5ed3e8b22`. Author measured six clean processes on the same build: waiting for preload reduced median request-to-headers from 3,737 to 1,376 ms but increased median process-start-to-headers from 4,010 to 4,425 ms. Same synthetic signed-in rows and branch access. Keep current readiness behavior; this does not compare with develop, measure rendering, or establish a speedup. #1276 remains open. No new campaign dispatch, merge or closure.
