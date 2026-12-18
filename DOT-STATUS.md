@@ -156,6 +156,8 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 
 | [B10-23](#b10-23) | Finance exact-head standard build | BLOCKED | high | Dot | [Cloud task](https://chatgpt.com/c/6b24ae1f-b3d4-83e8-8875-6c54c1b7a06c) | #2952 frozen install and compile passed; Next TypeScript heap exhaustion at standard 8 GiB. | `60d7da76e4d2d0b839ed2f15600770174d79ccc6` | — | Turn `01a28748-3b13-7777-861c-fb2ac51920ce` | 2026-12-18T08:52:30+05:00 |
 
+| [A01-02](#a01-02) | Generated-route type input comparison | CLAIMED | xhigh (requested) | Existing typecheck owner | [Cloud task](https://chatgpt.com/c/6b248c36-6ee8-83e8-8803-540de2d04051) | Scratch-only; #2952 and develop, no full rebuild. | `60d7da76e4d2d0b839ed2f15600770174d79ccc6` | — | — | 2026-12-18T11:47:00+05:00 |
+
 ## Assignments
 
 Every linked issue and PR below has one accountable ID. Numbers in prose describe context only. Read each gate before the acceptance criteria. When a gate clears, record the source and authorize only the specific next deliverable. The listed boundary also limits follow-ups.
@@ -1355,3 +1357,8 @@ No change: 0 running, queued or unconfirmed; 45 issues, 50 PRs open. 17 campaign
 ### 10:55 PKT
 
 0 running, queued or unconfirmed. 45 issues and 51 PRs open, 17 campaign drafts, 0 merged/closed. No change to held scope, checks or approvals.
+
+
+### A01-02
+
+Claim `A01-02:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:60d7da76e4d2d0b839ed2f15600770174d79ccc6`. Astra/xhigh requested for standard-build type-input attribution. Existing A01 owner terminal and send capability verified; no duplicate clone or hotspot trial. [Locked Next CLI runner](https://github.com/vercel/next.js/blob/v16.4.6/packages/next/src/lib/typescript/runTypeCheckCli.ts#L25-L52) uses complete tsconfig and dedicated build info. Compare generated routes and normalized input manifests from locked `next typegen` on pristine base and Finance head; if justified, one fresh-cache matched 8 GiB no-emit CLI pair. No tracked files changed, not a build receipt; Counter-specific lead reservation untouched. No earlier test repetition, broad suite, bundle, cache workaround, configuration, CI or release.
