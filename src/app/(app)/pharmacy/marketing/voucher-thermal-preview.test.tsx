@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { VoucherPanel, type VoucherPanelVoucher } from './voucher-panel';
 
@@ -42,11 +42,11 @@ it('renders the saved terms to the offline preview and cancels or repeats withou
     const sink = vi.fn();
     for (const cancel of ['click', 'Escape']) {
       fireEvent.click(button);
-      sink(screen.getByLabelText('Thermal voucher').textContent);
+      sink(screen.getByRole('group', { name: 'Thermal voucher' }).textContent);
       if (cancel === 'click')
         fireEvent.click(screen.getByRole('button', { name: 'Cancel preview' }));
       else fireEvent.keyDown(button, { key: 'Escape' });
-      expect(screen.queryByLabelText('Thermal voucher')).toBeNull();
+      expect(screen.queryByRole('group', { name: 'Thermal voucher' })).toBeNull();
     }
     const slip =
       'DISCOUNT VOUCHER\nTEST-123\nPKR 123.45 off\nOne non-drug item only\nLast day: 30 Jun 2099\nMedicines excluded / Adviyaat shamil nahin';
@@ -82,8 +82,41 @@ it('checks expiry again when an old page opens the preview', () => {
   try {
     fireEvent.click(screen.getByText('Thermal print preview'));
     expect(screen.getByText('Voucher expired. Refresh the list.')).toBeInTheDocument();
-    expect(screen.queryByLabelText('Thermal voucher')).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Thermal voucher' })).toBeNull();
   } finally {
     now.mockRestore();
+  }
+});
+
+it('does not restore an open preview when Details reopens at expiry', async () => {
+  const expiry = Date.parse('2099-06-30T19:00:00Z');
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(expiry - 1);
+    const voucher = details();
+    const summary = screen.getByText('Details');
+    const disclosure = summary.closest('details')!;
+    fireEvent.click(screen.getByRole('button', { name: 'Thermal print preview' }));
+    expect(screen.getByRole('group', { name: 'Thermal voucher' })).toBeVisible();
+
+    await act(async () => {
+      const closed = new Promise<void>((resolve) =>
+        disclosure.addEventListener('toggle', () => resolve(), { once: true })
+      );
+      fireEvent.click(summary);
+      await closed;
+    });
+    expect(disclosure.open).toBe(false);
+    vi.setSystemTime(expiry);
+    fireEvent.click(summary);
+    expect(disclosure.open).toBe(true);
+    expect(screen.queryByRole('group', { name: 'Thermal voucher' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Thermal print preview' }));
+    expect(screen.getByText('Voucher expired. Refresh the list.')).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Thermal voucher' })).toBeNull();
+    expect(voucher.usedCount).toBe(1);
+    expect(submit).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
   }
 });
