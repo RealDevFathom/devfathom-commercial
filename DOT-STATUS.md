@@ -1226,3 +1226,10 @@ Claim `B10-18:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:919d865c6a229b5e
 ### B10-19
 
 Claim `B10-19:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:919d865c6a229b5e16123bb1752a0c8cfea54184`. Astra/high for remaining operational report calculation and labeling. Financial permissions portion passed B10-16; no new access. Compute refund warning denominator with same assigned-branch scope as numerator, label metric-specific coverage in HTML and CSV, give genuine unavailable result after assignment revocation. B10-17/B10-18 remain pinned and untouched. [Independent review](https://chatgpt.com/c/6b24a02b-1f30-83ee-88ee-031c020a0077). No deploy or merge.
+
+
+### 08:35 PKT
+
+3 running, 0 queued, 0 unconfirmed. GitHub 45 open issues, 50 open PRs. Tracked dispatches: 17 drafts (5 fixes, 8 partial, 4 test-only), 0 merged/closed. Additional repository draft #2953 pre-existing writer, pharmacist retry stability test only; 137 restricted PG passes reported; do not duplicate. #2952 head 919d865 passed 500 focused tests, 284-page build, three PG retests and 11 signed-in checks. Correct matched refund denominator and labels still in progress. No deployment, live calls or changes to history.
+
+Running: [B13-04](https://chatgpt.com/c/6b248f32-de74-83ee-9cc7-191f78b5b05c), [B12-03](https://chatgpt.com/c/6b24905e-d668-83ee-94fe-7816f6ab606f), [B10-19](https://chatgpt.com/c/6b2497c8-b004-83ec-8baa-83e050fe5067).
