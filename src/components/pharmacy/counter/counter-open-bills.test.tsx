@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import * as counterCopy from '@/lib/pharmacy/counter-copy';
 import { CounterOpenBills, type CounterOpenBill } from './counter-open-bills';
 
 afterEach(cleanup);
@@ -91,7 +92,7 @@ describe('open bill refresh safety', () => {
   const voidAction = () => screen.getByRole('button', { name: /^Void bill opened/ });
   const confirm = () => screen.getByRole('button', { name: 'Void bill' });
 
-  function openList(initial: Partial<ListProps> = {}) {
+  function mountList(initial: Partial<ListProps> = {}) {
     const props = {
       bills: [first],
       loading: false,
@@ -104,11 +105,16 @@ describe('open bill refresh safety', () => {
       ...initial,
     };
     const { rerender } = render(<CounterOpenBills {...props} />);
-    fireEvent.click(screen.getByRole('button', { name: /^Open bills/ }));
     return {
       ...props,
       update: (next: Partial<ListProps>) => rerender(<CounterOpenBills {...props} {...next} />),
     };
+  }
+
+  function openList(initial: Partial<ListProps> = {}) {
+    const list = mountList(initial);
+    fireEvent.click(screen.getByRole('button', { name: /^Open bills/ }));
+    return list;
   }
 
   function chooseReason() {
@@ -120,6 +126,38 @@ describe('open bill refresh safety', () => {
   async function expectClosed() {
     await waitFor(() => expect(screen.queryByText('Void this bill?')).not.toBeInTheDocument());
   }
+
+  it('defers time formatting while closed and opens with the latest bills', async () => {
+    const format = vi.spyOn(counterCopy, 'formatShopTime');
+    try {
+      const { update, onRefresh, onResume } = mountList({ timeZone: 'Asia/Karachi' });
+      const trigger = screen.getByRole('button', { name: 'Open bills (1)' });
+      expect(format).not.toHaveBeenCalled();
+
+      const latest = { ...second, openedBy: 'Shift lead' };
+      update({ bills: [latest, bills[1]], timeZone: 'Pacific/Auckland' });
+      expect(trigger).toHaveAccessibleName('Open bills (2)');
+      expect(format).not.toHaveBeenCalled();
+      expect(onRefresh).not.toHaveBeenCalled();
+
+      fireEvent.click(trigger);
+      expect(onRefresh).toHaveBeenCalledTimes(1);
+      expect(format).toHaveBeenCalledWith(latest.createdAt, 'Pacific/Auckland');
+      expect(screen.getByText(/^Opened .*6:30 PM.* by Shift lead$/)).toBeVisible();
+      const resume = screen.getByRole('button', {
+        name: /^Resume: bill opened .*6:30 PM.*, 2 lines, 5\.00$/,
+      });
+      expect(
+        screen.getByRole('button', { name: /^Void bill opened .*6:30 PM.*, 2 lines, 5\.00$/ })
+      ).toBeEnabled();
+      await act(async () => {
+        fireEvent.click(resume);
+      });
+      expect(onResume).toHaveBeenCalledExactlyOnceWith(latest);
+    } finally {
+      format.mockRestore();
+    }
+  });
 
   it('locks cached actions while the opening refresh is pending', async () => {
     const refresh = Promise.withResolvers<void>();

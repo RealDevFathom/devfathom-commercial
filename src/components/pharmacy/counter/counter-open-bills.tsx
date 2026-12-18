@@ -175,97 +175,24 @@ export function CounterOpenBills({
             <p className="text-sm text-text-muted">No open or held bills in this branch.</p>
           ) : (
             <ul className="grid gap-3" aria-label="Open and held bills">
-              {bills!.map((bill, index) => {
-                const current = bill.saleId === activeSaleId;
-                // The server refuses this void too; the money must be refunded first.
-                const paid = bill.tenderedMinor > 0;
-                const paidReason = `refund-first-${bill.saleId}`;
-                const busyReason = `${reasonId}-busy-${index}`;
-                const lockReason = disabled ? busyReason : status ? statusId : undefined;
-                const currentReason = `${reasonId}-current-${index}`;
-                return (
-                  <li
-                    key={bill.saleId}
-                    className="grid gap-2 border-b border-border-subtle pb-3 last:border-b-0"
-                  >
-                    <div className="flex flex-wrap items-center gap-2">
-                      <StatusPill
-                        status={bill.status === 'HELD' ? 'held' : 'open'}
-                        tone={bill.status === 'HELD' ? 'warning' : 'info'}
-                        label={bill.status === 'HELD' ? 'Held' : 'Open'}
-                      />
-                      {current ? (
-                        <StatusPill status="active" tone="info" label="On this counter" />
-                      ) : null}
-                      {bill.customerOrder ? (
-                        <StatusPill status="order" tone="neutral" label="Customer order" />
-                      ) : null}
-                    </div>
-                    <p className="text-sm text-text-body">{openedLabel(bill, timeZone)}</p>
-                    <p className="text-sm text-text-body">
-                      {bill.lineCount} {bill.lineCount === 1 ? 'line' : 'lines'} ·{' '}
-                      {bill.reservedUnits} {bill.reservedUnits === 1 ? 'unit' : 'units'} held ·{' '}
-                      <span className="font-mono tabular-nums">{formatMinor(bill.netMinor)}</span>
-                      {bill.tenderedMinor ? (
-                        <>
-                          {' '}
-                          · paid{' '}
-                          <span className="font-mono tabular-nums">
-                            {formatMinor(bill.tenderedMinor)}
-                          </span>
-                        </>
-                      ) : null}
-                    </p>
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        className="h-11"
-                        disabled={blocked || current}
-                        aria-label={`${current ? 'On this counter' : 'Resume'}: bill ${billIdentity(bill, timeZone)}`}
-                        aria-describedby={lockReason ?? (current ? currentReason : undefined)}
-                        onClick={() => {
-                          void onResume(bill).then((done) => {
-                            if (done) setOpen(false);
-                          });
-                        }}
-                      >
-                        {current ? 'On this counter' : 'Resume'}
-                      </Button>
-                      <Button
-                        variant="outline"
-                        className="h-11"
-                        disabled={blocked || paid}
-                        aria-label={`Void bill ${billIdentity(bill, timeZone)}`}
-                        aria-describedby={
-                          [lockReason, paid ? paidReason : ''].filter(Boolean).join(' ') ||
-                          undefined
-                        }
-                        onClick={() => {
-                          setFormKey((key) => key + 1);
-                          setSelection(billVersion(bill, timeZone));
-                        }}
-                      >
-                        Void
-                      </Button>
-                    </div>
-                    {disabled ? (
-                      <p id={busyReason} className="text-sm text-text-muted">
-                        Wait for the current counter action to finish or review payment status.
-                      </p>
-                    ) : null}
-                    {current && !disabled ? (
-                      <p id={currentReason} className="text-sm text-text-muted">
-                        This bill is already on this counter.
-                      </p>
-                    ) : null}
-                    {paid ? (
-                      <p id={paidReason} className="text-sm text-text-muted">
-                        Payment was taken on this bill. A manager or owner must refund it before the
-                        bill can be voided.
-                      </p>
-                    ) : null}
-                  </li>
-                );
-              })}
+              <OpenBillRows
+                bills={bills!}
+                activeSaleId={activeSaleId}
+                timeZone={timeZone}
+                disabled={disabled}
+                blocked={blocked}
+                reasonId={reasonId}
+                statusId={status ? statusId : undefined}
+                onResume={(bill) => {
+                  void onResume(bill).then((done) => {
+                    if (done) setOpen(false);
+                  });
+                }}
+                onRequestVoid={(bill) => {
+                  setFormKey((key) => key + 1);
+                  setSelection(billVersion(bill, timeZone));
+                }}
+              />
             </ul>
           )}
           {/* Nested in the list dialog so focus returns to it on close. */}
@@ -286,4 +213,104 @@ export function CounterOpenBills({
       </Dialog>
     </>
   );
+}
+
+// Let the dialog portal mount the rows so a closed list skips per-bill formatting.
+function OpenBillRows({
+  bills,
+  activeSaleId,
+  timeZone,
+  disabled,
+  blocked,
+  reasonId,
+  statusId,
+  onResume,
+  onRequestVoid,
+}: Pick<Props, 'activeSaleId' | 'timeZone' | 'disabled'> & {
+  bills: readonly CounterOpenBill[];
+  blocked: boolean;
+  reasonId: string;
+  statusId?: string;
+  onResume: (bill: CounterOpenBill) => void;
+  onRequestVoid: (bill: CounterOpenBill) => void;
+}) {
+  return bills.map((bill, index) => {
+    const current = bill.saleId === activeSaleId;
+    // The server refuses this void too; the money must be refunded first.
+    const paid = bill.tenderedMinor > 0;
+    const paidReason = `refund-first-${bill.saleId}`;
+    const busyReason = `${reasonId}-busy-${index}`;
+    const lockReason = disabled ? busyReason : statusId;
+    const currentReason = `${reasonId}-current-${index}`;
+    return (
+      <li
+        key={bill.saleId}
+        className="grid gap-2 border-b border-border-subtle pb-3 last:border-b-0"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusPill
+            status={bill.status === 'HELD' ? 'held' : 'open'}
+            tone={bill.status === 'HELD' ? 'warning' : 'info'}
+            label={bill.status === 'HELD' ? 'Held' : 'Open'}
+          />
+          {current ? <StatusPill status="active" tone="info" label="On this counter" /> : null}
+          {bill.customerOrder ? (
+            <StatusPill status="order" tone="neutral" label="Customer order" />
+          ) : null}
+        </div>
+        <p className="text-sm text-text-body">{openedLabel(bill, timeZone)}</p>
+        <p className="text-sm text-text-body">
+          {bill.lineCount} {bill.lineCount === 1 ? 'line' : 'lines'} · {bill.reservedUnits}{' '}
+          {bill.reservedUnits === 1 ? 'unit' : 'units'} held ·{' '}
+          <span className="font-mono tabular-nums">{formatMinor(bill.netMinor)}</span>
+          {bill.tenderedMinor ? (
+            <>
+              {' '}
+              · paid{' '}
+              <span className="font-mono tabular-nums">{formatMinor(bill.tenderedMinor)}</span>
+            </>
+          ) : null}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            className="h-11"
+            disabled={blocked || current}
+            aria-label={`${current ? 'On this counter' : 'Resume'}: bill ${billIdentity(bill, timeZone)}`}
+            aria-describedby={lockReason ?? (current ? currentReason : undefined)}
+            onClick={() => onResume(bill)}
+          >
+            {current ? 'On this counter' : 'Resume'}
+          </Button>
+          <Button
+            variant="outline"
+            className="h-11"
+            disabled={blocked || paid}
+            aria-label={`Void bill ${billIdentity(bill, timeZone)}`}
+            aria-describedby={
+              [lockReason, paid ? paidReason : ''].filter(Boolean).join(' ') || undefined
+            }
+            onClick={() => onRequestVoid(bill)}
+          >
+            Void
+          </Button>
+        </div>
+        {disabled ? (
+          <p id={busyReason} className="text-sm text-text-muted">
+            Wait for the current counter action to finish or review payment status.
+          </p>
+        ) : null}
+        {current && !disabled ? (
+          <p id={currentReason} className="text-sm text-text-muted">
+            This bill is already on this counter.
+          </p>
+        ) : null}
+        {paid ? (
+          <p id={paidReason} className="text-sm text-text-muted">
+            Payment was taken on this bill. A manager or owner must refund it before the bill can be
+            voided.
+          </p>
+        ) : null}
+      </li>
+    );
+  });
 }
