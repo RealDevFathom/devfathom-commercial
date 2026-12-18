@@ -211,6 +211,8 @@ describeIfDatabase('DEV-991 customer asked for it', () => {
   it('excludes only exact automatic UNKNOWN misses from advice and owner briefings', async () => {
     const { readLostDemandAdvice } = await import('./lost-demand-advice-reader');
     const { ownerBriefingWindow, readOwnerBriefingDemand } = await import('./owner-briefing');
+    const { readPharmacyOwnerCommandCentre } = await import('./reports');
+    const { demandAggregate } = await import('./sales');
     const scope = { organizationId: orgA, branchId: branchA2, actorId };
     const now = new Date('2026-01-15T12:00:00Z');
     const window = ownerBriefingWindow('2026-01-15', 'DAILY');
@@ -263,6 +265,14 @@ describeIfDatabase('DEV-991 customer asked for it', () => {
         unvaluedWalkOuts: 3,
         topGap: { displayName: event.requestedText, lostMinor: 875, walkOuts: 4 },
       });
+      const dashboard = await readPharmacyOwnerCommandCentre(
+        dbx,
+        { branchIds: [branchA2], from: window.from, to: window.to },
+        now
+      );
+      const history = await demandAggregate(dbx, scope, window.startsAt, window.endsBefore);
+      expect(history.rows).toMatchObject([{ _count: { _all: 5 }, _sum: { quantity: 9 } }]);
+      expect(dashboard.metrics.lostDemandEvents).toBe(4);
     });
   });
 
@@ -595,7 +605,8 @@ describeIfDatabase('purchasing advice for reserved stock', () => {
   it('keeps order and refill allocations out of requests and the branch rate, even after release', async () => {
     const { readPharmacyBranchComparison } = await import('./branch-comparison');
     const { readLostDemandAdvice } = await import('./lost-demand-advice-reader');
-    const { addRestockInterest, captureDemand } = await import('./sales');
+    const { readPharmacyOwnerCommandCentre } = await import('./reports');
+    const { addRestockInterest, captureDemand, demandAggregate } = await import('./sales');
     const { transitionCustomerOrder } = await import('./customer-ordering');
     const { releaseRefillCycle } = await import('./refill-subscriptions');
     const { UNCONFIRMED_COUNTER_MISS } = await import('./lost-sales');
@@ -607,6 +618,15 @@ describeIfDatabase('purchasing advice for reserved stock', () => {
     // Include the preceding minute even if allocation finishes just after midnight.
     const window = ownerBriefingWindow(now.toISOString().slice(0, 10), 'WEEKLY');
     const briefing = (tx: ScopedDb) => readOwnerBriefingDemand(tx, scope, window);
+    const lostDemandEvents = async (tx: ScopedDb, ingredientId?: string) => {
+      const report = await readPharmacyOwnerCommandCentre(tx, {
+        branchIds: [reservationBranch],
+        from: window.from,
+        to: window.to,
+        ingredientId,
+      });
+      return report.metrics.lostDemandEvents;
+    };
     const comparison = async (tx: ScopedDb) =>
       (
         await readPharmacyBranchComparison(tx, {
@@ -635,6 +655,7 @@ describeIfDatabase('purchasing advice for reserved stock', () => {
         unvaluedWalkOuts: 0,
         topGap: null,
       });
+      expect.soft(await lostDemandEvents(tx), 'reserved stock only').toBe(0);
       // The read must leave an organization-only caller unable to see branch-only records.
       expect(await tx.pharmacyRestockReservation.count({ where: branch })).toBe(0);
       expect.soft(await comparison(tx), 'reserved stock only').toMatchObject({
@@ -678,6 +699,7 @@ describeIfDatabase('purchasing advice for reserved stock', () => {
         lostDemandRecordedEvents: 1,
         lostDemandEstimateMinor: null,
       });
+      expect.soft(await lostDemandEvents(tx), 'one local request after release').toBe(1);
     });
 
     await inOrg(
@@ -735,6 +757,21 @@ describeIfDatabase('purchasing advice for reserved stock', () => {
           lostDemandRecordedEvents: 7,
           lostDemandEstimateMinor: null,
         });
+        const history = await demandAggregate(tx, scope, window.startsAt, window.endsBefore);
+        expect(history.rows.reduce((sum, row) => sum + row._count._all, 0)).toBe(10);
+        expect.soft(await lostDemandEvents(tx), 'requests with similar snapshots').toBe(7);
+
+        // The six medicine requests and the three allocations share an ingredient.
+        const ingredient = await tx.ingredient.create({
+          data: {
+            organizationId: orgA,
+            name: 'Order desk ingredient',
+            strengths: {
+              create: { organizationId: orgA, medicineId: medicine.id, value: '20', unit: 'mg' },
+            },
+          },
+        });
+        expect.soft(await lostDemandEvents(tx, ingredient.id), 'requested medicine only').toBe(6);
       },
       bound
     );

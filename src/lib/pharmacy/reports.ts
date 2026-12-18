@@ -10,6 +10,7 @@ import {
   type PharmacyBranchDayEnds,
 } from './business-day';
 import { pharmacyBranchWindowSql, spanOf } from './business-day-sql';
+import { ELIGIBLE_DEMAND_EVENT } from './demand-event-eligibility';
 
 import { reportSaleLineMinor, reportSaleLineJoin, reportTenderTotal } from './trading-report-sql';
 import { grossMarginQuery } from './finance-reports';
@@ -566,7 +567,7 @@ export async function readPharmacyOwnerCommandCentre(
       lotScoped
         ? none
         : db.$queryRaw<Array<{ value: number }>>(
-            Prisma.sql`SELECT COUNT(*)::int AS value FROM "pharmacy_unfulfilled_demand_events" WHERE "organizationId"=current_setting('app.current_organization_id',true) AND "branchId" IN (${branches}) AND ${pharmacyBranchWindowSql(eventWindows, Prisma.raw('"branchId"'), Prisma.raw('"createdAt"'))} ${ingredientOf(Prisma.sql`"pharmacy_unfulfilled_demand_events"."organizationId"`, Prisma.sql`"pharmacy_unfulfilled_demand_events"."requestedMedicineId"`)}`
+            Prisma.sql`SELECT COUNT(*)::int AS value FROM "pharmacy_unfulfilled_demand_events" WHERE "organizationId"=current_setting('app.current_organization_id',true) AND "branchId" IN (${branches}) AND ${pharmacyBranchWindowSql(eventWindows, Prisma.raw('"branchId"'), Prisma.raw('"createdAt"'))} ${ingredientOf(Prisma.sql`"pharmacy_unfulfilled_demand_events"."organizationId"`, Prisma.sql`"pharmacy_unfulfilled_demand_events"."requestedMedicineId"`)} AND ${ELIGIBLE_DEMAND_EVENT}`
           ),
       readExpiryBalances(
         db,
