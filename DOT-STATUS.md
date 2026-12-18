@@ -126,7 +126,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B10-03](#b10-03) | Inventory report preparation signals | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b2497c8-e880-83ee-adb2-e6171216b05b) | New scoped step; existing owners preserved. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | Turn `01a286f1-19ba-71da-b559-e870852cdeec` | 2026-12-18T07:17:40+05:00 |
 | [B10-04](#b10-04) | Offline Insights evidence contract | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b2497c8-9884-83ec-87e0-94baaf2ae041) | New scoped step; existing owners preserved. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | Turn `01a286f0-fc29-7052-9f14-35990973e367` | 2026-12-18T07:17:40+05:00 |
 | [B07-01](#b07-01) | Starter catalogue screened price contract | BLOCKED | high | Dot | [Cloud task](https://chatgpt.com/c/6b2497c8-cec8-83e8-bde4-f7b6e390b042) | 45 scratch contract tests passed; screened source and stack owner release required. | `ed27fb8c146a7fddb36c1b17f4a993bdb2219add` | — | Turn `01a286f1-059b-70b4-bc25-f7beb90a3adf` | 2026-12-18T07:17:40+05:00 |
-| [B08-01](#b08-01) | Prepared catalogue upload preview validation | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b2497c8-f360-83e8-8ea4-afd76e71f07c) | New scoped step; existing owners preserved. | `0d280155f470602a74bc356b4beb92d55b7b2534` | — | Turn `01a286f1-0764-714a-921b-b3b5c904fe0d` | 2026-12-18T07:17:40+05:00 |
+| [B08-01](#b08-01) | Prepared catalogue upload preview validation | BLOCKED | high | Dot | [Cloud task](https://chatgpt.com/c/6b2497c8-f360-83e8-8ea4-afd76e71f07c) | 41 scratch preview cases passed; four missing cases proved; existing-stack publication held. | `0d280155f470602a74bc356b4beb92d55b7b2534` | — | Turn `01a286f1-0764-714a-921b-b3b5c904fe0d` | 2026-12-18T07:17:40+05:00 |
 | [B26-01](#b26-01) | University seat packages candidate review | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b2497c8-cbc8-83ee-b111-33b9df01f056) | New scoped step; existing owners preserved. | `4fa7d2b991bcfa5be8aa6dee07ce4f665b71027c` | — | Turn `01a286f1-0f53-70c5-8809-5c70035dbf73` | 2026-12-18T07:17:40+05:00 |
 
 ## Assignments
@@ -978,6 +978,8 @@ Claim `B07-01:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:ed27fb8c146a7fdd
 
 ### B08-01
 
+Scratch proposal only: downloaded preview warns on changed approved names/codes and duplicate/conflicting prices for same local pack. 4 failures/37 passes before, 41 passes after. No imports, confirmation or persistence changed; scope is three #2411 files. [Proof](https://chatgpt.com/c/6b2497c8-f360-83e8-8ea4-afd76e71f07c). Publication awaits permission on existing stack.
+
 Claim `B08-01:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:0d280155f470602a74bc356b4beb92d55b7b2534` at 2026-12-18T07:17:40+05:00; Astra/high. Use existing #2411 owner stack as a pinned read-only candidate until commit authority for that stack is verified; no replacement PR or pushes to it. Use synthetic records only. Reconcile exact six-file preview tests and add scratch failing-first cases and scoped patch only for genuinely missing read-only catalogue-price validation (identity, unmatched, duplicates, conflicts, pack/unit, preserve user edits), using existing abuzar preview/validation files, not starter setup or shared loader. No writes/import/stock/merge/replacement/history cutover, projection exports, schema or dispensing edits. Report exact unmet gap and proposed patch paths or link equivalent proof.
 
 
@@ -1016,3 +1018,9 @@ Claim `B22-05:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:9227782d5f4f78a5
 ### B22-06
 
 Claim `B22-06:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:9227782d5f4f78a51e807f3f92952d48c3d70eea`. Astra/medium. Continue existing completed verifier once, exact new #2943 head; inspect only expiry and accessible name changes. No repeat of original six browser checks, 16 offline combinations or 120 author tests. No real print, data, messages, release, policy or schema changes. Preserve prior exact-head results.
+
+### 07:25 PKT
+
+13 running, 0 queued; GitHub connector returns 43 open PRs and 45 open issues. Campaign: 11 drafts (4 product fixes, 3 partial implementations, 4 regression-only); 0 merged, 0 closed. #2946 sandbox guard fix: 657 tests, independent scoped pass; retry/audit evidence running. #2943 corrected expiry and accessibility: 120 tests, rechecks running. #2945 owner rollback exact-head review passed for disabled preview. B07/B08 synthetic proofs held from publication; no release.
+
+Running: [B14-03](https://chatgpt.com/c/6b248e66-b98c-83ec-9ef5-d37e1624e040), [B13-04](https://chatgpt.com/c/6b248f32-de74-83ee-9cc7-191f78b5b05c), [B24-03](https://chatgpt.com/c/6b248f7e-a954-83e8-a097-56e06eb9306f), [B12-03](https://chatgpt.com/c/6b24905e-d668-83ee-94fe-7816f6ab606f), [B12-07](https://chatgpt.com/c/6b24924c-e8c4-83ee-854d-3776b2d5d04e), [A06-03](https://chatgpt.com/c/6b249978-080c-83ee-807b-a779cdf2607a), [B10-01](https://chatgpt.com/c/6b2497c8-b004-83ec-8baa-83e050fe5067), [B10-02](https://chatgpt.com/c/6b2497c9-2b68-83ec-ac41-923447b3207e), [B10-03](https://chatgpt.com/c/6b2497c8-e880-83ee-adb2-e6171216b05b), [B10-04](https://chatgpt.com/c/6b2497c8-9884-83ec-87e0-94baaf2ae041), [B26-01](https://chatgpt.com/c/6b2497c8-cbc8-83ee-b111-33b9df01f056), [B22-05](https://chatgpt.com/c/6b2495f0-b5f0-83e8-97ee-4d9f0971b069), [B22-06](https://chatgpt.com/c/6b2495f0-a6dc-83e8-b08b-79bb51cb005c).
