@@ -187,6 +187,14 @@ export const bankTransferCaptureSchema = z
 
 export const optionalTransferCaptureSchema = bankTransferCaptureSchema.partial();
 
+// Keep free text quoted and prevent direction controls or line breaks from moving the status.
+function quotedBankReference(reference: string) {
+  return JSON.stringify(reference).replace(
+    /[\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`
+  );
+}
+
 export function paymentDetailLabel(tender: {
   type: string;
   provider?: string | null;
@@ -197,9 +205,9 @@ export function paymentDetailLabel(tender: {
   const photo = tender.paymentPhoto ? 'Photo attached' : null;
   if (tender.type === 'BANK_TRANSFER') {
     if (!tender.providerRef) return photo ?? 'No transfer details';
-    const reference = bankTransferCaptureSchema.safeParse({ providerRef: tender.providerRef })
-      .success
-      ? tender.providerRef
+    const capture = bankTransferCaptureSchema.safeParse({ providerRef: tender.providerRef });
+    const reference = capture.success
+      ? `Reference ${quotedBankReference(capture.data.providerRef)}`
       : 'Reference unavailable';
     return [reference, photo].filter(Boolean).join(' · ');
   }
