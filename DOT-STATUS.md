@@ -1299,3 +1299,8 @@ Running: [B13-04](https://chatgpt.com/c/6b248f32-de74-83ee-9cc7-191f78b5b05c), [
 1 verified running, 0 queued/unconfirmed. GitHub 45 open issues, 50 open PRs. Campaign: 17 drafts (5 fixes, 8 partial, 4 regression-only); 0 merged or closed. #2937 standard build, types and RLS passed; 11 shared baseline failures and two timeouts passed only on retry, so no clearance. Sole running task B12-03. No other eligible independent capacity released; preserved existing work and gates.
 
 Running: [B12-03](https://chatgpt.com/c/6b24905e-d668-83ee-94fe-7816f6ab606f).
+
+
+### 09:25 PKT
+
+0 running, 0 queued, 0 unconfirmed. GitHub 45 open issues, 50 open PRs. Campaign: 17 drafts (5 fixes, 8 partial, 4 regression-only); 0 merged or closed. #2940 focused and restricted PostgreSQL pass; QA-12, formatting and standard build fail on both refs. No remaining independent authorized task released. JIT reuse of evidence, awaiting baseline gate remediation, one wallet classification decision, explicit shared ownership releases and external proof.
