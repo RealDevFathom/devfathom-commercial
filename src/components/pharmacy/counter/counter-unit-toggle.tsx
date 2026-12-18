@@ -10,6 +10,7 @@ import {
   counterUnitNoun,
   firstSellableSaleUnit,
   onHandInSaleUnitLabel,
+  plural,
   saleUnitLabel,
   type SaleLinePreview,
   type SaleUnitKind,
@@ -25,6 +26,8 @@ export type CounterUnitToggleProps = {
   selected: SaleUnitKind | null;
   quantity: string;
   preview: SaleLinePreview | null;
+  /** Unmet base units across the branch, independent of the chosen size or sticker. */
+  branchShortfallUnits?: number;
   /** Keep stock feedback when the quoted batch cannot price the entire selection. */
   deferPrice?: boolean;
   disabled?: boolean;
@@ -39,6 +42,37 @@ export type CounterUnitToggleProps = {
   /** Why there is no sale unit, in shop words (out of stock, pack setup to fix). */
   emptyMessage?: ReactNode;
 };
+
+/** The chosen size can run short before the branch runs out of the medicine. */
+export function counterShortage(
+  preview: SaleLinePreview,
+  branchShortfallUnits = preview.shortfallUnits,
+  dosageForm?: string | null
+) {
+  const stock = `Only ${onHandInSaleUnitLabel(preview)} on hand.`;
+  if (branchShortfallUnits === 0) {
+    return {
+      label: 'Not enough for this selection',
+      message: `${stock} Reduce the quantity or check another batch or size.`,
+    };
+  }
+  if (branchShortfallUnits === preview.shortfallUnits) {
+    return {
+      label: `Short by ${preview.shortfallUnits} ${plural('unit', preview.shortfallUnits)}`,
+      message: `${stock} Reduce the quantity or record the shortage.`,
+    };
+  }
+
+  const { option, quantity, availableUnits, canonicalUnits } = preview;
+  const missing = quantity - Math.floor(availableUnits / option.canonicalUnitsPerSaleUnit);
+  const size = option.levelLabel.trim().toLowerCase() || 'unit';
+  const noun = plural(counterUnitNoun(dosageForm), canonicalUnits);
+  const branchUnits = canonicalUnits - branchShortfallUnits;
+  return {
+    label: `Short by ${missing} ${plural(size, missing)}`,
+    message: `${stock} ${canonicalUnits} ${noun} requested, ${branchUnits} available across the branch.`,
+  };
+}
 
 const KIND_LABEL: Record<SaleUnitKind, string> = {
   PACK: 'Pack',
@@ -65,6 +99,7 @@ export function CounterUnitToggle({
   selected,
   quantity,
   preview,
+  branchShortfallUnits,
   deferPrice = false,
   disabled = false,
   inline = false,
@@ -76,6 +111,10 @@ export function CounterUnitToggle({
   emptyMessage,
 }: CounterUnitToggleProps) {
   const quantityId = useId();
+  const shortage =
+    preview && !preview.sufficient
+      ? counterShortage(preview, branchShortfallUnits, dosageForm)
+      : null;
   const containingPack = [...options]
     .filter((option) => option.canonicalUnitsPerSaleUnit > 1)
     .sort((a, b) => a.canonicalUnitsPerSaleUnit - b.canonicalUnitsPerSaleUnit)[0];
@@ -317,24 +356,17 @@ export function CounterUnitToggle({
           <div className={inline ? 'basis-full' : 'col-span-2 sm:col-span-4'}>
             <dt className="sr-only">Stock</dt>
             <dd>
-              {preview.sufficient ? (
+              {shortage ? (
+                <span role="alert" className="flex flex-wrap items-center gap-2">
+                  <StatusPill status="short" tone="warning" label={shortage.label} />
+                  <span className="text-sm text-text-body">{shortage.message}</span>
+                </span>
+              ) : (
                 <StatusPill
                   status="in-stock"
                   tone="success"
                   label={`Covered · ${preview.availableUnits} units on hand`}
                 />
-              ) : (
-                <span role="alert" className="flex flex-wrap items-center gap-2">
-                  <StatusPill
-                    status="short"
-                    tone="warning"
-                    label={`Short by ${preview.shortfallUnits} units`}
-                  />
-                  <span className="text-sm text-text-body">
-                    Only {onHandInSaleUnitLabel(preview)} on hand. Reduce the quantity or record the
-                    shortage.
-                  </span>
-                </span>
               )}
             </dd>
           </div>

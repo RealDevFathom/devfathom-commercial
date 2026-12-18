@@ -116,7 +116,7 @@ import {
   type KhataSignupInput,
 } from './counter-tender-panel';
 import type { CounterTenderDiscardInput } from './counter-tender-discard';
-import { CounterUnitToggle } from './counter-unit-toggle';
+import { counterShortage, CounterUnitToggle } from './counter-unit-toggle';
 import { CounterUpsellSuggestions } from './counter-upsell-suggestions';
 import { useBrowserOnline } from './use-browser-online';
 import { useHorizontalOverflow } from './use-horizontal-overflow';
@@ -197,7 +197,6 @@ import {
   preferredSaleUnitOption,
   plural,
   looseSaleUnitOption,
-  onHandInSaleUnitLabel,
   previewSaleLine,
   type SaleUnitKind,
   type SaleUnitOption,
@@ -2814,9 +2813,11 @@ function ScopedPharmacyCounterConsole({
       const batchOverride = scannedRow ? null : lotOverride;
       if (!row || !option || !selectionPreview || busy) return;
       if (!selectionPreview.sufficient) {
+        const branchUnits = row.medicineOnHandUnits ?? row.onHandUnits;
+        const missing = Math.max(0, selectionPreview.canonicalUnits - branchUnits);
         setNotice({
           tone: 'warning',
-          message: `Only ${onHandInSaleUnitLabel(selectionPreview)} on hand. Reduce the quantity or record the shortage.`,
+          message: counterShortage(selectionPreview, missing, row.dosageForm).message,
         });
         return;
       }
@@ -6039,6 +6040,7 @@ function ScopedPharmacyCounterConsole({
                         dosageForm={activeRow.dosageForm}
                         priceFor={priceFor}
                         deferPrice={!quoteKnown}
+                        branchShortfallUnits={shortfallUnits}
                         onHandUnits={activeRow.onHandUnits}
                         selected={saleUnit}
                         quantity={quantityText}
@@ -6101,9 +6103,11 @@ function ScopedPharmacyCounterConsole({
                     </Button>
                     {!busy && !preview?.sufficient ? (
                       <p id="counter-add-to-cart-reason" className="text-xs text-text-muted">
-                        {preview
-                          ? 'Not enough stock for this quantity. Reduce it or record the shortage.'
-                          : counterAddToCartBlockReason(activeRow, selectedOption, quantity)}
+                        {!preview
+                          ? counterAddToCartBlockReason(activeRow, selectedOption, quantity)
+                          : shortfallUnits > 0
+                            ? 'Not enough stock for this quantity. Reduce it or record the shortage.'
+                            : 'Not enough for this selection. Reduce the quantity or check another batch or size.'}
                       </p>
                     ) : null}
                   </div>

@@ -8990,6 +8990,96 @@ describe('DEV-705 keyboard loose sale', () => {
       ...overrides,
     });
   }
+
+  function stageStrips(row: CounterSearchRow, count: string) {
+    mocks.queries.counterCart = query();
+    render(<PharmacyCounterConsole initialBranchId="branch-a" />);
+    act(() => mocks.searchProps.mock.lastCall![0].onSelect(row));
+    const next = within(screen.getByRole('region', { name: 'Next line' }));
+    const strip = next.getByRole('radio', { name: /^Strip of 10/ });
+    fireEvent.click(strip);
+    const quantity = next.getByLabelText('Quantity');
+    fireEvent.change(quantity, { target: { value: count } });
+    const add = next.getByRole('button', { name: /^Add to cart/ });
+    expect(add).toBeDisabled();
+    return { next, strip, quantity, add };
+  }
+
+  it('records six missing tablets only on request for three strips with 24 on hand', async () => {
+    mocks.mutations.captureDemand!.mockResolvedValue({ id: 'demand-a' });
+    // 15 tablets in the quoted lot and 9 available in the second after a reservation.
+    const row = looseRow({ matchedOn: 'NAME', onHandUnits: 24, printedMrpMinor: 100 });
+    const { next, strip, quantity, add } = stageStrips(pricedRow(row, 15), '3');
+    const warning = 'Only 2 strips on hand. 30 tablets requested, 24 available across the branch.';
+    expect(within(next.getByRole('alert')).getByText('Short by 1 strip')).toBeVisible();
+    expect(next.getByRole('alert')).toHaveTextContent(warning);
+    expect(add).toHaveAccessibleDescription(
+      'Not enough stock for this quantity. Reduce it or record the shortage.'
+    );
+    fireEvent.change(quantity, { target: { value: '2' } });
+    expect(add).toBeEnabled();
+    expect(next.queryByRole('button', { name: /Record shortage:/ })).not.toBeInTheDocument();
+    fireEvent.change(quantity, { target: { value: '3' } });
+    fireEvent.keyDown(screen.getByLabelText('Scan or search'), { key: 'F6' });
+    expect(screen.getAllByText(warning)).toHaveLength(2);
+    expect(strip).toHaveAttribute('aria-checked', 'true');
+    expect(quantity).toHaveValue('3');
+    expect(mocks.mutations.captureDemand).not.toHaveBeenCalled();
+
+    fireEvent.click(next.getByRole('button', { name: 'Record shortage: 6 tablets' }));
+    await screen.findByText('Recorded a shortage of 6 tablets for Paracetamol.');
+    expect(strip).toHaveAttribute('aria-checked', 'true');
+    expect(mocks.mutations.captureDemand!.mock.calls[0]![0]).not.toHaveProperty('saleId');
+    expect(mocks.mutations.captureDemand).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        branchId: 'branch-a',
+        requestedMedicineId: row.medicineId,
+        requestedQty: 30,
+        quantity: 6,
+        saleUnit: 'UNIT',
+        reason: 'STOCKOUT',
+        inventoryRuleSnapshot: expect.objectContaining({
+          requestedQuantity: 3,
+          requestedSaleUnit: 'PACK',
+          canonicalUnitsPerSaleUnit: 10,
+          requestedCanonicalUnits: 30,
+          shortfallCanonicalUnits: 6,
+          onHandUnits: 24,
+        }),
+      })
+    );
+    expect(mocks.mutations.create).not.toHaveBeenCalled();
+    expect(mocks.mutations.addLine).not.toHaveBeenCalled();
+  });
+
+  it('refuses a second strip from a pinned label without prompting a branch shortage', () => {
+    const row = looseRow({
+      onHandUnits: 10,
+      medicineOnHandUnits: 24,
+      labelLot: {
+        inventoryLotId: 'lot-a',
+        batchNumber: 'B-1',
+        expiresAt: '2028-06-30T00:00:00.000Z',
+        printedMrpMinor: 1000,
+        sellableUnits: 10,
+        blockedBy: null,
+      },
+    });
+    const { next, add } = stageStrips(pricedRow(row), '2');
+    const warning = 'Only 1 strip on hand. Reduce the quantity or check another batch or size.';
+    expect(next.getByRole('alert')).toHaveTextContent('Not enough for this selection');
+    expect(next.getByRole('alert')).toHaveTextContent(warning);
+    expect(add).toHaveAccessibleDescription(
+      'Not enough for this selection. Reduce the quantity or check another batch or size.'
+    );
+    fireEvent.keyDown(screen.getByLabelText('Scan or search'), { key: 'F6' });
+    expect(screen.getAllByText(warning)).toHaveLength(2);
+    expect(next.queryByRole('button', { name: /Record shortage:/ })).not.toBeInTheDocument();
+    expect(mocks.mutations.captureDemand).not.toHaveBeenCalled();
+    expect(mocks.mutations.create).not.toHaveBeenCalled();
+    expect(mocks.mutations.addLine).not.toHaveBeenCalled();
+  });
+
   it('defaults to a tablet, focuses quantity and adds one tablet with Enter', async () => {
     mocks.mutations.addLine!.mockResolvedValue({ saleLineId: 'loose-line' });
     render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
