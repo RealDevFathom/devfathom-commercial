@@ -137,6 +137,8 @@ export const COUNTER_ERROR_MESSAGES: Record<string, string> = {
     'That unit does not match how this item is packed. Search for it again and choose the unit from the list.',
   // Sale aggregate (POS).
   PRICE_ABOVE_MRP: 'That price is above the printed MRP, which is not allowed.',
+  LINE_PRICE_CHANGED:
+    'The price changed. The item was not added. Search again and review the price before retrying. Your percentage discount is still held.',
   MARGIN_GUARDRAIL:
     "This discount would take the item below its cost or the branch's minimum margin. Give a smaller discount.",
   // DEV-66: the owner's maximum discount applies to everyone.

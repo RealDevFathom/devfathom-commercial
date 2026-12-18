@@ -234,6 +234,7 @@ export class PharmacySaleError extends Error {
       | 'INVALID_QUANTITY'
       | 'INVALID_SALE_UNIT'
       | 'PRICE_ABOVE_MRP'
+      | 'LINE_PRICE_CHANGED'
       | 'MARGIN_GUARDRAIL'
       | 'DISCOUNT_ABOVE_MAXIMUM'
       | 'APPROVAL_REQUIRED'
@@ -437,6 +438,8 @@ type AddSaleLineInput = {
   canonicalUnitsPerSaleUnit: number;
   discountKind?: 'DISCOUNT' | 'PROMOTION' | 'COMPLIMENTARY';
   discountMinor?: number;
+  /** Refuse a percentage discount if allocation changes the gross it was calculated on. */
+  expectedGrossMinor?: number;
   /** DEV-27: a stored voucher to redeem; it sets the discount and its approval. */
   voucherId?: string;
   /**
@@ -501,6 +504,7 @@ export async function replaySaleLine(db: ScopedDb, scope: LedgerScope, input: Ad
     previous.saleUnit !== input.saleUnit ||
     previous.quantity !== input.quantity ||
     previous.canonicalUnitsPerSaleUnit !== input.canonicalUnitsPerSaleUnit ||
+    (input.expectedGrossMinor !== undefined && previous.grossMinor !== input.expectedGrossMinor) ||
     previous.voucherId !== (input.voucherId ?? null) ||
     discountChanged
   )
@@ -627,7 +631,7 @@ export async function addSaleLine(
 export async function addReservedSaleLine(
   db: ScopedDb,
   scope: LedgerScope,
-  input: Omit<AddSaleLineInput, 'override' | 'scannedPack'>,
+  input: Omit<AddSaleLineInput, 'override' | 'scannedPack' | 'expectedGrossMinor'>,
   reservation: ReservedSaleAllocation
 ) {
   return addSaleLineWithAllocation(db, scope, input, reservation);
@@ -994,6 +998,8 @@ async function addSaleLineWithAllocation(
     input.canonicalUnitsPerSaleUnit
   );
   const regulated = medicine.rx || medicine.restricted || medicine.controlled;
+  if (input.expectedGrossMinor !== undefined && input.expectedGrossMinor !== grossMinor)
+    throw new PharmacySaleError('LINE_PRICE_CHANGED');
   // #727: priced after allocation has finished waiting for its stock locks. A voucher,
   // manual discount or complimentary line is never combined with an automatic promotion.
   const promotionEvaluatedAt = new Date();

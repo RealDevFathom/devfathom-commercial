@@ -515,7 +515,7 @@ describeDb('counter stock holds on a migrated database under forced RLS', () => 
       'moves the quote past a fully held lot and restores its label after release of a %s',
       async (kind) => {
         const customer = kind === 'customer reservation';
-        const { item, scope, first, later, holdId } = await inBusiness(async (db) => {
+        const { item, early, first, later, holdId } = await inBusiness(async (db) => {
           const item = await catalog(db, organizationId, 10);
           const { scope, bucket } = await fixture(db, organizationId, item, 15);
           const earlyExpiry = new Date('2098-01-01T00:00:00.000Z');
@@ -548,11 +548,14 @@ describeDb('counter stock holds on a migrated database under forced RLS', () => 
           const hold = customer
             ? await reserve(db, early, item.medicineId, 10, early.bucket, 'UNIT')
             : await claim(db, early, 10);
-          return { item, scope, first, later: bucket.inventoryLotId, holdId: hold.id };
+          return { item, early, first, later: bucket.inventoryLotId, holdId: hold.id };
         });
 
-        const check = (held: boolean) =>
+        const { scope } = early;
+        const check = (firstUnits: 0 | 9 | 10) =>
           inBusiness(async (db) => {
+            const held = firstUnits === 0;
+            const pricedUnits = held ? 15 : firstUnits;
             expect(await currentBranch(db)).toBeNull();
             for (const [query, matchedOn] of [
               [item.name, 'NAME'],
@@ -565,10 +568,19 @@ describeDb('counter stock holds on a migrated database under forced RLS', () => 
                   matchedOn,
                   recommendedLotId: held ? later : first.id,
                   printedMrpMinor: held ? 100 : 200,
-                  onHandUnits: held ? 15 : 25,
+                  onHandUnits: 15 + firstUnits,
                   saleableUnits: expect.arrayContaining([
-                    expect.objectContaining({ kind: 'PACK', wholeUnits: held ? 1 : 2 }),
-                    expect.objectContaining({ kind: 'UNIT', wholeUnits: held ? 15 : 25 }),
+                    expect.objectContaining({
+                      kind: 'PACK',
+                      wholeUnits: held ? 1 : 2,
+                      pricedLotWholeUnits: firstUnits === 9 ? 0 : 1,
+                      unitPriceMinor: held ? 100 : 200,
+                    }),
+                    expect.objectContaining({
+                      kind: 'UNIT',
+                      wholeUnits: 15 + firstUnits,
+                      pricedLotWholeUnits: pricedUnits,
+                    }),
                   ]),
                 },
               ]);
@@ -578,18 +590,25 @@ describeDb('counter stock holds on a migrated database under forced RLS', () => 
             const { rows } = await searchCounterCatalog(db, scope, { query });
             expect(rows).toMatchObject([
               {
-                onHandUnits: held ? 0 : 10,
-                medicineOnHandUnits: held ? 15 : 25,
+                onHandUnits: firstUnits,
+                medicineOnHandUnits: 15 + firstUnits,
+                saleableUnits: expect.arrayContaining([
+                  expect.objectContaining({
+                    kind: 'PACK',
+                    wholeUnits: firstUnits === 10 ? 1 : 0,
+                    pricedLotWholeUnits: firstUnits === 10 ? 1 : 0,
+                  }),
+                ]),
                 labelLot: {
                   inventoryLotId: first.id,
-                  sellableUnits: held ? 0 : 10,
+                  sellableUnits: firstUnits,
                   blockedBy: held ? 'EMPTY' : null,
                 },
               },
             ]);
             expect(await currentBranch(db)).toBeNull();
           });
-        await check(true);
+        await check(0);
         await inBusiness(async (db) => {
           await bindBranch(db, scope.branchId);
           if (customer) {
@@ -604,7 +623,43 @@ describeDb('counter stock holds on a migrated database under forced RLS', () => 
             });
           }
         });
-        await check(false);
+        await check(10);
+
+        // Nine at the earlier price still lead FEFO, but cannot cover a whole pack.
+        await inBusiness(async (db) => {
+          await bindBranch(db, scope.branchId);
+          if (customer) await reserve(db, early, item.medicineId, 1, early.bucket, 'UNIT');
+          else await claim(db, early, 1);
+        });
+        await check(9);
+      },
+      caseTimeout
+    );
+
+    it(
+      'counts a pack at the quoted price across two locations of the same lot',
+      async () => {
+        const { scope, query } = await inBusiness(async (db) => {
+          const item = await catalog(db, organizationId, 10);
+          const made = await fixture(db, organizationId, item, 5);
+          const other = await receive(db, made.scope, made.bucket.inventoryLotId, 10, 6);
+          await bindBranch(db, made.scope.branchId);
+          await reserve(db, made, item.medicineId, 1, other, 'UNIT');
+          return { scope: made.scope, query: item.name };
+        });
+        await inBusiness(async (db) => {
+          const { rows } = await searchCounterCatalog(db, scope, { query });
+          expect(rows).toMatchObject([
+            {
+              onHandUnits: 10,
+              saleableUnits: expect.arrayContaining([
+                expect.objectContaining({ kind: 'PACK', wholeUnits: 1, pricedLotWholeUnits: 1 }),
+                expect.objectContaining({ kind: 'UNIT', wholeUnits: 10, pricedLotWholeUnits: 10 }),
+              ]),
+            },
+          ]);
+          expect(await currentBranch(db)).toBeNull();
+        });
       },
       caseTimeout
     );

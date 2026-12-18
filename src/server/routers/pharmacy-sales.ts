@@ -662,6 +662,7 @@ async function approvedLineInput(
     canonicalUnitsPerSaleUnit: input.canonicalUnitsPerSaleUnit,
     discountKind: input.discountKind,
     discountMinor: input.discountMinor,
+    expectedGrossMinor: input.expectedGrossMinor,
     voucherId: input.voucherId,
     idempotencyKey: input.idempotencyKey,
   };
@@ -3607,6 +3608,7 @@ export const pharmacySalesRouter = router({
           canonicalUnitsPerSaleUnit: z.number().int().positive(),
           discountKind: z.enum(['DISCOUNT', 'PROMOTION', 'COMPLIMENTARY']).optional(),
           discountMinor: z.number().int().nonnegative().optional(),
+          expectedGrossMinor: z.number().int().positive().optional(),
           // DEV-27: a voucher is redeemed by its stored id; the server sets the amount and
           // enforces the voucher's eligible categories. A client cannot label a voucher.
           voucherId: z.string().trim().min(1).max(128).optional(),
@@ -3639,6 +3641,15 @@ export const pharmacySalesRouter = router({
           idempotencyKey: z.string().trim().min(1).max(160),
         })
         .strict()
+        .refine(
+          (line) =>
+            line.expectedGrossMinor === undefined ||
+            (line.discountKind === 'DISCOUNT' && (line.discountMinor ?? 0) > 0 && !line.voucherId),
+          {
+            message: 'An expected gross requires a positive manual discount without a voucher.',
+            path: ['expectedGrossMinor'],
+          }
+        )
         // DEV-843: a scanned pack decides its own batch, so a typed batch override (and its
         // pharmacist approval and reason) never travels with one.
         .refine((line) => !(line.scannedPack && line.override), {

@@ -2,7 +2,7 @@
 
 import { normalizeMedicineText } from '@/lib/pharmacy/medicine';
 import { browserUuid } from '@/lib/browser-uuid';
-import { CounterCatalogueCache } from '@/lib/pharmacy/counter-catalogue-cache';
+import { CounterCatalogueCache, withoutLotQuote } from '@/lib/pharmacy/counter-catalogue-cache';
 import { counterDeviceId, useCounterDeviceId } from './use-counter-device-id';
 
 import {
@@ -563,6 +563,33 @@ function counterSelectionPreview(
   }
 }
 
+function saleUnitCount(
+  row: Pick<CounterSearchRow, 'saleableUnits'>,
+  option: Pick<SaleUnitOption, 'kind' | 'canonicalUnitsPerSaleUnit'>
+) {
+  return row.saleableUnits.find(
+    (unit) =>
+      unit.kind === option.kind &&
+      unit.canonicalUnitsPerSaleUnit === option.canonicalUnitsPerSaleUnit
+  );
+}
+
+// The row quotes the first batch or the pinned sticker, never an arbitrary override.
+function pricedLotCovers(
+  row: CounterSearchRow,
+  option: SaleUnitOption,
+  quantity: number,
+  overrideLotId?: string | null
+) {
+  if (overrideLotId && overrideLotId !== row.labelLot?.inventoryLotId) return false;
+  const unit = saleUnitCount(row, option);
+  const covered = unit?.pricedLotWholeUnits ?? 0;
+  return Number.isSafeInteger(covered) && covered >= quantity && covered <= (unit?.wholeUnits ?? 0);
+}
+
+const PERCENTAGE_NEEDS_PRICE =
+  'The price depends on the batches used. Remove the percentage discount or choose a fixed amount.';
+
 /**
  * T3e review 3: the units the server will sell of this unit, counted from the lots it may
  * take them from (`wholeUnits`, `saleLineLotFits`), so a mis-sized lot's stock is never
@@ -570,13 +597,9 @@ function counterSelectionPreview(
  */
 export function saleUnitAvailableUnits(
   row: Pick<CounterSearchRow, 'onHandUnits' | 'saleableUnits'>,
-  option: Pick<CounterSearchRow['saleUnits'][number], 'kind' | 'canonicalUnitsPerSaleUnit'>
+  option: Pick<SaleUnitOption, 'kind' | 'canonicalUnitsPerSaleUnit'>
 ): number {
-  const counted = row.saleableUnits.find(
-    (unit) =>
-      unit.kind === option.kind &&
-      unit.canonicalUnitsPerSaleUnit === option.canonicalUnitsPerSaleUnit
-  );
+  const counted = saleUnitCount(row, option);
   return counted ? counted.wholeUnits * counted.canonicalUnitsPerSaleUnit : row.onHandUnits;
 }
 
@@ -843,6 +866,9 @@ function ScopedPharmacyCounterConsole({
     resolve?.(approval);
   }, []);
   const [activeRow, setActiveRow] = useState<CounterSearchRow | null>(null);
+  const retireQuote = useCallback((medicineId: string) => {
+    setActiveRow((row) => (row?.medicineId === medicineId ? withoutLotQuote(row) : row));
+  }, []);
   const [saleUnit, setSaleUnit] = useState<SaleUnitKind | null>(null);
   const [quantityText, setQuantityText] = useState('1');
   const [lotOverride, setLotOverride] = useState<CounterLotOverrideValue | null>(null);
@@ -1080,6 +1106,7 @@ function ScopedPharmacyCounterConsole({
   // DEV-957: an enrolled counter of this branch keeps its last verified price
   // list for offline price check; an unenrolled browser stays online-only.
   const offlineMode = useCounterOffline({ organizationId, branchId, online });
+  const connectionOnline = online && !offlineMode.serverUnreachable;
   const heldVoucher = voucherHold?.branchId === branchId ? voucherHold : null;
   const heldDiscount = discountHold?.branchId === branchId ? discountHold : null;
   const branchAuthorized =
@@ -1633,6 +1660,17 @@ function ScopedPharmacyCounterConsole({
     () => (quantity === null ? null : counterSelectionPreview(activeRow, selectedOption, quantity)),
     [activeRow, quantity, selectedOption]
   );
+
+  const priceFor = (option: SaleUnitOption) => {
+    if (
+      !connectionOnline ||
+      !activeRow ||
+      !pricedLotCovers(activeRow, option, quantity ?? 1, lotOverride?.inventoryLotId)
+    )
+      return null;
+    return counterSelectionPreview(activeRow, option, 1)?.unitPriceMinor ?? null;
+  };
+  const quoteKnown = preview && priceFor(preview.option) !== null;
 
   const requestedCanonicalUnits =
     quantity === null
@@ -2596,7 +2634,13 @@ function ScopedPharmacyCounterConsole({
       try {
         const verdict = await authenticatePack.mutateAsync({ branchId, payload: trimmed });
         if (revision !== scannerRevision.current) return;
-        setSubmittedSearch({ text: trimmed, query: verdict.parsed?.gtin ?? trimmed, branchId });
+        // A generic result would let a click or Shift+Enter drop the serial or recall verdict.
+        const blocked = verdict.status === 'BLOCKED_RECALL';
+        setSubmittedSearch(
+          blocked || verdict.parsed?.serial
+            ? { text: '', query: '', branchId: '' }
+            : { text: trimmed, query: verdict.parsed?.gtin ?? trimmed, branchId }
+        );
         setNotice({
           tone:
             verdict.status === 'VERIFIED'
@@ -2609,7 +2653,7 @@ function ScopedPharmacyCounterConsole({
         return {
           query: verdict.parsed?.gtin ?? trimmed,
           revision,
-          blocked: verdict.status === 'BLOCKED_RECALL',
+          blocked,
           // DEV-92: a serialized pack is sold as itself, so the server can pin its lot.
           serializedPack: verdict.parsed?.serial
             ? { payload: trimmed, serial: verdict.parsed.serial }
@@ -2787,6 +2831,13 @@ function ScopedPharmacyCounterConsole({
       // DEV-929: a manual discount, worked out on this line's price. The server re-checks the
       // owner's maximum, the cost floor and minimum margin, and who may give it.
       const manualDiscount = heldDiscount;
+      if (
+        manualDiscount?.kind === 'PERCENT' &&
+        (!connectionOnline || scannedPack || !pricedLotCovers(row, option, units, overrideLotId))
+      ) {
+        setNotice({ tone: 'warning', message: PERCENTAGE_NEEDS_PRICE });
+        return;
+      }
       const discountMinor = manualDiscount
         ? counterDiscountMinor(manualDiscount, selectionPreview.grossMinor)
         : 0;
@@ -2799,6 +2850,7 @@ function ScopedPharmacyCounterConsole({
       }
       // DEV-930: where focus was when the add began, so it is only restored from there.
       const focusAtAdd = document.activeElement;
+      let priceChanged = false;
       setPending('addToCart');
       lastAddOutcome.current = 'pending';
       setNotice(null);
@@ -2939,6 +2991,9 @@ function ScopedPharmacyCounterConsole({
               ? {
                   discountKind: 'DISCOUNT' as const,
                   discountMinor,
+                  ...(manualDiscount?.kind === 'PERCENT'
+                    ? { expectedGrossMinor: selectionPreview.grossMinor }
+                    : {}),
                   ...(discountApproval ? { discountApproval } : {}),
                 }
               : {}),
@@ -3113,6 +3168,7 @@ function ScopedPharmacyCounterConsole({
         for (const unit of row.saleUnits)
           knownSaleUnits.current.set(unit.packLevelId, row.saleUnits);
         catalogueCache.sold(row.medicineId, units * postedOption.canonicalUnitsPerSaleUnit);
+        retireQuote(row.medicineId);
         await refreshCart();
         await utils.pharmacyPrescriptions.counterPatientPanel.invalidate();
         await utils.pharmacySafety.controlledRegister.invalidate();
@@ -3160,6 +3216,11 @@ function ScopedPharmacyCounterConsole({
         if (error instanceof Error && error.message === 'DAY_CLOSED')
           void utils.pharmacySales.tradingDayStatus.invalidate();
         catalogueCache.clear();
+        priceChanged = error instanceof Error && error.message === 'LINE_PRICE_CHANGED';
+        if (priceChanged) {
+          retireQuote(row.medicineId);
+          void utils.pharmacySales.counterSearch.invalidate();
+        }
         const message = counterSaleErrorMessage(error, approvalMode);
         if (row.restriction.controlled) setControlledError(message);
         setNotice({
@@ -3173,7 +3234,7 @@ function ScopedPharmacyCounterConsole({
         packApprovalResolver.current = null;
         setControlledAuth((value) => ({ ...value, pin: '' }));
         if (heldVoucher) setHeldVoucher(null);
-        if (manualDiscount) setHeldDiscount(null);
+        if (manualDiscount && !priceChanged) setHeldDiscount(null);
         setPending(null);
       }
     },
@@ -3187,6 +3248,7 @@ function ScopedPharmacyCounterConsole({
       catalogueCache,
       cartQuery,
       clearBill,
+      connectionOnline,
       controlledAuth,
       patient,
       patientAddress,
@@ -3206,6 +3268,7 @@ function ScopedPharmacyCounterConsole({
       refetchSaleReadiness,
       requestLineApproval,
       refreshCart,
+      retireQuote,
       saleId,
       selectedOption,
       setActiveSale,
@@ -3245,16 +3308,35 @@ function ScopedPharmacyCounterConsole({
         const search = await searching;
         if (!search || search.blocked) return;
         revision = search.revision;
-        const cached = search.serializedPack
-          ? undefined
-          : catalogueCache.get(branchId, search.query);
+        // A previous sale can exhaust the quoted batch while the barcode still has stock.
+        const needsPrice = heldDiscount?.kind === 'PERCENT';
+        if (search.serializedPack && needsPrice) {
+          setPendingPack(null);
+          setNotice({
+            tone: 'warning',
+            message:
+              'This pack has its own batch price. Remove the percentage discount or choose a fixed amount, then scan the pack again.',
+          });
+          return;
+        }
+        const cached =
+          search.serializedPack || needsPrice
+            ? undefined
+            : catalogueCache.get(branchId, search.query);
         const result = cached
           ? { rows: [cached], truncated: false }
           : await utils.pharmacySales.counterSearch.fetch(
               { branchId, query: search.query },
-              { staleTime: 10_000 }
+              { staleTime: needsPrice ? 0 : 10_000 }
             );
         if (revision !== scannerRevision.current || barcodeBusy.current) return;
+        if (search.serializedPack && result.rows.length !== 1) {
+          setNotice({
+            tone: 'warning',
+            message: 'Could not match this pack to one item. Check its barcode and scan again.',
+          });
+          return;
+        }
         if (result.rows.length === 0) offerMissingItem(scan.text);
         if (result.rows.length !== 1) return;
         const row = result.rows[0]!;
@@ -3308,6 +3390,7 @@ function ScopedPharmacyCounterConsole({
       branchId,
       busy,
       catalogueCache,
+      heldDiscount,
       offerMissingItem,
       query,
       runSearch,
@@ -3419,6 +3502,7 @@ function ScopedPharmacyCounterConsole({
         });
         lineChangeKeys.current.delete(selection);
         catalogueCache.clear();
+        retireQuote(line.medicineId);
         await refreshCart();
         await utils.pharmacySales.counterSearch.invalidate();
         const discountNotice =
@@ -3451,6 +3535,7 @@ function ScopedPharmacyCounterConsole({
       counterDevice,
       lineChangeMessage,
       refreshCart,
+      retireQuote,
       saleId,
       utils,
     ]
@@ -3482,6 +3567,7 @@ function ScopedPharmacyCounterConsole({
         });
         lineChangeKeys.current.delete(selection);
         catalogueCache.clear();
+        retireQuote(line.medicineId);
         await refreshCart();
         await utils.pharmacySales.counterSearch.invalidate();
         const billDiscountNotice =
@@ -3509,6 +3595,7 @@ function ScopedPharmacyCounterConsole({
       focusSearch,
       lineChangeMessage,
       refreshCart,
+      retireQuote,
       removeLine,
       saleId,
       utils,
@@ -4991,7 +5078,6 @@ function ScopedPharmacyCounterConsole({
     );
   }
 
-  const connectionOnline = online && !offlineMode.serverUnreachable;
   // Keep the bill and its recovery controls available during a drawer re-open.
   // The bill panel also holds the retry when payment access cannot be verified.
   const preparingTill = Boolean(
@@ -5951,9 +6037,8 @@ function ScopedPharmacyCounterConsole({
                         inline
                         options={activeRow.saleUnits}
                         dosageForm={activeRow.dosageForm}
-                        priceFor={(option) =>
-                          counterSelectionPreview(activeRow, option, 1)?.unitPriceMinor ?? null
-                        }
+                        priceFor={priceFor}
+                        deferPrice={!quoteKnown}
                         onHandUnits={activeRow.onHandUnits}
                         selected={saleUnit}
                         quantity={quantityText}
@@ -6026,11 +6111,13 @@ function ScopedPharmacyCounterConsole({
                     <span>
                       {lotOverride?.inventoryLotId
                         ? `Selected batch ${lotOptionsQuery.data?.find((lot) => lot.inventoryLotId === lotOverride.inventoryLotId)?.batchNumber ?? 'override'} will be used with a recorded reason.`
-                        : activeRow.recommendedLotId && activeRow.batchNumber
-                          ? `Earliest-expiry batch${activeRow.batchNumber ? ` ${activeRow.batchNumber}` : ''} is used; more batches are added if needed.`
-                          : activeRow.onHandUnits === 0 && activeRow.blocked.length === 0
-                            ? 'No batch of this medicine is in stock here.'
-                            : 'No batch can be sold here right now.'}
+                        : activeRow.recommendedLotId && preview && !quoteKnown
+                          ? 'Price depends on the batches used. Check the total in Cart before taking payment.'
+                          : activeRow.recommendedLotId && activeRow.batchNumber
+                            ? `Earliest-expiry batch${activeRow.batchNumber ? ` ${activeRow.batchNumber}` : ''} is used; more batches are added if needed.`
+                            : activeRow.onHandUnits === 0 && activeRow.blocked.length === 0
+                              ? 'No batch of this medicine is in stock here.'
+                              : 'No batch can be sold here right now.'}
                     </span>
                     <CounterLotOverride
                       value={lotOverride}
@@ -6053,7 +6140,7 @@ function ScopedPharmacyCounterConsole({
                           lotOverride !== null &&
                           current?.labelLot &&
                           next?.inventoryLotId !== current.labelLot.inventoryLotId
-                            ? { ...current, labelLot: null }
+                            ? withoutLotQuote({ ...current, labelLot: null })
                             : current
                         );
                         setLotOverride(next);

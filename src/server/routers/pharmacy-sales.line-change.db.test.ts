@@ -864,6 +864,110 @@ describeIfDatabase('DEV-1049 counter pack opening', () => {
     }
   );
 
+  it('checks the expected gross only on a positive manual discount', async () => {
+    const item = await stock(20);
+    const { saleId } = await bill(ids.manager, []);
+    const line = { ...strip(item, saleId, 2), saleUnit: 'PACK', expectedGrossMinor: 4000 };
+    const discount = { discountKind: 'DISCOUNT', discountMinor: 400 };
+    for (const fields of [
+      {},
+      { ...discount, discountMinor: 0 },
+      { ...discount, discountKind: 'PROMOTION' },
+      { ...discount, voucherId: 'voucher' },
+      ...[0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1].map((expectedGrossMinor) => ({
+        ...discount,
+        expectedGrossMinor,
+      })),
+    ]) {
+      await expect(
+        act(ids.manager, (api) => api.addLine({ ...line, ...fields }))
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        cause: {
+          issues: expect.arrayContaining([
+            expect.objectContaining({ path: ['expectedGrossMinor'] }),
+          ]),
+        },
+      });
+    }
+    expect((await cartOf(saleId)).lines).toHaveLength(0);
+  });
+
+  it.each([
+    { expected: 4000, actual: 4400, laterMrp: 2400 },
+    { expected: 4400, actual: 4000, laterMrp: 2000 },
+  ])(
+    'rolls back a discounted PACK when the gross changes from $expected to $actual',
+    async ({ expected, actual, laterMrp }) => {
+      const item = await stockedItem(
+        'Discounted packs',
+        [
+          { expiresAt: '2031-01-01', units: 15, mrp: 2000 },
+          { expiresAt: '2032-01-01', units: 10, mrp: laterMrp },
+        ],
+        { openedUnits: 0 }
+      );
+      const { saleId } = await bill(ids.manager, []);
+      const state = () =>
+        withTenantDb(ids.org, async (db) => {
+          const where = { branchId: ids.branch, inventoryLotId: { in: item.lots } };
+          return {
+            balances: await db.pharmacyStockBalance.findMany({
+              where,
+              orderBy: { inventoryLotId: 'asc' },
+            }),
+            movements: await db.pharmacyStockMovement.findMany({ where, orderBy: { id: 'asc' } }),
+            allocations: await db.pharmacySaleLineAllocation.findMany({
+              where,
+              orderBy: { id: 'asc' },
+            }),
+            lines: await db.pharmacySaleLine.count({ where: { saleId } }),
+            events: await db.pharmacySaleEvent.count({ where: { saleId, kind: 'LINE_ADDED' } }),
+          };
+        });
+      const request = (expectedGrossMinor: number) => ({
+        ...strip(item, saleId, 2),
+        saleUnit: 'PACK',
+        discountKind: 'DISCOUNT',
+        discountMinor: expectedGrossMinor / 10,
+        expectedGrossMinor,
+      });
+      const before = await state();
+      const empty = await cartOf(saleId);
+      await expect(act(ids.manager, (api) => api.addLine(request(expected)))).rejects.toMatchObject(
+        {
+          code: 'BAD_REQUEST',
+          message: 'LINE_PRICE_CHANGED',
+        }
+      );
+      expect(await state()).toEqual(before);
+      expect(await cartOf(saleId)).toEqual(empty);
+
+      const agreed = request(actual);
+      const first = await act(ids.manager, (api) => api.addLine(agreed));
+      const cart = await cartOf(saleId);
+      expect(cart.totals).toEqual({
+        grossMinor: actual,
+        discountMinor: actual / 10,
+        netMinor: actual - actual / 10,
+        tenderedMinor: 0,
+      });
+      const after = await state();
+      expect(after).toMatchObject({ lines: 1, events: 1 });
+      expect(after.allocations).toHaveLength(2);
+      expect(after.movements.filter((m) => m.kind === 'SALE')).toHaveLength(2);
+      expect(after.movements.some((m) => m.kind === 'BREAK_PACK')).toBe(false);
+
+      const replay = await act(ids.manager, (api) => api.addLine(agreed));
+      expect(replay.line.id).toBe(first.line.id);
+      await expect(
+        act(ids.manager, (api) => api.addLine({ ...agreed, expectedGrossMinor: expected }))
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'IDEMPOTENCY_CONFLICT' });
+      expect(await state()).toEqual(after);
+      expect(await cartOf(saleId)).toEqual(cart);
+    }
+  );
+
   it.each([
     { action: 'add', quantity: 2 },
     { action: 'increase', quantity: 2 },

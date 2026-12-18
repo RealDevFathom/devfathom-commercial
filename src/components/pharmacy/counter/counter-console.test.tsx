@@ -466,6 +466,25 @@ function barcodeRow(overrides: Partial<CounterSearchRow> = {}): CounterSearchRow
   };
 }
 
+// These fixtures have exact per-unit prices and no restricted lots.
+function pricedRow(row: CounterSearchRow, pricedUnits: number | null = row.onHandUnits) {
+  const saleableUnits = row.saleUnits.map(({ kind, levelLabel, canonicalUnitsPerSaleUnit }) => {
+    const price = (row.printedMrpMinor! * canonicalUnitsPerSaleUnit) / row.unitsPerPack!;
+    return {
+      kind,
+      levelLabel,
+      canonicalUnitsPerSaleUnit,
+      wholeUnits: Math.floor(row.onHandUnits / canonicalUnitsPerSaleUnit),
+      ...(pricedUnits === null
+        ? {}
+        : { pricedLotWholeUnits: Math.floor(pricedUnits / canonicalUnitsPerSaleUnit) }),
+      unitPriceMinor: price,
+      proRataCeilingMinor: price,
+    };
+  });
+  return { ...row, saleableUnits };
+}
+
 /** DEV-725: this counter device has no OPEN drawer. */
 function closeDrawer() {
   mocks.queries.drawerStatus = query({ openDrawer: null });
@@ -4341,6 +4360,10 @@ describe('PharmacyCounterConsole barcode safety', () => {
   });
 
   describe('DEV-929 manual discount at the counter', () => {
+    beforeEach(() => {
+      mocks.queries.counterSearch = query({ rows: [pricedRow(barcodeRow())], truncated: false });
+    });
+
     // DEV-972: the discount panel opens from the bill side's "Discount" button.
     function openDiscount() {
       if (!screen.queryByRole('button', { name: 'Apply to next item' })) {
@@ -4362,6 +4385,306 @@ describe('PharmacyCounterConsole barcode safety', () => {
       );
       fireEvent.click(screen.getByRole('button', { name: 'Apply to next item' }));
     }
+
+    describe('staged pack price', () => {
+      // A has 15 tablets at Rs 20 per strip, B has 10 at Rs 24. Only A's rate is returned.
+      // A single lot of 25 is the control. A cached row may lack a priced-lot count.
+      async function stage(pricedUnits: 15 | 25 | null, discount = false) {
+        mocks.renderSearchResults = true;
+        const row = barcodeRow({
+          matchedOn: 'NAME',
+          onHandUnits: 25,
+          unitsPerPack: 10,
+          printedMrpMinor: 2_000,
+          saleUnits: [
+            {
+              kind: 'PACK',
+              levelLabel: 'STRIP',
+              packLevelId: 'pack-a',
+              canonicalUnitsPerSaleUnit: 10,
+            },
+            {
+              kind: 'UNIT',
+              levelLabel: 'UNIT',
+              packLevelId: 'pack-a',
+              canonicalUnitsPerSaleUnit: 1,
+            },
+          ],
+        });
+        mocks.queries.counterSearch = query({
+          rows: [pricedRow(row, pricedUnits)],
+          truncated: false,
+        });
+        render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+        if (discount) {
+          giveDiscount('10');
+          await screen.findByText('10% off the next item');
+        }
+        fireEvent.change(screen.getByLabelText('Scan or search'), { target: { value: 'para' } });
+        const results = await screen.findByRole('list', { name: 'Search results' });
+        fireEvent.click(
+          within(results).getByRole('button', { name: 'Quantity or batch first: Paracetamol' })
+        );
+        const next = within(screen.getByRole('region', { name: 'Next line' }));
+        fireEvent.click(next.getByRole('radio', { name: /^Strip of 10/ }));
+        const quantity = next.getByLabelText('Quantity');
+        const total = () => next.getByText('Line total').nextElementSibling;
+        const add = next.getByRole('button', { name: /^Add to cart/ });
+        const setQuantity = (value: string) => fireEvent.change(quantity, { target: { value } });
+        return { next, quantity, total, add, setQuantity };
+      }
+
+      it('quotes one pack, defers two across lots and restores the price at one', async () => {
+        const { next, quantity, total, add, setQuantity } = await stage(15);
+        expect(quantity).toHaveValue('1');
+        expect(total()).toHaveTextContent('20.00');
+        setQuantity('2');
+        expect(next.getByText('Units').nextElementSibling).toHaveTextContent('20');
+        expect(next.getByText('Covered · 20 units on hand')).toBeVisible();
+        expect(add).toBeEnabled();
+        expect(total()).toHaveTextContent('Check in Cart');
+        expect(quantity).toHaveAttribute('aria-describedby', total()!.closest('dl')!.id);
+        expect(next.getByRole('radio', { checked: true })).not.toHaveAccessibleName(/20[.]00/);
+        expect(next.queryByText(/40\.00|44\.00/)).not.toBeInTheDocument();
+        setQuantity('1');
+        expect(total()).toHaveTextContent('20.00');
+        expect(mocks.mutations.addLine).not.toHaveBeenCalled();
+      });
+
+      it('quotes two packs covered by the same lot', async () => {
+        const { total, add, setQuantity } = await stage(25);
+        setQuantity('2');
+        expect(total()).toHaveTextContent('40.00');
+        expect(add).toBeEnabled();
+      });
+
+      it('keeps Add available without promising a total on an older cached row', async () => {
+        const { total, add } = await stage(null);
+        expect(total()).toHaveTextContent('Check in Cart');
+        expect(add).toBeEnabled();
+      });
+
+      it('keeps the held percentage without sending a guessed Rs 4 discount', async () => {
+        const { add, setQuantity } = await stage(15, true);
+        setQuantity('2');
+        await act(async () => {
+          fireEvent.click(add);
+        });
+        expect(mocks.mutations.addLine).not.toHaveBeenCalled();
+        expect(mocks.mutations.create).not.toHaveBeenCalled();
+        expect(await screen.findByText(/percentage discount/i)).toBeVisible();
+        expect(screen.getByText('10% off the next item')).toBeVisible();
+        expect(screen.getByRole('button', { name: 'Remove discount' })).toBeEnabled();
+      });
+
+      it('applies the held percentage to the known full gross for two packs', async () => {
+        const { add, setQuantity } = await stage(25, true);
+        setQuantity('2');
+        fireEvent.click(add);
+        await waitFor(() =>
+          expect(mocks.mutations.addLine).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              saleUnit: 'PACK',
+              quantity: 2,
+              canonicalUnitsPerSaleUnit: 10,
+              discountMinor: 400,
+              expectedGrossMinor: 4_000,
+            })
+          )
+        );
+      });
+    });
+
+    describe('discount quote freshness', () => {
+      it('retires a refused quote and keeps the percentage without retrying', async () => {
+        const stale = refused('BAD_REQUEST', 'LINE_PRICE_CHANGED');
+        mocks.mutations.addLine!.mockRejectedValueOnce(stale);
+        render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+        giveDiscount('10');
+        await screen.findByText('10% off the next item');
+        const row = pricedRow(barcodeRow({ matchedOn: 'NAME' }));
+        act(() => mocks.searchProps.mock.calls.at(-1)![0].onSelect(row));
+        const next = within(screen.getByRole('region', { name: 'Next line' }));
+        const total = () => next.getByText('Line total').nextElementSibling;
+        expect(total()).toHaveTextContent('100.00');
+        await act(async () => {
+          fireEvent.keyDown(next.getByLabelText('Quantity'), { key: 'F6' });
+        });
+        expect(mocks.mutations.addLine).toHaveBeenCalledTimes(1);
+        expect(screen.getByText(/the price changed/i)).toHaveTextContent(/not added/i);
+        expect(total()).toHaveTextContent('Check in Cart');
+        expect(screen.getByText('10% off the next item')).toBeVisible();
+        expect(screen.getByRole('button', { name: 'Remove discount' })).toBeEnabled();
+        expect(mocks.discountApprovers).not.toHaveBeenCalled();
+      });
+
+      it('refreshes a warm barcode before pricing a held percentage', async () => {
+        const first = pricedRow(barcodeRow(), 1);
+        const later = pricedRow(
+          barcodeRow({
+            recommendedLotId: 'lot-b',
+            batchNumber: 'B-2',
+            printedMrpMinor: 12_000,
+            onHandUnits: 9,
+          })
+        );
+        mocks.searchQuery
+          .mockResolvedValueOnce({ rows: [first], truncated: false })
+          .mockResolvedValueOnce({ rows: [later], truncated: false });
+        render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+        scan();
+        await screen.findByText('1 × Paracetamol added.');
+        giveDiscount('10');
+        await screen.findByText('10% off the next item');
+        await act(async () => {
+          scan();
+        });
+        expect(mocks.searchQuery).toHaveBeenCalledTimes(2);
+        expect(mocks.searchQuery).toHaveBeenLastCalledWith(
+          { branchId: 'branch-a', query: '123456' },
+          { staleTime: 0 }
+        );
+        expect(mocks.mutations.addLine).toHaveBeenCalledTimes(2);
+        expect(mocks.mutations.addLine).toHaveBeenLastCalledWith(
+          expect.objectContaining({ discountMinor: 1_200, expectedGrossMinor: 12_000 })
+        );
+        expect(screen.queryByRole('button', { name: 'Remove discount' })).toBeNull();
+      });
+
+      it('checks a GS1 recall even while a percentage is held', async () => {
+        mocks.mutations.authenticatePack!.mockResolvedValueOnce({
+          status: 'BLOCKED_RECALL',
+          explanation: 'This batch is under recall.',
+          parsed: { gtin: '01234567890128' },
+        });
+        render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+        giveDiscount('10');
+        await screen.findByText('10% off the next item');
+        scan(gs1);
+        await screen.findByText('This batch is under recall.');
+        expect(mocks.mutations.authenticatePack).toHaveBeenCalledExactlyOnceWith({
+          branchId: 'branch-a',
+          payload: gs1,
+        });
+        expect(mocks.mutations.addLine).not.toHaveBeenCalled();
+        expect(screen.getByText('10% off the next item')).toBeVisible();
+      });
+
+      function renderLegacyBarcode() {
+        mocks.searchQuery.mockResolvedValue({
+          rows: [pricedRow(barcodeRow(), null)],
+          truncated: false,
+        });
+        render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+      }
+
+      it('stops a percentage on a barcode without priced lot coverage', async () => {
+        renderLegacyBarcode();
+        giveDiscount('10');
+        await screen.findByText('10% off the next item');
+        await act(async () => {
+          scan();
+        });
+        expect(mocks.searchQuery).toHaveBeenCalledOnce();
+        expect(mocks.mutations.addLine).not.toHaveBeenCalled();
+        expect(screen.getByText(/percentage discount/i)).toBeVisible();
+        expect(screen.getByText('10% off the next item')).toBeVisible();
+      });
+
+      it('still sends an explicit rupee amount without priced lot coverage', async () => {
+        renderLegacyBarcode();
+        giveDiscount('7.50', 'Amount (Rs)');
+        await screen.findByRole('button', { name: 'Remove discount' });
+        scan();
+        await screen.findByText('1 × Paracetamol added with a discount of Rs 7.50.');
+        expect(mocks.mutations.addLine).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ discountKind: 'DISCOUNT', discountMinor: 750 })
+        );
+        expect(mocks.mutations.addLine!.mock.calls[0]![0]).not.toHaveProperty('expectedGrossMinor');
+      });
+    });
+
+    describe('GS1 discount isolation', () => {
+      const payload = gs1 + '(21)SERIAL-45';
+
+      async function scanHeld(status: 'VERIFIED' | 'BLOCKED_RECALL') {
+        mocks.renderSearchResults = true;
+        mocks.queries.counterCart = query();
+        mocks.mutations.create!.mockResolvedValue({ id: 'sale-new' });
+        // The GTIN also matches a sellable pack. Neither the hook nor an imperative
+        // lookup may turn this exact serial into a generic result after a refusal.
+        const row = barcodeRow({
+          unitsPerPack: 10,
+          saleUnits: [
+            {
+              kind: 'PACK',
+              levelLabel: 'BOX',
+              packLevelId: 'pack-a',
+              canonicalUnitsPerSaleUnit: 10,
+            },
+          ],
+        });
+        mocks.queries.counterSearch = query({ rows: [pricedRow(row)], truncated: false });
+        mocks.mutations.authenticatePack!.mockResolvedValue({
+          status,
+          explanation: status === 'VERIFIED' ? 'Pack verified.' : 'This batch is under recall.',
+          parsed: { gtin: '01234567890128', serial: 'SERIAL-45' },
+        });
+        render(<PharmacyCounterConsole initialBranchId="branch-a" />);
+        fireEvent.click(screen.getByRole('button', { name: 'Discount' }));
+        giveDiscount('10');
+        await screen.findByText('10% off the next item');
+        await act(async () => {
+          scan(payload);
+        });
+        expect(mocks.mutations.authenticatePack).toHaveBeenCalledExactlyOnceWith({
+          branchId: 'branch-a',
+          payload,
+        });
+        expect(screen.getByText('10% off the next item')).toBeVisible();
+      }
+
+      async function expectNoGenericAdd() {
+        const search = screen.getByLabelText('Scan or search');
+        fireEvent.click(search);
+        expect(screen.queryByRole('list', { name: 'Search results' })).toBeNull();
+        fireEvent.keyDown(search, { key: 'Enter', shiftKey: true });
+        expect(screen.queryByRole('region', { name: 'Next line' })).toBeNull();
+        await act(async () => {
+          fireEvent.keyDown(search, { key: 'F6' });
+        });
+        expect(mocks.mutations.create).not.toHaveBeenCalled();
+        expect(mocks.mutations.addLine).not.toHaveBeenCalled();
+      }
+
+      it('requires a rescan of the verified serial after removing a percentage', async () => {
+        await scanHeld('VERIFIED');
+        expect(screen.getByText(/percentage discount/i)).toHaveTextContent(/rescan|scan .*again/i);
+        await expectNoGenericAdd();
+        fireEvent.click(screen.getByRole('button', { name: 'Remove discount' }));
+        await expectNoGenericAdd();
+        scan(payload);
+        await screen.findByText('1 × Paracetamol added.');
+        expect(mocks.mutations.authenticatePack).toHaveBeenCalledTimes(2);
+        expect(mocks.mutations.create).toHaveBeenCalledOnce();
+        expect(mocks.mutations.addLine).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            saleId: 'sale-new',
+            saleUnit: 'PACK',
+            quantity: 1,
+            canonicalUnitsPerSaleUnit: 10,
+            scannedPack: { payload },
+          })
+        );
+        expect(mocks.mutations.addLine!.mock.calls[0]![0]).not.toHaveProperty('discountMinor');
+      });
+
+      it('never exposes the generic GTIN result after a recalled serial', async () => {
+        await scanHeld('BLOCKED_RECALL');
+        expect(screen.getByText('This batch is under recall.')).toBeVisible();
+        await expectNoGenericAdd();
+      });
+    });
 
     it('says plainly when the owner has set no maximum', () => {
       render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
@@ -4410,6 +4733,7 @@ describe('PharmacyCounterConsole barcode safety', () => {
       expect(mocks.mutations.addLine).toHaveBeenCalledWith(
         expect.objectContaining({ discountKind: 'DISCOUNT', discountMinor: 2_550 })
       );
+      expect(mocks.mutations.addLine!.mock.calls[0]![0]).not.toHaveProperty('expectedGrossMinor');
     });
 
     it.each([false, true])(
@@ -7326,7 +7650,7 @@ describe('DEV-618 counter composition', () => {
     ]);
     mocks.mutations.addLine!.mockResolvedValue({ saleLineId: 'added-line' });
     render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
-    act(() => mocks.searchProps.mock.calls.at(-1)![0].onSelect(row));
+    act(() => mocks.searchProps.mock.calls.at(-1)![0].onSelect(pricedRow(row, 50)));
     const next = screen.getByRole('region', { name: 'Next line' });
     expect(next).toHaveTextContent('Panadol 500 mg');
     expect(within(next).getByText('Paracetamol')).toHaveClass('block');
@@ -8735,7 +9059,7 @@ describe('DEV-705 keyboard loose sale', () => {
   });
   it('shows every unit with its price and lets the operator switch to the strip', () => {
     render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
-    act(() => mocks.searchProps.mock.calls.at(-1)![0].onSelect(looseRow()));
+    act(() => mocks.searchProps.mock.calls.at(-1)![0].onSelect(pricedRow(looseRow())));
     const strip = screen.getByRole('radio', { name: /Strip of 10.*PKR 10.00/ });
     expect(screen.getByRole('radio', { name: /Tablet.*PKR 1.00/ })).toHaveAttribute(
       'aria-checked',
@@ -10154,7 +10478,7 @@ describe('DEV-977B Counter v2 phase 2A: one-step add, quantity and unit on the b
     '%s reviews the Adds as choice of %s before F6 adds the edited quantity',
     async (action, choice, expected, price, total) => {
       mocks.renderSearchResults = true;
-      mocks.queries.counterSearch = query({ rows: [twoUnitRow()], truncated: false });
+      mocks.queries.counterSearch = query({ rows: [pricedRow(twoUnitRow())], truncated: false });
       mocks.mutations.addLine!.mockResolvedValue({});
       render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
       const addsAs = within(screen.getByRole('radiogroup', { name: 'Adds as' }));

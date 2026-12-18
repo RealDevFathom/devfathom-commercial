@@ -96,6 +96,8 @@ export type CounterCatalogRow = {
     levelLabel: string;
     canonicalUnitsPerSaleUnit: number;
     wholeUnits: number;
+    /** Whole sale units covered by the quoted lot across its locations at search time. */
+    pricedLotWholeUnits?: number;
     unitPriceMinor: number;
     proRataCeilingMinor: number;
   }>;
@@ -967,8 +969,7 @@ async function hydrateCounterRows(
       );
     }
 
-    // The same (pack level, batch) lookup the sale writer uses, so the quoted
-    // price is the charged price even when batches carry different increments.
+    // Use the sale writer's rounding rule for the quoted lot. Other lots can have different rates.
     const roundingIncrementMinor = priced
       ? mrpRoundingIncrementForLot(mrps, {
           packLevelId: priced.packLevelId,
@@ -994,7 +995,7 @@ async function hydrateCounterRows(
     const servingBuckets = labelLot
       ? sellableBuckets.filter((bucket) => bucket.lot.id === labelLot!.inventoryLotId)
       : sellableBuckets;
-    const servableUnits = (option: SaleUnitOption) => {
+    const saleUnitCounts = (option: SaleUnitOption, pricedLotId: string) => {
       const fits = saleLineLotFits({
         packLevels: medicineLevels,
         presentations: new Map(
@@ -1011,16 +1012,22 @@ async function hydrateCounterRows(
         lots: servingBuckets.map((bucket) => bucket.lot),
         at,
       });
-      return servingBuckets.reduce(
-        (total, bucket, index) =>
-          total +
-          saleLineServableUnits(fits[index]!.fit, {
-            unitsPerPack: bucket.lot.unitsPerPack,
-            sealedPacks: bucket.balance.sealedPacks,
-            availableUnits: bucket.balance.onHandUnits,
-          }),
-        0
-      );
+      let total = 0;
+      let fromPricedLot = 0;
+      for (const [index, bucket] of servingBuckets.entries()) {
+        const units = saleLineServableUnits(fits[index]!.fit, {
+          unitsPerPack: bucket.lot.unitsPerPack,
+          sealedPacks: bucket.balance.sealedPacks,
+          availableUnits: bucket.balance.onHandUnits,
+        });
+        total += units;
+        if (bucket.lot.id === pricedLotId) fromPricedLot += units;
+      }
+      // Loose units on different shelves of the same lot share the quoted rate.
+      return {
+        wholeUnits: Math.floor(total / option.canonicalUnitsPerSaleUnit),
+        pricedLotWholeUnits: Math.floor(fromPricedLot / option.canonicalUnitsPerSaleUnit),
+      };
     };
 
     const saleableUnits = priced
@@ -1039,7 +1046,7 @@ async function hydrateCounterRows(
               kind: option.kind,
               levelLabel: option.levelLabel,
               canonicalUnitsPerSaleUnit: option.canonicalUnitsPerSaleUnit,
-              wholeUnits: Math.floor(servableUnits(option) / option.canonicalUnitsPerSaleUnit),
+              ...saleUnitCounts(option, priced!.id),
               unitPriceMinor: preview.unitPriceMinor,
               proRataCeilingMinor: preview.proRataCeilingMinor,
             };

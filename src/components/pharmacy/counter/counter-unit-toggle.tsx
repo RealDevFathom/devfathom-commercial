@@ -25,6 +25,8 @@ export type CounterUnitToggleProps = {
   selected: SaleUnitKind | null;
   quantity: string;
   preview: SaleLinePreview | null;
+  /** Keep stock feedback when the quoted batch cannot price the entire selection. */
+  deferPrice?: boolean;
   disabled?: boolean;
   /** Compact inline next-line composition, with the same pricing and keyboard controls. */
   inline?: boolean;
@@ -52,9 +54,8 @@ const KIND_LABEL: Record<SaleUnitKind, string> = {
  * pointer (POS-01). The console additionally binds F3/F4/F5 straight to
  * `onSelect`, so a cashier never has to tab here at all.
  *
- * The preview is passed in rather than computed: it comes from
- * `previewSaleLine`, the same derivation the server applies, so this component
- * can never quote a price the sale would refuse.
+ * The console derives stock and price with previewSaleLine. Only Cart can
+ * confirm a total when the line may draw from differently priced batches.
  */
 export function CounterUnitToggle({
   options,
@@ -64,6 +65,7 @@ export function CounterUnitToggle({
   selected,
   quantity,
   preview,
+  deferPrice = false,
   disabled = false,
   inline = false,
   onSelect,
@@ -169,7 +171,9 @@ export function CounterUnitToggle({
                 >
                   {priceFor
                     ? price === null
-                      ? 'Price unavailable'
+                      ? preview && !option.notSellableReason
+                        ? 'Price in Cart'
+                        : 'Price unavailable'
                       : `PKR ${formatMinor(price)}`
                     : `${option.canonicalUnitsPerSaleUnit} units`}
                   {chord ? ` · ${chord}` : ''}
@@ -281,28 +285,32 @@ export function CounterUnitToggle({
             <dt className="font-mono text-xs tracking-wide text-text-muted uppercase">Units</dt>
             <dd className="font-mono tabular-nums text-text-strong">{preview.canonicalUnits}</dd>
           </div>
-          <div>
-            <dt className="font-mono text-xs tracking-wide text-text-muted uppercase">
-              Unit price
-            </dt>
-            <dd className="font-mono tabular-nums text-text-strong">
-              {formatMinor(preview.unitPriceMinor)}
-            </dd>
-          </div>
-          <div className={inline ? 'sr-only' : undefined}>
-            <dt className="font-mono text-xs tracking-wide text-text-muted uppercase">
-              Pro-rata ceiling
-            </dt>
-            <dd className="font-mono tabular-nums text-text-muted">
-              {formatMinor(preview.proRataCeilingMinor)}
-            </dd>
-          </div>
+          {!deferPrice ? (
+            <>
+              <div>
+                <dt className="font-mono text-xs tracking-wide text-text-muted uppercase">
+                  Unit price
+                </dt>
+                <dd className="font-mono tabular-nums text-text-strong">
+                  {formatMinor(preview.unitPriceMinor)}
+                </dd>
+              </div>
+              <div className={inline ? 'sr-only' : undefined}>
+                <dt className="font-mono text-xs tracking-wide text-text-muted uppercase">
+                  Pro-rata ceiling
+                </dt>
+                <dd className="font-mono tabular-nums text-text-muted">
+                  {formatMinor(preview.proRataCeilingMinor)}
+                </dd>
+              </div>
+            </>
+          ) : null}
           <div>
             <dt className="font-mono text-xs tracking-wide text-text-muted uppercase">
               Line total
             </dt>
             <dd className="font-mono tabular-nums text-text-strong">
-              {formatMinor(preview.grossMinor)}
+              {deferPrice ? 'Check in Cart' : formatMinor(preview.grossMinor)}
             </dd>
           </div>
           {/* DEV-930: every group in a description list is a term and its description. */}
