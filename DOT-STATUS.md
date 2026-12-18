@@ -1513,3 +1513,7 @@ For #2955’s already-needed signed-in review, include a profit period with an e
 ### 23:45 PKT
 
 [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) advanced to `273500c70d671a562a94417ef8b2190af3812ede`. Its latest commit keeps equal margins in server order when sorting ranked figures, including at the ten-row cutoff and in Excel. It adds regression cases for both rank directions and restoring the Value sort after Group. The published check receipt still names the preceding head, so current-head results are not inferred. Keep #2399 open and do not duplicate. No new campaign dispatch, merge or issue closure.
+
+### 23:55 PKT
+
+[Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) published exact-head evidence for `273500c70d671a562a94417ef8b2190af3812ede`: 43 focused tests, 16 Chromium combinations, incremental 8 GiB TypeScript, and 284-page build with Next's duplicate typecheck skipped. Signed-in synthetic evidence covered equal margins at the cutoff, print and reopened Excel, with no writes. Full suites, combined app checks and independent review remain open. No new head, campaign task, PR, merge or issue closure.
