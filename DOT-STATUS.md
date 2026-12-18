@@ -122,7 +122,10 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B22-03](#b22-03) | Signed-in voucher route browser QA | PASS | medium | Dot | [Cloud task](https://chatgpt.com/c/6b2495f0-a6dc-83e8-b08b-79bb51cb005c) | #2943 original head: 6/6 signed-in browser checks passed; delta follow-up B22-04. | `04b8944d8e8ef8a71990ef1a93344ef3f223da45` | — | Turn `01a286e9-d141-7623-9556-6b437a6174da` | 2026-12-18T07:09:20+05:00 |
 | [B28-01](#b28-01) | Locate public product copy and map six labels | BLOCKED | low | Dot | [Cloud task](https://chatgpt.com/c/6b24930f-5654-83ee-a205-de34eb8c4069) | Source access blocked; commercial root redirects and the separate Site has no attached custom domain. | — | — | Turn `01a286de-8728-7365-a986-46fb0cb364e0` | 2026-12-18T06:58:07+05:00 |
 
-| [B10-01](#b10-01) | Finance assigned-branch report totals | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b2497c8-b004-83ec-8baa-83e050fe5067) | New scoped step; existing owners preserved. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | Turn `01a286f1-1eee-74f4-a969-1a5e2f6544a2` | 2026-12-18T07:17:40+05:00 |
+| [B10-01](#b10-01) | Finance assigned-branch report totals | VERIFY | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b2497c8-b004-83ec-8baa-83e050fe5067) | [Draft #2952](https://github.com/RealDevFathom/devfathom-commercial/pull/2952); 627 plus 7 embedded PG and 128 offline browser checks; full-app tests pending. | `7c14bfd68180280cf9852d018b9e6136da06a30e` | — | Turn `01a286f1-1eee-74f4-a969-1a5e2f6544a2` | 2026-12-18T07:17:40+05:00 |
+| [B10-12](#b10-12) | Finance scope independent code review | CLAIMED | xhigh | Dot | — | #2952 pinned independent check. | `7c14bfd68180280cf9852d018b9e6136da06a30e` | — | — | 2026-12-18T07:53:00+05:00 |
+| [B10-13](#b10-13) | Finance scope restricted PostgreSQL 16 QA | CLAIMED | xhigh | Dot | — | #2952 pinned independent check. | `7c14bfd68180280cf9852d018b9e6136da06a30e` | — | — | 2026-12-18T07:53:00+05:00 |
+| [B10-14](#b10-14) | Signed-in Finance Reports browser QA | CLAIMED | medium | Dot | — | #2952 pinned independent check. | `7c14bfd68180280cf9852d018b9e6136da06a30e` | — | — | 2026-12-18T07:53:00+05:00 |
 | [B10-02](#b10-02) | Explain change in sales | VERIFY | high | Dot | [Cloud task](https://chatgpt.com/c/6b2497c9-2b68-83ec-ac41-923447b3207e) | [Draft #2948](https://github.com/RealDevFathom/devfathom-commercial/pull/2948); 92 tests and 3,969 synthetic reconciliations; unmounted adapter. | `14cc49fe4a9161f643f45e3ef490506eb4f82a6f` | — | Turn `01a286f1-0b0f-7086-bb6a-be43fed7bcb2` | 2026-12-18T07:17:40+05:00 |
 | [B10-06](#b10-06) | Sales-change calculations independent review | PASS | high | Dot | [Cloud task](https://chatgpt.com/c/6b249b04-4630-83ee-940b-fe086f12d042) | #2948 arithmetic passed; live authorization, currency, cutoff and comparable elapsed periods pending. | `14cc49fe4a9161f643f45e3ef490506eb4f82a6f` | — | Turn `01a286fd-9bd7-75cc-ab07-564292b7d404` | 2026-12-18T07:30:45+05:00 |
 | [B10-03](#b10-03) | Inventory report preparation signals | VERIFY | high | Dot | [Cloud task](https://chatgpt.com/c/6b2497c8-e880-83ee-adb2-e6171216b05b) | [Draft #2949](https://github.com/RealDevFathom/devfathom-commercial/pull/2949); 82 passes, eight new cases; unmounted. | `8ccbdc806a816c7d7455f3b9aceb9f5411608e2c` | — | Turn `01a286f1-19ba-71da-b559-e870852cdeec` | 2026-12-18T07:17:40+05:00 |
@@ -1124,3 +1127,18 @@ Claim `B28-02:20261218:website-v1.0:file-000000005e4082088eb5910b61fd26ec`. Astr
 ### B10-11
 
 Claim `B10-11:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:e435f3fddbc199a6c6a5e1680f3402de9668ee86`. Astra/xhigh for purchasing comparisons, credits versus paid and balances, exact financial reconciliation. Two-file source review only. Reuse 120 author tests and note installed tools older than lock. Integration needs authorized complete sources, same branch and transaction snapshot. No shared router/ledger edits, no independent VAT/cost model, no release.
+
+
+### B10-12
+
+Claim `B10-12:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:7c14bfd68180280cf9852d018b9e6136da06a30e`. Astra/xhigh for finance scope independent code review. Exact #2952 only. Reuse 627 tests, 7 embedded PG and 128 offline browser checks, full typecheck/lint/format. Do not alter author’s PR, branch or existing workers. No duplicate checks, customer data, hostile probes, bypass, live traffic, paid requests or deployment.
+
+
+### B10-13
+
+Claim `B10-13:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:7c14bfd68180280cf9852d018b9e6136da06a30e`. Astra/xhigh for finance scope restricted postgresql 16 qa. Exact #2952 only. Reuse 627 tests, 7 embedded PG and 128 offline browser checks, full typecheck/lint/format. Do not alter author’s PR, branch or existing workers. No duplicate checks, customer data, hostile probes, bypass, live traffic, paid requests or deployment.
+
+
+### B10-14
+
+Claim `B10-14:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:7c14bfd68180280cf9852d018b9e6136da06a30e`. Astra/medium for signed-in finance reports browser qa. Exact #2952 only. Reuse 627 tests, 7 embedded PG and 128 offline browser checks, full typecheck/lint/format. Do not alter author’s PR, branch or existing workers. No duplicate checks, customer data, hostile probes, bypass, live traffic, paid requests or deployment.
