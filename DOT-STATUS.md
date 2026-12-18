@@ -77,8 +77,8 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B12-01](#b12-01) | Regulatory province switch evidence | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248cf0-54f8-83ec-9a2f-3375324a8077) | Cloud turn verified in progress. | — | — | Turn `01a286c6-a889-7513-991e-c049a9e9b2c4` | 2026-12-18T06:32:58+05:00 |
 | [B24-01](#b24-01) | Wallet existing enrollment isolation | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248cef-8dc4-83e8-b5b8-3c1c07846054) | Cloud turn verified in progress. | — | — | Turn `01a286c6-a3de-708f-b6de-ec4686a4e0dc` | 2026-12-18T06:32:58+05:00 |
 
-| [B14-02](#b14-02) | Fiscal regression independent review | CLAIMED | max | Dot | — | Exact #2936 head; admission pending. | — | — | — | 2026-12-18T06:37:36+05:00 |
-| [B14-03](#b14-03) | Fiscal regression integration gate | CLAIMED | max | Dot | — | Exact #2936 head; admission pending. | — | — | — | 2026-12-18T06:37:36+05:00 |
+| [B14-02](#b14-02) | Fiscal regression independent review | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248e66-cd90-83ee-be47-825d99dea065) | #2936 exact-head verification. | — | — | Turn `01a286cc-5531-7592-a82f-61672ed1ad5c` | 2026-12-18T06:38:02+05:00 |
+| [B14-03](#b14-03) | Fiscal regression integration gate | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248e66-b98c-83ec-9ef5-d37e1624e040) | #2936 exact-head verification. | — | — | Turn `01a286cc-5a53-73ba-94b4-74671ba6e519` | 2026-12-18T06:38:02+05:00 |
 
 ## Assignments
 
