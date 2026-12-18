@@ -138,6 +138,8 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B10-10](#b10-10) | Credit concentration independent review | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b249eea-bc88-83ec-82c8-43e3a913204f) | #2950 exact arithmetic and scope review only. | `2438aa50215ccbf58233a70663621abc59a3b59b` | — | Turn `01a2870c-d8b5-7767-a977-82774044e7a7` | 2026-12-18T07:47:30+05:00 |
 | [B22-07](#b22-07) | Voucher scope contract and forward migration review | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b249c01-9e60-83ee-89d2-07f4db1d3075) | Checked for tracker overlap; reconcile exact code before writing. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | Turn `01a28701-7b1e-74f1-9459-77a323b865e0` | 2026-12-18T07:35:20+05:00 |
 
+| [B28-02](#b28-02) | Historical public website source comparison | CLAIMED | low (requested) | Existing B28 owner | [Cloud task](https://chatgpt.com/c/6b24930f-5654-83ee-a205-de34eb8c4069) | Historical source archive found; deployed revision unverified. | — | — | — | 2026-12-18T07:50:30+05:00 |
+
 ## Assignments
 
 Every linked issue and PR below has one accountable ID. Numbers in prose describe context only. Read each gate before the acceptance criteria. When a gate clears, record the source and authorize only the specific next deliverable. The listed boundary also limits follow-ups.
@@ -1107,3 +1109,8 @@ Running: [B14-03](https://chatgpt.com/c/6b248e66-b98c-83ec-9ef5-d37e1624e040), [
 ### B10-10
 
 Claim `B10-10:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:2438aa50215ccbf58233a70663621abc59a3b59b`. Astra/xhigh for financial output and source boundaries. Reuse 346 author passes and existing #2884/#2930 totals/compares; review only the two new concentration comparison files. Remaining source must be authorized full rankings by tenant/branch/currency/clock/snapshot. Do not add row access, source data, writes or release.
+
+
+### B28-02
+
+Claim `B28-02:20261218:website-v1.0:file-000000005e4082088eb5910b61fd26ec`. Astra/low for read-only source comparison, existing completed B28 owner. [September delivery](https://chatgpt.com/c/6a916348-6d9c-83e8-adb3-2f949f767fd0?messageId=81fc3e8e-672c-42e7-adb3-3623083dff77) and native archive metadata agree. Original archive does not establish current deployment. A bounded external public fetch reported branded HTTP 404 on apex, www and Azure public site; independent web tool found URLs inaccessible and could not confirm status. No production diagnosis, authenticated probe, DNS change, new site, publication or file changes. Compare archive offline if present on approved Cloud, identify deployable entry files and approved naming surface; keep actual source and public changes held until authoritative receipt.
