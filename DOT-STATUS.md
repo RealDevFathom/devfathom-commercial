@@ -70,11 +70,11 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [A01-01](#a01-01) | Typecheck non-Projects hotspot | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b248c36-6ee8-83e8-8803-540de2d04051) | Cloud turn verified in progress. | — | — | Turn `01a286c3-d3e2-7028-936f-6494119f4c57` | 2026-12-18T06:32:58+05:00 |
 | [A03-01](#a03-01) | Actions pins isolated QA | DONE | high | Dot | [Cloud task](https://chatgpt.com/c/6b248c36-7538-83ee-99eb-d09d8a4d3063) | 59 isolated contract checks passed; no pin runtime evidence or merge. | `4bc6787cf2c441d8135a6cce959224c8034c0918` | — | [Receipt](https://chatgpt.com/c/6b248c36-7538-83ee-99eb-d09d8a4d3063) | 2026-12-18T06:34:39+05:00 |
 
-| [B21-01](#b21-01) | WAHA reconnect language regression | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248ca3-4d6c-83ee-89c2-298e720ea054) | Cloud turn verified in progress. | — | — | Turn `01a286c5-7780-76b4-b59d-71f353ef98d6` | 2026-12-18T06:32:58+05:00 |
+| [B21-01](#b21-01) | WAHA reconnect language regression | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248ca3-4d6c-83ee-89c2-298e720ea054) | #2941 candidate published. 154 restricted DB tests passed; no real sends; no product code. Original turn intact. | `41014c7e7b4f1960b0507795dd34ca143b3fe9d7` | — | [PR](https://github.com/RealDevFathom/devfathom-commercial/pull/2941) | 2026-12-18T06:45:56+05:00 |
 | [B25-01](#b25-01) | Benchmark report evidence validation | VERIFY | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b248ca3-2654-83ee-9943-9db55779b059) | Draft #2939; 15 tests passed and both configs 12/12; live parity and spend blocked. | `d33dd19e5f7a1cc9c0628ed9ff7d6dce7010957f` | — | [PR](https://github.com/RealDevFathom/devfathom-commercial/pull/2939) | 2026-12-18T06:42:41+05:00 |
 
 | [B14-01](#b14-01) | Fiscal sandbox stable retry | VERIFY | max | Dot | [Cloud task](https://chatgpt.com/c/6b248cef-9364-83ee-b0ab-0975fed52070) | Draft #2936, test-only. 67 passed twice. Independent review and integration pending. | `5595a22b5977c19f64e3faa4cba4ebeeb332294a` | — | [PR](https://github.com/RealDevFathom/devfathom-commercial/pull/2936) | 2026-12-18T06:37:36+05:00 |
-| [B12-01](#b12-01) | Regulatory province switch evidence | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248cf0-54f8-83ec-9a2f-3375324a8077) | Cloud turn verified in progress. | — | — | Turn `01a286c6-a889-7513-991e-c049a9e9b2c4` | 2026-12-18T06:32:58+05:00 |
+| [B12-01](#b12-01) | Regulatory province switch evidence | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248cf0-54f8-83ec-9a2f-3375324a8077) | #2940 candidate published. 153 tests passed; synthetic same-branch sequence; no product code. Original turn intact. | `b66c3acde8591af618cc55748c787f14b266f1ed` | — | [PR](https://github.com/RealDevFathom/devfathom-commercial/pull/2940) | 2026-12-18T06:45:56+05:00 |
 | [B24-01](#b24-01) | Wallet existing enrollment isolation | VERIFY | max | Dot | [Cloud task](https://chatgpt.com/c/6b248cef-8dc4-83e8-b5b8-3c1c07846054) | Draft #2938, single DB test; 6 passed restricted, no product code. Independent review and integration pending. | `1e313e98509745bdf14eebabc13e0bac432c7e87` | — | [PR](https://github.com/RealDevFathom/devfathom-commercial/pull/2938) | 2026-12-18T06:42:14+05:00 |
 
 | [B14-02](#b14-02) | Fiscal regression independent review | DONE | max | Dot | [Cloud task](https://chatgpt.com/c/6b248e66-cd90-83ee-be47-825d99dea065) | No blocking findings; B14-03 integration and required QA pending. Original effort unchanged. | `5595a22b5977c19f64e3faa4cba4ebeeb332294a` | — | [Receipt](https://chatgpt.com/c/6b248e66-cd90-83ee-be47-825d99dea065) | 2026-12-18T06:41:29+05:00 |
@@ -91,6 +91,11 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B25-03](#b25-03) | Benchmark offline integration gate | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b248f98-729c-83ee-9700-4d0f1e86d071) | #2939 exact-head checks. | — | — | Turn `01a286d0-fe9c-73f4-85c2-d2cd7c1d2afc` | 2026-12-18T06:43:11+05:00 |
 
 | [B13-05](#b13-05) | DRAP known registration without matching batches | BLOCKED | medium | Existing B13 author after release | — | Same UI writer; wait for #2937 exact-head acceptance and disposition. | — | — | Review B13-02 | 2026-12-18T06:44:36+05:00 |
+
+| [B12-02](#b12-02) | Province-switch independent review | CLAIMED | xhigh | Dot | — | #2940 exact-head verification pending. | — | — | — | 2026-12-18T06:45:56+05:00 |
+| [B12-03](#b12-03) | Province-switch integration gate | CLAIMED | high | Dot | — | #2940 exact-head verification pending. | — | — | — | 2026-12-18T06:45:56+05:00 |
+| [B21-02](#b21-02) | WAHA reconnect independent review | CLAIMED | xhigh | Dot | — | #2941 exact-head verification pending. | — | — | — | 2026-12-18T06:45:56+05:00 |
+| [B21-03](#b21-03) | WAHA reconnect integration gate | CLAIMED | high | Dot | — | #2941 exact-head verification pending. | — | — | — | 2026-12-18T06:45:56+05:00 |
 
 ## Assignments
 
@@ -759,3 +764,19 @@ Claim `B25-03:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:d33dd19e5f7a1cc9
 ### B25-02 completed 2026-12-18T06:45:14+05:00
 
 Independent review passed at `d33dd19e5f7a1cc9c0628ed9ff7d6dce7010957f`. Known zero versus unknown cost, missing final answerer model attribution and mismatch case reporting preserved; no changes to paid path, defaults, prompts or budget. Distinct pre-existing limitation: a blank intermediate answerer can disqualify success without appearing in the final-answerer gap flag. Record as a separate candidate only after exact-head verification/author release, with no duplicate writer. $100 ceiling remains, no paid calls. [Receipt](https://chatgpt.com/c/6b248f98-ae68-83ee-8795-3544cfc2e051)
+
+### B12-02
+
+Claim `B12-02:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:b66c3acde8591af618cc55748c787f14b266f1ed` at 2026-12-18T06:45:56+05:00. GPT-6.3 Astra/xhigh; reason: Province-switch independent review. Read-only `src/server/routers/pharmacy-onboarding-province.test.ts` diff and isolated checks. Review only regulatory test delta for branch scope and retained audit data. Check claimed before/after and refusal evidence is real for its fixture, no permission/counsel decisions, requirement weakening or mock overclaim.
+
+### B12-03
+
+Claim `B12-03:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:b66c3acde8591af618cc55748c787f14b266f1ed` at 2026-12-18T06:45:56+05:00. GPT-6.3 Astra/high; reason: Province-switch integration gate. Read-only `src/server/routers/pharmacy-onboarding-province.test.ts` diff and isolated checks. Validate remaining required exact-head integration gates. Reuse 153 author-focused tests. No duplicate browser QA for a test-only PR. Check whether integration supports provenance, full required gates and QA-12; no edits.
+
+### B21-02
+
+Claim `B21-02:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:41014c7e7b4f1960b0507795dd34ca143b3fe9d7` at 2026-12-18T06:45:56+05:00. GPT-6.3 Astra/xhigh; reason: WAHA reconnect independent review. Read-only `src/lib/pharmacy/whatsapp/waha-delivery.db.test.ts` diff and isolated checks. Review only test delta for consent correctness and precedence; ensure checks distinguish WAHA stale retry from SMS-specific opt-in and no send, fixtures run with restricted scope, and no bypass or real provider calls.
+
+### B21-03
+
+Claim `B21-03:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:41014c7e7b4f1960b0507795dd34ca143b3fe9d7` at 2026-12-18T06:45:56+05:00. GPT-6.3 Astra/high; reason: WAHA reconnect integration gate. Read-only `src/lib/pharmacy/whatsapp/waha-delivery.db.test.ts` diff and isolated checks. Validate outstanding exact-head and required integration checks. Author ran 154 focused tests with restricted DB and full typecheck; reuse evidence where exact. No product/provider or test-harness repetition, no browser for a database-test-only PR.
