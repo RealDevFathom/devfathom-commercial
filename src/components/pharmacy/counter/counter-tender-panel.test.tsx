@@ -5,6 +5,7 @@ import {
   CounterTenderPanel,
   type CounterTenderPanelProps,
   type CounterTenderResult,
+  type KhataAccount,
 } from './counter-tender-panel';
 
 function setup(overrides: Partial<CounterTenderPanelProps> = {}) {
@@ -1121,6 +1122,90 @@ it('DEV-1046 searches by name, offers masked matches and selects with the keyboa
   fireEvent.keyDown(input, { key: 'Enter' });
   await screen.findByText(/Ledger balance/);
   expect(props.onTender).not.toHaveBeenCalled();
+});
+
+describe('#2397 Khata split payment', () => {
+  const firstPage = Array.from({ length: 10 }, (_, i) => ({
+    id: `family-${i}`,
+    displayName: `Family ${i}`,
+    linkedPayer: i === 0,
+    balanceMinor: 0,
+    creditLimitMinor: 50000,
+  }));
+  const family = {
+    id: 'zafar',
+    displayName: 'Zafar Family',
+    balanceMinor: 5000,
+    creditLimitMinor: 25000,
+  };
+
+  async function payPart(refresh: (query?: string) => Promise<KhataAccount[]>) {
+    const loadKhataAccounts = vi.fn(async (query?: string) =>
+      [...firstPage, family].filter((row) => row.displayName.includes(query ?? '')).slice(0, 10)
+    );
+    const { props, rerender } = setup({ khataCustomerId: 'member', loadKhataAccounts });
+    chooseTender('KHATA');
+    await screen.findByRole('option', { name: 'Family 0' });
+    const search = screen.getByRole('combobox', { name: 'Family Khata account' });
+    fireEvent.change(search, { target: { value: 'Zafar' } });
+    const option = await screen.findByRole('option', { name: 'Zafar Family' });
+    expect(option).not.toHaveTextContent('Selected');
+    fireEvent.click(option);
+    fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '100' } });
+    const take = screen.getByRole('button', { name: 'Take payment' });
+    loadKhataAccounts.mockImplementationOnce(refresh);
+    fireEvent.click(take);
+    await screen.findByText('Payment recorded.');
+    expect(props.onTender).toHaveBeenCalledExactlyOnceWith(
+      { type: 'KHATA', amountMinor: 10000, familyAccountId: 'zafar', ownerOverride: false },
+      { amount: '100', cashReceived: '' }
+    );
+    const recorded = { tenderId: 'credit-a', type: 'CREDIT', amountMinor: 10000 };
+    rerender(<CounterTenderPanel {...props} balanceMinor={15000} tenders={[recorded]} />);
+    await waitFor(() => expect(loadKhataAccounts).toHaveBeenCalledTimes(3));
+    return { search, take, loadKhataAccounts };
+  }
+
+  it('refreshes the selected account beyond the first ten and checks the remainder against fresh credit', async () => {
+    const { search, take, loadKhataAccounts } = await payPart(async (query) =>
+      query === 'Zafar' ? [{ ...family, balanceMinor: 15000 }] : firstPage
+    );
+    expect(search).toHaveValue('Zafar');
+    expect(loadKhataAccounts).toHaveBeenLastCalledWith('Zafar');
+    expect(await screen.findByRole('option', { name: 'Zafar Family' })).toHaveTextContent(
+      '100.00 available · Selected'
+    );
+    expect(screen.getByText(/Ledger balance/)).toHaveTextContent('150.00');
+    expect(screen.getByText(/exceeds the family credit limit/)).toBeVisible();
+    expect(take).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '100' } });
+    expect(take).toBeEnabled();
+  });
+
+  it('ignores an old ledger refresh after the cashier changes the search', async () => {
+    let resolve!: (rows: KhataAccount[]) => void;
+    const pending = new Promise<KhataAccount[]>((done) => {
+      resolve = done;
+    });
+    const { search, take } = await payPart(() => pending);
+    expect(take).toBeDisabled();
+    expect(search).toBeEnabled();
+    fireEvent.change(search, { target: { value: 'Family 2' } });
+    const option = await screen.findByRole('option', { name: 'Family 2' });
+    fireEvent.click(option);
+    await act(async () => resolve([{ ...family, balanceMinor: 15000 }]));
+    expect(option).toHaveTextContent('Selected');
+    expect(screen.queryByRole('option', { name: 'Zafar Family' })).not.toBeInTheDocument();
+    expect(take).toBeEnabled();
+  });
+
+  it('keeps payment recorded but blocks another charge if ledger access is revoked', async () => {
+    const { take } = await payPart(vi.fn().mockRejectedValue({ data: { code: 'FORBIDDEN' } }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/access to Khata accounts/);
+    expect(screen.getByText('Payment recorded.')).toBeVisible();
+    expect(screen.queryByText(/Ledger balance/)).not.toBeInTheDocument();
+    expect(take).toBeDisabled();
+  });
 });
 
 it('#2397 carries only the latest unmatched Khata search into signup and resets consent', async () => {

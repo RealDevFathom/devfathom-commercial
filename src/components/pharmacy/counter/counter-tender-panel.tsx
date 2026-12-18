@@ -523,11 +523,15 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
           const rows = await loadKhataAccounts(term || undefined);
           if (!live) return;
           setAccounts(rows);
-          setAccountId(
-            term
-              ? ''
-              : (rows.find((row) => row.linkedPayer)?.id ?? (rows.length === 1 ? rows[0]!.id : ''))
-          );
+          setAccountId((selected) => {
+            // A new search or customer already cleared the choice. Only keep a
+            // split payment's account if this lookup still authorizes it.
+            if (selected) return rows.some((row) => row.id === selected) ? selected : '';
+            if (term) return '';
+            return (
+              rows.find((row) => row.linkedPayer)?.id ?? (rows.length === 1 ? rows[0]!.id : '')
+            );
+          });
           // An empty account page for a walk-in says nothing about the customer's identity.
           // Check Khata read access first, then use the counter's masked patient search.
           if (!rows.length && searchKhataCustomers && customerTerm.length >= 2) {
@@ -866,12 +870,9 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
           setOverrideReason('');
           setApprovalCode('');
           if (isKhata && loadKhataAccounts) {
-            try {
-              setAccounts(await loadKhataAccounts());
-            } catch {
-              setAccounts([]);
-              setKhataError('Payment recorded. Refresh the bill to reload the Khata ledger.');
-            }
+            // Refresh through the current search so later lookups supersede this one.
+            setKhataLoading(true);
+            setKhataReload((value) => value + 1);
           }
         }
       } catch {
