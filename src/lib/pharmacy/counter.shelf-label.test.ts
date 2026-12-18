@@ -3,6 +3,7 @@
  * printed for, in this branch only.
  */
 import { describe, expect, it, vi } from 'vitest';
+import { counterSearchBalances } from '@/lib/test-support/counter-search-balances';
 
 import { searchCounterCatalog } from './counter';
 import { counterLabelScanDecision } from './counter-label-scan';
@@ -109,18 +110,17 @@ function counterDb(options: { lots: ReturnType<typeof lot>[]; registeredBarcode?
       ]),
     },
     medicinePackMrp: { findMany: vi.fn(async () => []) },
-    // DEV-957 phase 2: no units are set aside for an offline counter in these cases.
-    pharmacyDeviceLotQuota: { findMany: vi.fn(async () => []) },
-    pharmacyStockBalance: {
-      findMany: vi.fn(async () =>
-        options.lots.map((entry) => ({
-          inventoryLotId: entry.id,
-          stockLocationId: 'shelf',
-          disposition: 'AVAILABLE',
-          onHandUnits: 30,
-        }))
-      ),
-    },
+    ...counterSearchBalances(
+      scope,
+      options.lots.map((entry) => ({
+        ...scope,
+        inventoryLotId: entry.id,
+        stockLocationId: 'shelf',
+        disposition: 'AVAILABLE',
+        onHandUnits: 30,
+        sealedPacks: Math.floor(30 / entry.unitsPerPack),
+      }))
+    ),
     pharmacyStockLocation: {
       findMany: vi.fn(async () => [{ id: 'shelf', kind: 'SHELF', code: 'A1', name: 'Shelf A' }]),
     },

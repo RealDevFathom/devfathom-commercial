@@ -5,6 +5,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { assertRlsEnforcingRole } from '@/lib/testing/rls-role-guard';
+import { searchCounterCatalog } from './counter';
 import {
   assertNotHeldForCounter,
   counterHoldsOn,
@@ -12,10 +13,14 @@ import {
   releaseCounterQuotasForSafety,
 } from './counter-stock-holds';
 import { quarantinePart } from './inventory-operations';
+import { counterSetAsidesInForce } from './offline-cash-selling';
+import { shelfLabelCode } from './shelf-label-code';
+import { readShelfLabelSheet } from './shelf-label-source';
+import { receiveLot } from './stock-ledger';
 import { lockStockBalances } from './stock-lock-order';
 
-// The business switch is not yet available in this phase. Keep the queries and writes real.
-vi.mock('./offline-cash-selling', () => ({ counterSetAsidesInForce: async () => true }));
+// Mock only the offline switch. Keep the stock and hold queries and writes real.
+vi.mock('./offline-cash-selling', () => ({ counterSetAsidesInForce: vi.fn(async () => true) }));
 
 const runtimeUrl = process.env.M8_TEST_RUNTIME_DATABASE_URL ?? process.env.TEST_DATABASE_URL;
 const describeDb = runtimeUrl ? describe : describe.skip;
@@ -78,7 +83,8 @@ function inBusiness<T>(fn: (db: ScopedDb) => Promise<T>, org = organizationId) {
   return withTenantDb(org, fn, { skipDrain: true });
 }
 
-async function catalog(db: ScopedDb, org: string) {
+async function catalog(db: ScopedDb, org: string, unitsPerPack: 1 | 10 = 1) {
+  const presentation = unitsPerPack === 1 ? 'Tablet' : `Ten tablets ${randomUUID()}`;
   const medicine = await db.medicine.create({
     data: {
       organizationId: org,
@@ -87,7 +93,7 @@ async function catalog(db: ScopedDb, org: string) {
       saleable: true,
       otc: true,
       presentations: {
-        create: { organizationId: org, presentation: 'Tablet', dosageForm: 'TABLET' },
+        create: { organizationId: org, presentation, dosageForm: 'TABLET' },
       },
     },
     include: { presentations: true },
@@ -99,8 +105,8 @@ async function catalog(db: ScopedDb, org: string) {
       versionGroupId: randomUUID(),
       version: 1,
       effectiveFrom: receivedAt,
-      level: 'UNIT',
-      unitsPerParent: 1,
+      level: unitsPerPack === 1 ? 'UNIT' : 'STRIP',
+      unitsPerParent: unitsPerPack,
     },
   });
   const batch = await db.pharmacyManufacturingBatch.create({
@@ -112,13 +118,22 @@ async function catalog(db: ScopedDb, org: string) {
       expiryPrecision: 'DAY',
     },
   });
-  return { medicineId: medicine.id, packId: pack.id, batchId: batch.id };
+  return {
+    medicineId: medicine.id,
+    name: medicine.productName,
+    presentation,
+    packId: pack.id,
+    unitsPerPack,
+    batchId: batch.id,
+  };
 }
 
 async function receive(
   db: ScopedDb,
   scope: { organizationId: string; branchId: string },
-  inventoryLotId: string
+  inventoryLotId: string,
+  unitsPerPack = 1,
+  quantityUnits = 12
 ) {
   const location = await db.pharmacyStockLocation.create({
     data: {
@@ -136,9 +151,9 @@ async function receive(
       ...bucket,
       kind: 'RECEIPT',
       disposition: 'AVAILABLE',
-      quantityUnits: 12,
-      sealedPackDelta: 12,
-      looseUnitDelta: 0,
+      quantityUnits,
+      sealedPackDelta: Math.floor(quantityUnits / unitsPerPack),
+      looseUnitDelta: quantityUnits % unitsPerPack,
       actorId,
       idempotencyKey: randomUUID(),
       occurredAt: receivedAt,
@@ -147,7 +162,12 @@ async function receive(
   return bucket;
 }
 
-async function fixture(db: ScopedDb, org: string, item: Awaited<ReturnType<typeof catalog>>) {
+async function fixture(
+  db: ScopedDb,
+  org: string,
+  item: Awaited<ReturnType<typeof catalog>>,
+  quantityUnits = 12
+) {
   const branch = await db.pharmacyBranch.create({
     data: {
       organizationId: org,
@@ -165,7 +185,7 @@ async function fixture(db: ScopedDb, org: string, item: Awaited<ReturnType<typeo
       branchId: branch.id,
       manufacturingBatchId: item.batchId,
       packLevelId: item.packId,
-      unitsPerPack: 1,
+      unitsPerPack: item.unitsPerPack,
       supplierName: 'Synthetic supplier',
       supplierInvoiceRef: randomUUID(),
       unitCostMinor: 10,
@@ -175,7 +195,8 @@ async function fixture(db: ScopedDb, org: string, item: Awaited<ReturnType<typeo
       receivedExpiryPrecision: 'DAY',
     },
   });
-  return { scope, bucket: await receive(db, { organizationId: org, branchId: branch.id }, lot.id) };
+  const bucket = await receive(db, scope, lot.id, item.unitsPerPack, quantityUnits);
+  return { scope, bucket };
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -216,7 +237,8 @@ async function reserve(
   made: Fixture,
   medicineId: string,
   units: number,
-  bucket = made.bucket
+  bucket = made.bucket,
+  saleUnit: 'PACK' | 'UNIT' = 'PACK'
 ) {
   const { organizationId, branchId } = made.scope;
   const demand = await db.unfulfilledDemandEvent.create({
@@ -224,7 +246,7 @@ async function reserve(
       organizationId,
       branchId,
       requestedMedicineId: medicineId,
-      saleUnit: 'PACK',
+      saleUnit,
       quantity: units,
       reason: 'STOCKOUT',
       inventoryRuleSnapshot: {},
@@ -247,6 +269,30 @@ async function reserve(
       ...bucket,
       interestId: interest.id,
       reservedUnits: units,
+    },
+  });
+}
+
+async function bindBranch(db: ScopedDb, branchId: string) {
+  await db.$queryRaw(Prisma.sql`SELECT set_config('app.current_branch_id', ${branchId}, true)`);
+}
+
+async function currentBranch(db: ScopedDb) {
+  const [row] = await db.$queryRaw<Array<{ id: string | null }>>(
+    Prisma.sql`SELECT NULLIF(current_setting('app.current_branch_id', true), '') AS id`
+  );
+  return row!.id;
+}
+
+function claim(db: ScopedDb, made: Fixture, reservedUnits: number) {
+  return db.pharmacySupplierClaim.create({
+    data: {
+      organizationId,
+      branchId: made.scope.branchId,
+      inventoryLotId: made.bucket.inventoryLotId,
+      reservedUnits,
+      returnBy: expiresAt,
+      createdById: actorId,
     },
   });
 }
@@ -464,6 +510,198 @@ describeDb('counter stock holds on a migrated database under forced RLS', () => 
     },
     caseTimeout
   );
+  describe('counter search with committed holds', () => {
+    it.each(['customer reservation', 'supplier claim'])(
+      'moves the quote past a fully held lot and restores its label after release of a %s',
+      async (kind) => {
+        const customer = kind === 'customer reservation';
+        const { item, scope, first, later, holdId } = await inBusiness(async (db) => {
+          const item = await catalog(db, organizationId, 10);
+          const { scope, bucket } = await fixture(db, organizationId, item, 15);
+          const earlyExpiry = new Date('2098-01-01T00:00:00.000Z');
+          const batch = await db.pharmacyManufacturingBatch.create({
+            data: {
+              organizationId,
+              medicineId: item.medicineId,
+              batchNumber: randomUUID(),
+              expiresAt: earlyExpiry,
+              expiryPrecision: 'DAY',
+            },
+          });
+          const { lot: first } = await receiveLot(db, scope, {
+            manufacturingBatchId: batch.id,
+            packLevelId: item.packId,
+            stockLocationId: bucket.stockLocationId,
+            unitsPerPack: 10,
+            quantityUnits: 10,
+            supplierName: 'Synthetic supplier',
+            supplierInvoiceRef: randomUUID(),
+            unitCostMinor: 10,
+            printedMrpMinor: 200,
+            receivedAt,
+            receivedExpiresAt: earlyExpiry,
+            receivedExpiryPrecision: 'DAY',
+            idempotencyKey: randomUUID(),
+          });
+          await bindBranch(db, scope.branchId);
+          const early = { scope, bucket: { ...bucket, inventoryLotId: first.id } };
+          const hold = customer
+            ? await reserve(db, early, item.medicineId, 10, early.bucket, 'UNIT')
+            : await claim(db, early, 10);
+          return { item, scope, first, later: bucket.inventoryLotId, holdId: hold.id };
+        });
+
+        const check = (held: boolean) =>
+          inBusiness(async (db) => {
+            expect(await currentBranch(db)).toBeNull();
+            for (const [query, matchedOn] of [
+              [item.name, 'NAME'],
+              [item.presentation, 'PRESENTATION'],
+            ] as const) {
+              const { rows } = await searchCounterCatalog(db, scope, { query });
+              expect(rows).toMatchObject([
+                {
+                  medicineId: item.medicineId,
+                  matchedOn,
+                  recommendedLotId: held ? later : first.id,
+                  printedMrpMinor: held ? 100 : 200,
+                  onHandUnits: held ? 15 : 25,
+                  saleableUnits: expect.arrayContaining([
+                    expect.objectContaining({ kind: 'PACK', wholeUnits: held ? 1 : 2 }),
+                    expect.objectContaining({ kind: 'UNIT', wholeUnits: held ? 15 : 25 }),
+                  ]),
+                },
+              ]);
+              expect(await currentBranch(db)).toBeNull();
+            }
+            const query = shelfLabelCode(first.shelfLabelNumber);
+            const { rows } = await searchCounterCatalog(db, scope, { query });
+            expect(rows).toMatchObject([
+              {
+                onHandUnits: held ? 0 : 10,
+                medicineOnHandUnits: held ? 15 : 25,
+                labelLot: {
+                  inventoryLotId: first.id,
+                  sellableUnits: held ? 0 : 10,
+                  blockedBy: held ? 'EMPTY' : null,
+                },
+              },
+            ]);
+            expect(await currentBranch(db)).toBeNull();
+          });
+        await check(true);
+        await inBusiness(async (db) => {
+          await bindBranch(db, scope.branchId);
+          if (customer) {
+            await db.pharmacyRestockReservation.update({
+              where: { id: holdId },
+              data: { status: 'RELEASED', settledAt: new Date() },
+            });
+          } else {
+            await db.pharmacySupplierClaim.update({
+              where: { id: holdId },
+              data: { status: 'RELEASED' },
+            });
+          }
+        });
+        await check(false);
+      },
+      caseTimeout
+    );
+
+    it(
+      'deducts lot claims and location-specific reservations once alongside the offline quota',
+      async () => {
+        const { scope, query } = await inBusiness(async (db) => {
+          const item = await catalog(db, organizationId);
+          const made = await fixture(db, organizationId, item);
+          const other = await receive(db, made.scope, made.bucket.inventoryLotId);
+          const till = await counter(db, made, 'Synthetic till');
+          await quota(db, made, till.id, { quotaUnits: 6, consumedUnits: 1 });
+          await bindBranch(db, made.scope.branchId);
+          await claim(db, made, 3);
+          await claim(db, made, 1);
+          await reserve(db, made, item.medicineId, 2);
+          await reserve(db, made, item.medicineId, 1);
+          await reserve(db, made, item.medicineId, 2, other);
+          return { scope: made.scope, query: item.name };
+        });
+        await inBusiness(async (db) => {
+          await bindBranch(db, scope.branchId);
+          // (12 - 4 - 3 - 5) + (12 - 4 - 2). Turning off offline sales frees only five.
+          const search = () => searchCounterCatalog(db, scope, { query });
+          await expect(search()).resolves.toMatchObject({ rows: [{ onHandUnits: 6 }] });
+          vi.mocked(counterSetAsidesInForce).mockResolvedValueOnce(false);
+          await expect(search()).resolves.toMatchObject({ rows: [{ onHandUnits: 11 }] });
+          expect(await currentBranch(db)).toBe(scope.branchId);
+        });
+      },
+      caseTimeout
+    );
+
+    it(
+      'caps sealed stock after reservations and restores scope before other branch hints',
+      async () => {
+        const { local, sibling, query } = await inBusiness(async (db) => {
+          const item = await catalog(db, organizationId, 10);
+          const local = await fixture(db, organizationId, item, 10);
+          const sibling = await fixture(db, organizationId, item, 20);
+          await db.pharmacyBranch.update({
+            where: { id: sibling.scope.branchId },
+            data: { name: 'Second shelf' },
+          });
+          await db.medicine.update({
+            where: { id: item.medicineId },
+            data: { wholePackOnly: true },
+          });
+          await bindBranch(db, sibling.scope.branchId);
+          await reserve(db, sibling, item.medicineId, 1, sibling.bucket, 'UNIT');
+          await bindBranch(db, local.scope.branchId);
+          await reserve(db, local, item.medicineId, 1, local.bucket, 'UNIT');
+          return { local: local.scope, sibling: sibling.scope, query: item.name };
+        });
+        const empty = {
+          onHandUnits: 0,
+          recommendedLotId: null,
+          printedMrpMinor: null,
+          saleableUnits: [],
+        };
+        await inBusiness(async (db) => {
+          const { rows } = await searchCounterCatalog(db, local, {
+            query,
+            otherBranchAvailability: true,
+          });
+          expect(rows).toMatchObject([empty]);
+          expect(rows[0]!.otherBranchAvailability).toEqual({
+            branchNames: ['Second shelf'],
+            more: false,
+          });
+          expect(await currentBranch(db)).toBeNull();
+          await expect(searchCounterCatalog(db, sibling, { query })).resolves.toMatchObject({
+            rows: [{ onHandUnits: 10 }],
+          });
+          expect(await currentBranch(db)).toBeNull();
+          // A conflicting binding hides the sibling lots before the balance read.
+          await bindBranch(db, local.branchId);
+          await expect(searchCounterCatalog(db, sibling, { query })).resolves.toMatchObject({
+            rows: [empty],
+          });
+          expect(await currentBranch(db)).toBe(local.branchId);
+        });
+
+        // Server-rendered label searches receive a facade with one transaction per operation.
+        const { createTenantDb } = await import('@/lib/tenancy/scoped-db');
+        const facade = createTenantDb(organizationId, actorId);
+        await expect(searchCounterCatalog(facade, local, { query })).resolves.toMatchObject({
+          rows: [empty],
+        });
+        const sheet = await readShelfLabelSheet(facade, local, { kind: 'SEARCH', query });
+        expect(sheet.rows).toMatchObject([{ name: query, unavailableReason: null }]);
+      },
+      caseTimeout
+    );
+  });
+
   describe('safety movement in an organization-scoped transaction', () => {
     let made: Fixture;
     let quotaId: string;

@@ -16,6 +16,7 @@ import { pricePrepaidSale } from './prepaid-discount';
  * READ-ONLY. Nothing here writes, allocates, or issues a receipt number.
  */
 
+import { Prisma } from '@/generated/prisma/client';
 import { counterLabel } from './counter-label';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
@@ -39,7 +40,8 @@ import { counterReceiptTotals, type CounterReceipt } from './counter-receipt';
 import { mrpRoundingIncrementForLot, normalizeMedicineText } from './medicine';
 import { readReceiptIdentity } from './receipt-identity';
 import { parseShelfLabelCode } from './shelf-label-code';
-import type { LedgerScope } from './stock-ledger';
+import { DEVICE_QUOTA_HELD, type LedgerScope } from './stock-ledger';
+import { counterStockReservationReader } from './counter-stock-holds';
 import { BATCH_NOT_RECORDED, compareKnownExpiryFirst } from './unrecorded-batch';
 import { counterSetAsidesInForce } from './offline-cash-selling';
 
@@ -708,6 +710,47 @@ function compareStockAlternatives(left: CounterSearchRow, right: CounterSearchRo
   );
 }
 
+/**
+ * Read each balance and its holds together. Claims apply to every location of
+ * their lot. Restock reservations and offline quotas apply to one location only.
+ * Keep blocked and empty buckets so the caller can still explain a refusal.
+ */
+async function readCounterBalances(db: ScopedDb, scope: CounterScope, lotIds: string[]) {
+  if (!lotIds.length) return [];
+  // The server-rendered shelf search also uses this path. Its tenant facade
+  // needs one transaction for the branch binding, stock read and restoration.
+  return db.$transaction(async (tx) => {
+    const scoped = tx as ScopedDb;
+    const read = await counterStockReservationReader(scoped, scope.branchId);
+    const quotas = await counterSetAsidesInForce(scoped, scope.organizationId);
+    const matched = Prisma.sql`"organizationId" = ${scope.organizationId}
+      AND "branchId" = ${scope.branchId} AND "inventoryLotId" = ANY(${lotIds}::text[])`;
+    return read<BalanceRow>(Prisma.sql`
+      WITH claims AS (
+        SELECT "inventoryLotId", SUM("reservedUnits") AS units
+        FROM pharmacy_supplier_claims
+        WHERE ${matched} AND status = 'RESERVED'
+        GROUP BY "inventoryLotId"
+      ), reservations AS (
+        SELECT "inventoryLotId", "stockLocationId", SUM("reservedUnits") AS units
+        FROM pharmacy_restock_reservations
+        WHERE ${matched} AND status = 'RESERVED'
+        GROUP BY "inventoryLotId", "stockLocationId"
+      )
+      SELECT balance."inventoryLotId", balance."stockLocationId",
+        balance.disposition::text AS disposition, balance."sealedPacks",
+        CASE WHEN balance.disposition = 'AVAILABLE' THEN
+          GREATEST(0, balance."onHandUnits" - COALESCE(claims.units, 0)
+            - COALESCE(reservations.units, 0) - ${quotas ? DEVICE_QUOTA_HELD : Prisma.sql`0`})::int
+        ELSE balance."onHandUnits" END AS "onHandUnits"
+      FROM pharmacy_stock_balances balance
+      LEFT JOIN claims USING ("inventoryLotId")
+      LEFT JOIN reservations USING ("inventoryLotId", "stockLocationId")
+      WHERE ${matched}
+    `);
+  });
+}
+
 /** Shared stock, pack and pricing read; suggestions use the same kernels as search. */
 async function hydrateCounterRows(
   db: ScopedDb,
@@ -777,57 +820,11 @@ async function hydrateCounterRows(
     }),
   ]);
 
-  const lotIds = lots.map((lot) => lot.id);
-  const balances = lotIds.length
-    ? await db.pharmacyStockBalance.findMany({
-        where: {
-          organizationId: scope.organizationId,
-          branchId: scope.branchId,
-          inventoryLotId: { in: lotIds },
-        },
-        select: {
-          inventoryLotId: true,
-          stockLocationId: true,
-          disposition: true,
-          onHandUnits: true,
-          sealedPacks: true,
-        },
-      })
-    : [];
-
-  // DEV-957 phase 2: units set aside for an enrolled counter to sell offline are not
-  // offered here, exactly as the sale allocation leaves them out (stock-ledger.ts).
-  // Review round 2: only while offline cash selling is in force (offline-cash-selling.ts).
-  const held =
-    lotIds.length && (await counterSetAsidesInForce(db, scope.organizationId))
-      ? await db.pharmacyDeviceLotQuota.findMany({
-          where: {
-            organizationId: scope.organizationId,
-            branchId: scope.branchId,
-            inventoryLotId: { in: lotIds },
-            releasedAt: null,
-          },
-          select: {
-            inventoryLotId: true,
-            stockLocationId: true,
-            quotaUnits: true,
-            consumedUnits: true,
-          },
-        })
-      : [];
-  if (held.length) {
-    const heldByBucket = new Map<string, number>();
-    for (const quota of held) {
-      const key = `${quota.inventoryLotId}:${quota.stockLocationId}`;
-      heldByBucket.set(key, (heldByBucket.get(key) ?? 0) + quota.quotaUnits - quota.consumedUnits);
-    }
-    for (const balance of balances) {
-      if (balance.disposition !== 'AVAILABLE') continue;
-      const units = heldByBucket.get(`${balance.inventoryLotId}:${balance.stockLocationId}`) ?? 0;
-      if (units > 0) balance.onHandUnits = Math.max(0, balance.onHandUnits - units);
-    }
-  }
-
+  const balances = await readCounterBalances(
+    db,
+    scope,
+    lots.map((lot) => lot.id)
+  );
   const locationIds = [...new Set(balances.map((balance) => balance.stockLocationId))];
   const locations = locationIds.length
     ? await db.pharmacyStockLocation.findMany({
@@ -846,7 +843,7 @@ async function hydrateCounterRows(
   const balancesByLot = new Map<string, BalanceRow[]>();
   for (const balance of balances) {
     const bucket = balancesByLot.get(balance.inventoryLotId) ?? [];
-    bucket.push(balance as BalanceRow);
+    bucket.push(balance);
     balancesByLot.set(balance.inventoryLotId, bucket);
   }
   const packLevelsByPresentation = new Map<string, (typeof packLevels)[number][]>();
