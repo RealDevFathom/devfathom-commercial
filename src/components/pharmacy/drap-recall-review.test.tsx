@@ -1,5 +1,5 @@
 import { EntitlementsProvider } from '@/components/entitlements-provider';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 const allowed = vi.hoisted(() => ({ value: true }));
@@ -151,6 +151,51 @@ describe('DRAP recall review screen', () => {
     expect(screen.getByText(/SYNTH-LATE/)).toBeVisible();
     expect(screen.getByText(/moves 17 available units/)).toBeVisible();
     expect(screen.getByRole('button', { name: 'Confirm recall and quarantine' })).toBeDisabled();
+  });
+
+  it('keeps each draft and its batch visible for manual review when registration is missing', () => {
+    const base = handlers();
+    const drafts = [
+      { productName: 'Fexet 120 mg', batch: 'F26018' },
+      { productName: 'Obradex 5 mL', batch: '603239' },
+    ];
+    const pending = drafts.map(({ productName, batch }, index) => ({
+      ...unmatched,
+      id: `draft-${index}`,
+      sourceReference: `DRAP-WEB:I/S/10-26-45:${index + 1}`,
+      alert: { ...unmatched.alert, productName, batchNumbers: [batch] },
+    }));
+    render(<DrapRecallReviewView {...base} data={{ pending, decided: [] }} />);
+
+    const rows = screen.getAllByRole('listitem');
+    expect(rows).toHaveLength(2);
+    drafts.forEach(({ productName, batch }, index) => {
+      const row = within(rows[index]);
+      expect(row.getByRole('heading', { name: productName })).toBeVisible();
+      expect(row.getByText(batch)).toBeVisible();
+      expect(row.getByText('Not named in the alert')).toBeVisible();
+      expect(row.getByText('Matching skipped')).toBeVisible();
+      expect(row.getByText(/no DRAP registration number/i)).toBeVisible();
+      expect(row.getByText(/check the product and batch manually/i)).toBeVisible();
+      expect(row.getByText(/manual recall from Inventory/i)).toBeVisible();
+      expect(row.queryByText(/no catalog/i)).not.toBeInTheDocument();
+      expect(row.queryByRole('button', { name: /quarantine/i })).not.toBeInTheDocument();
+      expect(row.getByRole('button', { name: 'Dismiss alert' })).toBeEnabled();
+    });
+    expect(base.onConfirm).not.toHaveBeenCalled();
+    expect(base.onDismiss).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a supplied registration number with no catalog match', () => {
+    const item = { ...unmatched, alert: { ...unmatched.alert, registrationNumber: '090123' } };
+    render(<DrapRecallReviewView {...handlers()} data={{ pending: [item], decided: [] }} />);
+    expect(screen.getByText('090123')).toBeVisible();
+    expect(screen.getByText('No catalog match')).toBeVisible();
+    expect(
+      screen.getByText(/No catalog medicine carries this DRAP registration number/)
+    ).toBeVisible();
+    expect(screen.queryByText(/matching skipped/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /quarantine/i })).not.toBeInTheDocument();
   });
 
   it('offers no confirm for an unmatched alert and requires a dismissal reason', async () => {
