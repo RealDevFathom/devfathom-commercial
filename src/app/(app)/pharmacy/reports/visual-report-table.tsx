@@ -16,7 +16,8 @@ import { RANKED_FIGURE_LIMIT, type ChartRow } from '@/lib/pharmacy/visual-chart'
 export function VisualReportTable({
   rows,
   title,
-  scope,
+  scope: initialScope,
+  periodExcludedLines: excludedLines = 0,
   format,
   select,
   unit,
@@ -32,6 +33,7 @@ export function VisualReportTable({
   currency: string | null;
   title: string;
   scope: string;
+  periodExcludedLines?: number;
   format: (value: number) => string;
   select: (row: ChartRow) => void;
   extra?: { label: string; format: (row: ChartRow) => string };
@@ -42,6 +44,12 @@ export function VisualReportTable({
   const [exporting, setExporting] = useState(false),
     [error, setError] = useState(false);
   const [showAll, setShowAll] = useState(false);
+  let scope = initialScope;
+  if (excludedLines > 0) {
+    const lines = excludedLines === 1 ? '1 line' : `${excludedLines} lines`;
+    const posting = excludedLines === 1 ? 'a missing ledger posting' : 'missing ledger postings';
+    scope += ` · ${lines} excluded across the whole period due to ${posting}.`;
+  }
   const figuresTitle = title + ' · figures';
   const capNote = rankingTruncated
     ? 'Only the first ' +
@@ -117,18 +125,20 @@ export function VisualReportTable({
       )}
       {ranking && rows.length > 10 && (
         <div className="mb-3 flex flex-wrap items-center gap-3">
-          <Button
-            variant="outline"
-            className="print:hidden"
-            aria-expanded={showAll}
-            onClick={() => setShowAll(!showAll)}
-          >
-            {showAll ? 'Show first 10' : 'Show all ' + rows.length.toLocaleString('en')}
-          </Button>
+          {!search && (
+            <Button
+              variant="outline"
+              className="print:hidden"
+              aria-expanded={showAll}
+              onClick={() => setShowAll(!showAll)}
+            >
+              {showAll ? 'Show first 10' : 'Show all ' + rows.length.toLocaleString('en')}
+            </Button>
+          )}
           <p className="text-sm text-text-muted">Excel includes the full ranked list.</p>
         </div>
       )}
-      <label className="mb-4 block max-w-sm text-sm print:hidden">
+      <label className="mb-4 flex max-w-sm flex-col gap-2 text-sm print:hidden">
         Search figures
         <Input type="search" value={search} onChange={(e) => setSearch(e.target.value)} />
       </label>

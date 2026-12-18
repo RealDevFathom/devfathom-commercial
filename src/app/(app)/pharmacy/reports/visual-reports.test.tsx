@@ -143,7 +143,7 @@ it('reserves the chart area for each independently loading panel', () => {
   }
 });
 
-it('shows all ranked figures on request and explains a capped list', async () => {
+async function renderRankedFigures(rankingTruncated = false) {
   const { VisualReportTable } = await import('./visual-report-table');
   const rows = Array.from({ length: 12 }, (_, i) => ({
     key: String(i),
@@ -163,17 +163,13 @@ it('shows all ranked figures on request and explains a capped list', async () =>
       select={() => {}}
       format={String}
       ranking="highest"
-      rankingTruncated
+      rankingTruncated={rankingTruncated}
     />
   );
-  const figures = screen.getByRole('region', { name: 'Ranked medicines · figures' });
-  expect(figures).toHaveAttribute('tabindex', '0');
-  expect(within(figures).getByRole('table')).toBeVisible();
-  figures.focus();
-  expect(figures).toHaveFocus();
+  return rows;
+}
 
-  // Export from the collapsed and filtered view: the workbook still has every ranked medicine.
-  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Medicine 11' } });
+async function exportFigures() {
   const { Workbook } = await import('exceljs');
   const capture = vi.fn<(blob: Blob) => string>().mockReturnValue('blob:synthetic-file');
   const original = URL.createObjectURL;
@@ -190,18 +186,52 @@ it('shows all ranked figures on request and explains a capped list', async () =>
     });
     const book = new Workbook();
     await book.xlsx.load(bytes);
-    const sheet = book.worksheets[0]!;
-    expect(sheet.getColumn(1).values.slice(4)).toEqual(rows.map((row) => row.label));
-    expect(sheet.getCell('A2').value).toEqual(expect.stringContaining('5,000'));
+    return book.worksheets[0]!;
   } finally {
     URL.createObjectURL = original;
     click.mockRestore();
   }
+}
+
+it('shows all ranked figures on request and explains a capped list', async () => {
+  const rows = await renderRankedFigures(true);
+  const figures = screen.getByRole('region', { name: 'Ranked medicines · figures' });
+  expect(figures).toHaveAttribute('tabindex', '0');
+  expect(within(figures).getByRole('table')).toBeVisible();
+  figures.focus();
+  expect(figures).toHaveFocus();
+
+  // Export from the collapsed and filtered view: the workbook still has every ranked medicine.
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Medicine 11' } });
+  const sheet = await exportFigures();
+  expect(sheet.getColumn(1).values.slice(4)).toEqual(rows.map((row) => row.label));
+  expect(sheet.getCell('A2').value).toEqual(expect.stringContaining('5,000'));
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } });
   expect(screen.queryByRole('button', { name: 'Medicine 11' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: /show all/i }));
   expect(screen.getByRole('button', { name: 'Medicine 11' })).toBeVisible();
   expect(screen.getByRole('note')).toHaveTextContent('5,000');
+});
+
+it('hides the ranking toggle during search and restores the chosen list size', async () => {
+  await renderRankedFigures();
+  const search = screen.getByRole('searchbox', { name: 'Search figures' });
+  const toggle = () => screen.queryByRole('button', { name: /^Show (all 12|first 10)$/ });
+  const last = () => screen.queryByRole('button', { name: 'Medicine 11' });
+  const filter = () => {
+    fireEvent.change(search, { target: { value: 'Medicine' } });
+    expect(last()).toBeVisible();
+    expect(toggle()).toBeNull();
+    expect(screen.getByText('Excel includes the full ranked list.')).toBeVisible();
+    fireEvent.change(search, { target: { value: '' } });
+  };
+  filter();
+  expect(last()).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Show all 12' }));
+  filter();
+  expect(last()).toBeVisible();
+  expect(toggle()).toHaveAccessibleName('Show first 10');
+  expect(toggle()).toHaveAttribute('aria-expanded', 'true');
 });
 
 it('explains the positive net revenue requirement on both medicine margin rankings', () => {
@@ -276,6 +306,46 @@ const choose = (name: string, value: string) =>
   fireEvent.change(selectFieldControl(screen.getByRole('combobox', { name })), {
     target: { value },
   });
+
+it('keeps unranked exclusions in printable margin figures and Excel', async () => {
+  const period = { from: '2026-11-24', to: '2026-11-24' };
+  // A second medicine has only an unposted sale and cannot enter the margin rankings.
+  const row = { key: 'a', label: 'Medicine A', value: 25, amount: 500, base: 2000, excluded: 0 };
+  read.mockImplementation(({ chart }) => ({
+    data: {
+      period,
+      excludedLines: 1,
+      rows: chart === 'topMargin' || chart === 'bottomMargin' ? [row] : [],
+    },
+  }));
+  render(
+    <VisualReports
+      initialReport="Profit"
+      initialPeriod={period}
+      initialBranch="main"
+      branches={[{ id: 'main', name: 'Main' }]}
+      currency="PKR"
+      today={period.to}
+    />
+  );
+  choose('Figures to show', 'topMargin');
+  const sheet = await exportFigures();
+  const note = '1 line excluded across the whole period due to a missing ledger posting.';
+  const scope = 'Main · 2026-11-24 · ' + note;
+  expect(sheet.getCell('A2').value).toBe(scope);
+  expect(sheet.getCell('A4').value).toBe('Medicine A');
+  expect(sheet.getCell('B4').value).toBe(0.25);
+  expect(sheet.getCell('C4').value).toBe(20);
+  expect(sheet.getCell('D4').value).toBe(0);
+  const disclosure = screen.getByText(scope);
+  expect(disclosure).toBeVisible();
+  expect(disclosure.closest('[class~="print:hidden"]')).toBeNull();
+
+  read.mockReturnValue({ data: { period, excludedLines: 0, rows: [] } });
+  fireEvent.click(screen.getByRole('button', { name: 'Sales' }));
+  expect(screen.getByText('Main · 2026-11-24')).toBeVisible();
+  expect(screen.queryByText(/excluded across the whole period/i)).toBeNull();
+});
 
 it('shows imported weekday sales and refunds and opens the contributing daily summaries', () => {
   const title = 'Imported sales and refunds by weekday';

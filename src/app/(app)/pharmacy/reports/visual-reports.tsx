@@ -559,6 +559,7 @@ function Figures({
   return (
     <VisualReportTable
       rows={q.data.rows}
+      periodExcludedLines={isProfit(chart) ? q.data.excludedLines : undefined}
       ranking={
         ranked
           ? chart === 'bottomMargin' || chart === 'slowUnits'
