@@ -74,7 +74,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B25-01](#b25-01) | Benchmark report evidence validation | VERIFY | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b248ca3-2654-83ee-9943-9db55779b059) | Draft #2939; 15 tests passed and both configs 12/12; live parity and spend blocked. | `d33dd19e5f7a1cc9c0628ed9ff7d6dce7010957f` | — | [PR](https://github.com/RealDevFathom/devfathom-commercial/pull/2939) | 2026-12-18T06:42:41+05:00 |
 
 | [B14-01](#b14-01) | Fiscal sandbox stable retry | VERIFY | max | Dot | [Cloud task](https://chatgpt.com/c/6b248cef-9364-83ee-b0ab-0975fed52070) | Draft #2936, test-only. 67 passed twice. Independent review and integration pending. | `5595a22b5977c19f64e3faa4cba4ebeeb332294a` | — | [PR](https://github.com/RealDevFathom/devfathom-commercial/pull/2936) | 2026-12-18T06:37:36+05:00 |
-| [B12-01](#b12-01) | Regulatory province switch evidence | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248cf0-54f8-83ec-9a2f-3375324a8077) | #2940 candidate published. 153 tests passed; synthetic same-branch sequence; no product code. Original turn intact. | `b66c3acde8591af618cc55748c787f14b266f1ed` | — | [PR](https://github.com/RealDevFathom/devfathom-commercial/pull/2940) | 2026-12-18T06:45:56+05:00 |
+| [B12-01](#b12-01) | Regulatory province switch evidence | VERIFY | max | Dot | [Cloud task](https://chatgpt.com/c/6b248cf0-54f8-83ec-9a2f-3375324a8077) | Original turn finished; immutable draft #2940 with 153 author passes and typecheck. | `b66c3acde8591af618cc55748c787f14b266f1ed` | — | [PR](https://github.com/RealDevFathom/devfathom-commercial/pull/2940) | 2026-12-18T06:47:41+05:00 |
 | [B24-01](#b24-01) | Wallet existing enrollment isolation | VERIFY | max | Dot | [Cloud task](https://chatgpt.com/c/6b248cef-8dc4-83e8-b5b8-3c1c07846054) | Draft #2938, single DB test; 6 passed restricted, no product code. Independent review and integration pending. | `1e313e98509745bdf14eebabc13e0bac432c7e87` | — | [PR](https://github.com/RealDevFathom/devfathom-commercial/pull/2938) | 2026-12-18T06:42:14+05:00 |
 
 | [B14-02](#b14-02) | Fiscal regression independent review | DONE | max | Dot | [Cloud task](https://chatgpt.com/c/6b248e66-cd90-83ee-be47-825d99dea065) | No blocking findings; B14-03 integration and required QA pending. Original effort unchanged. | `5595a22b5977c19f64e3faa4cba4ebeeb332294a` | — | [Receipt](https://chatgpt.com/c/6b248e66-cd90-83ee-be47-825d99dea065) | 2026-12-18T06:41:29+05:00 |
@@ -96,6 +96,8 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B12-03](#b12-03) | Province-switch integration gate | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b24905e-d668-83ee-94fe-7816f6ab606f) | #2940 exact-head checks. | — | — | Turn `01a286d4-198f-767c-a896-b34d17238346` | 2026-12-18T06:46:37+05:00 |
 | [B21-02](#b21-02) | WAHA reconnect independent review | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b24905e-a8b0-83ee-8f1e-56b1dd6cf074) | #2941 exact-head checks. | — | — | Turn `01a286d4-14fc-7258-96f6-60b189ebd755` | 2026-12-18T06:46:37+05:00 |
 | [B21-03](#b21-03) | WAHA reconnect integration gate | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b24905e-8c58-83ee-b93f-530f2d4b9044) | #2941 exact-head checks. | — | — | Turn `01a286d4-104e-77b0-8af9-01732ee8fe54` | 2026-12-18T06:46:37+05:00 |
+
+| [B12-04](#b12-04) | Preserve province field error | CLAIMED | high | Existing B12 author | [Cloud task](https://chatgpt.com/c/6b248cf0-54f8-83ec-9a2f-3375324a8077) | Separate isolated follow-up; pending turn admission. | — | — | B12-01 terminal receipt | 2026-12-18T06:47:41+05:00 |
 
 ## Assignments
 
@@ -785,3 +787,8 @@ Claim `B21-03:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:41014c7e7b4f1960
 ### 06:45 PKT checkpoint (verified at 2026-12-18T06:46:37+05:00)
 
 12 turns running, 0 queued or pending verification. Six draft PRs #2936–#2941, of which #2937 and #2939 contain fixes and four are regression-only. 0 merged, 0 issues closed. Exact-head independent review passed for #2936, #2937, #2938 and #2939. Others pending via claims above. QA-12 preserved. Outstanding case approvals, protected ownership and candidate-specific dependencies account for unused slots; service cap not reached.
+
+
+### B12-04
+
+READY then claimed `B12-04:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:07c4daf737570bd5c94031a8617cfc664acea931` at 2026-12-18T06:47:41+05:00. The completed B12-01 found that static and switched branches can lose structured province field validation through the error path even though the required refusal succeeds. Narrow error presentation is independent of counsel, memo settings and activating regional rules. Use the existing author’s completed thread, GPT-6.3 Astra/high for server-to-form error propagation debugging. Separate candidate against develop, allow only the relevant onboarding router code and a new dedicated test. #2940 exact head remains immutable. Do not change shared helpers or policy; stop if a product correction necessarily needs them. No user data. Acceptance: exact safe field error reaches the form on established refusal; same text, code, policy, actor checks and no state change.
