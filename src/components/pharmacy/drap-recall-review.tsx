@@ -75,27 +75,30 @@ function AlertEvidence({ item }: { item: QueueItem }) {
         <dd>{alert.reason || '—'}</dd>
       </div>
       {alert.sourceUrl || alert.documentUrl ? (
-        <div className="flex flex-wrap gap-4 sm:col-span-2">
-          {alert.sourceUrl ? (
-            <a
-              className="underline underline-offset-4"
-              href={alert.sourceUrl}
-              rel="noopener noreferrer"
-              target="_blank"
-            >
-              Open DRAP alert page
-            </a>
-          ) : null}
-          {alert.documentUrl ? (
-            <a
-              className="underline underline-offset-4"
-              href={alert.documentUrl}
-              rel="noopener noreferrer"
-              target="_blank"
-            >
-              Open DRAP PDF
-            </a>
-          ) : null}
+        <div className="sm:col-span-2">
+          <dt className="sr-only">DRAP sources</dt>
+          <dd className="flex flex-wrap gap-4">
+            {alert.sourceUrl ? (
+              <a
+                className="underline underline-offset-4"
+                href={alert.sourceUrl}
+                rel="noopener noreferrer"
+                target="_blank"
+              >
+                Open DRAP alert page
+              </a>
+            ) : null}
+            {alert.documentUrl ? (
+              <a
+                className="underline underline-offset-4"
+                href={alert.documentUrl}
+                rel="noopener noreferrer"
+                target="_blank"
+              >
+                Open DRAP PDF
+              </a>
+            ) : null}
+          </dd>
         </div>
       ) : null}
     </dl>

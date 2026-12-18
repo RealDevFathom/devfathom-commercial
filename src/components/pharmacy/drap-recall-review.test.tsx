@@ -178,6 +178,11 @@ describe('DRAP recall review screen', () => {
       expect(row.getByText(/no DRAP registration number/i)).toBeVisible();
       expect(row.getByText(/check the product and batch manually/i)).toBeVisible();
       expect(row.getByText(/manual recall from Inventory/i)).toBeVisible();
+      expect(row.getByText('DRAP sources', { selector: 'dt' })).toBeInTheDocument();
+      expect(row.getByRole('link', { name: 'Open DRAP alert page' })).toHaveAttribute(
+        'href',
+        alert.sourceUrl
+      );
       expect(row.queryByText(/no catalog/i)).not.toBeInTheDocument();
       expect(row.queryByRole('button', { name: /quarantine/i })).not.toBeInTheDocument();
       expect(row.getByRole('button', { name: 'Dismiss alert' })).toBeEnabled();
