@@ -649,7 +649,9 @@ export function PharmacyCustomerOrderingConsole() {
           ) : null}
           <div className="mb-4 grid gap-3 sm:grid-cols-2">
             <div>
-              <Label htmlFor="order-branch">Fulfilling branch</Label>
+              <Label htmlFor="order-branch" className="mb-2">
+                Fulfilling branch
+              </Label>
               <StudioSelect
                 id="order-branch"
                 className="h-11 w-full rounded-sm border border-border-default bg-surface-raised px-3 text-sm"
@@ -678,7 +680,9 @@ export function PharmacyCustomerOrderingConsole() {
             </div>
             {staff ? (
               <div>
-                <Label htmlFor="acting-customer">Ordering for customer</Label>
+                <Label htmlFor="acting-customer" className="mb-2">
+                  Ordering for customer
+                </Label>
                 <StudioSelect
                   id="acting-customer"
                   disabled={pending === 'place'}
@@ -970,7 +974,9 @@ export function PharmacyCustomerOrderingConsole() {
           {fulfillment === 'DELIVER' ? (
             <div className="mt-4 space-y-3">
               <div>
-                <Label htmlFor="delivery-address">Delivery address</Label>
+                <Label htmlFor="delivery-address" className="mb-2">
+                  Delivery address
+                </Label>
                 <Input
                   id="delivery-address"
                   className="h-11"
@@ -980,7 +986,9 @@ export function PharmacyCustomerOrderingConsole() {
                 />
               </div>
               <div>
-                <Label htmlFor="delivery-city">City</Label>
+                <Label htmlFor="delivery-city" className="mb-2">
+                  City
+                </Label>
                 <Input
                   id="delivery-city"
                   className="h-11"
@@ -990,7 +998,9 @@ export function PharmacyCustomerOrderingConsole() {
                 />
               </div>
               <div>
-                <Label htmlFor="delivery-notes">Delivery instructions</Label>
+                <Label htmlFor="delivery-notes" className="mb-2">
+                  Delivery instructions
+                </Label>
                 <Input
                   id="delivery-notes"
                   className="h-11"
@@ -1003,7 +1013,9 @@ export function PharmacyCustomerOrderingConsole() {
           ) : null}
 
           <div className="mt-4">
-            <Label htmlFor="payment-intent">Intended payment method</Label>
+            <Label htmlFor="payment-intent" className="mb-2">
+              Intended payment method
+            </Label>
             <StudioSelect
               id="payment-intent"
               disabled={pending === 'place'}
