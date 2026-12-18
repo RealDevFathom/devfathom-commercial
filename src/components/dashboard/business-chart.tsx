@@ -4,11 +4,14 @@ import {
   Bar,
   ComposedChart,
   CartesianGrid,
+  Dot,
   Line,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
+  type ActiveDotProps,
+  type DotItemDotProps,
 } from 'recharts';
 import { Button } from '@/components/ui/button';
 
@@ -63,6 +66,26 @@ export function BusinessChart({
   }
   const previousLabel = onSelect ? 'Previous period' : 'Previous 30 days';
   const missingValue = onSelect ? 'Unavailable' : 'No recorded value';
+
+  function renderCurrentDot(dot: DotItemDotProps | ActiveDotProps, radius = dot.r) {
+    const point = points[dot.index];
+    if (point?.value == null) return null;
+    return (
+      <Dot
+        cx={dot.cx}
+        cy={dot.cy}
+        r={radius}
+        fill={dot.fill}
+        stroke={dot.stroke}
+        strokeWidth={dot.strokeWidth}
+        onClick={(_dot, event) => {
+          event.preventDefault();
+          onSelect?.(point);
+        }}
+      />
+    );
+  }
+
   const values = (
     <table className={onSelect ? 'w-full text-sm tabular-nums' : 'sr-only'}>
       <caption className="sr-only">{title}</caption>
@@ -123,8 +146,9 @@ export function BusinessChart({
           <ComposedChart
             accessibilityLayer={false}
             data={points}
-            onClick={(state) => {
-              if (state.activeIndex == null) return;
+            onClick={(state, event) => {
+              // Handled bars and dots still bubble so Recharts can dismiss touch tooltips.
+              if (event.defaultPrevented || state.activeIndex == null) return;
               const point = points[Number(state.activeIndex)];
               if (point) onSelect?.(point);
             }}
@@ -172,7 +196,7 @@ export function BusinessChart({
                           r={5}
                           fill="var(--text-muted)"
                           onClick={(event) => {
-                            event.stopPropagation();
+                            event.preventDefault();
                             onSelectPrevious(payload);
                           }}
                         />
@@ -201,7 +225,8 @@ export function BusinessChart({
                 name={title}
                 stroke={onSelect ? 'var(--accent-brand)' : 'var(--text-strong)'}
                 strokeWidth={2}
-                dot={onSelect ? { r: 2 } : false}
+                dot={onSelect ? (dot) => renderCurrentDot(dot, 2) : false}
+                activeDot={onSelect ? renderCurrentDot : undefined}
                 isAnimationActive={false}
               />
             ) : (
@@ -213,7 +238,7 @@ export function BusinessChart({
                 onClick={(_bar, index, event) => {
                   if (!onSelect) return;
                   // The chart's hover index can lag behind a tap or a quick click.
-                  event.stopPropagation();
+                  event.preventDefault();
                   const point = points[index];
                   if (point) onSelect(point);
                 }}
