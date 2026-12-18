@@ -28,7 +28,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [A01](#a01) | Typecheck cost | DONE | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b2273af-f8d4-83ee-9332-3c2672f95085) | Experiment complete; reject patch. #2242 remains open. Next candidate: isolate compiler-input growth since the last passing budget, as a separate bounded claim. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` baseline; candidate tree `36c74c7ae84be1a39e7950800d9e1b3bdd5b08f6` | — | [Measurement receipt](https://chatgpt.com/c/6b2273af-f8d4-83ee-9332-3c2672f95085) | 2026-12-16T16:52:53+05:00 |
 | [A02](#a02) | Medicines timing | DONE | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b2273af-b080-83ee-bd31-eff06319608b) | Measurement complete: 12 fewer table reads, no repeatable browser speedup; #1276 stays open. | `e3b447729093069e28222afeef83c73921e1256a` → `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | [Measurement receipt](https://chatgpt.com/c/6b2273af-b080-83ee-bd31-eff06319608b) | 2026-12-16T16:54:58+05:00 |
 | [A03](#a03) | Actions upgrades | BLOCKED | high | Dot; repository owner for QA path | [Cloud task](https://chatgpt.com/c/6b2273af-cf44-83e8-9cc2-713e7a7510ab) | Read-only review complete; hold PR #2935 for approved non-deploy QA evidence. Both workflows disabled; no gate results. | `4bc6787cf2c441d8135a6cce959224c8034c0918` (static only) | — | [Review receipt](https://chatgpt.com/c/6b2273af-cf44-83e8-9cc2-713e7a7510ab) | 2026-12-16T16:28:48+05:00 |
-| [C01](#c01) | Counter and Journey 3 | RESERVED | max | Existing lead | — | Lead owns remaining failures | [`1d405f8a7b`](https://github.com/RealDevFathom/devfathom-commercial/commit/1d405f8a7b989dcb83fb5e3f0436a05c99c728ad) | — | [Partial](#test-log) | 2026-12-16T16:09:02+05:00 |
+| [C01](#c01) | Counter and Journey 3 | RESERVED | max | Existing lead | — | #2392 open at fe401628b; 231 targeted checks, temporary 12 GiB typecheck; QA-12 open. | `fe401628b85418d4bb1b0a28be2773150a698394` | — | 17 December report | 2026-12-18T06:27:37+05:00 |
 | [A04](#a04) | Agency and ops guides | BLOCKED | medium | Dot | — | Await CTO decision on both | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [A05](#a05) | Shared Select | BLOCKED | high | Dot | — | Await owner feedback | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [A06](#a06) | Growth and consent | BLOCKED | high | Dot | — | Hold closure and sends | — | — | — | 2026-12-16T16:03:58+05:00 |
@@ -41,7 +41,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B03](#b03) | Remaining Counter UX | BLOCKED | high | Dot | — | Hold preset and totals changes | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B04](#b04) | Offline cash | BLOCKED | max | Dot | — | Await six owner answers | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B05](#b05) | OPay terminal | BLOCKED | xhigh | Dot | — | Await vendor protocol | — | — | — | 2026-12-16T16:03:58+05:00 |
-| [B06](#b06) | Warehouse pilot | BLOCKED | max | Dot | — | Establish SQL history | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B06](#b06) | Warehouse pilot | RESERVED | max | Existing lead | — | #2365 conflicts at 99a2c197; local 33667d82 fresh-only, not published; historical upgrades and QA-12 held. | `33667d82c524a589eaabe7ec7e832fb20f013a65` | — | 17 December report | 2026-12-18T06:27:37+05:00 |
 | [B07](#b07) | Starter catalogue | BLOCKED | xhigh | Dot | — | Obtain screened source | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B08](#b08) | Abuzar import | BLOCKED | max | Dot | — | Await approved mappings | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B09](#b09) | Windows export | BLOCKED | xhigh | Dot | — | Obtain masked schema | — | — | — | 2026-12-16T16:03:58+05:00 |
@@ -64,6 +64,11 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B26](#b26) | University | BLOCKED | max | Dot | — | Await legal and access policy | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B27](#b27) | Hotel salvage | BLOCKED | xhigh | Dot | — | Await scope and migration plan | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B28](#b28) | Vertical names | BLOCKED | medium | Dot | — | Await website naming | — | — | — | 2026-12-16T16:03:58+05:00 |
+
+| [B13-01](#b13-01) | DRAP missing-registration guidance | CLAIMED | xhigh | Dot | — | December 18 implementation handoff; admission pending. | — | — | — | 2026-12-18T06:27:37+05:00 |
+| [A02-01](#a02-01) | Medicines startup import | CLAIMED | max | Dot | — | December 18 implementation handoff; admission pending. | — | — | — | 2026-12-18T06:27:37+05:00 |
+| [A01-01](#a01-01) | Typecheck non-Projects hotspot | CLAIMED | xhigh | Dot | — | December 18 implementation handoff; admission pending. | — | — | — | 2026-12-18T06:27:37+05:00 |
+| [A03-01](#a03-01) | Actions pins isolated QA | CLAIMED | high | Dot | — | December 18 implementation handoff; admission pending. | — | — | — | 2026-12-18T06:27:37+05:00 |
 
 ## Assignments
 
@@ -582,3 +587,32 @@ Append decisions, scope changes and observed progress. Include the reviewer, can
 
 - Develop 0ce49cc1e4ca1408e268a50919cb6933f62a3278. GitHub returned 45 open issues and 33 open PRs. No equivalent result for these exact three scopes found in recent visible Cloud history or the issue/PR records checked; workers must check once more before writing or measuring.
 - C01 remains reserved. PR #2392 head `eec48284d290a843efa9e9a18432c295d95141fc`; existing lead remains active. No Counter assignment or independent retest. PR #2935 has two workflow paths; its exact head returned no workflow runs in the check queried. Missing runs are not passing checks.
+
+
+## December 18 implementation handoff
+
+45 open issues, 33 open PRs reconciled. DOT-IMPLEMENT.md supersedes the initial wave. Protected Counter and Warehouse stay with the existing lead; prior SQL is immutable and QA-12 remains open.
+
+### B13-01
+
+Fix #1317 guidance for missing registration: separate pending drafts Fexet 120 mg F26018 and Obradex 5 mL 603239, failing regression first. Explain why matching was skipped, show batch and guide manual review. Supplied number without a match stays distinct. No name lookup, inferred ID, confirmations, feed or inventory changes.
+
+Claim `B13-01:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:4c74a446b6e0dd9a43ba00d4b31c66d568d4e173` at 2026-12-18T06:27:37+05:00. GPT-6.3 Astra, xhigh. Lock: drap-recall-review.tsx and adjacent test only.
+
+### A02-01
+
+For #1276 test attributable cost of eager ./pharmacy-inventory. Only if attributable, lazy-load admittedInventoryBranchIds in maySetStockThresholds and requireStagedReviewBranch, preserve authorization and scope. Both protected remote diffs exclude pharmacy-medicine.ts; recheck local reservations before edits. Verify assigned, denied, tenant/branch and inactive boundaries, list/pagination parity and unchanged first approval latency. Six alternating cold and warm pairs vs own base; discard if still eager or no repeatable gain. Do not rerun completed A02 or measure Counter.
+
+Claim `A02-01:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:30b11084a2ae7cfbeb04aab2e3bdca2ffefcf6b9` at 2026-12-18T06:27:37+05:00. GPT-6.3 Astra, max. Lock: pharmacy-medicine.ts and dedicated test fixtures only.
+
+### A01-01
+
+For #2242 reuse prior compiler input growth and rejected Projects result (9013 files, 10.59M instantiations, ~241s). Compare manifests or explainFiles, isolate a new hotspot, try equivalent type simplification with bidirectional and negative checks. Compare cold at 8192 MB; retain strictness, input set, budgets and runtime. No publication; report all breaches and discard if no repeatable gain.
+
+Claim `A01-01:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:0ce49cc1e4ca1408e268a50919cb6933f62a3278` at 2026-12-18T06:27:37+05:00. GPT-6.3 Astra, xhigh. Lock: scratch only; one non-Projects source hotspot separate from reserved/shared paths.
+
+### A03-01
+
+PR #2935 static review done; only missing isolated nondeploy contract checks. Distinguish app checkout vs new runner pin runtime. No CI dispatch, AWS calls or credentials. Return exact missing check or approval where runtime equivalence is impossible. No approval, edits or merge.
+
+Claim `A03-01:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:4bc6787cf2c441d8135a6cce959224c8034c0918` at 2026-12-18T06:27:37+05:00. GPT-6.3 Astra, high. Lock: read-only workflow contracts; no workflow dispatch or edits.
