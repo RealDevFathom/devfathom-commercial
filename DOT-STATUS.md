@@ -65,10 +65,13 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B27](#b27) | Hotel salvage | BLOCKED | xhigh | Dot | — | Await scope and migration plan | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B28](#b28) | Vertical names | BLOCKED | medium | Dot | — | Await website naming | — | — | — | 2026-12-16T16:03:58+05:00 |
 
-| [B13-01](#b13-01) | DRAP missing-registration guidance | CLAIMED | xhigh | Dot | — | December 18 implementation handoff; admission pending. | — | — | — | 2026-12-18T06:27:37+05:00 |
-| [A02-01](#a02-01) | Medicines startup import | CLAIMED | max | Dot | — | December 18 implementation handoff; admission pending. | — | — | — | 2026-12-18T06:27:37+05:00 |
-| [A01-01](#a01-01) | Typecheck non-Projects hotspot | CLAIMED | xhigh | Dot | — | December 18 implementation handoff; admission pending. | — | — | — | 2026-12-18T06:27:37+05:00 |
-| [A03-01](#a03-01) | Actions pins isolated QA | CLAIMED | high | Dot | — | December 18 implementation handoff; admission pending. | — | — | — | 2026-12-18T06:27:37+05:00 |
+| [B13-01](#b13-01) | DRAP missing-registration guidance | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b248c36-59a0-83e8-879d-1315378b1076) | Service admitted as started; execution receipt pending. | — | — | Turn `01a286c3-cbd5-743d-8c06-06c38cb3a1c6` | 2026-12-18T06:30:05+05:00 |
+| [A02-01](#a02-01) | Medicines startup import | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248c36-86c8-83e8-b260-565e6f73706c) | Service admitted as started; execution receipt pending. | — | — | Turn `01a286c3-e93c-75a5-b523-626b73399019` | 2026-12-18T06:30:05+05:00 |
+| [A01-01](#a01-01) | Typecheck non-Projects hotspot | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b248c36-6ee8-83e8-8803-540de2d04051) | Service admitted as started; execution receipt pending. | — | — | Turn `01a286c3-d3e2-7028-936f-6494119f4c57` | 2026-12-18T06:30:05+05:00 |
+| [A03-01](#a03-01) | Actions pins isolated QA | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b248c36-7538-83ee-99eb-d09d8a4d3063) | Service admitted as started; execution receipt pending. | — | — | Turn `01a286c3-d7e0-7028-8cc7-a0f6182f371c` | 2026-12-18T06:30:05+05:00 |
+
+| [B21-01](#b21-01) | WAHA reconnect language regression | CLAIMED | max | Dot | — | Admission pending. | — | — | — | 2026-12-18T06:30:05+05:00 |
+| [B25-01](#b25-01) | Benchmark report evidence validation | CLAIMED | xhigh | Dot | — | Admission pending. | — | — | — | 2026-12-18T06:30:05+05:00 |
 
 ## Assignments
 
@@ -616,3 +619,25 @@ Claim `A01-01:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:0ce49cc1e4ca1408
 PR #2935 static review done; only missing isolated nondeploy contract checks. Distinguish app checkout vs new runner pin runtime. No CI dispatch, AWS calls or credentials. Return exact missing check or approval where runtime equivalence is impossible. No approval, edits or merge.
 
 Claim `A03-01:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:4bc6787cf2c441d8135a6cce959224c8034c0918` at 2026-12-18T06:27:37+05:00. GPT-6.3 Astra, high. Lock: read-only workflow contracts; no workflow dispatch or edits.
+
+
+### First admissions 2026-12-18T06:30:05+05:00
+
+- B13-01: [6b248c36-59a0-83e8-879d-1315378b1076](https://chatgpt.com/c/6b248c36-59a0-83e8-879d-1315378b1076), turn 01a286c3-cbd5-743d-8c06-06c38cb3a1c6, gpt-6.3-astra/xhigh, started.
+- A02-01: [6b248c36-86c8-83e8-b260-565e6f73706c](https://chatgpt.com/c/6b248c36-86c8-83e8-b260-565e6f73706c), turn 01a286c3-e93c-75a5-b523-626b73399019, gpt-6.3-astra/max, started.
+- A01-01: [6b248c36-6ee8-83e8-8803-540de2d04051](https://chatgpt.com/c/6b248c36-6ee8-83e8-8803-540de2d04051), turn 01a286c3-d3e2-7028-936f-6494119f4c57, gpt-6.3-astra/xhigh, started.
+- A03-01: [6b248c36-7538-83ee-99eb-d09d8a4d3063](https://chatgpt.com/c/6b248c36-7538-83ee-99eb-d09d8a4d3063), turn 01a286c3-d7e0-7028-8cc7-a0f6182f371c, gpt-6.3-astra/high, started.
+
+B16 already carries claimant binding, single-winner concurrent claim and mismatched acknowledgement in `src/lib/restaurant/printing/claim.db.test.ts` (blob 3c8ac4609d2d09c76e6d30e63904296a7f2cf582); do not duplicate. Pairing policy remains held.
+
+### B21-01
+
+Issues #385/#2404, landed #2882. Distinct synthetic deferred Khata disconnect/reconnect scenario: stored language changes while disconnected and reconnect must use current language; an ordinary customer opt-out must still suppress delivery; SMS retains its separate consent. Current develop already has immediate language and deferred refill tests, do not repeat; where exact combined evidence already exists, cite it and stop. Test with injected fake provider only, no real sends or provider setup. Only repair a demonstrated stale-language defect in allowlisted path; preserve template/safety rules. No consent engine edits, receipts, portal, shared messaging contracts or A06. Test-only PR allowed if distinct case missing and current behavior correct.
+
+Claim `B21-01:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:6edf61e068ead00adca673c9623f4724dfae0ff7` at 2026-12-18T06:30:05+05:00. GPT-6.3 Astra, max. Lock: src/lib/pharmacy/whatsapp/waha-deferred-eligibility.ts and waha-delivery.db.test.ts only.
+
+### B25-01
+
+#1300/#2428; landed #2443, live blocked, retired pricing assumption. Summary currently counts unknown costs separately but likely lacks precise completeness labels. Check whether off-line fixtures can flag missing answerer model ID, mismatched same-case prompt fingerprints and unknown costs without a new provider contract. If missing implement narrow offline evidence validation without changing case prompts, models, defaults, budget, reservations or live path. No API calls, billing or source assistant changes. Skip existing checks; do not claim paid parity.
+
+Claim `B25-01:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:e2463277e846e74970d799451aff2ed38c1200d0` at 2026-12-18T06:30:05+05:00. GPT-6.3 Astra, xhigh. Lock: scripts/assistant-benchmark-results.ts and dedicated adjacent/existing benchmark test only.
