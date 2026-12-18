@@ -132,8 +132,21 @@ describe('what this person can do', () => {
   it('lists in plain words what each sub-role allows', () => {
     loaded([]);
     render(<MemberAccessPanel userId="u_1" />);
-    const manage = PHARMACY_SUB_ROLES.find((subRole) => subRole.key === 'run-branches')!;
-    for (const item of manage.allows) expect(screen.getByText(item.text)).toBeInTheDocument();
+    for (const { label, allows } of PHARMACY_SUB_ROLES) {
+      const row = within(screen.getByText(label).closest('li')!);
+      const box = row.getByRole('checkbox', {
+        name: (name) => name.replace(/\s*Extra care$/, '') === label,
+      });
+      const description = row.getByRole('list');
+      expect(box).toHaveAttribute('aria-describedby', description.id);
+
+      // Different sub-roles can share a line, but each should list it only once.
+      const lines = allows.map((item) => item.text);
+      expect(box).toHaveAccessibleDescription(lines.join(' '));
+      const permissions = within(description);
+      expect(permissions.getAllByRole('listitem')).toHaveLength(lines.length);
+      for (const line of lines) expect(permissions.getByText(line)).toBeVisible();
+    }
   });
 
   it('ignores a click on a tick', () => {
