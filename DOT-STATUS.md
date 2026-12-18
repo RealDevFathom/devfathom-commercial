@@ -73,9 +73,12 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B21-01](#b21-01) | WAHA reconnect language regression | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248ca3-4d6c-83ee-89c2-298e720ea054) | Cloud turn verified in progress. | — | — | Turn `01a286c5-7780-76b4-b59d-71f353ef98d6` | 2026-12-18T06:32:58+05:00 |
 | [B25-01](#b25-01) | Benchmark report evidence validation | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b248ca3-2654-83ee-9943-9db55779b059) | Cloud turn verified in progress. | — | — | Turn `01a286c5-6f82-7644-98d0-4daae9c5cc6a` | 2026-12-18T06:32:58+05:00 |
 
-| [B14-01](#b14-01) | Fiscal sandbox stable retry | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248cef-9364-83ee-b0ab-0975fed52070) | Cloud turn verified in progress. | — | — | Turn `01a286c6-9b52-7683-86a1-70b7f5eb2d21` | 2026-12-18T06:32:58+05:00 |
+| [B14-01](#b14-01) | Fiscal sandbox stable retry | VERIFY | max | Dot | [Cloud task](https://chatgpt.com/c/6b248cef-9364-83ee-b0ab-0975fed52070) | Draft #2936, test-only. 67 passed twice. Independent review and integration pending. | `5595a22b5977c19f64e3faa4cba4ebeeb332294a` | — | [PR](https://github.com/RealDevFathom/devfathom-commercial/pull/2936) | 2026-12-18T06:37:36+05:00 |
 | [B12-01](#b12-01) | Regulatory province switch evidence | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248cf0-54f8-83ec-9a2f-3375324a8077) | Cloud turn verified in progress. | — | — | Turn `01a286c6-a889-7513-991e-c049a9e9b2c4` | 2026-12-18T06:32:58+05:00 |
 | [B24-01](#b24-01) | Wallet existing enrollment isolation | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248cef-8dc4-83e8-b5b8-3c1c07846054) | Cloud turn verified in progress. | — | — | Turn `01a286c6-a3de-708f-b6de-ec4686a4e0dc` | 2026-12-18T06:32:58+05:00 |
+
+| [B14-02](#b14-02) | Fiscal regression independent review | CLAIMED | max | Dot | — | Exact #2936 head; admission pending. | — | — | — | 2026-12-18T06:37:36+05:00 |
+| [B14-03](#b14-03) | Fiscal regression integration gate | CLAIMED | max | Dot | — | Exact #2936 head; admission pending. | — | — | — | 2026-12-18T06:37:36+05:00 |
 
 ## Assignments
 
@@ -678,3 +681,16 @@ Claim `B24-01:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:8861369f3cab8e0c
 ### A03-01 completed 2026-12-18T06:34:39+05:00
 
 - Task 6b248c36-7538-83ee-99eb-d09d8a4d3063, turn 01a286c3-d7e0-7028-8cc7-a0f6182f371c, GPT-6.3 Astra/high. Exact head 4bc6787cf2c441d8135a6cce959224c8034c0918, base 0ce49cc1e4ca1408e268a50919cb6933f62a3278. 17 workflow triggers, 9 QA gate and 33 mocked deploy checks (59 passed, 0 failed, 0 skipped on rerun). Initial mocked retry needed ripgrep on isolated PATH. Local contracts do not run new GitHub pins. Both workflows remain inactive; require a sanctioned non-deploying runner proof of setup-node plus separate authorized AWS OIDC proof, not workflow dispatch or deployment. No product change, approval or merge. [Receipt](https://chatgpt.com/c/6b248c36-7538-83ee-99eb-d09d8a4d3063)
+
+
+### B14-01 returned 2026-12-18T06:37:36+05:00
+
+Draft [#2936](https://github.com/RealDevFathom/devfathom-commercial/pull/2936) verified open against develop. Only fiscal-store.db.test.ts changed; no production change. On `5595a22b5977c19f64e3faa4cba4ebeeb332294a` 67 passed, 0 failed/skipped twice; focused types, formatting and lint passed. Live/vendor deduplication unproven. Browser not applicable to test-only database change. Independent allocations below. [Receipt](https://chatgpt.com/c/6b248cef-9364-83ee-b0ab-0975fed52070)
+
+### B14-02
+
+Claim `B14-02:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:5595a22b5977c19f64e3faa4cba4ebeeb332294a` at 2026-12-18T06:37:36+05:00. GPT-6.3 Astra/max. Read-only exact PR delta and isolated results. Independently review only the test delta on exact #2936 head, check assertions distinguish lost acknowledgement, stable request payload/reference, bounded attempts, one accepted DB row and event sequence. Confirm no deployment, provider or production guarantee, and no assertion or gate weakening. Use static diff and test receipt, not a duplicate full run. Return exact-head verdict and actionable findings. Do not approve on GitHub.
+
+### B14-03
+
+Claim `B14-03:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:5595a22b5977c19f64e3faa4cba4ebeeb332294a` at 2026-12-18T06:37:36+05:00. GPT-6.3 Astra/max. Read-only exact PR delta and isolated results. Run isolated exact-head merge-readiness checks for #2936 against exact current develop. Author already ran 67 focused checks twice; run only additional required gates or independently confirm their exact-head receipts, prioritizing standard suite/QA-12 constraints. Use synthetic restricted PostgreSQL; no live or paid calls. State any baseline failures exactly and do not waive or edit QA-12 or historical SQL. No browser necessary for test-only PR, note why. Return result and eligibility without merging.
