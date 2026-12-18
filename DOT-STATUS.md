@@ -75,7 +75,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 
 | [B14-01](#b14-01) | Fiscal sandbox stable retry | VERIFY | max | Dot | [Cloud task](https://chatgpt.com/c/6b248cef-9364-83ee-b0ab-0975fed52070) | Draft #2936, test-only. 67 passed twice. Independent review and integration pending. | `5595a22b5977c19f64e3faa4cba4ebeeb332294a` | — | [PR](https://github.com/RealDevFathom/devfathom-commercial/pull/2936) | 2026-12-18T06:37:36+05:00 |
 | [B12-01](#b12-01) | Regulatory province switch evidence | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248cf0-54f8-83ec-9a2f-3375324a8077) | Cloud turn verified in progress. | — | — | Turn `01a286c6-a889-7513-991e-c049a9e9b2c4` | 2026-12-18T06:32:58+05:00 |
-| [B24-01](#b24-01) | Wallet existing enrollment isolation | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248cef-8dc4-83e8-b5b8-3c1c07846054) | Cloud turn verified in progress. | — | — | Turn `01a286c6-a3de-708f-b6de-ec4686a4e0dc` | 2026-12-18T06:32:58+05:00 |
+| [B24-01](#b24-01) | Wallet existing enrollment isolation | VERIFY | max | Dot | [Cloud task](https://chatgpt.com/c/6b248cef-8dc4-83e8-b5b8-3c1c07846054) | Draft #2938, single DB test; 6 passed restricted, no product code. Independent review and integration pending. | `1e313e98509745bdf14eebabc13e0bac432c7e87` | — | [PR](https://github.com/RealDevFathom/devfathom-commercial/pull/2938) | 2026-12-18T06:42:14+05:00 |
 
 | [B14-02](#b14-02) | Fiscal regression independent review | DONE | max | Dot | [Cloud task](https://chatgpt.com/c/6b248e66-cd90-83ee-be47-825d99dea065) | No blocking findings; B14-03 integration and required QA pending. Original effort unchanged. | `5595a22b5977c19f64e3faa4cba4ebeeb332294a` | — | [Receipt](https://chatgpt.com/c/6b248e66-cd90-83ee-be47-825d99dea065) | 2026-12-18T06:41:29+05:00 |
 | [B14-03](#b14-03) | Fiscal regression integration gate | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248e66-b98c-83ec-9ef5-d37e1624e040) | #2936 exact-head verification. | — | — | Turn `01a286cc-5a53-73ba-94b4-74671ba6e519` | 2026-12-18T06:38:02+05:00 |
@@ -83,6 +83,9 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B13-02](#b13-02) | DRAP guidance independent review | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b248f32-b13c-83ec-8c2a-73fb42a02074) | #2937 exact-head checks. | — | — | Turn `01a286cf-72fd-75a1-9301-9a3bd5675511` | 2026-12-18T06:41:29+05:00 |
 | [B13-03](#b13-03) | DRAP signed-in synthetic browser QA | RUNNING | medium | Dot | [Cloud task](https://chatgpt.com/c/6b248f32-fcdc-83ec-b0c7-cd57b4306079) | #2937 exact-head checks. | — | — | Turn `01a286cf-8079-7001-b6a4-c47e0dc6b97c` | 2026-12-18T06:41:29+05:00 |
 | [B13-04](#b13-04) | DRAP release gate | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b248f32-de74-83ee-9cc7-191f78b5b05c) | #2937 exact-head checks. | — | — | Turn `01a286cf-79a3-7492-986a-753a375a82a7` | 2026-12-18T06:41:29+05:00 |
+
+| [B24-02](#b24-02) | Wallet tenant-isolation independent review | CLAIMED | xhigh | Dot | — | Exact #2938; awaiting admission. | — | — | — | 2026-12-18T06:42:14+05:00 |
+| [B24-03](#b24-03) | Wallet regression integration gate | CLAIMED | high | Dot | — | Exact #2938; awaiting admission. | — | — | — | 2026-12-18T06:42:14+05:00 |
 
 ## Assignments
 
@@ -715,3 +718,16 @@ Claim `B13-03:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:0a77c8baab795d66
 ### B13-04
 
 Claim `B13-04:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:0a77c8baab795d668db43834207cfcd2948864ce` at 2026-12-18T06:40:58+05:00. GPT-6.3 Astra/high; reason: DRAP release gate. Read-only independent validation. Run only missing required integration checks for #2937 current develop/exact SHA (author 73 focused, fixture views, lint and formatting passed; independent signed-in browser scheduled separately). Verify full required baseline QA, TypeScript/build and applicable checks without duplicate focused/browser matrix. Record QA-12 and any base failure exactly; preserve historical migration and do not waive checks. No workflow triggers.
+
+
+### B24-01 returned 2026-12-18T06:42:14+05:00
+
+Draft #2938 at 1e313e98509745bdf14eebabc13e0bac432c7e87; 6 passed/0 failed/0 skipped. Fixture proves separate authorized member balances and unchanged consent/link data. No live/device proof, no product or schema change, policy and operator gates remain. Prior original effort unchanged.
+
+### B24-02
+
+Claim `B24-02:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:1e313e98509745bdf14eebabc13e0bac432c7e87` at 2026-12-18T06:42:14+05:00. GPT-6.3 Astra/xhigh, reason: Wallet tenant-isolation independent review. Lock: no writer, exact test `tests/wallet-pharmacy-enrollment.db.test.ts` and independent evidence only. Review only #2938's test. It uses two synthetic pharmacies with identical phone/card inputs via individually permitted restricted contexts. Check test setup and assertions give actual tenant-isolation proof and preserve consent/patient links without unauthorized probing or policy changes. Also verify disposable role guard/teardown, no weakened tests or release claims. No redundant execution. Return exact-head verdict.
+
+### B24-03
+
+Claim `B24-03:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:1e313e98509745bdf14eebabc13e0bac432c7e87` at 2026-12-18T06:42:14+05:00. GPT-6.3 Astra/high, reason: Wallet regression integration gate. Lock: no writer, exact test `tests/wallet-pharmacy-enrollment.db.test.ts` and independent evidence only. Verify remaining exact-head integration gates for test-only #2938. Author 6 focused passed on restricted PostgreSQL 17; do not rerun identical focused checks unless needed for a required environment. Check required test and QA-12 contract plus applicable standard checks using isolated synthetic Cloud, no review duplication. Browser and live handset inapplicable to this database-only PR. State baseline failures and do not waive gates.
