@@ -307,6 +307,25 @@ export function validatePharmacyReportFilters(filters: PharmacyReportFilters) {
   return { from, to: new Date(to.getTime() + 86_400_000), days };
 }
 
+// Reuse the period summary's exact definitions for the Finance totals. A missing
+// final close stays unknown. A day reopened after a final close contributes nothing.
+export function refundTotalSql(branches: Prisma.Sql, window: Prisma.Sql) {
+  return Prisma.sql`COALESCE((SELECT SUM(r."amountMinor") FROM "pharmacy_refunds" r
+    WHERE r."organizationId"=current_setting('app.current_organization_id', true)
+      AND r."branchId" IN (${branches}) AND ${window}),0)::bigint`;
+}
+
+export function cashVarianceSql(branches: Prisma.Sql, window: Prisma.Sql) {
+  return Prisma.sql`(SELECT SUM(c."cashVarianceMinor") FROM "pharmacy_daily_closes" c
+    WHERE c."organizationId"=current_setting('app.current_organization_id', true)
+      AND c."branchId" IN (${branches}) AND ${window} AND c."isFinal"=true
+      AND NOT EXISTS (SELECT 1 FROM "pharmacy_daily_closes" newer
+        WHERE newer."organizationId"=c."organizationId" AND newer."branchId"=c."branchId"
+          AND newer."businessDate"=c."businessDate" AND newer."sequence">c."sequence")
+      AND NOT EXISTS (SELECT 1 FROM "pharmacy_day_reopens" reopen
+        WHERE reopen."organizationId"=c."organizationId" AND reopen."closeId"=c."id"))::bigint`;
+}
+
 type MoneyCounts = {
   salesMinor: number | null;
   marginMinor: number | null;
@@ -322,7 +341,7 @@ type MoneyCountsRead = {
 };
 
 /** A bigint total from the database as an ordinary number; refuses one a number cannot hold exactly. */
-function safeMinor(value: number | bigint | string | null | undefined): number | null {
+export function safeMinor(value: number | bigint | string | null | undefined): number | null {
   if (value === null || value === undefined) return null;
   const minor = Number(value);
   if (!Number.isSafeInteger(minor)) throw new Error('A report total is too large to show exactly.');
@@ -547,7 +566,7 @@ export async function readPharmacyOwnerCommandCentre(
     : Prisma.sql`COALESCE((SELECT SUM(${reportSaleLineMinor}) FROM "pharmacy_sale_lines" l JOIN "pharmacy_sales" s ON ${reportSaleLineJoin} WHERE ${saleWindow} ${ingredientOf(Prisma.sql`l."organizationId"`, Prisma.sql`l."medicineId"`)}),0)::bigint`;
   const tenderMoney = dimensional
     ? Prisma.sql`NULL::bigint AS "cashMinor", NULL::bigint AS "refundsMinor", NULL::bigint AS "cashVarianceMinor"`
-    : Prisma.sql`COALESCE((SELECT ${reportTenderTotal} FROM "pharmacy_tenders" t WHERE t."branchId" IN (${branches}) AND t."type"='CASH' AND ${dateWindow('t')}),0)::bigint AS "cashMinor", COALESCE((SELECT SUM(r."amountMinor") FROM "pharmacy_refunds" r WHERE r."branchId" IN (${branches}) AND ${dateWindow('r')}),0)::bigint AS "refundsMinor", (SELECT SUM(c."cashVarianceMinor") FROM "pharmacy_daily_closes" c WHERE c."branchId" IN (${branches}) AND ${dateWindow('c')} AND c."isFinal"=true AND NOT EXISTS (SELECT 1 FROM "pharmacy_daily_closes" newer WHERE newer."organizationId"=c."organizationId" AND newer."branchId"=c."branchId" AND newer."businessDate"=c."businessDate" AND newer."sequence">c."sequence") AND NOT EXISTS (SELECT 1 FROM "pharmacy_day_reopens" reopen WHERE reopen."organizationId"=c."organizationId" AND reopen."closeId"=c."id"))::bigint AS "cashVarianceMinor"`;
+    : Prisma.sql`COALESCE((SELECT ${reportTenderTotal} FROM "pharmacy_tenders" t WHERE t."branchId" IN (${branches}) AND t."type"='CASH' AND ${dateWindow('t')}),0)::bigint AS "cashMinor", ${refundTotalSql(branches, dateWindow('r'))} AS "refundsMinor", ${cashVarianceSql(branches, dateWindow('c'))} AS "cashVarianceMinor"`;
   const signalScope = Prisma.sql`${ingredientOf(Prisma.sql`s."organizationId"`, Prisma.sql`s."medicineId"`)} ${
     lotScoped
       ? Prisma.sql`AND EXISTS (SELECT 1 FROM "pharmacy_inventory_lots" lot WHERE lot."organizationId"=s."organizationId" AND lot."branchId"=s."branchId" AND lot."id"=s."inventoryLotId" ${lotDimension(lot, filters, false)})`

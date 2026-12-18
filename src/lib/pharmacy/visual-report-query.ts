@@ -8,6 +8,8 @@ import {
   type ReportPeriod,
   type ReportPreset,
 } from './visual-report-period';
+import { cashVarianceSql, refundTotalSql, safeMinor } from './reports';
+import { pharmacyBranchWindowSql } from './business-day-sql';
 import { receiptLabel } from './visual-report-receipt';
 import { physicalReturnLines } from './visual-report-returns';
 import { readImportedTradeWindow } from './imported-trade';
@@ -120,7 +122,8 @@ export async function readVisualChart(
   timeZone: string | undefined | null,
   input: ChartInput,
   now = new Date(),
-  organizationId?: string
+  organizationId?: string,
+  financeTotal = false
 ) {
   if (!branches.length) throw new RangeError('A report needs at least one permitted branch.');
   const zone = workspaceTimezone(timeZone);
@@ -151,6 +154,35 @@ export async function readVisualChart(
       .sort()
       .at(-1)!,
   };
+  if (financeTotal) {
+    if (drill || (input.chart !== 'cashDay' && input.chart !== 'returnsDay'))
+      throw new RangeError('Choose a cash or refund total.');
+    const ids = Prisma.join(windows.map((w) => w.id));
+    const cash = input.chart === 'cashDay';
+    const selected = pharmacyBranchWindowSql(
+      windows.map((w) => ({ branchIds: [w.id], from: new Date(w.first), to: new Date(w.stop) })),
+      cash ? sql`c."branchId"` : sql`r."branchId"`,
+      cash ? sql`c."businessDate"` : sql`r."businessDate"`
+    );
+    const column = cash
+      ? sql`${cashVarianceSql(ids, selected)} AS "cashVarianceMinor"`
+      : sql`${refundTotalSql(ids, selected)} AS "refundsMinor"`;
+    const [total] = await db.$queryRaw<
+      { cashVarianceMinor?: bigint | null; refundsMinor?: bigint }[]
+    >(sql`SELECT ${column}`);
+    return {
+      period,
+      periodAnchor: anchor.toISOString(),
+      coverage: null,
+      comparisonDates: undefined,
+      financeTotalMinor: safeMinor(cash ? total?.cashVarianceMinor : total?.refundsMinor),
+      excludedLines: 0,
+      postedCurrencies: [],
+      more: false,
+      rankingTruncated: false,
+      rows: [],
+    };
+  }
   const profit = REPORT_CHARTS.Profit.some((id) => id === input.chart);
   const { chart } = input;
   const stockValue = chart === 'stockDay' || chart === 'stockCategory';

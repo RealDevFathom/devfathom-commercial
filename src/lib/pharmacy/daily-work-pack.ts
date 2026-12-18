@@ -3,6 +3,7 @@ import 'server-only';
 import { PHARMACY_COPY as copy } from './plain-language';
 
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { isCashRefundSignal } from './reports/finance-totals';
 import { readPharmacyAnomalySignals } from './anomaly-signals-operations';
 import type { PharmacyBranchDayEnds } from './business-day';
 import { readExpiryAdvice } from './expiry-advisor-operations';
@@ -17,6 +18,7 @@ export type PharmacyDailyWorkPackInput = {
   branchIds: string[];
   actorId: string;
   financial: boolean;
+  cashRefundTotalsOnly?: boolean;
   from: string;
   to: string;
   asOf: string;
@@ -341,13 +343,16 @@ export async function readPharmacyDailyWorkPack(
     // Financial readers also return financial metadata/free text: skip the entire source before querying.
     if (!input.financial) continue;
     await read('anomalies', 'anomaly-review', copy.workPack.checkNote3, async (source) => {
-      const rows = await readPharmacyAnomalySignals(db, {
+      const signals = await readPharmacyAnomalySignals(db, {
         branchIds: [branchId],
         from: input.from,
         to: input.to,
         timeZone: input.timeZone,
         ...(input.dayEnds?.[branchId] ? { dayEnds: { [branchId]: input.dayEnds[branchId] } } : {}),
       });
+      const rows = input.cashRefundTotalsOnly
+        ? signals.filter((row) => !isCashRefundSignal(row))
+        : signals;
       source.returnedRows = rows.length;
       for (const row of rows) {
         if (row.branchId !== branchId || row.organizationId !== input.organizationId)

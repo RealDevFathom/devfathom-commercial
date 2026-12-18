@@ -30,6 +30,7 @@ import {
   REPEAT_DEFINITION,
   REPEAT_LIMITS,
 } from '@/lib/pharmacy/repeat-purchasing';
+import { cashRefundReach } from '@/lib/pharmacy/reports/finance-totals';
 import { reachedBranchIds } from '@/lib/pharmacy/finance-branch-reach';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
@@ -37,11 +38,12 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
  * OW4: the assistant answers about one exact branch, and only one the person reaches (assigned to
  * it, the owner, or an all-branches holder). A branch they do not reach reads as not found.
  */
-async function reachedBranchWhere(h: AssistantHelpers) {
-  const ids = await reachedBranchIds(h.db as unknown as ScopedDb, {
-    organizationId: h.ctx.organizationId,
-    actorId: h.ctx.userId,
-  });
+async function reachedBranchWhere(h: AssistantHelpers, metrics: readonly string[] = []) {
+  const actor = { organizationId: h.ctx.organizationId, actorId: h.ctx.userId };
+  const db = h.db as unknown as ScopedDb;
+  const ids = metrics.some((key) => key === 'cashVarianceMinor' || key === 'refundsMinor')
+    ? (await cashRefundReach(db, actor)).branchIds
+    : await reachedBranchIds(db, actor);
   return { organizationId: h.ctx.organizationId, active: true, id: { in: ids } };
 }
 
@@ -621,7 +623,7 @@ export function buildPharmacyReportTools(h: AssistantHelpers): ToolSet {
 
         try {
           const branches = await h.db.pharmacyBranch.findMany({
-            where: await reachedBranchWhere(h),
+            where: await reachedBranchWhere(h, metricKeys),
             orderBy: { name: 'asc' },
             select: { id: true, name: true, businessDayEndsAtHistory: true },
           });

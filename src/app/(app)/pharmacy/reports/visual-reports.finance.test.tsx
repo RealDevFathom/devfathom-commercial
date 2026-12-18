@@ -1,0 +1,88 @@
+import { render, screen } from '@testing-library/react';
+import { it, vi, expect } from 'vitest';
+const read = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/trpc', () => ({ trpc: { pharmacyReports: { visualChart: { useQuery: read } } } }));
+import { VisualReports } from './visual-reports';
+
+const period = { from: '2026-12-03', to: '2026-12-03' };
+function panel(initialReport: 'Returns' | 'Cash and shifts' | 'Imported history') {
+  return (
+    <VisualReports
+      initialReport={initialReport}
+      branches={[{ id: 'north', name: 'North' }]}
+      initialBranch="north"
+      currency="PKR"
+      initialPeriod={period}
+      today={period.to}
+      access={{ 'Cash and shifts': true, 'Imported history': true }}
+    />
+  );
+}
+
+it.each(['Returns', 'Cash and shifts'] as const)(
+  'renders %s totals without requesting details or offering a workbook',
+  (report) => {
+    read.mockClear().mockImplementation(({ previous }) => ({
+      data: { period, financeTotalMinor: previous ? 0 : 3456, rows: [] },
+    }));
+    render(panel(report));
+    expect(screen.getByText('PKR 34.56')).toBeVisible();
+    expect(screen.getByText('Up PKR 34.56')).toBeVisible();
+    expect(
+      screen.queryByText(/export to excel|print \/ save|figures to show|chart values and details/i)
+    ).toBeNull();
+    for (const [input] of read.mock.calls) {
+      expect(input.chart).toBe(report === 'Returns' ? 'returnsDay' : 'cashDay');
+      expect(input.bucket).toBeUndefined();
+    }
+  }
+);
+
+it('distinguishes missing final closes from a balanced close', () => {
+  read.mockReturnValue({ data: { period, financeTotalMinor: null, rows: [] } });
+  const page = render(panel('Cash and shifts'));
+  expect(screen.getByText(/No final close/i)).toBeVisible();
+  read.mockReturnValue({ data: { period, financeTotalMinor: 0, rows: [] } });
+  page.rerender(panel('Cash and shifts'));
+  expect(screen.getByText('PKR 0.00')).toBeVisible();
+});
+
+it.each(['isError', 'isFetching', 'isPlaceholderData', 'isPaused'] as const)(
+  'withholds cached figures and export on %s',
+  (state) => {
+    read.mockReturnValue({
+      [state]: true,
+      data: {
+        period,
+        rows: [
+          {
+            key: period.to,
+            label: 'Cached detail',
+            amount: 99900,
+            value: 99900,
+            base: 0,
+            excluded: 0,
+          },
+        ],
+      },
+    });
+    render(panel('Returns'));
+    expect(
+      screen.queryAllByText(/cached detail|999\.00|export to excel|print \/ save/i)
+    ).toHaveLength(0);
+  }
+);
+
+it('rechecks the imported daily summaries before allowing cached refunds to be exported', () => {
+  read.mockReturnValue({
+    isFetching: true,
+    data: {
+      period,
+      rows: [{ key: period.to, label: 'Cached history', amount: 22400, base: 99900, excluded: 0 }],
+    },
+  });
+  render(panel('Imported history'));
+  expect(
+    screen.queryAllByText(/cached history|999\.00|export to excel|print \/ save|figures to show/i)
+  ).toHaveLength(0);
+});

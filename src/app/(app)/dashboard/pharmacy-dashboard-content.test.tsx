@@ -80,7 +80,7 @@ vi.mock('@/lib/trpc', () => ({
         useQuery: (input: unknown, options?: { enabled?: boolean }) => {
           if (options?.enabled !== false) state.tradeInputs.push(input);
           return query(
-            state.loadingSeries || state.tradeError
+            state.loadingSeries || state.tradeError?.data.code === 'PRECONDITION_FAILED'
               ? undefined
               : {
                   points: state.series,
@@ -673,6 +673,41 @@ describe('owner chart dashboard', () => {
     show();
     expect(screen.queryByText(/imported|previous system|Abuzar/i)).toBeNull();
     expect(screen.queryByRole('region', { name: 'Where these sales come from' })).toBeNull();
+  });
+  it('hides previously loaded refunds and variance after a dashboard assignment refusal', () => {
+    const page = show();
+    const amounts = () => screen.queryAllByRole('link', { name: /^(Cash over or short|Refunds)/ });
+    expect(amounts()).toHaveLength(2);
+    state.tradeError = {
+      message: 'Branch is outside your dashboard scope.',
+      data: { code: 'FORBIDDEN' },
+    };
+    page.rerender(<PharmacyDashboardContent role="ADMIN" organizationName="Crescent" />);
+    expect(amounts()).toHaveLength(0);
+  });
+  it('withholds employee refund totals while rechecking the live branch assignment', () => {
+    state.branches = query({ branches: [{ id: 'b1', name: 'Main' }] });
+    state.catalog = query({
+      permissions: { financial: true, owner: false },
+      metrics: CATALOG_METRICS,
+      currency: 'PKR',
+    });
+    const previous = {
+      freshness: { asOf: new Date().toISOString(), source: 'synthetic ledger' },
+      permissions: { operational: true, financial: true },
+      metrics: { refundsMinor: 98765 },
+    };
+    const layout = pharmacyDashboardDefault('EMPLOYEE');
+    state.preferences = query({
+      ...layout,
+      widgets: layout.widgets.map((widget) => ({ ...widget, visible: widget.key === 'trade' })),
+    });
+    state.command = query(previous);
+    const page = render(<PharmacyDashboardContent role="EMPLOYEE" />);
+    expect(screen.getByText(/987\.65/)).toBeVisible();
+    state.command = query(previous, { isFetching: true });
+    page.rerender(<PharmacyDashboardContent role="EMPLOYEE" />);
+    expect(screen.queryByText(/987\.65/)).toBeNull();
   });
   it('shows the import file message when All-time sales cannot be read', () => {
     state.search = 'view=all-time&preset=all';
