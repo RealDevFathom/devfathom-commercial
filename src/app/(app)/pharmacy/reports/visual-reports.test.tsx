@@ -744,6 +744,10 @@ it('links the active branch and preset dates, including mixed closing days and c
     'href',
     path + 'branch=late+%26+west&from=2026-11-30&to=2026-11-30'
   );
+  expect(operations()).toBeVisible();
+  expect(operations()).toHaveClass('print:hidden');
+  const heading = screen.getByRole('heading', { level: 1, name: 'Reports' });
+  expect(heading.closest('[class~="print:hidden"]')).toBeNull();
   choose('Branch', '');
   expect(operations()).toHaveAttribute('href', path + 'from=2026-11-30&to=2026-12-01');
 });
@@ -794,8 +798,14 @@ it('carries both edited dates through 90 inclusive days, and prevents invalid or
   );
   setDate('To', '2026-04-01');
   expect(screen.queryByRole('link', { name: 'Operational reports' })).not.toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Operational reports' })).toBeDisabled();
-  expect(screen.getByText(/90 days or less/)).toBeVisible();
+  const disabled = screen.getByRole('button', { name: 'Operational reports' });
+  const reason = screen.getByText(/90 days or less/);
+  expect(disabled).toBeDisabled();
+  expect(reason).toBeVisible();
+  expect(disabled).toHaveAccessibleDescription(/90 days or less/);
+  const navigation = disabled.closest('[class~="print:hidden"]');
+  expect(navigation).not.toBeNull();
+  expect(navigation).toContainElement(reason);
   setDate('To', '');
   expect(screen.queryByRole('link', { name: 'Operational reports' })).not.toBeInTheDocument();
   choose('Period', 'lastMonth');
