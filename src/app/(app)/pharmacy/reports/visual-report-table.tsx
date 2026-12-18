@@ -38,9 +38,10 @@ export function VisualReportTable({
   select: (row: ChartRow) => void;
   extra?: { label: string; format: (row: ChartRow) => string };
 }) {
+  const rankAscending = ranking === 'lowest';
   const [search, setSearch] = useState(''),
-    [sort, setSort] = useState<'label' | 'value' | 'rank'>(ranking ? 'rank' : 'value'),
-    [asc, setAsc] = useState(false);
+    [sort, setSort] = useState<'label' | 'value'>('value'),
+    [asc, setAsc] = useState(rankAscending);
   const [exporting, setExporting] = useState(false),
     [error, setError] = useState(false);
   const [showAll, setShowAll] = useState(false);
@@ -57,11 +58,13 @@ export function VisualReportTable({
       ' ranked rows are included in the table and export. Narrow the dates or branch for a shorter list.'
     : '';
   const sorted =
-    sort === 'rank'
+    ranking && sort === 'value' && asc === rankAscending && rows.every((r) => r.value !== null)
       ? rows
       : [...rows].sort((a, b) => {
           if (sort === 'value' && (a.value === null || b.value === null))
             return Number(a.value === null) - Number(b.value === null);
+          // Stable sort keeps the server's label and key order for tied ranks.
+          if (ranking && sort === 'value' && a.value === b.value) return 0;
           const primary =
             sort === 'label' ? a.label.localeCompare(b.label) : (a.value ?? 0) - (b.value ?? 0);
           return (asc ? primary : -primary) || a.key.localeCompare(b.key);
@@ -73,7 +76,7 @@ export function VisualReportTable({
   const canExport = exportRows.length > 0 || exclusionsOnly;
   const canPrint = visible.length > 0 || exclusionsOnly;
   function sortBy(next: 'label' | 'value') {
-    setAsc(next === sort ? !asc : next === 'label');
+    setAsc(next === sort ? !asc : next === 'label' || rankAscending);
     setSort(next);
   }
   async function excel() {
@@ -161,17 +164,7 @@ export function VisualReportTable({
               <TableHead
                 key={key}
                 className={key === 'value' ? 'text-right' : ''}
-                aria-sort={
-                  sort === 'rank' && key === 'value'
-                    ? ranking === 'lowest'
-                      ? 'ascending'
-                      : 'descending'
-                    : key === sort
-                      ? asc
-                        ? 'ascending'
-                        : 'descending'
-                      : 'none'
-                }
+                aria-sort={key === sort ? (asc ? 'ascending' : 'descending') : 'none'}
               >
                 <Button variant="ghost" className="print:hidden" onClick={() => sortBy(key)}>
                   {key === 'label' ? 'Group' : 'Value'} {sort === key ? (asc ? '↑' : '↓') : ''}

@@ -143,9 +143,8 @@ it('reserves the chart area for each independently loading panel', () => {
   }
 });
 
-async function renderRankedFigures(rankingTruncated = false) {
-  const { VisualReportTable } = await import('./visual-report-table');
-  const rows = Array.from({ length: 12 }, (_, i) => ({
+function rankedRows() {
+  return Array.from({ length: 12 }, (_, i) => ({
     key: String(i),
     label: 'Medicine ' + i,
     amount: 100 - i,
@@ -153,6 +152,14 @@ async function renderRankedFigures(rankingTruncated = false) {
     value: 100 - i,
     excluded: 0,
   }));
+}
+
+async function renderRankedFigures(
+  rankingTruncated = false,
+  ranking: 'highest' | 'lowest' = 'highest',
+  rows = rankedRows()
+) {
+  const { VisualReportTable } = await import('./visual-report-table');
   render(
     <VisualReportTable
       title="Ranked medicines"
@@ -162,7 +169,7 @@ async function renderRankedFigures(rankingTruncated = false) {
       currency={null}
       select={() => {}}
       format={String}
-      ranking="highest"
+      ranking={ranking}
       rankingTruncated={rankingTruncated}
     />
   );
@@ -232,6 +239,42 @@ it('hides the ranking toggle during search and restores the chosen list size', a
   expect(last()).toBeVisible();
   expect(toggle()).toHaveAccessibleName('Show first 10');
   expect(toggle()).toHaveAttribute('aria-expanded', 'true');
+});
+
+it.each<['highest' | 'lowest', string, string]>([
+  ['highest', 'descending', 'ascending'],
+  ['lowest', 'ascending', 'descending'],
+])('reverses and restores the %s ranking at a tied cutoff', async (ranking, initial, reverse) => {
+  const rows = rankedRows();
+  if (ranking === 'lowest') rows.reverse();
+  // The server breaks equal margins by label before key, including at the tenth row.
+  rows[9] = { ...rows[9]!, key: 'z', label: 'Alpha' };
+  rows[10] = { ...rows[9]!, key: 'a', label: 'Zeta' };
+  const labels = rows.map((row) => row.label);
+  await renderRankedFigures(false, ranking, rows);
+  const value = screen.getByRole('button', { name: /^Value/ });
+  const group = screen.getByRole('button', { name: /^Group/ });
+  const visible = () =>
+    screen.getAllByRole('button', { name: /^(Medicine |Alpha|Zeta)/ }).map((b) => b.textContent);
+  const expectRanked = () => {
+    expect(value.closest('th')).toHaveAttribute('aria-sort', initial);
+    expect(visible()).toEqual(labels.slice(0, 10));
+  };
+
+  expectRanked();
+  fireEvent.click(value);
+  expect(value.closest('th')).toHaveAttribute('aria-sort', reverse);
+  expect(visible()[0]).toBe(labels.at(-1));
+  fireEvent.click(value);
+  expectRanked();
+
+  fireEvent.click(group);
+  expect(group.closest('th')).toHaveAttribute('aria-sort', 'ascending');
+  expect(visible()[0]).toBe('Alpha');
+  fireEvent.click(value);
+  expectRanked();
+  const sheet = await exportFigures();
+  expect(sheet.getColumn(1).values.slice(4)).toEqual(labels);
 });
 
 it('explains the positive net revenue requirement on both medicine margin rankings', () => {
