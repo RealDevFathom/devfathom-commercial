@@ -92,7 +92,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 
 | [B13-05](#b13-05) | DRAP known registration without matching batches | BLOCKED | medium | Existing B13 author after release | — | Same UI writer; wait for #2937 exact-head acceptance and disposition. | — | — | Review B13-02 | 2026-12-18T06:44:36+05:00 |
 
-| [B12-02](#b12-02) | Province-switch independent review | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b24905e-a0b0-83ee-b9f8-764ab7e9305b) | #2940 exact-head checks. | — | — | Turn `01a286d4-0454-779c-be8f-67719154e600` | 2026-12-18T06:46:37+05:00 |
+| [B12-02](#b12-02) | Province-switch independent review | DONE | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b24905e-a0b0-83ee-b9f8-764ab7e9305b) | No blocker for synthetic router test. 4/4 twice. Narrow PR description to fixture history; gate pending. | `b66c3acde8591af618cc55748c787f14b266f1ed` | — | [Receipt](https://chatgpt.com/c/6b24905e-a0b0-83ee-b9f8-764ab7e9305b) | 2026-12-18T06:49:51+05:00 |
 | [B12-03](#b12-03) | Province-switch integration gate | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b24905e-d668-83ee-94fe-7816f6ab606f) | #2940 exact-head checks. | — | — | Turn `01a286d4-198f-767c-a896-b34d17238346` | 2026-12-18T06:46:37+05:00 |
 | [B21-02](#b21-02) | WAHA reconnect independent review | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b24905e-a8b0-83ee-8f1e-56b1dd6cf074) | #2941 exact-head checks. | — | — | Turn `01a286d4-14fc-7258-96f6-60b189ebd755` | 2026-12-18T06:46:37+05:00 |
 | [B21-03](#b21-03) | WAHA reconnect integration gate | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b24905e-8c58-83ee-b93f-530f2d4b9044) | #2941 exact-head checks. | — | — | Turn `01a286d4-104e-77b0-8af9-01732ee8fe54` | 2026-12-18T06:46:37+05:00 |
@@ -798,3 +798,8 @@ READY then claimed `B12-04:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:07c
 
 - [A02-01](https://chatgpt.com/c/6b248c36-86c8-83e8-b260-565e6f73706c): six alternate pairs in each condition and 24 successful browser visits. Cold usable medians 5,680 ms base vs 5,581 ms trial (2/6 trial wins); warm 837 vs 950 ms (2/6 wins). Import trace 87.6 ms, 27 fewer chunks, but shared API/dashboard still load inventory before approval. 333 repo and 12 restricted PG authorization tests passed per build. Types and full repo checks not run; not a fix, no commit or PR, 3.2s acceptance not attained. Don't rerun the rejected patch.
 - [B13-03](https://chatgpt.com/c/6b248f32-fcdc-83ec-b0c7-cd57b4306079): owner opened actual queue HTTP 200, cashier denied before request. Both missing registrations and supplied-unmatched control showed expected guidance; source labels verified. No inventory/feed writes across 561 tables, two targeted runs passed with no assertions failed/skipped (unrelated dashboard stream error noted). No live or operator acceptance. #2937 still awaits B13-04 integration; #1317 remains open.
+
+
+### B12-02 completed 2026-12-18T06:49:51+05:00
+
+Independent review found no blocker on the synthetic router test at b66c3acde8591af618cc55748c787f14b266f1ed. Four passed twice (one Asia/Karachi shuffled), no fails/skips; lint, formatting, whitespace passed. Evidence is fixed fixture history only, not complete persisted profile, audit retention or branch isolation. Memo assertions cover only two fixture response fields. Correct PR description before merge without changing tested head. Keep policy holds and B12-04 accepted turn intact. [Receipt](https://chatgpt.com/c/6b24905e-a0b0-83ee-b9f8-764ab7e9305b)
