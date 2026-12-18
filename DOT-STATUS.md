@@ -115,6 +115,14 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B22-03](#b22-03) | Signed-in voucher route browser QA | RUNNING | medium | Dot | [Cloud task](https://chatgpt.com/c/6b2495f0-a6dc-83e8-b08b-79bb51cb005c) | #2943 exact-head verification. | `04b8944d8e8ef8a71990ef1a93344ef3f223da45` | — | Turn `01a286e9-d141-7623-9556-6b437a6174da` | 2026-12-18T07:09:20+05:00 |
 | [B28-01](#b28-01) | Locate public product copy and map six labels | BLOCKED | low | Dot | [Cloud task](https://chatgpt.com/c/6b24930f-5654-83ee-a205-de34eb8c4069) | Source access blocked; commercial root redirects and the separate Site has no attached custom domain. | — | — | Turn `01a286de-8728-7365-a986-46fb0cb364e0` | 2026-12-18T06:58:07+05:00 |
 
+| [B10-01](#b10-01) | Finance assigned-branch report totals | CLAIMED | xhigh | Dot | — | New scoped step; existing owners preserved. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | — | 2026-12-18T07:17:40+05:00 |
+| [B10-02](#b10-02) | Explain change in sales | CLAIMED | high | Dot | — | New scoped step; existing owners preserved. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | — | 2026-12-18T07:17:40+05:00 |
+| [B10-03](#b10-03) | Inventory report preparation signals | CLAIMED | high | Dot | — | New scoped step; existing owners preserved. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | — | 2026-12-18T07:17:40+05:00 |
+| [B10-04](#b10-04) | Offline Insights evidence contract | CLAIMED | high | Dot | — | New scoped step; existing owners preserved. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | — | 2026-12-18T07:17:40+05:00 |
+| [B07-01](#b07-01) | Starter catalogue screened price contract | CLAIMED | high | Dot | — | New scoped step; existing owners preserved. | `ed27fb8c146a7fddb36c1b17f4a993bdb2219add` | — | — | 2026-12-18T07:17:40+05:00 |
+| [B08-01](#b08-01) | Prepared catalogue upload preview validation | CLAIMED | high | Dot | — | New scoped step; existing owners preserved. | `0d280155f470602a74bc356b4beb92d55b7b2534` | — | — | 2026-12-18T07:17:40+05:00 |
+| [B26-01](#b26-01) | University seat packages candidate review | CLAIMED | xhigh | Dot | — | New scoped step; existing owners preserved. | `4fa7d2b991bcfa5be8aa6dee07ce4f665b71027c` | — | — | 2026-12-18T07:17:40+05:00 |
+
 ## Assignments
 
 Every linked issue and PR below has one accountable ID. Numbers in prose describe context only. Read each gate before the acceptance criteria. When a gate clears, record the source and authorize only the specific next deliverable. The listed boundary also limits follow-ups.
@@ -927,3 +935,42 @@ Claim `B11-05:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:e932f826bb2cd23c
 9 running, 0 queued; GitHub 45 open issues, 43 open PRs. 10 new drafts this run (3 product fixes, 3 partial implementations, 4 regression-only); 0 merged, 0 issues closed. #2945 disabled domain preview opened and review running; #2944 wording updated, 9 tests passed. #2943 temporal/accessibility corrections running separately from pinned signed-in QA. #2939 and #2941 fail unchanged migration QA-12 and baseline formatting; hosted checks missing. No gate bypass, deployment or live messaging. Unused slots await gates, locked ownership, source/provider contracts or operator decisions; no capacity rejection.
 
 Running: [B14-03](https://chatgpt.com/c/6b248e66-b98c-83ec-9ef5-d37e1624e040), [B13-04](https://chatgpt.com/c/6b248f32-de74-83ee-9cc7-191f78b5b05c), [B24-03](https://chatgpt.com/c/6b248f7e-a954-83e8-a097-56e06eb9306f), [B12-03](https://chatgpt.com/c/6b24905e-d668-83ee-94fe-7816f6ab606f), [B12-07](https://chatgpt.com/c/6b24924c-e8c4-83ee-854d-3776b2d5d04e), [A06-01](https://chatgpt.com/c/6b24930f-8304-83ee-b0fd-7b9635155071), [B11-05](https://chatgpt.com/c/6b249715-863c-83ee-b95a-46f6709da069), [B22-04](https://chatgpt.com/c/6b24930f-6ec4-83ee-b05a-07c9fc8d6048), [B22-03](https://chatgpt.com/c/6b2495f0-a6dc-83e8-b08b-79bb51cb005c).
+
+
+## December 18 complete prompt applied
+
+Owner message Sentinel_faf2081811208191a01603abccaf48f3 authorizes this application in place. B10 owns the new assigned-branch-only Finance read-only totals and shared reports contract; B20 records the decision, no writer. No new row access or mutation privileges. Verified #2907/#2930 already merged; reuse. B07 screened prices and zero opening stock; #2388/#970 retained and rejected export excluded. B08 optional non-destructive upload preview on #2411; replacement remains undecided. B26 approved Sales-assigned seats only, with #2364 preserved; shared schema and other policies held. B22 now has exactly five owner-approved scopes (all items, medicines only, non-drug only, specific products, and all except selected; mixed lists allowed); use existing #2136 decision link without repost, pending schema/Counter/messaging ownership remains. No provider, deployed site, hardware, spend or earlier unknown policy decisions released. Do not rerun blanket build with 12 GiB: isolated typecheck allowance only. Current accepted work remains uninterrupted; 10-minute schedule unchanged.
+
+### B10-01
+
+Claim `B10-01:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:0ce49cc1e4ca1408e268a50919cb6933f62a3278` at 2026-12-18T07:17:40+05:00; Astra/xhigh. Shared Reports policy/router owner. Implement read-only assigned-branch cash variance and refund totals only, after checking deltas against current develop and Finance candidate. No rows, clinical data or mutation rights. One assigned branch of two, no branch, assignment revocation and another business in ordinary defensive fixture tests. Enumerate direct paths/exports/caches and prevent unauthorized exposure. No order, Counter, Warehouse, finance ledger mutation, shared schema or role broadening. If conflicts with reserved permission paths, stop precisely and keep independent reporting work moving.
+
+
+### B10-02
+
+Claim `B10-02:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:0ce49cc1e4ca1408e268a50919cb6933f62a3278` at 2026-12-18T07:17:40+05:00; Astra/high. Dedicated new sales-breakdown files only under src/lib/pharmacy/reports/sales-change/ and dedicated new tests in that folder. Produce report-ready adapter/calculation using verified live invoice count, net sales and average ticket, separate prior comparable periods, zero versus missing, meaningful small counts and integer amounts. Reuse existing types and metrics. Check existing chart registry and merged PRs for equivalent proof before writing; deliver only new explanatory breakdown. No shared router, registry/UI, permission, export, imported data, financial mutations or schema edits.
+
+
+### B10-03
+
+Claim `B10-03:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:0ce49cc1e4ca1408e268a50919cb6933f62a3278` at 2026-12-18T07:17:40+05:00; Astra/high. Dedicated new inventory interpretation files under src/lib/pharmacy/reports/inventory-signals/ with local tests only. Reuse verified existing read-only inventory signals; show new-pharmacy setup guidance in presentation model and suppress stockout signals for items never stocked, distinguish missing history from zero. Do not touch Warehouse, stock ledger, receiving, reorder decisions, ABAC, shared report router/registry/UI, or schema. No duplicate existing signals implementation; if equivalent covered, link exact acceptance evidence.
+
+
+### B10-04
+
+Claim `B10-04:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:0ce49cc1e4ca1408e268a50919cb6933f62a3278` at 2026-12-18T07:17:40+05:00; Astra/high. Dedicated new Insights evidence module/tests under src/lib/pharmacy/reports/insight-evidence/ only if no equivalent exists. Reuse existing metric refs/types. Validate offline mock suggestions against trusted supplied measures, period, scope, freshness, sample size and permitted links; reject invented references and do not compute numbers in the model. No live providers, B25 benchmark, plugins, paid calls, raw source text execution, shared writer, UI mounting, or automatic state changes. No duplicates; return actual gap or proof.
+
+
+### B07-01
+
+Claim `B07-01:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:ed27fb8c146a7fddb36c1b17f4a993bdb2219add` at 2026-12-18T07:17:40+05:00; Astra/high. Scratch-only synthetic reconciliation against exact #2388 and old #970; do not load, print, republish or inspect rejected CSV contents or user data. Identify a nonduplicative versioned screened price contract (pack/unit basis, zero versus unknown/stale, no opening lots) and produce isolated synthetic proof/patch draft with no push/PR until the existing PR owner and shared setup contract are confirmed. No new flow, migration, review gates or historic read bypass. #2411 overlaps setup, so no shared setup edits or packaged file. Existing interruption/replay proof must be reused.
+
+
+### B08-01
+
+Claim `B08-01:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:0d280155f470602a74bc356b4beb92d55b7b2534` at 2026-12-18T07:17:40+05:00; Astra/high. Use existing #2411 owner stack as a pinned read-only candidate until commit authority for that stack is verified; no replacement PR or pushes to it. Use synthetic records only. Reconcile exact six-file preview tests and add scratch failing-first cases and scoped patch only for genuinely missing read-only catalogue-price validation (identity, unmatched, duplicates, conflicts, pack/unit, preserve user edits), using existing abuzar preview/validation files, not starter setup or shared loader. No writes/import/stock/merge/replacement/history cutover, projection exports, schema or dispensing edits. Report exact unmet gap and proposed patch paths or link equivalent proof.
+
+
+### B26-01
+
+Claim `B26-01:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:4fa7d2b991bcfa5be8aa6dee07ce4f665b71027c` at 2026-12-18T07:17:40+05:00; Astra/xhigh. Read-only exact #2364 package-seat assessment; no branch changes or new PR. Inspect src/lib/vertical-catalog.ts, src/lib/university/platform-foundation.test.ts, existing package and seat controls, invitation and bulk-import enforcement. Map separately institution commercial entitlements and academic capacity. Confirm exact standalone patch paths and current tests for two institutions, permissions, concurrent changes, audit, lowering capacity without deletion. No migration/schema writer, no CNIC, legal holds, retention, purge, signatories or pricing. If pure isolated contract delta is proven, return it as scratch candidate only.
