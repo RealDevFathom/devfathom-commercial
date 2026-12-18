@@ -798,6 +798,16 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                     ? 'This bill is unavailable for payment.'
                     : 'Locked while the counter finishes its current action.';
 
+    function refreshAcceptedKhata() {
+      if (!isKhata) return;
+      form.reset();
+      setOverrideReason('');
+      if (!loadKhataAccounts) return;
+      // Refresh through the current search so later lookups supersede this one.
+      setKhataLoading(true);
+      setKhataReload((value) => value + 1);
+    }
+
     async function submitTender() {
       if (!submittable || amountMinor === null || submissionRef.current) return;
       submissionRef.current = true;
@@ -860,20 +870,14 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
         if (result.approvalMatches) form.reset(result.approvalMatches);
         setOutcome(result);
         if (result.status === 'accepted') {
-          form.reset();
+          refreshAcceptedKhata();
           if (changeMinor !== null && changeMinor > 0) setRecordedChangeMinor(changeMinor);
           setAmount('');
           setCashReceived(null);
           setProviderRef('');
           setPayerName('');
           setReferenceSkipped(false);
-          setOverrideReason('');
           setApprovalCode('');
-          if (isKhata && loadKhataAccounts) {
-            // Refresh through the current search so later lookups supersede this one.
-            setKhataLoading(true);
-            setKhataReload((value) => value + 1);
-          }
         }
       } catch {
         setOutcome({
@@ -894,6 +898,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
         const result = await onCheckOutcome();
         setOutcome(result);
         if (result.status === 'accepted') {
+          refreshAcceptedKhata();
           if (result.changeMinor !== undefined && result.changeMinor > 0)
             setRecordedChangeMinor(result.changeMinor);
           setAmount('');
@@ -934,6 +939,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
               disabled={methodLocked}
               onClick={() => {
                 if (active) return;
+                if (isKhata) clearPayerChoice();
                 // DEV-499: a wallet payer is usually the bill's patient. Offer that
                 // name and send focus to the first empty field, so a wallet payment
                 // is the provider button, then the transaction ID and Enter.
@@ -1150,6 +1156,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                 onDiscard={async (input) => {
                   const result = await onDiscardAttempt(input);
                   if (result.status !== 'unknown') {
+                    if (result.status === 'accepted') refreshAcceptedKhata();
                     setOutcome(result);
                     setAmount('');
                     setCashReceived(null);
