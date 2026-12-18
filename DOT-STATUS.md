@@ -99,9 +99,9 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 
 | [B12-04](#b12-04) | Preserve province field error | VERIFY | high (requested) | Existing B12 author | [Cloud task](https://chatgpt.com/c/6b248cf0-54f8-83ec-9a2f-3375324a8077) | Draft #2942, 212 tests passed. Exact independent verification pending; continuation API did not echo model/effort. | `9d160ccf44486d8e76cf9986327988be2b899ca3` | — | [PR](https://github.com/RealDevFathom/devfathom-commercial/pull/2942) | 2026-12-18T06:54:14+05:00 |
 
-| [B12-05](#b12-05) | Province field fix independent review | CLAIMED | high | Dot | — | #2942 candidate; admission pending. | — | — | — | 2026-12-18T06:54:14+05:00 |
-| [B12-06](#b12-06) | Province field browser QA | CLAIMED | medium | Dot | — | #2942 candidate; admission pending. | — | — | — | 2026-12-18T06:54:14+05:00 |
-| [B12-07](#b12-07) | Province field integration gate | CLAIMED | high | Dot | — | #2942 candidate; admission pending. | — | — | — | 2026-12-18T06:54:14+05:00 |
+| [B12-05](#b12-05) | Province field fix independent review | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b24924c-f83c-83e8-943d-508eec78b059) | #2942 exact-head check. | — | — | Turn `01a286db-a230-755e-b195-f555150dc41d` | 2026-12-18T06:54:59+05:00 |
+| [B12-06](#b12-06) | Province field browser QA | RUNNING | medium | Dot | [Cloud task](https://chatgpt.com/c/6b24924c-df14-83ee-81a2-775bce1d607e) | #2942 exact-head check. | — | — | Turn `01a286db-9004-7567-b3db-d08c3c7e23cc` | 2026-12-18T06:54:59+05:00 |
+| [B12-07](#b12-07) | Province field integration gate | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b24924c-e8c4-83ee-854d-3776b2d5d04e) | #2942 exact-head check. | — | — | Turn `01a286db-97b0-77be-b26d-d1a90661d25a` | 2026-12-18T06:54:59+05:00 |
 
 ## Assignments
 
@@ -824,3 +824,8 @@ Claim `B12-06:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:9d160ccf44486d8e
 ### B12-07
 
 Claim `B12-07:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:9d160ccf44486d8e76cf9986327988be2b899ca3` at 2026-12-18T06:54:14+05:00. GPT-6.3 Astra/high; reason: Province field integration gate. Read-only scoped verification, exact #2942. Verify exact-head required integration checks not covered by author’s 212 tests, typecheck and lint. Reuse exact-head receipts; no duplicate browser QA, and record QA-12 standard and baseline failures without waiver. No workflow dispatch; fail closed.
+
+
+### 06:55 PKT checkpoint (2026-12-18T06:54:59+05:00)
+
+11 verified running, 0 queued, 7 new draft PRs (#2936–#2942), 3 fixes and 4 regression-only commits, 0 merged, 0 issues closed. #2942 restores inline province metadata and leaves #2940 intact; 212 author tests passed. Owner update received, attachment validation in progress; no existing task touched, no deployment or live messages. Pending merge gates, reservations, equivalent coverage, external decisions and new decision reconciliation explain currently unused capacity. No service cap observed.
