@@ -1,6 +1,8 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { ResponsiveContainer } from 'recharts';
 import { expect, it, vi } from 'vitest';
 import { BusinessChart } from './business-chart';
+
 it('gives keyboard users the same selectable zero and unknown chart values', () => {
   const select = vi.fn();
   render(
@@ -34,4 +36,44 @@ it('preserves the dashboard comparison and its screen-reader table', () => {
   expect(screen.getByRole('table', { name: 'Dashboard receipts' })).toHaveClass('sr-only');
   expect(screen.getByRole('columnheader', { name: 'Previous 30 days' })).toBeInTheDocument();
   expect(screen.getByText('No recorded value')).toBeInTheDocument();
+});
+
+it('selects the clicked bar once without a hover and with a stale hover', async () => {
+  const select = vi.fn();
+  const points = [
+    { label: 'Monday', value: 10 },
+    { label: 'Tuesday', value: null },
+    { label: 'Wednesday', value: 20 },
+  ];
+  const { container } = render(
+    // Give the nested chart a fixed size without relying on layout in jsdom.
+    <ResponsiveContainer width={600} height={224}>
+      <BusinessChart
+        title="Daily sales"
+        points={points}
+        empty="No sales"
+        format={String}
+        onSelect={select}
+      />
+    </ResponsiveContainer>
+  );
+  const bars = container.querySelectorAll('.recharts-bar-rectangle path');
+  expect(bars).toHaveLength(2);
+  function center(bar: Element) {
+    return {
+      clientX: Number(bar.getAttribute('x')) + Number(bar.getAttribute('width')) / 2,
+      clientY: Number(bar.getAttribute('y')) + Number(bar.getAttribute('height')) / 2,
+    };
+  }
+
+  fireEvent.click(bars[1], center(bars[1]));
+  expect.soft(select.mock.calls).toEqual([[points[2]]]);
+  select.mockClear();
+
+  fireEvent.mouseMove(bars[1], center(bars[1]));
+  await waitFor(() =>
+    expect(container.querySelector('.recharts-tooltip-label')).toHaveTextContent('Wednesday')
+  );
+  fireEvent.click(bars[0], center(bars[0]));
+  expect(select.mock.calls).toEqual([[points[0]]]);
 });

@@ -210,6 +210,13 @@ export function BusinessChart({
                 name={title}
                 fill="var(--text-strong)"
                 maxBarSize={44}
+                onClick={(_bar, index, event) => {
+                  if (!onSelect) return;
+                  // The chart's hover index can lag behind a tap or a quick click.
+                  event.stopPropagation();
+                  const point = points[index];
+                  if (point) onSelect(point);
+                }}
                 isAnimationActive={false}
               />
             )}
