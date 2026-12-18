@@ -371,18 +371,23 @@ export async function readSaleKhataAccounts(
     select: { customerId: true },
   });
   if (!sale?.customerId) return [];
-  const term = filter.query?.trim();
-  const where = {
+  const term = filter.query?.trim() ?? '';
+  // Prisma uses ILIKE for both case-insensitive equality and substring matching.
+  const name = term.replace(/[\\%_]/g, '\\$&');
+  const eligible = {
     organizationId: scope.organizationId,
     branchId: scope.branchId,
     active: true,
     members: { some: { customerId: sale.customerId } },
     ...(filter.accountId ? { id: filter.accountId } : {}),
+  };
+  const where = {
+    ...eligible,
     ...(term
       ? {
           OR: [
-            { displayName: { contains: term, mode: 'insensitive' as const } },
-            { payer: { displayName: { contains: term, mode: 'insensitive' as const } } },
+            { displayName: { contains: name, mode: 'insensitive' as const } },
+            { payer: { displayName: { contains: name, mode: 'insensitive' as const } } },
             ...counterCustomerPhoneFilters(term, scope.organizationId).map((payer) => ({ payer })),
           ],
         }
@@ -397,7 +402,23 @@ export async function readSaleKhataAccounts(
     members: { where: { customerId: sale.customerId }, select: { id: true } },
   } as const;
   const orderBy = [{ displayName: 'asc' as const }, { id: 'asc' as const }];
-  const accounts = await db.pharmacyFamilyAccount.findMany({ where, select, orderBy, take: 10 });
+  let accounts = await db.pharmacyFamilyAccount.findMany({ where, select, orderBy, take: 10 });
+  if (term && !filter.accountId) {
+    const folded = term.toLowerCase();
+    const onPage = accounts.filter((account) => account.displayName.toLowerCase() === folded);
+    // Only a full page with partial matches can hide another exact family.
+    const exact =
+      accounts.length === 10 && onPage.length < 10
+        ? await db.pharmacyFamilyAccount.findMany({
+            where: { ...eligible, displayName: { equals: name, mode: 'insensitive' } },
+            select,
+            orderBy,
+            take: 10,
+          })
+        : onPage;
+    const ids = new Set(exact.map((account) => account.id));
+    accounts = [...exact, ...accounts.filter((account) => !ids.has(account.id))].slice(0, 10);
+  }
   if (
     !term &&
     !filter.accountId &&

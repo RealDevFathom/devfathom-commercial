@@ -234,9 +234,9 @@ describe('sale-scoped Khata account search (#2397)', () => {
       payerCustomerId: `payer-${i}`,
       payer: { phoneLast4: '9876' },
     }));
-    db.pharmacyFamilyAccount.findMany.mockImplementationOnce(async ({ take }: { take: number }) =>
-      accounts.slice(0, take)
-    );
+    db.pharmacyFamilyAccount.findMany
+      .mockImplementationOnce(async ({ take }: { take: number }) => accounts.slice(0, take))
+      .mockResolvedValueOnce([]);
 
     const page = await caller().khataAccounts({ ...sale, query: `  ${query}  ` });
     expect(db.$queryRaw).toHaveBeenCalledWith(
@@ -250,19 +250,33 @@ describe('sale-scoped Khata account search (#2397)', () => {
         where: { id: sale.saleId, organizationId: 'org-a', branchId: sale.branchId },
       })
     );
-    expect(db.pharmacyFamilyAccount.findMany).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        where: {
-          organizationId: 'org-a',
-          branchId: sale.branchId,
-          active: true,
-          members: { some: { customerId: 'customer-a' } },
-          OR: expect.arrayContaining([filter]),
-        },
-        select: expect.objectContaining({ payer: { select: { phoneLast4: true } } }),
-        take: 10,
-      })
-    );
+    const eligible = {
+      organizationId: 'org-a',
+      branchId: sale.branchId,
+      active: true,
+      members: { some: { customerId: 'customer-a' } },
+    };
+    const pageOptions = {
+      select: {
+        id: true,
+        displayName: true,
+        creditLimitMinor: true,
+        payerCustomerId: true,
+        payer: { select: { phoneLast4: true } },
+        members: { where: { customerId: 'customer-a' }, select: { id: true } },
+      },
+      orderBy: [{ displayName: 'asc' }, { id: 'asc' }],
+      take: 10,
+    };
+    expect(db.pharmacyFamilyAccount.findMany).toHaveBeenCalledTimes(2);
+    expect(db.pharmacyFamilyAccount.findMany).toHaveBeenNthCalledWith(1, {
+      ...pageOptions,
+      where: { ...eligible, OR: expect.arrayContaining([filter]) },
+    });
+    expect(db.pharmacyFamilyAccount.findMany).toHaveBeenNthCalledWith(2, {
+      ...pageOptions,
+      where: { ...eligible, displayName: { equals: query, mode: 'insensitive' } },
+    });
     expect(page).toEqual(
       accounts.slice(0, 10).map(({ id, displayName, creditLimitMinor, members }) => ({
         id,
@@ -272,6 +286,32 @@ describe('sale-scoped Khata account search (#2397)', () => {
         maskedPhone: '•••• 9876',
         balanceMinor: 0,
       }))
+    );
+    expectNoWrites(db);
+  });
+
+  it('merges overlapping exact hits once and reads balances only for the final ten', async () => {
+    const { db, caller } = fixture(undefined, 'EMPLOYEE');
+    const accounts = Array.from({ length: 11 }, (_, i) => ({
+      id: 'family-' + String(i).padStart(2, '0'),
+      displayName: i < 9 ? 'A Saad ' + i : 'Saad',
+      creditLimitMinor: 2000,
+      members: [{ id: 'member-' + i }],
+      payerCustomerId: 'payer-' + i,
+      payer: { phoneLast4: '9876' },
+    }));
+    db.pharmacyFamilyAccount.findMany
+      .mockResolvedValueOnce(accounts.slice(0, 10))
+      .mockResolvedValueOnce(accounts.slice(9));
+
+    const page = await caller().khataAccounts({ ...sale, query: 'saad' });
+    const ids = [...accounts.slice(9), ...accounts.slice(0, 8)].map(({ id }) => id);
+    expect(page.map(({ id }) => id)).toEqual(ids);
+    expect(db.pharmacyFamilyAccount.findMany).toHaveBeenCalledTimes(2);
+    expect(db.pharmacyKhataEvent.groupBy).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        where: { organizationId: 'org-a', branchId: sale.branchId, familyAccountId: { in: ids } },
+      })
     );
     expectNoWrites(db);
   });

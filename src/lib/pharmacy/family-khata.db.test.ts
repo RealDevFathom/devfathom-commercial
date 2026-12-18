@@ -594,6 +594,52 @@ suite('DEV-1046 search', () => {
       expect(await khata.readSaleKhataAccounts(db, a, a.saleId, { query: '300123' })).toEqual([]);
     });
   });
+  it.each([
+    { position: 'beyond', displayName: 'Thetic', first: 0 },
+    { position: 'within', displayName: 'Thetic 099', first: 990 },
+  ])(
+    '#2397 ranks an exact family name $position the first page',
+    async ({ displayName, first }) => {
+      await inScope(a, async (db) => {
+        // "Thetic" matches inside "Synthetic" but sorts after it. Narrowing to 099 leaves nine peers.
+        const id = (index: number) => `search_${suffix}_${index}`;
+        const where = { id: id(999), organizationId: a.organizationId, branchId: a.branchId };
+        await db.pharmacyFamilyAccount.update({ where, data: { displayName } });
+        const results = await khata.readSaleKhataAccounts(db, a, a.saleId, {
+          query: displayName.toUpperCase(),
+        });
+        await db.pharmacyFamilyAccount.update({ where, data: { displayName: 'Synthetic 0999' } });
+
+        expect(results.map((row) => row.id)).toEqual([
+          id(999),
+          ...Array.from({ length: 9 }, (_, i) => id(first + i)),
+        ]);
+        expect(results[0]).toMatchObject({ displayName, maskedPhone: '•••• 9876' });
+      });
+    }
+  );
+  it('#2397 treats percent, underscore and backslash as literal family name characters', async () => {
+    await inScope(a, async (db) => {
+      const names = ['K%ta', 'K_ta', 'K\\ta'];
+      const labels = [...names, ...names.map((name) => `A ${name}`), 'Kxta'];
+      const id = (i: number) => `search_${suffix}_${i}`;
+      const rename = (i: number, displayName: string) =>
+        db.pharmacyFamilyAccount.update({
+          where: { id: id(i), organizationId: a.organizationId, branchId: a.branchId },
+          data: { displayName },
+        });
+      const matches: string[][] = [];
+      for (const [i, label] of labels.entries()) await rename(i, label);
+      for (const name of names) {
+        const rows = await khata.readSaleKhataAccounts(db, a, a.saleId, {
+          query: name.toUpperCase(),
+        });
+        matches.push(rows.map((row) => row.id));
+      }
+      for (const i of labels.keys()) await rename(i, `Synthetic 000${i}`);
+      expect(matches).toEqual(names.map((_, i) => [id(i), id(i + names.length)]));
+    });
+  });
   it('returns one masked page from 1,000 eligible accounts and resolves a later account by ID', async () => {
     await inScope(a, async (db) => {
       const start = performance.now();
