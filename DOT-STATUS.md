@@ -97,7 +97,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B21-02](#b21-02) | WAHA reconnect independent review | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b24905e-a8b0-83ee-8f1e-56b1dd6cf074) | #2941 exact-head checks. | — | — | Turn `01a286d4-14fc-7258-96f6-60b189ebd755` | 2026-12-18T06:46:37+05:00 |
 | [B21-03](#b21-03) | WAHA reconnect integration gate | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b24905e-8c58-83ee-b93f-530f2d4b9044) | #2941 exact-head checks. | — | — | Turn `01a286d4-104e-77b0-8af9-01732ee8fe54` | 2026-12-18T06:46:37+05:00 |
 
-| [B12-04](#b12-04) | Preserve province field error | CLAIMED | high | Existing B12 author | [Cloud task](https://chatgpt.com/c/6b248cf0-54f8-83ec-9a2f-3375324a8077) | Separate isolated follow-up; pending turn admission. | — | — | B12-01 terminal receipt | 2026-12-18T06:47:41+05:00 |
+| [B12-04](#b12-04) | Preserve province field error | RUNNING | high (requested) | Existing B12 author | [Cloud task](https://chatgpt.com/c/6b248cf0-54f8-83ec-9a2f-3375324a8077) | Continuation started after original completed; explicit Astra/high submitted. API omits returned effort, confirm before accepting result; no resend/interrupt. | — | — | Turn `01a286d5-8f9f-7031-aff6-7e0f1aad8eea` | 2026-12-18T06:48:22+05:00 |
 
 ## Assignments
 
