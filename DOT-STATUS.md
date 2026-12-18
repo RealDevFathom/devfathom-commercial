@@ -156,7 +156,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 
 | [B10-23](#b10-23) | Finance exact-head standard build | BLOCKED | high | Dot | [Cloud task](https://chatgpt.com/c/6b24ae1f-b3d4-83e8-8875-6c54c1b7a06c) | #2952 frozen install and compile passed; Next TypeScript heap exhaustion at standard 8 GiB. | `60d7da76e4d2d0b839ed2f15600770174d79ccc6` | — | Turn `01a28748-3b13-7777-861c-fb2ac51920ce` | 2026-12-18T08:52:30+05:00 |
 
-| [A01-02](#a01-02) | Generated-route type input comparison | CLAIMED | xhigh (requested) | Existing typecheck owner | [Cloud task](https://chatgpt.com/c/6b248c36-6ee8-83e8-8803-540de2d04051) | Scratch-only; #2952 and develop, no full rebuild. | `60d7da76e4d2d0b839ed2f15600770174d79ccc6` | — | — | 2026-12-18T11:47:00+05:00 |
+| [A01-02](#a01-02) | Generated-route type input comparison | RUNNING | xhigh (requested) | Existing typecheck owner | [Cloud task](https://chatgpt.com/c/6b248c36-6ee8-83e8-8803-540de2d04051) | Scratch-only; #2952 and develop, no full rebuild. | `60d7da76e4d2d0b839ed2f15600770174d79ccc6` | — | Turn `01a287e7-59e2-75c1-8481-003927b25578` | 2026-12-18T11:47:00+05:00 |
 
 ## Assignments
 
