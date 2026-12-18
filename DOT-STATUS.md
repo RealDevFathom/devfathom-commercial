@@ -1314,3 +1314,9 @@ Running: [B12-03](https://chatgpt.com/c/6b24905e-d668-83ee-94fe-7816f6ab606f).
 ### 09:45 PKT
 
 No change: 0 running, queued or unconfirmed; 45 issues, 50 PRs open. 17 campaign drafts, 0 merged, 0 closed. No current-head changes or new eligible work. Shared gates and owner-dependent scope remain held.
+
+
+### Shared gate diagnosis, verified 09:48 PKT
+
+- [QA workflow formatter input](https://github.com/RealDevFathom/devfathom-commercial/blob/0ce49cc1e4ca1408e268a50919cb6933f62a3278/.github/workflows/qa.yml#L287-L291) takes NUL-delimited paths compared to b20b577f including deletions, then passes them directly to Prettier. Two missing paths and 218 extant formatting findings are separate. A possible owner-authorized one-line correction is to exclude only deleted paths with Git's lowercase `--diff-filter=d`, keeping historical base, extension selection and NUL delimiter; prove one deletion omitted and one deliberately misformatted retained file still fails. Existing-file formatting remains separate. Workflow changes are not authorized; no dispatch or edit.
+- [QA-12](https://github.com/RealDevFathom/devfathom-commercial/blob/0ce49cc1e4ca1408e268a50919cb6933f62a3278/tests/migration-timestamp-order.test.ts#L143-L149) checks literal wrappers on each added migration. [The unchanged file](https://github.com/RealDevFathom/devfathom-commercial/blob/0ce49cc1e4ca1408e268a50919cb6933f62a3278/prisma/migrations/20261215120000_restaurant_menu_end_of_day/migration.sql) has one ALTER TABLE statement, explaining normal statement atomicity and successful fresh migrations but not satisfying the explicit wrapper policy. A forward-only migration cannot meet an assertion about the old file. No evidence of upgraded-environment acceptance or approved policy disposition. Preserve history, no waiver, and avoid redundant per-draft reruns.
