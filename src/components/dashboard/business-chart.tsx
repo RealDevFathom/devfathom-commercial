@@ -116,6 +116,9 @@ export function BusinessChart({
       </tbody>
     </table>
   );
+  // Leave half a date inside the SVG even if Recharts measured a narrower fallback font.
+  const dailyDates =
+    line && points.length > 1 && points.every(({ label }) => /^\d{4}-\d{2}-\d{2}$/.test(label));
   return (
     <figure aria-label={title} className="min-w-0">
       <div className="h-56 w-full min-w-0" aria-hidden="true">
@@ -128,7 +131,7 @@ export function BusinessChart({
               const point = points[Number(state.activeIndex)];
               if (point) onSelect?.(point);
             }}
-            margin={{ top: 8, right: 12, bottom: 0, left: 0 }}
+            margin={{ top: 8, right: dailyDates ? 36 : 12, bottom: 0, left: 0 }}
           >
             <CartesianGrid vertical={false} stroke="var(--border-subtle)" />
             <XAxis
