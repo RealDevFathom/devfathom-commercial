@@ -71,7 +71,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [A03-01](#a03-01) | Actions pins isolated QA | DONE | high | Dot | [Cloud task](https://chatgpt.com/c/6b248c36-7538-83ee-99eb-d09d8a4d3063) | 59 isolated contract checks passed; no pin runtime evidence or merge. | `4bc6787cf2c441d8135a6cce959224c8034c0918` | — | [Receipt](https://chatgpt.com/c/6b248c36-7538-83ee-99eb-d09d8a4d3063) | 2026-12-18T06:34:39+05:00 |
 
 | [B21-01](#b21-01) | WAHA reconnect language regression | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248ca3-4d6c-83ee-89c2-298e720ea054) | Cloud turn verified in progress. | — | — | Turn `01a286c5-7780-76b4-b59d-71f353ef98d6` | 2026-12-18T06:32:58+05:00 |
-| [B25-01](#b25-01) | Benchmark report evidence validation | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b248ca3-2654-83ee-9943-9db55779b059) | Cloud turn verified in progress. | — | — | Turn `01a286c5-6f82-7644-98d0-4daae9c5cc6a` | 2026-12-18T06:32:58+05:00 |
+| [B25-01](#b25-01) | Benchmark report evidence validation | VERIFY | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b248ca3-2654-83ee-9943-9db55779b059) | Draft #2939; 15 tests passed and both configs 12/12; live parity and spend blocked. | `d33dd19e5f7a1cc9c0628ed9ff7d6dce7010957f` | — | [PR](https://github.com/RealDevFathom/devfathom-commercial/pull/2939) | 2026-12-18T06:42:41+05:00 |
 
 | [B14-01](#b14-01) | Fiscal sandbox stable retry | VERIFY | max | Dot | [Cloud task](https://chatgpt.com/c/6b248cef-9364-83ee-b0ab-0975fed52070) | Draft #2936, test-only. 67 passed twice. Independent review and integration pending. | `5595a22b5977c19f64e3faa4cba4ebeeb332294a` | — | [PR](https://github.com/RealDevFathom/devfathom-commercial/pull/2936) | 2026-12-18T06:37:36+05:00 |
 | [B12-01](#b12-01) | Regulatory province switch evidence | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248cf0-54f8-83ec-9a2f-3375324a8077) | Cloud turn verified in progress. | — | — | Turn `01a286c6-a889-7513-991e-c049a9e9b2c4` | 2026-12-18T06:32:58+05:00 |
@@ -86,6 +86,9 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 
 | [B24-02](#b24-02) | Wallet tenant-isolation independent review | CLAIMED | xhigh | Dot | — | Exact #2938; awaiting admission. | — | — | — | 2026-12-18T06:42:14+05:00 |
 | [B24-03](#b24-03) | Wallet regression integration gate | CLAIMED | high | Dot | — | Exact #2938; awaiting admission. | — | — | — | 2026-12-18T06:42:14+05:00 |
+
+| [B25-02](#b25-02) | Benchmark summary independent review | CLAIMED | high | Dot | — | Exact #2939; awaiting admission. | — | — | — | 2026-12-18T06:42:41+05:00 |
+| [B25-03](#b25-03) | Benchmark offline integration gate | CLAIMED | high | Dot | — | Exact #2939; awaiting admission. | — | — | — | 2026-12-18T06:42:41+05:00 |
 
 ## Assignments
 
@@ -731,3 +734,16 @@ Claim `B24-02:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:1e313e98509745bd
 ### B24-03
 
 Claim `B24-03:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:1e313e98509745bdf14eebabc13e0bac432c7e87` at 2026-12-18T06:42:14+05:00. GPT-6.3 Astra/high, reason: Wallet regression integration gate. Lock: no writer, exact test `tests/wallet-pharmacy-enrollment.db.test.ts` and independent evidence only. Verify remaining exact-head integration gates for test-only #2938. Author 6 focused passed on restricted PostgreSQL 17; do not rerun identical focused checks unless needed for a required environment. Check required test and QA-12 contract plus applicable standard checks using isolated synthetic Cloud, no review duplication. Browser and live handset inapplicable to this database-only PR. State baseline failures and do not waive gates.
+
+
+### B25-01 returned 2026-12-18T06:42:41+05:00
+
+Draft #2939 verified, exact d33dd19e5f7a1cc9c0628ed9ff7d6dce7010957f; 15 focused passed, 0 failed/skipped, 12 cases per mock config. Full typecheck and scoped formatting/lint passed. Live remains held; no paid calls or budget/profiles change.
+
+### B25-02
+
+Claim `B25-02:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:d33dd19e5f7a1cc9c0628ed9ff7d6dce7010957f` at 2026-12-18T06:42:41+05:00. GPT-6.3 Astra/high, reason: Benchmark summary independent review. Read-only exact two-file diff and isolated evidence. Review exact #2939 diff for missing answerer attribution, known zero versus unknown cost, prompt-fingerprint case identification, backward compatibility and truthful results. Confirm unchanged paid-path, pricing, budget, models, tool selection and prompts. Use existing focused receipts; no repeated execution or external approvals.
+
+### B25-03
+
+Claim `B25-03:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:d33dd19e5f7a1cc9c0628ed9ff7d6dce7010957f` at 2026-12-18T06:42:41+05:00. GPT-6.3 Astra/high, reason: Benchmark offline integration gate. Read-only exact two-file diff and isolated evidence. Run remaining nonduplicative required exact-head integration checks for #2939, anchored to current develop. Author already passed full typecheck, 15 offline tests and 12/12 cases per config; reuse exact receipts. Independently cover missing standard QA as applicable, no browser needed. Preserve QA-12 and no billing/provider access.
