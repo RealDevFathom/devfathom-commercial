@@ -78,7 +78,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B24-01](#b24-01) | Wallet existing enrollment isolation | VERIFY | max | Dot | [Cloud task](https://chatgpt.com/c/6b248cef-8dc4-83e8-b5b8-3c1c07846054) | Draft #2938, single DB test; 6 passed restricted, no product code. Independent review and integration pending. | `1e313e98509745bdf14eebabc13e0bac432c7e87` | — | [PR](https://github.com/RealDevFathom/devfathom-commercial/pull/2938) | 2026-12-18T06:42:14+05:00 |
 
 | [B14-02](#b14-02) | Fiscal regression independent review | DONE | max | Dot | [Cloud task](https://chatgpt.com/c/6b248e66-cd90-83ee-be47-825d99dea065) | No blocking findings; B14-03 integration and required QA pending. Original effort unchanged. | `5595a22b5977c19f64e3faa4cba4ebeeb332294a` | — | [Receipt](https://chatgpt.com/c/6b248e66-cd90-83ee-be47-825d99dea065) | 2026-12-18T06:41:29+05:00 |
-| [B14-03](#b14-03) | Fiscal regression integration gate | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248e66-b98c-83ec-9ef5-d37e1624e040) | #2936 exact-head verification. | — | — | Turn `01a286cc-5a53-73ba-94b4-74671ba6e519` | 2026-12-18T06:38:02+05:00 |
+| [B14-03](#b14-03) | Fiscal regression integration gate | BLOCKED | max | Dot | [Cloud task](https://chatgpt.com/c/6b248e66-b98c-83ec-9ef5-d37e1624e040) | #2936 fiscal passed; baseline gates block. Broad suite 40,919 pass, 93 expected-fail, 9 fail and 96 skips. | — | — | Turn `01a286cc-5a53-73ba-94b4-74671ba6e519` | 2026-12-18T06:38:02+05:00 |
 
 | [B13-02](#b13-02) | DRAP guidance independent review | DONE | high | Dot | [Cloud task](https://chatgpt.com/c/6b248f32-b13c-83ec-8c2a-73fb42a02074) | Pass. No blockers; pre-existing known-medicine/no-batch wording kept separate. | `0a77c8baab795d668db43834207cfcd2948864ce` | — | [Receipt](https://chatgpt.com/c/6b248f32-b13c-83ec-8c2a-73fb42a02074) | 2026-12-18T06:44:36+05:00 |
 | [B13-03](#b13-03) | DRAP signed-in synthetic browser QA | DONE | medium | Dot | [Cloud task](https://chatgpt.com/c/6b248f32-fcdc-83ec-b0c7-cd57b4306079) | Owner actual route and cashier denial passed in synthetic sessions; no writes observed. | `0a77c8baab795d668db43834207cfcd2948864ce` | — | [Receipt](https://chatgpt.com/c/6b248f32-fcdc-83ec-b0c7-cd57b4306079) | 2026-12-18T06:48:05+05:00 |
@@ -144,6 +144,8 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B22-07](#b22-07) | Voucher scope contract and forward migration review | BLOCKED | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b249c01-9e60-83ee-89d2-07f4db1d3075) | 160 baseline tests; 33 newly proposed cases red; schema/checkout and allocation decisions held. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | Turn `01a28701-7b1e-74f1-9459-77a323b865e0` | 2026-12-18T07:35:20+05:00 |
 
 | [B28-02](#b28-02) | Historical public website source comparison | BLOCKED | low (requested) | Existing B28 owner | [Cloud task](https://chatgpt.com/c/6b24930f-5654-83ee-a205-de34eb8c4069) | Historical source mapped; 34 checksums and 319 anchors passed; require current deployment receipt. | — | — | Turn `01a2870f-524b-75dc-bb92-470174abef26` | 2026-12-18T07:50:30+05:00 |
+
+| [B24-04](#b24-04) | Wallet logo route inventory compliance | CLAIMED | xhigh | Dot | — | Fresh baseline failure; no weakening gate or new exposure. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | — | 2026-12-18T08:11:00+05:00 |
 
 ## Assignments
 
@@ -760,6 +762,8 @@ Claim `B14-02:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:5595a22b5977c19f
 
 ### B14-03
 
+Exact `5595a22b5977c19f64e3faa4cba4ebeeb332294a` and merge tree match. 130 additional fiscal passes. Broad 2,428 files/41,117 cases after restricted PG16 retry reconciliation: 40,919 pass, 93 expected-fail, 9 failed, 96 skipped. QA-12 17/18 identically on base; standalone tsc compiles but four budgets fail, production 8 GiB OOM, broad formatting unchanged. Baseline route/support/Shell/growth/invitation failures plus unresolved owner-access, prefix timing and DB requirements. [Full gate receipt](https://chatgpt.com/c/6b248e66-b98c-83ec-9ef5-d37e1624e040). No waiver, special workflow, real provider or merge.
+
 Claim `B14-03:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:5595a22b5977c19f64e3faa4cba4ebeeb332294a` at 2026-12-18T06:37:36+05:00. GPT-6.3 Astra/max. Read-only exact PR delta and isolated results. Run isolated exact-head merge-readiness checks for #2936 against exact current develop. Author already ran 67 focused checks twice; run only additional required gates or independently confirm their exact-head receipts, prioritizing standard suite/QA-12 constraints. Use synthetic restricted PostgreSQL; no live or paid calls. State any baseline failures exactly and do not waive or edit QA-12 or historical SQL. No browser necessary for test-only PR, note why. Return result and eligibility without merging.
 
 
@@ -1171,3 +1175,8 @@ Claim `B10-15:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:7c14bfd68180280c
 5 running, 0 queued, 0 unconfirmed. GitHub 45 open issues, 49 open PRs. Campaign: 17 drafts (5 product fixes, 8 partial, 4 test-only); 0 merged, 0 issues closed. #2952 18/18 browser original head; review change request on mixed report scope/grants/AI/digest; same author and restricted PG verification running. #2950 passed source review only. #2364 University scratch assessment 340 existing and nine isolated tests, four existing design gaps; no push. No new slots eligible under active shared owner and outstanding check/evidence boundaries.
 
 Running: [B14-03](https://chatgpt.com/c/6b248e66-b98c-83ec-9ef5-d37e1624e040), [B13-04](https://chatgpt.com/c/6b248f32-de74-83ee-9cc7-191f78b5b05c), [B12-03](https://chatgpt.com/c/6b24905e-d668-83ee-94fe-7816f6ab606f), [B10-15](https://chatgpt.com/c/6b2497c8-b004-83ec-8baa-83e050fe5067), [B10-13](https://chatgpt.com/c/6b24a02b-3654-83ee-a72c-bdf0ee8b406e).
+
+
+### B24-04
+
+Claim `B24-04:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:0ce49cc1e4ca1408e268a50919cb6933f62a3278`; Astra/xhigh for the baseline wallet logo HTTP contract, discovered by B14-03. Existing B24 #2938 is a separate enrollment test; do not edit it. Check current developed route and legitimate public-versus-member scope, current shared security gate, existing candidate/review equivalence. If product implementation can comply without changing gate or expanding access, make only scoped route/test fix; if scope conflict or contract cannot be preserved, report the smallest decision. No exploit reproduction, actual issuer, real credential or user data, config, gate waiver or shared fixture changes. No deployment.
