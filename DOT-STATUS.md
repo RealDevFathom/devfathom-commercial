@@ -1537,3 +1537,7 @@ Existing draft [#2957](https://github.com/RealDevFathom/devfathom-commercial/pul
 ### 01:45 PKT, 19 December
 
 [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) moved to `44a6f888e6a6f0e30480501c1ec0c4aeae22bd0f`: search and export share one explanation of the 5,000-row ranking cap. Author reports 47 focused checks and 224 matching control descriptions in isolated Chromium. Signed-in 5,001-row and screen-reader checks are not proven. On the previous temporary Finance/Reports combination only, revoking a branch assignment left the old cash variance on screen immediately; navigating away and back showed the correct retained branch. Idle and refocus timing were not measured; do not infer release readiness or duplicate active review. No campaign dispatch, merge or closure.
+
+### 02:05 PKT, 19 December
+
+[Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) moved to `095785f9ae453d89d46da44440171169caa582cc`. Imported comparisons and drilldowns use the authorized archive branch’s cutoff. Stockout freshness uses UTC transaction time across database zones. Author reports 75 focused passing tests and five selected cases on a temporary combined tree. The preceding head passed a signed-in 5,001-row export check: Excel retained the first 5,000 and print the match, but print still did not state the search term or subset count. Current signed-in calendar, deadline boundary, full checks and independent review remain open. No campaign task, merge or issue closure.
