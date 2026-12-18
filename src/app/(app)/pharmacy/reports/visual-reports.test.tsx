@@ -220,6 +220,55 @@ it('shows all ranked figures on request and explains a capped list', async () =>
   expect(screen.getByRole('note')).toHaveTextContent('5,000');
 });
 
+function expectRankingNotice(notice?: HTMLElement) {
+  const search = screen.getByRole('searchbox', { name: 'Search figures' });
+  const excel = screen.getByRole('button', { name: 'Export to Excel' });
+  for (const control of [search, excel]) {
+    if (notice) {
+      expect(control).toHaveAccessibleDescription(notice.textContent!);
+      expect(control).toHaveAttribute('aria-describedby', notice.id);
+    } else {
+      expect(control).not.toHaveAccessibleDescription();
+      expect(control).not.toHaveAttribute('aria-describedby');
+    }
+  }
+}
+
+it('shares one capped ranking notice between search and Excel even during search', async () => {
+  await renderRankedFigures(true);
+  const search = screen.getByRole('searchbox', { name: 'Search figures' });
+  const checkNotice = () => {
+    const notice = screen.getByRole('note');
+    expect(notice).toBeVisible();
+    expect(screen.queryByText(/full ranked list/i)).toBeNull();
+    expect(notice).toHaveTextContent('The table covers only the first 5,000 ranked rows.');
+    expect(notice).toHaveTextContent('Excel includes all of those rows even when you search.');
+    expectRankingNotice(notice);
+  };
+
+  checkNotice();
+  fireEvent.change(search, { target: { value: 'Medicine 11' } });
+  expect(screen.getByRole('button', { name: 'Medicine 11' })).toBeVisible();
+  checkNotice();
+  fireEvent.change(search, { target: { value: '' } });
+  checkNotice();
+});
+
+it('describes search and Excel with the short ranking notice only while filtered', async () => {
+  await renderRankedFigures(false, 'highest', rankedRows().slice(0, 2));
+  const search = screen.getByRole('searchbox', { name: 'Search figures' });
+  const message = 'Excel includes the full ranked list.';
+
+  expectRankingNotice();
+  fireEvent.change(search, { target: { value: 'Medicine 1' } });
+  const notice = screen.getByText(message);
+  expect(notice).toBeVisible();
+  expectRankingNotice(notice);
+  fireEvent.change(search, { target: { value: '' } });
+  expect(screen.queryByText(message)).toBeNull();
+  expectRankingNotice();
+});
+
 it('hides the ranking toggle during search and restores the chosen list size', async () => {
   await renderRankedFigures();
   const search = screen.getByRole('searchbox', { name: 'Search figures' });

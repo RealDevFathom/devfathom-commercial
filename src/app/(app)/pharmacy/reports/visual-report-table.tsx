@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SectionCard } from '@/components/ui/section-card';
@@ -38,6 +38,7 @@ export function VisualReportTable({
   select: (row: ChartRow) => void;
   extra?: { label: string; format: (row: ChartRow) => string };
 }) {
+  const noticeId = useId();
   const rankAscending = ranking === 'lowest';
   const [search, setSearch] = useState(''),
     [sort, setSort] = useState<'label' | 'value'>('value'),
@@ -53,9 +54,9 @@ export function VisualReportTable({
   }
   const figuresTitle = title + ' · figures';
   const capNote = rankingTruncated
-    ? 'Only the first ' +
+    ? 'The table covers only the first ' +
       RANKED_FIGURE_LIMIT.toLocaleString('en') +
-      ' ranked rows are included in the table and export. Narrow the dates or branch for a shorter list.'
+      ' ranked rows. Excel includes all of those rows even when you search.'
     : '';
   const sorted =
     ranking && sort === 'value' && asc === rankAscending && rows.every((r) => r.value !== null)
@@ -70,6 +71,10 @@ export function VisualReportTable({
           return (asc ? primary : -primary) || a.key.localeCompare(b.key);
         });
   const matching = sorted.filter((row) => row.label.toLowerCase().includes(search.toLowerCase()));
+  const showToggle = ranking && rows.length > 10 && !search;
+  const showFullListNote =
+    !capNote && ranking && (rows.length > 10 || matching.length < rows.length);
+  const describedBy = capNote || showFullListNote ? noticeId : undefined;
   const visible = ranking && !showAll && !search ? matching.slice(0, 10) : matching;
   const exportRows = ranking ? sorted : matching;
   const exclusionsOnly = rows.length === 0 && excludedLines > 0;
@@ -114,7 +119,12 @@ export function VisualReportTable({
       title={figuresTitle}
       actions={
         <div className="flex flex-wrap gap-2 print:hidden">
-          <Button variant="outline" disabled={!canExport || exporting} onClick={excel}>
+          <Button
+            variant="outline"
+            aria-describedby={describedBy}
+            disabled={!canExport || exporting}
+            onClick={excel}
+          >
             {exporting ? 'Preparing workbook…' : 'Export to Excel'}
           </Button>
           <Button variant="outline" disabled={!canPrint} onClick={() => window.print()}>
@@ -125,13 +135,13 @@ export function VisualReportTable({
     >
       <p className="mb-3 text-sm text-text-muted">{scope}</p>
       {capNote && (
-        <p role="note" className="mb-3 text-sm text-text-muted">
+        <p id={noticeId} role="note" className="mb-3 text-sm text-text-muted">
           {capNote}
         </p>
       )}
-      {ranking && (rows.length > 10 || matching.length < rows.length) && (
+      {(showToggle || showFullListNote) && (
         <div className="mb-3 flex flex-wrap items-center gap-3">
-          {!search && (
+          {showToggle && (
             <Button
               variant="outline"
               className="print:hidden"
@@ -141,12 +151,21 @@ export function VisualReportTable({
               {showAll ? 'Show first 10' : 'Show all ' + rows.length.toLocaleString('en')}
             </Button>
           )}
-          <p className="text-sm text-text-muted">Excel includes the full ranked list.</p>
+          {showFullListNote && (
+            <p id={noticeId} className="text-sm text-text-muted">
+              Excel includes the full ranked list.
+            </p>
+          )}
         </div>
       )}
       <label className="mb-4 flex max-w-sm flex-col gap-2 text-sm print:hidden">
         Search figures
-        <Input type="search" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <Input
+          type="search"
+          aria-describedby={describedBy}
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
       </label>
       {error && <p role="alert">The workbook could not be created. Try exporting again.</p>}
       <Table
