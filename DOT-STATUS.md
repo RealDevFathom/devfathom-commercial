@@ -145,7 +145,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 
 | [B28-02](#b28-02) | Historical public website source comparison | BLOCKED | low (requested) | Existing B28 owner | [Cloud task](https://chatgpt.com/c/6b24930f-5654-83ee-a205-de34eb8c4069) | Historical source mapped; 34 checksums and 319 anchors passed; require current deployment receipt. | — | — | Turn `01a2870f-524b-75dc-bb92-470174abef26` | 2026-12-18T07:50:30+05:00 |
 
-| [B24-04](#b24-04) | Wallet logo route inventory compliance | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b24a460-ae58-83ee-ac55-7ea7ff49106b) | Fresh baseline failure; no weakening gate or new exposure. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | Turn `01a28722-2de2-7031-874f-94aed19c448e` | 2026-12-18T08:11:00+05:00 |
+| [B24-04](#b24-04) | Wallet logo route inventory compliance | BLOCKED | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b24a460-ae58-83ee-ac55-7ea7ff49106b) | Needs owner decision on exact already-public logo classification; no route-only remedy. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | Turn `01a28722-2de2-7031-874f-94aed19c448e` | 2026-12-18T08:11:00+05:00 |
 
 ## Assignments
 
@@ -1178,6 +1178,8 @@ Running: [B14-03](https://chatgpt.com/c/6b248e66-b98c-83ec-9ef5-d37e1624e040), [
 
 
 ### B24-04
+
+Wallet logo contract classification requires owner authorization. Exact develop `0ce49cc1e4ca1408e268a50919cb6933f62a3278`, DEV-961 gate 8/9 (only `api/wallet/logo/[suffix]/route.ts` unclassified); normal no-session PNG fallback passed. Issuance and refresh already publish this logo URL for Google Wallet; member-session requirement would break those consumers. Existing host/lifecycle/entitlement/program/opaque class checks and tenant-owned PNG remain unchanged. No overlapping PR among 49. Require owner authorization for shared inventory owner to classify existing route PUBLIC/NO_MEMBER_SESSION, or hold. [Review](https://chatgpt.com/c/6b24a460-ae58-83ee-ac55-7ea7ff49106b). No route change or PR.
 
 Claim `B24-04:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:0ce49cc1e4ca1408e268a50919cb6933f62a3278`; Astra/xhigh for the baseline wallet logo HTTP contract, discovered by B14-03. Existing B24 #2938 is a separate enrollment test; do not edit it. Check current developed route and legitimate public-versus-member scope, current shared security gate, existing candidate/review equivalence. If product implementation can comply without changing gate or expanding access, make only scoped route/test fix; if scope conflict or contract cannot be preserved, report the smallest decision. No exploit reproduction, actual issuer, real credential or user data, config, gate waiver or shared fixture changes. No deployment.
 
