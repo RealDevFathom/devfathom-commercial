@@ -80,7 +80,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B14-02](#b14-02) | Fiscal regression independent review | DONE | max | Dot | [Cloud task](https://chatgpt.com/c/6b248e66-cd90-83ee-be47-825d99dea065) | No blocking findings; B14-03 integration and required QA pending. Original effort unchanged. | `5595a22b5977c19f64e3faa4cba4ebeeb332294a` | — | [Receipt](https://chatgpt.com/c/6b248e66-cd90-83ee-be47-825d99dea065) | 2026-12-18T06:41:29+05:00 |
 | [B14-03](#b14-03) | Fiscal regression integration gate | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248e66-b98c-83ec-9ef5-d37e1624e040) | #2936 exact-head verification. | — | — | Turn `01a286cc-5a53-73ba-94b4-74671ba6e519` | 2026-12-18T06:38:02+05:00 |
 
-| [B13-02](#b13-02) | DRAP guidance independent review | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b248f32-b13c-83ec-8c2a-73fb42a02074) | #2937 exact-head checks. | — | — | Turn `01a286cf-72fd-75a1-9301-9a3bd5675511` | 2026-12-18T06:41:29+05:00 |
+| [B13-02](#b13-02) | DRAP guidance independent review | DONE | high | Dot | [Cloud task](https://chatgpt.com/c/6b248f32-b13c-83ec-8c2a-73fb42a02074) | Pass. No blockers; pre-existing known-medicine/no-batch wording kept separate. | `0a77c8baab795d668db43834207cfcd2948864ce` | — | [Receipt](https://chatgpt.com/c/6b248f32-b13c-83ec-8c2a-73fb42a02074) | 2026-12-18T06:44:36+05:00 |
 | [B13-03](#b13-03) | DRAP signed-in synthetic browser QA | RUNNING | medium | Dot | [Cloud task](https://chatgpt.com/c/6b248f32-fcdc-83ec-b0c7-cd57b4306079) | #2937 exact-head checks. | — | — | Turn `01a286cf-8079-7001-b6a4-c47e0dc6b97c` | 2026-12-18T06:41:29+05:00 |
 | [B13-04](#b13-04) | DRAP release gate | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b248f32-de74-83ee-9cc7-191f78b5b05c) | #2937 exact-head checks. | — | — | Turn `01a286cf-79a3-7492-986a-753a375a82a7` | 2026-12-18T06:41:29+05:00 |
 
@@ -89,6 +89,8 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 
 | [B25-02](#b25-02) | Benchmark summary independent review | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b248f98-ae68-83ee-8795-3544cfc2e051) | #2939 exact-head checks. | — | — | Turn `01a286d1-0435-706b-ad63-2f86188f5511` | 2026-12-18T06:43:11+05:00 |
 | [B25-03](#b25-03) | Benchmark offline integration gate | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b248f98-729c-83ee-9700-4d0f1e86d071) | #2939 exact-head checks. | — | — | Turn `01a286d0-fe9c-73f4-85c2-d2cd7c1d2afc` | 2026-12-18T06:43:11+05:00 |
+
+| [B13-05](#b13-05) | DRAP known registration without matching batches | BLOCKED | medium | Existing B13 author after release | — | Same UI writer; wait for #2937 exact-head acceptance and disposition. | — | — | Review B13-02 | 2026-12-18T06:44:36+05:00 |
 
 ## Assignments
 
@@ -747,3 +749,8 @@ Claim `B25-02:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:d33dd19e5f7a1cc9
 ### B25-03
 
 Claim `B25-03:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:d33dd19e5f7a1cc9c0628ed9ff7d6dce7010957f` at 2026-12-18T06:42:41+05:00. GPT-6.3 Astra/high, reason: Benchmark offline integration gate. Read-only exact two-file diff and isolated evidence. Run remaining nonduplicative required exact-head integration checks for #2939, anchored to current develop. Author already passed full typecheck, 15 offline tests and 12/12 cases per config; reuse exact receipts. Independently cover missing standard QA as applicable, no browser needed. Preserve QA-12 and no billing/provider access.
+
+
+### B13-05
+
+#2937 independent review passed at 0a77c8baab795d668db43834207cfcd2948864ce. Separate pre-existing issue: registration resolves a medicine but none of the notice’s batches match; draft is NO_MATCH and the generic copy incorrectly reports no medicine carries the registration. Verified the distinction in drap-monitoring.ts and the existing generic text. After #2937 gate/landing or explicit scope resolution, let the existing author finish the narrower wording case at medium effort, without changing matching, confirmation, stock, feed, or adding an overlapping worker. Select supported existing data fields before prescribing a solution; do not claim physical stock. No authorization to edit this during running B13 work.
