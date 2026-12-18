@@ -154,7 +154,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 
 | [B24-04](#b24-04) | Wallet logo route inventory compliance | BLOCKED | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b24a460-ae58-83ee-ac55-7ea7ff49106b) | Needs owner decision on exact already-public logo classification; no route-only remedy. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | Turn `01a28722-2de2-7031-874f-94aed19c448e` | 2026-12-18T08:11:00+05:00 |
 
-| [B10-23](#b10-23) | Finance exact-head standard build | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b24ae1f-b3d4-83e8-8875-6c54c1b7a06c) | Latest #2952 source, DB and browser passed; build on this SHA only. | `60d7da76e4d2d0b839ed2f15600770174d79ccc6` | — | Turn `01a28748-3b13-7777-861c-fb2ac51920ce` | 2026-12-18T08:52:30+05:00 |
+| [B10-23](#b10-23) | Finance exact-head standard build | BLOCKED | high | Dot | [Cloud task](https://chatgpt.com/c/6b24ae1f-b3d4-83e8-8875-6c54c1b7a06c) | #2952 frozen install and compile passed; Next TypeScript heap exhaustion at standard 8 GiB. | `60d7da76e4d2d0b839ed2f15600770174d79ccc6` | — | Turn `01a28748-3b13-7777-861c-fb2ac51920ce` | 2026-12-18T08:52:30+05:00 |
 
 ## Assignments
 
@@ -1270,6 +1270,8 @@ Nine signed-in coverage checks passed at `60d7da76e4d2d0b839ed2f15600770174d79cc
 Claim `B10-22:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:60d7da76e4d2d0b839ed2f15600770174d79ccc6`. Astra/medium, same prior verifier. Only #2952 delta from `919d865c6a229b5e16123bb1752a0c8cfea54184`: 8 failure-first, 191 focused passes and strict types, lint, formatting, diff check. Earlier official 284-page build remains previous-head evidence. No repeat of unaffected tests, deployment, production or merge.
 
 ### B10-23
+
+Exact-head Finance production build failed at standard heap at `60d7da76e4d2d0b839ed2f15600770174d79ccc6`, tree `e61c6b2019b5c4d715168d738737e5a127975e67` on develop `0ce49cc1e4ca1408e268a50919cb6933f62a3278`. Frozen install and Prisma succeeded; Turbopack compiled in 44s; Next.js type-check process exited 1 after 5m32s without a TypeScript diagnostic. Three unchanged storage tracing warnings. Build's retained heap ~8,038 MB; workspace had zero OS OOM kills. No base rerun so candidate causality is unproved. Prior 284-page build is not current gate evidence. [Build receipt](https://chatgpt.com/c/6b24ae1f-b3d4-83e8-8875-6c54c1b7a06c). Keep draft unmerged and no memory override or other waiver.
 
 Claim `B10-23:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:60d7da76e4d2d0b839ed2f15600770174d79ccc6`. Astra/high exact-head standard 8 GiB production build of #2952. Prior 284-page build is previous-head only. Reuse 191 exact-head author and targeted independent results; no duplicate suites or base rerun. Known QA-12 and hosted status remain separate; do not claim merge eligible, dispatch workflows or waive. No external services or deployment.
 
