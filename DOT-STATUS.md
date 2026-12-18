@@ -97,7 +97,11 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B21-02](#b21-02) | WAHA reconnect independent review | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b24905e-a8b0-83ee-8f1e-56b1dd6cf074) | #2941 exact-head checks. | — | — | Turn `01a286d4-14fc-7258-96f6-60b189ebd755` | 2026-12-18T06:46:37+05:00 |
 | [B21-03](#b21-03) | WAHA reconnect integration gate | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b24905e-8c58-83ee-b93f-530f2d4b9044) | #2941 exact-head checks. | — | — | Turn `01a286d4-104e-77b0-8af9-01732ee8fe54` | 2026-12-18T06:46:37+05:00 |
 
-| [B12-04](#b12-04) | Preserve province field error | RUNNING | high (requested) | Existing B12 author | [Cloud task](https://chatgpt.com/c/6b248cf0-54f8-83ec-9a2f-3375324a8077) | Continuation started after original completed; explicit Astra/high submitted. API omits returned effort, confirm before accepting result; no resend/interrupt. | — | — | Turn `01a286d5-8f9f-7031-aff6-7e0f1aad8eea` | 2026-12-18T06:48:22+05:00 |
+| [B12-04](#b12-04) | Preserve province field error | VERIFY | high (requested) | Existing B12 author | [Cloud task](https://chatgpt.com/c/6b248cf0-54f8-83ec-9a2f-3375324a8077) | Draft #2942, 212 tests passed. Exact independent verification pending; continuation API did not echo model/effort. | `9d160ccf44486d8e76cf9986327988be2b899ca3` | — | [PR](https://github.com/RealDevFathom/devfathom-commercial/pull/2942) | 2026-12-18T06:54:14+05:00 |
+
+| [B12-05](#b12-05) | Province field fix independent review | CLAIMED | high | Dot | — | #2942 candidate; admission pending. | — | — | — | 2026-12-18T06:54:14+05:00 |
+| [B12-06](#b12-06) | Province field browser QA | CLAIMED | medium | Dot | — | #2942 candidate; admission pending. | — | — | — | 2026-12-18T06:54:14+05:00 |
+| [B12-07](#b12-07) | Province field integration gate | CLAIMED | high | Dot | — | #2942 candidate; admission pending. | — | — | — | 2026-12-18T06:54:14+05:00 |
 
 ## Assignments
 
@@ -803,3 +807,20 @@ READY then claimed `B12-04:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:07c
 ### B12-02 completed 2026-12-18T06:49:51+05:00
 
 Independent review found no blocker on the synthetic router test at b66c3acde8591af618cc55748c787f14b266f1ed. Four passed twice (one Asia/Karachi shuffled), no fails/skips; lint, formatting, whitespace passed. Evidence is fixed fixture history only, not complete persisted profile, audit retention or branch isolation. Memo assertions cover only two fixture response fields. Correct PR description before merge without changing tested head. Keep policy holds and B12-04 accepted turn intact. [Receipt](https://chatgpt.com/c/6b24905e-a0b0-83ee-b9f8-764ab7e9305b)
+
+
+### B12-04 returned at 2026-12-18T06:54:14+05:00
+
+Draft #2942 exact `9d160ccf44486d8e76cf9986327988be2b899ca3` verified. Three failure-first cases and 212 tests pass with no failures or skips, type/lint/format clean. No writes or permission/policy changes; #2940 untouched. The active turn had explicit Astra/high selectors but admission/readback do not expose configured effort. Preserve tested candidate without resubmission; hold merge until exact independent evidence and operator confirmation of effort if still unverifiable. No new scope.
+
+### B12-05
+
+Claim `B12-05:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:9d160ccf44486d8e76cf9986327988be2b899ca3` at 2026-12-18T06:54:14+05:00. GPT-6.3 Astra/high; reason: Province field fix independent review. Read-only scoped verification, exact #2942. Review exact #2942 two-file patch. Confirm only province response metadata is corrected without permission, message, persistence, fiscal/activation or API contract regressions, and tests are failing for the right reason. No repeat of author tests.
+
+### B12-06
+
+Claim `B12-06:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:9d160ccf44486d8e76cf9986327988be2b899ca3` at 2026-12-18T06:54:14+05:00. GPT-6.3 Astra/medium; reason: Province field browser QA. Read-only scoped verification, exact #2942. On exact #2942 head exercise one signed-in local synthetic owner reading/submitting the safe unpublished Sindh profile form. Verify refused save keeps intended field error inline and no write, with optional stale Punjab case if test fixture supports it. Author already has in-process API tests, so verify actual form only. Do not collect real IDs or exercise any live system.
+
+### B12-07
+
+Claim `B12-07:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:9d160ccf44486d8e76cf9986327988be2b899ca3` at 2026-12-18T06:54:14+05:00. GPT-6.3 Astra/high; reason: Province field integration gate. Read-only scoped verification, exact #2942. Verify exact-head required integration checks not covered by author’s 212 tests, typecheck and lint. Reuse exact-head receipts; no duplicate browser QA, and record QA-12 standard and baseline failures without waiver. No workflow dispatch; fail closed.
