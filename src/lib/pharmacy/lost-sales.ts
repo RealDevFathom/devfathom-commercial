@@ -540,73 +540,80 @@ async function settleEvent(
 
 /** Lost-sales estimate for a window, by visit, including left-behind walk-out lines. */
 export async function lostSalesSummary(db: ScopedDb, scope: BranchScope, from: Date, to: Date) {
-  const events = await db.unfulfilledDemandEvent.findMany({
-    where: {
-      organizationId: scope.organizationId,
-      branchId: scope.branchId,
-      visitId: { not: null },
-      createdAt: { gte: from, lt: to },
-    },
-    select: { visitId: true, visitType: true, outcome: true, saleId: true, estLossPkrMinor: true },
-  });
-  const visits = new Map<
-    string,
-    { visitType: LostSaleVisitType | null; losses: (number | null)[]; saleIds: Set<string> }
-  >();
-  const byOutcome = Object.fromEntries(LOST_SALE_OUTCOMES.map((outcome) => [outcome, 0])) as Record<
-    LostSaleOutcome,
-    number
-  >;
-  for (const event of events) {
-    byOutcome[event.outcome] += 1;
-    const visit = visits.get(event.visitId!) ?? {
-      visitType: event.visitType,
-      losses: [],
-      saleIds: new Set<string>(),
-    };
-    if (event.visitType === 'WALK_OUT') visit.visitType = 'WALK_OUT';
-    else if (event.visitType === 'PARTIAL' && visit.visitType !== 'WALK_OUT')
-      visit.visitType = 'PARTIAL';
-    visit.losses.push(event.estLossPkrMinor);
-    if (event.saleId) visit.saleIds.add(event.saleId);
-    visits.set(event.visitId!, visit);
-  }
-  const walkOutSaleIds = [...visits.values()]
-    .filter((visit) => visit.visitType === 'WALK_OUT')
-    .flatMap((visit) => [...visit.saleIds]);
-  const leftBehind = walkOutSaleIds.length
-    ? await db.pharmacySaleLine.groupBy({
-        by: ['saleId'],
-        where: {
-          organizationId: scope.organizationId,
-          branchId: scope.branchId,
-          saleId: { in: walkOutSaleIds },
-          sale: { status: { not: 'COMPLETED' } },
-        },
-        _sum: { grossMinor: true },
-      })
-    : [];
-  const leftBehindBySale = new Map(leftBehind.map((row) => [row.saleId, row._sum.grossMinor ?? 0]));
-  let estLossPkrMinor = 0;
-  let walkOuts = 0;
-  for (const visit of visits.values()) {
-    if (visit.visitType === 'WALK_OUT') walkOuts += 1;
-    estLossPkrMinor += visitLossMinor({
-      visitType: visit.visitType,
-      lineLossesMinor: visit.losses,
-      leftBehindInStockMinor: [...visit.saleIds].reduce(
-        (sum, saleId) => sum + (leftBehindBySale.get(saleId) ?? 0),
-        0
-      ),
-    });
+  const { outcome, inventoryRuleSnapshot } = UNCONFIRMED_COUNTER_MISS;
+  // Use one snapshot for the visits and bills. Push the window bounds into the
+  // visible read, but let an earlier walk-out claim a bill across report dates.
+  // An allocation without a visit can never qualify for either part.
+  const [summary] = await db.$queryRaw<
+    [
+      {
+        visits: bigint;
+        walkOuts: bigint;
+        outcomes: Partial<Record<LostSaleOutcome, number>> | null;
+        lineLossMinor: bigint;
+        leftBehindMinor: bigint;
+      },
+    ]
+  >`
+    WITH eligible AS NOT MATERIALIZED (
+      SELECT id, "visitId", "visitType", outcome, "estLossPkrMinor", "saleId", "createdAt"
+      FROM pharmacy_unfulfilled_demand_events
+      WHERE "organizationId" = ${scope.organizationId} AND "branchId" = ${scope.branchId}
+        AND "visitId" IS NOT NULL AND "createdAt" < ${to}::timestamp
+        AND NOT (
+          outcome = ${outcome}::"PharmacyLostSaleOutcome"
+          AND "inventoryRuleSnapshot" = ${JSON.stringify(inventoryRuleSnapshot.equals)}::jsonb
+        )
+    ), visible AS (
+      SELECT "visitId", "visitType", outcome, "estLossPkrMinor", "saleId"
+      FROM eligible WHERE "createdAt" >= ${from}::timestamp
+    ), outcome_counts AS (
+      SELECT outcome, COUNT(*) AS events FROM visible GROUP BY outcome
+    ), first_walk_out AS (
+      SELECT DISTINCT ON ("saleId") "saleId", "createdAt"
+      FROM eligible
+      WHERE "visitType" = 'WALK_OUT' AND "saleId" IS NOT NULL
+        AND EXISTS (
+          SELECT 1 FROM visible WHERE "visitType" = 'WALK_OUT' AND "saleId" IS NOT NULL
+        )
+      ORDER BY "saleId", "createdAt", id
+    ), left_behind AS (
+      SELECT SUM(l."grossMinor") AS gross
+      FROM first_walk_out w
+      JOIN pharmacy_sales s ON s.id = w."saleId"
+        AND s."organizationId" = ${scope.organizationId} AND s."branchId" = ${scope.branchId}
+      JOIN pharmacy_sale_lines l ON l."organizationId" = s."organizationId"
+        AND l."branchId" = s."branchId" AND l."saleId" = s.id
+      WHERE w."createdAt" >= ${from}::timestamp AND s.status <> 'COMPLETED'
+    )
+    SELECT COUNT(DISTINCT "visitId") AS visits,
+      COUNT(DISTINCT "visitId") FILTER (WHERE "visitType" = 'WALK_OUT') AS "walkOuts",
+      (SELECT jsonb_object_agg(outcome, events) FROM outcome_counts) AS outcomes,
+      COALESCE(SUM("estLossPkrMinor"), 0) AS "lineLossMinor",
+      COALESCE((SELECT gross FROM left_behind), 0) AS "leftBehindMinor"
+    FROM visible
+  `;
+  const byOutcome = Object.fromEntries(
+    LOST_SALE_OUTCOMES.map((key) => [key, summary.outcomes?.[key] ?? 0])
+  ) as Record<LostSaleOutcome, number>;
+  const visits = Number(summary.visits);
+  const walkOuts = Number(summary.walkOuts);
+  // Keep the existing numeric response without silently rounding a large sum.
+  const estLossPkrMinor = Number(summary.lineLossMinor + summary.leftBehindMinor);
+  if (!Number.isSafeInteger(estLossPkrMinor)) {
+    throw new RangeError('Lost-sales estimate exceeds the safe integer range.');
   }
   return {
     label: 'Estimate',
-    method: 'Counter lines grouped into visits; loss = quantity × branch price × p(outcome)',
+    method:
+      'Requests are grouped by visit, excluding automatic Unknown search misses. ' +
+      'Line loss = quantity × branch price × loss probability. ' +
+      'Each incomplete bill adds its gross once, at the first eligible walk-out linked to it ' +
+      'across all dates.',
     window: { from, to },
-    visits: visits.size,
+    visits,
     walkOuts,
-    partialVisits: visits.size - walkOuts,
+    partialVisits: visits - walkOuts,
     byOutcome,
     estLossPkrMinor,
   };
