@@ -139,7 +139,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B10-10](#b10-10) | Credit concentration independent review | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b249eea-bc88-83ec-82c8-43e3a913204f) | #2950 exact arithmetic and scope review only. | `2438aa50215ccbf58233a70663621abc59a3b59b` | — | Turn `01a2870c-d8b5-7767-a977-82774044e7a7` | 2026-12-18T07:47:30+05:00 |
 | [B22-07](#b22-07) | Voucher scope contract and forward migration review | BLOCKED | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b249c01-9e60-83ee-89d2-07f4db1d3075) | 160 baseline tests; 33 newly proposed cases red; schema/checkout and allocation decisions held. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | Turn `01a28701-7b1e-74f1-9459-77a323b865e0` | 2026-12-18T07:35:20+05:00 |
 
-| [B28-02](#b28-02) | Historical public website source comparison | RUNNING | low (requested) | Existing B28 owner | [Cloud task](https://chatgpt.com/c/6b24930f-5654-83ee-a205-de34eb8c4069) | Historical source archive found; deployed revision unverified. | — | — | Turn `01a2870f-524b-75dc-bb92-470174abef26` | 2026-12-18T07:50:30+05:00 |
+| [B28-02](#b28-02) | Historical public website source comparison | BLOCKED | low (requested) | Existing B28 owner | [Cloud task](https://chatgpt.com/c/6b24930f-5654-83ee-a205-de34eb8c4069) | Historical source mapped; 34 checksums and 319 anchors passed; require current deployment receipt. | — | — | Turn `01a2870f-524b-75dc-bb92-470174abef26` | 2026-12-18T07:50:30+05:00 |
 
 ## Assignments
 
@@ -1115,6 +1115,8 @@ Claim `B10-10:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:2438aa50215ccbf5
 
 
 ### B28-02
+
+Historical archive inspected offline. Archive SHA-256 `ffa51d4d63ff8ea5ca8a043a62e22cd0868b8617343e39de640c98b9e94cf201`; 34 embedded checksums and 319 internal anchors pass across 11 pages. Editable generator and public files exist. All six standalone labels absent; Campus, Depot and Stay have no historical offering/destination, and Studio has two old agency routes. Require latest successful Azure deployment ID/date, source revision or artifact hash and deployed output directory. Preserve historical archive as reference only; do not deploy, change DNS or infer the 404 cause. [Receipt](https://chatgpt.com/c/6b24930f-5654-83ee-a205-de34eb8c4069).
 
 Claim `B28-02:20261218:website-v1.0:file-000000005e4082088eb5910b61fd26ec`. Astra/low for read-only source comparison, existing completed B28 owner. [September delivery](https://chatgpt.com/c/6a916348-6d9c-83e8-adb3-2f949f767fd0?messageId=81fc3e8e-672c-42e7-adb3-3623083dff77) and native archive metadata agree. Original archive does not establish current deployment. A bounded external public fetch reported branded HTTP 404 on apex, www and Azure public site; independent web tool found URLs inaccessible and could not confirm status. No production diagnosis, authenticated probe, DNS change, new site, publication or file changes. Compare archive offline if present on approved Cloud, identify deployable entry files and approved naming surface; keep actual source and public changes held until authoritative receipt.
 
