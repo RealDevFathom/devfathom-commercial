@@ -136,9 +136,9 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B10-07](#b10-07) | Purchasing period reconciliation | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b249c01-e740-83e8-8507-d6694c10007a) | Checked for tracker overlap; reconcile exact code before writing. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | Turn `01a28701-863e-73b7-8f8b-36df825e8161` | 2026-12-18T07:35:20+05:00 |
 | [B10-08](#b10-08) | Customer credit reporting reconciliation | VERIFY | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b249c01-f644-83ee-b3ad-c35d9b242041) | [Draft #2950](https://github.com/RealDevFathom/devfathom-commercial/pull/2950); 346 tests, 18 failure-first, 49 new; unmounted. | `2438aa50215ccbf58233a70663621abc59a3b59b` | — | Turn `01a28701-955f-71dc-884b-f1c9fac018cf` | 2026-12-18T07:35:20+05:00 |
 | [B10-10](#b10-10) | Credit concentration independent review | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b249eea-bc88-83ec-82c8-43e3a913204f) | #2950 exact arithmetic and scope review only. | `2438aa50215ccbf58233a70663621abc59a3b59b` | — | Turn `01a2870c-d8b5-7767-a977-82774044e7a7` | 2026-12-18T07:47:30+05:00 |
-| [B22-07](#b22-07) | Voucher scope contract and forward migration review | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b249c01-9e60-83ee-89d2-07f4db1d3075) | Checked for tracker overlap; reconcile exact code before writing. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | Turn `01a28701-7b1e-74f1-9459-77a323b865e0` | 2026-12-18T07:35:20+05:00 |
+| [B22-07](#b22-07) | Voucher scope contract and forward migration review | BLOCKED | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b249c01-9e60-83ee-89d2-07f4db1d3075) | 160 baseline tests; 33 newly proposed cases red; schema/checkout and allocation decisions held. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | Turn `01a28701-7b1e-74f1-9459-77a323b865e0` | 2026-12-18T07:35:20+05:00 |
 
-| [B28-02](#b28-02) | Historical public website source comparison | CLAIMED | low (requested) | Existing B28 owner | [Cloud task](https://chatgpt.com/c/6b24930f-5654-83ee-a205-de34eb8c4069) | Historical source archive found; deployed revision unverified. | — | — | — | 2026-12-18T07:50:30+05:00 |
+| [B28-02](#b28-02) | Historical public website source comparison | RUNNING | low (requested) | Existing B28 owner | [Cloud task](https://chatgpt.com/c/6b24930f-5654-83ee-a205-de34eb8c4069) | Historical source archive found; deployed revision unverified. | — | — | Turn `01a2870f-524b-75dc-bb92-470174abef26` | 2026-12-18T07:50:30+05:00 |
 
 ## Assignments
 
@@ -1074,6 +1074,8 @@ Claim `B10-08:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:0ce49cc1e4ca1408
 
 
 ### B22-07
+
+Scratch complete: 160 existing passes, six scratch controls pass and 33 proposed five-mode cases fail as expected. Extend existing rule in place, preserve legacy NON_DRUG and zero uses for ineligible baskets. No equivalent surfaced among 47 open PRs. C01 written schema and checkout release required; #2392 advanced to `77bbb0043fa73ee46fa0026357f10b4f0668237c`. Need positive multi-line allocation/use accounting and whether devices/alternative products belong to medicine classification. No product changes, new schema or sends. [Evidence](https://chatgpt.com/c/6b249c01-9e60-83ee-89d2-07f4db1d3075).
 
 Claim `B22-07:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:0ce49cc1e4ca1408e268a50919cb6933f62a3278`; GPT-6.3 Astra/xhigh, for exact finance or eligibility correctness. Scratch-only for #2136, read-only on develop. Inspect current voucher-scope, historical constraint pharmacy_vouchers_non_drug_only, existing discount and preview evidence and C01 ownership. Draft one forward-compatible specification and failing synthetic scope cases for five approved modes, existing NON_DRUG preserved, product ID membership in a trusted catalogue, skip/no use for zero qualifying lines. No duplicate evaluator, production code, migration, checkout, audit, UI, schema or shared messaging write, no real sends, no overlap with #2943 preview. Document exact slots blocked on schema/C01 and the one existing rule to extend. Do not open PR or push.
 
