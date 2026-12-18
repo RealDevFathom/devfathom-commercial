@@ -87,7 +87,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B24-02](#b24-02) | Wallet tenant-isolation independent review | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b248f7f-374c-83ec-b3f2-6bf445fd6051) | #2938 exact-head checks. | — | — | Turn `01a286d0-a518-7405-8bc4-06c4d81995c2` | 2026-12-18T06:43:11+05:00 |
 | [B24-03](#b24-03) | Wallet regression integration gate | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b248f7e-a954-83e8-a097-56e06eb9306f) | #2938 exact-head checks. | — | — | Turn `01a286d0-9d39-704b-812e-1c5447eb7e1f` | 2026-12-18T06:43:11+05:00 |
 
-| [B25-02](#b25-02) | Benchmark summary independent review | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b248f98-ae68-83ee-8795-3544cfc2e051) | #2939 exact-head checks. | — | — | Turn `01a286d1-0435-706b-ad63-2f86188f5511` | 2026-12-18T06:43:11+05:00 |
+| [B25-02](#b25-02) | Benchmark summary independent review | DONE | high | Dot | [Cloud task](https://chatgpt.com/c/6b248f98-ae68-83ee-8795-3544cfc2e051) | Pass, no blockers. B25-03 integration still required; live stays held. | `d33dd19e5f7a1cc9c0628ed9ff7d6dce7010957f` | — | [Receipt](https://chatgpt.com/c/6b248f98-ae68-83ee-8795-3544cfc2e051) | 2026-12-18T06:45:14+05:00 |
 | [B25-03](#b25-03) | Benchmark offline integration gate | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b248f98-729c-83ee-9700-4d0f1e86d071) | #2939 exact-head checks. | — | — | Turn `01a286d0-fe9c-73f4-85c2-d2cd7c1d2afc` | 2026-12-18T06:43:11+05:00 |
 
 | [B13-05](#b13-05) | DRAP known registration without matching batches | BLOCKED | medium | Existing B13 author after release | — | Same UI writer; wait for #2937 exact-head acceptance and disposition. | — | — | Review B13-02 | 2026-12-18T06:44:36+05:00 |
@@ -754,3 +754,8 @@ Claim `B25-03:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:d33dd19e5f7a1cc9
 ### B13-05
 
 #2937 independent review passed at 0a77c8baab795d668db43834207cfcd2948864ce. Separate pre-existing issue: registration resolves a medicine but none of the notice’s batches match; draft is NO_MATCH and the generic copy incorrectly reports no medicine carries the registration. Verified the distinction in drap-monitoring.ts and the existing generic text. After #2937 gate/landing or explicit scope resolution, let the existing author finish the narrower wording case at medium effort, without changing matching, confirmation, stock, feed, or adding an overlapping worker. Select supported existing data fields before prescribing a solution; do not claim physical stock. No authorization to edit this during running B13 work.
+
+
+### B25-02 completed 2026-12-18T06:45:14+05:00
+
+Independent review passed at `d33dd19e5f7a1cc9c0628ed9ff7d6dce7010957f`. Known zero versus unknown cost, missing final answerer model attribution and mismatch case reporting preserved; no changes to paid path, defaults, prompts or budget. Distinct pre-existing limitation: a blank intermediate answerer can disqualify success without appearing in the final-answerer gap flag. Record as a separate candidate only after exact-head verification/author release, with no duplicate writer. $100 ceiling remains, no paid calls. [Receipt](https://chatgpt.com/c/6b248f98-ae68-83ee-8795-3544cfc2e051)
