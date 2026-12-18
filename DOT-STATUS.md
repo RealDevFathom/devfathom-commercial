@@ -10,7 +10,7 @@ Dot alone maintains `DOT-STATUS.md` at the repository root on `coordination/dot-
 
 ## Dispatch
 
-**Every Cloud task and turn requires `gpt-6.3-astra`.** Set the register effort explicitly for the listed work. Log actual model and effort for each role. Hold if either cannot be verified. Increase effort for higher-risk follow-ups per Dot’s instructions. Use `max` for exclusive merges. Never use a lower setting to bypass a limit.
+**Every Cloud task and turn requires `gpt-6.3-astra`.** As of the December 18 in-place update, keep every accepted turn, owner and effort intact. For new/subsequent turns only: low for evidence/copy, medium default for bounded fixes and routine QA, high for complex implementation, independent review and merge-readiness, xhigh for money/access/tenant/migration or unresolved high, max only after documented xhigh with an explicit exit criterion. Log the reason. Planning shares are not targets.
 
 1. Start [A01](#a01), [A02](#a02) and [A03](#a03) concurrently if each gap still exists, no other task owns it and resources are isolated. They can run beside [C01](#c01) on immutable inputs. Limit concurrency to distinct runnable work, available capacity and 200 tasks. Keep heavy tests on separate machines. No extra workers for completed comparisons.
 2. Fill slots as individual prerequisites clear. Examples include B09 for a masked Windows export fixture, B28 for approved website naming, and A04 for specific CTO edits. All three can proceed independently of C01 if their files remain separate. These examples do not authorize dispatch by themselves.
@@ -65,7 +65,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B27](#b27) | Hotel salvage | BLOCKED | xhigh | Dot | — | Await scope and migration plan | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B28](#b28) | Vertical names | BLOCKED | medium | Dot | — | Await website naming | — | — | — | 2026-12-16T16:03:58+05:00 |
 
-| [B13-01](#b13-01) | DRAP missing-registration guidance | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b248c36-59a0-83e8-879d-1315378b1076) | Cloud turn verified in progress. | — | — | Turn `01a286c3-cbd5-743d-8c06-06c38cb3a1c6` | 2026-12-18T06:32:58+05:00 |
+| [B13-01](#b13-01) | DRAP missing-registration guidance | VERIFY | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b248c36-59a0-83e8-879d-1315378b1076) | Draft #2937 with 73 focused passes and 16 synthetic browser settings; exact-head checks pending. Original effort intact. | `0a77c8baab795d668db43834207cfcd2948864ce` | — | [PR](https://github.com/RealDevFathom/devfathom-commercial/pull/2937) | 2026-12-18T06:40:58+05:00 |
 | [A02-01](#a02-01) | Medicines startup import | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248c36-86c8-83e8-b260-565e6f73706c) | Cloud turn verified in progress. | — | — | Turn `01a286c3-e93c-75a5-b523-626b73399019` | 2026-12-18T06:32:58+05:00 |
 | [A01-01](#a01-01) | Typecheck non-Projects hotspot | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b248c36-6ee8-83e8-8803-540de2d04051) | Cloud turn verified in progress. | — | — | Turn `01a286c3-d3e2-7028-936f-6494119f4c57` | 2026-12-18T06:32:58+05:00 |
 | [A03-01](#a03-01) | Actions pins isolated QA | DONE | high | Dot | [Cloud task](https://chatgpt.com/c/6b248c36-7538-83ee-99eb-d09d8a4d3063) | 59 isolated contract checks passed; no pin runtime evidence or merge. | `4bc6787cf2c441d8135a6cce959224c8034c0918` | — | [Receipt](https://chatgpt.com/c/6b248c36-7538-83ee-99eb-d09d8a4d3063) | 2026-12-18T06:34:39+05:00 |
@@ -79,6 +79,10 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 
 | [B14-02](#b14-02) | Fiscal regression independent review | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248e66-cd90-83ee-be47-825d99dea065) | #2936 exact-head verification. | — | — | Turn `01a286cc-5531-7592-a82f-61672ed1ad5c` | 2026-12-18T06:38:02+05:00 |
 | [B14-03](#b14-03) | Fiscal regression integration gate | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248e66-b98c-83ec-9ef5-d37e1624e040) | #2936 exact-head verification. | — | — | Turn `01a286cc-5a53-73ba-94b4-74671ba6e519` | 2026-12-18T06:38:02+05:00 |
+
+| [B13-02](#b13-02) | DRAP guidance independent review | CLAIMED | high | Dot | — | Exact #2937 head; admission pending. | — | — | — | 2026-12-18T06:40:58+05:00 |
+| [B13-03](#b13-03) | DRAP signed-in synthetic browser QA | CLAIMED | medium | Dot | — | Exact #2937 head; admission pending. | — | — | — | 2026-12-18T06:40:58+05:00 |
+| [B13-04](#b13-04) | DRAP release gate | CLAIMED | high | Dot | — | Exact #2937 head; admission pending. | — | — | — | 2026-12-18T06:40:58+05:00 |
 
 ## Assignments
 
@@ -694,3 +698,20 @@ Claim `B14-02:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:5595a22b5977c19f
 ### B14-03
 
 Claim `B14-03:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:5595a22b5977c19f64e3faa4cba4ebeeb332294a` at 2026-12-18T06:37:36+05:00. GPT-6.3 Astra/max. Read-only exact PR delta and isolated results. Run isolated exact-head merge-readiness checks for #2936 against exact current develop. Author already ran 67 focused checks twice; run only additional required gates or independently confirm their exact-head receipts, prioritizing standard suite/QA-12 constraints. Use synthetic restricted PostgreSQL; no live or paid calls. State any baseline failures exactly and do not waive or edit QA-12 or historical SQL. No browser necessary for test-only PR, note why. Return result and eligibility without merging.
+
+
+### In-place effort update 2026-12-18T06:40:58+05:00
+
+Latest DOT-IMPLEMENT.md verified. No running or queued turn modified. Existing ten-minute reporting, claims, completions, Counter and Warehouse reservations and approval gates retained. New B13 validation claims use the dynamic policy. Draft #2937 verified against develop at `0a77c8baab795d668db43834207cfcd2948864ce`, only the review component and its test changed. Author PR reports failing-first fix and 73 passes plus 16 synthetic browser settings; signed-in acceptance not established.
+
+### B13-02
+
+Claim `B13-02:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:0a77c8baab795d668db43834207cfcd2948864ce` at 2026-12-18T06:40:58+05:00. GPT-6.3 Astra/high; reason: DRAP guidance independent review. Read-only independent validation. Independent source review of the #2937 two-file diff. Check missing-vs-present registration, exact batch retention, manual review directions/permission state, accessibility, no automatic recall, no feed/inventory/lookup changes, and no stock or official claims. Reuse author tests and mocked browser, do not rerun them. Exact-head verdict only.
+
+### B13-03
+
+Claim `B13-03:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:0a77c8baab795d668db43834207cfcd2948864ce` at 2026-12-18T06:40:58+05:00. GPT-6.3 Astra/medium; reason: DRAP signed-in synthetic browser QA. Read-only independent validation. Verify the exact #2937 head in signed-in synthetic browser at the actual Inventory/Recall review entry point using disposable test tenant. Author already passed 16 fixture renders with mocked session/queue. Do NOT rerun the viewport matrix. Check one authorized review and one ordinary denied user using existing credentials-free synthetic fixture; see distinct missing and unmatched statuses, exact batches and no inventory/feed writes. Do not use live DRAP and do not change fixtures in the PR. If route wiring cannot be safely proven, report precisely. This does not substitute operator acceptance.
+
+### B13-04
+
+Claim `B13-04:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:0a77c8baab795d668db43834207cfcd2948864ce` at 2026-12-18T06:40:58+05:00. GPT-6.3 Astra/high; reason: DRAP release gate. Read-only independent validation. Run only missing required integration checks for #2937 current develop/exact SHA (author 73 focused, fixture views, lint and formatting passed; independent signed-in browser scheduled separately). Verify full required baseline QA, TypeScript/build and applicable checks without duplicate focused/browser matrix. Record QA-12 and any base failure exactly; preserve historical migration and do not waive checks. No workflow triggers.
