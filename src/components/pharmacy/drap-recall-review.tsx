@@ -23,6 +23,10 @@ const MATCH_LABEL = {
   NO_MATCH: { label: 'No catalog match', tone: 'neutral' },
 } as const;
 
+function matchingSkipped(item: QueueItem) {
+  return item.matchStatus === 'NO_MATCH' && !item.alert.registrationNumber.trim();
+}
+
 const day = (value: Date | string | null, timeZone: string) => {
   if (!value) return '—';
   const date = new Date(value);
@@ -46,7 +50,9 @@ function AlertEvidence({ item }: { item: QueueItem }) {
       </div>
       <div>
         <dt className="font-mono text-xs uppercase text-text-muted">DRAP registration no.</dt>
-        <dd className="tabular-nums">{alert.registrationNumber || 'Not named in the alert'}</dd>
+        <dd className="tabular-nums">
+          {alert.registrationNumber.trim() || 'Not named in the alert'}
+        </dd>
       </div>
       <div>
         <dt className="font-mono text-xs uppercase text-text-muted">Batch numbers</dt>
@@ -97,6 +103,14 @@ function AlertEvidence({ item }: { item: QueueItem }) {
 }
 
 function MatchSummary({ item }: { item: QueueItem }) {
+  if (matchingSkipped(item))
+    return (
+      <p className="text-sm text-text-muted">
+        This alert has no DRAP registration number, so automatic matching was skipped. Check the
+        product and batch manually against the DRAP notice and your stock. If you find affected
+        stock, issue a manual recall from Inventory.
+      </p>
+    );
   if (item.matchStatus === 'MATCHED' && item.medicine) {
     const units = item.batches.reduce((sum, batch) => sum + batch.availableUnits, 0);
     return (
@@ -169,7 +183,11 @@ function PendingAlert({
     <li className="space-y-4 py-5 first:pt-0 last:pb-0">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-medium">{item.alert.productName ?? item.sourceReference}</h3>
-        <StatusPill status={item.matchStatus} tone={match.tone} label={match.label} />
+        <StatusPill
+          status={item.matchStatus}
+          tone={match.tone}
+          label={matchingSkipped(item) ? 'Matching skipped' : match.label}
+        />
       </div>
       <AlertEvidence item={item} />
       <MatchSummary item={item} />
@@ -300,8 +318,8 @@ export function DrapRecallReviewView({
     <div className="min-w-0 space-y-6">
       <SectionCard title="Alerts waiting for review" titleLevel={2}>
         <p className="mb-4 text-sm text-text-muted">
-          Each alert is parsed from DRAP&apos;s recall pages and matched by registration and batch
-          number. Nothing is recalled or quarantined until you confirm it here.
+          Automatic matching requires a DRAP registration number and uses any batch numbers in the
+          alert. Nothing is recalled or quarantined until you confirm it here.
         </p>
         {mutationError ? (
           <p className="mb-4 text-sm text-destructive" role="alert">
