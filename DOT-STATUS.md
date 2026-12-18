@@ -106,8 +106,10 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [A06-01](#a06-01) | Sandbox campaign delivery safeguards | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b24930f-8304-83ee-b0fd-7b9635155071) | Owner-approved scoped step. | — | — | Turn `01a286de-9078-7324-91ac-5c11436c1032` | 2026-12-18T06:58:07+05:00 |
 | [B11-01](#b11-01) | Pharmacy-owned domain setup | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b24930f-8c00-83e8-b58c-401498a9405f) | Owner-approved scoped step. | — | — | Turn `01a286de-9374-7735-a062-61ee2bbc34fc` | 2026-12-18T06:58:07+05:00 |
 | [B11-02](#b11-02) | Disabled COD storefront slice | VERIFY | medium | Dot | [Cloud task](https://chatgpt.com/c/6b24930f-4d94-83ee-bca2-ccebbc7fa07b) | [Draft #2944](https://github.com/RealDevFathom/devfathom-commercial/pull/2944); 220 tests and 80 offline Chromium cases passed. No public route. | `7715ae9cc9d42f82344a31ceafbb0cf899af39f9` | — | Turn `01a286de-9574-753c-88e3-9d12769b146b` | 2026-12-18T06:58:07+05:00 |
-| [B11-03](#b11-03) | Disabled COD storefront independent review | CLAIMED | high | Dot | — | #2944 exact-head review, no repeated author checks. | `7715ae9cc9d42f82344a31ceafbb0cf899af39f9` | — | — | 2026-12-18T07:08:30+05:00 |
-| [B22-01](#b22-01) | Thermal voucher proof for existing issued scope | RUNNING | medium | Dot | [Cloud task](https://chatgpt.com/c/6b24930f-6ec4-83ee-b05a-07c9fc8d6048) | Owner-approved scoped step. | — | — | Turn `01a286de-a129-7681-b8ea-b70cff084c1f` | 2026-12-18T06:58:07+05:00 |
+| [B11-03](#b11-03) | Disabled COD storefront independent review | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b2495cb-5000-83e8-866f-e8a1ecb7d044) | #2944 exact-head review. | `7715ae9cc9d42f82344a31ceafbb0cf899af39f9` | — | Turn `01a286e9-39e2-70d4-bbaa-fb49e75f63ea` | 2026-12-18T07:09:20+05:00 |
+| [B22-01](#b22-01) | Thermal voucher proof for existing issued scope | VERIFY | medium | Dot | [Cloud task](https://chatgpt.com/c/6b24930f-6ec4-83ee-b05a-07c9fc8d6048) | [Draft #2943](https://github.com/RealDevFathom/devfathom-commercial/pull/2943); 119 tests and 16 offline Chromium cases passed; print and audit remain blocked. | `04b8944d8e8ef8a71990ef1a93344ef3f223da45` | — | Turn `01a286de-a129-7681-b8ea-b70cff084c1f` | 2026-12-18T06:58:07+05:00 |
+| [B22-02](#b22-02) | Voucher preview independent review | CLAIMED | high | Dot | — | #2943 exact-head verification. | `04b8944d8e8ef8a71990ef1a93344ef3f223da45` | — | — | 2026-12-18T07:09:20+05:00 |
+| [B22-03](#b22-03) | Signed-in voucher route browser QA | CLAIMED | medium | Dot | — | #2943 exact-head verification. | `04b8944d8e8ef8a71990ef1a93344ef3f223da45` | — | — | 2026-12-18T07:09:20+05:00 |
 | [B28-01](#b28-01) | Locate public product copy and map six labels | BLOCKED | low | Dot | [Cloud task](https://chatgpt.com/c/6b24930f-5654-83ee-a205-de34eb8c4069) | Source access blocked; commercial root redirects and the separate Site has no attached custom domain. | — | — | Turn `01a286de-8728-7365-a986-46fb0cb364e0` | 2026-12-18T06:58:07+05:00 |
 
 ## Assignments
@@ -886,3 +888,13 @@ Running: [A01-01](https://chatgpt.com/c/6b248c36-6ee8-83e8-8803-540de2d04051), [
 ### B11-03
 
 Claim `B11-03:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:7715ae9cc9d42f82344a31ceafbb0cf899af39f9`. Astra/high for independent exact-head code review; no code changes or repeated QA. Check price semantics and dormant entry path, restrictions and copy against approved scope. Integration readiness remains held on common QA gates.
+
+
+### B22-02
+
+Claim `B22-02:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:04b8944d8e8ef8a71990ef1a93344ef3f223da45`. Astra/high for voucher preview independent review; read-only exact-head #2943. No repeat of 119 focused tests or the offline component browser matrix. No existing task changes.
+
+
+### B22-03
+
+Claim `B22-03:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:04b8944d8e8ef8a71990ef1a93344ef3f223da45`. Astra/medium for signed-in voucher route browser qa; read-only exact-head #2943. No repeat of 119 focused tests or the offline component browser matrix. No existing task changes.
