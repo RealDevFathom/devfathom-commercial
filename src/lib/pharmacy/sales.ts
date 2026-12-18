@@ -904,6 +904,16 @@ async function addSaleLineWithAllocation(
           id: input.saleId,
           unit: input.saleUnit,
           unitsPerSaleUnit: input.canonicalUnitsPerSaleUnit,
+          // Offline replay carries the signed sale time and must keep its original lot.
+          allowPackRebalance:
+            saleUnitAt === undefined &&
+            input.saleUnit === 'PACK' &&
+            medicine.otc &&
+            !medicine.rx &&
+            !medicine.restricted &&
+            !medicine.controlled &&
+            !medicine.highAlert &&
+            !medicine.lasa,
         },
     at: new Date(),
     idempotencyKeyPrefix: `sale:${input.idempotencyKey}`,

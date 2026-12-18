@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   MIS_SIZED_LOT_REASON,
+  fitCounterPackAllocation,
   saleLineLotFits,
   saleLineServableUnits,
   saleLineSizeIsToday,
@@ -237,5 +238,78 @@ describe('T3e review 3: a sale queued offline before the check is set aside, nev
           'This sale took stock from a batch received at the wrong pack size, so the server cannot book it. Ask a manager to review the receipt and cash.',
       }),
     ]);
+  });
+});
+
+describe('counter PACK allocation across lots', () => {
+  const take = (inventoryLotId: string, units: number) => ({
+    inventoryLotId,
+    stockLocationId: 'shelf',
+    units,
+  });
+  const stock = (sealedPacks: number, looseUnits: number) => ({
+    packLevelId: 'strip',
+    unitsPerPack: 10,
+    wholePackOnly: false,
+    availableUnits: sealedPacks * 10 + looseUnits,
+    sealedPacks,
+    looseUnits,
+  });
+  function fit(parts: ReturnType<typeof take>[], rows: Record<string, ReturnType<typeof stock>>) {
+    const before = parts.map((part) => ({ ...part }));
+    const result = fitCounterPackAllocation(parts, 'strip', 10, (row) => rows[row.inventoryLotId]);
+    expect(parts).toEqual(before);
+    return result;
+  }
+
+  it('leaves loose units in both earlier lots when the last lot must give a full pack', () => {
+    const plan = [take('a', 14), take('b', 13), take('c', 3)];
+    const rows = { a: stock(1, 4), b: stock(1, 3), c: stock(1, 0) };
+    expect(fit(plan, rows)).toEqual([take('a', 10), take('b', 10), take('c', 10)]);
+  });
+
+  it('leaves loose units in the latest possible lot even if it holds ten loose tablets', () => {
+    const plan = [take('a', 5), take('b', 10), take('c', 5)];
+    const rows = { a: stock(0, 5), b: stock(0, 10), c: stock(1, 0) };
+    expect(fit(plan, rows)).toEqual([take('a', 5), take('b', 5), take('c', 10)]);
+  });
+
+  it('drops an emptied middle allocation without changing the recommended lot', () => {
+    const plan = [take('a', 10), take('b', 4), take('c', 6)];
+    const rows = { a: stock(1, 0), b: stock(0, 4), c: stock(1, 0) };
+    expect(fit(plan, rows)).toEqual([take('a', 10), take('c', 10)]);
+  });
+
+  it('preserves feasible splits with mixed or entirely loose stock', () => {
+    const plan = [take('a', 13), take('b', 7)];
+    expect(fit(plan, { a: stock(1, 3), b: stock(1, 7) })).toEqual(plan);
+    expect(fit(plan, { a: stock(0, 13), b: stock(0, 7) })).toEqual(plan);
+  });
+
+  it.each([
+    { guard: 'different pack size', b: { ...stock(2, 0), unitsPerPack: 5, availableUnits: 10 } },
+    { guard: 'different pack level', b: { ...stock(1, 0), packLevelId: 'box' } },
+    { guard: 'whole packs only', b: { ...stock(1, 0), wholePackOnly: true } },
+    { guard: 'insufficient free units', b: { ...stock(1, 0), availableUnits: 8 } },
+    { guard: 'held stock despite enough free units', b: { ...stock(2, 0), availableUnits: 12 } },
+    { guard: 'inconsistent physical balance', b: { ...stock(0, 0), availableUnits: 10 } },
+  ])('leaves the plan for the ledger to check with $guard', ({ b }) => {
+    const plan = [take('a', 13), take('b', 7)];
+    expect(fit(plan, { a: stock(1, 3), b })).toEqual(plan);
+  });
+
+  it('requires complete, unreserved balances and a whole number of packs', () => {
+    const plan = [take('a', 13), take('b', 7)];
+    const b = stock(1, 0);
+    expect(fit(plan, { b })).toEqual(plan);
+    expect(fit(plan, { a: stock(1, 4), b })).toEqual(plan);
+    expect(fit(plan, { a: { ...stock(1, 5), availableUnits: 13 }, b })).toEqual(plan);
+    const partial = [take('a', 13), take('b', 8)];
+    expect(fit(partial, { a: stock(1, 3), b })).toEqual(partial);
+  });
+
+  it('never skips the first lot to satisfy a pack request', () => {
+    const plan = [take('a', 5), take('b', 5)];
+    expect(fit(plan, { a: stock(0, 5), b: stock(1, 0) })).toEqual(plan);
   });
 });

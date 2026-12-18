@@ -23,6 +23,7 @@ import { recallForIncomingBatch, holdReceivedDrapUnits } from './drap-recall-sto
 import { lockReceiptRecallScope } from './drap-recall-lock';
 import { lockStockBalances, lockStockRowsFrom } from './stock-lock-order';
 import { counterSetAsidesInForce } from './offline-cash-selling';
+import { counterStockReservationReader } from './counter-stock-holds';
 import { countableDosageForm } from './countable-dosage-form';
 
 import {
@@ -44,6 +45,7 @@ import type {
 import { reconcileQuarantineHolds, recordQuarantineHold } from './quarantine-holds';
 import {
   MIS_SIZED_LOT_REASON,
+  fitCounterPackAllocation,
   saleLineLotFits,
   saleLineServableUnits,
   type SaleLineLotFit,
@@ -184,11 +186,11 @@ async function loadCandidates(
   medicineId: string,
   lock: boolean,
   counterHolds: boolean,
-  readCounterPackPolicy = false
+  isCounterSale = false
 ): Promise<CandidateRow[]> {
   // One catalogue lookup for the medicine in the post-lock snapshot. Inventory
   // previews and operations that cannot open counter packs need no catalogue read.
-  const packPolicy = readCounterPackPolicy
+  const packPolicy = isCounterSale
     ? Prisma.sql`,
     (SELECT "wholePackOnly" FROM pharmacy_medicines WHERE id = ${medicineId}
       AND "organizationId" = ${scope.organizationId}) AS "wholePackOnly",
@@ -227,12 +229,18 @@ async function loadCandidates(
   // in-class key order (stock-lock-order.ts), not FEFO order, so a void, a
   // reversal or a goods-in correction locking the same rows cannot invert it.
   if (!lock) return db.$queryRaw<CandidateRow[]>(query);
+  // Restock reservations require branch scope. Validate before locking and bind
+  // only the fresh availability read, including both reservation subqueries.
+  const readReservations = isCounterSale
+    ? await counterStockReservationReader(db, scope.branchId)
+    : null;
   // Lock first, then read availability in a SEPARATE statement. Under READ
   // COMMITTED a locking SELECT that waits keeps its original statement
   // snapshot for the claim/reservation subqueries, so a supplier claim that
   // committed while we waited would be invisible and its units sellable.
-  // The second statement takes a fresh snapshot after every lock is held.
+  // The availability read takes a fresh snapshot after every lock is held.
   await lockSaleCandidates(db, scope, [medicineId]);
+  if (readReservations) return readReservations<CandidateRow>(query);
   return db.$queryRaw<CandidateRow[]>(query);
 }
 
@@ -609,7 +617,12 @@ export async function reverseMovements(
 
 export type AllocateForSaleInput = {
   /** Populated by the sale writer after checking the stored conversion. */
-  counterSale?: { id: string; unit: 'UNIT' | 'STRIP' | 'PACK'; unitsPerSaleUnit: number };
+  counterSale?: {
+    id: string;
+    unit: 'UNIT' | 'STRIP' | 'PACK';
+    unitsPerSaleUnit: number;
+    allowPackRebalance?: boolean;
+  };
   medicineId: string;
   /** A shelf scan constrains the result; it never grants a FEFO override. */
   expectedInventoryLotId?: string;
@@ -948,6 +961,22 @@ export async function allocateForSale(
   )
     throw new PharmacyInventoryError('LABEL_LOT_MISMATCH');
 
+  const allocations =
+    input.counterSale?.allowPackRebalance &&
+    input.counterSale.unit === 'PACK' &&
+    input.packLevelId &&
+    !input.override &&
+    !input.expectedInventoryLotId &&
+    !input.emergency &&
+    sized.wholePacks.size === 0
+      ? fitCounterPackAllocation(
+          plan.allocations,
+          input.packLevelId,
+          input.counterSale.unitsPerSaleUnit,
+          (part) => byBucket.get(`${part.inventoryLotId}:${part.stockLocationId}`)
+        )
+      : plan.allocations;
+
   let overrideId: string | null = null;
   if (plan.override) {
     const override = await db.pharmacyAllocationOverride.create({
@@ -965,7 +994,7 @@ export async function allocateForSale(
   }
 
   return {
-    allocations: plan.allocations,
+    allocations,
     recommendedLotId: plan.recommendedLotId,
     blocked: plan.blocked,
     overrideId,
@@ -974,7 +1003,7 @@ export async function allocateForSale(
       db,
       scope,
       input,
-      plan.allocations,
+      allocations,
       byBucket,
       overrideId,
       sized.wholePacks

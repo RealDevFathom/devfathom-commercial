@@ -523,11 +523,11 @@ describeIfDatabase('DEV-1049 counter pack opening', () => {
         orderBy: { id: 'asc' },
       })
     );
-  const balance = (item: StockedItem) =>
+  const balance = (item: StockedItem, lotIndex = 0) =>
     withTenantDb(ids.org, (db) =>
       db.pharmacyStockBalance.findFirstOrThrow({
         where: {
-          inventoryLotId: item.lots[0]!,
+          inventoryLotId: item.lots[lotIndex]!,
           stockLocationId: locationId,
           disposition: 'AVAILABLE',
         },
@@ -742,6 +742,286 @@ describeIfDatabase('DEV-1049 counter pack opening', () => {
       (await history(item)).filter((m) => m.reason === 'Counter pack opening reversed')
     ).toHaveLength(0);
   });
+  it.each([
+    { action: 'add', lotB: 10, takeA: 10, takeB: 10 },
+    { action: 'increase', lotB: 10, takeA: 10, takeB: 10 },
+    { action: 'add', lotB: 5, takeA: 15, takeB: 5 },
+    { action: 'add', lotB: 15, takeA: 15, takeB: 5 },
+  ])(
+    'two PACKs by $action from A15 and B$lotB take $takeA and $takeB without opening stock',
+    async ({ action, lotB, takeA, takeB }) => {
+      const item = await stockedItem(
+        'Mixed pack arrangement',
+        [
+          { expiresAt: '2031-01-01', units: 15, mrp: 2000 },
+          { expiresAt: '2032-01-01', units: lotB, mrp: 2000 },
+        ],
+        { openedUnits: 0 }
+      );
+      const [a, b] = item.lots;
+      const { searchCounterCatalog } = await import('@/lib/pharmacy/counter');
+      const preview = await withTenantDb(ids.org, async (db) => {
+        const medicine = await db.medicine.findFirstOrThrow({
+          where: { id: item.medicineId },
+          select: { productName: true },
+        });
+        const result = await searchCounterCatalog(
+          db,
+          { organizationId: ids.org, branchId: ids.branch },
+          { query: medicine.productName }
+        );
+        return result.rows.find((row) => row.medicineId === item.medicineId);
+      });
+      expect(preview).toMatchObject({ recommendedLotId: a, onHandUnits: 15 + lotB });
+      expect(preview?.saleableUnits.find((unit) => unit.kind === 'PACK')).toMatchObject({
+        canonicalUnitsPerSaleUnit: 10,
+        wholeUnits: Math.floor((15 + lotB) / 10),
+        unitPriceMinor: 2000,
+      });
+
+      const pack = (id: string, quantity: number) => ({
+        ...strip(item, id, quantity),
+        saleUnit: 'PACK',
+      });
+      const increase = action === 'increase';
+      const { saleId, lineIds } = await bill(ids.cashier, increase ? [(id) => pack(id, 1)] : []);
+      const initial = await cartOf(saleId);
+      if (increase) {
+        expect(initial.lines).toMatchObject([
+          {
+            saleLineId: lineIds[0],
+            quantity: 1,
+            saleUnit: 'PACK',
+            lineTotalMinor: 2000,
+            allocations: [{ inventoryLotId: a, canonicalUnits: 10 }],
+          },
+        ]);
+      } else {
+        expect(initial.lines).toHaveLength(0);
+      }
+      const movements = () =>
+        withTenantDb(ids.org, (db) =>
+          db.pharmacyStockMovement.findMany({
+            where: { branchId: ids.branch, inventoryLotId: { in: item.lots } },
+            orderBy: { id: 'asc' },
+          })
+        );
+      const before = await movements();
+      const add = pack(saleId, 2);
+      const changeKey = key();
+      const submit = () => {
+        if (!increase) return act(ids.cashier, (api) => api.addLine(add));
+        const target = { saleId, saleLineId: lineIds[0]! };
+        const update = { ...change(target, item, 2, 'STRIP', changeKey), saleUnit: 'PACK' };
+        return act(ids.cashier, (api) => api.changeLine(update));
+      };
+      const first = await submit().catch(async (error: unknown) => {
+        // A refusal must leave even the original one-pack line and its debit intact.
+        expect(await cartOf(saleId)).toEqual(initial);
+        expect(await movements()).toEqual(before);
+        throw error;
+      });
+
+      const lineId = first.line.id;
+      if (increase) {
+        expect(first).toMatchObject({ replacedSaleLineId: lineIds[0], replayed: false });
+        expect(lineId).not.toBe(lineIds[0]);
+      }
+      const cart = await cartOf(saleId);
+      expect(cart.lines).toMatchObject([
+        {
+          saleLineId: lineId,
+          saleUnit: 'PACK',
+          quantity: 2,
+          canonicalUnitsPerSaleUnit: 10,
+          canonicalUnits: 20,
+          lineTotalMinor: 4000,
+          allocations: [
+            { inventoryLotId: a, canonicalUnits: takeA },
+            { inventoryLotId: b, canonicalUnits: takeB },
+          ],
+        },
+      ]);
+      expect(totalsOf(cart)).toEqual({ grossMinor: 4000, discountMinor: 0, netMinor: 4000 });
+      const after = await movements();
+      expect(after.filter((movement) => movement.kind === 'BREAK_PACK')).toHaveLength(0);
+      const retried = await submit();
+      expect(retried.line.id).toBe(lineId);
+      if (increase) expect(retried).toMatchObject({ replayed: true });
+      expect(await movements()).toEqual(after);
+      expect(await cartOf(saleId)).toEqual(cart);
+      expect(await balance(item)).toMatchObject({
+        onHandUnits: 15 - takeA,
+        sealedPacks: 0,
+        looseUnits: 15 - takeA,
+      });
+      expect(await balance(item, 1)).toMatchObject({
+        onHandUnits: lotB - takeB,
+        sealedPacks: lotB === 15 ? 1 : 0,
+        looseUnits: 0,
+      });
+      await expectStockMatchesBills(item.medicineId, 15 + lotB);
+    }
+  );
+
+  it.each([
+    { action: 'add', quantity: 2 },
+    { action: 'increase', quantity: 2 },
+    { action: 'add', quantity: 1 },
+  ])(
+    'protects a branch restock hold on $action to $quantity PACKs from a fresh cashier request',
+    async ({ action, quantity }) => {
+      const { addRestockInterest, captureSafeRestockArrival, optOutRestockInterest } =
+        await import('@/lib/pharmacy/sales');
+      const scope = { organizationId: ids.org, branchId: ids.branch, actorId: ids.cashier };
+      const lots = [
+        { expiresAt: '2031-01-01', units: 15, mrp: 2000 },
+        { expiresAt: '2032-01-01', units: 10, mrp: 2000 },
+      ];
+      const item = await stockedItem('Held pack', quantity === 1 ? lots.slice(1) : lots, {
+        openedUnits: 0,
+      });
+      const heldLot = item.lots.at(-1)!;
+      const inBranch = <T>(run: (db: ScopedDb) => Promise<T>) =>
+        withTenantDb(ids.org, async (db) => {
+          await db.$queryRaw`SELECT set_config('app.current_branch_id', ${ids.branch}, true)`;
+          return run(db);
+        });
+      const interestId = await inBranch(async (db) => {
+        const demand = await db.unfulfilledDemandEvent.create({
+          data: {
+            branchId: ids.branch,
+            requestedMedicineId: item.medicineId,
+            saleUnit: 'UNIT',
+            quantity: 1,
+            reason: 'STOCKOUT',
+            inventoryRuleSnapshot: {},
+            capturedByUserId: ids.cashier,
+          },
+        });
+        const interest = await addRestockInterest(db, scope, {
+          demandEventId: demand.id,
+          reserveOnArrival: true,
+          quantityUnits: 1,
+        });
+        await captureSafeRestockArrival(db, scope, { inventoryLotId: heldLot });
+        return interest.id;
+      });
+      const state = () =>
+        inBranch(async (db) => {
+          const where = { branchId: ids.branch, inventoryLotId: { in: item.lots } };
+          return {
+            holds: await db.pharmacyRestockReservation.findMany({ where }),
+            balances: await db.pharmacyStockBalance.findMany({
+              where,
+              orderBy: { inventoryLotId: 'asc' },
+            }),
+            movements: await db.pharmacyStockMovement.findMany({ where, orderBy: { id: 'asc' } }),
+            allocations: await db.pharmacySaleLineAllocation.findMany({
+              where,
+              orderBy: { id: 'asc' },
+            }),
+            lines: await db.pharmacySaleLine.findMany({
+              where: { branchId: ids.branch, medicineId: item.medicineId },
+              orderBy: { id: 'asc' },
+            }),
+          };
+        });
+      const increase = action === 'increase';
+      const pack = (id: string, count: number) => ({
+        ...strip(item, id, count),
+        saleUnit: 'PACK',
+      });
+      const { saleId, lineIds } = await bill(ids.cashier, increase ? [(id) => pack(id, 1)] : []);
+      const cart = await cartOf(saleId);
+      expect(cart.lines).toHaveLength(increase ? 1 : 0);
+      if (increase) {
+        expect(cart.lines[0]).toMatchObject({
+          quantity: 1,
+          saleUnit: 'PACK',
+          allocations: [{ inventoryLotId: item.lots[0], canonicalUnits: 10 }],
+        });
+      }
+      const before = await state();
+      expect(before.holds).toMatchObject([
+        {
+          interestId,
+          inventoryLotId: heldLot,
+          stockLocationId: locationId,
+          reservedUnits: 1,
+          status: 'RESERVED',
+        },
+      ]);
+      expect(before.balances.find((row) => row.inventoryLotId === heldLot)).toMatchObject({
+        onHandUnits: 10,
+        sealedPacks: 1,
+        looseUnits: 0,
+      });
+      const add = pack(saleId, quantity);
+      const changeKey = key();
+      const submit = async (api: SalesCaller) => {
+        if (!increase) return api.addLine(add);
+        return api.changeLine({
+          ...change({ saleId, saleLineId: lineIds[0]! }, item, quantity, 'STRIP', changeKey),
+          saleUnit: 'PACK',
+        });
+      };
+      const branch = async (db: ScopedDb) => {
+        const [row] = await db.$queryRaw<Array<{ value: string | null }>>`
+          SELECT current_setting('app.current_branch_id', true) AS value`;
+        return row!.value || null;
+      };
+      // Fresh cashier transactions start with tenant and user only. Never bind the
+      // branch for the refusal, even though it was needed to verify the fixture.
+      await expect(
+        act(ids.cashier, async (api, db) => {
+          expect(await branch(db)).toBeNull();
+          try {
+            await submit(api);
+            throw new Error('Cashier consumed a reserved unit');
+          } finally {
+            expect(await branch(db)).toBeNull();
+          }
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message:
+          quantity === 1 ? expect.stringMatching(/9 units available/i) : 'INVALID_ARRANGEMENT',
+      });
+      expect(await cartOf(saleId)).toEqual(cart);
+      expect(await state()).toEqual(before);
+
+      await inBranch((db) => optOutRestockInterest(db, scope, interestId));
+      expect((await state()).holds).toMatchObject([{ interestId, status: 'RELEASED' }]);
+      // Retry the same operation after release, covering both prior branch states.
+      const result = await act(ids.cashier, async (api, db) => {
+        if (increase) {
+          await db.$queryRaw`SELECT set_config('app.current_branch_id', ${ids.branch}, true)`;
+        }
+        const posted = await submit(api);
+        expect(await branch(db)).toBe(increase ? ids.branch : null);
+        return posted;
+      });
+      expect((await cartOf(saleId)).lines).toMatchObject([
+        {
+          saleLineId: result.line.id,
+          saleUnit: 'PACK',
+          quantity,
+          lineTotalMinor: quantity * 2000,
+          allocations: item.lots.map((inventoryLotId) => ({ inventoryLotId, canonicalUnits: 10 })),
+        },
+      ]);
+      const after = await state();
+      expect(after.movements.filter((row) => row.kind === 'BREAK_PACK')).toHaveLength(0);
+      expect(after.balances.find((row) => row.inventoryLotId === heldLot)).toMatchObject({
+        onHandUnits: 0,
+        sealedPacks: 0,
+        looseUnits: 0,
+      });
+      await expectStockMatchesBills(item.medicineId, quantity === 1 ? 10 : 25);
+    }
+  );
+
   it('replays a 23-tablet line without opening extra packs or posting another debit', async () => {
     const item = await stock(40);
     const { saleId } = await bill(ids.cashier, []);
