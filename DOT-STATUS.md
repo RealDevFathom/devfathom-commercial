@@ -1431,3 +1431,8 @@ Anchors: [Counter #2392](https://github.com/RealDevFathom/devfathom-commercial/p
 ### Counter till-enrolment local-time diagnostic (existing owner)
 
 At Counter `baa869592` and its develop base, the same existing migration defaults the timezone-less `secretExpiresAt` column to `CURRENT_TIMESTAMP + INTERVAL '30 days'`. Enrolment relies on this default while rotation uses a 30-elapsed-day helper. This suggests a session-time-zone conversion behind the five-hour difference, not proof of a product fix or production behavior. For the existing Counter lead's next scoped review: compare one disposable stored and Prisma-read expiry under UTC and Asia/Karachi at a fixed reference instant; retain the original local-time assertion and a rotation control. No broad rerun, schema/history edit, rewrite of issued expiries or new assignment. A separate reported shortcut-label duplication should be checked by the same lead on desktop without changing keyboard behavior.
+
+
+### 16:55 PKT
+
+[Counter #2392](https://github.com/RealDevFathom/devfathom-commercial/pull/2392) remains at `baa8695921ba6d781f4eb69b1e17117a9a9cb61c`. The lead posted exact-head signed-in desktop and mobile Chromium receipts for purchase, holding stock and the shelf-label refusals in a synthetic database. An untouched mobile barcode and typed-search check also passed. Desktop untouched-entry proof remains incomplete, and separate shortcut labelling, till-enrolment local-time check, standard release gates and hardware coverage remain open. Counter retains its existing owner. No new campaign tasks, merges or issue closures.
