@@ -1553,3 +1553,7 @@ Existing draft [#2957](https://github.com/RealDevFathom/devfathom-commercial/pul
 ### 02:35 PKT, 19 December
 
 [Medicines #2957](https://github.com/RealDevFathom/devfathom-commercial/pull/2957) unchanged at `b82503d2`. On the same candidate build after preload, three instrumented requests spent 72–77% of their time before the first observed database operation; 637–844 ms of that early interval is still unattributed. It is not evidence of a page speedup or a reason to change queries or readiness. Keep #1276 open. [#2954](https://github.com/RealDevFathom/devfathom-commercial/pull/2954) stayed at `2328a8e7`; the new receipt was Hotel-only, outside the campaign’s pharmacy scope. No work dispatched or duplicated, nothing merged or closed.
+
+### 03:15 PKT, 19 December
+
+[Medicines #2957](https://github.com/RealDevFathom/devfathom-commercial/pull/2957) remains at `b82503d2`. In three synthetic first-request profiles, 44% of sampled stacks outside synchronous CommonJS loading matched Turbopack module initialization or Prisma schema-decoding/compiler setup. This does not time SQL or establish a browser speedup. The author identified eager receipt-validation pattern construction as a bounded follow-up; retain existing ownership and do not duplicate. Any change must preserve validation and measure first use as well as startup. #1276 remains open. No campaign dispatch, merge or closure.
