@@ -106,7 +106,13 @@ const gateInput = z.enum(
 );
 
 function badRequest(field: string, message: string): TRPCError {
-  return new TRPCError({ code: 'BAD_REQUEST', message, cause: fieldError(field, message) });
+  const cause = fieldError(field, message);
+  // tRPC wraps non-Error causes and loses the issues the form needs on provinceCode.
+  return new TRPCError({
+    code: 'BAD_REQUEST',
+    message,
+    cause: field === 'provinceCode' ? new z.ZodRealError(cause.issues) : cause,
+  });
 }
 
 const coverageBranchInput = z.object({ branchId: z.string().trim().min(1).max(128) }).strict();
