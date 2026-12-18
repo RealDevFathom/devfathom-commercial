@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
@@ -15,6 +15,7 @@ export type CounterOpenBill = {
   saleId: string;
   status: 'OPEN' | 'HELD';
   createdAt: Date | string;
+  updatedAt?: Date | string;
   openedBy: string | null;
   lineCount: number;
   reservedUnits: number;
@@ -26,11 +27,13 @@ export type CounterOpenBill = {
 type Props = {
   bills: readonly CounterOpenBill[] | undefined;
   loading: boolean;
+  paused?: boolean;
   error: string | null;
   activeSaleId: string | null;
   /** True while the counter is busy or a payment outcome is unresolved. */
   disabled: boolean;
-  onRefresh: () => void;
+  onRefresh: () => void | Promise<unknown>;
+  onAfterBusy?: () => Promise<void>;
   onResume: (bill: CounterOpenBill) => Promise<boolean>;
   onVoid: (bill: CounterOpenBill, reason: SaleVoidReason) => Promise<boolean>;
   /** The shop's (workspace) time zone; times show in it, not the browser's. */
@@ -48,6 +51,23 @@ export function billIdentity(bill: CounterOpenBill, timeZone?: string | null): s
   return `opened ${time}, ${bill.lineCount} ${bill.lineCount === 1 ? 'line' : 'lines'}, ${formatMinor(bill.netMinor)}`;
 }
 
+// A confirmation belongs to the reviewed version of one bill, even if its ID stays the same.
+function billVersion(bill: CounterOpenBill, timeZone?: string | null) {
+  return JSON.stringify([
+    bill.saleId,
+    bill.status,
+    bill.createdAt,
+    bill.updatedAt,
+    bill.openedBy,
+    bill.lineCount,
+    bill.reservedUnits,
+    bill.netMinor,
+    bill.tenderedMinor,
+    bill.customerOrder,
+    timeZone,
+  ]);
+}
+
 /**
  * DEV-623: every unpaid OPEN or HELD bill in the branch. Each one keeps its stock
  * allocated, so a bill lost to a reload or another browser is resumed or voided
@@ -56,17 +76,60 @@ export function billIdentity(bill: CounterOpenBill, timeZone?: string | null): s
 export function CounterOpenBills({
   bills,
   loading,
+  paused,
   error,
   activeSaleId,
   disabled,
   onRefresh,
+  onAfterBusy,
   onResume,
   onVoid,
   timeZone,
 }: Props) {
   const [open, setOpen] = useState(false);
-  // DEV-508: the bill whose void is being confirmed, with a reason, in the void dialog.
-  const [confirmVoid, setConfirmVoid] = useState<CounterOpenBill | null>(null);
+  const [selection, setSelection] = useState<string | null>(null);
+  const [formKey, setFormKey] = useState(0);
+  // Lock immediately, before the query observer reports fetching. If a bill is still being
+  // edited, start the read only after the action finishes and only while the list is open.
+  const [refresh, setRefresh] = useState<Promise<unknown> | 'deferred' | 'failed' | null>(null);
+  const afterBusy = onAfterBusy ?? onRefresh;
+  function requestList() {
+    setRefresh(disabled ? 'deferred' : (onRefresh() ?? null));
+  }
+  useEffect(() => {
+    if (!open || !refresh || refresh === 'failed' || (refresh === 'deferred' && disabled)) return;
+    let active = true;
+    const pending = refresh === 'deferred' ? afterBusy() : refresh;
+    void Promise.resolve(pending).then(
+      () => {
+        if (active) setRefresh(null);
+      },
+      () => {
+        if (active) setRefresh('failed');
+      }
+    );
+    return () => {
+      active = false;
+    };
+  }, [open, refresh, disabled, afterBusy]);
+
+  const failure = error || (refresh === 'failed' ? 'Open bills could not be loaded.' : null);
+  const checking = loading || (refresh && refresh !== 'failed');
+  const status = paused
+    ? 'Open bills are paused. Check your connection.'
+    : checking
+      ? bills
+        ? 'Refreshing open bills…'
+        : 'Loading open bills…'
+      : null;
+  const blocked = disabled || Boolean(failure || status);
+  const confirmVoid =
+    !blocked && open && selection
+      ? bills?.find((bill) => !bill.tenderedMinor && billVersion(bill, timeZone) === selection)
+      : undefined;
+  // Never revive the reason if a later read happens to match the old bill again.
+  if (selection && !confirmVoid) setSelection(null);
+  const statusId = useId();
   const reasonId = useId();
   const count = bills?.length ?? 0;
   return (
@@ -75,9 +138,8 @@ export function CounterOpenBills({
         variant="outline"
         className="h-11"
         onClick={() => {
-          setConfirmVoid(null);
           setOpen(true);
-          onRefresh();
+          requestList();
         }}
       >
         Open bills{count ? ` (${count})` : ''}
@@ -89,20 +151,27 @@ export function CounterOpenBills({
             Unpaid bills keep their stock off the shelf until they are paid or voided. Resume a bill
             to finish it, or void it to put its stock back.
           </DialogDescription>
-          {error ? (
+          {status ? (
+            <p id={statusId} role="status" className="text-sm text-text-muted">
+              {status}
+            </p>
+          ) : null}
+          {failure ? (
             <div className="grid gap-2">
               <p role="alert" className="text-sm text-destructive">
-                {error}
+                {failure}
               </p>
-              <Button variant="outline" className="h-11 justify-self-start" onClick={onRefresh}>
+              <Button
+                variant="outline"
+                className="h-11 justify-self-start"
+                onClick={requestList}
+                disabled={Boolean(status)}
+                aria-describedby={status ? statusId : undefined}
+              >
                 Retry
               </Button>
             </div>
-          ) : loading && !bills ? (
-            <p role="status" className="text-sm text-text-muted">
-              Loading open bills…
-            </p>
-          ) : !count ? (
+          ) : !count && status ? null : !count ? (
             <p className="text-sm text-text-muted">No open or held bills in this branch.</p>
           ) : (
             <ul className="grid gap-3" aria-label="Open and held bills">
@@ -112,6 +181,7 @@ export function CounterOpenBills({
                 const paid = bill.tenderedMinor > 0;
                 const paidReason = `refund-first-${bill.saleId}`;
                 const busyReason = `${reasonId}-busy-${index}`;
+                const lockReason = disabled ? busyReason : status ? statusId : undefined;
                 const currentReason = `${reasonId}-current-${index}`;
                 return (
                   <li
@@ -149,11 +219,9 @@ export function CounterOpenBills({
                     <div className="flex flex-wrap gap-2">
                       <Button
                         className="h-11"
-                        disabled={disabled || current}
+                        disabled={blocked || current}
                         aria-label={`${current ? 'On this counter' : 'Resume'}: bill ${billIdentity(bill, timeZone)}`}
-                        aria-describedby={
-                          disabled ? busyReason : current ? currentReason : undefined
-                        }
+                        aria-describedby={lockReason ?? (current ? currentReason : undefined)}
                         onClick={() => {
                           void onResume(bill).then((done) => {
                             if (done) setOpen(false);
@@ -165,14 +233,16 @@ export function CounterOpenBills({
                       <Button
                         variant="outline"
                         className="h-11"
-                        disabled={disabled || paid}
+                        disabled={blocked || paid}
                         aria-label={`Void bill ${billIdentity(bill, timeZone)}`}
                         aria-describedby={
-                          [disabled ? busyReason : '', paid ? paidReason : '']
-                            .filter(Boolean)
-                            .join(' ') || undefined
+                          [lockReason, paid ? paidReason : ''].filter(Boolean).join(' ') ||
+                          undefined
                         }
-                        onClick={() => setConfirmVoid(bill)}
+                        onClick={() => {
+                          setFormKey((key) => key + 1);
+                          setSelection(billVersion(bill, timeZone));
+                        }}
                       >
                         Void
                       </Button>
@@ -200,16 +270,16 @@ export function CounterOpenBills({
           )}
           {/* Nested in the list dialog so focus returns to it on close. */}
           <CounterVoidDialog
-            open={confirmVoid !== null}
+            key={formKey}
+            open={Boolean(confirmVoid)}
             onOpenChange={(next) => {
-              if (!next) setConfirmVoid(null);
+              if (!next) setSelection(null);
             }}
-            busy={disabled}
+            busy={blocked}
             billSummary={confirmVoid ? billIdentity(confirmVoid, timeZone) : undefined}
             onConfirm={(reason) => {
-              const bill = confirmVoid;
-              if (!bill) return;
-              void onVoid(bill, reason).then(() => setConfirmVoid(null));
+              if (!confirmVoid) return;
+              void onVoid(confirmVoid, reason).then(() => setSelection(null));
             }}
           />
         </DialogContent>

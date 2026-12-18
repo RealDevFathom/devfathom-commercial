@@ -378,6 +378,13 @@ function DayCloseForm({
   const [printMessage, setPrintMessage] = useState('');
   const reopened = close.data ? null : (preview.data?.close?.reopen ?? null);
   const report = close.data ?? (reopened ? null : preview.data?.close);
+  // Keep an expanded photo visible on close. A refresh may skip straight to a
+  // new reopen, which needs fresh status and a fresh removal confirmation.
+  const photoPeriod = report ? null : reopened?.id;
+  const [photoSession, setPhotoSession] = useState({ period: photoPeriod, key: 0 });
+  if (photoSession.period !== photoPeriod) {
+    setPhotoSession({ period: photoPeriod, key: photoSession.key + (report ? 0 : 1) });
+  }
   useEffect(() => {
     if (report) clearDayCloseDraft(draftKey);
   }, [draftKey, report]);
@@ -530,6 +537,8 @@ function DayCloseForm({
                     <li key={payment.id}>
                       {payment.label} · {formatMinor(payment.amountMinor)} {currency}
                       <CounterPaymentPhoto
+                        key={photoSession.key}
+                        dayClosed={Boolean(report)}
                         onSaved={() => void preview.refetch()}
                         tenderId={payment.id}
                       />

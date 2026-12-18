@@ -10,9 +10,11 @@ const photoTypes = 'image/jpeg,image/png,image/webp';
 
 export function CounterPaymentPhoto({
   tenderId,
+  dayClosed = false,
   onSaved,
 }: {
   tenderId: string;
+  dayClosed?: boolean;
   onSaved: () => void;
 }) {
   const inputId = useId();
@@ -38,7 +40,7 @@ export function CounterPaymentPhoto({
     }
   }
   async function save(file: File | null) {
-    if (pending || !photo?.editable) return;
+    if (pending || dayClosed || !photo?.editable) return;
     const data = new FormData();
     if (file) data.set('file', file);
     else data.set('operation', 'remove');
@@ -97,7 +99,7 @@ export function CounterPaymentPhoto({
               View photo (new tab)
             </a>
           )}
-          {photo.editable ? (
+          {photo.editable && !dayClosed ? (
             <>
               <Label htmlFor={inputId}>{photo.attached ? 'Replace photo' : 'Add photo'}</Label>
               <p id={hintId}>

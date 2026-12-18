@@ -5413,12 +5413,15 @@ function ScopedPharmacyCounterConsole({
       >
         {branchAuthorized ? (
           <CounterOpenBills
+            key={branchId}
             bills={openBillsQuery.data}
-            loading={openBillsQuery.isLoading}
+            loading={openBillsQuery.isLoading || openBillsQuery.isFetching}
+            paused={openBillsQuery.isPaused}
             error={openBillsQuery.isError ? messageFrom(openBillsQuery.error) : null}
             activeSaleId={saleId}
             disabled={busy}
-            onRefresh={() => void openBillsQuery.refetch()}
+            onRefresh={openBillsQuery.isLoading ? refetchOpenBills : openBillsQuery.refetch}
+            onAfterBusy={refetchOpenBills}
             onResume={resumeOpenBill}
             onVoid={voidOpenBill}
             timeZone={workspaceZone}
