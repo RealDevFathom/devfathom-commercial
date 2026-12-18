@@ -1736,6 +1736,20 @@ export async function changeSaleStatus(
   if (claimed.count !== 1) throw new PharmacySaleError('INVALID_STATE');
 
   if (action === 'void') {
+    // An add or removal may have committed while the claim waited for the sale row.
+    // Count only the lines still on this bill. A new controlled line without a witness
+    // requires a retry. PIN checks must precede the sale lock (DEV-825). The router
+    // catches a refused PIN inside the transaction, which would commit the void here.
+    const lockedSale = await db.pharmacySale.findFirst({
+      where: { id: saleId, organizationId: scope.organizationId, branchId: scope.branchId },
+      select: {
+        lines: { select: { voucherId: true, medicine: { select: { controlled: true } } } },
+      },
+    });
+    if (!lockedSale) throw new PharmacySaleError('CROSS_BRANCH_REFERENCE');
+    if (!witness && lockedSale.lines.some((line) => line.medicine.controlled))
+      throw new PharmacySaleError('INVALID_STATE');
+
     // DEV-623: a split payment leaves a bill OPEN (and it can then be held), so a
     // void must not strand money taken on it. Every tender is refunded first, on
     // the refund path's own manager/owner gate. Read after the claim: the sale
@@ -1784,7 +1798,7 @@ export async function changeSaleStatus(
     // DEV-819: a voided unpaid bill gives back the voucher uses its lines took. The sale row is
     // claimed above, so this runs once per void.
     const voucherUses = new Map<string, number>();
-    for (const line of sale.lines)
+    for (const line of lockedSale.lines)
       if (line.voucherId)
         voucherUses.set(line.voucherId, (voucherUses.get(line.voucherId) ?? 0) + 1);
     for (const [voucherId, uses] of voucherUses)
