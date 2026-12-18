@@ -1525,3 +1525,7 @@ The author of [#2955](https://github.com/RealDevFathom/devfathom-commercial/pull
 ### 00:35 PKT, 19 December
 
 Existing draft [#2957](https://github.com/RealDevFathom/devfathom-commercial/pull/2957) at `8fd9347dd3ad619bad40e36b4d93d6a55288f705` covers Medicines startup dependencies for [#1276](https://github.com/RealDevFathom/devfathom-commercial/issues/1276). Author reports 16.9% less initial JavaScript in the signed-in fixture, 242 focused passing tests, and matched pagination and permissions. The timing protocol failed and the observations do not show consistent speed improvement. Keep #1276 open. Full checks, independent review and separate Counter verification remain outstanding; preserve existing owners, do not duplicate. No campaign launch, merge or issue closure.
+
+### 01:05 PKT, 19 December
+
+[Medicines #2957](https://github.com/RealDevFathom/devfathom-commercial/pull/2957) advanced to `b82503d2fc09704a636ed5adfd1260f5ed3e8b22`. In a synthetic PostgreSQL progress-read check the author reports 4–8 fewer table reads per call across four roles, unchanged denials and audit records, and 322 focused tests passing. No medicine or approval write ran. Strict incremental types and the 284-page build with duplicate Next typecheck skipped were reported. Page-speed improvement is still unproven; full checks and independent review remain outstanding. Keep #1276 open. No campaign dispatch, merge or closure.
