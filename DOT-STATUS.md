@@ -77,12 +77,12 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B12-01](#b12-01) | Regulatory province switch evidence | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248cf0-54f8-83ec-9a2f-3375324a8077) | Cloud turn verified in progress. | — | — | Turn `01a286c6-a889-7513-991e-c049a9e9b2c4` | 2026-12-18T06:32:58+05:00 |
 | [B24-01](#b24-01) | Wallet existing enrollment isolation | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248cef-8dc4-83e8-b5b8-3c1c07846054) | Cloud turn verified in progress. | — | — | Turn `01a286c6-a3de-708f-b6de-ec4686a4e0dc` | 2026-12-18T06:32:58+05:00 |
 
-| [B14-02](#b14-02) | Fiscal regression independent review | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248e66-cd90-83ee-be47-825d99dea065) | #2936 exact-head verification. | — | — | Turn `01a286cc-5531-7592-a82f-61672ed1ad5c` | 2026-12-18T06:38:02+05:00 |
+| [B14-02](#b14-02) | Fiscal regression independent review | DONE | max | Dot | [Cloud task](https://chatgpt.com/c/6b248e66-cd90-83ee-be47-825d99dea065) | No blocking findings; B14-03 integration and required QA pending. Original effort unchanged. | `5595a22b5977c19f64e3faa4cba4ebeeb332294a` | — | [Receipt](https://chatgpt.com/c/6b248e66-cd90-83ee-be47-825d99dea065) | 2026-12-18T06:41:29+05:00 |
 | [B14-03](#b14-03) | Fiscal regression integration gate | RUNNING | max | Dot | [Cloud task](https://chatgpt.com/c/6b248e66-b98c-83ec-9ef5-d37e1624e040) | #2936 exact-head verification. | — | — | Turn `01a286cc-5a53-73ba-94b4-74671ba6e519` | 2026-12-18T06:38:02+05:00 |
 
-| [B13-02](#b13-02) | DRAP guidance independent review | CLAIMED | high | Dot | — | Exact #2937 head; admission pending. | — | — | — | 2026-12-18T06:40:58+05:00 |
-| [B13-03](#b13-03) | DRAP signed-in synthetic browser QA | CLAIMED | medium | Dot | — | Exact #2937 head; admission pending. | — | — | — | 2026-12-18T06:40:58+05:00 |
-| [B13-04](#b13-04) | DRAP release gate | CLAIMED | high | Dot | — | Exact #2937 head; admission pending. | — | — | — | 2026-12-18T06:40:58+05:00 |
+| [B13-02](#b13-02) | DRAP guidance independent review | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b248f32-b13c-83ec-8c2a-73fb42a02074) | #2937 exact-head checks. | — | — | Turn `01a286cf-72fd-75a1-9301-9a3bd5675511` | 2026-12-18T06:41:29+05:00 |
+| [B13-03](#b13-03) | DRAP signed-in synthetic browser QA | RUNNING | medium | Dot | [Cloud task](https://chatgpt.com/c/6b248f32-fcdc-83ec-b0c7-cd57b4306079) | #2937 exact-head checks. | — | — | Turn `01a286cf-8079-7001-b6a4-c47e0dc6b97c` | 2026-12-18T06:41:29+05:00 |
+| [B13-04](#b13-04) | DRAP release gate | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b248f32-de74-83ee-9cc7-191f78b5b05c) | #2937 exact-head checks. | — | — | Turn `01a286cf-79a3-7492-986a-753a375a82a7` | 2026-12-18T06:41:29+05:00 |
 
 ## Assignments
 
