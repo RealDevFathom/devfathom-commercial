@@ -131,9 +131,9 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B08-01](#b08-01) | Prepared catalogue upload preview validation | BLOCKED | high | Dot | [Cloud task](https://chatgpt.com/c/6b2497c8-f360-83e8-8ea4-afd76e71f07c) | 41 scratch preview cases passed; four missing cases proved; existing-stack publication held. | `0d280155f470602a74bc356b4beb92d55b7b2534` | — | Turn `01a286f1-0764-714a-921b-b3b5c904fe0d` | 2026-12-18T07:17:40+05:00 |
 | [B26-01](#b26-01) | University seat packages candidate review | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b2497c8-cbc8-83ee-b111-33b9df01f056) | New scoped step; existing owners preserved. | `4fa7d2b991bcfa5be8aa6dee07ce4f665b71027c` | — | Turn `01a286f1-0f53-70c5-8809-5c70035dbf73` | 2026-12-18T07:17:40+05:00 |
 
-| [B10-07](#b10-07) | Purchasing period reconciliation | CLAIMED | xhigh | Dot | — | Checked for tracker overlap; reconcile exact code before writing. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | — | 2026-12-18T07:35:20+05:00 |
-| [B10-08](#b10-08) | Customer credit reporting reconciliation | CLAIMED | xhigh | Dot | — | Checked for tracker overlap; reconcile exact code before writing. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | — | 2026-12-18T07:35:20+05:00 |
-| [B22-07](#b22-07) | Voucher scope contract and forward migration review | CLAIMED | xhigh | Dot | — | Checked for tracker overlap; reconcile exact code before writing. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | — | 2026-12-18T07:35:20+05:00 |
+| [B10-07](#b10-07) | Purchasing period reconciliation | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b249c01-e740-83e8-8507-d6694c10007a) | Checked for tracker overlap; reconcile exact code before writing. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | Turn `01a28701-863e-73b7-8f8b-36df825e8161` | 2026-12-18T07:35:20+05:00 |
+| [B10-08](#b10-08) | Customer credit reporting reconciliation | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b249c01-f644-83ee-b3ad-c35d9b242041) | Checked for tracker overlap; reconcile exact code before writing. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | Turn `01a28701-955f-71dc-884b-f1c9fac018cf` | 2026-12-18T07:35:20+05:00 |
+| [B22-07](#b22-07) | Voucher scope contract and forward migration review | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b249c01-9e60-83ee-89d2-07f4db1d3075) | Checked for tracker overlap; reconcile exact code before writing. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | Turn `01a28701-7b1e-74f1-9459-77a323b865e0` | 2026-12-18T07:35:20+05:00 |
 
 ## Assignments
 
@@ -1071,3 +1071,10 @@ Claim `B10-08:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:0ce49cc1e4ca1408
 ### B22-07
 
 Claim `B22-07:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:0ce49cc1e4ca1408e268a50919cb6933f62a3278`; GPT-6.3 Astra/xhigh, for exact finance or eligibility correctness. Scratch-only for #2136, read-only on develop. Inspect current voucher-scope, historical constraint pharmacy_vouchers_non_drug_only, existing discount and preview evidence and C01 ownership. Draft one forward-compatible specification and failing synthetic scope cases for five approved modes, existing NON_DRUG preserved, product ID membership in a trusted catalogue, skip/no use for zero qualifying lines. No duplicate evaluator, production code, migration, checkout, audit, UI, schema or shared messaging write, no real sends, no overlap with #2943 preview. Document exact slots blocked on schema/C01 and the one existing rule to extend. Do not open PR or push.
+
+
+### 07:35 PKT
+
+10 verified running, 0 queued; 45 open PRs and 45 issues. Campaign 13 drafts (4 product fixes, 5 partial implementations, 4 regression-only); 0 merged and 0 closed. #2947 and #2948 reviewed unmounted helpers. #2943 exact-head browser passed 2/2 and #2946 verified concurrent retry; #2938 hits unchanged baseline. New independent purchasing, credit and voucher work; remaining slots fenced by shared ownership, gates or missing external evidence.
+
+Running: [B14-03](https://chatgpt.com/c/6b248e66-b98c-83ec-9ef5-d37e1624e040), [B13-04](https://chatgpt.com/c/6b248f32-de74-83ee-9cc7-191f78b5b05c), [B12-03](https://chatgpt.com/c/6b24905e-d668-83ee-94fe-7816f6ab606f), [B12-07](https://chatgpt.com/c/6b24924c-e8c4-83ee-854d-3776b2d5d04e), [B10-01](https://chatgpt.com/c/6b2497c8-b004-83ec-8baa-83e050fe5067), [B10-03](https://chatgpt.com/c/6b2497c8-e880-83ee-adb2-e6171216b05b), [B26-01](https://chatgpt.com/c/6b2497c8-cbc8-83ee-b111-33b9df01f056), [B10-07](https://chatgpt.com/c/6b249c01-e740-83e8-8507-d6694c10007a), [B10-08](https://chatgpt.com/c/6b249c01-f644-83ee-b3ad-c35d9b242041), [B22-07](https://chatgpt.com/c/6b249c01-9e60-83ee-89d2-07f4db1d3075).
