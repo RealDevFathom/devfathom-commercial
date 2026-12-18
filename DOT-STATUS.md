@@ -1495,3 +1495,7 @@ The existing Counter lead pushed [#2392](https://github.com/RealDevFathom/devfat
 ### 22:25 PKT
 
 [Counter #2392](https://github.com/RealDevFathom/devfathom-commercial/pull/2392) moved to `4f9930591b02b18f65e200f3f114976266c0ef67`. Bill resume/void waits for a fresh list; day close locks payment photos, and reopening clears stale photo actions. The lead reports 685 tests, strict incremental typecheck and build passing. Formal release gates and Counter ownership remain unchanged. No new campaign task, PR, merge, or issue closure.
+
+### 22:45 PKT
+
+[Reports draft #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) at `0c9dfb020e79516e7ff1137b7b814784d139e444` covers part of [#2399](https://github.com/RealDevFathom/devfathom-commercial/issues/2399): it carries the full-period count of excluded lines into profit figures, print and Excel, and hides the ineffective expansion button during ranked search. The author reports 26 component tests and 16 synthetic browser combinations. Full checks, production build, authenticated reports, combined Finance runtime and human review remain outstanding. Keep #2399 open and do not duplicate either fix. The imported-history gate still requires reconciled source data. This is outside the 17 campaign drafts; no campaign task, merge or issue closure.
