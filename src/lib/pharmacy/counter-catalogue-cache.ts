@@ -37,6 +37,8 @@ export class CounterCatalogueCache {
       !branchId ||
       !/^\d{6,}$/.test(code) ||
       row.matchedOn !== 'BARCODE' ||
+      // A sale changes both sticker and branch counts. An aggregate debit cannot refresh them.
+      row.labelLot ||
       !row.restriction.otc ||
       row.restriction.controlled ||
       row.restriction.rx ||

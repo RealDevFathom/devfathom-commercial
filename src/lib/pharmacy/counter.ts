@@ -98,6 +98,8 @@ export type CounterCatalogRow = {
     wholeUnits: number;
     /** Whole sale units covered by the quoted lot across its locations at search time. */
     pricedLotWholeUnits?: number;
+    /** Sticker only. Ordinary branch capacity when this exact sale option survives release. */
+    unpinnedWholeUnits?: number;
     unitPriceMinor: number;
     proRataCeilingMinor: number;
   }>;
@@ -942,49 +944,74 @@ async function hydrateCounterRows(
       medicine.presentations.find((entry) => entry.id === presentationId) ??
       medicine.presentations[0]!;
 
-    let saleUnits: SaleUnitOption[] = [];
-    let packMismatch: CounterPackMismatch | null = null;
-    if (priced) {
+    const unitsForLot = (lot: LotRow, pinned: boolean) => {
       // A lot whose received pack disagrees with the medicine's pack setup is
       // still sold through that setup, priced from the same lot exactly as the
       // server prices the line; only a setup that cannot price it reports why.
-      ({ saleUnits, packMismatch } = resolveCounterSaleUnits({
+      const resolved = resolveCounterSaleUnits({
         packLevels: packLevelsByPresentation.get(presentationId) ?? [],
-        lotPackLevelId: priced.packLevelId,
-        lotPackLevelLabel: levelLabelByPackLevel.get(priced.packLevelId) ?? null,
-        lotUnitsPerPack: priced.unitsPerPack,
-        otherLotUnitsPerPack: (labelLotId ? [] : [...sellableLots.values()])
-          .filter((lot) => lot.id !== priced!.id)
-          .map((lot) => lot.unitsPerPack),
+        lotPackLevelId: lot.packLevelId,
+        lotPackLevelLabel: levelLabelByPackLevel.get(lot.packLevelId) ?? null,
+        lotUnitsPerPack: lot.unitsPerPack,
+        otherLotUnitsPerPack: (pinned ? [] : [...sellableLots.values()])
+          .filter((other) => other.id !== lot.id)
+          .map((other) => other.unitsPerPack),
         dosageForm: presentation.dosageForm,
         presentation: presentation.presentation,
         at,
-      }));
-    }
-
-    if (medicine.wholePackOnly && priced) {
-      saleUnits = saleUnits.filter(
-        (option) =>
-          option.kind === 'PACK' && option.canonicalUnitsPerSaleUnit === priced.unitsPerPack
-      );
-    }
-
-    // Use the sale writer's rounding rule for the quoted lot. Other lots can have different rates.
-    const roundingIncrementMinor = priced
-      ? mrpRoundingIncrementForLot(mrps, {
-          packLevelId: priced.packLevelId,
-          batchNumber: priced.batch.batchNumber,
-        })
-      : 1;
-
-    // A unit whose price would be zero stays listed, marked, and is never quoted.
-    if (priced) {
-      saleUnits = markUnsellableSaleUnits(saleUnits, {
-        printedMrpMinor: priced.printedMrpMinor,
-        unitsPerPack: priced.unitsPerPack,
-        roundingIncrementMinor,
       });
-    }
+      const options = medicine.wholePackOnly
+        ? resolved.saleUnits.filter(
+            (option) =>
+              option.kind === 'PACK' && option.canonicalUnitsPerSaleUnit === lot.unitsPerPack
+          )
+        : resolved.saleUnits;
+      // Use the sale writer's rounding rule for this lot, including zero-price exclusions.
+      const rounding = mrpRoundingIncrementForLot(mrps, {
+        packLevelId: lot.packLevelId,
+        batchNumber: lot.batch.batchNumber,
+      });
+      return {
+        saleUnits: markUnsellableSaleUnits(options, {
+          printedMrpMinor: lot.printedMrpMinor,
+          unitsPerPack: lot.unitsPerPack,
+          roundingIncrementMinor: rounding,
+        }),
+        packMismatch: resolved.packMismatch,
+        roundingIncrementMinor: rounding,
+      };
+    };
+    const { saleUnits, packMismatch, roundingIncrementMinor } = priced
+      ? unitsForLot(priced, Boolean(labelLotId))
+      : { saleUnits: [], packMismatch: null, roundingIncrementMinor: 1 };
+
+    // Even a FEFO sticker can offer a legacy strip that other lot sizes rule out.
+    // Only compare options within a verified presentation, never a display fallback.
+    const ordinaryUnits =
+      labelLot?.blockedBy === null &&
+      best &&
+      Number.isSafeInteger(best.lot.unitsPerPack) &&
+      best.lot.unitsPerPack > 0 &&
+      presentation.id === presentationId &&
+      [...sellableLots.values()].every(
+        (lot) => presentationByPackLevel.get(lot.packLevelId) === presentationId
+      )
+        ? unitsForLot(best.lot, false).saleUnits
+        : [];
+    const survivesRelease = (option: SaleUnitOption) => {
+      // The counter selects by kind. Ambiguous kinds cannot safely change scope.
+      const matches = ordinaryUnits.filter((unit) => unit.kind === option.kind);
+      const [match] = matches;
+      return (
+        matches.length === 1 &&
+        match &&
+        !match.notSellableReason &&
+        match.packLevelId === option.packLevelId &&
+        match.levelLabel === option.levelLabel &&
+        match.canonicalUnitsPerSaleUnit === option.canonicalUnitsPerSaleUnit &&
+        saleUnits.filter((unit) => unit.kind === option.kind).length === 1
+      );
+    };
 
     // T3e review 3: a sale unit's count comes only from the lots the sale allocator lets
     // it take (`saleLineLotFits`): never a mis-sized lot's loose units, never a lot at
@@ -992,10 +1019,12 @@ async function hydrateCounterRows(
     const medicineLevels = packLevels.filter((level) =>
       medicine.presentations.some((entry) => entry.id === level.presentationId)
     );
-    const servingBuckets = labelLot
+    const pinnedBuckets = labelLot
       ? sellableBuckets.filter((bucket) => bucket.lot.id === labelLot!.inventoryLotId)
       : sellableBuckets;
     const saleUnitCounts = (option: SaleUnitOption, pricedLotId: string) => {
+      const unpinned = ordinaryUnits.length > 0 && survivesRelease(option);
+      const servingBuckets = unpinned ? sellableBuckets : pinnedBuckets;
       const fits = saleLineLotFits({
         packLevels: medicineLevels,
         presentations: new Map(
@@ -1024,9 +1053,21 @@ async function hydrateCounterRows(
         if (bucket.lot.id === pricedLotId) fromPricedLot += units;
       }
       // Loose units on different shelves of the same lot share the quoted rate.
+      const size = option.canonicalUnitsPerSaleUnit;
+      const wholeUnits = Math.floor(total / size);
+      const pricedLotWholeUnits = Math.floor(fromPricedLot / size);
+      const proven =
+        unpinned &&
+        Number.isSafeInteger(size) &&
+        size > 0 &&
+        Number.isSafeInteger(onHandUnits) &&
+        Number.isSafeInteger(total) &&
+        total >= 0 &&
+        total <= onHandUnits;
       return {
-        wholeUnits: Math.floor(total / option.canonicalUnitsPerSaleUnit),
-        pricedLotWholeUnits: Math.floor(fromPricedLot / option.canonicalUnitsPerSaleUnit),
+        wholeUnits: labelLot ? pricedLotWholeUnits : wholeUnits,
+        pricedLotWholeUnits,
+        ...(proven ? { unpinnedWholeUnits: wholeUnits } : {}),
       };
     };
 

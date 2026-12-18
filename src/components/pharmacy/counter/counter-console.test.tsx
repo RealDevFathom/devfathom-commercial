@@ -77,6 +77,7 @@ const mocks = vi.hoisted(() => ({
   discardApprovers: vi.fn(),
   discardAttempt: vi.fn(),
   scannedPackApprovers: vi.fn(),
+  fefoApprovers: vi.fn(),
   discountApprovers: vi.fn(),
   signIn: vi.fn(),
   signOut: vi.fn(),
@@ -169,6 +170,7 @@ vi.mock('@/lib/trpc', async () => {
         tenderDiscardApprovers: { query: mocks.discardApprovers },
         discardTenderAttempt: { mutate: mocks.discardAttempt },
         scannedPackFefoApprovers: { query: mocks.scannedPackApprovers },
+        fefoOverrideApprovers: { query: mocks.fefoApprovers },
         discountApprovers: { query: mocks.discountApprovers },
       },
     },
@@ -714,6 +716,7 @@ beforeEach(() => {
   mocks.khataCustomers.mockReset().mockResolvedValue({ patients: [] });
   mocks.khataApprovers.mockResolvedValue([]);
   mocks.scannedPackApprovers.mockReset().mockResolvedValue([]);
+  mocks.fefoApprovers.mockReset().mockResolvedValue([]);
   mocks.discountApprovers.mockReset().mockResolvedValue([]);
   mocks.signIn.mockResolvedValue({ ok: true });
   mocks.cartRead
@@ -4496,6 +4499,25 @@ describe('PharmacyCounterConsole barcode safety', () => {
     });
 
     describe('discount quote freshness', () => {
+      it('cannot reuse a sticker price or an unverified size after switching batches', async () => {
+        const { next, strip, quantity, earliest } = await stageSticker({
+          omit: 'UNIT',
+          beforeScan: () => giveDiscount('10'),
+        });
+        fireEvent.click(earliest);
+        expect(next.getByText('Check in Cart')).toBeVisible();
+        const tablet = next.getByRole('radio', { name: /^Tablet/ });
+        expect(tablet).toBeDisabled();
+        expect(tablet).toHaveAccessibleDescription('Search by medicine name to check this size.');
+        fireEvent.keyDown(quantity, { key: 'F5' });
+        expect(strip).toHaveAttribute('aria-checked', 'true');
+        fireEvent.keyDown(quantity, { key: 'F6' });
+        expect(await screen.findByText(/Remove the percentage discount/)).toBeVisible();
+        expect(screen.getByText('10% off the next item')).toBeVisible();
+        expect(mocks.mutations.addLine).not.toHaveBeenCalled();
+        expect(mocks.mutations.create).not.toHaveBeenCalled();
+      });
+
       it('retires a refused quote and keeps the percentage without retrying', async () => {
         const stale = refused('BAD_REQUEST', 'LINE_PRICE_CHANGED');
         mocks.mutations.addLine!.mockRejectedValueOnce(stale);
@@ -5084,39 +5106,90 @@ describe('PharmacyCounterConsole barcode safety', () => {
     );
   });
 
-  it('drops the shelf-label lot pin when the operator picks another batch', async () => {
-    mocks.queries.counterLotOptions = query([
-      {
-        inventoryLotId: 'lot-a',
-        batchNumber: 'B-1',
-        expiresAt: '2028-01-01',
-        sellableUnits: 10,
-        blockedBy: null,
-      },
-      {
-        inventoryLotId: 'lot-b',
-        batchNumber: 'B-2',
-        expiresAt: '2028-06-01',
-        sellableUnits: 10,
-        blockedBy: null,
-      },
-    ]);
-    mocks.searchQuery.mockResolvedValue({
-      rows: [barcodeRow({ labelLot: labelLot() })],
+  async function stageSticker({
+    omit,
+    otherLot = false,
+    beforeScan,
+  }: {
+    omit?: 'PACK' | 'UNIT';
+    otherLot?: boolean;
+    beforeScan?: (options: CounterSearchRow['saleUnits']) => void | Promise<void>;
+  } = {}) {
+    const early = {
+      inventoryLotId: 'lot-a',
+      batchNumber: 'B-1',
+      expiresAt: '2031-01-01T00:00:00.000Z',
+      sellableUnits: 20,
+      blockedBy: null,
+    };
+    const sticker = labelLot({ expiresAt: '2032-01-01T00:00:00.000Z', printedMrpMinor: 1_200 });
+    const later = {
+      inventoryLotId: 'lot-b',
+      batchNumber: 'B-2',
+      expiresAt: '2033-01-01T00:00:00.000Z',
+      sellableUnits: 10,
+      blockedBy: null,
+    };
+    mocks.queries.counterLotOptions = query(otherLot ? [early, sticker, later] : [early, sticker]);
+    const available = otherLot ? 40 : 30;
+    const row = pricedRow(
+      barcodeRow({
+        labelLot: sticker,
+        batchNumber: sticker.batchNumber,
+        nearestSafeExpiry: sticker.expiresAt,
+        printedMrpMinor: sticker.printedMrpMinor,
+        storage: { ...barcodeRow().storage, locationName: 'Sticker shelf', locationCode: 'S2' },
+        unitsPerPack: 10,
+        medicineOnHandUnits: available,
+        saleUnits: [
+          {
+            kind: 'PACK',
+            packLevelId: 'pack-a',
+            levelLabel: 'STRIP',
+            canonicalUnitsPerSaleUnit: 10,
+          },
+          { kind: 'UNIT', packLevelId: 'pack-a', levelLabel: 'UNIT', canonicalUnitsPerSaleUnit: 1 },
+        ],
+      })
+    );
+    const saleableUnits = row.saleableUnits.map((unit) =>
+      unit.kind === omit
+        ? unit
+        : { ...unit, unpinnedWholeUnits: available / unit.canonicalUnitsPerSaleUnit }
+    );
+    mocks.searchQuery.mockResolvedValueOnce({
+      rows: [{ ...row, saleableUnits }],
       truncated: false,
     });
     render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    if (beforeScan) await beforeScan(row.saleUnits);
     scan('7100000000000411');
     await screen.findByText(/Shelf label batch B-LABEL is not the batch FEFO sells first/);
-    fireEvent.click(screen.getByRole('radio', { name: /Batch B-2/ }));
-    fireEvent.change(screen.getByLabelText('Override reason'), {
-      target: { value: 'Patient request' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: /Add to cart/ }));
+    const next = within(screen.getByRole('region', { name: 'Next line' }));
+    const strip = next.getByRole('radio', { name: /^Strip of 10/ });
+    fireEvent.click(strip);
+    expect(strip).toHaveTextContent('PKR 12.00');
+    const quantity = next.getByLabelText('Quantity');
+    const add = next.getByRole('button', { name: /^Add to cart/ });
+    const earliest = next.getByRole('button', { name: 'Use earliest-expiry batch' });
+    return { next, strip, quantity, add, earliest };
+  }
+
+  it('drops the shelf-label lot pin when the operator picks another batch', async () => {
+    const { next, add } = await stageSticker({ otherLot: true });
+    const reason = next.getByLabelText('Override reason');
+    fireEvent.change(reason, { target: { value: 'Original sticker request' } });
+    fireEvent.click(next.getByRole('radio', { name: /Batch B-2/ }));
+    expect(reason).toHaveValue('');
+    fireEvent.click(add);
+    expect(screen.getByText(/Enter a reason before selling/)).toBeVisible();
+    expect(mocks.mutations.addLine).not.toHaveBeenCalled();
+    fireEvent.change(reason, { target: { value: ' Patient request ' } });
+    fireEvent.click(add);
     await waitFor(() => expect(mocks.mutations.addLine).toHaveBeenCalledTimes(1));
     const line = mocks.mutations.addLine!.mock.calls[0]![0];
     expect(line).not.toHaveProperty('shelfLabelLotId');
-    expect(line.override).toEqual(expect.objectContaining({ inventoryLotId: 'lot-b' }));
+    expect(line.override).toEqual({ inventoryLotId: 'lot-b', reason: 'Patient request' });
   });
 
   it('keeps the shelf-label lot pin while the batch picker is merely opened', async () => {
@@ -5135,39 +5208,220 @@ describe('PharmacyCounterConsole barcode safety', () => {
     );
   });
 
-  it('drops the shelf-label lot pin when the operator picks another batch', async () => {
-    mocks.queries.counterLotOptions = query([
-      {
-        inventoryLotId: 'lot-a',
-        batchNumber: 'B-1',
-        expiresAt: '2028-01-01',
-        sellableUnits: 10,
-        blockedBy: null,
-      },
-      {
-        inventoryLotId: 'lot-b',
-        batchNumber: 'B-2',
-        expiresAt: '2028-06-01',
-        sellableUnits: 10,
-        blockedBy: null,
-      },
-    ]);
-    mocks.searchQuery.mockResolvedValue({
-      rows: [barcodeRow({ labelLot: labelLot() })],
-      truncated: false,
-    });
-    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
-    scan('7100000000000411');
-    await screen.findByText(/Shelf label batch B-LABEL is not the batch FEFO sells first/);
-    fireEvent.click(screen.getByRole('radio', { name: /Batch B-2/ }));
-    fireEvent.change(screen.getByLabelText('Override reason'), {
-      target: { value: 'Patient request' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: /Add to cart/ }));
-    await waitFor(() => expect(mocks.mutations.addLine).toHaveBeenCalledTimes(1));
+  it('restores two strips at FEFO without the sticker price, pin or override', async () => {
+    const { next, strip, quantity, add, earliest } = await stageSticker();
+    fireEvent.change(quantity, { target: { value: '2' } });
+    expect(add).toBeDisabled();
+    expect(next.queryByRole('button', { name: /Record shortage:/ })).not.toBeInTheDocument();
+    expect(next.getByText(/Sticker shelf S2/)).toHaveTextContent('Batch B-LABEL');
+    fireEvent.click(earliest);
+    expect(add).toBeEnabled();
+    expect(quantity).toHaveValue('2');
+    expect(strip).toHaveAttribute('aria-checked', 'true');
+    expect(next.getByText('Covered · 30 units on hand')).toBeVisible();
+    expect(next.getByText('Check in Cart')).toBeVisible();
+    expect(next.queryByText(/PKR|B-LABEL|2032|Sticker shelf|S2/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Shelf label batch B-LABEL/)).not.toBeInTheDocument();
+    expect(mocks.mutations.addLine).not.toHaveBeenCalled();
+    expect(mocks.mutations.captureDemand).not.toHaveBeenCalled();
+    fireEvent.keyDown(quantity, { key: 'F6' });
+    await screen.findByText('2 × Paracetamol added.');
+    expect(mocks.mutations.addLine).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        branchId: 'branch-a',
+        medicineId: 'med-barcode',
+        presentationId: 'presentation-a',
+        packLevelId: 'pack-a',
+        saleUnit: 'PACK',
+        quantity: 2,
+        canonicalUnitsPerSaleUnit: 10,
+      })
+    );
     const line = mocks.mutations.addLine!.mock.calls[0]![0];
     expect(line).not.toHaveProperty('shelfLabelLotId');
-    expect(line.override).toEqual(expect.objectContaining({ inventoryLotId: 'lot-b' }));
+    expect(line).not.toHaveProperty('override');
+    expect(line).not.toHaveProperty('expectedGrossMinor');
+    expect(screen.queryByRole('region', { name: 'Next line' })).not.toBeInTheDocument();
+
+    // The same sticker may now be blocked. Never revive the old three-strip preview.
+    mocks.searchQuery.mockResolvedValueOnce({
+      rows: [barcodeRow({ labelLot: labelLot({ sellableUnits: 0, blockedBy: 'RECALLED' }) })],
+      truncated: false,
+    });
+    scan('7100000000000411');
+    await screen.findByText(/Batch B-LABEL on this shelf label cannot be sold: it is recalled/);
+    expect(mocks.searchQuery).toHaveBeenLastCalledWith(
+      { branchId: 'branch-a', query: '7100000000000411' },
+      { staleTime: 0 }
+    );
+    expect(mocks.mutations.addLine).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the sticker and its reason when the selected strip lacks branch proof', async () => {
+    const { next, strip, quantity, add, earliest } = await stageSticker({ omit: 'PACK' });
+    const reason = next.getByLabelText('Override reason');
+    fireEvent.change(reason, { target: { value: 'Requested sticker' } });
+    fireEvent.click(earliest);
+    expect(screen.getByText(/The shelf label is still selected/)).toHaveTextContent(
+      'Search by medicine name and select the size again to change batches.'
+    );
+    expect(next.getByRole('radio', { name: /Batch B-LABEL/ })).toBeChecked();
+    expect(reason).toHaveValue('Requested sticker');
+    expect(strip).toHaveAttribute('aria-checked', 'true');
+    expect(quantity).toHaveValue('1');
+    expect(mocks.mutations.addLine).not.toHaveBeenCalled();
+    expect(mocks.mutations.captureDemand).not.toHaveBeenCalled();
+    fireEvent.click(add);
+    await screen.findByText('1 × Paracetamol added with a recorded batch override.');
+    expect(mocks.mutations.addLine).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        shelfLabelLotId: 'lot-label',
+        override: { inventoryLotId: 'lot-label', reason: 'Requested sticker' },
+      })
+    );
+  });
+
+  it('never transfers a refused sticker approval to another batch', async () => {
+    mockFixedCounterIds();
+    mocks.fefoApprovers.mockResolvedValue([{ id: 'staff-rx', name: 'Pharmacist', self: false }]);
+    mocks.mutations
+      .addLine!.mockRejectedValueOnce(new CounterApprovalDenied('FEFO_OVERRIDE'))
+      .mockResolvedValueOnce({ blocked: 'Stock changed.' });
+    const { next, add } = await stageSticker({ otherLot: true });
+    const reason = next.getByLabelText('Override reason');
+    fireEvent.change(reason, { target: { value: 'Requested sticker' } });
+    fireEvent.click(add);
+    const dialog = within(
+      await screen.findByRole('dialog', { name: 'Approve this batch override?' })
+    );
+    await dialog.findByRole('option', { name: 'Pharmacist' });
+    fireEvent.change(dialog.getByLabelText('Approving pharmacist'), {
+      target: { value: 'staff-rx' },
+    });
+    fireEvent.change(dialog.getByLabelText('Approver PIN'), { target: { value: '975310' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Approve batch' }));
+    await screen.findByText('Stock changed.');
+    expect(mocks.mutations.addLine).toHaveBeenCalledTimes(2);
+    const [first, retry] = mocks.mutations.addLine!.mock.calls.map(([input]) => input);
+    expect(first.shelfLabelLotId).toBe('lot-label');
+    expect(retry).toEqual({
+      ...first,
+      override: { ...first.override, approval: { staffProfileId: 'staff-rx', pin: '975310' } },
+    });
+    expect(next.getByRole('radio', { name: /Batch B-LABEL/ })).toBeChecked();
+    fireEvent.click(next.getByRole('radio', { name: /Batch B-1/ }));
+    fireEvent.click(next.getByRole('radio', { name: /Batch B-2/ }));
+    expect(next.getByLabelText('Override reason')).toHaveValue('');
+    fireEvent.change(next.getByLabelText('Override reason'), { target: { value: 'New request' } });
+    fireEvent.click(add);
+    await screen.findByText('1 × Paracetamol added with a recorded batch override.');
+    expect(mocks.mutations.addLine).toHaveBeenCalledTimes(3);
+    const changed = mocks.mutations.addLine!.mock.calls[2]![0];
+    expect(changed.idempotencyKey).not.toBe(first.idempotencyKey);
+    expect(changed).not.toHaveProperty('shelfLabelLotId');
+    expect(changed.override).toEqual({ inventoryLotId: 'lot-b', reason: 'New request' });
+  });
+
+  it('keeps Unit on an earlier line after a pack-only sticker release', async () => {
+    // The first sale exhausts the ordinary lot. The next FEFO lot has the same pack level,
+    // but a 500-minor increment would round a 120-minor tablet to zero.
+    const lines: CounterCart['lines'] = [];
+    const bill = () => {
+      const grossMinor = lines.length * 1_200;
+      return cart({
+        lines: [...lines],
+        totals: { grossMinor, netMinor: grossMinor, discountMinor: 0, tenderedMinor: 0 },
+      });
+    };
+    mocks.queries.counterCart!.data = bill();
+    mocks.queries.counterSearch = query({ rows: [], truncated: false });
+    mocks.mutations.addLine!.mockImplementation(async () => {
+      const first = lines.length === 0;
+      const id = first ? 'ordinary' : 'released';
+      lines.push({
+        ...cart().lines[0]!,
+        saleLineId: id,
+        medicineId: 'med-barcode',
+        medicineName: 'Paracetamol',
+        dosageForm: 'Tablet',
+        presentation: 'Tablet',
+        packLevelId: 'pack-a',
+        canonicalUnitsPerSaleUnit: 10,
+        canonicalUnits: 10,
+        unitPriceMinor: 1_200,
+        proRataCeilingMinor: 1_200,
+        lineTotalMinor: 1_200,
+        allocations: [
+          {
+            inventoryLotId: first ? 'prior' : 'lot-a',
+            batchNumber: first ? 'PRIOR' : 'B-1',
+            expiresAt: first ? '2030-01-01T00:00:00.000Z' : '2031-01-01T00:00:00.000Z',
+            stockLocationCode: null,
+            canonicalUnits: 10,
+            overridden: false,
+          },
+        ],
+      });
+      mocks.queries.counterCart!.data = bill();
+      return { line: { id }, replayed: false };
+    });
+    const batch = (name: string) =>
+      within(screen.getByRole('region', { name: 'Cart' }))
+        .getByText(name)
+        .closest('tr')!;
+    const ordinaryUnit = () => within(batch('Batch PRIOR')).getByRole('radio', { name: 'Unit' });
+    const { next, earliest, add } = await stageSticker({
+      omit: 'UNIT',
+      beforeScan: async (saleUnits) => {
+        const ordinary = barcodeRow({
+          matchedOn: 'NAME',
+          recommendedLotId: 'prior',
+          batchNumber: 'PRIOR',
+          nearestSafeExpiry: '2030-01-01T00:00:00.000Z',
+          unitsPerPack: 10,
+          printedMrpMinor: 1_200,
+          onHandUnits: 40,
+          saleUnits,
+        });
+        act(() => mocks.searchProps.mock.lastCall![0].onSelect(pricedRow(ordinary, 10)));
+        const staged = within(screen.getByRole('region', { name: 'Next line' }));
+        fireEvent.click(staged.getByRole('radio', { name: /^Strip of 10/ }));
+        fireEvent.click(staged.getByRole('button', { name: /^Add to cart/ }));
+        await screen.findByText('1 × Paracetamol added.');
+        expect(ordinaryUnit()).toBeEnabled();
+      },
+    });
+    fireEvent.click(earliest);
+    expect(next.getByRole('radio', { name: /^Tablet/ })).toBeDisabled();
+    fireEvent.click(add);
+    await screen.findByText('1 × Paracetamol added.');
+    expect(mocks.mutations.addLine).toHaveBeenCalledTimes(2);
+    for (const [line] of mocks.mutations.addLine!.mock.calls) {
+      expect(line).toMatchObject({
+        packLevelId: 'pack-a',
+        saleUnit: 'PACK',
+        canonicalUnitsPerSaleUnit: 10,
+        quantity: 1,
+      });
+      expect(line).not.toHaveProperty('shelfLabelLotId');
+    }
+    expect(batch('Batch PRIOR')).not.toHaveTextContent('Not sold loose');
+    expect(batch('Batch B-1')).not.toHaveTextContent('Not sold loose');
+    expect(within(batch('Batch B-1')).queryByRole('radio', { name: 'Unit' })).toBeNull();
+    expect(ordinaryUnit()).toBeEnabled();
+    mocks.mutations.changeLine!.mockResolvedValue({ line: { id: 'replaced' }, replayed: false });
+    fireEvent.click(ordinaryUnit());
+    await waitFor(() =>
+      expect(mocks.mutations.changeLine).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          saleLineId: 'ordinary',
+          packLevelId: 'pack-a',
+          saleUnit: 'UNIT',
+          canonicalUnitsPerSaleUnit: 1,
+          quantity: 1,
+        })
+      )
+    );
   });
 
   it('does not carry a staged shelf-label lot into the next product-barcode scan', async () => {

@@ -55,6 +55,8 @@ export type CounterLineControls = {
   disabled: boolean;
   /** The sale units this line's medicine can be sold in, when the counter knows them. */
   unitOptions: (line: CounterCartLine) => readonly SaleUnitOption[];
+  /** A sticker's payable options cannot establish the smallest size sold by the branch. */
+  hasPartialUnits?: (line: CounterCartLine) => boolean;
   onChange: (line: CounterCartLine, next: CounterLineChange) => void;
   onRemove: (line: CounterCartLine) => void;
 };
@@ -108,11 +110,13 @@ function CounterLineRemove({
 
 const UNIT_WORD: Record<SaleUnitKind, string> = { PACK: 'Pack', STRIP: 'Strip', UNIT: 'Unit' };
 
-function smallestSizeNote(line: CounterCartLine, options: readonly SaleUnitOption[]) {
+function smallestSizeNote(line: CounterCartLine, controls?: CounterLineControls) {
   if (line.saleUnit === 'PACK' && line.canonicalUnitsPerSaleUnit === 1)
     return 'One pack contains one unit.';
   if (line.saleUnit === 'PACK' && line.wholePackOnly)
     return 'Not sold loose. The smallest sellable size is one pack.';
+  if (!controls || controls.hasPartialUnits?.(line)) return null;
+  const options = controls.unitOptions(line);
   if (!options.length || options.some((option) => option.kind === 'UNIT')) return null;
   const smallest = options.reduce((smallest, option) =>
     option.canonicalUnitsPerSaleUnit < smallest.canonicalUnitsPerSaleUnit ? option : smallest
@@ -463,7 +467,7 @@ export function CounterCartPanel({
                     {line.discountMinor > 0 ? ` · less ${formatMinor(line.discountMinor)}` : ''}
                   </p>
                   <p className="text-xs text-text-muted empty:hidden">
-                    {smallestSizeNote(line, lineControls?.unitOptions(line) ?? [])}
+                    {smallestSizeNote(line, lineControls)}
                   </p>
                   <div className="mt-1.5 flex flex-wrap gap-1.5 empty:hidden">
                     {line.controlled ? (

@@ -147,6 +147,7 @@ import {
 } from './counter-sheet';
 import type { CounterCart, CounterCartLine, CounterSearchRow } from '@/lib/pharmacy/counter';
 import { counterLabelScanDecision } from '@/lib/pharmacy/counter-label-scan';
+import { parseShelfLabelCode } from '@/lib/pharmacy/shelf-label-code';
 import {
   counterMedicineDisplayName,
   counterMedicineGenericName,
@@ -573,6 +574,58 @@ function saleUnitCount(
   );
 }
 
+type StagedCounterRow = CounterSearchRow & { releasedSticker?: true };
+
+// The server matches the sticker's pack and presentation against ordinary FEFO. A missing
+// count cannot fall back to branch stock, which may include incompatible packs.
+function releaseShelfLabel(
+  row: CounterSearchRow,
+  selected: SaleUnitKind | null
+): StagedCounterRow | null {
+  const stock = row.medicineOnHandUnits;
+  if (stock === undefined || !Number.isSafeInteger(stock) || stock < 0) return null;
+
+  const saleableUnits: CounterSearchRow['saleableUnits'] = [];
+  const saleUnits = row.saleUnits.map((option) => {
+    const [count, duplicate] = row.saleableUnits.filter((unit) => unit.kind === option.kind);
+    const wholeUnits = count?.unpinnedWholeUnits;
+    const size = option.canonicalUnitsPerSaleUnit;
+    if (
+      !option.notSellableReason &&
+      row.saleUnits.filter((unit) => unit.kind === option.kind).length === 1 &&
+      count &&
+      !duplicate &&
+      count.levelLabel === option.levelLabel &&
+      count.canonicalUnitsPerSaleUnit === size &&
+      Number.isSafeInteger(size) &&
+      size > 0 &&
+      wholeUnits !== undefined &&
+      Number.isSafeInteger(wholeUnits) &&
+      wholeUnits >= 0 &&
+      wholeUnits * size <= stock
+    ) {
+      saleableUnits.push({ ...count, wholeUnits, pricedLotWholeUnits: 0 });
+      return option;
+    }
+    return { ...option, notSellableReason: 'Search by medicine name to check this size.' };
+  });
+  if (!saleUnits.some((unit) => unit.kind === selected && !unit.notSellableReason)) return null;
+
+  // The preview still needs the pack inputs for arithmetic. No rate from this sticker
+  // covers the new selection, even when a single batch has enough stock.
+  return {
+    ...row,
+    releasedSticker: true,
+    labelLot: null,
+    onHandUnits: stock,
+    saleableUnits,
+    saleUnits,
+    batchNumber: null,
+    nearestSafeExpiry: null,
+    storage: { coldChain: row.storage.coldChain, locationCode: null, locationKind: null },
+  };
+}
+
 // The row quotes the first batch or the pinned sticker, never an arbitrary override.
 function pricedLotCovers(
   row: CounterSearchRow,
@@ -864,9 +917,13 @@ function ScopedPharmacyCounterConsole({
     setPackApproval(null);
     resolve?.(approval);
   }, []);
-  const [activeRow, setActiveRow] = useState<CounterSearchRow | null>(null);
+  const [activeRow, setActiveRow] = useState<StagedCounterRow | null>(null);
   const retireQuote = useCallback((medicineId: string) => {
-    setActiveRow((row) => (row?.medicineId === medicineId ? withoutLotQuote(row) : row));
+    setActiveRow((row) => {
+      if (row?.medicineId !== medicineId) return row;
+      // Both sticker and released counts belong to the original stock snapshot.
+      return row.labelLot || row.releasedSticker ? null : withoutLotQuote(row);
+    });
   }, []);
   const [saleUnit, setSaleUnit] = useState<SaleUnitKind | null>(null);
   const [quantityText, setQuantityText] = useState('1');
@@ -1040,7 +1097,11 @@ function ScopedPharmacyCounterConsole({
   // can override the usual presentation of a non-countable medicine.
   const [billUnit, setBillUnit] = useState<{ kind: SaleUnitKind; explicit: boolean } | null>(null);
   // DEV-977B: the sale units of medicines added from search, so their bill line can switch unit.
-  const knownSaleUnits = useRef(new Map<string, readonly SaleUnitOption[]>());
+  const knownSaleUnits = useRef<{
+    scope: string;
+    byPack: Map<string, readonly SaleUnitOption[]>;
+    byLine: Map<string, readonly SaleUnitOption[]>;
+  } | null>(null);
   // DEV-977B: retry keys for a line change or removal whose answer was lost.
   const lineChangeKeys = useRef(new Map<string, string>());
   const actionsButtonRef = useRef<HTMLButtonElement>(null);
@@ -1634,6 +1695,7 @@ function ScopedPharmacyCounterConsole({
   );
   const patient = patientPanelQuery.data ?? null;
   const patientAddress = patient ? patientAddressDraft : '';
+  const showBatch = activeRow?.recommendedLotId && !activeRow.releasedSticker;
   const locationName = activeRow?.storage.locationName?.trim() || activeRow?.storage.locationKind;
   const locationCode = activeRow?.storage.locationCode;
   const locationLabel =
@@ -1793,6 +1855,13 @@ function ScopedPharmacyCounterConsole({
   const unknownTender = tenderOutcome?.status === 'unknown';
   const recoveryReady = branchAuthorized && recoveryBranch === branchId && !storageError;
   const billScope = JSON.stringify([branchId, saleId]);
+  const billUnitHints = useCallback(() => {
+    const hints = knownSaleUnits.current;
+    return hints?.scope === billScope ? hints : null;
+  }, [billScope]);
+  useEffect(() => {
+    if (knownSaleUnits.current?.scope !== billScope) knownSaleUnits.current = null;
+  }, [billScope]);
   const failedBalanceRead = balanceFailure === billScope;
   const [lastPayable, setLastPayable] = useState<{ scope: string; contents: string } | null>(null);
   const previousBill = lastPayable?.scope === billScope ? lastPayable.contents : null;
@@ -3166,8 +3235,21 @@ function ScopedPharmacyCounterConsole({
         for (const selection of attemptKeys) lineAttempts.current.delete(selection);
         completedAdds.current += 1;
         lastAddOutcome.current = 'added';
-        for (const unit of row.saleUnits)
-          knownSaleUnits.current.set(unit.packLevelId, row.saleUnits);
+        // Use the actual bill, including when this add opened it. Sticker options can be a
+        // subset even after release. They must never replace ordinary same-pack options.
+        const scope = JSON.stringify([branchId, activeSaleId]);
+        if (knownSaleUnits.current?.scope !== scope)
+          knownSaleUnits.current = { scope, byPack: new Map(), byLine: new Map() };
+        const hints = knownSaleUnits.current;
+        if (row.labelLot || (!scannedRow && activeRow?.releasedSticker)) {
+          if (added.line?.id)
+            hints.byLine.set(
+              added.line.id,
+              row.saleUnits.filter((unit) => !unit.notSellableReason)
+            );
+        } else {
+          for (const unit of row.saleUnits) hints.byPack.set(unit.packLevelId, row.saleUnits);
+        }
         catalogueCache.sold(row.medicineId, units * postedOption.canonicalUnitsPerSaleUnit);
         retireQuote(row.medicineId);
         await refreshCart();
@@ -3328,7 +3410,7 @@ function ScopedPharmacyCounterConsole({
           ? { rows: [cached], truncated: false }
           : await utils.pharmacySales.counterSearch.fetch(
               { branchId, query: search.query },
-              { staleTime: needsPrice ? 0 : 10_000 }
+              { staleTime: needsPrice || parseShelfLabelCode(search.query) !== null ? 0 : 10_000 }
             );
         if (revision !== scannerRevision.current || barcodeBusy.current) return;
         if (search.serializedPack && result.rows.length !== 1) {
@@ -3442,18 +3524,20 @@ function ScopedPharmacyCounterConsole({
   const lineUnitOptions = useCallback(
     (line: CounterCartLine): readonly SaleUnitOption[] => {
       if (!line.packLevelId) return [];
-      // Only the units of the line's own presentation (the one its pack level belongs to).
+      const hints = billUnitHints();
       return (
-        knownSaleUnits.current.get(line.packLevelId) ??
+        hints?.byLine.get(line.saleLineId) ??
+        hints?.byPack.get(line.packLevelId) ??
         searchQuery.data?.rows.find(
           (row) =>
+            !row.labelLot &&
             row.medicineId === line.medicineId &&
             row.saleUnits.some((unit) => unit.packLevelId === line.packLevelId)
         )?.saleUnits ??
         []
       );
     },
-    [searchQuery.data]
+    [billUnitHints, searchQuery.data]
   );
 
   const lineChangeMessage = useCallback(
@@ -3502,6 +3586,13 @@ function ScopedPharmacyCounterConsole({
           ...counterDevice(),
         });
         lineChangeKeys.current.delete(selection);
+        // A successful quantity or unit change replaces the line under a new ID.
+        const byLine = billUnitHints()?.byLine;
+        const units = byLine?.get(line.saleLineId);
+        if (byLine && units && changed.replacedSaleLineId === line.saleLineId) {
+          byLine.delete(line.saleLineId);
+          byLine.set(changed.line.id, units);
+        }
         catalogueCache.clear();
         retireQuote(line.medicineId);
         await refreshCart();
@@ -3529,6 +3620,7 @@ function ScopedPharmacyCounterConsole({
       }
     },
     [
+      billUnitHints,
       branchId,
       busy,
       catalogueCache,
@@ -3567,6 +3659,7 @@ function ScopedPharmacyCounterConsole({
           ...counterDevice(),
         });
         lineChangeKeys.current.delete(selection);
+        billUnitHints()?.byLine.delete(line.saleLineId);
         catalogueCache.clear();
         retireQuote(line.medicineId);
         await refreshCart();
@@ -3589,6 +3682,7 @@ function ScopedPharmacyCounterConsole({
       }
     },
     [
+      billUnitHints,
       branchId,
       busy,
       catalogueCache,
@@ -4759,6 +4853,13 @@ function ScopedPharmacyCounterConsole({
             return;
           }
           const options = activeRow.saleUnits;
+          if (activeRow.releasedSticker) {
+            const requested = options.find((unit) => unit.kind === kind);
+            if (requested?.notSellableReason) {
+              setNotice({ tone: 'warning', message: requested.notSellableReason });
+              return;
+            }
+          }
           const option =
             kind === 'UNIT'
               ? looseSaleUnitOption(options)
@@ -6021,10 +6122,10 @@ function ScopedPharmacyCounterConsole({
                           activeRow.dosageForm,
                           activeRow.batchNumber
                             ? `Batch ${activeRow.batchNumber}`
-                            : activeRow.recommendedLotId
+                            : showBatch
                               ? 'Batch not recorded'
                               : null,
-                          activeRow.nearestSafeExpiry || activeRow.recommendedLotId
+                          activeRow.nearestSafeExpiry || showBatch
                             ? formatShortExpiry(activeRow.nearestSafeExpiry)
                             : null,
                           locationLabel,
@@ -6115,7 +6216,7 @@ function ScopedPharmacyCounterConsole({
                     <span>
                       {lotOverride?.inventoryLotId
                         ? `Selected batch ${lotOptionsQuery.data?.find((lot) => lot.inventoryLotId === lotOverride.inventoryLotId)?.batchNumber ?? 'override'} will be used with a recorded reason.`
-                        : activeRow.recommendedLotId && preview && !quoteKnown
+                        : activeRow.releasedSticker || (showBatch && preview && !quoteKnown)
                           ? 'Price depends on the batches used. Check the total in Cart before taking payment.'
                           : activeRow.recommendedLotId && activeRow.batchNumber
                             ? `Earliest-expiry batch${activeRow.batchNumber ? ` ${activeRow.batchNumber}` : ''} is used; more batches are added if needed.`
@@ -6137,17 +6238,34 @@ function ScopedPharmacyCounterConsole({
                       error={lotOptionsQuery.error ? messageFrom(lotOptionsQuery.error) : null}
                       disabled={busy}
                       onChange={(next) => {
-                        // An explicit batch choice replaces the scanned sticker's lot pin;
-                        // otherwise the server refuses the chosen batch as a mismatch.
-                        // Merely opening the picker (lotOverride still null) keeps the pin.
-                        setActiveRow((current) =>
+                        // Opening the picker or editing the same batch keeps the sticker.
+                        if (
                           lotOverride !== null &&
-                          current?.labelLot &&
-                          next?.inventoryLotId !== current.labelLot.inventoryLotId
-                            ? withoutLotQuote({ ...current, labelLot: null })
-                            : current
+                          activeRow.labelLot &&
+                          next?.inventoryLotId !== activeRow.labelLot.inventoryLotId
+                        ) {
+                          const released = releaseShelfLabel(activeRow, saleUnit);
+                          if (!released) {
+                            setNotice({
+                              tone: 'warning',
+                              message:
+                                'The shelf label is still selected. Search by medicine name and select the size again to change batches.',
+                            });
+                            return;
+                          }
+                          setActiveRow(released);
+                          setNotice((current) =>
+                            current?.tone === 'warning' && !current.persistent && !current.setup
+                              ? null
+                              : current
+                          );
+                        }
+                        // A reason belongs to one batch, even when changing via the FEFO radio.
+                        setLotOverride(
+                          next && next.inventoryLotId !== lotOverride?.inventoryLotId
+                            ? { ...next, reason: '' }
+                            : next
                         );
-                        setLotOverride(next);
                       }}
                       onRetry={() => void lotOptionsQuery.refetch()}
                     />
@@ -6192,6 +6310,7 @@ function ScopedPharmacyCounterConsole({
                     cart.totals.tenderedMinor > 0 ||
                     Boolean(attempt),
                   unitOptions: lineUnitOptions,
+                  hasPartialUnits: (line) => billUnitHints()?.byLine.has(line.saleLineId) ?? false,
                   onChange: (line, next) => void changeBillLine(line, next),
                   onRemove: (line) => void removeBillLine(line),
                 }}
