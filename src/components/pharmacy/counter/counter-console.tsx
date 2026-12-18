@@ -5783,7 +5783,10 @@ function ScopedPharmacyCounterConsole({
                               }`}
                             >
                               {kind === 'PACK' ? 'Pack' : kind === 'STRIP' ? 'Strip' : 'Unit'}
-                              <span className="ms-1.5 hidden font-mono text-xs font-normal opacity-70 xl:inline">
+                              <span
+                                aria-hidden="true"
+                                className="ms-1.5 hidden font-mono text-xs font-normal opacity-70 xl:inline"
+                              >
                                 {chordFor(kind)}
                               </span>
                             </button>

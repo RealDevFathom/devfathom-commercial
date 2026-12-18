@@ -9945,9 +9945,12 @@ describe('DEV-977B Counter v2 phase 2A: one-step add, quantity and unit on the b
         ['Pack', 'F3'],
         ['Strip', 'F4'],
       ] as const) {
-        const radio = addsAs.getByRole('radio', { name: new RegExp(name) });
+        const radio = addsAs.getByRole('radio', { name });
         expect(radio).toHaveAttribute('aria-keyshortcuts', key);
         expect(radio).toHaveAttribute('aria-checked', String(name === 'Unit'));
+        const shortcut = within(radio).getByText(key);
+        expect(shortcut).toBeVisible();
+        expect(shortcut).toHaveAttribute('aria-hidden', 'true');
       }
     }
   );
