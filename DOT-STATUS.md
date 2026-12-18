@@ -124,7 +124,10 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 
 | [B10-01](#b10-01) | Finance assigned-branch report totals | VERIFY | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b2497c8-b004-83ec-8baa-83e050fe5067) | [Draft #2952](https://github.com/RealDevFathom/devfathom-commercial/pull/2952); 627 plus 7 embedded PG and 128 offline browser checks; full-app tests pending. | `7c14bfd68180280cf9852d018b9e6136da06a30e` | — | Turn `01a286f1-1eee-74f4-a969-1a5e2f6544a2` | 2026-12-18T07:17:40+05:00 |
 | [B10-12](#b10-12) | Finance scope independent code review | CHANGES | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b24a02b-1f30-83ee-88ee-031c020a0077) | #2952: three high findings and dashboard presentation boundary; no merge. | `7c14bfd68180280cf9852d018b9e6136da06a30e` | — | Turn `01a28711-c8ab-72e8-8a62-2931bea1e3a3` | 2026-12-18T07:53:00+05:00 |
-| [B10-15](#b10-15) | Finance scope enforcement corrections | RUNNING | xhigh (requested) | Existing B10-01 author | [Cloud task](https://chatgpt.com/c/6b2497c8-b004-83ec-8baa-83e050fe5067) | Same draft #2952; exact review findings only. | `7c14bfd68180280cf9852d018b9e6136da06a30e` | — | Turn `01a28718-4420-70ac-a012-dc1afe08773e` | 2026-12-18T08:00:10+05:00 |
+| [B10-15](#b10-15) | Finance scope enforcement corrections | VERIFY | xhigh (requested) | Existing B10-01 author | [Cloud task](https://chatgpt.com/c/6b2497c8-b004-83ec-8baa-83e050fe5067) | [#2952 updated](https://github.com/RealDevFathom/devfathom-commercial/pull/2952); 500 tests and 284-page build. | `919d865c6a229b5e16123bb1752a0c8cfea54184` | — | Turn `01a28718-4420-70ac-a012-dc1afe08773e` | 2026-12-18T08:00:10+05:00 |
+| [B10-16](#b10-16) | Finance policy delta review | CLAIMED | xhigh (requested) | Existing verifier | [Cloud task](https://chatgpt.com/c/6b24a02b-1f30-83ee-88ee-031c020a0077) | Same #2952 exact new head, nonduplicative delta. | `919d865c6a229b5e16123bb1752a0c8cfea54184` | — | — | 2026-12-18T08:26:40+05:00 |
+| [B10-17](#b10-17) | Finance mixed-report PostgreSQL retest | CLAIMED | xhigh (requested) | Existing verifier | [Cloud task](https://chatgpt.com/c/6b24a02b-3654-83ee-a72c-bdf0ee8b406e) | Same #2952 exact new head, nonduplicative delta. | `919d865c6a229b5e16123bb1752a0c8cfea54184` | — | — | 2026-12-18T08:26:40+05:00 |
+| [B10-18](#b10-18) | Finance authenticated scope delta QA | CLAIMED | medium (requested) | Existing verifier | [Cloud task](https://chatgpt.com/c/6b24a02b-6588-83ec-864d-ef91785db043) | Same #2952 exact new head, nonduplicative delta. | `919d865c6a229b5e16123bb1752a0c8cfea54184` | — | — | 2026-12-18T08:26:40+05:00 |
 | [B10-13](#b10-13) | Finance scope restricted PostgreSQL 16 QA | CHANGES | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b24a02b-3654-83ee-a72c-bdf0ee8b406e) | #2952 original head: 10/12 pass; two unrelated mixed-report scope regressions. | `7c14bfd68180280cf9852d018b9e6136da06a30e` | — | Turn `01a28711-bfec-7297-9c9d-63240d19c8cd` | 2026-12-18T07:53:00+05:00 |
 | [B10-14](#b10-14) | Signed-in Finance Reports browser QA | PASS | medium | Dot | [Cloud task](https://chatgpt.com/c/6b24a02b-6588-83ec-864d-ef91785db043) | #2952 original head 18/18; separate refocus unverified, author fixes underway. | `7c14bfd68180280cf9852d018b9e6136da06a30e` | — | Turn `01a28711-c64b-7721-8b8b-f986555af851` | 2026-12-18T07:53:00+05:00 |
 | [B10-02](#b10-02) | Explain change in sales | VERIFY | high | Dot | [Cloud task](https://chatgpt.com/c/6b2497c9-2b68-83ec-ac41-923447b3207e) | [Draft #2948](https://github.com/RealDevFathom/devfathom-commercial/pull/2948); 92 tests and 3,969 synthetic reconciliations; unmounted adapter. | `14cc49fe4a9161f643f45e3ef490506eb4f82a6f` | — | Turn `01a286f1-0b0f-7086-bb6a-be43fed7bcb2` | 2026-12-18T07:17:40+05:00 |
@@ -1196,3 +1199,20 @@ Running: [B13-04](https://chatgpt.com/c/6b248f32-de74-83ee-9cc7-191f78b5b05c), [
 3 running, 0 queued, 0 unconfirmed. GitHub 45 open issues, 49 open PRs. Campaign: 17 drafts (5 fixes, 8 partial, 4 test-only); 0 merged/closed. Wallet logo investigation done; classification decision sent and no exposure/gate change. Remaining active scope is Finance corrections, DRAP and province exact gates. Other work waits on release checks, named owners and external inputs.
 
 Running: [B13-04](https://chatgpt.com/c/6b248f32-de74-83ee-9cc7-191f78b5b05c), [B12-03](https://chatgpt.com/c/6b24905e-d668-83ee-94fe-7816f6ab606f), [B10-15](https://chatgpt.com/c/6b2497c8-b004-83ec-8baa-83e050fe5067).
+
+
+### B10-16
+
+Claim `B10-16:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:919d865c6a229b5e16123bb1752a0c8cfea54184`. Astra/xhigh requested for finance policy delta review; only differences from prior `7c14bfd68180280cf9852d018b9e6136da06a30e`. Author 500 focused tests, full types, lint, formatting and 284-page production build; three unrelated trace warnings. No rerun of old functional checks unless affected. Existing reviewer completed and follow-up capability verified. No deployment or merge.
+
+
+
+### B10-17
+
+Claim `B10-17:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:919d865c6a229b5e16123bb1752a0c8cfea54184`. Astra/xhigh requested for finance mixed-report postgresql retest; only differences from prior `7c14bfd68180280cf9852d018b9e6136da06a30e`. Author 500 focused tests, full types, lint, formatting and 284-page production build; three unrelated trace warnings. No rerun of old functional checks unless affected. Existing reviewer completed and follow-up capability verified. No deployment or merge.
+
+
+
+### B10-18
+
+Claim `B10-18:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:919d865c6a229b5e16123bb1752a0c8cfea54184`. Astra/medium requested for finance authenticated scope delta qa; only differences from prior `7c14bfd68180280cf9852d018b9e6136da06a30e`. Author 500 focused tests, full types, lint, formatting and 284-page production build; three unrelated trace warnings. No rerun of old functional checks unless affected. Existing reviewer completed and follow-up capability verified. No deployment or merge.
