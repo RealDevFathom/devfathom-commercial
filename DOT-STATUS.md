@@ -1549,3 +1549,7 @@ Existing draft [#2957](https://github.com/RealDevFathom/devfathom-commercial/pul
 ### 02:25 PKT, 19 December
 
 [Medicines #2957](https://github.com/RealDevFathom/devfathom-commercial/pull/2957) is unchanged at `b82503d2fc09704a636ed5adfd1260f5ed3e8b22`. Author measured six clean processes on the same build: waiting for preload reduced median request-to-headers from 3,737 to 1,376 ms but increased median process-start-to-headers from 4,010 to 4,425 ms. Same synthetic signed-in rows and branch access. Keep current readiness behavior; this does not compare with develop, measure rendering, or establish a speedup. #1276 remains open. No new campaign dispatch, merge or closure.
+
+### 02:35 PKT, 19 December
+
+[Medicines #2957](https://github.com/RealDevFathom/devfathom-commercial/pull/2957) unchanged at `b82503d2`. On the same candidate build after preload, three instrumented requests spent 72–77% of their time before the first observed database operation; 637–844 ms of that early interval is still unattributed. It is not evidence of a page speedup or a reason to change queries or readiness. Keep #1276 open. [#2954](https://github.com/RealDevFathom/devfathom-commercial/pull/2954) stayed at `2328a8e7`; the new receipt was Hotel-only, outside the campaign’s pharmacy scope. No work dispatched or duplicated, nothing merged or closed.
