@@ -30,7 +30,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [A03](#a03) | Actions upgrades | BLOCKED | high | Repository owner for non-deploy QA path | [Cloud task](https://chatgpt.com/c/6b248c36-7538-83ee-99eb-d09d8a4d3063) | #2935: 59 isolated contract checks passed, but exact runner pin verification and separate AWS OIDC authorization missing. | `4bc6787cf2c441d8135a6cce959224c8034c0918` (isolated) | — | [Receipt](https://chatgpt.com/c/6b248c36-7538-83ee-99eb-d09d8a4d3063) | 2026-12-18T06:34:39+05:00 |
 | [C01](#c01) | Counter and Journey 3 | RESERVED | max | Existing lead | — | #2392 open; lead reports 19 database, 2 route and 250 focused checks. Standard release checks and approval pending. | `25449f9a8dddae98a793ddadb802525821176064` | — | [PR](https://github.com/RealDevFathom/devfathom-commercial/pull/2392) | 2026-12-18T13:05:00+05:00 |
 | [A04](#a04) | Agency and ops guides | BLOCKED | medium | Dot | — | Await CTO decision on both | — | — | — | 2026-12-16T16:03:58+05:00 |
-| [A05](#a05) | Shared Select | BLOCKED | high | Dot | — | Await owner feedback | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [A05](#a05) | Shared Select | BLOCKED | high | Dot | — | #2302 already merged. Existing #2954 owner reports signed-in keyboard pass on exact head; standard build and owner review still pending. | `2328a8e7a568147cfe9e9d4b331a3bfd4c1da084` | — | [PR](https://github.com/RealDevFathom/devfathom-commercial/pull/2954) | 2026-12-18T13:15:00+05:00 |
 | [A06](#a06) | Growth and consent | BLOCKED | xhigh | Dot | — | Existing sandbox safeguards approved as child. Live sending and both denied closures stay held. | — | — | [Owner](https://chatgpt.com/?messageId=Sentinel_877782ca6ef48191815c8edab818a001) | 2026-12-18T06:57:29+05:00 |
 | [A07](#a07) | Consolidation series | BLOCKED | xhigh | Dot | — | Wait for scoped owner decisions | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [A08](#a08) | Operating mode stack | BLOCKED | xhigh | Dot | — | Wait for mode and authority rules | — | — | — | 2026-12-16T16:03:58+05:00 |
@@ -1381,3 +1381,8 @@ Claim `A01-02:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:60d7da76e4d2d0b8
 ### 13:05 PKT
 
 Reconciled existing lead's [Counter #2392](https://github.com/RealDevFathom/devfathom-commercial/pull/2392) at `25449f9a8dddae98a793ddadb802525821176064` against develop `0ce49cc1e4ca1408e268a50919cb6933f62a3278`. The PR reports that branch comparisons now omit unedited reservation events and automatic unknown searches, with 19 database cases, two route checks and 250 focused tests passed. Its Next build skipped internal typechecking; it is not a release receipt. Counter and Warehouse claims remain with their existing leads. No new dispatch or merge; 0 running, queued or unconfirmed campaign tasks; 17 campaign drafts; 45 issues and 51 PRs open, 0 merges or closures today.
+
+
+### 13:15 PKT
+
+[A05 / #2954](https://github.com/RealDevFathom/devfathom-commercial/pull/2954) remains the existing owner's draft at unchanged `2328a8e7a568147cfe9e9d4b331a3bfd4c1da084`. The owner added an exact-head signed-in Team receipt: at 375 px, all four edges of the last option’s outline were visible, Enter selected it, and reopening then pressing Escape preserved the native form value. Nothing was saved. Team uses single-line options; the 160 wrapped examples remain component-only. Separate cold full TypeScript passed; Next built with internal type validation skipped, so the standard build gate and broader owner review still stand. No new claim, screenshot matrix, task or merge.
