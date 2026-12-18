@@ -40,7 +40,7 @@ export function ObservedDemand({
       {!report ? (
         <p className="text-sm text-text-muted" role={failed ? 'alert' : 'status'}>
           {failed
-            ? 'Demand unavailable. Access or the selected period could not be verified; retry.'
+            ? 'Demand unavailable. Access or the selected period could not be verified. Try again.'
             : selected
               ? 'Demand unavailable for this branch or date range.'
               : 'Choose one authorized branch to view recorded customer requests.'}
@@ -48,11 +48,12 @@ export function ObservedDemand({
       ) : (
         <>
           <p className="mb-4 text-sm text-text-muted">
-            Explicit recorded requests, not unique customers or total market demand. Selected
-            branch; event dates {pharmacyCalendarDay(timeZone, report.window.from)} to{' '}
+            Selected branch, event dates {pharmacyCalendarDay(timeZone, report.window.from)} to{' '}
             {shiftPharmacyDay(pharmacyCalendarDay(timeZone, report.window.to), -1)} in{' '}
             {workspaceZoneLabel(timeZone)}. Supplier, ingredient and batch filters do not apply.
-            Events may subsequently be recovered; this is not an open backlog.
+            Older searches with no match may have been recorded automatically and can make demand
+            look higher. Purchasing advice skips records marked as automatic searches with an
+            unknown outcome.
           </p>
           <div className="grid gap-4 sm:grid-cols-2">
             <Stat label="Requests recorded" value={events} />
@@ -95,11 +96,12 @@ export function ObservedDemand({
             })}
           </ul>
           <p className="mt-4 text-sm text-text-muted">
-            Showing up to 10 groups by item and reason. The totals count all requests staff recorded
-            at the counter. Pack sizes have not been checked, so units are not added across items.
-            Estimates add up the values staff recorded, leaving out requests without a value.
-            Estimate coverage is unknown. These are not sales or actual losses. Searches without a
-            recorded request and abandoned carts are not counted.
+            Showing up to 10 groups with the most records by item and reason, including unidentified
+            items. Totals count records across all groups, not unique customers or total market
+            demand. Some requests may have been filled later. This is not an open backlog.
+            Unrecorded searches and abandoned carts are excluded. Pack sizes have not been checked,
+            so units are not added across items. Estimates sum only recorded values. Estimate
+            coverage is unknown. These figures do not show sales or actual losses.
           </p>
         </>
       )}

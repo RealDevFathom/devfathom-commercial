@@ -2917,7 +2917,12 @@ export async function demandAggregate(
     },
     _count: { _all: true },
     _sum: { quantity: true, estimatedValueMinor: true, estimatedMarginMinor: true },
-    orderBy: { _count: { requestedMedicineId: 'desc' } },
+    orderBy: [
+      { _count: { id: 'desc' } },
+      { requestedMedicineId: 'asc' },
+      { requestedText: 'asc' },
+      { reason: 'asc' },
+    ],
   });
   const medicineIds = [...new Set(rows.flatMap((row) => row.requestedMedicineId ?? []))];
   const medicines = medicineIds.length
@@ -2929,10 +2934,11 @@ export async function demandAggregate(
   const names = new Map(medicines.map((medicine) => [medicine.id, medicine.productName]));
   return {
     label: 'Estimate',
-    method: 'Requests staff recorded at the counter, grouped by item and reason',
+    method: 'Recorded demand events grouped by item and reason.',
     window: { from, to },
-    exclusions: ['searches without an explicit event', 'abandoned carts'],
-    confidence: 'Only requests staff wrote down are counted, so the real figure may be higher',
+    exclusions: ['searches without a recorded event', 'abandoned carts'],
+    confidence:
+      'Older searches with no match may have been recorded automatically and can make demand look higher. Missed requests can make it look lower.',
     rows: rows.map((row) => ({
       ...row,
       medicineName: row.requestedMedicineId ? (names.get(row.requestedMedicineId) ?? null) : null,

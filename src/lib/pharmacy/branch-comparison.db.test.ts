@@ -104,6 +104,55 @@ suite('branch comparison demand aggregate under forced PostgreSQL RLS', () => {
     });
   });
 
+  it('ranks repeated unmatched requests ahead of ten single requests and keeps historical misses', async () => {
+    const { demandAggregate } = await import('./sales');
+    await withTenantDb(org, async (db) => {
+      const medicines = await db.medicine.createManyAndReturn({
+        data: Array.from({ length: 10 }, (_, i) => ({
+          organizationId: org,
+          productName: `Synthetic medicine ${i}`,
+          productFamily: 'PHARMACEUTICAL' as const,
+        })),
+        select: { id: true },
+      });
+      const from = new Date('2026-12-01T00:00:00Z');
+      const to = new Date('2026-12-02T00:00:00Z');
+      const scope = { organizationId: org, branchId: branch };
+      const event = {
+        ...scope,
+        saleUnit: 'PACK' as const,
+        quantity: 1,
+        reason: 'NOT_CARRIED' as const,
+        inventoryRuleSnapshot: {},
+        capturedByUserId: 'fixture-user',
+        createdAt: from,
+      };
+      const unmatched = { ...event, requestedText: 'Synthetic unmatched medicine' };
+      await db.unfulfilledDemandEvent.createMany({
+        data: [
+          ...medicines.map(({ id }) => ({ ...event, requestedMedicineId: id, quantity: 5 })),
+          unmatched,
+          unmatched,
+          {
+            ...unmatched,
+            outcome: 'UNKNOWN',
+            inventoryRuleSnapshot: { source: 'COUNTER_NO_MATCH_AUTOMATIC' },
+          },
+        ],
+      });
+
+      const { rows } = await demandAggregate(db, scope, from, to);
+      // The report shows ten groups but uses every group for its totals.
+      expect(rows.map((row) => row._count._all)).toEqual([3, ...Array(10).fill(1)]);
+      expect(rows[0]).toMatchObject({
+        requestedMedicineId: null,
+        requestedText: unmatched.requestedText,
+        medicineName: null,
+        _sum: { quantity: 3 },
+      });
+    });
+  });
+
   it('does not expose a requested branch row from another tenant', async () => {
     const result = await withTenantDb(org, (db: ScopedDb) =>
       readPharmacyBranchComparison(db, {

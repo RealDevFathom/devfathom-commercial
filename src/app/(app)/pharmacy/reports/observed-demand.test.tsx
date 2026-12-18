@@ -51,6 +51,49 @@ describe('observed demand evidence', () => {
     }
     expect(html).not.toContain('never render free text');
   });
+  it('explains how older automatic records affect demand and purchasing advice', () => {
+    const html = renderToStaticMarkup(
+      <ObservedDemand timeZone="UTC" report={report} failed={false} selected financial={false} />
+    );
+    expect(html).not.toContain('Explicit recorded requests');
+    expect(html).not.toContain('all requests staff recorded');
+    expect(html).toContain('Older searches with no match may have been recorded automatically');
+    expect(html).toContain('can make demand look higher');
+    expect(html).toContain(
+      'Purchasing advice skips records marked as automatic searches with an unknown outcome'
+    );
+    expect(html).toContain(
+      'up to 10 groups with the most records by item and reason, including unidentified items'
+    );
+    expect(html).toContain('Totals count records across all groups');
+  });
+  it('counts the omitted stockout in both totals while showing only ten groups', () => {
+    const rows = [
+      ...Array.from({ length: 10 }, (_, index) => ({
+        ...report.rows[1],
+        requestedMedicineId: `item-${index}`,
+        medicineName: `Medicine ${index}`,
+        _count: { _all: 2 },
+      })),
+      { ...report.rows[0], medicineName: 'Omitted medicine', _count: { _all: 1 } },
+    ];
+    const panel = document.createElement('div');
+    panel.innerHTML = renderToStaticMarkup(
+      <ObservedDemand
+        timeZone="UTC"
+        report={{ ...report, rows }}
+        failed={false}
+        selected
+        financial
+      />
+    );
+    const stats = panel.querySelectorAll('[data-slot="stat"]');
+    expect(stats[0].textContent).toBe('Requests recorded21');
+    expect(stats[1].textContent).toBe('Times out of stock1');
+    expect(panel.querySelectorAll('li')).toHaveLength(10);
+    expect(panel.textContent).not.toContain('Omitted medicine');
+    expect(panel.textContent).not.toContain('never render free text');
+  });
   it('withholds financial estimates without financial permission', () => {
     const html = renderToStaticMarkup(
       <ObservedDemand timeZone="UTC" report={report} failed={false} selected financial={false} />
