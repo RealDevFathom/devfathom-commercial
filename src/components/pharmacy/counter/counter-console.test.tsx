@@ -4926,6 +4926,22 @@ describe('PharmacyCounterConsole barcode safety', () => {
     expect(screen.getByText('Voucher')).toBeInTheDocument();
   });
 
+  it('bill switch staging drops the held voucher and approval on Hold', async () => {
+    mocks.mutations.transition!.mockResolvedValue({ id: 'sale-a', status: 'HELD' });
+    mocks.mutations.create!.mockResolvedValue({ id: 'sale-b' });
+    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    await holdVoucher();
+    fireEvent.click(screen.getByRole('button', { name: /^Hold/ }));
+    await screen.findByText('Bill held.');
+    expect(screen.queryAllByRole('button', { name: 'Remove voucher' }).length).toBe(0);
+    scan();
+    await waitFor(() => expect(mocks.mutations.addLine).toHaveBeenCalledOnce());
+    const [input] = mocks.mutations.addLine!.mock.calls[0]!;
+    expect(input).toMatchObject({ saleId: 'sale-b', medicineId: 'med-barcode' });
+    expect(input).not.toHaveProperty('voucherId');
+    expect(input).not.toHaveProperty('voucherPin');
+  });
+
   it('DEV-780: a retry after a lost voucher add reuses its key, so it cannot add the item twice', async () => {
     mocks.mutations.addLine!.mockRejectedValueOnce(new Error('Synthetic network failure'));
     render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
@@ -6480,6 +6496,61 @@ describe('DEV-712 the counter advances to a new bill after payment', () => {
     expect(screen.getByLabelText('Scan or search')).toHaveFocus();
     expect(screen.queryByRole('button', { name: 'Start next bill' })).not.toBeInTheDocument();
     expect(mocks.mutations.tender).not.toHaveBeenCalled();
+  });
+
+  it('retires a staged medicine when cash settles the bill and accepts a fresh scan', async () => {
+    mocks.renderSearchResults = true;
+    const staged = barcodeRow({ matchedOn: 'NAME', medicineId: 'med-staged' });
+    mocks.queries.counterSearch = query({ rows: [staged], truncated: false });
+    const receipt = issuedReceipt();
+    mocks.mutations.tender!.mockResolvedValue(accepted(0));
+    mocks.refetch.mockImplementation(async () => {
+      mocks.queries.counterCart!.data = settled();
+      return mocks.queries.counterCart;
+    });
+    mocks.receiptRefetch.mockImplementationOnce(async () => {
+      mocks.queries.counterReceipt!.data = receipt;
+      return { isSuccess: true, data: receipt };
+    });
+    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    const search = screen.getByLabelText('Scan or search');
+    fireEvent.change(search, { target: { value: 'para' } });
+    const results = await screen.findByRole('list', { name: 'Search results' });
+    fireEvent.click(
+      within(results).getByRole('button', { name: 'Quantity or batch first: Paracetamol' })
+    );
+    const next = within(screen.getByRole('region', { name: 'Next line' }));
+    fireEvent.change(next.getByLabelText('Quantity'), { target: { value: '2' } });
+    expect(next.getByRole('button', { name: /^Add to cart/ })).toBeEnabled();
+
+    // Pay only for what was already on A. Closing the receipt is not Start next bill.
+    search.focus();
+    fireEvent.keyDown(search, { key: 'F9' });
+    fireEvent.change(screen.getByLabelText('Cash received'), { target: { value: '300.00' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Take payment', hidden: true }));
+    const preview = await screen.findByRole('dialog', { name: 'Receipt preview' });
+    expect(mocks.mutations.tender).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ saleId: 'sale-a', amountMinor: 25000, type: 'CASH' })
+    );
+    fireEvent.click(within(preview).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(preview).not.toBeVisible());
+    const input = screen.getByLabelText('Scan or search');
+    expect(input).toBeEnabled();
+    input.focus();
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'F6' });
+    });
+    expect(mocks.mutations.create).not.toHaveBeenCalled();
+    expect(mocks.mutations.addLine).not.toHaveBeenCalled();
+    expect(screen.queryByRole('region', { name: 'Next line' })).not.toBeInTheDocument();
+
+    mocks.queries.counterSearch = query({ rows: [barcodeRow()], truncated: false });
+    scan();
+    await waitFor(() => expect(mocks.mutations.addLine).toHaveBeenCalledOnce());
+    expect(mocks.mutations.create).toHaveBeenCalledOnce();
+    expect(mocks.mutations.addLine).toHaveBeenCalledWith(
+      expect.objectContaining({ saleId: 'sale-b', medicineId: 'med-barcode', quantity: 1 })
+    );
   });
 
   it('pays, then puts the very next scan on a new bill without a refresh', async () => {
@@ -8360,7 +8431,25 @@ describe('DEV-618 counter composition', () => {
     expect(note).toHaveTextContent('Synthetic item dispenses from a batch expiring in 0 day(s).');
   });
 
-  it('counts a pack mismatch once and shows the same remedy on the bill and in Checks', () => {
+  const packRemedy = 'Open More, then Pack check to scan a matching pack.';
+
+  function expectPackPaymentLock(reason: string) {
+    fireEvent.keyDown(screen.getByLabelText('Scan or search'), { key: 'F9' });
+    const sheet = within(screen.getByRole('dialog', { name: /^Take payment/ }));
+    const pay = sheet.getByRole('button', { name: 'Take payment' });
+    expect(pay).toBeDisabled();
+    fireEvent.click(pay);
+    expect(mocks.mutations.tender).not.toHaveBeenCalled();
+    const notice = `This bill carries an unresolved safety block. ${reason}`;
+    // The empty status and error slots can contribute whitespace, never a second remedy.
+    expect(pay).toHaveAccessibleDescription(
+      new RegExp(`^\\s*Payment locked\\s+${notice.replaceAll('.', '[.]')}\\s*$`)
+    );
+    expect(sheet.getByText(notice)).toBeVisible();
+    expect(sheet.queryByText(/Resolve the safety block in the prescription panel/)).toBeNull();
+  }
+
+  it('counts a pack mismatch once and shows the same remedy on the bill and in Checks', async () => {
     const line = cart().lines[0]!;
     mocks.queries.counterCart!.data = cart({
       lines: [line, { ...line, saleLineId: 'line-b', packCheckBlocked: true }],
@@ -8389,10 +8478,15 @@ describe('DEV-618 counter composition', () => {
         remedy,
       }),
     ]);
+
+    const checks = screen.getByRole('dialog', { name: 'Patient, prescription and checks' });
+    fireEvent.click(within(checks).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(checks).not.toBeVisible());
+    expectPackPaymentLock(packRemedy);
     expect(mocks.mutations.tender).not.toHaveBeenCalled();
   });
 
-  it('counts each mismatched pack separately alongside one shared prescription block', () => {
+  it('counts each mismatched pack separately alongside one shared prescription block', async () => {
     const line = cart().lines[0]!;
     mocks.queries.counterCart!.data = cart({
       lines: ['line-a', 'line-b'].map((saleLineId) => ({
@@ -8412,7 +8506,40 @@ describe('DEV-618 counter composition', () => {
       alerts.filter((alert) => alert.code === 'PACK_MISMATCH').map((alert) => alert.saleLineRef)
     ).toEqual(['line-a', 'line-b']);
     expect(alerts.filter((alert) => alert.code === 'RX_WITHOUT_PRESCRIPTION')).toHaveLength(1);
+
+    const checks = screen.getByRole('dialog', { name: 'Patient, prescription and checks' });
+    fireEvent.click(within(checks).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(checks).not.toBeVisible());
+    expectPackPaymentLock(
+      packRemedy + ' Also check the prescription panel for other safety blocks.'
+    );
     expect(mocks.mutations.tender).not.toHaveBeenCalled();
+  });
+
+  it('F9 keeps a partially paid pack mismatch locked without suggesting unavailable actions', () => {
+    const bill = cart();
+    bill.lines[0]!.packCheckBlocked = true;
+    mocks.queries.counterCart!.data = cart({
+      lines: bill.lines,
+      tenders: [{ tenderId: 'tender-a', type: 'CASH', amountMinor: 1000 }],
+      totals: { ...bill.totals, tenderedMinor: 1000 },
+    });
+    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    const remove = screen.getByRole('button', { name: 'Remove Synthetic item' });
+    expect(remove).toBeDisabled();
+    fireEvent.click(remove);
+    expect(mocks.mutations.removeLine).not.toHaveBeenCalled();
+    expectPackPaymentLock('Set the pack aside and tell the pharmacist.');
+    expect(remove).toBeDisabled();
+    expect(mocks.mutations.changeLine).not.toHaveBeenCalled();
+
+    // The payment dialog hides the cart from assistive technology while it is open.
+    const cartAlert = within(screen.getByLabelText('Cart')).getByRole('alert', { hidden: true });
+    expect(cartAlert).toHaveTextContent(
+      'The scanned pack does not match Synthetic item on bill line 1.'
+    );
+    expect(cartAlert).toHaveTextContent('Set the pack aside and tell the pharmacist.');
+    expect(cartAlert).not.toHaveTextContent(/Pack check/i);
   });
 
   it('opens checks from context and Shift+F2 and keeps phone clearance', async () => {
@@ -8924,6 +9051,115 @@ describe('PharmacyCounterConsole open bills (DEV-623)', () => {
         saleId: 'sale-a',
       })
     );
+  });
+
+  describe('bill switch staging', () => {
+    beforeEach(() => {
+      mocks.renderSearchResults = true;
+      mocks.mutations.addLine!.mockResolvedValue({});
+    });
+
+    async function stageMedicine(name = 'Paracetamol', medicineId = 'med-a') {
+      const row = barcodeRow({ displayName: name, medicineId });
+      mocks.queries.counterSearch = query({ rows: [row], truncated: false });
+      const search = screen.getByLabelText('Scan or search');
+      fireEvent.change(search, { target: { value: name } });
+      const results = await screen.findByRole('list', { name: 'Search results' });
+      fireEvent.click(
+        within(results).getByRole('button', { name: 'Quantity or batch first: ' + name })
+      );
+      const next = within(screen.getByRole('region', { name: 'Next line' }));
+      fireEvent.change(next.getByLabelText('Quantity'), { target: { value: '2' } });
+      expect(next.getByRole('button', { name: /^Add to cart/ })).toBeEnabled();
+    }
+
+    async function pressAdd() {
+      const search = screen.getByLabelText('Scan or search');
+      expect(search).toBeEnabled();
+      search.focus();
+      await act(async () => {
+        fireEvent.keyDown(search, { key: 'F6' });
+      });
+    }
+
+    async function switchToOtherBill(holdFirst: boolean) {
+      mocks.queries.openBills = query([
+        listed('sale-a', 'OPEN'),
+        { ...listed('sale-b', holdFirst ? 'OPEN' : 'HELD'), openedBy: 'Cashier B' },
+      ]);
+      mocks.mutations.transition!.mockResolvedValue({});
+      render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+      await stageMedicine();
+      if (holdFirst) {
+        fireEvent.click(screen.getByRole('button', { name: /^Hold/ }));
+        await screen.findByText('Bill held.');
+        mocks.queries.openBills!.data = [
+          listed('sale-a', 'HELD'),
+          { ...listed('sale-b', 'OPEN'), openedBy: 'Cashier B' },
+        ];
+      }
+      fireEvent.click(screen.getByRole('button', { name: /^Open bills/ }));
+      const list = await screen.findByRole('list', { name: 'Open and held bills' });
+      const bill = within(list)
+        .getByText(/by Cashier B/)
+        .closest('li')!;
+      mocks.queries.counterCart!.data = cart({ saleId: 'sale-b', hasLinkedCustomer: true });
+      fireEvent.click(within(bill).getByRole('button', { name: /^Resume/ }));
+      await waitFor(() => expect(list).not.toBeInTheDocument());
+      expect(mocks.mutations.transition).toHaveBeenCalledExactlyOnceWith({
+        branchId: 'branch-a',
+        saleId: holdFirst ? 'sale-a' : 'sale-b',
+        action: holdFirst ? 'hold' : 'resume',
+      });
+      expect(cartReads()).toContain('sale-b');
+      expect(mocks.mutations.addLine).not.toHaveBeenCalled();
+      await pressAdd();
+      expect(mocks.mutations.addLine!.mock.calls.length).toBe(0);
+      expect(screen.queryByRole('region', { name: 'Next line' })).not.toBeInTheDocument();
+      expect(mocks.mutations.create).not.toHaveBeenCalled();
+
+      await stageMedicine('Ibuprofen', 'med-b');
+      await pressAdd();
+      expect(mocks.mutations.addLine).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ saleId: 'sale-b', medicineId: 'med-b', quantity: 2 })
+      );
+    }
+
+    it('cannot add the old draft with F6 after Hold and Resume on a different bill', async () => {
+      await switchToOtherBill(true);
+    });
+
+    it('cannot add the old draft with F6 when resuming a held bill directly', async () => {
+      await switchToOtherBill(false);
+    });
+
+    it('keeps the staged item on a failed Hold', async () => {
+      mocks.mutations.transition!.mockRejectedValueOnce(new Error('Hold failed'));
+      render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+      await stageMedicine();
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /^Hold/ }));
+      });
+      expect(mocks.mutations.transition).toHaveBeenCalledOnce();
+      expect(screen.getByLabelText('Quantity')).toHaveValue('2');
+      await pressAdd();
+      expect(mocks.mutations.addLine).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ saleId: 'sale-a', medicineId: 'med-a', quantity: 2 })
+      );
+    });
+
+    it('uses the staged quantity when the first add opens a bill', async () => {
+      mocks.queries.counterCart = query();
+      mocks.mutations.create!.mockResolvedValue({ id: 'sale-new' });
+      render(<PharmacyCounterConsole initialBranchId="branch-a" />);
+      await stageMedicine();
+      expect(mocks.mutations.create).not.toHaveBeenCalled();
+      await pressAdd();
+      expect(mocks.mutations.create).toHaveBeenCalledOnce();
+      expect(mocks.mutations.addLine).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ saleId: 'sale-new', medicineId: 'med-a', quantity: 2 })
+      );
+    });
   });
 
   it('resumes a held bill from Open bills and loads it on the counter', async () => {

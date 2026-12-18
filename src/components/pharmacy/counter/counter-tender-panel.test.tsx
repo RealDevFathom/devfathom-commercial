@@ -784,6 +784,24 @@ describe('CounterTenderPanel bill and interaction states', () => {
     expect(props.onTender).not.toHaveBeenCalled();
   });
 
+  it('uses one pack remedy across tender types', () => {
+    const blockedReason = 'Open More, then Pack check to scan a matching pack.';
+    const { props } = setup({ blocked: true, blockedReason });
+    enterCash();
+    const pay = screen.getByRole('button', { name: 'Take payment' });
+    for (const type of ['CASH', 'KHATA']) {
+      chooseTender(type);
+      expect(pay).toBeDisabled();
+      fireEvent.click(pay);
+      expect(props.onTender).not.toHaveBeenCalled();
+      expect(screen.getByRole('alert')).toHaveTextContent(blockedReason);
+      expect(screen.queryByText(/prescription panel/)).toBeNull();
+      expect(pay).toHaveAccessibleDescription(
+        /^\s*Payment locked\s+This bill carries an unresolved safety block\. Open More, then Pack check to scan a matching pack\.\s*$/
+      );
+    }
+  });
+
   it('keeps the safety block across tender types', () => {
     const { props } = setup({ blocked: true });
     enterCash();

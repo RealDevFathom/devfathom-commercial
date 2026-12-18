@@ -153,6 +153,7 @@ export type CounterTenderPanelProps = {
   balanceMinor: number | null;
   state: CounterTenderBillState;
   blocked: boolean;
+  blockedReason?: string;
   pending?: boolean;
   /** The payment request is held until the connection returns; it has not been sent. */
   queued?: boolean;
@@ -226,6 +227,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
       confirmedChangeMinor,
       state,
       blocked,
+      blockedReason = 'Resolve the safety block in the prescription panel before taking payment.',
       pending = false,
       queued = false,
       disabled = false,
@@ -745,7 +747,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                       : disabled
                         ? 'Wait for the current counter action to finish before taking payment.'
                         : blocked
-                          ? 'Resolve the safety block in the prescription panel before taking payment.'
+                          ? null // The payment lock already describes the remedy to the button.
                           : type === 'CASH' && cashDrawerClosed
                             ? null // The Cash button already shows and describes the drawer reason.
                             : prepaidShort
@@ -1194,10 +1196,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
               className="space-y-2 rounded-sm bg-destructive/10 px-3.5 py-3 text-sm text-text-body"
             >
               <StatusPill status="blocked" tone="danger" label="Payment locked" />
-              <p>
-                This bill carries an unresolved safety block. Resolve it in the prescription panel
-                before taking payment.
-              </p>
+              <p>This bill carries an unresolved safety block. {blockedReason}</p>
             </div>
           ) : null}
 
