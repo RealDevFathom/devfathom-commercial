@@ -241,6 +241,33 @@ it('hides the ranking toggle during search and restores the chosen list size', a
   expect(toggle()).toHaveAttribute('aria-expanded', 'true');
 });
 
+it.each([
+  { count: 10, query: 'Medicine 8', visible: ['Medicine 8'] },
+  { count: 3, query: 'No match', visible: [] },
+])('explains a short ranking export for "$query"', async ({ count, query, visible }) => {
+  const rows = await renderRankedFigures(false, 'highest', rankedRows().slice(0, count));
+  const labels = rows.map((row) => row.label);
+  const search = screen.getByRole('searchbox', { name: 'Search figures' });
+  const notice = 'Excel includes the full ranked list.';
+  const toggle = () => screen.queryByRole('button', { name: /^Show (all|first) / });
+  const medicines = () =>
+    screen.queryAllByRole('button', { name: /^Medicine / }).map((button) => button.textContent);
+
+  expect(screen.queryByText(notice)).toBeNull();
+  expect(toggle()).toBeNull();
+  fireEvent.change(search, { target: { value: query } });
+  expect(medicines()).toEqual(visible);
+  expect(toggle()).toBeNull();
+  expect(screen.getByText(notice)).toBeVisible();
+  const sheet = await exportFigures();
+  expect(sheet.getColumn(1).values.slice(4)).toEqual(labels);
+
+  fireEvent.change(search, { target: { value: '' } });
+  expect(medicines()).toEqual(labels);
+  expect(toggle()).toBeNull();
+  expect(screen.queryByText(notice)).toBeNull();
+});
+
 it.each<['highest' | 'lowest', string, string]>([
   ['highest', 'descending', 'ascending'],
   ['lowest', 'ascending', 'descending'],

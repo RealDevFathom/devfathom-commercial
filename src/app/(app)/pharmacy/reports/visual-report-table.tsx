@@ -129,7 +129,7 @@ export function VisualReportTable({
           {capNote}
         </p>
       )}
-      {ranking && rows.length > 10 && (
+      {ranking && (rows.length > 10 || matching.length < rows.length) && (
         <div className="mb-3 flex flex-wrap items-center gap-3">
           {!search && (
             <Button
