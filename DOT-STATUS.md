@@ -99,7 +99,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 
 | [B12-04](#b12-04) | Preserve province field error | VERIFY | high (requested) | Existing B12 author | [Cloud task](https://chatgpt.com/c/6b248cf0-54f8-83ec-9a2f-3375324a8077) | Draft #2942, 212 tests passed. Exact independent verification pending; continuation API did not echo model/effort. | `9d160ccf44486d8e76cf9986327988be2b899ca3` | — | [PR](https://github.com/RealDevFathom/devfathom-commercial/pull/2942) | 2026-12-18T06:54:14+05:00 |
 
-| [B12-05](#b12-05) | Province field fix independent review | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b24924c-f83c-83e8-943d-508eec78b059) | #2942 exact-head check. | — | — | Turn `01a286db-a230-755e-b195-f555150dc41d` | 2026-12-18T06:54:59+05:00 |
+| [B12-05](#b12-05) | Province field fix independent review | PASS | high | Dot | [Cloud task](https://chatgpt.com/c/6b24924c-f83c-83e8-943d-508eec78b059) | #2942 no blocking finding; 18/18 independent synthetic comparisons. Browser and integration checks outstanding. | — | — | Turn `01a286db-a230-755e-b195-f555150dc41d` | 2026-12-18T06:54:59+05:00 |
 | [B12-06](#b12-06) | Province field browser QA | RUNNING | medium | Dot | [Cloud task](https://chatgpt.com/c/6b24924c-df14-83ee-81a2-775bce1d607e) | #2942 exact-head check. | — | — | Turn `01a286db-9004-7567-b3db-d08c3c7e23cc` | 2026-12-18T06:54:59+05:00 |
 | [B12-07](#b12-07) | Province field integration gate | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b24924c-e8c4-83ee-854d-3776b2d5d04e) | #2942 exact-head check. | — | — | Turn `01a286db-97b0-77be-b26d-d1a90661d25a` | 2026-12-18T06:54:59+05:00 |
 
@@ -820,6 +820,8 @@ Independent review found no blocker on the synthetic router test at b66c3acde859
 Draft #2942 exact `9d160ccf44486d8e76cf9986327988be2b899ca3` verified. Three failure-first cases and 212 tests pass with no failures or skips, type/lint/format clean. No writes or permission/policy changes; #2940 untouched. The active turn had explicit Astra/high selectors but admission/readback do not expose configured effort. Preserve tested candidate without resubmission; hold merge until exact independent evidence and operator confirmation of effort if still unverifiable. No new scope.
 
 ### B12-05
+
+Independent review passed at exact head `9d160ccf44486d8e76cf9986327988be2b899ca3`: only province refusal metadata changed, before any write; HTTP 400/BAD_REQUEST retained, standard top-level field prefix added with unchanged inline text. 18 independent synthetic comparisons passed, 0 failed/skipped. [Review](https://chatgpt.com/c/6b24924c-f83c-83e8-943d-508eec78b059). No approval or merge; B12-06/B12-07 and effort verification still outstanding.
 
 Claim `B12-05:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:9d160ccf44486d8e76cf9986327988be2b899ca3` at 2026-12-18T06:54:14+05:00. GPT-6.3 Astra/high; reason: Province field fix independent review. Read-only scoped verification, exact #2942. Review exact #2942 two-file patch. Confirm only province response metadata is corrected without permission, message, persistence, fiscal/activation or API contract regressions, and tests are failing for the right reason. No repeat of author tests.
 
