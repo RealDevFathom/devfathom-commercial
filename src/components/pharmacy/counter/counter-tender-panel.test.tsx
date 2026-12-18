@@ -784,6 +784,50 @@ describe('CounterTenderPanel bill and interaction states', () => {
     expect(props.onTender).not.toHaveBeenCalled();
   });
 
+  it('shares one short-cash alert with both controls when the bill balance rises', () => {
+    const { props, rerender } = setup();
+    const cash = screen.getByLabelText('Cash received');
+    const pay = screen.getByRole('button', { name: 'Take payment' });
+    const notice = 'This bill changed. New balance: Rs 260.00';
+    const short = 'Cash received is less than the payment amount.';
+    fireEvent.change(cash, { target: { value: '255.00' } });
+    expect(pay).toBeEnabled();
+    rerender(<CounterTenderPanel {...props} balanceMinor={26000} balanceAnnouncement={notice} />);
+
+    expect(screen.getAllByText(short)).toHaveLength(1);
+    expect(screen.getByRole('status')).toHaveTextContent(notice);
+    expect(cash).toHaveValue('255.00');
+    for (const [value, message] of [
+      ['255.00', short],
+      ['', 'Enter the cash received or choose Exact.'],
+      ['260.001', 'Use at most 2 decimal places, for example 125.50.'],
+    ] as const) {
+      if (message !== short) fireEvent.change(cash, { target: { value } });
+      const alert = screen.getByText(message);
+      expect(alert).toBeVisible();
+      expect(alert).toHaveAttribute('role', 'alert');
+      expect(alert).toHaveAttribute('id', 'tender-cash-error');
+      expect(cash).toHaveAttribute('aria-invalid', 'true');
+      expect(pay).toBeDisabled();
+      for (const control of [cash, pay]) {
+        expect(control.getAttribute('aria-describedby')?.split(/\s+/)).toContain(alert.id);
+        expect(control).toHaveAccessibleDescription(
+          new RegExp(`^${notice.replaceAll('.', '[.]')}\\s+${message.replaceAll('.', '[.]')}$`)
+        );
+      }
+      if (message !== short) expect(screen.queryByText(short)).not.toBeInTheDocument();
+    }
+
+    fireEvent.change(cash, { target: { value: '260.00' } });
+    expect(cash).not.toHaveAttribute('aria-invalid', 'true');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(pay).toBeEnabled();
+    const statusOnly = new RegExp(`^${notice.replaceAll('.', '[.]')}\\s*$`);
+    expect(cash).toHaveAccessibleDescription(statusOnly);
+    expect(pay).toHaveAccessibleDescription(statusOnly);
+    expect(props.onTender).not.toHaveBeenCalled();
+  });
+
   it('uses one pack remedy across tender types', () => {
     const blockedReason = 'Open More, then Pack check to scan a matching pack.';
     const { props } = setup({ blocked: true, blockedReason });

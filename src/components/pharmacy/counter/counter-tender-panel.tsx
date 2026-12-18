@@ -756,34 +756,32 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                                 ? amountError
                                 : type === 'WALLET' && !APPROVER_PIN.test(prepaidPin)
                                   ? 'Ask the customer to enter their prepaid PIN.'
-                                  : cashInvalid
+                                  : cashInvalid || cashShort
                                     ? null // The cash field and payment button share the inline error.
-                                    : cashShort
-                                      ? copy.tender.cashShort
-                                      : manual && manualSettingsLoading
-                                        ? 'Loading merchant details…'
-                                        : manual && (manualSettingsError || !merchant)
-                                          ? 'Reload merchant details before taking payment.'
-                                          : manual &&
-                                              (!capture?.success ||
-                                                (referenceSkipped && !merchant?.allowReferenceSkip))
-                                            ? 'Enter the payer’s name and 4–6 digits of the transaction number, or skip the reference if the shop allows it.'
-                                            : bankTransfer && !transferCapture?.success
-                                              ? providerRef.trim() !== '' &&
-                                                looksLikeCardNumber(providerRef)
-                                                ? 'This looks like a card number. Enter the bank’s transfer reference instead.'
-                                                : 'Enter the bank transfer reference before taking payment.'
-                                              : manualCard && !cardCapture?.success
-                                                ? partialSlip
-                                                  ? null
-                                                  : 'Enter the card reference and approval code from the terminal slip.'
-                                                : khataLoading
-                                                  ? 'Loading Khata accounts…'
-                                                  : isKhata && !account
-                                                    ? khataError
-                                                      ? null
-                                                      : 'Choose a family Khata account before taking payment.'
-                                                    : 'A manager or owner must approve the credit limit increase first.';
+                                    : manual && manualSettingsLoading
+                                      ? 'Loading merchant details…'
+                                      : manual && (manualSettingsError || !merchant)
+                                        ? 'Reload merchant details before taking payment.'
+                                        : manual &&
+                                            (!capture?.success ||
+                                              (referenceSkipped && !merchant?.allowReferenceSkip))
+                                          ? 'Enter the payer’s name and 4–6 digits of the transaction number, or skip the reference if the shop allows it.'
+                                          : bankTransfer && !transferCapture?.success
+                                            ? providerRef.trim() !== '' &&
+                                              looksLikeCardNumber(providerRef)
+                                              ? 'This looks like a card number. Enter the bank’s transfer reference instead.'
+                                              : 'Enter the bank transfer reference before taking payment.'
+                                            : manualCard && !cardCapture?.success
+                                              ? partialSlip
+                                                ? null
+                                                : 'Enter the card reference and approval code from the terminal slip.'
+                                              : khataLoading
+                                                ? 'Loading Khata accounts…'
+                                                : isKhata && !account
+                                                  ? khataError
+                                                    ? null
+                                                    : 'Choose a family Khata account before taking payment.'
+                                                  : 'A manager or owner must approve the credit limit increase first.';
 
     const lockReason = editable
       ? null
@@ -1956,7 +1954,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
               'tender-status tender-error',
               blocked ? 'tender-blocked' : '',
               type === 'CASH' && cashDrawerClosed ? 'tender-cash-drawer' : '',
-              cashInvalid ? 'tender-cash-error' : '',
+              cashInvalid || cashShort ? 'tender-cash-error' : '',
               partialSlip ? 'manual-card-error' : '',
               isKhata && !account && khataError ? 'tender-khata-error' : '',
               disabledReason ? 'tender-disabled-reason' : '',
