@@ -1,6 +1,7 @@
 import 'server-only';
 
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import type { Medicine, UnfulfilledDemandEvent } from '@/generated/prisma/client';
 import { UNCONFIRMED_COUNTER_MISS } from './lost-sales';
 import { blockReasonFor } from './inventory';
 import { loadStockCandidatesForRead } from './stock-ledger';
@@ -329,6 +330,93 @@ async function alternateFacts(
   return alternates;
 }
 
+type DemandMedicine = Pick<Medicine, 'id' | 'productName' | 'brandName'> & {
+  strengths: StrengthRow[];
+};
+
+type DemandRow = Pick<
+  UnfulfilledDemandEvent,
+  | 'id'
+  | 'createdAt'
+  | 'saleId'
+  | 'visitId'
+  | 'visitType'
+  | 'status'
+  | 'estLossPkrMinor'
+  | 'requestedMedicineId'
+  | 'requestedText'
+  | 'strength'
+  | 'saleUnit'
+  | 'quantity'
+  | 'estimatedValueMinor'
+> & { medicine: DemandMedicine | null };
+
+/**
+ * Orders and refills write an unvisited SERVICE_FAILURE for each successful allocation.
+ * Match only their exact snapshots with generated CUIDs, even after release or checkout.
+ * IS NOT TRUE preserves legacy events with absent JSON keys. Filter before the shared
+ * history limit without changing transaction-local branch scope in a batched request.
+ */
+function demandRows(db: ScopedDb, scope: LostDemandScope, since: Date, now: Date) {
+  const { outcome, inventoryRuleSnapshot } = UNCONFIRMED_COUNTER_MISS;
+  return db.$queryRaw<DemandRow[]>`
+    WITH events AS (
+      SELECT id, "createdAt", "saleId", "visitId", "visitType", status, "estLossPkrMinor",
+             "requestedMedicineId", "requestedText", strength, "saleUnit", quantity,
+             "estimatedValueMinor"
+      FROM pharmacy_unfulfilled_demand_events
+      WHERE "organizationId" = ${scope.organizationId} AND "branchId" = ${scope.branchId}
+        AND "createdAt" BETWEEN ${since}::timestamp AND ${now}::timestamp
+        AND NOT (
+          outcome = ${outcome}::"PharmacyLostSaleOutcome"
+          AND "inventoryRuleSnapshot" = ${JSON.stringify(inventoryRuleSnapshot.equals)}::jsonb
+        )
+        AND (
+          reason = 'SERVICE_FAILURE' AND "saleUnit" = 'PACK' AND outcome = 'UNKNOWN'
+          AND "requestedMedicineId" IS NOT NULL AND "requestedText" IS NOT NULL
+          AND strength IS NULL AND form IS NULL AND presentation IS NULL
+          AND NOT "consentRecorded" AND NOT "notifyOptIn"
+          AND "saleId" IS NULL AND "terminalId" IS NULL AND "customerId" IS NULL
+          AND "visitId" IS NULL AND "visitType" IS NULL AND "requestedQty" IS NULL
+          AND "estimatedValueMinor" IS NULL AND "estimatedMarginMinor" IS NULL
+          AND "unitPricePkrMinor" IS NULL AND "estLossPkrMinor" IS NULL AND "lossProbability" IS NULL
+          AND "matchedProductId" IS NULL AND "matchConfidence" IS NULL
+          AND "substituteProductId" IS NULL AND "resolvedAt" IS NULL AND "resolvedBySaleId" IS NULL
+          AND "recoveredSaleLineId" IS NULL AND "recoveredAt" IS NULL
+          AND "freeText" IS NULL AND status IN ('OPEN', 'CLOSED')
+          AND (
+            ("inventoryRuleSnapshot" = jsonb_build_object(
+               'source', 'MKT_ORDER_RESERVATION',
+               'orderId', "inventoryRuleSnapshot"->>'orderId',
+               'orderLineId', "inventoryRuleSnapshot"->>'orderLineId')
+             AND "inventoryRuleSnapshot"->>'orderId' ~ '^c[a-z0-9]{24}$'
+             AND "inventoryRuleSnapshot"->>'orderLineId' ~ '^c[a-z0-9]{24}$')
+            OR
+            ("inventoryRuleSnapshot" = jsonb_build_object(
+               'source', 'REFILL_SUBSCRIPTION_RESERVATION',
+               'cycleId', "inventoryRuleSnapshot"->>'cycleId')
+             AND "inventoryRuleSnapshot"->>'cycleId' ~ '^c[a-z0-9]{24}$')
+          )
+        ) IS NOT TRUE
+      ORDER BY "createdAt" DESC
+      LIMIT ${MAX_EVENTS + 1}
+    )
+    SELECT e.*, CASE WHEN m.id IS NOT NULL THEN jsonb_build_object(
+      'id', m.id, 'productName', m."productName", 'brandName', m."brandName",
+      'strengths', COALESCE((
+        -- Match Prisma Decimal.toString() in saltStrengthKey without rounding through JS numbers.
+        SELECT jsonb_agg(jsonb_build_object(
+          'ingredientId', s."ingredientId", 'value', trim_scale(s.value)::text, 'unit', s.unit))
+        FROM pharmacy_medicine_strength_components s
+        WHERE s."organizationId" = m."organizationId" AND s."medicineId" = m.id
+      ), '[]'::jsonb)
+    ) END AS medicine
+    FROM events e
+    LEFT JOIN pharmacy_medicines m
+      ON m."organizationId" = ${scope.organizationId} AND m.id = e."requestedMedicineId"
+    ORDER BY e."createdAt" DESC`;
+}
+
 /**
  * Read-only. Loads recorded facts for one branch and returns the advice cards whose
  * configured triggers fired and that a human has not ignored since the last request.
@@ -347,35 +435,7 @@ export async function readLostDemandAdvice(
   const since = new Date(
     now.getTime() - Math.max(config.requestWindowDays, config.lossWindowDays) * DAY_MS
   );
-  const rows = await db.unfulfilledDemandEvent.findMany({
-    where: {
-      organizationId: scope.organizationId,
-      branchId: scope.branchId,
-      createdAt: { gte: since, lte: now },
-      // Keep historical rows for audit. Unconfirmed search misses are not demand.
-      NOT: UNCONFIRMED_COUNTER_MISS,
-    },
-    orderBy: { createdAt: 'desc' },
-    take: MAX_EVENTS + 1,
-    select: {
-      id: true,
-      createdAt: true,
-      saleId: true,
-      visitId: true,
-      visitType: true,
-      status: true,
-      estLossPkrMinor: true,
-      requestedMedicineId: true,
-      requestedText: true,
-      strength: true,
-      saleUnit: true,
-      quantity: true,
-      estimatedValueMinor: true,
-      medicine: {
-        select: { id: true, productName: true, brandName: true, strengths: true },
-      },
-    },
-  });
+  const rows = await demandRows(db, scope, since, now);
 
   // Never present a truncated request count or walk-out denominator as complete.
   if (rows.length > MAX_EVENTS)

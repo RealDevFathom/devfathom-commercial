@@ -23,6 +23,8 @@ const orgA = `org_ld80_a_${randomUUID()}`;
 const orgB = `org_ld80_b_${randomUUID()}`;
 const branchA = `br_ld80_a_${randomUUID()}`;
 const branchA2 = `br_ld80_a2_${randomUUID()}`;
+const reservationBranch = `br_ld80_holds_${randomUUID()}`;
+const otherBranch = `br_ld80_other_${randomUUID()}`;
 const actorId = `ld80-actor-${randomUUID()}`;
 
 function inOrg<T>(
@@ -50,6 +52,9 @@ let transferId: string;
 
 beforeAll(async () => {
   if (!client) return;
+  const { assertRlsEnforcingRole } = await import('@/lib/testing/rls-role-guard');
+  const { withPlatformDb } = await import('@/lib/tenancy/scoped-db');
+  await assertRlsEnforcingRole(withPlatformDb);
   await client.$transaction(async (tx) => {
     await tx.$queryRawUnsafe("SELECT set_config('app.is_platform_admin', 'true', true)");
     for (const org of [orgA, orgB]) {
@@ -61,7 +66,7 @@ beforeAll(async () => {
     }
   });
   await inOrg(orgA, async (dbx) => {
-    for (const id of [branchA, branchA2]) {
+    for (const id of [branchA, branchA2, reservationBranch, otherBranch]) {
       await dbx.pharmacyBranch.create({
         data: {
           id,
@@ -454,5 +459,312 @@ describeIfDatabase('DEV-991 notify and reserve choices', () => {
       },
       { 'app.current_branch_id': branchA }
     );
+  });
+});
+
+describeIfDatabase('purchasing advice for reserved stock', () => {
+  const branch = { organizationId: orgA, branchId: reservationBranch };
+  const scope = { ...branch, actorId };
+  const bound = { 'app.current_user_id': actorId, 'app.current_branch_id': reservationBranch };
+
+  async function placeHolds(tx: ScopedDb) {
+    const { seedDepartments } = await import('@/lib/test-support/departments');
+    const { receiveLot } = await import('./stock-ledger');
+    const { placeCustomerOrder } = await import('./customer-ordering');
+    const { createRefillSubscription, openRefillCycle } = await import('./refill-subscriptions');
+    await seedDepartments(tx, [orgA], ['PHARMACY']);
+    const role = await tx.organizationRole.create({
+      data: {
+        key: 'order-desk',
+        name: 'Order desk',
+        permissions: { create: { capability: 'pharmacy:orders', effect: 'ALLOW' } },
+      },
+    });
+    await tx.user.create({
+      data: {
+        id: actorId,
+        organizationRoleId: role.id,
+        organizationId: orgA,
+        name: 'Order desk',
+        email: `${actorId}@example.invalid`,
+        department: 'PHARMACY',
+        title: 'Clerk',
+      },
+    });
+    const patient = await tx.pharmacyPatient.create({
+      data: { organizationId: orgA, displayName: 'Test patient' },
+    });
+    const customer = await tx.pharmacyCustomer.create({
+      data: { organizationId: orgA, patientId: patient.id, displayName: 'Test customer' },
+    });
+    const location = await tx.pharmacyStockLocation.create({
+      data: { ...branch, name: 'Store', code: 'MAIN', kind: 'STORE' },
+    });
+    const medicine = await tx.medicine.create({
+      data: {
+        organizationId: orgA,
+        productName: 'Synthetic OTC',
+        productFamily: 'PHARMACEUTICAL',
+        saleable: true,
+        otc: true,
+        presentations: { create: { organizationId: orgA, presentation: 'Tablet' } },
+      },
+      include: { presentations: true },
+    });
+    const presentationId = medicine.presentations[0]!.id;
+    const pack = await tx.packLevel.create({
+      data: {
+        organizationId: orgA,
+        presentationId,
+        versionGroupId: randomUUID(),
+        version: 1,
+        level: 'STRIP',
+        unitsPerParent: 10,
+        effectiveFrom: new Date('2025-01-01'),
+      },
+    });
+    const expiresAt = new Date(medicine.createdAt.getTime() + 365 * 86_400_000);
+    const batch = await tx.pharmacyManufacturingBatch.create({
+      data: { organizationId: orgA, medicineId: medicine.id, batchNumber: 'B1', expiresAt },
+    });
+    // One pack per lot forces a separate demand event for each allocation.
+    for (const invoice of ['A', 'B', 'C']) {
+      await receiveLot(tx, scope, {
+        manufacturingBatchId: batch.id,
+        stockLocationId: location.id,
+        packLevelId: pack.id,
+        unitsPerPack: 10,
+        quantityUnits: 10,
+        supplierName: 'Synthetic supplier',
+        supplierInvoiceRef: invoice,
+        unitCostMinor: 120,
+        printedMrpMinor: 2000,
+        receivedAt: new Date(medicine.createdAt.getTime() - 86_400_000),
+        receivedExpiresAt: expiresAt,
+        receivedExpiryPrecision: 'DAY',
+        idempotencyKey: randomUUID(),
+      });
+    }
+    const item = { medicineId: medicine.id, presentationId, packLevelId: pack.id };
+    const order = await placeCustomerOrder(tx, scope, {
+      customerId: customer.id,
+      staff: true,
+      fulfillment: 'COLLECT',
+      intendedPaymentMethod: 'CASH',
+      lines: [{ ...item, saleUnit: 'PACK', quantity: 2 }],
+    });
+    const subscription = await createRefillSubscription(tx, scope, {
+      customerId: customer.id,
+      ...item,
+      packsPerCycle: 1,
+      fulfillment: 'COLLECT',
+      paymentMode: 'PREPAY',
+      firstDueAt: new Date(),
+    });
+    const cycle = await openRefillCycle(tx, scope, subscription.id);
+    // Allocations are written after the order, each with its own event timestamp.
+    const { createdAt: now } = await tx.unfulfilledDemandEvent.findFirstOrThrow({
+      where: branch,
+      orderBy: { createdAt: 'desc' },
+      select: { createdAt: true },
+    });
+    return { medicine, order: order!, cycle, now };
+  }
+
+  it('keeps order and refill allocations out of requests and the branch rate, even after release', async () => {
+    const { readLostDemandAdvice } = await import('./lost-demand-advice-reader');
+    const { addRestockInterest, captureDemand } = await import('./sales');
+    const { transitionCustomerOrder } = await import('./customer-ordering');
+    const { releaseRefillCycle } = await import('./refill-subscriptions');
+    const { UNCONFIRMED_COUNTER_MISS } = await import('./lost-sales');
+    const { medicine, order, cycle, now } = await inOrg(orgA, placeHolds, bound);
+    const createdAt = new Date(now.getTime() - 60_000);
+    const service = { reason: 'SERVICE_FAILURE' as const, saleUnit: 'PACK' as const, quantity: 1 };
+    const advice = async (tx: ScopedDb) => (await readLostDemandAdvice(tx, scope, now)).advice;
+
+    await inOrg(orgA, async (tx) => {
+      // All three allocations must be visible in the reader's original window.
+      expect(
+        await tx.unfulfilledDemandEvent.count({
+          where: {
+            ...branch,
+            createdAt: { gte: new Date(now.getTime() - 30 * 86_400_000), lte: now },
+            NOT: UNCONFIRMED_COUNTER_MISS,
+          },
+        })
+      ).toBe(3);
+      expect(await advice(tx)).toEqual([]);
+      // The read must leave an organization-only caller unable to see branch-only records.
+      expect(await tx.pharmacyRestockReservation.count({ where: branch })).toBe(0);
+      const sale = { ...branch, createdByUserId: actorId, status: 'COMPLETED' as const, createdAt };
+      await tx.pharmacySale.createMany({ data: Array.from({ length: 9 }, () => sale) });
+      const request = { ...service, requestedText: 'Different item', inventoryRuleSnapshot: {} };
+      await captureDemand(tx, scope, request, createdAt);
+      await captureDemand(tx, { ...scope, branchId: otherBranch }, request, createdAt);
+      // One real walk-out in ten visits is exactly the threshold. Any extra visit fires it.
+      expect(await advice(tx)).toEqual([]);
+    });
+
+    await inOrg(
+      orgA,
+      async (tx) => {
+        expect(await advice(tx)).toEqual([]);
+        const allocations = (status: 'RESERVED' | 'RELEASED') =>
+          tx.pharmacyRestockReservation.count({ where: { ...branch, status } });
+        expect(await allocations('RESERVED')).toBe(3);
+        await transitionCustomerOrder(tx, scope, { orderId: order.id, action: 'cancel' });
+        await releaseRefillCycle(tx, scope, cycle.id);
+        expect(await allocations('RELEASED')).toBe(3);
+        expect(
+          await tx.unfulfilledDemandEvent.count({ where: { ...branch, status: 'CLOSED' } })
+        ).toBe(3);
+      },
+      bound
+    );
+
+    await inOrg(orgA, async (tx) => {
+      expect(await advice(tx)).toEqual([]);
+    });
+
+    await inOrg(
+      orgA,
+      async (tx) => {
+        const request = {
+          ...service,
+          requestedMedicineId: medicine.id,
+          requestedText: medicine.productName,
+        };
+        const incomplete = { source: 'MKT_ORDER_RESERVATION', orderId: order.id };
+        const orderSnapshot = { ...incomplete, orderLineId: order.lines[0]!.id };
+        const legacy = { ...branch, ...request, capturedByUserId: actorId, createdAt };
+        await tx.unfulfilledDemandEvent.createMany({
+          data: [
+            { ...legacy, inventoryRuleSnapshot: {} },
+            { ...legacy, inventoryRuleSnapshot: { source: null } },
+            { ...legacy, inventoryRuleSnapshot: incomplete },
+            { ...legacy, inventoryRuleSnapshot: { ...orderSnapshot, reviewed: true } },
+            { ...legacy, strength: '20mg', inventoryRuleSnapshot: orderSnapshot },
+          ],
+        });
+        // A cashier can supply the same snapshot as a hold on a genuine visit.
+        const visit = await captureDemand(
+          tx,
+          scope,
+          {
+            ...request,
+            terminalId: 'another-counter',
+            inventoryRuleSnapshot: { source: 'REFILL_SUBSCRIPTION_RESERVATION', cycleId: cycle.id },
+          },
+          createdAt
+        );
+        await addRestockInterest(tx, scope, {
+          demandEventId: visit.id,
+          quantityUnits: 10,
+          reserveOnArrival: true,
+        });
+        expect(await advice(tx)).toMatchObject([
+          {
+            medicineId: medicine.id,
+            trigger: { requestCount: 6, walkOuts: 6, latestEventAt: createdAt },
+          },
+          {
+            label: 'Different item',
+            trigger: { requestCount: 1, walkOuts: 1, fired: ['WALK_OUT_RATE'] },
+          },
+        ]);
+      },
+      bound
+    );
+  });
+});
+
+describeIfDatabase('lost-demand advice history limit', () => {
+  it('allows 5,000 real requests behind newer holds and misses, then refuses a 5,001st', async () => {
+    const { readLostDemandAdvice } = await import('./lost-demand-advice-reader');
+    await inOrg(orgA, async (tx) => {
+      const { id: branchId } = await tx.pharmacyBranch.create({
+        data: {
+          organizationId: orgA,
+          code: randomUUID(),
+          name: 'History limit',
+          addressLine: 'Test',
+          city: 'Test',
+          provinceCode: 'PB',
+        },
+      });
+      const scope = { organizationId: orgA, branchId, actorId };
+      const now = new Date('2026-02-01T12:00:00Z');
+      const createdAt = new Date(now.getTime() - 60_000);
+      // One text group keeps this a single bulk insert without thousands of stock lookups.
+      await tx.$executeRaw`
+        INSERT INTO pharmacy_unfulfilled_demand_events
+          (id, "organizationId", "branchId", "capturedByUserId", "requestedText",
+           "saleUnit", quantity, reason, "inventoryRuleSnapshot", "createdAt")
+        SELECT ${branchId}::text || '-' || n, ${orgA}, ${branchId}, ${actorId}, 'Text request',
+               'UNIT', 1, 'NOT_CARRIED', '{}'::jsonb, ${createdAt}::timestamp
+        FROM generate_series(1, 4999) AS n`;
+
+      const medicine = await tx.medicine.create({
+        data: { organizationId: orgA, productName: 'Held pack', productFamily: 'PHARMACEUTICAL' },
+      });
+      const ingredient = await tx.ingredient.create({
+        data: { organizationId: orgA, name: 'Synthetic ingredient' },
+      });
+      await tx.medicineStrengthComponent.create({
+        data: {
+          organizationId: orgA,
+          medicineId: medicine.id,
+          ingredientId: ingredient.id,
+          value: '0.125',
+          unit: 'mg',
+        },
+      });
+      const event = { organizationId: orgA, branchId, capturedByUserId: actorId, quantity: 1 };
+      const pack = {
+        ...event,
+        requestedMedicineId: medicine.id,
+        requestedText: medicine.productName,
+        saleUnit: 'PACK' as const,
+        reason: 'SERVICE_FAILURE' as const,
+      };
+      const miss = {
+        ...event,
+        requestedText: 'Text request',
+        saleUnit: 'UNIT' as const,
+        reason: 'NOT_CARRIED' as const,
+        outcome: 'UNKNOWN' as const,
+        inventoryRuleSnapshot: { source: 'COUNTER_NO_MATCH_AUTOMATIC' },
+        createdAt: now,
+      };
+      await tx.unfulfilledDemandEvent.createMany({
+        data: [
+          { ...pack, createdAt, inventoryRuleSnapshot: { source: null } },
+          {
+            ...pack,
+            quantity: 10,
+            createdAt: now,
+            inventoryRuleSnapshot: {
+              source: 'REFILL_SUBSCRIPTION_RESERVATION',
+              cycleId: 'c123456789012345678901234',
+            },
+          },
+          miss,
+        ],
+      });
+      const read = () => readLostDemandAdvice(tx, scope, now);
+      expect((await read()).advice).toMatchObject([
+        { label: 'Text request', trigger: { requestCount: 4999, latestEventAt: createdAt } },
+        {
+          medicineId: medicine.id,
+          demandKey: `salt:${ingredient.id}:0.125:mg`,
+          trigger: { requestCount: 1, latestEventAt: createdAt },
+        },
+      ]);
+
+      await tx.unfulfilledDemandEvent.create({
+        data: { ...miss, inventoryRuleSnapshot: { ...miss.inventoryRuleSnapshot, reviewed: true } },
+      });
+      await expect(read()).rejects.toThrow('Lost-demand history exceeds the supported window.');
+    });
   });
 });

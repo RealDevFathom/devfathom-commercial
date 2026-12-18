@@ -47,6 +47,7 @@ function candidate(branchId: string, availableUnits: number, overrides: object =
   };
 }
 
+let queryRaw: ReturnType<typeof vi.fn>;
 let db: Record<string, Record<string, ReturnType<typeof vi.fn>>>;
 
 beforeEach(() => {
@@ -57,15 +58,17 @@ beforeEach(() => {
     groupBy: vi.fn().mockResolvedValue([]),
     count: vi.fn().mockResolvedValue(0),
   });
+  queryRaw = vi.fn();
   db = new Proxy({} as typeof db, {
     get(target, key: string) {
+      if (key === '$queryRaw') return queryRaw;
       target[key] ??= model();
       return target[key];
     },
   });
   db.organization!.findFirst!.mockResolvedValue({ currency: 'PKR' });
   db.pharmacySale!.count!.mockResolvedValue(40);
-  db.unfulfilledDemandEvent!.findMany!.mockResolvedValue([
+  queryRaw.mockResolvedValue([
     demand('e1', { id: 'brand_a', brandName: 'Brand A' }),
     demand('e2', { id: 'brand_a', brandName: 'Brand A' }),
     // Same salt and strength, other brand: one demand group.
@@ -122,10 +125,45 @@ beforeEach(() => {
 });
 
 describe('readLostDemandAdvice', () => {
-  it('refuses incomplete history instead of calculating a misleading rate', async () => {
-    db.unfulfilledDemandEvent!.findMany!.mockResolvedValue(
-      Array.from({ length: 5001 }, (_, id) => demand(`e${id}`, null))
+  it('binds the scoped history window, automatic miss and overflow probe', async () => {
+    const scope = { organizationId: 'org_other', branchId: 'branch_other', actorId: 'buyer_other' };
+    db.pharmacyLostDemandTriggerSetting!.findFirst!.mockResolvedValue({
+      requestWindowDays: 45,
+      lossWindowDays: 14,
+    });
+    queryRaw.mockResolvedValue([]);
+    await readLostDemandAdvice(db as unknown as ScopedDb, scope, NOW);
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    expect(queryRaw).toHaveBeenCalledWith(
+      expect.any(Array),
+      scope.organizationId,
+      scope.branchId,
+      ago(45),
+      NOW,
+      'UNKNOWN',
+      JSON.stringify({ source: 'COUNTER_NO_MATCH_AUTOMATIC' }),
+      5_001,
+      scope.organizationId
     );
+    const [client, orgId, actorId] = access.procurementBranchIds.mock.lastCall!;
+    expect(client).toBe(db);
+    expect([orgId, actorId]).toEqual([scope.organizationId, scope.actorId]);
+  });
+
+  it('keeps the full text-only group at the history limit', async () => {
+    queryRaw.mockResolvedValue(Array.from({ length: 5_000 }, (_, id) => demand(`e${id}`, null)));
+    const { advice } = await readLostDemandAdvice(db as unknown as ScopedDb, SCOPE, NOW);
+    expect(advice).toMatchObject([
+      {
+        demandKey: 'text:unknown syrup|',
+        medicineId: null,
+        trigger: { requestCount: 5_000, estimatedLossMinor: 5_000_000, latestEventAt: ago(1) },
+      },
+    ]);
+  });
+
+  it('refuses incomplete history instead of calculating a misleading rate', async () => {
+    queryRaw.mockResolvedValue(Array.from({ length: 5_001 }, (_, id) => demand(`e${id}`, null)));
     await expect(readLostDemandAdvice(db as unknown as ScopedDb, SCOPE, NOW)).rejects.toThrow(
       'exceeds the supported window'
     );
@@ -135,7 +173,7 @@ describe('readLostDemandAdvice', () => {
     db.pharmacyLostDemandTriggerSetting!.findFirst!.mockResolvedValue({
       requestCountThreshold: 10,
     });
-    db.unfulfilledDemandEvent!.findMany!.mockResolvedValue(
+    queryRaw.mockResolvedValue(
       [1, 2, 3].map((id) => ({
         ...demand(`e${id}`, { id: 'brand_a', brandName: 'Brand A' }, null as unknown as string),
         visitId: 'one-visit',
@@ -146,7 +184,7 @@ describe('readLostDemandAdvice', () => {
   });
 
   it('uses the recorded outcome-adjusted loss rather than the gross request value', async () => {
-    db.unfulfilledDemandEvent!.findMany!.mockResolvedValue([
+    queryRaw.mockResolvedValue([
       {
         ...demand('e1', { id: 'brand_a', brandName: 'Brand A' }),
         estimatedValueMinor: 2_000_000,
@@ -158,7 +196,7 @@ describe('readLostDemandAdvice', () => {
 
   it('does not classify an explicit partial visit as a walk-out without a sale id', async () => {
     db.pharmacySale!.count!.mockResolvedValue(0);
-    db.unfulfilledDemandEvent!.findMany!.mockResolvedValue([
+    queryRaw.mockResolvedValue([
       {
         ...demand('e1', { id: 'brand_a', brandName: 'Brand A' }, null as unknown as string),
         visitType: 'PARTIAL',
