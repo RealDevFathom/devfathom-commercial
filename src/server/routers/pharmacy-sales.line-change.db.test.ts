@@ -861,6 +861,118 @@ describeIfDatabase('DEV-1049 counter pack opening', () => {
         looseUnits: 0,
       });
       await expectStockMatchesBills(item.medicineId, 15 + lotB);
+      // Automatic splits can exhaust the earlier lot. Neither SALE is a batch override.
+      const debits = after.filter((movement) => movement.kind === 'SALE');
+      expect(debits).toHaveLength(increase ? 3 : 2);
+      expect(debits.every((movement) => movement.allocationOverrideId === null)).toBe(true);
+      const line = cart.lines[0]!;
+      expect(line).not.toHaveProperty('hasSoldPackSerial');
+      expect(line).not.toHaveProperty('batchSelectionUnverified');
+      expect(line.allocations.map((part) => part.overridden)).toEqual([false, false]);
+      if (increase) {
+        const target = { saleId, saleLineId: lineId };
+        const reduced = await act(ids.cashier, (api) =>
+          api.changeLine({ ...change(target, item, 1), saleUnit: 'PACK' })
+        );
+        expect(reduced.replacedSaleLineId).toBe(lineId);
+        expect((await cartOf(saleId)).lines).toMatchObject([
+          { quantity: 1, allocations: [{ inventoryLotId: a, overridden: false }] },
+        ]);
+        await expectStockMatchesBills(item.medicineId, 15 + lotB);
+      }
+    }
+  );
+
+  it.each([{ quantity: 1 }, { quantity: 2 }])(
+    'shows only selected B on a pharmacist override for $quantity PACKs',
+    async ({ quantity }) => {
+      const item = await stockedItem(
+        'Pharmacist batch selection',
+        [
+          { expiresAt: '2031-01-01', units: 10, mrp: 2000 },
+          { expiresAt: '2032-01-01', units: 10, mrp: 2400 },
+        ],
+        { openedUnits: 0 }
+      );
+      const a = item.lots[0]!;
+      const b = item.lots[1]!;
+      const reason = 'Supply the longer dated pack for travel';
+      const { saleId, lineIds } = await bill(ids.pharmacist, [
+        (id) => ({
+          ...strip(item, id, quantity),
+          saleUnit: 'PACK',
+          override: { inventoryLotId: b, reason },
+        }),
+      ]);
+      const target = { saleId, saleLineId: lineIds[0]! };
+      const cart = await cartOf(saleId, ids.pharmacist);
+      const line = cart.lines[0]!;
+      expect(line.saleLineId).toBe(target.saleLineId);
+      expect(line.lineTotalMinor).toBe(quantity === 1 ? 2400 : 4400);
+      expect(line.allocations).toHaveLength(quantity);
+      expect(line).not.toHaveProperty('hasSoldPackSerial');
+      expect(line).not.toHaveProperty('batchSelectionUnverified');
+
+      // Both debits can reference the approval even though only B was explicitly selected.
+      const evidence = () =>
+        withTenantDb(ids.org, async (db) => {
+          const override = await db.pharmacyAllocationOverride.findFirstOrThrow({
+            where: { branchId: ids.branch, selectedLotId: b },
+            include: { movements: { orderBy: { id: 'asc' } } },
+          });
+          const parts = await db.pharmacySaleLineAllocation.findMany({
+            where: { branchId: ids.branch, saleLineId: target.saleLineId },
+            orderBy: { id: 'asc' },
+          });
+          return { override, parts };
+        });
+      const saved = await evidence();
+      expect(saved.override).toMatchObject({
+        actorId: ids.pharmacist,
+        approvalPolicy: 'PHARMACIST_ON_DUTY',
+        recommendedLotId: a,
+        selectedLotId: b,
+        reason,
+      });
+      expect(saved.override.movements).toHaveLength(quantity);
+      expect(saved.parts).toHaveLength(quantity);
+      for (const part of saved.parts) {
+        expect(saved.override.movements.find((m) => m.id === part.stockMovementId)).toMatchObject({
+          kind: 'SALE',
+          counterSaleId: saleId,
+          inventoryLotId: part.inventoryLotId,
+          allocationOverrideId: saved.override.id,
+          quantityUnits: -10,
+        });
+      }
+
+      await expect(
+        act(ids.pharmacist, (api) =>
+          api.changeLine({ ...change(target, item, quantity === 1 ? 2 : 1), saleUnit: 'PACK' })
+        )
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'LINE_CHANGE_NEEDS_READD' });
+      expect(await cartOf(saleId, ids.pharmacist)).toEqual(cart);
+      expect(await evidence()).toEqual(saved);
+      await act(ids.pharmacist, (api) => api.removeLine(remove(target)));
+      expect((await cartOf(saleId, ids.pharmacist)).lines).toHaveLength(0);
+      expect(await evidence()).toEqual(saved);
+      for (const index of [0, 1]) {
+        expect(await balance(item, index)).toMatchObject({
+          onHandUnits: 10,
+          sealedPacks: 1,
+          looseUnits: 0,
+        });
+      }
+      expect(line.allocations.find((part) => part.inventoryLotId === b)).toMatchObject({
+        canonicalUnits: 10,
+        overridden: true,
+      });
+      if (quantity === 2) {
+        expect(line.allocations.find((part) => part.inventoryLotId === a)).toMatchObject({
+          canonicalUnits: 10,
+          overridden: false,
+        });
+      }
     }
   );
 

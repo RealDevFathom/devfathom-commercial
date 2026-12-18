@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { CounterCart } from '@/lib/pharmacy/counter';
 import { counterAlertsFor } from '@/lib/pharmacy/counter-alerts';
+import { NON_DRUG_NO_EXPIRY } from '@/lib/pharmacy/product-class';
 import { expiryInstant } from '@/lib/pharmacy/stock-ledger';
 
 import {
@@ -733,6 +734,111 @@ describe('DEV-977B (Counter v2, A1) quantity, unit and removal on the bill line'
     fireEvent.click(screen.getByRole('button', { name: 'Remove Synthetic tablet' }));
     expect(controls.onRemove).toHaveBeenCalledTimes(1);
     cleanup();
+  });
+
+  describe('cart allocation evidence', () => {
+    function draw(batch: string, expiresAt: string | null, overridden = false) {
+      return {
+        inventoryLotId: batch,
+        batchNumber: batch,
+        expiresAt,
+        canonicalUnits: 10,
+        stockLocationCode: 'STORE-1',
+        overridden,
+      };
+    }
+
+    function expectNoEdits() {
+      expect(screen.queryByLabelText('Quantity: Synthetic tablet')).toBeNull();
+      expect(screen.queryByRole('radiogroup', { name: 'Sold as: Synthetic tablet' })).toBeNull();
+    }
+
+    it('keeps an automatic split editable and labels only the earliest draw', () => {
+      const allocations = [draw('Later', inDays(500)), draw('First', inDays(400))];
+      const controls = renderLine(editable({ allocations }));
+      const [later, first] = screen.getAllByRole('listitem');
+      expect(later).toHaveTextContent('Batch Later');
+      expect(later).not.toHaveTextContent('Earliest expiry');
+      expect(within(first!).getByText('Earliest expiry')).toHaveAttribute('data-tone', 'neutral');
+      expect(screen.queryByText('Batch override')).toBeNull();
+      expect(screen.getByRole('radiogroup', { name: 'Sold as: Synthetic tablet' })).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: '+ Synthetic tablet' }));
+      expect(controls.onChange).toHaveBeenCalledWith(
+        expect.objectContaining({ saleLineId: 'line-a' }),
+        expect.objectContaining({ quantity: 3 })
+      );
+    });
+
+    it('marks tied known expiries but never an undated draw', () => {
+      const allocations = [draw('Undated', null), draw('A', inDays(400)), draw('B', inDays(400))];
+      renderLine(editable({ allocations, quantity: 3, canonicalUnits: 30 }));
+      const [undated, a, b] = screen.getAllByRole('listitem');
+      expect(undated).not.toHaveTextContent('Earliest expiry');
+      expect(a).toHaveTextContent('Earliest expiry');
+      expect(b).toHaveTextContent('Earliest expiry');
+      expect(screen.queryByText('Batch override')).toBeNull();
+    });
+
+    it('shows no earliest badge for retail no-expiry and undated stock', () => {
+      const allocations = [
+        draw('Retail item', NON_DRUG_NO_EXPIRY.toISOString()),
+        draw('Undated', null),
+      ];
+      renderLine(editable({ allocations }));
+      expect(screen.getByText('No expiry')).toBeVisible();
+      expect(screen.getByText('Expiry not recorded')).toBeVisible();
+      expect(screen.queryAllByText('Earliest expiry')).toHaveLength(0);
+      expect(screen.queryByText('Batch override')).toBeNull();
+    });
+
+    it('marks only the selected lot when an override needs an automatic remainder', () => {
+      const allocations = [draw('Chosen', null, true), draw('Remainder', inDays(400))];
+      const controls = renderLine(editable({ allocations }));
+      const [chosen, remainder] = screen.getAllByRole('listitem');
+      expect(within(chosen!).getByText('Batch override')).toHaveAttribute('data-tone', 'warning');
+      expect(remainder).not.toHaveTextContent('Batch override');
+      expect(remainder).toHaveTextContent('Earliest expiry');
+      expectNoEdits();
+      fireEvent.click(screen.getByRole('button', { name: 'Remove Synthetic tablet' }));
+      expect(controls.onRemove).toHaveBeenCalledOnce();
+    });
+
+    it('withholds selection badges and edits when evidence is unresolved', () => {
+      const allocations = [draw('A', inDays(31)), draw('B', inDays(400))];
+      const controls = renderLine(editable({ allocations, batchSelectionUnverified: true }));
+      expect(screen.queryByText('Earliest expiry')).toBeNull();
+      expect(screen.queryByText('Batch override')).toBeNull();
+      expect(screen.getByText('Near expiry · 30 d')).toBeVisible();
+      expectNoEdits();
+      expect(screen.queryByText(/was approved/)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Remove Synthetic tablet' }));
+      expect(controls.onRemove).toHaveBeenCalledOnce();
+    });
+
+    it('allows only removal after a failed pack check', () => {
+      const controls = renderLine(editable({ packCheckBlocked: true }));
+      expectNoEdits();
+      expect(screen.queryByText(/was approved/)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Remove Synthetic tablet' }));
+      expect(controls.onRemove).toHaveBeenCalledOnce();
+    });
+
+    it.each([false, true])('locks a sold serial with override %s', (overridden) => {
+      const bill = editable({
+        saleUnit: 'PACK',
+        quantity: 1,
+        canonicalUnits: 10,
+        allocations: [draw('Serial', inDays(400), overridden)],
+        hasSoldPackSerial: true,
+        packCheckBlocked: overridden,
+      });
+      renderLine(bill);
+      expectNoEdits();
+      expect(screen.queryByRole('button', { name: 'Remove Synthetic tablet' })).toBeNull();
+      expect(screen.queryByText(/remove it and add it again/)).toBeNull();
+      const badge = screen.getByText(overridden ? 'Batch override' : 'Earliest expiry');
+      expect(badge).toHaveAttribute('data-tone', overridden ? 'warning' : 'neutral');
+    });
   });
 
   it('keeps a promotion line changeable: the server prices it again', () => {

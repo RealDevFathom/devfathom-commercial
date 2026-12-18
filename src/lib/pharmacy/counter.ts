@@ -1113,6 +1113,10 @@ async function hydrateCounterRows(
 }
 
 export type CounterCartLine = {
+  /** A sold pack record prevents both change and removal on an open bill. */
+  hasSoldPackSerial?: boolean;
+  /** Incomplete or inconsistent debit evidence cannot establish a batch choice. */
+  batchSelectionUnverified?: boolean;
   packCheckBlocked?: boolean;
   wholePackOnly?: boolean;
   saleLineId: string;
@@ -1160,7 +1164,7 @@ export type CounterCartLine = {
     expiresAt: string | null;
     canonicalUnits: number;
     stockLocationCode: string | null;
-    /** True when this lot is not the one FEFO recommended first. */
+    /** True only for the lot selected by a recorded batch override. */
     overridden: boolean;
   }>;
 };
@@ -1221,16 +1225,77 @@ export async function readCounterCart(
   saleId: string
 ): Promise<CounterCart> {
   const sale = await pricePrepaidSale(db, await saleInScope(db, scope, saleId));
-  const locationIds = [
-    ...new Set(sale.lines.flatMap((line) => line.allocations.map((a) => a.stockLocationId))),
-  ];
-  const locations = locationIds.length
-    ? await db.pharmacyStockLocation.findMany({
-        where: { organizationId: scope.organizationId, id: { in: locationIds } },
-        select: { id: true, code: true },
-      })
-    : [];
+  // A quantity change replaces the line. Follow only the current allocations' SALE debits.
+  const allocations = sale.lines.flatMap((line) => line.allocations);
+  const locationIds = [...new Set(allocations.map((a) => a.stockLocationId))];
+  const movementIds = allocations.map((a) => a.stockMovementId);
+  const { organizationId, branchId } = scope;
+  const [locations, movements, serials] = await Promise.all([
+    locationIds.length
+      ? db.pharmacyStockLocation.findMany({
+          where: { organizationId, id: { in: locationIds } },
+          select: { id: true, code: true },
+        })
+      : [],
+    movementIds.length
+      ? db.pharmacyStockMovement.findMany({
+          where: { organizationId, branchId, kind: 'SALE', id: { in: movementIds } },
+          select: {
+            id: true,
+            inventoryLotId: true,
+            stockLocationId: true,
+            allocationOverrideId: true,
+            override: { select: { branchId: true, selectedLotId: true, recommendedLotId: true } },
+          },
+        })
+      : [],
+    sale.status === 'OPEN' && sale.lines.length
+      ? db.pharmacySoldPackSerial.findMany({
+          where: {
+            organizationId,
+            branchId,
+            saleId,
+            saleLineId: { in: sale.lines.map((line) => line.id) },
+          },
+          select: { saleLineId: true },
+        })
+      : [],
+  ]);
   const locationById = new Map(locations.map((location) => [location.id, location.code]));
+  const movementById = new Map(movements.map((movement) => [movement.id, movement]));
+  const serialLineIds = new Set(serials.map((serial) => serial.saleLineId));
+
+  // The ledger links the same override to every debit, including any automatic remainder.
+  // null means no override. undefined means the selection could not be verified.
+  function selectedLotFor(parts: typeof allocations): string | null | undefined {
+    const first = parts[0] && movementById.get(parts[0].stockMovementId);
+    if (!first) return undefined;
+    const selected = first.override?.selectedLotId ?? null;
+    for (const part of parts) {
+      const movement = movementById.get(part.stockMovementId);
+      if (
+        !movement ||
+        movement.inventoryLotId !== part.inventoryLotId ||
+        movement.stockLocationId !== part.stockLocationId ||
+        movement.allocationOverrideId !== first.allocationOverrideId
+      )
+        return undefined;
+      const evidence = movement.override;
+      if (movement.allocationOverrideId === null) {
+        if (evidence) return undefined;
+      } else if (
+        !evidence ||
+        evidence.branchId !== branchId ||
+        evidence.selectedLotId !== selected ||
+        evidence.recommendedLotId === selected
+      )
+        return undefined;
+    }
+    if (selected !== null && !parts.some((part) => part.inventoryLotId === selected))
+      return undefined;
+    return selected;
+  }
+
   const controlledLineIds = sale.lines
     .filter((line) => line.medicine.controlled)
     .map((line) => line.id);
@@ -1251,16 +1316,10 @@ export async function readCounterCart(
   );
 
   const lines: CounterCartLine[] = sale.lines.map((line) => {
-    // The earliest expiry among this line's own allocations is what FEFO would
-    // have taken first; anything later on the same line was a batch override.
-    // DEV-853: only known expiries take part; an unrecorded one is never an override.
-    const earliest = line.allocations.reduce<Date | null>((best, allocation) => {
-      const expiresAt = allocation.lot.batch.expiresAt;
-      return expiresAt !== null && (best === null || expiresAt.getTime() < best.getTime())
-        ? expiresAt
-        : best;
-    }, null);
+    const selectedLotId = selectedLotFor(line.allocations);
     return {
+      ...(serialLineIds.has(line.id) ? { hasSoldPackSerial: true } : {}),
+      ...(selectedLotId === undefined ? { batchSelectionUnverified: true } : {}),
       ...(line.packCheckBlocked ? { packCheckBlocked: true } : {}),
       ...(line.medicine.wholePackOnly ? { wholePackOnly: true } : {}),
       saleLineId: line.id,
@@ -1301,10 +1360,7 @@ export async function readCounterCart(
         expiresAt: allocation.lot.batch.expiresAt?.toISOString() ?? null,
         canonicalUnits: allocation.canonicalUnits,
         stockLocationCode: locationById.get(allocation.stockLocationId) ?? null,
-        overridden:
-          earliest !== null &&
-          allocation.lot.batch.expiresAt !== null &&
-          allocation.lot.batch.expiresAt.getTime() > earliest.getTime(),
+        overridden: allocation.inventoryLotId === selectedLotId,
       })),
     };
   });

@@ -19,6 +19,7 @@ import {
   isNearExpiry,
   NEAR_EXPIRY_WINDOW_DAYS,
 } from '@/lib/pharmacy/near-expiry-alerts';
+import { isNoExpiryDate } from '@/lib/pharmacy/product-class';
 import { batchPhrase } from '@/lib/pharmacy/unrecorded-batch';
 
 export type CounterCartPanelProps = {
@@ -61,8 +62,8 @@ export type CounterLineControls = {
 /**
  * DEV-977B: what the counter may change on a line. The server decides; this only keeps controls
  * off a line the server would refuse. A line with dispensing records (controlled, prescription,
- * emergency supply) or prepaid pricing stays as recorded. A line whose discount or batch was
- * approved for its quantity can be removed, not changed.
+ * emergency supply), a sold serial or prepaid pricing stays as recorded. A failed pack check,
+ * unverified batch selection or approval tied to the quantity permits only removal.
  */
 export function counterLineEditing(
   line: CounterCartLine
@@ -71,9 +72,11 @@ export function counterLineEditing(
     line.controlled ||
     line.prescriptionLineId ||
     line.emergencySupply ||
+    line.hasSoldPackSerial ||
     (line.tierDiscountMinor ?? 0) > 0
   )
     return 'locked';
+  if (line.packCheckBlocked || line.batchSelectionUnverified) return 'remove-only';
   const ownDiscount = line.discountMinor - (line.billDiscountMinor ?? 0) > 0 && !line.promotionName;
   if (ownDiscount || line.allocations.some((allocation) => allocation.overridden))
     return 'approved';
@@ -408,6 +411,12 @@ export function CounterCartPanel({
           </tr>
         </thead>
         {cart.lines.map((line, index) => {
+          // The cart supplies UTC ISO strings. Compare known dates within this line only.
+          let earliest: string | null = null;
+          for (const { expiresAt } of line.allocations) {
+            if (!expiresAt || isNoExpiryDate(expiresAt)) continue;
+            if (earliest === null || expiresAt < earliest) earliest = expiresAt;
+          }
           const editing = editableLines ? counterLineEditing(line) : 'locked';
           const editQuantity = editableLines && editing === 'full';
           const saleUnit =
@@ -546,9 +555,11 @@ export function CounterCartPanel({
                             {allocation.canonicalUnits}{' '}
                             {allocation.canonicalUnits === 1 ? 'unit' : 'units'}
                           </span>
-                          {allocation.overridden ? (
+                          {line.batchSelectionUnverified ? null : allocation.overridden ? (
                             <StatusPill status="override" tone="warning" label="Batch override" />
-                          ) : allocation.overridden === false ? (
+                          ) : allocation.overridden === false &&
+                            earliest !== null &&
+                            allocation.expiresAt === earliest ? (
                             <StatusPill status="fefo" tone="neutral" label="Earliest expiry" />
                           ) : null}
                           <NearExpiryPill
