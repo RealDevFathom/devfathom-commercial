@@ -31,7 +31,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [C01](#c01) | Counter and Journey 3 | RESERVED | max | Existing lead | — | #2392 open at fe401628b; 231 targeted checks, temporary 12 GiB typecheck; QA-12 open. | `fe401628b85418d4bb1b0a28be2773150a698394` | — | 17 December report | 2026-12-18T06:27:37+05:00 |
 | [A04](#a04) | Agency and ops guides | BLOCKED | medium | Dot | — | Await CTO decision on both | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [A05](#a05) | Shared Select | BLOCKED | high | Dot | — | Await owner feedback | — | — | — | 2026-12-16T16:03:58+05:00 |
-| [A06](#a06) | Growth and consent | BLOCKED | high | Dot | — | Hold closure and sends | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [A06](#a06) | Growth and consent | BLOCKED | xhigh | Dot | — | Existing sandbox safeguards approved as child. Live sending and both denied closures stay held. | — | — | [Owner](https://chatgpt.com/?messageId=Sentinel_877782ca6ef48191815c8edab818a001) | 2026-12-18T06:57:29+05:00 |
 | [A07](#a07) | Consolidation series | BLOCKED | xhigh | Dot | — | Wait for scoped owner decisions | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [A08](#a08) | Operating mode stack | BLOCKED | xhigh | Dot | — | Wait for mode and authority rules | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [A09](#a09) | Mixed QA remainder | BLOCKED | high | Dot | — | Wait for decisions on residuals | — | — | — | 2026-12-16T16:03:58+05:00 |
@@ -46,7 +46,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B08](#b08) | Abuzar import | BLOCKED | max | Dot | — | Await approved mappings | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B09](#b09) | Windows export | BLOCKED | xhigh | Dot | — | Obtain masked schema | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B10](#b10) | Imported reports | BLOCKED | xhigh | Dot | — | Await reconciled fields | — | — | — | 2026-12-16T16:03:58+05:00 |
-| [B11](#b11) | Pharmacy storefront | BLOCKED | xhigh | Dot | — | Await commerce decisions | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B11](#b11) | Pharmacy storefront | BLOCKED | high | Dot | — | Domains and COD approved. Isolated child slices ready; public activation, integration, reserved inventory and unresolved delivery choices remain held. | — | — | [Owner](https://chatgpt.com/?messageId=Sentinel_877782ca6ef48191815c8edab818a001) | 2026-12-18T06:57:29+05:00 |
 | [B12](#b12) | Regulatory profiles | BLOCKED | xhigh | Dot | — | Await counsel and pharmacist | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B13](#b13) | DRAP feed | BLOCKED | xhigh | Dot | — | Await registrations | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B14](#b14) | FBR reporting | BLOCKED | xhigh | Dot | — | Await licensed integrator | — | — | — | 2026-12-16T16:03:58+05:00 |
@@ -57,13 +57,13 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B19](#b19) | Postgres privileges | BLOCKED | high | Dot | — | Await owner verification | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B20](#b20) | Owner decision log | BLOCKED | high | Dot | — | Await remaining owner calls | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B21](#b21) | Reminder providers | BLOCKED | xhigh | Dot | — | Await channel approvals | — | — | — | 2026-12-16T16:03:58+05:00 |
-| [B22](#b22) | Voucher messaging | BLOCKED | high | Dot | — | Await recorded owner decision | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B22](#b22) | Voucher messages | BLOCKED | xhigh | Dot | — | Recorded four modes and thermal plus mocked WhatsApp. Thermal child only now; storage and checkout reserved, messaging serialized and copy pending. | — | — | [Owner decision](https://github.com/RealDevFathom/devfathom-commercial/issues/2136#issuecomment-7827475549) | 2026-12-18T06:57:29+05:00 |
 | [B23](#b23) | Urdu and RTL | BLOCKED | xhigh | Dot | — | Await scope and suite decision | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B24](#b24) | Wallet identity | BLOCKED | xhigh | Dot | — | Await matching and issuers | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B25](#b25) | AI evaluation | BLOCKED | xhigh | Dot | — | Await funded provider plan | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B26](#b26) | University | BLOCKED | max | Dot | — | Await legal and access policy | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B27](#b27) | Hotel salvage | BLOCKED | xhigh | Dot | — | Await scope and migration plan | — | — | — | 2026-12-16T16:03:58+05:00 |
-| [B28](#b28) | Vertical names | BLOCKED | medium | Dot | — | Await website naming | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B28](#b28) | Vertical names | READY | low | Dot | — | Standalone public labels approved; locate website source. No publication or in-app naming. | — | — | [Owner](https://chatgpt.com/?messageId=Sentinel_877782ca6ef48191815c8edab818a001) | 2026-12-18T06:57:29+05:00 |
 
 | [B13-01](#b13-01) | DRAP missing-registration guidance | VERIFY | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b248c36-59a0-83e8-879d-1315378b1076) | #2937: 80 author tests, build and lint passed; independent review passed and other gates pending. | `0a77c8baab795d668db43834207cfcd2948864ce` | — | [PR](https://github.com/RealDevFathom/devfathom-commercial/pull/2937) | 2026-12-18T06:46:37+05:00 |
 | [A02-01](#a02-01) | Medicines startup import | DONE | max | Dot | [Cloud task](https://chatgpt.com/c/6b248c36-86c8-83e8-b260-565e6f73706c) | Trial rejected; shared loading stays eager and no repeatable usable-time gain. #1276 stays open. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` + scratch blob `a9588ac951b97dd2b2928b94d68aaf85e9e2b34f` | — | [Receipt](https://chatgpt.com/c/6b248c36-86c8-83e8-b260-565e6f73706c) | 2026-12-18T06:48:05+05:00 |
@@ -102,6 +102,12 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B12-05](#b12-05) | Province field fix independent review | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b24924c-f83c-83e8-943d-508eec78b059) | #2942 exact-head check. | — | — | Turn `01a286db-a230-755e-b195-f555150dc41d` | 2026-12-18T06:54:59+05:00 |
 | [B12-06](#b12-06) | Province field browser QA | RUNNING | medium | Dot | [Cloud task](https://chatgpt.com/c/6b24924c-df14-83ee-81a2-775bce1d607e) | #2942 exact-head check. | — | — | Turn `01a286db-9004-7567-b3db-d08c3c7e23cc` | 2026-12-18T06:54:59+05:00 |
 | [B12-07](#b12-07) | Province field integration gate | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b24924c-e8c4-83ee-854d-3776b2d5d04e) | #2942 exact-head check. | — | — | Turn `01a286db-97b0-77be-b26d-d1a90661d25a` | 2026-12-18T06:54:59+05:00 |
+
+| [A06-01](#a06-01) | Sandbox campaign delivery safeguards | CLAIMED | xhigh | Dot | — | Distinct owner-approved step, admission pending. | — | — | [Owner](https://chatgpt.com/?messageId=Sentinel_877782ca6ef48191815c8edab818a001) | 2026-12-18T06:57:29+05:00 |
+| [B11-01](#b11-01) | Pharmacy-owned domain setup | CLAIMED | xhigh | Dot | — | Distinct owner-approved step, admission pending. | — | — | [Owner](https://chatgpt.com/?messageId=Sentinel_877782ca6ef48191815c8edab818a001) | 2026-12-18T06:57:29+05:00 |
+| [B11-02](#b11-02) | Disabled COD storefront slice | CLAIMED | medium | Dot | — | Distinct owner-approved step, admission pending. | — | — | [Owner](https://chatgpt.com/?messageId=Sentinel_877782ca6ef48191815c8edab818a001) | 2026-12-18T06:57:29+05:00 |
+| [B22-01](#b22-01) | Thermal voucher proof for existing issued scope | CLAIMED | medium | Dot | — | Distinct owner-approved step, admission pending. | — | — | [Owner](https://chatgpt.com/?messageId=Sentinel_877782ca6ef48191815c8edab818a001) | 2026-12-18T06:57:29+05:00 |
+| [B28-01](#b28-01) | Locate public product copy and map six labels | CLAIMED | low | Dot | — | Distinct owner-approved step, admission pending. | — | — | [Owner](https://chatgpt.com/?messageId=Sentinel_877782ca6ef48191815c8edab818a001) | 2026-12-18T06:57:29+05:00 |
 
 ## Assignments
 
@@ -829,3 +835,28 @@ Claim `B12-07:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:9d160ccf44486d8e
 ### 06:55 PKT checkpoint (2026-12-18T06:54:59+05:00)
 
 11 verified running, 0 queued, 7 new draft PRs (#2936–#2942), 3 fixes and 4 regression-only commits, 0 merged, 0 issues closed. #2942 restores inline province metadata and leaves #2940 intact; 212 author tests passed. Owner update received, attachment validation in progress; no existing task touched, no deployment or live messages. Pending merge gates, reservations, equivalent coverage, external decisions and new decision reconciliation explain currently unused capacity. No service cap observed.
+
+
+## December 18 owner decisions (2026-12-18T06:57:29+05:00)
+
+[Source: Saad in ChatGPT](https://chatgpt.com/?messageId=Sentinel_877782ca6ef48191815c8edab818a001), verified attached DOT-OWNER-DECISIONS.md checksums. B28’s six standalone names apply only to the existing public site. B11’s canonical pharmacy-owned domain and COD are approved, but off/public activation and live DNS remain held; reuse supplied draft guide after supported connection records/status/rollback are verified. A06 only proven offline safeguards in existing campaign path, not live. B22 owner’s [existing issue comment](https://github.com/RealDevFathom/devfathom-commercial/issues/2136#issuecomment-7827475549) confirms all items, medicines only, non-drug only, or explicit products, thermal and mocked WhatsApp. Exclusion mode is suggestion only. No additional issue comment. Preserve issued scope, existing guards and all old unresolved decisions. B22 storage waits shared schema release, checkout waits C01, mock delivery waits exact non-overlap/copy approval as applicable. No pending/running claim changed. All children below were READY scoped independently then claimed once.
+
+### A06-01
+
+Claim `A06-01:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:38d5f3a2c15f143ece991ede9a73845cc2745bf2` at 2026-12-18T06:57:29+05:00. GPT-6.3 Astra/xhigh; reason: Sandbox campaign delivery safeguards. Scope lock: src/lib/pharmacy/marketing-delivery.ts plus dedicated sandbox regression test; no shared messaging/consent files. Owner approved #474/#488/#750 offline existing campaign fixes; no closures. The landed marketing-delivery.ts reviews and rechecks when reserving; after reservation commits it checks clock, not obviously the other gates before the mock adapter. Check exact current coverage and #4/#7/#8 patches; do not resurrect alternate scheduler or UI. Test ordinary withdrawal after preview/reservation, permitted branch, audience approval, exhausted existing budget and duplicate/retry with bounded fake delivery. Repair proven gaps narrowly, preserving exclusions and preview read-only. If required budget/approval isn't defined, do not invent semantics; report exact missing part. Existing B21 reconnect evidence is separate. No real messages or provider.
+
+### B11-01
+
+Claim `B11-01:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:67f96dc7e42270876e96158061fcef4964900ec7` at 2026-12-18T06:57:29+05:00. GPT-6.3 Astra/xhigh; reason: Pharmacy-owned domain setup. Scope lock: new dedicated src/lib/pharmacy/store/domain/ and src/components/pharmacy/store/domain-setup/ with dedicated tests; no shared host/router/schema/infrastructure files. Owner approved #2429 pharmacy-owned domain per shop and disabled launch. Reuse existing disabled shop identity and app’s existing host boundary. Implement a bounded connection flow using synthetic verification/read models, fail closed on unknown/unverified/incorrect tenant and duplicate claims, prove HTTPS pending and disconnect without touching real DNS/certificates. Expose no actual public route; use an existing authorized extension only if disjoint and confirmed, otherwise keep the implementation safely unmounted and return explicit integration contract. Do not simulate provider certainty or change shared schema or reserved files. Document exact statuses and supported records for the existing guide later.
+
+### B11-02
+
+Claim `B11-02:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:f225e2aab004c82f996a7f34614ccf58dba0cfdd` at 2026-12-18T06:57:29+05:00. GPT-6.3 Astra/medium; reason: Disabled COD storefront slice. Scope lock: new dedicated src/components/pharmacy/store/storefront/ and a read-only store/catalog presentation adapter plus their tests; no domain, shared inventory, business mutators or schema. Owner approved #2429 COD only, pharmacy-owned domains, public activation off. Reuse existing disabled identity, catalogue projection and authenticated upload/approval entry points; implement dormant mobile catalogue/COD presentation on a disjoint scope with synthetic fixtures, no public route or invented runner/pickup behavior. Keep checkout behind existing validation, prescription/referral and approvals, do not place orders or reserve before staff acceptance; no stock, Counter, Warehouse, settlement or order transitions. Prove disabled direct entry contract, display no online payment, keep unknown values and prices; if wiring requires shared policy or host/domain work, return that explicit dependency without building a duplicate or mock production checkout.
+
+### B22-01
+
+Claim `B22-01:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:67aad50fece3bc596858550997f4ad892834d6e8` at 2026-12-18T06:57:29+05:00. GPT-6.3 Astra/medium; reason: Thermal voucher proof for existing issued scope. Scope lock: new voucher-only thermal renderer and tests plus only a verified existing voucher issuance view outside Counter if safe; no shared printer, voucher redemption or messaging files. Owner decision is recorded on #2136 comment 7827475549. Implement scoped thermal print preview/rendering on existing issued vouchers, using saved—not inferred—eligibility, code, value and expiry; do not broaden old vouchers. Cancellation/reprint with offline synthetic print sink must never redeem. Audit only via existing safe supported issuance/print mechanism; if persistence requires schema, report that gap, don't invent a shadow store. No real printer, WhatsApp, template approval or shared printer/Counter edits. New four-mode storage waits on schema ownership. Additional exclusion option is only a suggestion.
+
+### B28-01
+
+Claim `B28-01:20261218:0ce49cc1e4ca1408e268a50919cb6933f62a3278:0ce49cc1e4ca1408e268a50919cb6933f62a3278` at 2026-12-18T06:57:29+05:00. GPT-6.3 Astra/low; reason: Locate public product copy and map six labels. Scope lock: read-only website copy audit; if website elsewhere identify source and access gap; no writes on this turn. Owner approved public-only Rx, Table, Campus, Studio, Depot, Stay with no prefix/suffix, company remains DevFathom. This app repository root redirects, and #2415 differs from current scope. Identify public website and exact owning source or existing Site; check already correct labels, old copy and links across six surfaces, and say which changes are specifically missing. Do not touch application, assistant, receipts, design system, code identifiers, hosting, or publish; do not create another site. Return a concrete existing-file plan for next medium turn or exact access gap.
