@@ -300,6 +300,71 @@ describe.skipIf(!url)('fiscal store on migrated PostgreSQL', { timeout: 30_000 }
     });
   });
 
+  it('resubmits the same invoice after losing the sandbox acknowledgment', async () => {
+    const scope = await seed('SANDBOX', 2, 1);
+    const input = invoice(scope, 'SYN-lost-ack');
+    const id = await enqueue(input);
+    const { localReference, kind, payload, payloadHash } = input;
+    const submission = { localReference, kind, originalLocalReference: null, payload, payloadHash };
+    const due = new Date(now.getTime() + 1_000);
+    const lostAck = 'Synthetic acknowledgment lost';
+
+    // Let the sandbox record both requests, but lose the first response on its way back.
+    const sandbox = new SandboxIntegrator();
+    const submit = sandbox.submit.bind(sandbox);
+    vi.spyOn(SandboxIntegrator.prototype, 'submit')
+      .mockImplementation(submit)
+      .mockImplementationOnce(async (document) => {
+        await submit(document);
+        throw new Error(lostAck);
+      });
+
+    await expect(processQueue(scope)).resolves.toBe('PROCESSED');
+    expect(await readDocument(scope.organizationId, id)).toMatchObject({
+      status: 'QUEUED',
+      attempts: 1,
+      nextAttemptAt: due,
+      lastError: lostAck,
+      externalReference: null,
+      acceptedAt: null,
+    });
+    await expect(processQueue(scope, new Date(due.getTime() - 1))).resolves.toBe('IDLE');
+    expect(sandbox.submissions).toStrictEqual([submission]);
+
+    await expect(processQueue(scope, due)).resolves.toBe('PROCESSED');
+    await expect(processQueue(scope, new Date(due.getTime() + 2_000))).resolves.toBe('IDLE');
+    expect(sandbox.submissions).toStrictEqual([submission, submission]);
+
+    await scoped.withTenantDb(scope.organizationId, async (db) => {
+      expect(await db.pharmacyFiscalDocument.findMany()).toMatchObject([
+        {
+          id,
+          localReference,
+          payload,
+          payloadHash,
+          status: 'ACCEPTED',
+          attempts: 2,
+          acceptedAt: due,
+          externalReference: `SANDBOX-${localReference}`,
+          lastError: null,
+          nextAttemptAt: null,
+        },
+      ]);
+      const events = await db.pharmacyFiscalDocumentEvent.findMany({
+        orderBy: [{ attempt: 'asc' }, { fromStatus: 'asc' }],
+      });
+      const first = { documentId: id, attempt: 1, occurredAt: now };
+      const retry = { documentId: id, attempt: 2, occurredAt: due };
+      expect(events).toMatchObject([
+        { documentId: id, attempt: 0, fromStatus: null, toStatus: 'QUEUED', occurredAt: now },
+        { ...first, fromStatus: 'QUEUED', toStatus: 'SUBMITTING', detail: null },
+        { ...first, fromStatus: 'SUBMITTING', toStatus: 'QUEUED', detail: lostAck },
+        { ...retry, fromStatus: 'QUEUED', toStatus: 'SUBMITTING', detail: null },
+        { ...retry, fromStatus: 'SUBMITTING', toStatus: 'ACCEPTED', detail: null },
+      ]);
+    });
+  });
+
   it('holds a retry until the exact due millisecond, then exhausts its budget', async () => {
     const scope = await seed('SANDBOX', 2, 1);
     const id = await enqueue(invoice(scope, 'SYN-retry'));
