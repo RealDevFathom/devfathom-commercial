@@ -1541,3 +1541,7 @@ Existing draft [#2957](https://github.com/RealDevFathom/devfathom-commercial/pul
 ### 02:05 PKT, 19 December
 
 [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) moved to `095785f9ae453d89d46da44440171169caa582cc`. Imported comparisons and drilldowns use the authorized archive branch’s cutoff. Stockout freshness uses UTC transaction time across database zones. Author reports 75 focused passing tests and five selected cases on a temporary combined tree. The preceding head passed a signed-in 5,001-row export check: Excel retained the first 5,000 and print the match, but print still did not state the search term or subset count. Current signed-in calendar, deadline boundary, full checks and independent review remain open. No campaign task, merge or issue closure.
+
+### 02:15 PKT, 19 December
+
+[Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) moved to `acd2a8f296ab09a80b6c3163624e2df0a53c75e1`. Filtered and collapsed printouts identify the subset and counts without printing the user's search text. Stockout freshness includes the exact final millisecond; author reports identical UTC, Karachi and New York results. 134 focused tests and 16 isolated Chromium combinations were reported on this head, with four regressions also passing on a temporary Finance/chart combination. Signed-in and physical print checks, full suites and independent review remain outstanding. Keep #2399 open. No campaign task, merge or closure.
