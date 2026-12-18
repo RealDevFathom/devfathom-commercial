@@ -92,6 +92,8 @@ export type CounterTenderResult = {
   approvalMatches?: ApprovalMatches;
   status: 'accepted' | 'rejected' | 'unknown';
   message: string;
+  /** The console announces this pre-payment refusal through the live bill balance. */
+  billChanged?: true;
   /** Change from the accepted saved tender, independent of the current bill balance. */
   changeMinor?: number;
 };
@@ -332,6 +334,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
     const focusCaptureRef = useRef<'payer' | 'reference' | null>(null);
     const takingPayment = pending || submitting;
     const displayedOutcome = recoveryOutcome ?? outcome;
+    const balanceInStatus = state === 'ready' && !checkingOutcome && !displayedOutcome;
     const outcomeMessage =
       displayedOutcome?.status === 'rejected' ? (
         <PinAwareMessage message={displayedOutcome.message} prefix="Payment was not accepted. " />
@@ -868,7 +871,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
           { amount, cashReceived: type === 'CASH' ? (cashReceived ?? '') : '' }
         );
         if (result.approvalMatches) form.reset(result.approvalMatches);
-        setOutcome(result);
+        setOutcome(result.status === 'rejected' && result.billChanged ? null : result);
         if (result.status === 'accepted') {
           refreshAcceptedKhata();
           if (changeMinor !== null && changeMinor > 0) setRecordedChangeMinor(changeMinor);
@@ -1125,6 +1128,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                 : checkingOutcome
                   ? 'Checking payment outcome… No payment is being sent.'
                   : (outcomeMessage ??
+                    (balanceInStatus ? balanceAnnouncement : undefined) ??
                     (state === 'idle'
                       ? 'Open a bill before taking payment.'
                       : state === 'loading'
@@ -1178,7 +1182,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
             </Button>
           ) : null}
 
-          {balanceAnnouncement && (
+          {balanceAnnouncement && !takingPayment && !balanceInStatus && (
             <p role="status" className="text-sm font-medium text-text-strong">
               {balanceAnnouncement}
             </p>

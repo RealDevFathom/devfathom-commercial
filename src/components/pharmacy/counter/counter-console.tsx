@@ -4064,6 +4064,8 @@ function ScopedPharmacyCounterConsole({
       }
       tenderInFlight.current = true;
       setPending('tender');
+      // The cashier has reviewed this balance. A new mismatch will announce its own amount.
+      setBalanceAnnouncement('');
       setTenderOutcome(null);
       discardReceiptIntent();
       setReceiptSettlement(null);
@@ -4104,7 +4106,7 @@ function ScopedPharmacyCounterConsole({
           setBalanceAnnouncement(message);
           tenderInFlight.current = false;
           setPending(null);
-          return { status: 'rejected', message };
+          return { status: 'rejected', message, billChanged: true };
         }
         if (readTenderAttempt(recoveryScope).status !== 'empty') {
           printReservation?.cancel();

@@ -319,6 +319,64 @@ describe('CounterTenderPanel acknowledgement', () => {
     }
   });
 
+  it('#2387 tender notice follows a newer balance and stays cleared through retry', async () => {
+    const first = 'This bill changed. New balance: Rs 260.00';
+    const newer = 'This bill changed. New balance: Rs 270.00';
+    const fresh = 'This bill changed. New balance: Rs 150.00';
+    let finish!: (value: CounterTenderResult) => void;
+    const onTender = vi
+      .fn()
+      .mockResolvedValueOnce({ status: 'rejected', message: first, billChanged: true })
+      .mockReturnValueOnce(new Promise<CounterTenderResult>((resolve) => (finish = resolve)));
+    const { props, rerender } = setup({ onTender });
+    const update = (balanceMinor: number, balanceAnnouncement: string) =>
+      rerender(
+        <CounterTenderPanel
+          {...props}
+          balanceMinor={balanceMinor}
+          balanceAnnouncement={balanceAnnouncement}
+        />
+      );
+    const status = screen.getByRole('status');
+    const pay = screen.getByRole('button', { name: 'Take payment' });
+    enterCash();
+    await act(async () => {
+      fireEvent.click(pay);
+      update(26000, first);
+    });
+    expect(status).toHaveTextContent(first);
+    status.focus();
+    update(27000, newer);
+    expect(screen.queryByText(first)).not.toBeInTheDocument();
+    expect(status).toHaveFocus();
+    expect(status).toHaveTextContent(newer);
+    expect(pay).toHaveAccessibleDescription(new RegExp(`^${newer.replaceAll('.', '[.]')} ?$`));
+
+    fireEvent.click(pay);
+    update(27000, '');
+    expect(status).toHaveTextContent('Taking payment…');
+    expect(screen.queryByText(newer)).not.toBeInTheDocument();
+    await act(async () => finish({ status: 'accepted', message: 'Payment recorded.' }));
+    update(14450, '');
+    expect(status).toHaveTextContent('Payment recorded.');
+    expect(screen.queryByText(newer)).not.toBeInTheDocument();
+    update(15000, fresh);
+    expect(screen.getByText(fresh)).toBeVisible();
+    expect(screen.queryByText(newer)).not.toBeInTheDocument();
+  });
+
+  it('#2387 tender notice keeps an independent refusal alongside an automatic update', async () => {
+    const onTender = vi.fn().mockResolvedValue({ status: 'rejected', message: 'Payment refused.' });
+    const { props, rerender } = setup({ onTender });
+    fireEvent.click(screen.getByRole('button', { name: 'Take payment' }));
+    const status = await screen.findByText('Payment refused.');
+    const notice = 'This bill changed. New balance: Rs 260.00';
+    rerender(<CounterTenderPanel {...props} balanceMinor={26000} balanceAnnouncement={notice} />);
+    expect(status).toBeVisible();
+    expect(status).toHaveTextContent('Payment refused.');
+    expect(screen.getByText(notice)).toBeVisible();
+  });
+
   it('awaits acceptance, announces pending, and ignores duplicate activation', async () => {
     let resolve!: (value: CounterTenderResult) => void;
     const onTender = vi.fn(

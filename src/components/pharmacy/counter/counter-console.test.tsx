@@ -542,6 +542,21 @@ function renderPayment(element: Parameters<typeof render>[0]) {
   return result;
 }
 
+async function submitChangedBill(message: string) {
+  const dialog = screen.getByRole('dialog', { name: /Take payment/ });
+  const status = dialog.querySelector('#tender-status');
+  const pay = within(dialog).getByRole('button', { name: 'Take payment' });
+  // Let both the balance update and the asynchronous rejection render before counting notices.
+  await act(async () => {
+    fireEvent.click(pay);
+  });
+  expect(status).toHaveTextContent(message);
+  expect(within(dialog).getAllByText(/^This bill changed\./)).toHaveLength(1);
+  expect(status).toBeVisible();
+  expect(status).toHaveAttribute('role', 'status');
+  expect(pay).toHaveAccessibleDescription(new RegExp(`^${message.replaceAll('.', '[.]')} ?$`));
+}
+
 const TENDER_LABELS: Record<string, string> = {
   CASH: 'Cash',
   CARD: 'Card',
@@ -979,13 +994,8 @@ describe('PharmacyCounterConsole authoritative bill state', () => {
       totals: { grossMinor: 26000, netMinor: 26000, discountMinor: 0, tenderedMinor: 0 },
     });
     mocks.cartRead.mockResolvedValueOnce(changed);
-    fireEvent.click(screen.getByRole('button', { name: 'Take payment', hidden: true }));
-    await waitFor(() =>
-      expect(mocks.cartRead).toHaveBeenCalledWith({ branchId: 'branch-a', saleId: 'sale-a' })
-    );
-    expect(
-      await screen.findAllByText('This bill changed. New balance: Rs 260.00')
-    ).not.toHaveLength(0);
+    await submitChangedBill('This bill changed. New balance: Rs 260.00');
+    expect(mocks.cartRead).toHaveBeenCalledWith({ branchId: 'branch-a', saleId: 'sale-a' });
     expect(mocks.mutations.tender).not.toHaveBeenCalled();
   });
 
@@ -1048,12 +1058,32 @@ describe('PharmacyCounterConsole authoritative bill state', () => {
     expect(mocks.refetch).not.toHaveBeenCalled();
     expect(mocks.mutations.tender).not.toHaveBeenCalled();
     mocks.cartRead.mockResolvedValueOnce(cart());
-    fireEvent.click(screen.getByRole('button', { name: 'Take payment', hidden: true }));
-    await waitFor(() => expect(mocks.cartRead).toHaveBeenCalledTimes(2));
-    expect(
-      await screen.findAllByText(/This bill changed. New balance: Rs 250.00/)
-    ).not.toHaveLength(0);
+    await submitChangedBill('This bill changed. New balance: Rs 250.00');
+    expect(mocks.cartRead).toHaveBeenCalledTimes(2);
     expect(mocks.mutations.tender).not.toHaveBeenCalled();
+
+    // After a reviewed split payment, closing the sheet must not revive the old balance.
+    mocks.refetch.mockImplementationOnce(async () => {
+      const current = mocks.queries.counterCart!;
+      current.data = cart({
+        tenders: [{ tenderId: 'tender-a', type: 'CASH', amountMinor: 12550 }],
+        totals: { ...cart().totals, tenderedMinor: 12550 },
+      });
+      return current;
+    });
+    enterPayment();
+    expect(await screen.findByLabelText('Recorded payments')).toBeVisible();
+    expect(mocks.mutations.tender).toHaveBeenCalledTimes(1);
+    const payment = screen.getByRole('dialog', { name: /Take payment/ });
+    const cash = within(payment).getByLabelText('Cash received');
+    await waitFor(() => expect(cash).toHaveValue('124.50'));
+    fireEvent.click(within(payment).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(payment).not.toBeVisible());
+    expect(screen.queryAllByText(/^This bill changed\./)).toHaveLength(0);
+    fireEvent.keyDown(screen.getByLabelText('Scan or search'), { key: 'F9' });
+    expect(payment).toBeVisible();
+    expect(cash).toHaveValue('124.50');
+    expect(within(payment).queryAllByText(/^This bill changed\./)).toHaveLength(0);
   });
 
   it('#2387 offers manual retry after an aged bill read fails without retrying on its own', async () => {
