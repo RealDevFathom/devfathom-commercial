@@ -1509,3 +1509,7 @@ For #2955’s already-needed signed-in review, include a profit period with an e
 ### 23:35 PKT
 
 [Chart draft #2956](https://github.com/RealDevFathom/devfathom-commercial/pull/2956) remains at `1d7d5a295ab4a642312d920e6a7a7a97f7fe4a6b`. The author added a signed-in synthetic daily sales check at 1440 and 375 px, with the last date visible and totals unchanged, plus isolated 90-day checks. Full incremental typecheck at 8 GiB and lint across src passed; Next built 284 pages with its own typecheck skipped. Full tests, the combined Counter/Reports app run and independent review remain open. No new campaign dispatch, merge or closure.
+
+### 23:45 PKT
+
+[Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) advanced to `273500c70d671a562a94417ef8b2190af3812ede`. Its latest commit keeps equal margins in server order when sorting ranked figures, including at the ten-row cutoff and in Excel. It adds regression cases for both rank directions and restoring the Value sort after Group. The published check receipt still names the preceding head, so current-head results are not inferred. Keep #2399 open and do not duplicate. No new campaign dispatch, merge or issue closure.
