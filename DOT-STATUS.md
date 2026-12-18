@@ -1557,3 +1557,7 @@ Existing draft [#2957](https://github.com/RealDevFathom/devfathom-commercial/pul
 ### 03:15 PKT, 19 December
 
 [Medicines #2957](https://github.com/RealDevFathom/devfathom-commercial/pull/2957) remains at `b82503d2`. In three synthetic first-request profiles, 44% of sampled stacks outside synchronous CommonJS loading matched Turbopack module initialization or Prisma schema-decoding/compiler setup. This does not time SQL or establish a browser speedup. The author identified eager receipt-validation pattern construction as a bounded follow-up; retain existing ownership and do not duplicate. Any change must preserve validation and measure first use as well as startup. #1276 remains open. No campaign dispatch, merge or closure.
+
+### 03:35 PKT, 19 December
+
+[Medicines #2957](https://github.com/RealDevFathom/devfathom-commercial/pull/2957) advanced to `246989255835586fc82dce1e9fb5a8768ae749ff`. Receipt claim patterns are prepared only on first receipt validation, with unchanged matching and messages. Across 12 fresh-process pairs, isolated receipt module load fell from 21.03 to 4.34 ms; first validation rose from 57.82 to 74.68 ms, and combined time was nearly unchanged. All 2,472 expected outputs matched and 57 focused tests passed per the author. Fresh build, signed-in receipt settings and any page speedup are not proven on this head. Keep #1276 open, no duplicate dispatch, merge or issue closure.
