@@ -145,7 +145,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 
 | [B28-02](#b28-02) | Historical public website source comparison | BLOCKED | low (requested) | Existing B28 owner | [Cloud task](https://chatgpt.com/c/6b24930f-5654-83ee-a205-de34eb8c4069) | Historical source mapped; 34 checksums and 319 anchors passed; require current deployment receipt. | — | — | Turn `01a2870f-524b-75dc-bb92-470174abef26` | 2026-12-18T07:50:30+05:00 |
 
-| [B24-04](#b24-04) | Wallet logo route inventory compliance | CLAIMED | xhigh | Dot | — | Fresh baseline failure; no weakening gate or new exposure. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | — | 2026-12-18T08:11:00+05:00 |
+| [B24-04](#b24-04) | Wallet logo route inventory compliance | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b24a460-ae58-83ee-ac55-7ea7ff49106b) | Fresh baseline failure; no weakening gate or new exposure. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | Turn `01a28722-2de2-7031-874f-94aed19c448e` | 2026-12-18T08:11:00+05:00 |
 
 ## Assignments
 
