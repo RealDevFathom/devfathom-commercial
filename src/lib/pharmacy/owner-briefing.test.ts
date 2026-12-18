@@ -32,12 +32,13 @@ function seededDb(seed: {
   purchaseOrderLines?: Array<{ medicineId: string; status: string; createdAt: Date }>;
   requisitionLines?: Array<{ medicineId: string; status: string; createdAt: Date }>;
 }) {
+  // The fixture models only the time window. Eligibility is exercised against PostgreSQL.
+  type DemandQuery = { values: [string, string, Date, Date, ...unknown[]] };
+  const queryRaw = vi.fn(async ({ values }: DemandQuery) => {
+    const [, , gte, lt] = values;
+    return seed.events.filter((event) => within(event.createdAt, { gte, lt }));
+  });
   const findMany = vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
-    if ('createdAt' in where) {
-      return seed.events.filter((event) =>
-        within(event.createdAt, where.createdAt as { gte: Date; lt: Date })
-      );
-    }
     return seed.events.filter(
       (event) =>
         event.status === 'RECOVERED' &&
@@ -64,6 +65,7 @@ function seededDb(seed: {
       return match ? { [rel]: { status: match.status } } : null;
     };
   return {
+    $queryRaw: queryRaw,
     unfulfilledDemandEvent: { findMany },
     pharmacySaleLine: {
       findMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
@@ -178,18 +180,31 @@ describe('DEV-78 owner briefing', () => {
         purchaseStatus: 'PO_DRAFT',
       },
     });
-    expect(db.unfulfilledDemandEvent.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          organizationId: 'org_1',
-          branchId: 'branch_1',
-          createdAt: {
-            gte: new Date('2026-09-04T00:00:00.000Z'),
-            lt: new Date('2026-09-05T00:00:00.000Z'),
-          },
-        }),
-      })
-    );
+    const gte = new Date('2026-09-04T00:00:00.000Z');
+    const lt = new Date('2026-09-05T00:00:00.000Z');
+    expect(db.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(db.$queryRaw.mock.calls[0]![0].values).toEqual([
+      'org_1',
+      'branch_1',
+      gte,
+      lt,
+      'UNKNOWN',
+      JSON.stringify({ source: 'COUNTER_NO_MATCH_AUTOMATIC' }),
+    ]);
+    expect(db.unfulfilledDemandEvent.findMany).toHaveBeenCalledTimes(1);
+    expect(db.unfulfilledDemandEvent.findMany).toHaveBeenCalledWith({
+      where: {
+        ...scope,
+        status: 'RECOVERED',
+        recoveredAt: { gte, lt },
+        recoveredSaleLineId: { not: null },
+      },
+      select: { recoveredSaleLineId: true },
+    });
+    expect(db.pharmacySaleLine.findMany).toHaveBeenCalledWith({
+      where: { ...scope, id: { in: ['line_1'] } },
+      select: { grossMinor: true, discountMinor: true },
+    });
 
     const briefing = buildOwnerBriefing(window, ledger, demand);
     const app = renderOwnerBriefingApp(briefing);

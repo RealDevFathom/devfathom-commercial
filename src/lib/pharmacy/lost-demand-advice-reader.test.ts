@@ -134,8 +134,7 @@ describe('readLostDemandAdvice', () => {
     queryRaw.mockResolvedValue([]);
     await readLostDemandAdvice(db as unknown as ScopedDb, scope, NOW);
     expect(queryRaw).toHaveBeenCalledTimes(1);
-    expect(queryRaw).toHaveBeenCalledWith(
-      expect.any(Array),
+    expect(queryRaw.mock.calls[0]![0].values).toEqual([
       scope.organizationId,
       scope.branchId,
       ago(45),
@@ -143,8 +142,8 @@ describe('readLostDemandAdvice', () => {
       'UNKNOWN',
       JSON.stringify({ source: 'COUNTER_NO_MATCH_AUTOMATIC' }),
       5_001,
-      scope.organizationId
-    );
+      scope.organizationId,
+    ]);
     const [client, orgId, actorId] = access.procurementBranchIds.mock.lastCall!;
     expect(client).toBe(db);
     expect([orgId, actorId]).toEqual([scope.organizationId, scope.actorId]);

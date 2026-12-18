@@ -208,10 +208,12 @@ describeIfDatabase('lost-demand advice tables (DEV-80)', () => {
 });
 
 describeIfDatabase('DEV-991 customer asked for it', () => {
-  it('excludes only exact automatic UNKNOWN misses from procurement advice', async () => {
+  it('excludes only exact automatic UNKNOWN misses from advice and owner briefings', async () => {
     const { readLostDemandAdvice } = await import('./lost-demand-advice-reader');
+    const { ownerBriefingWindow, readOwnerBriefingDemand } = await import('./owner-briefing');
     const scope = { organizationId: orgA, branchId: branchA2, actorId };
     const now = new Date('2026-01-15T12:00:00Z');
+    const window = ownerBriefingWindow('2026-01-15', 'DAILY');
     const automatic = { source: 'COUNTER_NO_MATCH_AUTOMATIC' };
     const event = {
       organizationId: orgA,
@@ -231,7 +233,19 @@ describeIfDatabase('DEV-991 customer asked for it', () => {
           { ...event, outcome: 'WILL_RETURN' },
           { ...event, outcome: 'WENT_ELSEWHERE' },
           { ...event, outcome: 'UNKNOWN', inventoryRuleSnapshot: { source: 'CUSTOMER_REQUEST' } },
-          { ...event, outcome: 'UNKNOWN', inventoryRuleSnapshot: { ...automatic, reviewed: true } },
+          {
+            ...event,
+            outcome: 'UNKNOWN',
+            inventoryRuleSnapshot: { ...automatic, reviewed: true },
+            createdAt: window.startsAt,
+            estimatedValueMinor: 875,
+          },
+          {
+            ...event,
+            outcome: 'WILL_RETURN',
+            createdAt: window.endsBefore,
+            estimatedValueMinor: 990,
+          },
         ],
       });
       const { advice } = await readLostDemandAdvice(dbx, scope, now);
@@ -242,6 +256,13 @@ describeIfDatabase('DEV-991 customer asked for it', () => {
           trigger: { requestCount: 4, lostCanonicalUnits: 4, walkOuts: 4 },
         },
       ]);
+      // Include the reviewed request at opening, but not the next day's first request.
+      expect(await readOwnerBriefingDemand(dbx, scope, window)).toMatchObject({
+        lostDemandMinor: 875,
+        walkOuts: 4,
+        unvaluedWalkOuts: 3,
+        topGap: { displayName: event.requestedText, lostMinor: 875, walkOuts: 4 },
+      });
     });
   });
 
@@ -577,23 +598,34 @@ describeIfDatabase('purchasing advice for reserved stock', () => {
     const { transitionCustomerOrder } = await import('./customer-ordering');
     const { releaseRefillCycle } = await import('./refill-subscriptions');
     const { UNCONFIRMED_COUNTER_MISS } = await import('./lost-sales');
+    const { ownerBriefingWindow, readOwnerBriefingDemand } = await import('./owner-briefing');
     const { medicine, order, cycle, now } = await inOrg(orgA, placeHolds, bound);
     const createdAt = new Date(now.getTime() - 60_000);
     const service = { reason: 'SERVICE_FAILURE' as const, saleUnit: 'PACK' as const, quantity: 1 };
     const advice = async (tx: ScopedDb) => (await readLostDemandAdvice(tx, scope, now)).advice;
+    // Include the preceding minute even if allocation finishes just after midnight.
+    const window = ownerBriefingWindow(now.toISOString().slice(0, 10), 'WEEKLY');
+    const briefing = (tx: ScopedDb) => readOwnerBriefingDemand(tx, scope, window);
 
     await inOrg(orgA, async (tx) => {
-      // All three allocations must be visible in the reader's original window.
+      // All three allocations must be visible in both readers' windows.
+      expect(now.getTime()).toBeLessThan(window.endsBefore.getTime());
       expect(
         await tx.unfulfilledDemandEvent.count({
           where: {
             ...branch,
-            createdAt: { gte: new Date(now.getTime() - 30 * 86_400_000), lte: now },
+            createdAt: { gte: window.startsAt, lte: now },
             NOT: UNCONFIRMED_COUNTER_MISS,
           },
         })
       ).toBe(3);
       expect(await advice(tx)).toEqual([]);
+      expect.soft(await briefing(tx), 'reserved stock only').toMatchObject({
+        lostDemandMinor: 0,
+        walkOuts: 0,
+        unvaluedWalkOuts: 0,
+        topGap: null,
+      });
       // The read must leave an organization-only caller unable to see branch-only records.
       expect(await tx.pharmacyRestockReservation.count({ where: branch })).toBe(0);
       const sale = { ...branch, createdByUserId: actorId, status: 'COMPLETED' as const, createdAt };
@@ -624,6 +656,11 @@ describeIfDatabase('purchasing advice for reserved stock', () => {
 
     await inOrg(orgA, async (tx) => {
       expect(await advice(tx)).toEqual([]);
+      expect.soft(await briefing(tx), 'after release, only this branch’s request').toMatchObject({
+        walkOuts: 1,
+        unvaluedWalkOuts: 1,
+        topGap: { displayName: 'Different item', walkOuts: 1 },
+      });
     });
 
     await inOrg(
@@ -672,6 +709,11 @@ describeIfDatabase('purchasing advice for reserved stock', () => {
             trigger: { requestCount: 1, walkOuts: 1, fired: ['WALK_OUT_RATE'] },
           },
         ]);
+        expect.soft(await briefing(tx), 'genuine requests with similar snapshots').toMatchObject({
+          walkOuts: 7,
+          unvaluedWalkOuts: 7,
+          topGap: { displayName: medicine.productName, walkOuts: 6 },
+        });
       },
       bound
     );
