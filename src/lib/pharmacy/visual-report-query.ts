@@ -10,7 +10,7 @@ import {
 } from './visual-report-period';
 import { receiptLabel } from './visual-report-receipt';
 import { physicalReturnLines } from './visual-report-returns';
-import { readImportedTradeWindow } from './imported-trade';
+import { importedTradeBranch, readImportedTradeWindow } from './imported-trade';
 import { creditFacts } from './visual-credit-query';
 import {
   purchaseFacts,
@@ -130,7 +130,12 @@ export async function readVisualChart(
   const anchor = input.periodAnchor === undefined ? now : new Date(input.periodAnchor);
   if (input.periodAnchor !== undefined && (!drill || !Number.isFinite(+anchor) || anchor > now))
     throw new RangeError('Choose a valid report time for these details.');
-  const windows = branches.map((branch) => {
+  // A second branch's cutoff must not shift the dates paired with the archive's daily rows.
+  const archiveBranch =
+    organizationId && REPORT_CHARTS['Imported history'].some((id) => id === input.chart)
+      ? importedTradeBranch(organizationId, branches)
+      : undefined;
+  const windows = (archiveBranch ? [archiveBranch] : branches).map((branch) => {
     const clock = { timeZone: zone, dayEnd: branch.businessDayEndsAtHistory };
     const current = reportPeriod(input.preset, pharmacyBusinessDay(clock, anchor), input.custom);
     const period = input.previous ? previousReportPeriod(current) : current;
