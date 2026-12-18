@@ -50,6 +50,11 @@ export function DomainSetupPanel({
   }
 
   const error = view.status === 'DISCONNECTED' && view.error;
+  const claimId = 'claimId' in view ? view.claimId : undefined;
+  const help =
+    view.status === 'UNAVAILABLE' && claimId
+      ? 'This domain is unavailable. Disconnect it to prepare another domain.'
+      : instructions[view.status];
   return (
     <SectionCard
       eyebrow="Online shop"
@@ -71,7 +76,7 @@ export function DomainSetupPanel({
             }
           />
           {'host' in view && <p className="font-semibold break-all">{view.host}</p>}
-          <p id={id + '-help'}>{pending ? 'Updating preview…' : instructions[view.status]}</p>
+          <p id={id + '-help'}>{pending ? 'Updating preview…' : help}</p>
         </div>
         {view.status === 'DISCONNECTED' && (
           <form
@@ -126,7 +131,7 @@ export function DomainSetupPanel({
             <dd className="font-mono text-xs break-all">{view.record.value}</dd>
           </dl>
         )}
-        {'claimId' in view && (
+        {claimId && (
           <div
             className="space-y-3"
             onKeyDown={(event) => {
@@ -134,13 +139,15 @@ export function DomainSetupPanel({
             }}
           >
             <div className="flex flex-wrap gap-3">
-              <Button
-                size="touch"
-                disabled={pending || confirming}
-                onClick={() => submit({ action: 'check', claimId: view.claimId })}
-              >
-                Check TXT
-              </Button>
+              {view.status !== 'UNAVAILABLE' && (
+                <Button
+                  size="touch"
+                  disabled={pending || confirming}
+                  onClick={() => submit({ action: 'check', claimId })}
+                >
+                  Check TXT
+                </Button>
+              )}
               <Button
                 ref={disconnect}
                 size="touch"
@@ -165,9 +172,7 @@ export function DomainSetupPanel({
                     size="touch"
                     variant="destructive"
                     disabled={pending}
-                    onClick={() =>
-                      submit({ action: 'disconnect', claimId: view.claimId, confirmed: true })
-                    }
+                    onClick={() => submit({ action: 'disconnect', claimId, confirmed: true })}
                   >
                     Confirm disconnect
                   </Button>

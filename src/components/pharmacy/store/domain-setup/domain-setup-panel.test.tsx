@@ -19,14 +19,21 @@ const scope = {
 const host = 'shop.example.test';
 const button = (name: string) => screen.getByRole('button', { name });
 
+// The response can render before the pending transition releases the controls.
+async function clickWhenReady(name: string) {
+  await waitFor(() => expect(button(name)).toBeEnabled());
+  fireEvent.click(button(name));
+}
+
 function renderPreview() {
   const txt = new Map<string, string[][]>();
-  const preview = createDomainSetupPreview({ hosts: new Map([[host, 'available']]), txt });
+  const hosts = new Map<string, 'available' | 'occupied'>([[host, 'available']]);
+  const preview = createDomainSetupPreview({ hosts, txt });
   const submit = vi.fn(async (command: DomainCommand) => preview.manage(scope, command));
-  render(
+  const { unmount } = render(
     <DomainSetupPanel initial={preview.manage(scope, { action: 'read' })} submitAction={submit} />
   );
-  return { txt, preview, submit };
+  return { txt, hosts, preview, submit, unmount };
 }
 
 function prepare(value: string) {
@@ -49,17 +56,17 @@ it('prepares the owner record, retries a mismatch, leaves HTTPS pending and conf
   expect(screen.queryByRole('link')).toBeNull();
 
   txt.set(name, [['wrong']]);
-  fireEvent.click(button('Check TXT'));
+  await clickWhenReady('Check TXT');
   expect(await screen.findByText('TXT MISMATCH')).toBeVisible();
   expect(preview.inspectHost(scope, host)).toBeNull();
   txt.set(name, [[value]]);
-  fireEvent.click(button('Check TXT'));
+  await clickWhenReady('Check TXT');
   expect(await screen.findByText('HTTPS PENDING')).toBeVisible();
   expect(screen.queryByText(value)).toBeNull();
   expect(screen.getByText('Shop off')).toBeVisible();
   expect(preview.inspectHost(scope, host)?.publicAccess).toBe(false);
 
-  fireEvent.click(button('Disconnect'));
+  await clickWhenReady('Disconnect');
   expect(button('Check TXT')).toBeDisabled();
   fireEvent.keyDown(button('Keep domain'), { key: 'Escape' });
   expect(button('Disconnect')).toHaveFocus();
@@ -73,6 +80,40 @@ it('prepares the owner record, retries a mismatch, leaves HTTPS pending and conf
   expect(screen.getByRole('textbox')).toHaveValue('');
   expect(preview.inspectHost(scope, host)).toBeNull();
   expect(submit).toHaveBeenCalledTimes(4);
+});
+
+it('lets the owner confirm removal of an unavailable claim after reloading', async () => {
+  const { hosts, preview, submit, unmount } = renderPreview();
+  prepare(host);
+  await screen.findByText('TXT value');
+  unmount();
+  hosts.set(host, 'occupied');
+
+  const fresh = preview.manage(scope, { action: 'read' });
+  render(<DomainSetupPanel initial={fresh} submitAction={submit} />);
+  expect(screen.getByRole('status')).toHaveTextContent('UNAVAILABLE');
+  expect(screen.queryByText(host)).toBeNull();
+  expect(screen.queryByText('TXT value')).toBeNull();
+  expect(screen.queryByText('Check TXT')).toBeNull();
+  expect(screen.queryByRole('textbox')).toBeNull();
+
+  fireEvent.click(button('Disconnect'));
+  fireEvent.click(button('Keep domain'));
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(preview.manage(scope, { action: 'read' })).toEqual(fresh);
+  fireEvent.click(button('Disconnect'));
+  fireEvent.click(button('Confirm disconnect'));
+  expect(await screen.findByText('DISCONNECTED')).toBeVisible();
+  expect(preview.manage(scope, { action: 'read' })).toEqual({ status: 'DISCONNECTED' });
+  expect(preview.inspectHost(scope, host)).toBeNull();
+
+  await waitFor(() => expect(screen.getByRole('textbox')).toBeEnabled());
+  prepare(host);
+  expect(await screen.findByRole('alert')).toHaveTextContent('domain is unavailable');
+  await waitFor(() => expect(screen.getByRole('textbox')).toBeEnabled());
+  hosts.set('new.example.test', 'available');
+  prepare('new.example.test');
+  expect(await screen.findByText('_devfathom-verification.new.example.test')).toBeVisible();
 });
 
 it('retains a refused domain and associates the error with its input', async () => {
@@ -94,7 +135,7 @@ it('disables duplicate submissions and hides stale data after an uncertain respo
   await screen.findByText('TXT value');
   const request = Promise.withResolvers<DomainView>();
   submit.mockReturnValueOnce(request.promise);
-  fireEvent.click(button('Check TXT'));
+  await clickWhenReady('Check TXT');
   expect(button('Check TXT')).toBeDisabled();
   expect(button('Disconnect')).toBeDisabled();
   expect(screen.getByRole('status')).toHaveTextContent('Updating preview');

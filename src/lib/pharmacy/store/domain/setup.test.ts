@@ -234,16 +234,43 @@ describe('pharmacy domain preview', () => {
   it('drops a match if the host becomes reserved and still permits rollback', () => {
     const { manage, inspectHost, claim, hosts, txt } = fixture();
     const first = claim();
+    const recovery = { status: 'UNAVAILABLE', claimId: first.view.claimId };
     txt.set(first.record.name, [[first.record.value]]);
     expect(manage(north, first.check).status).toBe('HTTPS_PENDING');
     hosts.delete(host);
     expect(inspectHost(north, host)).toBeNull();
+    expect(manage(north, read)).toEqual(recovery);
     hosts.set(host, 'occupied');
-    expect(manage(north, read)).toEqual(denied);
+    expect(manage(north, read)).toEqual(recovery);
+    expect(manage(north, first.check)).toEqual(denied);
     hosts.set(host, 'available');
     vi.stubEnv('SHARED_APP_HOSTS', host);
     expect(inspectHost(north, host)).toBeNull();
+    expect(manage(north, read)).toEqual(recovery);
     expect(manage(north, first.disconnect)).toEqual({ status: 'DISCONNECTED' });
+    expect(manage(south, connect)).toEqual({ status: 'DISCONNECTED', error: 'INVALID_HOST' });
+  });
+
+  it('keeps recovery private and retains ownership until the original owner confirms', () => {
+    const { manage, claim, hosts } = fixture();
+    const first = claim();
+    hosts.set(host, 'occupied');
+    for (const scope of [
+      null,
+      { ...south, shop: north.shop },
+      { ...north, shop: { ...north.shop, shopKey: south.shop.shopKey } },
+      { ...north, shop: { ...north.shop, enabled: true } },
+    ]) {
+      expect(manage(scope, read)).toEqual(denied);
+      expect(manage(scope, first.disconnect)).toEqual(denied);
+    }
+    expect(manage(south, read)).toEqual({ status: 'DISCONNECTED' });
+    expect(manage(south, first.disconnect)).toEqual(denied);
+    expect(manage(north, { ...first.disconnect, confirmed: false })).toEqual(denied);
+    expect(manage(north, { action: 'connect', host: otherHost })).toEqual(denied);
+    hosts.set(host, 'available');
+    expect(manage(south, connect)).toEqual(unavailable);
+    expect(manage(north, read)).toEqual(first.view);
   });
 
   it('disconnects immediately, rotates the challenge and rejects delayed checks and removal', () => {

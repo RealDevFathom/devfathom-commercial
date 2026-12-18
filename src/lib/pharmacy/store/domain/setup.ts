@@ -44,7 +44,7 @@ type Claim = {
 };
 
 export type DomainView =
-  | { status: 'UNAVAILABLE' }
+  | { status: 'UNAVAILABLE'; claimId?: string }
   | { status: 'DISCONNECTED'; error?: 'INVALID_HOST' | 'DOMAIN_UNAVAILABLE' }
   | { status: 'TXT_PENDING' | 'TXT_MISMATCH'; host: string; claimId: string; record: TxtRecord }
   | { status: 'HTTPS_PENDING'; host: string; claimId: string };
@@ -156,7 +156,10 @@ export function createDomainSetupPreview(evidence: PreviewEvidence) {
       return { status: 'DISCONNECTED' };
     }
     if (customHost(claim.host) !== claim.host || evidence.hosts.get(claim.host) !== 'available') {
-      return { status: 'UNAVAILABLE' };
+      // Only the scoped owner's fresh read can recover the ID for confirmed removal.
+      return request.action === 'read'
+        ? { status: 'UNAVAILABLE', claimId: claim.id }
+        : { status: 'UNAVAILABLE' };
     }
     // Reads may withhold an outdated match, but only an explicit check may establish one.
     const status =
