@@ -269,6 +269,86 @@ it('describes search and Excel with the short ranking notice only while filtered
   expectRankingNotice();
 });
 
+function expectPrintScope(text?: string) {
+  const notes = document.querySelectorAll('p[class~="print:block"]');
+  expect(Array.from(notes, (note) => note.textContent)).toEqual(text ? [text] : []);
+  if (text) {
+    expect(notes[0]).toHaveClass('hidden');
+    expect(notes[0]!.closest('[class~="print:hidden"]')).toBeNull();
+  }
+}
+
+it('print scope restores the collapsed or expanded ranking after search', async () => {
+  const rows = await renderRankedFigures();
+  const search = screen.getByRole('searchbox', { name: 'Search figures' });
+  const collapsed = 'Showing 10 of 12 ranked rows.';
+  expectPrintScope(collapsed);
+  fireEvent.change(search, { target: { value: 'MEDICINE 1' } });
+  expectPrintScope('Filtered results · Showing 3 of 12 ranked rows.');
+  expect(screen.getAllByRole('button', { name: /^Medicine / })).toHaveLength(3);
+  expect(search.closest('[class~="print:hidden"]')).not.toBeNull();
+  expect(document.body.textContent).not.toContain('MEDICINE 1');
+  const sheet = await exportFigures();
+  expect(sheet.getCell('A2').value).toBe('Synthetic');
+  expect(sheet.getColumn(1).values.slice(4)).toEqual(rows.map((row) => row.label));
+
+  fireEvent.change(search, { target: { value: '' } });
+  expectPrintScope(collapsed);
+  fireEvent.click(screen.getByRole('button', { name: 'Show all 12' }));
+  expectPrintScope();
+  fireEvent.change(search, { target: { value: 'Medicine' } });
+  expectPrintScope('Filtered results · Showing 12 of 12 ranked rows.');
+  fireEvent.change(search, { target: { value: '' } });
+  expectPrintScope();
+  expect(screen.getByRole('button', { name: 'Medicine 11' })).toBeVisible();
+});
+
+it('print scope counts only available ranked rows and keeps the cap separate', async () => {
+  const row = rankedRows()[0]!;
+  const rows = Array.from({ length: 5000 }, (_, i) => ({
+    ...row,
+    key: String(i),
+    label: 'Sample ' + String(i + 1).padStart(4, '0'),
+  }));
+  await renderRankedFigures(true, 'highest', rows);
+  expectPrintScope('Showing 10 of 5,000 ranked rows.');
+  const search = screen.getByRole('searchbox', { name: 'Search figures' });
+  fireEvent.change(search, { target: { value: 'Sample 5000' } });
+  expectPrintScope('Filtered results · Showing 1 of 5,000 ranked rows.');
+  expect(screen.getByRole('button', { name: 'Sample 5000' })).toBeVisible();
+  const cap = screen.getByRole('note');
+  expect(cap).toHaveTextContent('The table covers only the first 5,000 ranked rows.');
+  expect(cap.closest('[class~="print:hidden"]')).toBeNull();
+  expectRankingNotice(cap);
+});
+
+it('print scope handles one unranked row and no matches without quoting the search', async () => {
+  const { VisualReportTable } = await import('./visual-report-table');
+  render(
+    <VisualReportTable
+      title="Category margin"
+      scope="Synthetic"
+      periodExcludedLines={1}
+      rows={rankedRows().slice(0, 1)}
+      unit="percent"
+      currency={null}
+      select={() => {}}
+      format={String}
+    />
+  );
+  expectPrintScope();
+  const search = screen.getByRole('searchbox', { name: 'Search figures' });
+  fireEvent.change(search, { target: { value: 'Medicine' } });
+  expectPrintScope('Filtered results · Showing 1 of 1 row.');
+  fireEvent.change(search, { target: { value: 'Private lookup' } });
+  expectPrintScope('Filtered results · Showing 0 of 1 row.');
+  expect(document.body.textContent).not.toContain('Private lookup');
+  expect(screen.getByRole('button', { name: 'Print / Save as PDF' })).toBeDisabled();
+  expect(screen.getByText(/1 line excluded across the whole period/)).toBeVisible();
+  fireEvent.change(search, { target: { value: '' } });
+  expectPrintScope();
+});
+
 it('hides the ranking toggle during search and restores the chosen list size', async () => {
   await renderRankedFigures();
   const search = screen.getByRole('searchbox', { name: 'Search figures' });
@@ -488,6 +568,7 @@ it.each([1, 0])('checks empty margin ranking actions (exclusions %i)', async (ex
   choose('Figures to show', 'topMargin');
   const title = 'Medicines with the highest margin';
   const figures = screen.getByRole('region', { name: title + ' · figures' });
+  expectPrintScope();
   expect(within(figures).queryAllByRole('cell')).toHaveLength(0);
   const print = screen.getByRole('button', { name: 'Print / Save as PDF' });
   const excel = screen.getByRole('button', { name: 'Export to Excel' });

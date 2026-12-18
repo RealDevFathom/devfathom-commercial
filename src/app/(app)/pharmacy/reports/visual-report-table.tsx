@@ -168,6 +168,13 @@ export function VisualReportTable({
         />
       </label>
       {error && <p role="alert">The workbook could not be created. Try exporting again.</p>}
+      {rows.length > 0 && (search || visible.length < rows.length) && (
+        <p className="mb-3 hidden text-sm text-text-muted print:block">
+          {search && 'Filtered results · '}Showing {visible.length.toLocaleString('en')} of{' '}
+          {rows.length.toLocaleString('en')} {ranking && 'ranked '}
+          {rows.length === 1 ? 'row' : 'rows'}.
+        </p>
+      )}
       <Table
         containerProps={{
           role: 'region',

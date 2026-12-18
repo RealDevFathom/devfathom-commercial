@@ -1043,7 +1043,10 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
   it('matches command centre expiry balances and excludes stale stockout signals', async () => {
     await scoped.withTenantDb(org, async (db) => {
       const { readExpiryBalances } = await import('./reports');
-      const at = new Date();
+      // Use the transaction clock at JavaScript Date precision, independent of the session zone.
+      const [clock] = await db.$queryRaw<{ ms: bigint }[]>`
+        SELECT floor(extract(epoch FROM CURRENT_TIMESTAMP) * 1000)::bigint AS ms`;
+      const at = new Date(Number(clock!.ms));
       const location = await db.pharmacyStockLocation.create({
         data: { branchId: branch, code: 'EXP', name: 'Shelf', kind: 'STORE' },
       });
@@ -1083,14 +1086,20 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
           },
         });
       }
-      for (const stale of [true, false]) {
-        const computedAt = new Date(at.getTime() - (stale ? 7200000 : 0));
+      // Only the fresh signal and the one exactly at its deadline contribute 3 + 5 units.
+      for (const { ageMs, neededUnits } of [
+        { ageMs: 0, neededUnits: 3 },
+        { ageMs: 3_600_000, neededUnits: 5 },
+        { ageMs: 3_600_001, neededUnits: 11 },
+        { ageMs: 7_200_000, neededUnits: 13 },
+      ]) {
+        const computedAt = new Date(at.getTime() - ageMs);
         await db.pharmacyStockSignal.create({
           data: {
             branchId: branch,
             medicineId: medicine,
             kind: 'STOCKOUT',
-            dedupKey: 'test-' + stale,
+            dedupKey: 'test-' + ageMs,
             cause: 'Short',
             ownerUserId: 'fixture',
             dueAt: at,
@@ -1101,7 +1110,7 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
             computedAt,
             freshnessSeconds: 3600,
             confidence: 'EXACT',
-            neededUnits: 3,
+            neededUnits,
             onHandUnits: 0,
             inboundUnits: 0,
           },
@@ -1117,7 +1126,7 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
       ]);
       for (const timeZone of ['UTC', 'Asia/Karachi', 'America/New_York']) {
         await db.$queryRaw`SELECT set_config('TimeZone', ${timeZone}, true)`;
-        expect.soft((await query('stockout')).rows, timeZone).toMatchObject([{ value: 3 }]);
+        expect.soft((await query('stockout')).rows, timeZone).toMatchObject([{ value: 8 }]);
       }
     });
   });
