@@ -2749,6 +2749,15 @@ function ScopedPharmacyCounterConsole({
     // Tabbing away closes the menu and leaves focus where it went.
     const onFocusIn = (event: FocusEvent) => {
       const target = event.target as Node | null;
+      // Base UI wraps Tab through a guard beside the dialog before focus moves back inside.
+      if (
+        target instanceof Element &&
+        target.isConnected &&
+        target.hasAttribute('data-base-ui-focus-guard') &&
+        (target.previousElementSibling?.matches('[role="dialog"][data-open]') ||
+          target.nextElementSibling?.matches('[role="dialog"][data-open]'))
+      )
+        return;
       if (
         target &&
         !actionsPanelRef.current?.contains(target) &&

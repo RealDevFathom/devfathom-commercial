@@ -9073,6 +9073,58 @@ describe('PharmacyCounterConsole open bills (DEV-623)', () => {
     expect(screen.getByLabelText('Scan or search')).toHaveValue('para');
   });
 
+  it('keeps More open across the open bills focus guard and restores both triggers on Escape', async () => {
+    const refresh = Promise.withResolvers<void>();
+    const bills = query([listed('sale-b', 'HELD')]);
+    bills.refetch.mockReturnValueOnce(refresh.promise);
+    mocks.queries.openBills = bills;
+    render(<PharmacyCounterConsole initialBranchId="branch-a" />);
+    const more = screen.getByRole('button', { name: 'More' });
+    const opener = screen.getByRole('button', { name: 'Open bills (1)' });
+    act(() => more.focus());
+    fireEvent.click(more);
+    expect(opener).toHaveFocus();
+    fireEvent.click(opener);
+
+    const dialog = await screen.findByRole('dialog', { name: 'Open and held bills' });
+    const close = within(dialog).getByRole('button', { name: 'Close' });
+    const resume = within(dialog).getByRole('button', { name: /^Resume: bill/ });
+    // Close is the only stop while the list refreshes. Resume becomes the first stop.
+    expect(resume).toBeDisabled();
+    await waitFor(() => expect(close).toHaveFocus());
+    await act(async () => refresh.resolve());
+    expect(resume).toBeEnabled();
+
+    // jsdom has no native Tab traversal. Move to the real guard and let Base UI wrap focus.
+    async function wrap(from: HTMLElement, to: HTMLElement, shiftKey = false) {
+      const guard = shiftKey ? dialog.previousElementSibling : dialog.nextElementSibling;
+      expect(guard).toHaveAttribute('data-base-ui-focus-guard');
+      if (!(guard instanceof HTMLElement)) throw new Error('Missing dialog focus guard');
+      fireEvent.keyDown(from, { key: 'Tab', shiftKey });
+      act(() => guard.focus());
+      await waitFor(() => expect(to).toHaveFocus());
+      expect(more).toHaveAttribute('aria-expanded', 'true');
+    }
+    await wrap(close, resume);
+    await wrap(resume, close, true);
+    await wrap(close, resume);
+
+    fireEvent.keyDown(resume, { key: 'Escape' });
+    await waitFor(() => expect(opener).toHaveFocus());
+    expect(dialog).not.toBeInTheDocument();
+    expect(document.getElementById('counter-actions')).toHaveClass('flex');
+    expect(opener).toBeVisible();
+    fireEvent.keyDown(opener, { key: 'Escape' });
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    expect(more).toHaveFocus();
+
+    fireEvent.click(more);
+    const search = screen.getByLabelText('Scan or search');
+    act(() => search.focus());
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    expect(search).toHaveFocus();
+  });
+
   it('restores the bill this counter had open after a page reload', async () => {
     window.localStorage.setItem(activeBillKey(), JSON.stringify({ version: 1, saleId: 'sale-a' }));
     // Not in the (capped) Open bills list: the cart read alone decides.
