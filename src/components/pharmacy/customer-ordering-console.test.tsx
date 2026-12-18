@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -84,8 +84,10 @@ describe('customer-ordering console messages', () => {
 const mocks = vi.hoisted(() => ({
   place: vi.fn(),
   branches: vi.fn(),
+  linkedCustomer: vi.fn(),
   catalog: vi.fn(),
   customers: vi.fn(),
+  refetchCustomers: vi.fn(),
   invalidateCatalog: vi.fn(),
   invalidate: vi.fn(),
   queue: vi.fn(),
@@ -93,6 +95,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('@/lib/trpc', () => {
   const empty = { useQuery: () => ({ data: [] }) };
+  const denied = { isError: true, error: { data: { code: 'FORBIDDEN' } } };
   const mutation = { useMutation: () => ({ mutateAsync: vi.fn() }) };
   return {
     trpc: {
@@ -105,14 +108,19 @@ vi.mock('@/lib/trpc', () => {
             isSuccess: true,
             data: {
               branches: mocks.branches() ?? [{ id: 'main', name: 'Main' }],
-              customer: { id: 'customer' },
+              customer: mocks.linkedCustomer(),
             },
           }),
         },
         catalog: { useQuery: (input: unknown) => ({ data: mocks.catalog(input) }) },
         mine: empty,
-        staffQueue: { useQuery: () => mocks.queue() ?? { data: [] } },
-        customers: { useQuery: (input: unknown) => ({ data: mocks.customers(input) ?? [] }) },
+        staffQueue: { useQuery: () => mocks.queue() ?? denied },
+        customers: {
+          useQuery: (input: unknown) => ({
+            refetch: mocks.refetchCustomers,
+            ...(mocks.customers(input) ?? denied),
+          }),
+        },
         runners: empty,
         place: { useMutation: () => ({ mutateAsync: mocks.place }) },
         cancelMine: mutation,
@@ -145,6 +153,7 @@ describe('order placement', () => {
   };
   const conflict = Object.assign(new Error('REQUEST_KEY_CONFLICT'), { data: { code: 'CONFLICT' } });
   beforeEach(() => {
+    mocks.linkedCustomer.mockReturnValue({ id: 'customer' });
     mocks.catalog.mockReturnValue([strip]);
     mocks.invalidateCatalog.mockReset();
     mocks.place.mockReset().mockRejectedValue(conflict);
@@ -153,6 +162,7 @@ describe('order placement', () => {
     mocks.branches.mockReset();
     mocks.catalog.mockReset();
     mocks.customers.mockReset();
+    mocks.refetchCustomers.mockReset();
     mocks.queue.mockReset();
   });
 
@@ -295,17 +305,47 @@ describe('order placement', () => {
     expect(retry.clientRequestKey).not.toBe(first.clientRequestKey);
   });
 
-  it('keeps the staff-selected customer through a quote refresh until the phone search changes', async () => {
-    const customer = {
-      id: 'linked-customer',
-      displayName: 'Synthetic customer',
-      phoneLast4: '8745',
-    };
+  const customer = {
+    id: 'linked-customer',
+    displayName: 'Synthetic customer',
+    phoneLast4: '8745',
+  };
+  const other = { id: 'other', displayName: 'Synthetic alternative' };
+  const matches = { isSuccess: true, data: [customer, other] };
+
+  function fillDelivery() {
+    fireEvent.click(screen.getByRole('button', { name: 'Deliver' }));
+    fireEvent.change(screen.getByLabelText('Delivery address'), { target: { value: '12 Road' } });
+    fireEvent.change(screen.getByLabelText('City'), { target: { value: 'Lahore' } });
+    fireEvent.change(screen.getByLabelText('Delivery instructions'), { target: { value: 'Ring' } });
+  }
+
+  function expectEmptyDelivery() {
+    for (const label of ['Delivery address', 'City', 'Delivery instructions']) {
+      expect(screen.getByLabelText(label)).toHaveValue('');
+    }
+  }
+
+  function staffBasket() {
+    mocks.queue.mockReturnValue({ isSuccess: true, data: [] });
+    mocks.customers.mockReturnValue(matches);
+    const { rerender } = render(<PharmacyCustomerOrderingConsole />);
+    const search = screen.getByRole('combobox', { name: 'Ordering for customer' });
+    fireEvent.input(search, { target: { value: 'Syn' }, inputType: 'insertText' });
+    fireEvent.click(screen.getByRole('option', { name: /Synthetic customer/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    const place = screen.getByRole('button', { name: 'Place order' });
+    expect(place).toBeEnabled();
+    return { search, place, refresh: () => rerender(<PharmacyCustomerOrderingConsole />) };
+  }
+
+  it('keeps the staff customer through a quote refresh and requires a new choice after success', async () => {
     const updatedQuote = { unitsPerPack: 12, unitPriceMinor: 2450 };
     mocks.queue.mockReturnValue({ isSuccess: true, data: [] });
-    mocks.customers.mockImplementation(({ query }) =>
-      query === '8745' || query === '874' ? [customer] : []
-    );
+    mocks.customers.mockImplementation(({ query }) => ({
+      isSuccess: true,
+      data: query === '8745' || query === '874' || !query ? [customer] : [],
+    }));
     mocks.place.mockRejectedValueOnce(new Error('QUOTE_CHANGED')).mockResolvedValueOnce({});
     mocks.invalidateCatalog.mockImplementationOnce(() => {
       mocks.catalog.mockReturnValue([{ ...strip, ...updatedQuote }]);
@@ -337,14 +377,242 @@ describe('order placement', () => {
     });
 
     // A fresh basket must require a new selection even if the same customer still matches.
+    fireEvent.focus(search);
+    expect(screen.getByText(/Order proposed and branch stock reserved/)).toBeVisible();
     add();
+    expect(screen.queryByText(/Order proposed and branch stock reserved/)).toBeNull();
+    expect(place).toBeDisabled();
+    fireEvent.click(place);
+    expect(mocks.place).toHaveBeenCalledTimes(2);
+    expect(search).toHaveValue('');
+    expect(mocks.customers).toHaveBeenLastCalledWith({ query: '' });
+    fireEvent.input(search, { target: { value: '8745' }, inputType: 'insertText' });
+    fireEvent.click(screen.getByRole('option', { name: /Synthetic customer/ }));
     expect(place).toBeEnabled();
     fireEvent.input(search, { target: { value: '874' }, inputType: 'deleteContentBackward' });
     expect(mocks.customers).toHaveBeenLastCalledWith({ query: '874' });
     expect(screen.getByRole('option', { name: 'Synthetic customer · •••• 8745' })).toBeVisible();
     expect(place).toBeDisabled();
+  });
+
+  it('locks the staff draft during placement, preserves it on failure and clears it on success', async () => {
+    const { place, search } = staffBasket();
+    fillDelivery();
     fireEvent.click(place);
-    expect(mocks.place).toHaveBeenCalledTimes(2);
+    expect(search).toBeDisabled();
+    expect(screen.getByLabelText('Delivery address')).toBeDisabled();
+    await screen.findByText(/Check My orders/);
+    expect(search).toBeEnabled();
+    expect(screen.getByLabelText('Delivery instructions')).toHaveValue('Ring');
+    mocks.place.mockResolvedValueOnce({});
+    fireEvent.click(place);
+    await screen.findByText(/Order proposed and branch stock reserved/);
+    expect(mocks.place.mock.calls[1]![0]).toEqual(mocks.place.mock.calls[0]![0]);
+    expectEmptyDelivery();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    fireEvent.input(search, { target: { value: 'alternative' }, inputType: 'insertText' });
+    fireEvent.click(screen.getByRole('option', { name: /Synthetic alternative/ }));
+    expect(place).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Delivery address'), { target: { value: '44 Lane' } });
+    fireEvent.change(screen.getByLabelText('City'), { target: { value: 'Karachi' } });
+    await submit();
+    const payload = mocks.place.mock.calls[2]![0];
+    expect(payload).toMatchObject({
+      customerId: other.id,
+      addressLine: '44 Lane',
+      city: 'Karachi',
+    });
+    expect(payload).not.toHaveProperty('deliveryInstructions');
+  });
+
+  it('clears hidden delivery details on direct customer switch and on editing a matching search', () => {
+    const { place, search } = staffBasket();
+    fillDelivery();
+    fireEvent.click(screen.getByRole('button', { name: 'Collect' }));
+    fireEvent.click(screen.getByRole('option', { name: /Synthetic alternative/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Deliver' }));
+    expectEmptyDelivery();
+    expect(place).toBeDisabled();
+    fillDelivery();
+    fireEvent.input(search, { target: { value: 'Sy' }, inputType: 'deleteContentBackward' });
+    expect(mocks.customers).toHaveBeenLastCalledWith({ query: 'Sy' });
+    expectEmptyDelivery();
+    fireEvent.click(screen.getByRole('button', { name: 'Collect' }));
+    expect(place).toBeDisabled();
+  });
+
+  it('discards the staff recipient and delivery details when the branch is replaced', () => {
+    const { search, refresh, place } = staffBasket();
+    fillDelivery();
+    mocks.branches.mockReturnValue([{ id: 'second', name: 'Second' }]);
+    refresh();
+    expect(search).toHaveValue('');
+    expectEmptyDelivery();
+    fireEvent.click(screen.getByRole('button', { name: 'Collect' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    expect(place).toBeDisabled();
+  });
+
+  it.each(['isFetching', 'isPending', 'isPlaceholderData', 'isError'])(
+    'blocks a cached staff customer during %s and preserves a confirmed same-customer draft',
+    (flag) => {
+      const { refresh, place } = staffBasket();
+      fillDelivery();
+      mocks.customers.mockReturnValue({ ...matches, [flag]: true });
+      refresh();
+      expect(place).toBeDisabled();
+      fireEvent.click(place);
+      expect(mocks.place).not.toHaveBeenCalled();
+      if (flag === 'isError') {
+        expect(screen.getByRole('alert')).toHaveTextContent(/Customers could not be loaded/);
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        expect(mocks.refetchCustomers).toHaveBeenCalled();
+      }
+      mocks.customers.mockReturnValue(matches);
+      refresh();
+      expect(place).toBeEnabled();
+      expect(screen.getByLabelText('Delivery instructions')).toHaveValue('Ring');
+    }
+  );
+
+  it('forgets a customer removed from current matches even if the ID later reappears', () => {
+    const { refresh, place } = staffBasket();
+    fillDelivery();
+    mocks.customers.mockReturnValue({ isSuccess: true, data: [other] });
+    refresh();
+    expect(place).toBeDisabled();
+    expectEmptyDelivery();
+    mocks.customers.mockReturnValue(matches);
+    refresh();
+    fireEvent.click(screen.getByRole('button', { name: 'Collect' }));
+    expect(place).toBeDisabled();
+  });
+
+  it('rechecks an aged customer result before placement', async () => {
+    const { refresh } = staffBasket();
+    mocks.customers.mockReturnValue({ ...matches, isStale: true });
+    mocks.refetchCustomers.mockResolvedValue({ isSuccess: true, data: [other, customer] });
+    refresh();
+    await submit();
+    expect(mocks.refetchCustomers).toHaveBeenCalledTimes(1);
+    expect(mocks.place.mock.calls[0]![0]).toMatchObject({ customerId: customer.id });
+  });
+
+  it('rejects an aged selection missing from the refreshed lookup', async () => {
+    const { refresh, place } = staffBasket();
+    mocks.customers.mockReturnValue({ ...matches, isStale: true });
+    mocks.refetchCustomers.mockImplementation(async () => {
+      const result = { isSuccess: true, data: [other] };
+      mocks.customers.mockReturnValue(result);
+      return result;
+    });
+    refresh();
+    await act(async () => {
+      fireEvent.click(place);
+    });
+    expect(mocks.refetchCustomers).toHaveBeenCalledTimes(1);
+    expect(place).toBeDisabled();
+    expect(mocks.place).not.toHaveBeenCalled();
+  });
+
+  it('abandons a pending customer check if the branch is replaced before it finishes', async () => {
+    const { refresh, place } = staffBasket();
+    mocks.customers.mockReturnValue({ ...matches, isStale: true });
+    let finish!: (result: typeof matches) => void;
+    mocks.refetchCustomers.mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+    );
+    refresh();
+    fireEvent.click(place);
+    expect(mocks.refetchCustomers).toHaveBeenCalledTimes(1);
+    mocks.branches.mockReturnValue([{ id: 'second', name: 'Second' }]);
+    refresh();
+    await act(async () => finish(matches));
+    expect(mocks.place).not.toHaveBeenCalled();
+  });
+
+  it('never submits the linked self during a staff role lookup, failure or revocation', () => {
+    const { refresh, place } = staffBasket();
+    fillDelivery();
+    for (const state of [
+      { isPending: true },
+      { isError: true, error: { data: { code: 'INTERNAL_SERVER_ERROR' } } },
+      { isError: true, error: { data: { code: 'FORBIDDEN' } } },
+    ]) {
+      mocks.queue.mockReturnValue(state);
+      refresh();
+      expect(place).toBeDisabled();
+      fireEvent.click(place);
+    }
+    mocks.customers.mockReturnValue(undefined);
+    refresh();
+    expectEmptyDelivery();
+    expect(place).toBeDisabled();
+    expect(mocks.place).not.toHaveBeenCalled();
+  });
+
+  it.each(['staff', 'replacement', 'unlinked'])(
+    'clears the hidden self delivery draft on %s',
+    (change) => {
+      const { rerender } = render(<PharmacyCustomerOrderingConsole />);
+      fillDelivery();
+      fireEvent.click(screen.getByRole('button', { name: 'Collect' }));
+      if (change === 'staff') {
+        mocks.queue.mockReturnValue({ isSuccess: true, data: [] });
+        mocks.customers.mockReturnValue(matches);
+      } else {
+        mocks.linkedCustomer.mockReturnValue(change === 'replacement' ? other : null);
+      }
+      rerender(<PharmacyCustomerOrderingConsole />);
+      if (change === 'staff')
+        fireEvent.click(screen.getByRole('option', { name: /Synthetic alternative/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Deliver' }));
+      expectEmptyDelivery();
+    }
+  );
+
+  it('drops delivery details on confirmed customer access loss even with a cached staff queue', () => {
+    const { refresh, place } = staffBasket();
+    fillDelivery();
+    mocks.customers.mockReturnValue(undefined);
+    refresh();
+    expectEmptyDelivery();
+    mocks.customers.mockReturnValue(matches);
+    refresh();
+    fireEvent.click(screen.getByRole('button', { name: 'Collect' }));
+    expect(place).toBeDisabled();
+  });
+
+  it('lets a linked customer retry a failed access check without losing the draft', async () => {
+    mocks.customers.mockReturnValue({
+      isError: true,
+      error: { data: { code: 'INTERNAL_SERVER_ERROR' } },
+    });
+    const { rerender } = render(<PharmacyCustomerOrderingConsole />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    fillDelivery();
+    expect(screen.getByRole('button', { name: 'Place order' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(mocks.refetchCustomers).toHaveBeenCalledTimes(1);
+    mocks.customers.mockReturnValue(undefined);
+    rerender(<PharmacyCustomerOrderingConsole />);
+    await submit();
+    expect(mocks.place.mock.calls[0]![0]).toMatchObject({ deliveryInstructions: 'Ring' });
+  });
+
+  it('allows a linked customer to order without a staff recipient only once staff access is resolved', async () => {
+    mocks.queue.mockReturnValue({ isPending: true });
+    const { rerender } = render(<PharmacyCustomerOrderingConsole />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    const place = screen.getByRole('button', { name: 'Place order' });
+    expect(place).toBeDisabled();
+    mocks.queue.mockReturnValue(undefined);
+    rerender(<PharmacyCustomerOrderingConsole />);
+    await submit();
+    expect(mocks.place.mock.calls[0]![0]).not.toHaveProperty('customerId');
   });
 
   it('suggests fewer packs and keeps the requested quantity if the quote cannot cover it', async () => {

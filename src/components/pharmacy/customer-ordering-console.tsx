@@ -2,7 +2,7 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { useWorkspaceTimeZone } from '@/components/entitlements-provider';
-import { useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import type { inferRouterOutputs } from '@trpc/server';
 import { PackageCheck, Search, ShoppingBasket, Store, Truck } from 'lucide-react';
@@ -30,6 +30,11 @@ type CollectionClosure = {
 };
 type CartLine = CatalogItem & { quantity: number };
 type Notice = { tone: 'success' | 'danger' | 'neutral'; message: string; quoteIssue?: boolean };
+
+const orderPlacedNotice: Notice = {
+  tone: 'success',
+  message: 'Order proposed and branch stock reserved.',
+};
 
 function focusQuoteAlert(alert: HTMLDivElement | null) {
   alert?.focus();
@@ -348,14 +353,31 @@ export function PharmacyCustomerOrderingConsole() {
   const [deliveryInstructions, setDeliveryInstructions] = useState('');
   const [customerSearch, setCustomerSearch] = useState('');
   const [actingCustomerId, setActingCustomerId] = useState('');
+  const [draftAccount, setDraftAccount] = useState<'staff' | { selfId?: string }>({});
+  const wasStaff = draftAccount === 'staff';
   const [runnerByOrder, setRunnerByOrder] = useState<Record<string, string>>({});
   const [pending, setPending] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
 
+  function clearDelivery() {
+    setAddressLine('');
+    setCity('');
+    setDeliveryInstructions('');
+  }
+
+  function resetStaffCustomer() {
+    setCustomerSearch('');
+    setActingCustomerId('');
+    clearDelivery();
+  }
+
   const branchesQuery = trpc.pharmacyOrdering.branches.useQuery();
   const branches = branchesQuery.data?.branches ?? [];
   const branchesReady = Boolean(
-    branchesQuery.data && !branchesQuery.isError && !branchesQuery.isLoading
+    branchesQuery.data &&
+    !branchesQuery.isError &&
+    !branchesQuery.isLoading &&
+    !branchesQuery.isPlaceholderData
   );
   const branchId = branches.some((branch) => branch.id === selectedBranchId)
     ? selectedBranchId
@@ -363,6 +385,7 @@ export function PharmacyCustomerOrderingConsole() {
   // Reset before rendering another branch with the old basket. A failed refresh keeps the draft.
   if (branchesReady && selectedBranchId && selectedBranchId !== branchId) {
     setSelectedBranchId(branchId);
+    if (wasStaff) resetStaffCustomer();
     if (cart.length) {
       setCart([]);
       setNotice({
@@ -389,11 +412,50 @@ export function PharmacyCustomerOrderingConsole() {
     { branchId },
     { enabled: Boolean(branchId) && staffQueueQuery.isSuccess, retry: false }
   );
-  const staff = staffQueueQuery.isSuccess;
-  // A refusal means this person is not staff; any other failure means the queue did not load.
+  const staff =
+    staffQueueQuery.isSuccess &&
+    !staffQueueQuery.isPlaceholderData &&
+    !staffQueueQuery.isPending &&
+    !staffQueueQuery.isError;
+  // Staff can have a linked personal account too. Never fall back to it on loss of access.
+  const selfId = branchesQuery.data?.customer?.id;
+  if (staff && !wasStaff) {
+    setDraftAccount('staff');
+    clearDelivery();
+  } else if (!wasStaff && branchesReady && draftAccount.selfId !== selfId) {
+    setDraftAccount({ selfId });
+    clearDelivery();
+  }
+  // Both the branch queue and the customer lookup require staff access.
   const staffDenied =
     staffQueueQuery.error?.data?.code === 'FORBIDDEN' ||
     staffQueueQuery.error?.data?.code === 'UNAUTHORIZED';
+  const customerAccessDenied =
+    customersQuery.error?.data?.code === 'FORBIDDEN' ||
+    customersQuery.error?.data?.code === 'UNAUTHORIZED';
+  if (wasStaff && (staffDenied || customerAccessDenied) && (actingCustomerId || customerSearch)) {
+    resetStaffCustomer();
+  }
+  const selfService =
+    !wasStaff &&
+    !staffQueueQuery.isPending &&
+    !staffQueueQuery.isPlaceholderData &&
+    staffQueueQuery.error?.data?.code === 'FORBIDDEN' &&
+    customersQuery.error?.data?.code === 'FORBIDDEN' &&
+    !!selfId;
+  const searching =
+    customersQuery.isFetching || customersQuery.isPending || customersQuery.isPlaceholderData;
+  const retryCustomerLookup =
+    customersQuery.isError &&
+    !searching &&
+    (staff || (!wasStaff && staffDenied && selfId && !customerAccessDenied));
+  const customersReady = customersQuery.isSuccess && !searching && !customersQuery.isError;
+  const customers = customersReady ? (customersQuery.data ?? []) : [];
+  const customer = customers.find((row) => row.id === actingCustomerId);
+  if (actingCustomerId && customersReady && !customersQuery.isStale && !customer) {
+    setActingCustomerId('');
+    clearDelivery();
+  }
   const staffLoadFailed = staffQueueQuery.isError && !staffDenied;
   const ordersQuery = staff || staffLoadFailed ? staffQueueQuery : mineQuery;
   const currency = branchesQuery.data?.currency ?? 'PKR';
@@ -412,6 +474,23 @@ export function PharmacyCustomerOrderingConsole() {
   );
   const changingBranchClearsBasket = cart.length > 0 && branches.length > 1;
 
+  const canPlace =
+    pending === null &&
+    cart.length > 0 &&
+    branchesReady &&
+    !!branchId &&
+    !staffQueueQuery.isFetching &&
+    (staff ? !!customer : selfService && !searching) &&
+    (fulfillment !== 'DELIVER' || (!!addressLine.trim() && !!city.trim()));
+
+  // A branch refresh or access change can supersede a customer lookup during checkout.
+  const checkingCustomer = useRef(false);
+  useLayoutEffect(() => {
+    return () => {
+      checkingCustomer.current = false;
+    };
+  }, [branchId, branchesReady, staff, staffQueueQuery.isFetching, actingCustomerId]);
+
   async function refresh() {
     await Promise.all([
       utils.pharmacyOrdering.mine.invalidate(),
@@ -421,6 +500,7 @@ export function PharmacyCustomerOrderingConsole() {
   }
 
   function add(item: CatalogItem) {
+    if (notice === orderPlacedNotice) setNotice(null);
     // Pin even the default branch in case a branch refresh changes the list order.
     setSelectedBranchId(branchId);
     setCart((current) => {
@@ -434,12 +514,27 @@ export function PharmacyCustomerOrderingConsole() {
   }
 
   async function submitOrder() {
+    if (!canPlace) return;
     setPending('place');
     setNotice(null);
     try {
+      // React Query marks cached results stale by age without automatically refetching.
+      if (staff && customersQuery.isStale) {
+        checkingCustomer.current = true;
+        const result = await customersQuery.refetch();
+        if (
+          !checkingCustomer.current ||
+          !result?.isSuccess ||
+          result.isPlaceholderData ||
+          result.isFetching ||
+          result.isStale ||
+          !result.data.some((row) => row.id === actingCustomerId)
+        )
+          return;
+      }
       const payload = {
         branchId,
-        ...(staff && actingCustomerId ? { customerId: actingCustomerId } : {}),
+        ...(staff && customer ? { customerId: customer.id } : {}),
         fulfillment,
         intendedPaymentMethod: payment,
         ...(fulfillment === 'DELIVER'
@@ -468,7 +563,8 @@ export function PharmacyCustomerOrderingConsole() {
       await place.mutateAsync({ ...payload, clientRequestKey: placeKey.current.key });
       placeKey.current = null;
       setCart([]);
-      setNotice({ tone: 'success', message: 'Order proposed and branch stock reserved.' });
+      if (staff) resetStaffCustomer();
+      setNotice(orderPlacedNotice);
       await refresh();
     } catch (error) {
       const failure = error as { message: string };
@@ -563,6 +659,7 @@ export function PharmacyCustomerOrderingConsole() {
                 onChange={(event) => {
                   if (event.target.value === branchId) return;
                   setSelectedBranchId(event.target.value);
+                  if (wasStaff) resetStaffCustomer();
                   setCart([]);
                   setNotice(null);
                 }}
@@ -584,27 +681,51 @@ export function PharmacyCustomerOrderingConsole() {
                 <Label htmlFor="acting-customer">Ordering for customer</Label>
                 <StudioSelect
                   id="acting-customer"
+                  disabled={pending === 'place'}
                   search={{
                     value: customerSearch,
                     placeholder: 'Search by name or phone',
-                    loading: customersQuery.isFetching,
+                    loading: searching,
                     onChange: (text) => {
+                      if (actingCustomerId) clearDelivery();
                       setCustomerSearch(text);
                       setActingCustomerId('');
                     },
                   }}
                   className="h-11 w-full rounded-sm border border-border-default bg-surface-raised px-3 text-sm"
-                  value={actingCustomerId}
-                  onChange={(event) => setActingCustomerId(event.target.value)}
+                  value={customer?.id ?? ''}
+                  onChange={(event) => {
+                    if (event.target.value !== actingCustomerId) clearDelivery();
+                    setSelectedBranchId(branchId);
+                    setActingCustomerId(event.target.value);
+                  }}
                 >
                   <option value="">Select a customer</option>
-                  {(customersQuery.data ?? []).map((customer) => (
+                  {customers.map((customer) => (
                     <option key={customer.id} value={customer.id}>
                       {customer.displayName}
                       {customer.phoneLast4 ? ` · •••• ${customer.phoneLast4}` : ''}
                     </option>
                   ))}
                 </StudioSelect>
+              </div>
+            ) : null}
+            {retryCustomerLookup ? (
+              <div role="alert" className="self-end sm:col-span-2">
+                <p id="order-customer-error" className="text-sm text-destructive">
+                  {staff
+                    ? 'Customers could not be loaded. Try the search again.'
+                    : 'The customer account could not be verified. Nothing was changed.'}
+                </p>
+                <Button
+                  className="mt-3"
+                  aria-describedby="order-customer-error"
+                  variant="outline"
+                  size="touch"
+                  onClick={() => void customersQuery.refetch()}
+                >
+                  Try again
+                </Button>
               </div>
             ) : null}
           </div>
@@ -826,11 +947,11 @@ export function PharmacyCustomerOrderingConsole() {
             </div>
           )}
 
-          <fieldset className="mt-5 grid grid-cols-2 gap-2">
+          <fieldset disabled={pending === 'place'} className="mt-5 grid grid-cols-2 gap-2">
             <legend className="mb-2 text-sm font-semibold text-text-strong">Fulfilment</legend>
             <Button
               type="button"
-              size="lg"
+              size="touch"
               variant={fulfillment === 'COLLECT' ? 'default' : 'outline'}
               onClick={() => setFulfillment('COLLECT')}
             >
@@ -838,7 +959,7 @@ export function PharmacyCustomerOrderingConsole() {
             </Button>
             <Button
               type="button"
-              size="lg"
+              size="touch"
               variant={fulfillment === 'DELIVER' ? 'default' : 'outline'}
               onClick={() => setFulfillment('DELIVER')}
             >
@@ -852,6 +973,8 @@ export function PharmacyCustomerOrderingConsole() {
                 <Label htmlFor="delivery-address">Delivery address</Label>
                 <Input
                   id="delivery-address"
+                  className="h-11"
+                  disabled={pending === 'place'}
                   value={addressLine}
                   onChange={(event) => setAddressLine(event.target.value)}
                 />
@@ -860,6 +983,8 @@ export function PharmacyCustomerOrderingConsole() {
                 <Label htmlFor="delivery-city">City</Label>
                 <Input
                   id="delivery-city"
+                  className="h-11"
+                  disabled={pending === 'place'}
                   value={city}
                   onChange={(event) => setCity(event.target.value)}
                 />
@@ -868,6 +993,8 @@ export function PharmacyCustomerOrderingConsole() {
                 <Label htmlFor="delivery-notes">Delivery instructions</Label>
                 <Input
                   id="delivery-notes"
+                  className="h-11"
+                  disabled={pending === 'place'}
                   value={deliveryInstructions}
                   onChange={(event) => setDeliveryInstructions(event.target.value)}
                 />
@@ -879,6 +1006,7 @@ export function PharmacyCustomerOrderingConsole() {
             <Label htmlFor="payment-intent">Intended payment method</Label>
             <StudioSelect
               id="payment-intent"
+              disabled={pending === 'place'}
               className="h-11 w-full rounded-sm border border-border-default bg-surface-raised px-3 text-sm"
               value={payment}
               onChange={(event) => setPayment(event.target.value as typeof payment)}
@@ -902,19 +1030,7 @@ export function PharmacyCustomerOrderingConsole() {
                 {formatOrderMoney(totalMinor, currency)}
               </p>
             </div>
-            <Button
-              size="lg"
-              disabled={
-                pending !== null ||
-                cart.length === 0 ||
-                !branchesReady ||
-                !branchId ||
-                (staff && !actingCustomerId) ||
-                (!staff && !branchesQuery.data?.customer) ||
-                (fulfillment === 'DELIVER' && (!addressLine.trim() || !city.trim()))
-              }
-              onClick={() => void submitOrder()}
-            >
+            <Button size="touch" disabled={!canPlace} onClick={() => void submitOrder()}>
               <PackageCheck aria-hidden /> Place order
             </Button>
           </div>
