@@ -593,6 +593,7 @@ describeIfDatabase('purchasing advice for reserved stock', () => {
   }
 
   it('keeps order and refill allocations out of requests and the branch rate, even after release', async () => {
+    const { readPharmacyBranchComparison } = await import('./branch-comparison');
     const { readLostDemandAdvice } = await import('./lost-demand-advice-reader');
     const { addRestockInterest, captureDemand } = await import('./sales');
     const { transitionCustomerOrder } = await import('./customer-ordering');
@@ -606,9 +607,17 @@ describeIfDatabase('purchasing advice for reserved stock', () => {
     // Include the preceding minute even if allocation finishes just after midnight.
     const window = ownerBriefingWindow(now.toISOString().slice(0, 10), 'WEEKLY');
     const briefing = (tx: ScopedDb) => readOwnerBriefingDemand(tx, scope, window);
+    const comparison = async (tx: ScopedDb) =>
+      (
+        await readPharmacyBranchComparison(tx, {
+          branches: [{ id: reservationBranch, name: 'Order desk' }],
+          from: window.from,
+          to: window.to,
+        })
+      ).rows[0];
 
     await inOrg(orgA, async (tx) => {
-      // All three allocations must be visible in both readers' windows.
+      // All three allocations must be visible in all readers' windows.
       expect(now.getTime()).toBeLessThan(window.endsBefore.getTime());
       expect(
         await tx.unfulfilledDemandEvent.count({
@@ -628,6 +637,10 @@ describeIfDatabase('purchasing advice for reserved stock', () => {
       });
       // The read must leave an organization-only caller unable to see branch-only records.
       expect(await tx.pharmacyRestockReservation.count({ where: branch })).toBe(0);
+      expect.soft(await comparison(tx), 'reserved stock only').toMatchObject({
+        lostDemandRecordedEvents: 0,
+        lostDemandEstimateMinor: null,
+      });
       const sale = { ...branch, createdByUserId: actorId, status: 'COMPLETED' as const, createdAt };
       await tx.pharmacySale.createMany({ data: Array.from({ length: 9 }, () => sale) });
       const request = { ...service, requestedText: 'Different item', inventoryRuleSnapshot: {} };
@@ -660,6 +673,10 @@ describeIfDatabase('purchasing advice for reserved stock', () => {
         walkOuts: 1,
         unvaluedWalkOuts: 1,
         topGap: { displayName: 'Different item', walkOuts: 1 },
+      });
+      expect.soft(await comparison(tx), 'one unvalued request in this branch').toMatchObject({
+        lostDemandRecordedEvents: 1,
+        lostDemandEstimateMinor: null,
       });
     });
 
@@ -713,6 +730,10 @@ describeIfDatabase('purchasing advice for reserved stock', () => {
           walkOuts: 7,
           unvaluedWalkOuts: 7,
           topGap: { displayName: medicine.productName, walkOuts: 6 },
+        });
+        expect.soft(await comparison(tx), 'genuine requests with similar snapshots').toMatchObject({
+          lostDemandRecordedEvents: 7,
+          lostDemandEstimateMinor: null,
         });
       },
       bound

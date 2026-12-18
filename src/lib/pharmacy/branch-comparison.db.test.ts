@@ -153,6 +153,54 @@ suite('branch comparison demand aggregate under forced PostgreSQL RLS', () => {
     });
   });
 
+  it('excludes only the automatic UNKNOWN miss from explicit POS demand and preserves raw history', async () => {
+    const { demandAggregate } = await import('./sales');
+    await withTenantDb(org, async (db) => {
+      const scope = { organizationId: org, branchId: branch };
+      const from = new Date('2026-12-11T19:00:00Z');
+      const to = new Date('2026-12-12T19:00:00Z');
+      const automatic = { source: 'COUNTER_NO_MATCH_AUTOMATIC' };
+      const event = {
+        ...scope,
+        requestedText: 'Synthetic counter request',
+        saleUnit: 'UNIT' as const,
+        quantity: 1,
+        reason: 'NOT_CARRIED' as const,
+        capturedByUserId: 'fixture-user',
+        createdAt: from,
+        outcome: 'UNKNOWN' as const,
+        inventoryRuleSnapshot: automatic,
+      };
+      await db.unfulfilledDemandEvent.createMany({
+        data: [
+          { ...event, estimatedValueMinor: 9000 },
+          {
+            ...event,
+            estimatedValueMinor: 400,
+            inventoryRuleSnapshot: { ...automatic, reviewed: true },
+          },
+          { ...event, estimatedValueMinor: 1100, outcome: 'WENT_ELSEWHERE' },
+          { ...event, createdAt: new Date(to.getTime() - 1), inventoryRuleSnapshot: {} },
+          { ...event, createdAt: to, estimatedValueMinor: 700, inventoryRuleSnapshot: {} },
+        ],
+      });
+
+      const history = await demandAggregate(db, scope, from, to);
+      expect(history.rows).toMatchObject([
+        { _count: { _all: 4 }, _sum: { estimatedValueMinor: 10500 } },
+      ]);
+      const comparison = await readPharmacyBranchComparison(db, {
+        branches: [{ id: branch, name: 'Current tenant' }],
+        from: '2026-12-12',
+        to: '2026-12-12',
+        timeZone: 'Asia/Karachi',
+      });
+      expect(comparison.rows).toMatchObject([
+        { branchId: branch, lostDemandRecordedEvents: 3, lostDemandEstimateMinor: 1500 },
+      ]);
+    });
+  });
+
   it('does not expose a requested branch row from another tenant', async () => {
     const result = await withTenantDb(org, (db: ScopedDb) =>
       readPharmacyBranchComparison(db, {
