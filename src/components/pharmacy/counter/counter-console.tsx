@@ -1469,7 +1469,12 @@ function ScopedPharmacyCounterConsole({
   // DEV-623: every unpaid bill in the branch, so none is stranded with its stock.
   const openBillsQuery = trpc.pharmacySales.openBills.useQuery(
     { branchId },
-    { enabled: branchAuthorized, staleTime: 15_000 }
+    {
+      enabled: branchAuthorized,
+      staleTime: 15_000,
+      // Read the list separately so the drawer status response need not wait for every bill.
+      trpc: { context: { independentSection: true } },
+    }
   );
   const refetchOpenBills = useCallback(async () => {
     // A refetch can reuse the first, still pending list from before the bill changed.

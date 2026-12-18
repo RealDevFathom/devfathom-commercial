@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { QueryClient } from '@tanstack/react-query';
 import { createTRPCQueryUtils, createTRPCReact, TRPCUntypedClient } from '@trpc/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import superjson from 'superjson';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -338,6 +339,7 @@ vi.mock('./counter-upsell-suggestions', async (importOriginal) => {
 
 import { COUNTER_SLOW_SEARCH_MS, PharmacyCounterConsole } from './counter-console';
 import { trpc } from '@/lib/trpc';
+import { trpcLinks } from '@/lib/trpc-provider';
 import { resolveCounterKeymap } from '@/lib/pharmacy/counter-keymap';
 import {
   persistTenderAttempt,
@@ -9002,6 +9004,74 @@ describe('PharmacyCounterConsole open bills (DEV-623)', () => {
     mocks.queryInputs.mock.calls
       .filter(([name]) => name === 'counterCart')
       .map(([, input]) => (input as { saleId: string }).saleId);
+
+  it('takes scans while the open bills request is still pending', async () => {
+    // Hold the entire HTTP response containing openBills, including any reads batched with it.
+    const release = Promise.withResolvers<void>();
+    const requests: { url: URL; method: string; headers: Headers }[] = [];
+    const links = trpcLinks('http://app.test', async (input, init) => {
+      const url = new URL(String(input));
+      requests.push({ url, method: init?.method ?? 'GET', headers: new Headers(init?.headers) });
+      const paths = decodeURIComponent(url.pathname.slice('/api/trpc/'.length)).split(',');
+      if (paths.includes('pharmacySales.openBills')) await release.promise;
+      const results = paths.map((path) => {
+        const data =
+          path === 'pharmacySales.openBills'
+            ? [listed('sale-a', 'OPEN')]
+            : { openDrawer: { id: 'drawer-a' } };
+        return { result: { data: superjson.serialize(data) } };
+      });
+      return Response.json(url.searchParams.has('batch') ? results : results[0]);
+    });
+    const rpc = createTRPCReact<AppRouter>();
+    const client = new TRPCUntypedClient<AppRouter>({ links });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { gcTime: 0, retry: false } },
+    });
+    vi.spyOn(trpc.pharmacySales.openBills, 'useQuery').mockImplementation(
+      rpc.pharmacySales.openBills.useQuery
+    );
+    vi.spyOn(trpc.pharmacySales.drawerStatus, 'useQuery').mockImplementation(
+      rpc.pharmacySales.drawerStatus.useQuery
+    );
+
+    try {
+      render(
+        <rpc.Provider client={client} queryClient={queryClient}>
+          <PharmacyCounterConsole initialBranchId="branch-a" />
+        </rpc.Provider>
+      );
+      await waitFor(() =>
+        expect(requests.some(({ url }) => url.pathname.includes('openBills'))).toBe(true)
+      );
+      const bills = requests.find(({ url }) => url.pathname.includes('openBills'))!;
+      expect(bills.url.pathname).toBe('/api/trpc/pharmacySales.openBills');
+      expect(bills.url.searchParams.has('batch')).toBe(false);
+      expect(bills.url.searchParams.get('input')).toBe(
+        JSON.stringify(superjson.serialize({ branchId: 'branch-a' }))
+      );
+
+      expect(await screen.findByText('Drawer open')).toBeVisible();
+      expect(requests).toHaveLength(2);
+      expect(
+        requests.some(({ url }) => url.pathname === '/api/trpc/pharmacySales.drawerStatus')
+      ).toBe(true);
+      for (const request of requests) {
+        expect(request.method).toBe('GET');
+        expect(request.headers.has('x-pharmacy-approval-proof')).toBe(false);
+      }
+      const scan = screen.getByLabelText('Scan or search');
+      expect(scan).toBeEnabled();
+      expect(scan).toHaveFocus();
+      fireEvent.change(scan, { target: { value: 'para' } });
+      expect(scan).toHaveValue('para');
+      expect(screen.getByRole('button', { name: 'Open bills' })).toBeInTheDocument();
+    } finally {
+      release.resolve();
+    }
+    expect(await screen.findByRole('button', { name: 'Open bills (1)' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Scan or search')).toHaveValue('para');
+  });
 
   it('restores the bill this counter had open after a page reload', async () => {
     window.localStorage.setItem(activeBillKey(), JSON.stringify({ version: 1, saleId: 'sale-a' }));
