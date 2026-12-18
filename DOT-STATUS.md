@@ -1290,3 +1290,10 @@ Running: [B13-04](https://chatgpt.com/c/6b248f32-de74-83ee-9cc7-191f78b5b05c), [
 2 verified running, 0 queued/unconfirmed. GitHub 45 open issues and 50 open PRs. Campaign: 17 drafts (5 fixes, 8 partial, 4 regression-only); 0 merged or closed. #2952 exact-head 8 GiB build failed after compilation during Next typechecking; lock and code, DB, browser results retained. No waiver. No independent slots released.
 
 Running: [B13-04](https://chatgpt.com/c/6b248f32-de74-83ee-9cc7-191f78b5b05c), [B12-03](https://chatgpt.com/c/6b24905e-d668-83ee-94fe-7816f6ab606f).
+
+
+### 09:15 PKT
+
+1 verified running, 0 queued/unconfirmed. GitHub 45 open issues, 50 open PRs. Campaign: 17 drafts (5 fixes, 8 partial, 4 regression-only); 0 merged or closed. #2937 standard build, types and RLS passed; 11 shared baseline failures and two timeouts passed only on retry, so no clearance. Sole running task B12-03. No other eligible independent capacity released; preserved existing work and gates.
+
+Running: [B12-03](https://chatgpt.com/c/6b24905e-d668-83ee-94fe-7816f6ab606f).
