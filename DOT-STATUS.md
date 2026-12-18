@@ -84,11 +84,11 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B13-03](#b13-03) | DRAP signed-in synthetic browser QA | RUNNING | medium | Dot | [Cloud task](https://chatgpt.com/c/6b248f32-fcdc-83ec-b0c7-cd57b4306079) | #2937 exact-head checks. | — | — | Turn `01a286cf-8079-7001-b6a4-c47e0dc6b97c` | 2026-12-18T06:41:29+05:00 |
 | [B13-04](#b13-04) | DRAP release gate | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b248f32-de74-83ee-9cc7-191f78b5b05c) | #2937 exact-head checks. | — | — | Turn `01a286cf-79a3-7492-986a-753a375a82a7` | 2026-12-18T06:41:29+05:00 |
 
-| [B24-02](#b24-02) | Wallet tenant-isolation independent review | CLAIMED | xhigh | Dot | — | Exact #2938; awaiting admission. | — | — | — | 2026-12-18T06:42:14+05:00 |
-| [B24-03](#b24-03) | Wallet regression integration gate | CLAIMED | high | Dot | — | Exact #2938; awaiting admission. | — | — | — | 2026-12-18T06:42:14+05:00 |
+| [B24-02](#b24-02) | Wallet tenant-isolation independent review | RUNNING | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b248f7f-374c-83ec-b3f2-6bf445fd6051) | #2938 exact-head checks. | — | — | Turn `01a286d0-a518-7405-8bc4-06c4d81995c2` | 2026-12-18T06:43:11+05:00 |
+| [B24-03](#b24-03) | Wallet regression integration gate | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b248f7e-a954-83e8-a097-56e06eb9306f) | #2938 exact-head checks. | — | — | Turn `01a286d0-9d39-704b-812e-1c5447eb7e1f` | 2026-12-18T06:43:11+05:00 |
 
-| [B25-02](#b25-02) | Benchmark summary independent review | CLAIMED | high | Dot | — | Exact #2939; awaiting admission. | — | — | — | 2026-12-18T06:42:41+05:00 |
-| [B25-03](#b25-03) | Benchmark offline integration gate | CLAIMED | high | Dot | — | Exact #2939; awaiting admission. | — | — | — | 2026-12-18T06:42:41+05:00 |
+| [B25-02](#b25-02) | Benchmark summary independent review | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b248f98-ae68-83ee-8795-3544cfc2e051) | #2939 exact-head checks. | — | — | Turn `01a286d1-0435-706b-ad63-2f86188f5511` | 2026-12-18T06:43:11+05:00 |
+| [B25-03](#b25-03) | Benchmark offline integration gate | RUNNING | high | Dot | [Cloud task](https://chatgpt.com/c/6b248f98-729c-83ee-9700-4d0f1e86d071) | #2939 exact-head checks. | — | — | Turn `01a286d0-fe9c-73f4-85c2-d2cd7c1d2afc` | 2026-12-18T06:43:11+05:00 |
 
 ## Assignments
 
