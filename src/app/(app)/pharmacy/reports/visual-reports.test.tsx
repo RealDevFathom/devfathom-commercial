@@ -1225,3 +1225,69 @@ it('keeps overlapping branch comparisons in totals only', () => {
     expect.anything()
   );
 });
+
+it('pairs sales and payment comparisons across the Karachi cutoff', () => {
+  // Both current reads precede 05:00. A fresh previous read after that would repeat today.
+  const today = '2026-11-24';
+  const yesterday = '2026-11-23';
+  const salesAnchor = '2026-11-24T23:59:58.000Z';
+  const paymentAnchor = '2026-11-24T23:59:59.000Z';
+  const afterCutoff = '2026-11-25T00:00:00.000Z';
+  const comparisons = vi.fn();
+  let paymentsReady = false;
+  read.mockImplementation(({ chart, preset, previous, periodAnchor, bucket }, options) => {
+    if (options.enabled === false) return { isEnabled: false };
+    if (preset !== 'today') return {};
+    const payment = chart === 'salesPayment';
+    if (!payment && chart !== 'salesDay') return {};
+    if (payment && !previous && !paymentsReady) return {};
+    if (previous && !bucket) comparisons(chart, periodAnchor);
+
+    const anchor = previous ? (periodAnchor ?? afterCutoff) : payment ? paymentAnchor : salesAnchor;
+    const day = previous && anchor < afterCutoff ? yesterday : today;
+    const amount = payment ? (day === today ? 950 : 700) : day === today ? 1000 : 600;
+    const key = payment ? 'CARD' : day;
+    const label = payment ? 'Card' : bucket ? 'Receipt 42' : day;
+    return {
+      data: {
+        periodAnchor: anchor,
+        period: { from: day, to: day },
+        rows: [{ key, label, amount, value: amount, base: 0, excluded: 0 }],
+      },
+    };
+  });
+  const report = () => (
+    <VisualReports
+      initialReport="Sales"
+      branches={[{ id: 'main', name: 'Main' }]}
+      initialBranch="main"
+      today={today}
+      currency="PKR"
+    />
+  );
+  const view = render(report());
+  choose('Period', 'today');
+  expect(comparisons.mock.calls).toContainEqual(['salesDay', salesAnchor]);
+  expect(comparisons.mock.calls.some(([chart]) => chart === 'salesPayment')).toBe(false);
+  expect(screen.getByText('Up PKR 4.00')).toBeVisible();
+
+  paymentsReady = true;
+  view.rerender(report());
+  expect(comparisons.mock.calls).toContainEqual(['salesPayment', paymentAnchor]);
+  expect(screen.getByText('Up PKR 2.50')).toBeVisible();
+  const figure = within(screen.getByRole('figure', { name: 'Sales by day' }));
+  fireEvent.click(figure.getByText('Chart values and details'));
+  fireEvent.click(figure.getByRole('button', { name: 'Previous period, ' + yesterday }));
+  expect(read).toHaveBeenCalledWith(
+    expect.objectContaining({
+      chart: 'salesDay',
+      preset: 'today',
+      branchId: 'main',
+      previous: true,
+      periodAnchor: salesAnchor,
+      bucket: yesterday,
+    }),
+    expect.anything()
+  );
+  expect(screen.getByText('Receipt 42').closest('li')).toHaveTextContent('PKR 6.00');
+});

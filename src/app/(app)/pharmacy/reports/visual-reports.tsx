@@ -202,6 +202,22 @@ function ChangeStat({
     />
   );
 }
+function usePreviousChart(
+  chart: ChartId,
+  filters: Filters,
+  current: ReturnType<typeof useChart>,
+  enabled: boolean
+) {
+  const custom = filters.preset === 'custom';
+  const periodAnchor =
+    custom || current.isPlaceholderData || current.isError ? undefined : current.data?.periodAnchor;
+  const priorFilters = periodAnchor ? { ...filters, periodAnchor } : filters;
+  const prior = useChart(chart, priorFilters, true, enabled && (custom || !!periodAnchor));
+  // A disabled observer can still return a cached result from an unanchored query.
+  return prior.isEnabled === false || prior.isPlaceholderData
+    ? { data: undefined, isError: false, refetch: prior.refetch }
+    : prior;
+}
 function PaymentStat({
   filters,
   compare,
@@ -212,7 +228,7 @@ function PaymentStat({
   currency: string | null;
 }) {
   const current = useChart('salesPayment', filters),
-    prior = useChart('salesPayment', filters, true, compare);
+    prior = usePreviousChart('salesPayment', filters, current, compare);
   return (
     <ChangeStat
       label="Payments received"
@@ -248,7 +264,7 @@ function ChartPanel({
   main: boolean;
   current: ReturnType<typeof useChart>;
 }) {
-  const prior = useChart(chart, filters, true, compare && main);
+  const prior = usePreviousChart(chart, filters, current, compare && main);
   const currencies = current.data?.postedCurrencies ?? [];
   const priorData = prior.isError ? undefined : prior.data;
   const priorCurrencies = priorData?.postedCurrencies ?? [];

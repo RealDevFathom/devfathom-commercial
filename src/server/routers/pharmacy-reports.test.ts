@@ -2640,6 +2640,47 @@ describe('OW4 owner-level report gates reach only the branches the person reache
 describe('visual chart read boundary', () => {
   const input = { chart: 'salesDay' as const, preset: 'today' as const };
 
+  it('keeps the previous summary paired across the Karachi branch cutoff', async () => {
+    mocks.can.mockResolvedValue(true);
+    vi.mocked(hasModule).mockReturnValue(true);
+    mocks.branchFindMany.mockResolvedValue([
+      { id: 'branch_1', name: 'Main', businessDayEndsAtHistory: 5 },
+    ]);
+    mocks.queryRaw.mockResolvedValue([]);
+    const ctx = context();
+    ctx.organization = { ...ctx.organization!, timezone: 'Asia/Karachi' };
+    const api = pharmacyReportsRouter.createCaller(ctx);
+    const request = { ...input, branchId: 'branch_1' };
+    const today = { from: '2026-11-24', to: '2026-11-24' };
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime('2026-11-24T23:59:59.999Z');
+      const current = await api.visualChart(request);
+      expect(current.period).toEqual(today);
+
+      vi.setSystemTime('2026-11-25T00:00:00.000Z');
+      const previous = { ...request, previous: true };
+      await expect(api.visualChart(previous)).resolves.toMatchObject({ period: today });
+      const paired = { ...previous, periodAnchor: current.periodAnchor };
+      await expect(api.visualChart(paired)).resolves.toMatchObject({
+        periodAnchor: current.periodAnchor,
+        period: { from: '2026-11-23', to: '2026-11-23' },
+      });
+
+      for (const invalid of [
+        { ...paired, previous: false },
+        { ...paired, periodAnchor: 'not-a-date' },
+        { ...paired, periodAnchor: '2026-11-25T00:00:00.001Z' },
+      ])
+        await expect(api.visualChart(invalid)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      reachOnly('branch_2');
+      await expect(api.visualChart(paired)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(mocks.queryRaw).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps details on their displayed business day while rechecking access', async () => {
     mocks.can.mockResolvedValue(true);
     vi.mocked(hasModule).mockReturnValue(true);

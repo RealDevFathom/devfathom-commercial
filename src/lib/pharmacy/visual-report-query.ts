@@ -126,11 +126,14 @@ export async function readVisualChart(
 ) {
   if (!branches.length) throw new RangeError('A report needs at least one permitted branch.');
   const zone = workspaceTimezone(timeZone);
-  // Resolve a drill using the instant its chart used, even on a later page of results.
+  // Resolve comparisons and drill-downs at the same instant as their current chart.
   // Only dates are pinned. Permission checks and current inventory still use the live clock.
   const drill = input.bucket !== undefined;
   const anchor = input.periodAnchor === undefined ? now : new Date(input.periodAnchor);
-  if (input.periodAnchor !== undefined && (!drill || !Number.isFinite(+anchor) || anchor > now))
+  if (
+    input.periodAnchor !== undefined &&
+    ((!drill && !input.previous) || !Number.isFinite(+anchor) || anchor > now)
+  )
     throw new RangeError('Choose a valid report time for these details.');
   // A second branch's cutoff must not shift the dates paired with the archive's daily rows.
   const archiveBranch =
