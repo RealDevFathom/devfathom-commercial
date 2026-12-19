@@ -271,11 +271,20 @@ function ChartPanel({
         </p>
       </SectionCard>
     );
-  const format = formatter(chart, currencies[0] ?? currency),
-    rows = current.data?.rows ?? [],
-    before = comparisonData?.rows ?? [];
+  const rows = current.data?.rows ?? [];
+  const before = comparisonData?.rows ?? [];
   const chartData = current.data;
   const period = chartData?.period;
+  // Overlapping branch windows still give valid totals but cannot pair individual days.
+  const branchDatesOverlap =
+    main &&
+    period &&
+    isDaily(chart) &&
+    chart !== 'stockDay' &&
+    comparisonData?.comparisonDates &&
+    comparisonData.comparisonDates.length !==
+      (Date.parse(period.to) - Date.parse(period.from)) / 86400000 + 1;
+  const dailyComparison = main && !branchDatesOverlap ? comparisonData : undefined;
   const previousRows = new Map(before.map((row) => [row.key, row]));
   const points: BusinessChartPoint[] = [];
   // Keep daily rates on the same calendar as totals, with gaps for unavailable rates.
@@ -285,8 +294,8 @@ function ChartPanel({
       const row = currentRows.get(date);
       // Branches can be in different months. Their previous windows need not be adjacent.
       let previousKey: string | undefined;
-      if (comparisonData) {
-        const { comparisonDates, period: priorPeriod } = comparisonData;
+      if (dailyComparison) {
+        const { comparisonDates, period: priorPeriod } = dailyComparison;
         // Stock snapshots are aligned by days back from the last close on the server.
         const candidate =
           chart === 'stockDay'
@@ -313,6 +322,11 @@ function ChartPanel({
   } else
     for (const row of rows)
       points.push({ key: row.key, label: row.label, value: row.value, secondary: row.base });
+  const priorCurrency =
+    chart === 'profitDay' && points.some((point) => point.previous != null)
+      ? dailyComparison?.postedCurrencies?.[0]
+      : undefined;
+  const format = formatter(chart, currencies[0] ?? priorCurrency ?? currency);
   const excluded = current.data?.excludedLines ?? 0;
   return (
     <SectionCard
@@ -386,6 +400,11 @@ function ChartPanel({
               unavailable.
             </p>
           )}
+          {branchDatesOverlap && (
+            <p role="note" className="mb-3 text-sm text-text-muted">
+              Branch dates overlap. Choose one branch to compare individual days.
+            </p>
+          )}
           {compare && main && prior.isError && (
             <p role="status">
               The previous period could not be loaded.{' '}
@@ -406,19 +425,19 @@ function ChartPanel({
             }
             format={format}
             line={isDaily(chart)}
-            comparison={compare && main && !!comparisonData}
+            comparison={!!dailyComparison}
             secondaryLabel={secondary[chart]}
             unitScale={percent(chart) || unitCount(chart) ? 1 : 100}
             onSelectPrevious={
-              compare && main
+              dailyComparison
                 ? (p) => {
-                    if (p.previousKey && comparisonData)
+                    if (p.previousKey)
                       select({
                         chart,
                         key: p.previousKey,
                         label: p.previousKey + ' (previous period)',
                         previous: true,
-                        periodAnchor: comparisonData.periodAnchor,
+                        periodAnchor: dailyComparison.periodAnchor,
                       });
                   }
                 : undefined

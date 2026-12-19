@@ -1120,3 +1120,108 @@ it('aligns previous stock by last close and opens the figures with the current c
     expect.anything()
   );
 });
+
+it.each([0, 1])('keeps previous profit in USD with %i excluded current lines', (excluded) => {
+  const today = '2026-11-24';
+  const prior = '2026-11-23';
+  const periodAnchor = '2026-11-24T10:00:00.000Z';
+  read.mockImplementation(({ chart, previous, bucket }) => {
+    const key = previous ? prior : today;
+    const sale = {
+      key,
+      label: bucket ? 'Sale 42' : key,
+      amount: 12345,
+      base: 30000,
+      value: 12345,
+      excluded: 0,
+    };
+    const missing = { key, label: key, amount: 0, base: 0, value: null, excluded };
+    const rows = previous ? [sale] : excluded ? [missing] : [];
+    return {
+      data: {
+        periodAnchor,
+        period: { from: key, to: key },
+        rows: chart === 'profitDay' ? rows : [],
+        postedCurrencies: previous ? ['USD'] : [],
+        excludedLines: previous ? 0 : excluded,
+      },
+    };
+  });
+  render(
+    <VisualReports
+      initialReport="Profit"
+      initialPeriod={{ from: today, to: today }}
+      branches={[{ id: 'main', name: 'Main' }]}
+      today={today}
+      currency="PKR"
+    />
+  );
+  const figure = within(screen.getByRole('figure', { name: 'Gross profit by day' }));
+  fireEvent.click(figure.getByText('Chart values and details'));
+  const button = figure.getByRole('button', { name: 'Previous period, ' + prior });
+  expect(button).toHaveTextContent('USD 123.45');
+  expect(figure.queryByText('PKR 123.45')).toBeNull();
+  expect(figure.getByRole('cell', { name: 'Unavailable' })).toBeVisible();
+  fireEvent.click(button);
+  expect(read).toHaveBeenCalledWith(
+    expect.objectContaining({ chart: 'profitDay', previous: true, bucket: prior, periodAnchor }),
+    expect.anything()
+  );
+  expect(screen.getByText('Sale 42').closest('li')).toHaveTextContent('USD 123.45');
+});
+
+it('keeps overlapping branch comparisons in totals only', () => {
+  // At 04:30 in Karachi the branches compare February to Jan 4–31 and March to Jan 29–Feb 28.
+  const periodAnchor = '2026-03-31T23:30:00.000Z';
+  const comparisonDates = Array.from({ length: 56 }, (_, i) =>
+    new Date(Date.UTC(2026, 0, 4 + i)).toISOString().slice(0, 10)
+  );
+  read.mockImplementation(({ preset, chart, previous, bucket }) => {
+    const key = previous ? '2026-02-28' : '2026-03-31';
+    const amount = previous ? 20000 : 25000;
+    const last = preset === 'lastMonth';
+    return {
+      data: {
+        periodAnchor,
+        period: last
+          ? { from: previous ? '2026-01-04' : '2026-02-01', to: key }
+          : { from: '2026-03-01', to: '2026-04-01' },
+        comparisonDates: last && previous ? comparisonDates : undefined,
+        rows:
+          last && chart === 'salesDay' && !bucket
+            ? [{ key, label: key, amount, value: amount, base: 0, excluded: 0 }]
+            : [],
+      },
+    };
+  });
+  render(
+    <VisualReports
+      initialReport="Sales"
+      today="2026-04-01"
+      branches={[
+        { id: 'late', name: 'Late', today: '2026-03-31' },
+        { id: 'midnight', name: 'Midnight', today: '2026-04-01' },
+      ]}
+      currency="PKR"
+    />
+  );
+  choose('Period', 'lastMonth');
+  expect(screen.getByText('Up PKR 50.00')).toBeVisible();
+  expect(
+    screen.queryByText('Branch dates overlap. Choose one branch to compare individual days.')
+  ).toBeInTheDocument();
+  const figure = within(screen.getByRole('figure', { name: 'Sales by day' }));
+  fireEvent.click(figure.getByText('Chart values and details'));
+  expect(figure.queryByRole('columnheader', { name: 'Previous period' })).toBeNull();
+  expect(figure.queryByRole('button', { name: /^Previous period,/ })).toBeNull();
+  fireEvent.click(figure.getByRole('button', { name: '2026-03-31' }));
+  expect(read).toHaveBeenCalledWith(
+    expect.objectContaining({
+      chart: 'salesDay',
+      preset: 'lastMonth',
+      bucket: '2026-03-31',
+      periodAnchor,
+    }),
+    expect.anything()
+  );
+});
