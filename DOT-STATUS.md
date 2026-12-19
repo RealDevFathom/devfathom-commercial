@@ -1736,3 +1736,7 @@ Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/p
 ### 23:45 PKT — Reports owner digest follow-through
 
 Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) at `e5cfb15e57e807c6b736c38880f8a1a84378cad8`. New commit omits undefined cash percentages in pharmacy alerts and new owner digests when expected cash is zero, keeping measured rates, amounts, thresholds, custom copy and saved captures. No live sending or deployment authorized. At this checkpoint the existing owner in `01a28f9a-00df-76b6-a704-cdcb84e9e7aa` reports running a separate failing-first pagination retry test and that its local patch coexists with Finance #2952 in both tested source orders. Neither test result nor a new combined release build is verified. One product commit; no new task dispatch, PR, merge or closure; 45 issues and 55 PRs open.
+
+### 23:55 PKT — Reports drilldown retry pushed
+
+Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) at `caba36438a3ebf1c37b660e5a8dbb60b8da8e927`. New owner commit preserves chart, branch, comparison, date and page during retries for failed detail reads, and keeps the keyboard flow through loading, retry and close. No final exact-head check receipt verified. Existing owner turn `01a28f9a-00df-76b6-a704-cdcb84e9e7aa` remains active. One product commit; no new campaign dispatch, PR, merge or closure. GitHub: 45 issues and 55 PRs open.
