@@ -1776,3 +1776,7 @@ Existing Reports owner turn `01a29020-437c-74f7-9a9f-c4cc38c1efce` produced a pr
 ### 02:35 PKT — Reports long cashier headings fix pushed
 
 Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) at `94b5e37ffc7ce20b7e68d89db658a08604bf0d06`: existing owner fixed long cashier headings overflowing on mobile. Owner reports 46 component tests and strict TypeScript passed, all 32 browser layouts fit horizontally, and one font-measurement assertion remains flagged. No approving review, signed-in QA pass or GitHub check result verified for the new head. Latest owner turn `01a2903a-baa3-70de-96f6-896a13d6ec0e` active. One product push, no new campaign task, PR, merge or closure. GitHub: 45 issues, 55 PRs open.
+
+### 02:55 PKT — Signed-in browser network checks remain red
+
+Existing Reports owner turn `01a2903a-baa3-70de-96f6-896a13d6ec0e` reports six Profit charts loaded and no business changes in the disposable database. Both network assertions still failed: two cancellations mapped to dashboard requests ending before Profit opened, and both response readers indicated completion. This narrows the correlation but does not explain Chromium's cancellation label or clear the failed assertions. GitHub unchanged at 45 issues and 55 PRs open. No product commit, new campaign dispatch, PR, merge or closure.
