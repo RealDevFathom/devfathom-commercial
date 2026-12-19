@@ -36,8 +36,8 @@ export function devFathomSalesStartDay(lastImportedDay: string) {
 }
 
 export type DashboardTradeSources = {
-  imported: { from: string; to: string; salesMinor: number; refundsMinor: number } | null;
-  devFathom: { from: string; to: string; salesMinor: number; refundsMinor: number } | null;
+  imported: { from: string; to: string; salesMinor: number; refundsMinor?: number } | null;
+  devFathom: { from: string; to: string; salesMinor: number; refundsMinor?: number } | null;
 };
 
 function chartStart(period: { from: string; to: string }) {
@@ -47,12 +47,28 @@ function chartStart(period: { from: string; to: string }) {
   return periodDays < 7 ? shiftPharmacyDay(period.to, -13) : period.from;
 }
 
+export type TradePoint = Pick<DailyTradePoint, 'date' | 'salesMinor' | 'marginMinor'> &
+  Partial<Omit<DailyTradePoint, 'refundsMinor'>> & { refundsMinor?: number | null };
+
 export async function readDashboardTrade(
   db: ScopedDb,
   organizationId: string,
   branches: DashboardPeriod[],
-  input: DashboardPeriodInput
-) {
+  input: DashboardPeriodInput,
+  cashRefundBranches?: readonly string[]
+): Promise<{
+  period: ReturnType<typeof resolveDashboardPeriod>;
+  today: string;
+  chartUnit: 'day' | 'month' | 'year';
+  sources: DashboardTradeSources | null;
+  lastImportedDay: string | null;
+  currentPositionAvailable: boolean;
+  cashRefundTotalsOnly?: boolean;
+  closedDays?: number;
+  points: TradePoint[];
+  total: TradePoint;
+  rows: Array<TradePoint & { branchId: string; branchName: string }>;
+}> {
   const today = branches
     .map((b) => b.today)
     .sort()
@@ -71,13 +87,21 @@ export async function readDashboardTrade(
   const afterCutover = archive
     ? Prisma.sql`AND ("branchId" <> ${archive.branchId} OR "businessDate" > ${new Date(archive.lastImportedDay + 'T00:00:00Z')})`
     : Prisma.empty;
+  const admitted =
+    cashRefundBranches === undefined
+      ? branches
+      : branches.filter((b) => cashRefundBranches.includes(b.id));
+  const firstRefund = admitted.length
+    ? Prisma.sql`
+      UNION ALL SELECT MIN("businessDate") FROM pharmacy_refunds WHERE "organizationId"=${organizationId}
+        AND "branchId" IN (${Prisma.join(admitted.map((b) => b.id))}) ${afterCutover}`
+    : Prisma.empty;
   const firstRows = lifetime
     ? await db.$queryRaw<{ date: string | null }[]>(Prisma.sql`
     SELECT MIN(day)::text AS date FROM (
       SELECT MIN("businessDate") AS day FROM pharmacy_sales WHERE "organizationId"=${organizationId}
         AND "branchId" IN (${Prisma.join(branches.map((b) => b.id))}) AND status='COMPLETED' ${afterCutover}
-      UNION ALL SELECT MIN("businessDate") FROM pharmacy_refunds WHERE "organizationId"=${organizationId}
-        AND "branchId" IN (${Prisma.join(branches.map((b) => b.id))}) ${afterCutover}
+      ${firstRefund}
     ) first_days`)
     : [];
   const first = [firstRows[0]?.date ?? today, archive?.days[0]?.date ?? today].sort()[0]!;
@@ -183,16 +207,52 @@ export async function readDashboardTrade(
             : null,
         }
       : null;
-  return {
+  const total = totalTrade(rows.map((r) => r.total));
+  const common = {
     period,
     today,
+    chartUnit,
+    lastImportedDay: archive?.lastImportedDay ?? null,
+    currentPositionAvailable: branches.every((b) => period.from <= b.today && b.today <= period.to),
+  };
+  if (cashRefundBranches !== undefined) {
+    // Only the selected period contributes. Never return the longer chart window,
+    // source amounts, closure counts or branch names for the two restricted measures.
+    const assignedRows = rows.filter((row) => cashRefundBranches.includes(row.branchId));
+    const sensitive = assignedRows.length ? totalTrade(assignedRows.map((row) => row.total)) : null;
+    const sales = ({ date, salesMinor, marginMinor }: DailyTradePoint) => ({
+      date,
+      salesMinor,
+      marginMinor,
+    });
+    const source = (row: DashboardTradeSources['imported']) =>
+      row && { from: row.from, to: row.to, salesMinor: row.salesMinor };
+    return {
+      ...common,
+      cashRefundTotalsOnly: true as const,
+      sources: sources && {
+        imported: source(sources.imported),
+        devFathom: source(sources.devFathom),
+      },
+      points: chartPoints.map(sales),
+      total: {
+        ...sales(total),
+        cashVarianceMinor: sensitive?.cashVarianceMinor ?? null,
+        refundsMinor: sensitive?.refundsMinor ?? null,
+      },
+      rows: rows.map(({ branchId, branchName, total }) => ({
+        branchId,
+        branchName,
+        ...sales(total),
+      })),
+    };
+  }
+  return {
+    ...common,
     sources,
     points: chartPoints,
     closedDays: points.filter((point) => inPeriod(point) && point.closedBranches > 0).length,
-    chartUnit,
-    total: totalTrade(rows.map((r) => r.total)),
+    total,
     rows: rows.map(({ branchId, branchName, total }) => ({ branchId, branchName, ...total })),
-    lastImportedDay: archive?.lastImportedDay ?? null,
-    currentPositionAvailable: branches.every((b) => period.from <= b.today && b.today <= period.to),
   };
 }

@@ -12,6 +12,9 @@ const mocks = vi.hoisted(() => ({
   resolveOrganizationEntitlements: vi.fn(),
   platformDb: { pharmacyOwnerDigestSetting: { findMany: vi.fn() } },
   tenantDb: {
+    user: {
+      findUnique: vi.fn().mockResolvedValue({ organizationRole: { key: 'owner', isSystem: true } }),
+    },
     pharmacyOwnerDigestSetting: { findFirst: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
   },
 }));
@@ -124,8 +127,38 @@ describe('RPT-03 owner digest', () => {
     });
   });
 
+  it('keeps the authorized digest metrics and filters Finance evidence across revocation', async () => {
+    const findMany = vi.fn().mockResolvedValue([{ branchId: 'branch_1' }]);
+    const db = {
+      user: { findUnique: async () => ({ organizationRole: { key: 'finance', isSystem: true } }) },
+      pharmacyBranchAssignment: { findMany },
+    };
+    const input = {
+      organizationId: 'org_1',
+      userId: 'user_1',
+      branchId: 'branch_1',
+      branchName: 'Main',
+      businessDate: '2026-09-04',
+    };
+    mocks.readPharmacyAnomalySignals.mockResolvedValue([
+      { kind: 'CASH_VARIANCE', explanation: 'private variance' },
+      { kind: 'GHOST_RETURN', explanation: 'private refund' },
+      { kind: 'SHRINKAGE', explanation: 'stock review' },
+    ]);
+    const first = await composeOwnerDigest(db as never, input);
+    expect(first.metrics.find((row) => row.key === 'refundsMinor')?.value).toBe(500);
+    expect(first.rendered).toContain('stock review');
+    expect(first.rendered).not.toContain('private');
+    expect(first.anomalies).toHaveLength(1);
+    findMany.mockResolvedValue([]);
+    const next = await composeOwnerDigest(db as never, input);
+    expect(next.metrics.find((row) => row.key === 'refundsMinor')?.value).toBeNull();
+    expect(next.metrics.find((row) => row.key === 'salesMinor')?.value).toBe(10000);
+    expect(next.rendered).not.toMatch(/private|refundsMinor: PKR/);
+  });
+
   it('composes one branch-day by calling the RPT-01 reader and retaining its contracts', async () => {
-    const digest = await composeOwnerDigest({} as never, {
+    const digest = await composeOwnerDigest(mocks.tenantDb as never, {
       organizationId: 'org_1',
       userId: 'user_1',
       branchId: 'branch_1',
@@ -181,7 +214,7 @@ describe('RPT-03 owner digest', () => {
       branchName: 'Main',
       businessDate: '2026-09-04',
     };
-    const digest = await composeOwnerDigest({} as never, input);
+    const digest = await composeOwnerDigest(mocks.tenantDb as never, input);
 
     expect(mocks.readLicenceRenewalReminders).toHaveBeenCalledWith(expect.anything(), {
       organizationId: 'org_1',
@@ -193,7 +226,7 @@ describe('RPT-03 owner digest', () => {
     expect(digest.whatsappBody).toContain('Drug sale licence expires in 30 days.');
     expect(digest.whatsappBody).not.toContain('DSL-123');
 
-    const renewed = await composeOwnerDigest({} as never, input);
+    const renewed = await composeOwnerDigest(mocks.tenantDb as never, input);
     expect(renewed.renewals).toEqual([]);
     expect(renewed.rendered).not.toContain('Renewal:');
     expect(renewed.whatsappBody).not.toContain('renewal');
@@ -201,7 +234,7 @@ describe('RPT-03 owner digest', () => {
 
   it('#720 still captures the digest when the renewal read fails', async () => {
     mocks.readLicenceRenewalReminders.mockRejectedValueOnce(new Error('unreadable'));
-    const digest = await composeOwnerDigest({} as never, {
+    const digest = await composeOwnerDigest(mocks.tenantDb as never, {
       organizationId: 'org_1',
       userId: 'user_1',
       branchId: 'branch_1',
@@ -213,7 +246,7 @@ describe('RPT-03 owner digest', () => {
   });
 
   it('bounds the branch-day by the workspace zone it is a business date in', async () => {
-    await composeOwnerDigest({} as never, {
+    await composeOwnerDigest(mocks.tenantDb as never, {
       organizationId: 'org_1',
       userId: 'user_1',
       branchId: 'branch_1',
@@ -244,7 +277,7 @@ describe('RPT-03 owner digest', () => {
         explanation: 'Counted PKR 1,000 below the expected cash; review the close evidence.',
       },
     ]);
-    const digest = await composeOwnerDigest({} as never, {
+    const digest = await composeOwnerDigest(mocks.tenantDb as never, {
       organizationId: 'org_1',
       userId: 'user_1',
       branchId: 'branch_1',
@@ -258,7 +291,7 @@ describe('RPT-03 owner digest', () => {
   it('persists capture delivery with the daily idempotency key', async () => {
     const createMany = vi.fn().mockResolvedValue({ count: 1 });
     const findUniqueOrThrow = vi.fn().mockResolvedValue({ id: 'capture_1' });
-    const digest = await composeOwnerDigest({} as never, {
+    const digest = await composeOwnerDigest(mocks.tenantDb as never, {
       organizationId: 'org_1',
       userId: 'user_1',
       branchId: 'branch_1',
@@ -316,7 +349,7 @@ describe('RPT-03 owner digest', () => {
       },
     });
     // 2026-09-04 is a Friday: daily only.
-    const digest = await composeOwnerDigest({} as never, {
+    const digest = await composeOwnerDigest(mocks.tenantDb as never, {
       organizationId: 'org_1',
       userId: 'user_1',
       branchId: 'branch_1',
@@ -345,7 +378,7 @@ describe('RPT-03 owner digest', () => {
 
   it('adds a seven-day weekly summary on the configured weekday', async () => {
     // 2026-09-07 is a Monday, the default weekly weekday.
-    const digest = await composeOwnerDigest({} as never, {
+    const digest = await composeOwnerDigest(mocks.tenantDb as never, {
       organizationId: 'org_1',
       userId: 'user_1',
       branchId: 'branch_1',
@@ -373,7 +406,7 @@ describe('RPT-03 owner digest', () => {
 
   it("DEV-944: reads the weekly ledger, lost demand and recoveries on the shop's own days", async () => {
     // 2026-09-07 is a Monday, the default weekly weekday. Karachi is UTC+5.
-    await composeOwnerDigest({} as never, {
+    await composeOwnerDigest(mocks.tenantDb as never, {
       organizationId: 'org_1',
       userId: 'user_1',
       branchId: 'branch_1',
@@ -410,7 +443,7 @@ describe('RPT-03 owner digest', () => {
   });
 
   it('DEV-944: keeps the UTC windows for an organisation on UTC', async () => {
-    await composeOwnerDigest({} as never, {
+    await composeOwnerDigest(mocks.tenantDb as never, {
       organizationId: 'org_1',
       userId: 'user_1',
       branchId: 'branch_1',
@@ -444,7 +477,7 @@ describe('RPT-03 owner digest', () => {
     mocks.renderOwnerBriefingWhatsApp.mockImplementation(() => {
       throw new Error('WhatsApp briefing text must not name an item, salt or category.');
     });
-    const digest = await composeOwnerDigest({} as never, {
+    const digest = await composeOwnerDigest(mocks.tenantDb as never, {
       organizationId: 'org_1',
       userId: 'user_1',
       branchId: 'branch_1',
