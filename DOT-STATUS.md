@@ -1619,3 +1619,7 @@ Existing Reports owner added signed-in evidence to [#2955](https://github.com/Re
 ### 07:15 PKT, 19 December
 
 Existing [Medicines #2957](https://github.com/RealDevFathom/devfathom-commercial/pull/2957) owner added three instrumented synthetic starts at unchanged `246989255835586fc82dce1e9fb5a8768ae749ff`. All missed the predeclared Node request window (547–611 ms vs. 150–450 ms). Dispatch-to-first-byte dominated measured wait (88–89%); the trace does not attribute it to a module or demonstrate a speedup. #1276 stays open. No new claim; release gates remain in place.
+
+### 07:35 PKT, 19 December
+
+[Medicines #2957](https://github.com/RealDevFathom/devfathom-commercial/pull/2957) owner added a disposable Next preload-setting comparison on unchanged `246989255835586fc82dce1e9fb5a8768ae749ff`. The first hydrated link appeared earlier in all four pairs (median 4.62→2.61 s), but every start missed the preset timing condition and the link was below the fold. No accepted user-visible speedup or configuration change. Keep default and #1276 open; do not duplicate current owner’s work. No new claims or release state changes.
