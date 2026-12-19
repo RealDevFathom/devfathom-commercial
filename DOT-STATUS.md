@@ -1780,3 +1780,7 @@ Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/p
 ### 02:55 PKT — Signed-in browser network checks remain red
 
 Existing Reports owner turn `01a2903a-baa3-70de-96f6-896a13d6ec0e` reports six Profit charts loaded and no business changes in the disposable database. Both network assertions still failed: two cancellations mapped to dashboard requests ending before Profit opened, and both response readers indicated completion. This narrows the correlation but does not explain Chromium's cancellation label or clear the failed assertions. GitHub unchanged at 45 issues and 55 PRs open. No product commit, new campaign dispatch, PR, merge or closure.
+
+### 03:15 PKT — Reports purchase receipt counting fix pushed
+
+Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) at `5db457e7142ff87c653963582ac25a96197cc621`. The price-change anomaly query counts a previous **purchase receipt** once even when stock came in multiple lots; the earlier reference to split sales payments was incorrect. Existing owner reports strict TypeScript passed, and is separately checking how ordinary Sales and Profit retain cached figures after a failed refresh in `01a29052-1623-7284-b3ac-dc5bbbf544d2`. Finance #2952 scope stays separate. One product push, no new campaign task, PR, merge or closure. GitHub: 45 issues and 55 PRs open.
