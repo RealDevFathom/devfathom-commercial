@@ -68,7 +68,8 @@ export function stockActivityFacts(chart: ChartId) {
   FROM bounds b JOIN pharmacy_stock_signals s ON s."organizationId"=${org} AND s."branchId"=b.id
   JOIN pharmacy_medicines m ON m."organizationId"=s."organizationId" AND m.id=s."medicineId"
   WHERE s.kind='STOCKOUT' AND s.status IN ('OPEN','ACKNOWLEDGED','SNOOZED')
-   AND s."computedAt"+s."freshnessSeconds"*interval '1 second'>CURRENT_TIMESTAMP`;
+   AND s."computedAt"+s."freshnessSeconds"*interval '1 second'
+       >= date_trunc('milliseconds', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')`;
   return sql`SELECT l."medicineId" AS key,m."productName" AS label,l.id AS ref,
   concat(s."businessDate",' · ',m."productName") AS detail,
   l."canonicalUnits"::bigint AS amount,0::bigint AS base,0 AS excluded

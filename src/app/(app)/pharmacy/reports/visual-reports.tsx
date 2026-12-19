@@ -109,7 +109,8 @@ const caption: Record<ChartId, string> = {
 const rangeLabel = (p: ReportPeriod) => (p.from === p.to ? p.from : p.from + ' to ' + p.to);
 const snapshot = (chart: ChartId) => ['creditAge', 'stockExpiry', 'stockout'].includes(chart);
 const hasGaps = (chart: ChartId) =>
-  isProfit(chart) || ['importedDay', 'stockDay', 'cashDay'].includes(chart);
+  isProfit(chart) ||
+  ['importedDay', 'importedRate', 'returnRate', 'stockDay', 'cashDay'].includes(chart);
 const secondary: Partial<Record<ChartId, string>> = {
   purchaseDay: 'Completed sales',
   creditDay: 'Collected',
@@ -277,7 +278,8 @@ function ChartPanel({
   const period = chartData?.period;
   const previousRows = new Map(before.map((row) => [row.key, row]));
   const points: BusinessChartPoint[] = [];
-  if (main && period && isDaily(chart) && (rows.length || before.length)) {
+  // Keep daily rates on the same calendar as totals, with gaps for unavailable rates.
+  if (period && isDaily(chart) && (rows.length || before.length)) {
     const currentRows = new Map(rows.map((r) => [r.key, r]));
     for (let date = period.from, i = 0; date <= period.to; date = shiftPharmacyDay(date, 1), i++) {
       const row = currentRows.get(date);
@@ -473,6 +475,13 @@ function DetailPanel({
         Incompatible currencies. Close details
       </Button>
     );
+  const canRetry = q.isError && !q.isFetching && !q.isPaused;
+  function showPage(button: HTMLElement, nextOffset: number) {
+    // The current button can disappear. Keep Escape available without moving focus on arrival.
+    button.closest<HTMLElement>('#visual-report-details')?.focus();
+    if (nextOffset === offset) void q.refetch({ cancelRefetch: false });
+    else setOffset(nextOffset);
+  }
   const postedCurrency = currencies[0] ?? currency;
   const amount = (v: number) =>
     unitCount(selection.chart) ? v + ' units' : reportMoney(v, postedCurrency);
@@ -485,8 +494,19 @@ function DetailPanel({
         </Button>
       }
     >
-      {!q.data ? (
-        <p role="status">{q.isError ? 'The records could not be loaded.' : 'Loading records…'}</p>
+      {!q.data || q.isError ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <p role="status">{canRetry ? 'The records could not be loaded.' : 'Loading records…'}</p>
+          {canRetry && (
+            <Button
+              variant="outline"
+              size="touch"
+              onClick={(event) => showPage(event.currentTarget, offset)}
+            >
+              Retry records
+            </Button>
+          )}
+        </div>
       ) : (
         <>
           <p className="text-sm text-text-muted">
@@ -510,14 +530,18 @@ function DetailPanel({
           </ul>
           {!q.data.rows.length && <p>No matching records for this group.</p>}
           {(offset > 0 || q.data.more) && (
-            <div className="flex gap-2">
-              <Button variant="outline" disabled={!offset} onClick={() => setOffset(offset - 50)}>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                disabled={!offset}
+                onClick={(event) => showPage(event.currentTarget, offset - 50)}
+              >
                 Previous records
               </Button>
               <Button
                 variant="outline"
                 disabled={!q.data.more}
-                onClick={() => setOffset(offset + 50)}
+                onClick={(event) => showPage(event.currentTarget, offset + 50)}
               >
                 Next records
               </Button>
@@ -559,6 +583,7 @@ function Figures({
   return (
     <VisualReportTable
       rows={q.data.rows}
+      periodExcludedLines={isProfit(chart) ? q.data.excludedLines : undefined}
       ranking={
         ranked
           ? chart === 'bottomMargin' || chart === 'slowUnits'

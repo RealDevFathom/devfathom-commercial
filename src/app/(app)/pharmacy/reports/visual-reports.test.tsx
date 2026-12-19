@@ -1,5 +1,6 @@
 import { selectFieldControl } from '@/lib/testing/select-field';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 const read = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/trpc', () => ({ trpc: { pharmacyReports: { visualChart: { useQuery: read } } } }));
@@ -143,9 +144,8 @@ it('reserves the chart area for each independently loading panel', () => {
   }
 });
 
-it('shows all ranked figures on request and explains a capped list', async () => {
-  const { VisualReportTable } = await import('./visual-report-table');
-  const rows = Array.from({ length: 12 }, (_, i) => ({
+function rankedRows() {
+  return Array.from({ length: 12 }, (_, i) => ({
     key: String(i),
     label: 'Medicine ' + i,
     amount: 100 - i,
@@ -153,6 +153,14 @@ it('shows all ranked figures on request and explains a capped list', async () =>
     value: 100 - i,
     excluded: 0,
   }));
+}
+
+async function renderRankedFigures(
+  rankingTruncated = false,
+  ranking: 'highest' | 'lowest' = 'highest',
+  rows = rankedRows()
+) {
+  const { VisualReportTable } = await import('./visual-report-table');
   render(
     <VisualReportTable
       title="Ranked medicines"
@@ -162,18 +170,14 @@ it('shows all ranked figures on request and explains a capped list', async () =>
       currency={null}
       select={() => {}}
       format={String}
-      ranking="highest"
-      rankingTruncated
+      ranking={ranking}
+      rankingTruncated={rankingTruncated}
     />
   );
-  const figures = screen.getByRole('region', { name: 'Ranked medicines · figures' });
-  expect(figures).toHaveAttribute('tabindex', '0');
-  expect(within(figures).getByRole('table')).toBeVisible();
-  figures.focus();
-  expect(figures).toHaveFocus();
+  return rows;
+}
 
-  // Export from the collapsed and filtered view: the workbook still has every ranked medicine.
-  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Medicine 11' } });
+async function exportFigures() {
   const { Workbook } = await import('exceljs');
   const capture = vi.fn<(blob: Blob) => string>().mockReturnValue('blob:synthetic-file');
   const original = URL.createObjectURL;
@@ -190,18 +194,292 @@ it('shows all ranked figures on request and explains a capped list', async () =>
     });
     const book = new Workbook();
     await book.xlsx.load(bytes);
-    const sheet = book.worksheets[0]!;
-    expect(sheet.getColumn(1).values.slice(4)).toEqual(rows.map((row) => row.label));
-    expect(sheet.getCell('A2').value).toEqual(expect.stringContaining('5,000'));
+    return book.worksheets[0]!;
   } finally {
     URL.createObjectURL = original;
     click.mockRestore();
   }
+}
+
+it('shows all ranked figures on request and explains a capped list', async () => {
+  const rows = await renderRankedFigures(true);
+  const figures = screen.getByRole('region', { name: 'Ranked medicines · figures' });
+  expect(figures).toHaveAttribute('tabindex', '0');
+  expect(within(figures).getByRole('table')).toBeVisible();
+  figures.focus();
+  expect(figures).toHaveFocus();
+
+  // Export from the collapsed and filtered view: the workbook still has every ranked medicine.
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Medicine 11' } });
+  const sheet = await exportFigures();
+  expect(sheet.getColumn(1).values.slice(4)).toEqual(rows.map((row) => row.label));
+  expect(sheet.getCell('A2').value).toEqual(expect.stringContaining('5,000'));
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } });
   expect(screen.queryByRole('button', { name: 'Medicine 11' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: /show all/i }));
   expect(screen.getByRole('button', { name: 'Medicine 11' })).toBeVisible();
   expect(screen.getByRole('note')).toHaveTextContent('5,000');
+});
+
+function expectRankingNotice(notice?: HTMLElement) {
+  const search = screen.getByRole('searchbox', { name: 'Search figures' });
+  const excel = screen.getByRole('button', { name: 'Export to Excel' });
+  for (const control of [search, excel]) {
+    if (notice) {
+      expect(control).toHaveAccessibleDescription(notice.textContent!);
+      expect(control).toHaveAttribute('aria-describedby', notice.id);
+    } else {
+      expect(control).not.toHaveAccessibleDescription();
+      expect(control).not.toHaveAttribute('aria-describedby');
+    }
+  }
+}
+
+it('shares one capped ranking notice between search and Excel even during search', async () => {
+  await renderRankedFigures(true);
+  const search = screen.getByRole('searchbox', { name: 'Search figures' });
+  const checkNotice = () => {
+    const notice = screen.getByRole('note');
+    expect(notice).toBeVisible();
+    expect(screen.queryByText(/full ranked list/i)).toBeNull();
+    expect(notice).toHaveTextContent('The table covers only the first 5,000 ranked rows.');
+    expect(notice).toHaveTextContent('Excel includes all of those rows even when you search.');
+    expectRankingNotice(notice);
+  };
+
+  checkNotice();
+  fireEvent.change(search, { target: { value: 'Medicine 11' } });
+  expect(screen.getByRole('button', { name: 'Medicine 11' })).toBeVisible();
+  checkNotice();
+  fireEvent.change(search, { target: { value: '' } });
+  checkNotice();
+});
+
+it('describes search and Excel with the short ranking notice only while filtered', async () => {
+  await renderRankedFigures(false, 'highest', rankedRows().slice(0, 2));
+  const search = screen.getByRole('searchbox', { name: 'Search figures' });
+  const message = 'Excel includes the full ranked list.';
+
+  expectRankingNotice();
+  fireEvent.change(search, { target: { value: 'Medicine 1' } });
+  const notice = screen.getByText(message);
+  expect(notice).toBeVisible();
+  expectRankingNotice(notice);
+  fireEvent.change(search, { target: { value: '' } });
+  expect(screen.queryByText(message)).toBeNull();
+  expectRankingNotice();
+});
+
+function expectPrintScope(text?: string) {
+  const notes = document.querySelectorAll('p[class~="print:block"]');
+  expect(Array.from(notes, (note) => note.textContent)).toEqual(text ? [text] : []);
+  if (text) {
+    expect(notes[0]).toHaveClass('hidden');
+    expect(notes[0]!.closest('[class~="print:hidden"]')).toBeNull();
+  }
+}
+
+it('print scope restores the collapsed or expanded ranking after search', async () => {
+  const rows = await renderRankedFigures();
+  const search = screen.getByRole('searchbox', { name: 'Search figures' });
+  const collapsed = 'Showing 10 of 12 ranked rows.';
+  expectPrintScope(collapsed);
+  fireEvent.change(search, { target: { value: 'MEDICINE 1' } });
+  expectPrintScope('Filtered results · Showing 3 of 12 ranked rows.');
+  expect(screen.getAllByRole('button', { name: /^Medicine / })).toHaveLength(3);
+  expect(search.closest('[class~="print:hidden"]')).not.toBeNull();
+  expect(document.body.textContent).not.toContain('MEDICINE 1');
+  const sheet = await exportFigures();
+  expect(sheet.getCell('A2').value).toBe('Synthetic');
+  expect(sheet.getColumn(1).values.slice(4)).toEqual(rows.map((row) => row.label));
+
+  fireEvent.change(search, { target: { value: '' } });
+  expectPrintScope(collapsed);
+  fireEvent.click(screen.getByRole('button', { name: 'Show all 12' }));
+  expectPrintScope();
+  fireEvent.change(search, { target: { value: 'Medicine' } });
+  expectPrintScope('Filtered results · Showing 12 of 12 ranked rows.');
+  fireEvent.change(search, { target: { value: '' } });
+  expectPrintScope();
+  expect(screen.getByRole('button', { name: 'Medicine 11' })).toBeVisible();
+});
+
+it('print scope counts only available ranked rows and keeps the cap separate', async () => {
+  const row = rankedRows()[0]!;
+  const rows = Array.from({ length: 5000 }, (_, i) => ({
+    ...row,
+    key: String(i),
+    label: 'Sample ' + String(i + 1).padStart(4, '0'),
+  }));
+  await renderRankedFigures(true, 'highest', rows);
+  expectPrintScope('Showing 10 of 5,000 ranked rows.');
+  const search = screen.getByRole('searchbox', { name: 'Search figures' });
+  fireEvent.change(search, { target: { value: 'Sample 5000' } });
+  expectPrintScope('Filtered results · Showing 1 of 5,000 ranked rows.');
+  expect(screen.getByRole('button', { name: 'Sample 5000' })).toBeVisible();
+  const cap = screen.getByRole('note');
+  expect(cap).toHaveTextContent('The table covers only the first 5,000 ranked rows.');
+  expect(cap.closest('[class~="print:hidden"]')).toBeNull();
+  expectRankingNotice(cap);
+});
+
+it('print scope handles one unranked row and no matches without quoting the search', async () => {
+  const { VisualReportTable } = await import('./visual-report-table');
+  render(
+    <VisualReportTable
+      title="Category margin"
+      scope="Synthetic"
+      periodExcludedLines={1}
+      rows={rankedRows().slice(0, 1)}
+      unit="percent"
+      currency={null}
+      select={() => {}}
+      format={String}
+    />
+  );
+  expectPrintScope();
+  const search = screen.getByRole('searchbox', { name: 'Search figures' });
+  fireEvent.change(search, { target: { value: 'Medicine' } });
+  expectPrintScope('Filtered results · Showing 1 of 1 row.');
+  fireEvent.change(search, { target: { value: 'Private lookup' } });
+  expectPrintScope('Filtered results · Showing 0 of 1 row.');
+  expect(document.body.textContent).not.toContain('Private lookup');
+  expect(screen.getByRole('button', { name: 'Print / Save as PDF' })).toBeDisabled();
+  expect(screen.getByText(/1 line excluded across the whole period/)).toBeVisible();
+  fireEvent.change(search, { target: { value: '' } });
+  expectPrintScope();
+});
+
+it('labels a filtered unranked Excel subset and restores the full period after clearing', async () => {
+  const period = { from: '2026-11-24', to: '2026-11-24' };
+  const rows = [
+    { key: 'd', label: 'Device', value: 10000, amount: 10000, base: 50000, excluded: 0 },
+    { key: 'b', label: 'Biological', value: 30000, amount: 30000, base: 90000, excluded: 1 },
+  ];
+  read.mockImplementation(({ chart }) => ({
+    data: { period, excludedLines: 1, rows: chart === 'profitCategory' ? rows : [] },
+  }));
+  render(
+    <VisualReports
+      initialReport="Profit"
+      initialPeriod={period}
+      initialBranch="main"
+      branches={[{ id: 'main', name: 'Main' }]}
+      currency="PKR"
+      today={period.to}
+    />
+  );
+  choose('Figures to show', 'profitCategory');
+  const search = screen.getByRole('searchbox', { name: 'Search figures' });
+  const scope =
+    'Main · 2026-11-24 · 1 line excluded across the whole period due to a missing ledger posting.';
+  fireEvent.change(search, { target: { value: 'DEVI' } });
+  const filtered = await exportFigures();
+  expect(filtered.getCell('A2').value).toBe('Filtered results · Showing 1 of 2 rows. · ' + scope);
+  expect(JSON.stringify(filtered.getSheetValues())).not.toContain('DEVI');
+  expect(filtered.getColumn(1).values.slice(4)).toEqual(['Device']);
+  expect(filtered.getCell('B4').value).toBe(100);
+  expect(filtered.getCell('C4').value).toBe(500);
+  expect(filtered.getCell('D4').value).toBe(0);
+  expectPrintScope('Filtered results · Showing 1 of 2 rows.');
+
+  fireEvent.change(search, { target: { value: 'No match' } });
+  expect(screen.getByRole('button', { name: 'Export to Excel' })).toBeDisabled();
+  fireEvent.change(search, { target: { value: '' } });
+  const full = await exportFigures();
+  expect(full.getCell('A2').value).toBe(scope);
+  expect(full.getColumn(1).values.slice(4)).toEqual(['Biological', 'Device']);
+  expect(full.getColumn(2).values.slice(4)).toEqual([300, 100]);
+  expect(full.getColumn(4).values.slice(4)).toEqual([1, 0]);
+
+  fireEvent.change(search, { target: { value: 'i' } });
+  const allMatching = await exportFigures();
+  expect(allMatching.getCell('A2').value).toBe(scope);
+  expect(allMatching.rowCount).toBe(5);
+});
+
+it('hides the ranking toggle during search and restores the chosen list size', async () => {
+  await renderRankedFigures();
+  const search = screen.getByRole('searchbox', { name: 'Search figures' });
+  const toggle = () => screen.queryByRole('button', { name: /^Show (all 12|first 10)$/ });
+  const last = () => screen.queryByRole('button', { name: 'Medicine 11' });
+  const filter = () => {
+    fireEvent.change(search, { target: { value: 'Medicine' } });
+    expect(last()).toBeVisible();
+    expect(toggle()).toBeNull();
+    expect(screen.getByText('Excel includes the full ranked list.')).toBeVisible();
+    fireEvent.change(search, { target: { value: '' } });
+  };
+  filter();
+  expect(last()).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Show all 12' }));
+  filter();
+  expect(last()).toBeVisible();
+  expect(toggle()).toHaveAccessibleName('Show first 10');
+  expect(toggle()).toHaveAttribute('aria-expanded', 'true');
+});
+
+it.each([
+  { count: 10, query: 'Medicine 8', visible: ['Medicine 8'] },
+  { count: 3, query: 'No match', visible: [] },
+])('explains a short ranking export for "$query"', async ({ count, query, visible }) => {
+  const rows = await renderRankedFigures(false, 'highest', rankedRows().slice(0, count));
+  const labels = rows.map((row) => row.label);
+  const search = screen.getByRole('searchbox', { name: 'Search figures' });
+  const notice = 'Excel includes the full ranked list.';
+  const toggle = () => screen.queryByRole('button', { name: /^Show (all|first) / });
+  const medicines = () =>
+    screen.queryAllByRole('button', { name: /^Medicine / }).map((button) => button.textContent);
+
+  expect(screen.queryByText(notice)).toBeNull();
+  expect(toggle()).toBeNull();
+  fireEvent.change(search, { target: { value: query } });
+  expect(medicines()).toEqual(visible);
+  expect(toggle()).toBeNull();
+  expect(screen.getByText(notice)).toBeVisible();
+  const sheet = await exportFigures();
+  expect(sheet.getColumn(1).values.slice(4)).toEqual(labels);
+
+  fireEvent.change(search, { target: { value: '' } });
+  expect(medicines()).toEqual(labels);
+  expect(toggle()).toBeNull();
+  expect(screen.queryByText(notice)).toBeNull();
+});
+
+it.each<['highest' | 'lowest', string, string]>([
+  ['highest', 'descending', 'ascending'],
+  ['lowest', 'ascending', 'descending'],
+])('reverses and restores the %s ranking at a tied cutoff', async (ranking, initial, reverse) => {
+  const rows = rankedRows();
+  if (ranking === 'lowest') rows.reverse();
+  // The server breaks equal margins by label before key, including at the tenth row.
+  rows[9] = { ...rows[9]!, key: 'z', label: 'Alpha' };
+  rows[10] = { ...rows[9]!, key: 'a', label: 'Zeta' };
+  const labels = rows.map((row) => row.label);
+  await renderRankedFigures(false, ranking, rows);
+  const value = screen.getByRole('button', { name: /^Value/ });
+  const group = screen.getByRole('button', { name: /^Group/ });
+  const visible = () =>
+    screen.getAllByRole('button', { name: /^(Medicine |Alpha|Zeta)/ }).map((b) => b.textContent);
+  const expectRanked = () => {
+    expect(value.closest('th')).toHaveAttribute('aria-sort', initial);
+    expect(visible()).toEqual(labels.slice(0, 10));
+  };
+
+  expectRanked();
+  fireEvent.click(value);
+  expect(value.closest('th')).toHaveAttribute('aria-sort', reverse);
+  expect(visible()[0]).toBe(labels.at(-1));
+  fireEvent.click(value);
+  expectRanked();
+
+  fireEvent.click(group);
+  expect(group.closest('th')).toHaveAttribute('aria-sort', 'ascending');
+  expect(visible()[0]).toBe('Alpha');
+  fireEvent.click(value);
+  expectRanked();
+  const sheet = await exportFigures();
+  expect(sheet.getColumn(1).values.slice(4)).toEqual(labels);
 });
 
 it('explains the positive net revenue requirement on both medicine margin rankings', () => {
@@ -271,11 +549,152 @@ it('labels the source and date range for imported sales and leaves missing days 
   expect(within(figure).getAllByText('Unavailable').length).toBeGreaterThan(0);
 });
 
+it.each<['Returns' | 'Imported history' | 'Profit', string, string, string, number]>([
+  ['Returns', 'returnsDay', 'returnRate', 'Return rate', 20],
+  ['Imported history', 'importedDay', 'importedRate', 'Imported refund rate', 0],
+  ['Profit', 'profitDay', 'marginDay', 'Gross margin by day', 20],
+])('keeps gaps unavailable in %s daily rates', (report, main, rate, title, second) => {
+  const period = { from: '2026-06-01', to: '2026-06-10' };
+  const dates = Array.from({ length: 10 }, (_, i) => '2026-06-' + String(i + 1).padStart(2, '0'));
+  const rates = [10, second, 30].map((value, i) => {
+    const key = i === 2 ? period.to : dates[i]!;
+    return { key, label: key, amount: value * 100, base: 10000, value, excluded: 0 };
+  });
+  const daily = rates.map((row) =>
+    main === 'importedDay'
+      ? { ...row, amount: row.base, base: row.amount, value: row.base }
+      : { ...row, value: row.amount }
+  );
+  read.mockImplementation(({ chart, previous }) => ({
+    data: {
+      period: previous ? { from: '2026-05-22', to: '2026-05-31' } : period,
+      coverage: report === 'Imported history' ? period : null,
+      rows: previous ? [] : chart === rate ? rates : chart === main ? daily : [],
+    },
+  }));
+  render(
+    <VisualReports
+      initialReport={report}
+      initialPeriod={period}
+      branches={[{ id: 'main', name: 'Main' }]}
+      access={{ 'Imported history': true }}
+      currency="PKR"
+      today={period.to}
+    />
+  );
+
+  // The details and the chart's categorical x-axis share the same ordered points.
+  const figure = within(screen.getByRole('figure', { name: title }));
+  fireEvent.click(figure.getByText('Chart values and details'));
+  expect(figure.getAllByRole('rowheader').map((cell) => cell.textContent)).toEqual(dates);
+  expect(figure.getAllByRole('cell').map((cell) => cell.textContent)).toEqual([
+    '10%',
+    second + '%',
+    ...Array(7).fill('Unavailable'),
+    '30%',
+  ]);
+});
+
 const operations = () => screen.getByRole('link', { name: 'Operational reports' });
 const choose = (name: string, value: string) =>
   fireEvent.change(selectFieldControl(screen.getByRole('combobox', { name })), {
     target: { value },
   });
+
+it.each([1, 0])('checks empty margin ranking actions (exclusions %i)', async (excludedLines) => {
+  const period = { from: '2026-11-24', to: '2026-11-24' };
+  read.mockReturnValue({ data: { period, excludedLines, rows: [] } });
+  render(
+    <VisualReports
+      initialReport="Profit"
+      initialPeriod={period}
+      initialBranch="main"
+      branches={[{ id: 'main', name: 'Main' }]}
+      currency="PKR"
+      today={period.to}
+    />
+  );
+  choose('Figures to show', 'topMargin');
+  const title = 'Medicines with the highest margin';
+  const figures = screen.getByRole('region', { name: title + ' · figures' });
+  expectPrintScope();
+  expect(within(figures).queryAllByRole('cell')).toHaveLength(0);
+  const print = screen.getByRole('button', { name: 'Print / Save as PDF' });
+  const excel = screen.getByRole('button', { name: 'Export to Excel' });
+  if (!excludedLines) {
+    expect(print).toBeDisabled();
+    expect(excel).toBeDisabled();
+    return;
+  }
+
+  const scope =
+    'Main · 2026-11-24 · 1 line excluded across the whole period due to a missing ledger posting.';
+  const disclosure = screen.getByText(scope);
+  expect(disclosure).toBeVisible();
+  expect(disclosure.closest('[class~="print:hidden"]')).toBeNull();
+  expect(print).toBeEnabled();
+  expect(excel).toBeEnabled();
+  const dialog = vi.spyOn(window, 'print').mockImplementation(() => {});
+  try {
+    fireEvent.click(print);
+    expect(dialog).toHaveBeenCalledOnce();
+  } finally {
+    dialog.mockRestore();
+  }
+  const sheet = await exportFigures();
+  expect(sheet.getCell('A1').value).toBe(title);
+  expect(sheet.getCell('A2').value).toBe(scope);
+  expect(sheet.getCell('D3').value).toBe('Excluded lines');
+  expect(sheet.rowCount).toBe(3);
+});
+
+it('keeps unranked exclusions in printable margin figures and Excel', async () => {
+  const period = { from: '2026-11-24', to: '2026-11-24' };
+  // A second medicine has only an unposted sale and cannot enter the margin rankings.
+  const row = { key: 'a', label: 'Medicine A', value: 25, amount: 500, base: 2000, excluded: 0 };
+  read.mockImplementation(({ chart }) => ({
+    data: {
+      period,
+      excludedLines: 1,
+      rows: chart === 'topMargin' || chart === 'bottomMargin' ? [row] : [],
+    },
+  }));
+  render(
+    <VisualReports
+      initialReport="Profit"
+      initialPeriod={period}
+      initialBranch="main"
+      branches={[{ id: 'main', name: 'Main' }]}
+      currency="PKR"
+      today={period.to}
+    />
+  );
+  choose('Figures to show', 'topMargin');
+  const sheet = await exportFigures();
+  const note = '1 line excluded across the whole period due to a missing ledger posting.';
+  const scope = 'Main · 2026-11-24 · ' + note;
+  expect(sheet.getCell('A2').value).toBe(scope);
+  expect(sheet.getCell('A4').value).toBe('Medicine A');
+  expect(sheet.getCell('B4').value).toBe(0.25);
+  expect(sheet.getCell('C4').value).toBe(20);
+  expect(sheet.getCell('D4').value).toBe(0);
+  const disclosure = screen.getByText(scope);
+  expect(disclosure).toBeVisible();
+  expect(disclosure.closest('[class~="print:hidden"]')).toBeNull();
+
+  // An unmatched search still exports the full ranking but has nothing to print.
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Search figures' }), {
+    target: { value: 'No match' },
+  });
+  expect(screen.getByText('No matching groups. Change the search.')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Print / Save as PDF' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Export to Excel' })).toBeEnabled();
+
+  read.mockReturnValue({ data: { period, excludedLines: 0, rows: [] } });
+  fireEvent.click(screen.getByRole('button', { name: 'Sales' }));
+  expect(screen.getByText('Main · 2026-11-24')).toBeVisible();
+  expect(screen.queryByText(/excluded across the whole period/i)).toBeNull();
+});
 
 it('shows imported weekday sales and refunds and opens the contributing daily summaries', () => {
   const title = 'Imported sales and refunds by weekday';
@@ -374,6 +793,10 @@ it('links the active branch and preset dates, including mixed closing days and c
     'href',
     path + 'branch=late+%26+west&from=2026-11-30&to=2026-11-30'
   );
+  expect(operations()).toBeVisible();
+  expect(operations()).toHaveClass('print:hidden');
+  const heading = screen.getByRole('heading', { level: 1, name: 'Reports' });
+  expect(heading.closest('[class~="print:hidden"]')).toBeNull();
   choose('Branch', '');
   expect(operations()).toHaveAttribute('href', path + 'from=2026-11-30&to=2026-12-01');
 });
@@ -424,8 +847,14 @@ it('carries both edited dates through 90 inclusive days, and prevents invalid or
   );
   setDate('To', '2026-04-01');
   expect(screen.queryByRole('link', { name: 'Operational reports' })).not.toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Operational reports' })).toBeDisabled();
-  expect(screen.getByText(/90 days or less/)).toBeVisible();
+  const disabled = screen.getByRole('button', { name: 'Operational reports' });
+  const reason = screen.getByText(/90 days or less/);
+  expect(disabled).toBeDisabled();
+  expect(reason).toBeVisible();
+  expect(disabled).toHaveAccessibleDescription(/90 days or less/);
+  const navigation = disabled.closest('[class~="print:hidden"]');
+  expect(navigation).not.toBeNull();
+  expect(navigation).toContainElement(reason);
   setDate('To', '');
   expect(screen.queryByRole('link', { name: 'Operational reports' })).not.toBeInTheDocument();
   choose('Period', 'lastMonth');
@@ -473,6 +902,130 @@ it('keeps the selected chart day on every page of details after a branch closes'
       expect.objectContaining({ chart: 'salesDay', bucket: '2026-11-30', periodAnchor, offset }),
       expect.anything()
     );
+  }
+});
+
+it('retries the second profit records page without losing focus', async () => {
+  const day = '2026-11-30';
+  const period = { from: day, to: day };
+  const periodAnchor = '2026-11-30T23:30:00.000Z';
+  const first = Array.from({ length: 50 }, (_, i) => ({
+    key: String(i + 1),
+    label: 'Posted line ' + (i + 1),
+    amount: 1000,
+    base: 2000,
+    excluded: 0,
+  }));
+  const last = { key: '51', label: 'Missing posting 51', amount: 0, base: 0, excluded: 1 };
+  const retry = Promise.withResolvers<void>();
+  type Input = { chart: string; previous?: boolean; bucket?: string; offset?: number };
+  const request = vi.fn(async ({ chart, previous, bucket, offset }: Input) => {
+    if (!bucket) {
+      const profit = chart === 'profitDay' && !previous;
+      const total = {
+        key: day,
+        label: day,
+        value: 50000,
+        amount: 50000,
+        base: 100000,
+        excluded: 1,
+      };
+      return { period, periodAnchor, rows: profit ? [total] : [], excludedLines: profit ? 1 : 0 };
+    }
+    if (offset === 0) return { period, rows: first, more: true };
+    await retry.promise;
+    return { period, rows: [last], more: false };
+  });
+  // Count requests at the query boundary so React rerenders do not inflate the total.
+  read.mockImplementation(function useVisualChart(
+    input: Input,
+    options: { enabled?: boolean; retry: boolean }
+  ) {
+    return useQuery({ ...options, queryKey: [input], queryFn: () => request(input) });
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000 } } });
+  const { unmount } = render(
+    <QueryClientProvider client={client}>
+      <VisualReports
+        initialReport="Profit"
+        initialBranch="main"
+        branches={[{ id: 'main', name: 'Main' }]}
+        initialPeriod={period}
+        today={day}
+        currency="PKR"
+      />
+    </QueryClientProvider>
+  );
+  try {
+    const figure = within(await screen.findByRole('figure', { name: 'Gross profit by day' }));
+    fireEvent.click(figure.getByText('Chart values and details'));
+    const origin = figure.getByRole('button', { name: day });
+    const detail = {
+      chart: 'profitDay',
+      preset: 'custom',
+      custom: period,
+      branchId: 'main',
+      bucket: day,
+      periodAnchor,
+    };
+    const pageOne = { ...detail, offset: 0 };
+    const pageTwo = { ...detail, offset: 50 };
+    request.mockClear();
+    origin.focus();
+    fireEvent.click(origin);
+    const panel = document.getElementById('visual-report-details')!;
+    const records = within(panel);
+    await records.findByText('Posted line 50');
+    await waitFor(() => expect(panel).toHaveFocus());
+
+    const next = records.getByRole('button', { name: 'Next records' });
+    request.mockRejectedValueOnce(new Error('Interrupted read'));
+    next.focus();
+    fireEvent.click(next);
+    await records.findByText(/The records could not be loaded/);
+    const again = records.getByRole('button', { name: 'Retry records' });
+    expect(panel).toHaveFocus();
+    expect(request.mock.calls).toEqual([[pageOne], [pageTwo]]);
+    again.focus();
+    fireEvent.click(again);
+    await records.findByText('Loading records…');
+    expect(panel).toHaveFocus();
+    expect(records.queryByRole('button', { name: 'Retry records' })).toBeNull();
+    expect(records.getByRole('button', { name: 'Close details' })).toBeEnabled();
+
+    await act(async () => {
+      retry.resolve();
+    });
+    await records.findByText(last.label);
+    expect(records.getAllByRole('listitem')).toHaveLength(1);
+    expect(records.getByText('Excluded')).toBeVisible();
+    expect(panel).toHaveFocus();
+    expect(figure.getByText('PKR 500.00')).toBeVisible();
+    expect(request.mock.calls).toEqual([[pageOne], [pageTwo], [pageTwo]]);
+
+    const previous = records.getByRole('button', { name: 'Previous records' });
+    previous.focus();
+    fireEvent.click(previous);
+    await records.findByText('Posted line 1');
+    expect(records.getAllByRole('listitem')).toHaveLength(50);
+    expect(panel).toHaveFocus();
+
+    // A failed background refresh can leave data in the cache. Keep those rows off screen.
+    request.mockRejectedValueOnce(new Error('Interrupted refresh'));
+    await act(async () => {
+      await client.refetchQueries({ queryKey: [pageOne], exact: true });
+    });
+    await records.findByRole('button', { name: 'Retry records' });
+    expect(client.getQueryData([pageOne])).toBeDefined();
+    expect(records.queryByRole('listitem')).toBeNull();
+    expect(panel).toHaveFocus();
+    fireEvent.keyDown(panel, { key: 'Escape' });
+    expect(panel).not.toBeInTheDocument();
+    await waitFor(() => expect(origin).toHaveFocus());
+  } finally {
+    unmount();
+    client.clear();
+    read.mockReset();
   }
 });
 

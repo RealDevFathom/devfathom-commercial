@@ -11,11 +11,14 @@ export function VisualReportHeader({ href, reason }: { href?: string; reason?: s
       description="Explore activity and compare periods across your branches."
       actions={
         href ? (
-          <Link className={buttonVariants({ variant: 'outline' })} href={href}>
+          <Link
+            className={buttonVariants({ variant: 'outline', className: 'print:hidden' })}
+            href={href}
+          >
             Operational reports
           </Link>
         ) : (
-          <div className="max-w-sm space-y-2">
+          <div className="max-w-sm space-y-2 print:hidden">
             <Button disabled variant="outline" aria-describedby="operational-report-limit">
               Operational reports
             </Button>

@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SectionCard } from '@/components/ui/section-card';
@@ -16,7 +16,8 @@ import { RANKED_FIGURE_LIMIT, type ChartRow } from '@/lib/pharmacy/visual-chart'
 export function VisualReportTable({
   rows,
   title,
-  scope,
+  scope: initialScope,
+  periodExcludedLines: excludedLines = 0,
   format,
   select,
   unit,
@@ -32,37 +33,55 @@ export function VisualReportTable({
   currency: string | null;
   title: string;
   scope: string;
+  periodExcludedLines?: number;
   format: (value: number) => string;
   select: (row: ChartRow) => void;
   extra?: { label: string; format: (row: ChartRow) => string };
 }) {
+  const noticeId = useId();
+  const rankAscending = ranking === 'lowest';
   const [search, setSearch] = useState(''),
-    [sort, setSort] = useState<'label' | 'value' | 'rank'>(ranking ? 'rank' : 'value'),
-    [asc, setAsc] = useState(false);
+    [sort, setSort] = useState<'label' | 'value'>('value'),
+    [asc, setAsc] = useState(rankAscending);
   const [exporting, setExporting] = useState(false),
     [error, setError] = useState(false);
   const [showAll, setShowAll] = useState(false);
+  let scope = initialScope;
+  if (excludedLines > 0) {
+    const lines = excludedLines === 1 ? '1 line' : `${excludedLines} lines`;
+    const posting = excludedLines === 1 ? 'a missing ledger posting' : 'missing ledger postings';
+    scope += ` · ${lines} excluded across the whole period due to ${posting}.`;
+  }
   const figuresTitle = title + ' · figures';
   const capNote = rankingTruncated
-    ? 'Only the first ' +
+    ? 'The table covers only the first ' +
       RANKED_FIGURE_LIMIT.toLocaleString('en') +
-      ' ranked rows are included in the table and export. Narrow the dates or branch for a shorter list.'
+      ' ranked rows. Excel includes all of those rows even when you search.'
     : '';
   const sorted =
-    sort === 'rank'
+    ranking && sort === 'value' && asc === rankAscending && rows.every((r) => r.value !== null)
       ? rows
       : [...rows].sort((a, b) => {
           if (sort === 'value' && (a.value === null || b.value === null))
             return Number(a.value === null) - Number(b.value === null);
+          // Stable sort keeps the server's label and key order for tied ranks.
+          if (ranking && sort === 'value' && a.value === b.value) return 0;
           const primary =
             sort === 'label' ? a.label.localeCompare(b.label) : (a.value ?? 0) - (b.value ?? 0);
           return (asc ? primary : -primary) || a.key.localeCompare(b.key);
         });
   const matching = sorted.filter((row) => row.label.toLowerCase().includes(search.toLowerCase()));
+  const showToggle = ranking && rows.length > 10 && !search;
+  const showFullListNote =
+    !capNote && ranking && (rows.length > 10 || matching.length < rows.length);
+  const describedBy = capNote || showFullListNote ? noticeId : undefined;
   const visible = ranking && !showAll && !search ? matching.slice(0, 10) : matching;
   const exportRows = ranking ? sorted : matching;
+  const exclusionsOnly = rows.length === 0 && excludedLines > 0;
+  const canExport = exportRows.length > 0 || exclusionsOnly;
+  const canPrint = visible.length > 0 || exclusionsOnly;
   function sortBy(next: 'label' | 'value') {
-    setAsc(next === sort ? !asc : next === 'label');
+    setAsc(next === sort ? !asc : next === 'label' || rankAscending);
     setSort(next);
   }
   async function excel() {
@@ -70,14 +89,13 @@ export function VisualReportTable({
     setError(false);
     try {
       const { reportWorkbook } = await import('@/lib/pharmacy/visual-report-workbook');
-      const wb = reportWorkbook(
-        title,
-        capNote ? scope + ' · ' + capNote : scope,
-        exportRows,
-        unit,
-        currency,
-        extra?.label
-      );
+      let workbookScope = capNote ? scope + ' · ' + capNote : scope;
+      if (exportRows.length < rows.length) {
+        const count = exportRows.length.toLocaleString('en');
+        const total = rows.length.toLocaleString('en');
+        workbookScope = `Filtered results · Showing ${count} of ${total} rows. · ${scope}`;
+      }
+      const wb = reportWorkbook(title, workbookScope, exportRows, unit, currency, extra?.label);
       const bytes = await wb.xlsx.writeBuffer();
       const url = URL.createObjectURL(
         new Blob([new Uint8Array(bytes)], {
@@ -100,10 +118,15 @@ export function VisualReportTable({
       title={figuresTitle}
       actions={
         <div className="flex flex-wrap gap-2 print:hidden">
-          <Button variant="outline" disabled={!exportRows.length || exporting} onClick={excel}>
+          <Button
+            variant="outline"
+            aria-describedby={describedBy}
+            disabled={!canExport || exporting}
+            onClick={excel}
+          >
             {exporting ? 'Preparing workbook…' : 'Export to Excel'}
           </Button>
-          <Button variant="outline" disabled={!visible.length} onClick={() => window.print()}>
+          <Button variant="outline" disabled={!canPrint} onClick={() => window.print()}>
             Print / Save as PDF
           </Button>
         </div>
@@ -111,28 +134,46 @@ export function VisualReportTable({
     >
       <p className="mb-3 text-sm text-text-muted">{scope}</p>
       {capNote && (
-        <p role="note" className="mb-3 text-sm text-text-muted">
+        <p id={noticeId} role="note" className="mb-3 text-sm text-text-muted">
           {capNote}
         </p>
       )}
-      {ranking && rows.length > 10 && (
+      {(showToggle || showFullListNote) && (
         <div className="mb-3 flex flex-wrap items-center gap-3">
-          <Button
-            variant="outline"
-            className="print:hidden"
-            aria-expanded={showAll}
-            onClick={() => setShowAll(!showAll)}
-          >
-            {showAll ? 'Show first 10' : 'Show all ' + rows.length.toLocaleString('en')}
-          </Button>
-          <p className="text-sm text-text-muted">Excel includes the full ranked list.</p>
+          {showToggle && (
+            <Button
+              variant="outline"
+              className="print:hidden"
+              aria-expanded={showAll}
+              onClick={() => setShowAll(!showAll)}
+            >
+              {showAll ? 'Show first 10' : 'Show all ' + rows.length.toLocaleString('en')}
+            </Button>
+          )}
+          {showFullListNote && (
+            <p id={noticeId} className="text-sm text-text-muted">
+              Excel includes the full ranked list.
+            </p>
+          )}
         </div>
       )}
-      <label className="mb-4 block max-w-sm text-sm print:hidden">
+      <label className="mb-4 flex max-w-sm flex-col gap-2 text-sm print:hidden">
         Search figures
-        <Input type="search" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <Input
+          type="search"
+          aria-describedby={describedBy}
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
       </label>
       {error && <p role="alert">The workbook could not be created. Try exporting again.</p>}
+      {rows.length > 0 && (search || visible.length < rows.length) && (
+        <p className="mb-3 hidden text-sm text-text-muted print:block">
+          {search && 'Filtered results · '}Showing {visible.length.toLocaleString('en')} of{' '}
+          {rows.length.toLocaleString('en')} {ranking && 'ranked '}
+          {rows.length === 1 ? 'row' : 'rows'}.
+        </p>
+      )}
       <Table
         containerProps={{
           role: 'region',
@@ -148,17 +189,7 @@ export function VisualReportTable({
               <TableHead
                 key={key}
                 className={key === 'value' ? 'text-right' : ''}
-                aria-sort={
-                  sort === 'rank' && key === 'value'
-                    ? ranking === 'lowest'
-                      ? 'ascending'
-                      : 'descending'
-                    : key === sort
-                      ? asc
-                        ? 'ascending'
-                        : 'descending'
-                      : 'none'
-                }
+                aria-sort={key === sort ? (asc ? 'ascending' : 'descending') : 'none'}
               >
                 <Button variant="ghost" className="print:hidden" onClick={() => sortBy(key)}>
                   {key === 'label' ? 'Group' : 'Value'} {sort === key ? (asc ? '↑' : '↓') : ''}
@@ -195,7 +226,9 @@ export function VisualReportTable({
         <p className="py-4 text-sm text-text-muted">
           {rows.length
             ? 'No matching groups. Change the search.'
-            : 'No figures for these dates and branches.'}
+            : exclusionsOnly && ranking
+              ? 'No medicine had positive net revenue from posted sales and returns.'
+              : 'No figures for these dates and branches.'}
         </p>
       )}
     </SectionCard>

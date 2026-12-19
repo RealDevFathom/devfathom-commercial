@@ -4,6 +4,7 @@ import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { pharmacyBranchDayWindows } from './business-day';
 import {
+  anomalyExplanation,
   detectPharmacyAnomalies,
   type AnomalyCandidate,
   type AnomalyFactSet,
@@ -625,10 +626,10 @@ export function renderAnomalyDigest(
   const visible = signals.filter((signal) => signal.status !== 'SNOOZED');
   return [
     `Anomaly review signals: ${visible.filter((signal) => signal.status !== 'STALE').length}`,
-    ...visible.map(
-      (signal) =>
-        `- ${signal.kind.replaceAll('_', ' ').toLowerCase()} [${signal.severity.toLowerCase()}${signal.status === 'STALE' ? ', unusable' : ''}]: ${signal.explanation}`
-    ),
+    ...visible.map((signal) => {
+      const explanation = anomalyExplanation(signal.kind, signal.exactNumbers, signal.explanation);
+      return `- ${signal.kind.replaceAll('_', ' ').toLowerCase()} [${signal.severity.toLowerCase()}${signal.status === 'STALE' ? ', unusable' : ''}]: ${explanation}`;
+    }),
   ];
 }
 

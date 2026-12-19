@@ -672,6 +672,82 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
     });
   });
 
+  // At 04:30 in Karachi the archive branch still trades on December 1.
+  const beforeClose = new Date('2026-12-01T23:30:00Z');
+  const midnightBranch = { id: org + '_other', businessDayEndsAtHistory: 0 };
+  const both = [midnightBranch, ...branches];
+  const archiveDays = [
+    { date: '2026-11-29', salesMinor: 300, refundsMinor: 90 },
+    { date: '2026-11-30', salesMinor: 800, refundsMinor: 40 },
+    { date: '2026-12-01', salesMinor: 600, refundsMinor: 60 },
+  ];
+
+  it.each([...REPORT_CHARTS['Imported history']])(
+    '%s keeps the archive branch calendar for month comparisons and details',
+    async (chart) => {
+      await withAbuzarSummary(archiveDays, async (db) => {
+        const coverage = { from: '2026-11-29', to: '2026-12-01' };
+        const zone = 'Asia/Karachi';
+        for (const { previous, date, weekday, sales, rate } of [
+          { previous: false, date: '2026-12-01', weekday: '2', sales: 600, rate: 10 },
+          { previous: true, date: '2026-11-30', weekday: '1', sales: 800, rate: 5 },
+        ]) {
+          const input = { chart, preset: 'month' as const, previous };
+          const single = await readVisualChart(db, branches, zone, input, beforeClose, org);
+          const combined = await readVisualChart(db, both, zone, input, beforeClose, org);
+          const bucket = chart === 'importedWeekday' ? weekday : date;
+          const value = chart === 'importedRate' ? rate : sales;
+          expect(single.period).toEqual({ from: date, to: date });
+          expect(single.rows).toMatchObject([{ key: bucket, value }]);
+          expect(combined.period).toEqual(single.period);
+          expect(combined.comparisonDates).toBeUndefined();
+          expect(combined.coverage).toEqual(coverage);
+          expect(combined.rows).toEqual(single.rows);
+
+          const details = await readVisualChart(
+            db,
+            both,
+            zone,
+            { ...input, bucket, periodAnchor: combined.periodAnchor },
+            new Date('2026-12-02T00:00:00Z'),
+            org
+          );
+          expect(details.period).toEqual(single.period);
+          expect(details.coverage).toEqual(coverage);
+          expect(details.rows).toMatchObject([{ key: date, value }]);
+        }
+      });
+    }
+  );
+
+  it('keeps the archive branch calendar separate from live and other-only reports', async () => {
+    await withAbuzarSummary(archiveDays, async (db) => {
+      const input = { preset: 'month' as const, previous: true };
+      const live = await readVisualChart(
+        db,
+        both,
+        'Asia/Karachi',
+        { ...input, chart: 'salesDay' },
+        beforeClose,
+        org
+      );
+      expect(live.comparisonDates).toEqual(['2026-11-29', '2026-11-30']);
+      expect(live.coverage).toBeNull();
+      for (const chart of REPORT_CHARTS['Imported history']) {
+        const other = await readVisualChart(
+          db,
+          [midnightBranch],
+          'Asia/Karachi',
+          { ...input, chart },
+          beforeClose,
+          org
+        );
+        expect(other.coverage).toBeNull();
+        expect(other.rows).toEqual([]);
+      }
+    });
+  });
+
   it('reconciles Abuzar sales and refunds by ISO weekday and drills into the imported dates', async () => {
     expect(REPORT_CHARTS['Imported history']).toContain('importedWeekday');
     expect(CHARTS.importedWeekday).toBe('Imported sales and refunds by weekday');
@@ -967,7 +1043,10 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
   it('matches command centre expiry balances and excludes stale stockout signals', async () => {
     await scoped.withTenantDb(org, async (db) => {
       const { readExpiryBalances } = await import('./reports');
-      const at = new Date();
+      // Use the transaction clock at JavaScript Date precision, independent of the session zone.
+      const [clock] = await db.$queryRaw<{ ms: bigint }[]>`
+        SELECT floor(extract(epoch FROM CURRENT_TIMESTAMP) * 1000)::bigint AS ms`;
+      const at = new Date(Number(clock!.ms));
       const location = await db.pharmacyStockLocation.create({
         data: { branchId: branch, code: 'EXP', name: 'Shelf', kind: 'STORE' },
       });
@@ -1007,14 +1086,20 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
           },
         });
       }
-      for (const stale of [true, false]) {
-        const computedAt = new Date(at.getTime() - (stale ? 7200000 : 0));
+      // Only the fresh signal and the one exactly at its deadline contribute 3 + 5 units.
+      for (const { ageMs, neededUnits } of [
+        { ageMs: 0, neededUnits: 3 },
+        { ageMs: 3_600_000, neededUnits: 5 },
+        { ageMs: 3_600_001, neededUnits: 11 },
+        { ageMs: 7_200_000, neededUnits: 13 },
+      ]) {
+        const computedAt = new Date(at.getTime() - ageMs);
         await db.pharmacyStockSignal.create({
           data: {
             branchId: branch,
             medicineId: medicine,
             kind: 'STOCKOUT',
-            dedupKey: 'test-' + stale,
+            dedupKey: 'test-' + ageMs,
             cause: 'Short',
             ownerUserId: 'fixture',
             dueAt: at,
@@ -1025,7 +1110,7 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
             computedAt,
             freshnessSeconds: 3600,
             confidence: 'EXACT',
-            neededUnits: 3,
+            neededUnits,
             onHandUnits: 0,
             inboundUnits: 0,
           },
@@ -1039,7 +1124,10 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
         expiry.d60,
         expiry.d90,
       ]);
-      expect((await query('stockout')).rows).toMatchObject([{ value: 3 }]);
+      for (const timeZone of ['UTC', 'Asia/Karachi', 'America/New_York']) {
+        await db.$queryRaw`SELECT set_config('TimeZone', ${timeZone}, true)`;
+        expect.soft((await query('stockout')).rows, timeZone).toMatchObject([{ value: 8 }]);
+      }
     });
   });
 

@@ -1982,19 +1982,23 @@ export const pharmacyReportsRouter = router({
   acknowledgeAnomaly: reports.input(anomalyDecision).mutation(async ({ ctx, input }) => {
     await requireFinancialReports(ctx);
     await requireOwnerBranch(ctx, input.branchId);
-    return acknowledgePharmacyAnomalySignal(ctx.db, {
+    const updated = await acknowledgePharmacyAnomalySignal(ctx.db, {
       ...input,
       actorId: ctx.session!.user.id,
     });
+    annotateAudit(ctx, { targetType: 'PharmacyAnomalySignal', targetId: updated.id });
+    return updated;
   }),
   snoozeAnomaly: reports.input(anomalySnooze).mutation(async ({ ctx, input }) => {
     await requireFinancialReports(ctx);
     await requireOwnerBranch(ctx, input.branchId);
-    return snoozePharmacyAnomalySignal(ctx.db, {
+    const updated = await snoozePharmacyAnomalySignal(ctx.db, {
       ...input,
       actorId: ctx.session!.user.id,
       snoozedUntil: new Date(input.snoozedUntil),
     });
+    annotateAudit(ctx, { targetType: 'PharmacyAnomalySignal', targetId: updated.id });
+    return updated;
   }),
   digestOverview: reports.query(async ({ ctx }) => {
     await requireFinancialReports(ctx);
