@@ -1611,3 +1611,7 @@ B10-25 passed at `f0fe1fbf31fb5c7d8cb92d29aeff52cb7471f3c9` (turn `01a28bd7-eba7
 ### 06:45 PKT, 19 December
 
 [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) advanced to `0c96f5dd9d42535e733abb511b70c5999f8ad90e`. Known anomaly facts use readable labels and correct units on screen and paper (e.g., PKR −20.00 instead of raw −2000 minor units); unknown values are preserved. Author reports 63 Reports page cases and 16 synthetic A4 PDFs. Fresh production and signed-in checks remain open on this head. The author separately verified two browser cases previously excluded on the earlier combined tree `43259cbe6`, with the Finance test fix now pushed. This does not clear the full combined release gate. No duplicate dispatch, merge or issue closure.
+
+### 07:05 PKT, 19 December
+
+Existing Reports owner added signed-in evidence to [#2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) at unchanged `0c96f5dd9d42535e733abb511b70c5999f8ad90e`. One assigned-branch administrator, synthetic data, desktop Chromium resized to 1440 and 375; ten cash/discount figures matched on screen and in A4 PDF. No business writes were observed. Independent review, full checks, combined validation and physical printing are not established. No campaign task dispatched, nothing merged or closed; 17 campaign drafts, 45 open issues and 55 open PRs.
