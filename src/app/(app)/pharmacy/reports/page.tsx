@@ -38,6 +38,7 @@ import {
 import { NoAccessCard } from '@/components/pharmacy/no-access-card';
 import { pharmacySalesRouter } from '@/server/routers/pharmacy-sales';
 import { createTRPCContext } from '@/server/trpc';
+import { formatAnomalyFact } from './anomaly-fact';
 import { DailyWorkPack, DailyWorkPackLoading } from './daily-work-pack';
 import { ReportDetails } from '@/components/pharmacy/report-details';
 import { LostSalesRecovery } from './lost-sales-recovery';
@@ -1243,12 +1244,17 @@ export default async function PharmacyReportsPage({
                             {signal.explanation}
                           </p>
                           <dl className="mt-3 flex flex-wrap gap-x-5 gap-y-2 font-mono text-xs text-text-muted tabular-nums">
-                            {Object.entries(exactNumbers).map(([key, item]) => (
-                              <div key={key}>
-                                <dt className="inline font-semibold text-text-body">{key}: </dt>
-                                <dd className="inline">{item}</dd>
-                              </div>
-                            ))}
+                            {Object.entries(exactNumbers).map(([key, item]) => {
+                              const fact = formatAnomalyFact(key, item, money);
+                              return (
+                                <div key={key} className="min-w-0 break-inside-avoid wrap-anywhere">
+                                  <dt className="inline font-semibold text-text-body">
+                                    {fact.label}:{' '}
+                                  </dt>
+                                  <dd className="inline">{fact.value}</dd>
+                                </div>
+                              );
+                            })}
                           </dl>
                           <ReportDetails>
                             <p className="text-xs leading-5 text-text-muted">

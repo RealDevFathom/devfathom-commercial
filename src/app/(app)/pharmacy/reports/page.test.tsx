@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const actor = vi.hoisted(() => ({ id: 'user_1', role: 'ADMIN' }));
 const signalStaff = vi.hoisted(() => ({ userId: 'cashier_1' as string | undefined }));
+const signalNumbers = vi.hoisted(() => vi.fn<() => Record<string, number>>());
 const reportModules = vi.hoisted(() => ({ enabled: ['pharmacy-reports'] }));
 type WinBackInput = { branchId: string; page: number; projectionMonths?: number };
 const winBackPreview = vi.fn(async (input: WinBackInput) => ({
@@ -148,7 +149,7 @@ vi.mock('@/server/routers/pharmacy-reports', () => ({
           status: 'OPEN',
           severity: 'REVIEW',
           scope: { branchId: 'b1', userId: signalStaff.userId },
-          exactNumbers: { expectedMinor: 10_000, countedMinor: 8_000, varianceMinor: -2_000 },
+          exactNumbers: signalNumbers(),
           explanation:
             'The close count differs from expected cash. Review the close evidence; no posting is created by this signal.',
           dataWindowStart: new Date('2026-09-01T00:00:00Z'),
@@ -261,6 +262,11 @@ describe('pharmacy report catalog filters', () => {
     reportAccess.session = true;
     reportAccess.financial = true;
     signalStaff.userId = 'cashier_1';
+    signalNumbers.mockReturnValue({
+      expectedMinor: 10_000,
+      countedMinor: 8_000,
+      varianceMinor: -2_000,
+    });
     reportModules.enabled = ['pharmacy-reports'];
     reportBranches.mockClear();
     commandCentre.mockClear();
@@ -1007,6 +1013,55 @@ describe('pharmacy report catalog filters', () => {
 
     expect(screen.getByRole('heading', { name: 'Medicines customers asked for' })).toBeVisible();
     expect(screen.getByRole('alert')).toHaveTextContent(/Demand unavailable/);
+  });
+
+  function expectAnomalyEvidence(expected: Record<string, string>) {
+    const card = screen
+      .getByRole('heading', { name: 'Anomaly review signals' })
+      .closest<HTMLElement>('[data-slot="section-card"]')!;
+    const article = within(card).getByRole('article');
+    for (const [label, value] of Object.entries(expected)) {
+      const term = within(article).getByText(`${label}:`, { selector: 'dt' });
+      expect(term).toBeVisible();
+      expect(within(term.parentElement!).getByText(value, { selector: 'dd' })).toBeVisible();
+    }
+    expect(article).not.toHaveTextContent(/expectedMinor|countedMinor|varianceMinor/);
+  }
+
+  it('renders anomaly evidence with readable cash labels and signed currency', async () => {
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
+
+    expectAnomalyEvidence({
+      'Expected cash': 'PKR 100.00',
+      'Counted cash': 'PKR 80.00',
+      'Cash difference': 'PKR -20.00',
+    });
+  });
+
+  it('renders anomaly evidence with zero, fractional currency, rates, counts and unknown keys', async () => {
+    // Exercise the shared evidence list across signal types, including an unfamiliar field.
+    signalNumbers.mockReturnValueOnce({
+      expectedMinor: 123_456,
+      countedMinor: 0,
+      varianceMinor: -123_456,
+      varianceRateBps: 10_000,
+      thresholdRateBps: 125,
+      voidEvents: 7,
+      thresholdEvents: 3,
+      futureMinor: 251,
+    });
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
+
+    expectAnomalyEvidence({
+      'Expected cash': 'PKR 1,234.56',
+      'Counted cash': 'PKR 0.00',
+      'Cash difference': 'PKR -1,234.56',
+      'Cash difference rate': '100.00%',
+      'Review rate': '1.25%',
+      'Total voids': '7',
+      'Void threshold': '3',
+      futureMinor: '251',
+    });
   });
 
   it('links signals without staff attribution to the supported audit search filter', async () => {
