@@ -156,7 +156,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 
 | [B10-23](#b10-23) | Finance exact-head standard build | BLOCKED | high | Dot | [Cloud task](https://chatgpt.com/c/6b24ae1f-b3d4-83e8-8875-6c54c1b7a06c) | #2952 frozen install and compile passed; Next TypeScript heap exhaustion at standard 8 GiB. | `60d7da76e4d2d0b839ed2f15600770174d79ccc6` | — | Turn `01a28748-3b13-7777-861c-fb2ac51920ce` | 2026-12-18T08:52:30+05:00 |
 | [B10-24](#b10-24) | Finance test mock compatibility with Reports | PASS | medium (requested) | Existing B10-01 author | [Cloud task](https://chatgpt.com/c/6b2497c8-b004-83ec-8baa-83e050fe5067) | #2952 mock-only commit; combined 18/19 before and 19/19 after, Finance-only 19/19; lint and formatting pass. | `f0fe1fbf31fb5c7d8cb92d29aeff52cb7471f3c9` | — | Turn `01a28bd5-7195-72cd-8013-5d974fbe0c37` | 2026-12-19T06:07:00+05:00 |
-| [B10-25](#b10-25) | Finance mock-only independent delta review | RUNNING | low (requested) | Existing B10-20 reviewer | [Cloud task](https://chatgpt.com/c/6b24a02b-1f30-83ee-88ee-031c020a0077) | Read-only exact-head assertion and runtime-scope review; reuse B10-24 tests. | `f0fe1fbf31fb5c7d8cb92d29aeff52cb7471f3c9` | — | Turn `01a28bd7-eba7-75fa-89a2-78f51d5677f8` | 2026-12-19T06:07:00+05:00 |
+| [B10-25](#b10-25) | Finance mock-only independent delta review | PASS | low (requested) | Existing B10-20 reviewer | [Cloud task](https://chatgpt.com/c/6b24a02b-1f30-83ee-88ee-031c020a0077) | Independent source review passed: one test-only change; no assertions, fixture, production or access edits. | `f0fe1fbf31fb5c7d8cb92d29aeff52cb7471f3c9` | — | Turn `01a28bd7-eba7-75fa-89a2-78f51d5677f8` | 2026-12-19T06:07:00+05:00 |
 
 | [A01-02](#a01-02) | Generated-route type input comparison | DONE | xhigh (requested) | Existing typecheck owner | [Cloud task](https://chatgpt.com/c/6b248c36-6ee8-83e8-8803-540de2d04051) | Both standalone Next-style 8 GiB checks passed; production build cause still unknown. | `60d7da76e4d2d0b839ed2f15600770174d79ccc6` | — | Turn `01a287e7-59e2-75c1-8481-003927b25578` | 2026-12-18T11:47:00+05:00 |
 
@@ -1601,3 +1601,5 @@ B10-24 completed: GitHub confirms draft #2952 at `f0fe1fbf31fb5c7d8cb92d29aeff52
 ### B10-25
 
 Use the existing Finance reviewer for an independent source-only assessment of just the B10-24 delta on #2952; no repeated tests or production edits. Validate no assertion/fixture/access/runtime change, and preserve previous gates. No new duplicate reviewer.
+
+B10-25 passed at `f0fe1fbf31fb5c7d8cb92d29aeff52cb7471f3c9` (turn `01a28bd7-eba7-75fa-89a2-78f51d5677f8`). The reviewer confirmed the real branch selector remains and only the original reader mock is overridden. Source review only, zero duplicate test runs. Standard build and shared release prerequisites still apply; no merge or issue closure.
