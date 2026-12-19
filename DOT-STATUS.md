@@ -1603,3 +1603,7 @@ B10-24 completed: GitHub confirms draft #2952 at `f0fe1fbf31fb5c7d8cb92d29aeff52
 Use the existing Finance reviewer for an independent source-only assessment of just the B10-24 delta on #2952; no repeated tests or production edits. Validate no assertion/fixture/access/runtime change, and preserve previous gates. No new duplicate reviewer.
 
 B10-25 passed at `f0fe1fbf31fb5c7d8cb92d29aeff52cb7471f3c9` (turn `01a28bd7-eba7-75fa-89a2-78f51d5677f8`). The reviewer confirmed the real branch selector remains and only the original reader mock is overridden. Source review only, zero duplicate test runs. Standard build and shared release prerequisites still apply; no merge or issue closure.
+
+### 06:35 PKT, 19 December
+
+[Medicines #2957](https://github.com/RealDevFathom/devfathom-commercial/pull/2957) remains at `246989255835586fc82dce1e9fb5a8768ae749ff`. On this head the author reports a signed-in synthetic receipt designer check rejecting 12 invalid edits with unchanged priority and no saved changes. A newer paired Medicines run reproduced the smaller payload, but all 12 server starts missed the predeclared request timing window; 4.60 s to the first usable link is descriptive only, not a passed speed target. The 284-page build used separate strict types and skipped duplicate Next validation. Keep #1276 open: persisted saves, physical print, representative timing, full checks and independent review remain open. No new campaign dispatch, merge or closure.
