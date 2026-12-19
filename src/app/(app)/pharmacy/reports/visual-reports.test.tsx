@@ -81,6 +81,97 @@ it('hides cached sales and payment comparisons after a failed refetch and allows
   expect(retrySales).toHaveBeenCalledOnce();
 });
 
+it.each(['salesDay', 'salesPayment'])(
+  'hides retained %s data and retries a failed current refresh',
+  async (failed) => {
+    const day = '2026-11-24';
+    const period = { from: day, to: day };
+    const sales = failed === 'salesDay';
+    const staleAmount = sales ? 'PKR 10.00' : 'PKR 7.00';
+    const staleDelta = sales ? 'Up PKR 8.00' : 'Up PKR 5.00';
+    const title = sales ? 'Sales by day' : 'Sales by payment method';
+    const retry = Promise.withResolvers<void>();
+    let recovering = false;
+    type Input = { chart: string; previous: boolean };
+    const request = vi.fn(async ({ chart, previous }: Input) => {
+      const date = previous ? '2026-11-23' : day;
+      const payment = chart === 'salesPayment';
+      const key = payment ? 'Card' : date;
+      let amount = payment ? 700 : 1000;
+      if (previous) amount = 200;
+      else if (recovering && chart === failed) {
+        await retry.promise;
+        amount = 1400;
+      }
+      const row = { key, label: key, amount, value: amount, base: 0, excluded: 0 };
+      return {
+        period: { from: date, to: date },
+        rows: payment || chart === 'salesDay' ? [row] : [],
+      };
+    });
+    read.mockImplementation(function useVisualChart(
+      input: Input,
+      options: { enabled?: boolean; retry: boolean }
+    ) {
+      return useQuery({ ...options, queryKey: [input], queryFn: () => request(input) });
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000 } } });
+    const { unmount } = render(
+      <QueryClientProvider client={client}>
+        <VisualReports
+          initialReport="Sales"
+          initialPeriod={period}
+          branches={[]}
+          currency="PKR"
+          today={day}
+        />
+      </QueryClientProvider>
+    );
+    try {
+      await screen.findByText('Up PKR 8.00');
+      await screen.findByText('Up PKR 5.00');
+      if (!sales) choose('Figures to show', failed);
+      expect(screen.getByRole('figure', { name: title })).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Export to Excel' })).toBeEnabled();
+      const input = { chart: failed, preset: 'custom', custom: period, previous: false };
+      request.mockClear();
+      request.mockRejectedValueOnce(new Error('Interrupted refresh'));
+      await act(async () => {
+        await client.refetchQueries({ queryKey: [input], exact: true });
+      });
+      expect(client.getQueryData([input])).toMatchObject({
+        rows: [{ amount: sales ? 1000 : 700 }],
+      });
+      await waitFor(() => expect(screen.queryByText(staleDelta)?.textContent ?? null).toBeNull());
+      expect(screen.queryAllByText(staleAmount)).toHaveLength(0);
+      expect(screen.queryByRole('figure', { name: title })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Export to Excel' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Print / Save as PDF' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Retry figures' })).toBeEnabled();
+      expect(screen.getByText(sales ? 'Up PKR 5.00' : 'Up PKR 8.00')).toBeVisible();
+
+      recovering = true;
+      const name = sales ? 'Retry report' : 'Retry payments';
+      fireEvent.click(screen.getByRole('button', { name }));
+      await screen.findByText('Loading figures…');
+      expect(screen.queryAllByText(staleAmount)).toHaveLength(0);
+      expect(screen.queryByRole('button', { name: 'Export to Excel' })).toBeNull();
+      await act(async () => {
+        retry.resolve();
+      });
+      await screen.findByText('Up PKR 12.00');
+      const figures = screen.getByRole('region', { name: title + ' · figures' });
+      expect(within(figures).getByText('PKR 14.00')).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Export to Excel' })).toBeEnabled();
+      expect(request.mock.calls).toEqual([[input], [input]]);
+    } finally {
+      unmount();
+      client.clear();
+      read.mockReset();
+    }
+  }
+);
+
 const comparisonReports = {
   Collected: ['Customers and credit', 'creditDay'],
   'Completed sales': ['Purchasing', 'purchaseDay'],

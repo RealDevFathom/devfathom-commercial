@@ -218,6 +218,25 @@ function usePreviousChart(
     ? { data: undefined, isError: false, refetch: prior.refetch }
     : prior;
 }
+function RetryNotice({
+  message,
+  label,
+  onRetry,
+}: {
+  message: string;
+  label: string;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <p role="alert">{message}</p>
+      <Button variant="outline" size="touch" onClick={onRetry}>
+        {label}
+      </Button>
+    </div>
+  );
+}
+
 function PaymentStat({
   filters,
   compare,
@@ -229,10 +248,19 @@ function PaymentStat({
 }) {
   const current = useChart('salesPayment', filters),
     prior = usePreviousChart('salesPayment', filters, current, compare);
+  if (current.isError && !current.isFetching && !current.isPaused)
+    return (
+      <RetryNotice
+        message="Payments could not be loaded."
+        label="Retry payments"
+        onRetry={() => current.refetch()}
+      />
+    );
+  if (!current.data || current.isError) return <p role="status">Loading payments…</p>;
   return (
     <ChangeStat
       label="Payments received"
-      value={total(current.data?.rows, 'salesPayment')}
+      value={total(current.data.rows, 'salesPayment')}
       prior={prior.isError ? null : total(prior.data?.rows, 'salesPayment')}
       compare={compare}
       format={formatter('salesPayment', currency)}
@@ -276,8 +304,9 @@ function ChartPanel({
       currencies[0] !== priorCurrencies[0]);
   const comparisonData = !compare || differentCurrency ? undefined : priorData;
   if (
-    currencies.length > 1 ||
-    (chart === 'purchaseDay' && currencies.length === 1 && currencies[0] !== currency)
+    !current.isError &&
+    (currencies.length > 1 ||
+      (chart === 'purchaseDay' && currencies.length === 1 && currencies[0] !== currency))
   )
     return (
       <SectionCard title={CHARTS[chart]}>
@@ -285,6 +314,30 @@ function ChartPanel({
           The posted currency ({currencies.join(' and ')}) must be consistent across the figures.
           Choose another branch or period.
         </p>
+      </SectionCard>
+    );
+  // A failed refresh can retain the last result. Payments have their own query.
+  if (current.isError && current.data)
+    return (
+      <SectionCard
+        title={CHARTS[chart]}
+        className={main ? 'min-w-0' : 'min-w-0 h-full'}
+        compact={!main}
+      >
+        {current.isFetching || current.isPaused ? (
+          <p role="status">Loading {CHARTS[chart].toLowerCase()}…</p>
+        ) : (
+          <RetryNotice
+            message="This chart could not be loaded."
+            label="Retry report"
+            onRetry={() => current.refetch()}
+          />
+        )}
+        {main && chart === 'salesDay' && (
+          <div className="mb-6 grid gap-4 sm:grid-cols-2">
+            <PaymentStat key="payments" filters={filters} compare={compare} currency={currency} />
+          </div>
+        )}
       </SectionCard>
     );
   const rows = current.data?.rows ?? [];
@@ -380,7 +433,12 @@ function ChartPanel({
                 format={format}
               />
               {chart === 'salesDay' ? (
-                <PaymentStat filters={filters} compare={compare} currency={currency} />
+                <PaymentStat
+                  key="payments"
+                  filters={filters}
+                  compare={compare}
+                  currency={currency}
+                />
               ) : chart === 'profitDay' || chart === 'returnsDay' ? (
                 <ChangeStat
                   percentage
@@ -606,6 +664,16 @@ function Figures({
     { ...filters, chart, previous: false, ...(ranked ? { allRankedFigures: true as const } : {}) },
     chartQueryOptions
   );
+  if (q.isError && q.data)
+    return q.isFetching || q.isPaused ? (
+      <p role="status">Loading figures…</p>
+    ) : (
+      <RetryNotice
+        message="Figures could not be loaded."
+        label="Retry figures"
+        onRetry={() => q.refetch()}
+      />
+    );
   if (!q.data)
     return <p role="status">{q.isError ? 'Figures could not be loaded.' : 'Loading figures…'}</p>;
   const currencies = q.data.postedCurrencies ?? [];
@@ -692,7 +760,13 @@ export function VisualReports({
   const charts = REPORT_CHARTS[report];
   const current = useChart(charts[0], filters, false, !error);
   // A preset can cross a business-day boundary after the page was opened.
-  if (period && preset !== 'custom' && current.data && !current.isPlaceholderData)
+  if (
+    period &&
+    preset !== 'custom' &&
+    current.data &&
+    !current.isError &&
+    !current.isPlaceholderData
+  )
     period = current.data.period;
   const tooLong =
     period &&
