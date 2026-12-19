@@ -1,3 +1,4 @@
+import { anomalyExplanation } from '@/lib/pharmacy/anomaly-signals';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
 
 const labels: Readonly<Record<string, string>> = {
@@ -37,20 +38,6 @@ const labels: Readonly<Record<string, string>> = {
   comparisonReceipts: 'Earlier receipts',
 };
 
-// Only remove the detector's exact zero-rate phrase. Preserve any other recorded wording.
-function cashExplanation(text: string, facts: Record<string, number>) {
-  const start = text.match(
-    /^(?:Unusable until refreshed: )?The \d{4}-\d{2}-\d{2} close counted /
-  )?.[0];
-  const { countedMinor, varianceMinor } = facts;
-  if (!start || !Number.isSafeInteger(countedMinor) || !Number.isSafeInteger(varianceMinor)) {
-    return text;
-  }
-  const amounts = `${start}PKR ${formatMinor(countedMinor)} against PKR 0.00 expected, a PKR ${formatMinor(varianceMinor)} variance`;
-  const rest = '. Review the close evidence; no posting is created by this signal.';
-  return text === `${amounts} (0.00%)${rest}` ? amounts + rest : text;
-}
-
 export function anomalyRateDisplay(
   kind: string,
   facts: Record<string, number>,
@@ -58,7 +45,10 @@ export function anomalyRateDisplay(
 ) {
   // The detector records zero basis points when there is no expected cash to divide by.
   if (kind === 'CASH_VARIANCE' && facts.expectedMinor === 0 && facts.varianceRateBps === 0) {
-    return { unavailableRate: 'varianceRateBps', explanation: cashExplanation(explanation, facts) };
+    return {
+      unavailableRate: 'varianceRateBps',
+      explanation: anomalyExplanation(kind, facts, explanation),
+    };
   }
   if (kind === 'TENDER_MISMATCH' && facts.closeExpectedMinor === 0 && facts.mismatchRateBps === 0) {
     return { unavailableRate: 'mismatchRateBps', explanation };
