@@ -1615,3 +1615,7 @@ B10-25 passed at `f0fe1fbf31fb5c7d8cb92d29aeff52cb7471f3c9` (turn `01a28bd7-eba7
 ### 07:05 PKT, 19 December
 
 Existing Reports owner added signed-in evidence to [#2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) at unchanged `0c96f5dd9d42535e733abb511b70c5999f8ad90e`. One assigned-branch administrator, synthetic data, desktop Chromium resized to 1440 and 375; ten cash/discount figures matched on screen and in A4 PDF. No business writes were observed. Independent review, full checks, combined validation and physical printing are not established. No campaign task dispatched, nothing merged or closed; 17 campaign drafts, 45 open issues and 55 open PRs.
+
+### 07:15 PKT, 19 December
+
+Existing [Medicines #2957](https://github.com/RealDevFathom/devfathom-commercial/pull/2957) owner added three instrumented synthetic starts at unchanged `246989255835586fc82dce1e9fb5a8768ae749ff`. All missed the predeclared Node request window (547–611 ms vs. 150–450 ms). Dispatch-to-first-byte dominated measured wait (88–89%); the trace does not attribute it to a module or demonstrate a speedup. #1276 stays open. No new claim; release gates remain in place.
