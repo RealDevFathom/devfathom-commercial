@@ -1728,3 +1728,7 @@ Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/p
 ### 23:15 PKT — Reports findings already assigned
 
 Existing Reports owner turn `01a28f80-5ab6-7121-b568-8287422ebba2` reported two findings: a PKR 9,000 difference could display 0.00% when expected cash is zero, and a filtered Excel download could look like a full-period report. That owner is coordinating fixes and regression tests on [draft #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) and five read-only browser checks. Do not reassign or duplicate. No new candidate commit or checks verified. No new campaign task, PR, merge or closure; 45 issues and 55 PRs open.
+
+### 23:35 PKT — Reports rate and Excel scope fixes pushed
+
+Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) at `7ab85ed7b2c0eda203758b7a4304ada87522e62e`. The product commit marks cash-variance and tender-mismatch percentages unavailable when expected cash is zero, while keeping measured zero rates and recorded amounts. Excel shows the filtered subset count without sharing search text, retaining period and exclusion disclosures. The existing owner reports lint and formatting passed across the five changed files and strict types running in `01a28f80-5ab6-7121-b568-8287422ebba2`. Temporary space blocks a fresh app build in that workspace; signed-in verification remains open. No new campaign dispatch, PR, merge or issue closure; 45 issues and 55 PRs open.
