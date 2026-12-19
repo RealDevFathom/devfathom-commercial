@@ -1796,3 +1796,7 @@ Existing [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/p
 ### 20 December, 03:55 PKT — Reports phone QA
 
 Existing Reports turn `01a29079-b807-72ed-b227-0b710f9c05ea` reports a 16 px gap above Payments (previously zero) and six measured phone controls at 44 px. This is in-progress owner evidence, not a push or independent sign-off. Draft #2955 remains at `5e497795daec3b624d06f6749462e0cda886d99e`. Campaign: no running or queued turns, new tasks, product commits, PRs, merges or issue closures. 45 issues and 55 PRs open; shared release gates unchanged.
+
+### 04:05 PKT — Reports phone controls pushed
+
+Verified draft [#2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) at `e7240a5a80e370743e0d66bb26fb8aa28868a48c`. It spaces Payments below Retry and enlarges figure controls on phones. Existing owner completed `01a29079-b807-72ed-b227-0b710f9c05ea` reporting 48 component tests and 17 browser configurations passed, strict TypeScript across 9,014 inputs, and A4 PDF verification. Existing turn `01a29088-e57d-7620-8a4b-e58e93bc371c` is active on signed-in verification; shared cloud storage is nearly full per the owner. Independent exact-head review and release gates remain outstanding. One product commit from the existing owner; no new campaign turns, PRs, merges or issue closures. GitHub: 45 open issues, 55 open PRs.
