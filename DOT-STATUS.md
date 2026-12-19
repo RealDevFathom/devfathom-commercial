@@ -1724,3 +1724,7 @@ Existing owner reports 71 Reports page and 212 router/anomaly tests at `cdd04dda
 ### 22:55 PKT — Reports snooze time-zone fix
 
 Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) at `fba873992cb011b22487bc38c2e6506b3feb8cfb`. The existing owner's Reports page and test commit labels the workspace clock and converts the entered minute in the active workspace zone. It rejects skipped local minutes and uses the earlier occurrence for repeated minutes. Prior checks belong to earlier heads; new signed-in and exact-head receipts are not verified. Existing owner still active in `01a28f59-eb04-770f-8d37-732952ecedfe`. One product commit; no new campaign dispatches, PRs, merges or closures; 45 issues and 55 PRs open.
+
+### 23:15 PKT — Reports findings already assigned
+
+Existing Reports owner turn `01a28f80-5ab6-7121-b568-8287422ebba2` reported two findings: a PKR 9,000 difference could display 0.00% when expected cash is zero, and a filtered Excel download could look like a full-period report. That owner is coordinating fixes and regression tests on [draft #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) and five read-only browser checks. Do not reassign or duplicate. No new candidate commit or checks verified. No new campaign task, PR, merge or closure; 45 issues and 55 PRs open.
