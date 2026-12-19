@@ -44,12 +44,12 @@ export async function verifyReportPrint(markup: string) {
           expect(
             await page.locator('main').evaluate((el) => el.scrollHeight > el.clientHeight)
           ).toBe(true);
-          await page.getByRole('button', { name: 'Print / Save as PDF' }).focus();
-          expect(
-            await page
-              .getByRole('button', { name: 'Print / Save as PDF' })
-              .evaluate((el) => document.activeElement === el)
-          ).toBe(true);
+          const print = page.getByRole('button', { name: 'Print / Save as PDF' });
+          await print.focus();
+          await print.evaluate(async (button) => {
+            await Promise.all(button.getAnimations().map((animation) => animation.finished));
+          });
+          expect(await print.evaluate((el) => document.activeElement === el)).toBe(true);
           if (reducedMotion === 'no-preference') {
             await page.screenshot({ path: `${artifactDir}/${width}-${theme}.png` });
           }
@@ -92,6 +92,16 @@ export async function verifyReportPrint(markup: string) {
           const missing = firstSignal.filter((detail) => !review[0].includes(detail));
           expect.soft(missing, 'First signal must print with its review heading').toEqual([]);
           expect(text).toContain('discount override');
+          const scope = 'Scope · Branch: Main · Staff ID: cashier_1';
+          const documentText = pages.join(' ');
+          const rawKeys = /\b(?:branchId|userId|medicineId|batchId|supplierId|packLevelId)\b/g;
+          const labels = {
+            withHeading: review[0].includes(scope),
+            count: documentText.split(scope).length - 1,
+            rawKeys: documentText.match(rawKeys) ?? [],
+          };
+          const message = 'Anomaly scope must print readable branch and staff labels';
+          expect.soft(labels, message).toEqual({ withHeading: true, count: 2, rawKeys: [] });
           // Verify printable boxes fit the page width as well as surviving vertically.
           expect(
             await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)

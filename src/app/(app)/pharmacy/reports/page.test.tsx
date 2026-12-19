@@ -7,7 +7,8 @@ import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const actor = vi.hoisted(() => ({ id: 'user_1', role: 'ADMIN' }));
-const signalStaff = vi.hoisted(() => ({ userId: 'cashier_1' as string | undefined }));
+type SignalRow = { branchId: string; scope: Record<string, string | undefined> };
+const signalRow = vi.hoisted(() => vi.fn<() => SignalRow>());
 const signalNumbers = vi.hoisted(() => vi.fn<() => Record<string, number>>());
 const reportModules = vi.hoisted(() => ({ enabled: ['pharmacy-reports'] }));
 type WinBackInput = { branchId: string; page: number; projectionMonths?: number };
@@ -145,11 +146,10 @@ vi.mock('@/server/routers/pharmacy-reports', () => ({
       anomalySignals: async () => {
         const cash = {
           id: 'anomaly_1',
-          branchId: 'b1',
+          ...signalRow(),
           kind: 'CASH_VARIANCE',
           status: 'OPEN',
           severity: 'REVIEW',
-          scope: { branchId: 'b1', userId: signalStaff.userId },
           exactNumbers: signalNumbers(),
           explanation:
             'The close count differs from expected cash. Review the close evidence; no posting is created by this signal.',
@@ -167,6 +167,7 @@ vi.mock('@/server/routers/pharmacy-reports', () => ({
           cash,
           {
             ...cash,
+            ...signalRow(),
             id: 'anomaly_2',
             kind: 'DISCOUNT_OVERRIDE',
             explanation: 'Review the discounts on the affected lines.',
@@ -294,7 +295,10 @@ describe('pharmacy report catalog filters', () => {
     reportAccess.can.mockReset().mockResolvedValue(true);
     reportAccess.session = true;
     reportAccess.financial = true;
-    signalStaff.userId = 'cashier_1';
+    signalRow.mockReturnValue({
+      branchId: 'b1',
+      scope: { branchId: 'b1', userId: 'cashier_1' },
+    });
     signalNumbers.mockReturnValue({
       expectedMinor: 10_000,
       countedMinor: 8_000,
@@ -1100,8 +1104,110 @@ describe('pharmacy report catalog filters', () => {
     });
   });
 
+  it('anomaly scope uses each branch name and preserves action and audit IDs', async () => {
+    reportBranches.mockResolvedValueOnce({
+      branches: [
+        { id: 'b1', name: 'Main' },
+        { id: 'b2', name: 'Riverside' },
+      ],
+    });
+    printExample.expanded = true;
+    signalRow.mockReturnValueOnce({
+      branchId: 'b2',
+      scope: { userId: 'cashier_2', branchId: 'b2' },
+    });
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve({}) }));
+
+    for (const [kind, branch, name, staff, signal] of [
+      ['cash variance', 'b2', 'Riverside', 'cashier_2', 'anomaly_1'],
+      ['discount override', 'b1', 'Main', 'cashier_1', 'anomaly_2'],
+    ]) {
+      const article = screen.getByRole('heading', { name: kind }).closest('article')!;
+      const row = within(article);
+      expect(row.getByText(`Scope · Branch: ${name} · Staff ID: ${staff}`)).toBeVisible();
+      expect(row.getByText(`Staff drill-down · ${staff}`)).toBeVisible();
+      expect(row.getByRole('link', { name: 'Open related audit trail' })).toHaveAttribute(
+        'href',
+        `/audit-logs?actorId=${staff}`
+      );
+      for (const label of ['Acknowledgement reason', 'Snooze reason']) {
+        const form = row.getByLabelText(label).closest('form')!;
+        const data = new FormData(form);
+        expect(data.get('branchId')).toBe(branch);
+        expect(data.get('signalId')).toBe(signal);
+      }
+    }
+  });
+
+  it('anomaly scope labels known IDs and preserves unfamiliar details', async () => {
+    signalRow.mockReturnValueOnce({
+      branchId: 'b1',
+      scope: {
+        branchId: 'b1',
+        medicineId: 'med_7',
+        batchId: 'batch_3',
+        supplierId: 'sup1',
+        packLevelId: 'pack_8',
+        futureField: 'recorded value',
+      },
+    });
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
+
+    expect(
+      screen.getByText(
+        'Scope · Branch: Main · Medicine ID: med_7 · Batch ID: batch_3 · ' +
+          'Supplier ID: sup1 · Pack level ID: pack_8 · futureField: recorded value'
+      )
+    ).toBeVisible();
+  });
+
+  it('anomaly scope keeps a long branch name intact', async () => {
+    const name = 'Riverside'.repeat(12);
+    reportBranches.mockResolvedValueOnce({ branches: [{ id: 'b1', name }] });
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
+
+    const scope = screen.getByText(`Scope · Branch: ${name} · Staff ID: cashier_1`);
+    expect(scope).toBeVisible();
+    expect(scope).toHaveClass('wrap-anywhere');
+  });
+
+  it.each([
+    { condition: 'missing', scope: { branchId: 'b1' } },
+    { condition: 'blank', scope: { branchId: 'b1', userId: '   ' } },
+  ])('anomaly scope omits $condition staff', async ({ scope }) => {
+    signalRow.mockReturnValueOnce({ branchId: 'b1', scope });
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
+
+    expect(screen.getByText('Scope · Branch: Main')).toBeVisible();
+  });
+
+  it.each([
+    { condition: 'a mismatched branch', branchId: 'b1', recorded: 'b2', name: 'Main' },
+    { condition: 'a missing branch', branchId: 'b1', recorded: undefined, name: 'Main' },
+    { condition: 'an unknown branch', branchId: 'b9', recorded: 'b9', name: 'Main' },
+    { condition: 'a blank branch name', branchId: 'b1', recorded: 'b1', name: '   ' },
+  ])('anomaly scope marks $condition unavailable', async ({ branchId, recorded, name }) => {
+    reportBranches.mockResolvedValueOnce({
+      branches: [
+        { id: 'b1', name },
+        { id: 'b2', name: 'Riverside' },
+      ],
+    });
+    signalRow.mockReturnValueOnce({
+      branchId,
+      scope: { ...(recorded ? { branchId: recorded } : {}), userId: 'cashier_1' },
+    });
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve({}) }));
+
+    expect(screen.getByText('Scope · Branch unavailable · Staff ID: cashier_1')).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Open related audit trail' })).toHaveAttribute(
+      'href',
+      '/audit-logs?actorId=cashier_1'
+    );
+  });
+
   it('links signals without staff attribution to the supported audit search filter', async () => {
-    signalStaff.userId = undefined;
+    signalRow.mockReturnValueOnce({ branchId: 'b1', scope: { branchId: 'b1', userId: undefined } });
     render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
     expect(screen.getByRole('link', { name: 'Open related audit trail' })).toHaveAttribute(
       'href',

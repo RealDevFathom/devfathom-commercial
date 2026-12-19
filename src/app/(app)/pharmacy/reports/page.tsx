@@ -107,6 +107,32 @@ function scopedDrillThrough(path: string, branch: string | undefined) {
   url.searchParams.set('branch', branch);
   return `${url.pathname}${url.search}`;
 }
+
+const anomalyScopeLabels: Readonly<Record<string, string>> = {
+  userId: 'Staff ID',
+  medicineId: 'Medicine ID',
+  batchId: 'Batch ID',
+  supplierId: 'Supplier ID',
+  packLevelId: 'Pack level ID',
+};
+
+function formatAnomalyScope(
+  scope: Record<string, string>,
+  branchId: string,
+  branchNames: ReadonlyMap<string, string>
+) {
+  // Only name a branch when the recorded scope agrees with the signal and the reader can see it.
+  const branchName = scope.branchId === branchId ? branchNames.get(branchId)?.trim() : undefined;
+  const parts = [branchName ? `Branch: ${branchName}` : 'Branch unavailable'];
+  for (const [key, item] of Object.entries(scope)) {
+    if (key === 'branchId') continue;
+    if (key === 'userId' && (typeof item !== 'string' || !item.trim())) continue;
+    const label = Object.hasOwn(anomalyScopeLabels, key) ? anomalyScopeLabels[key] : key;
+    parts.push(`${label}: ${item}`);
+  }
+  return parts.join(' · ');
+}
+
 function ReportNotice({ title, detail }: { title: string; detail: string }) {
   return (
     <SectionCard title={title}>
@@ -515,6 +541,7 @@ export default async function PharmacyReportsPage({
       staffingError = true;
     }
   }
+  const branchNames = new Map(branchResult.branches.map(({ id, name }) => [id, name]));
   const digestMessage = value(query.digest);
   const anomalyMessage = value(query.anomaly);
   const advisorMessage = value(query.advisor);
@@ -1222,15 +1249,13 @@ export default async function PharmacyReportsPage({
                       >
                         <article>
                           <div className="flex flex-wrap items-start justify-between gap-3">
-                            <div>
+                            <div className="min-w-0">
                               <h3 className="font-semibold text-text-strong">
                                 {signal.kind.replaceAll('_', ' ').toLowerCase()}
                               </h3>
-                              <p className="mt-1 font-mono text-xs text-text-muted">
+                              <p className="mt-1 wrap-anywhere font-mono text-xs text-text-muted">
                                 {screenCopy.reports.scope}{' '}
-                                {Object.entries(scope)
-                                  .map(([key, item]) => `${key}: ${item}`)
-                                  .join(' · ')}
+                                {formatAnomalyScope(scope, signal.branchId, branchNames)}
                               </p>
                             </div>
                             <div className="flex flex-wrap gap-2">
@@ -1270,7 +1295,7 @@ export default async function PharmacyReportsPage({
                               {screenCopy.reports.policy} {signal.policyVersion}
                             </p>
                           </ReportDetails>
-                          <div className="mt-3 flex flex-wrap gap-3 text-xs">
+                          <div className="mt-3 flex flex-wrap gap-3 wrap-anywhere text-xs">
                             {scope.userId ? (
                               <span className="font-mono text-text-body">
                                 {screenCopy.reports.staffDrillDown}
