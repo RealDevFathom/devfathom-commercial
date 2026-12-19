@@ -8,7 +8,10 @@ import { pharmacyReportsRouter } from './pharmacy-reports';
 
 vi.mock('server-only', () => ({}));
 const readArchive = vi.hoisted(() => vi.fn());
-vi.mock('@/lib/pharmacy/imported-trade', () => ({ readImportedTradeWindow: readArchive }));
+vi.mock('@/lib/pharmacy/imported-trade', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/pharmacy/imported-trade')>()),
+  readImportedTradeWindow: readArchive,
+}));
 vi.mock('@/server/audit', () => ({
   annotateAudit: vi.fn(),
   ipFromHeaders: vi.fn(),
