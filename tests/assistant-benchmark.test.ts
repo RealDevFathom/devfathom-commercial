@@ -201,7 +201,7 @@ it('runs each synthetic case through both candidate configurations with identica
       total: 12,
       fallbackRate: 0,
       costPerSuccessUsd: 0,
-      evidenceGaps: { missingAnswererModelId: [], unknownCost: [] },
+      evidenceGaps: { missingAnswererModelId: [], missingIntermediateModelId: [], unknownCost: [] },
     });
   }
 }, 60_000);
@@ -260,7 +260,11 @@ it('charges all measured attempts, counts fallback answers against the candidate
     p95Ms: 800,
     fallbackRate: 1 / 3,
     costPerSuccessUsd: 0.06,
-    evidenceGaps: { missingAnswererModelId: ['read'], unknownCost: [] },
+    evidenceGaps: {
+      missingAnswererModelId: ['read'],
+      missingIntermediateModelId: [],
+      unknownCost: [],
+    },
   });
   expect(summarizeCases([{ ...row, costUsd: null }]).costPerSuccessUsd).toBeNull();
 });
@@ -290,5 +294,32 @@ it('identifies missing answerer IDs and unknown costs by case, including failed 
       missingAnswererModelId: ['unattributed', 'blank'],
       unknownCost: ['failed', 'unpriced'],
     },
+  });
+});
+
+it('reports intermediate gaps once per case separately from the final answerer', () => {
+  const candidate = { provider: 'fixture', modelId: 'candidate' };
+  const blank = { ...candidate, modelId: '  ' };
+  const measureSteps = (id: string, steps: MeasuredCase['steps']): MeasuredCase => ({
+    id,
+    candidate,
+    steps,
+    answerer: steps.at(-1) ?? null,
+    passed: true,
+    elapsedMs: 1,
+    costUsd: 0,
+  });
+  const summary = summarizeCases([
+    measureSteps('complete', [candidate, candidate]),
+    measureSteps('intermediate', [candidate, blank, blank, candidate]),
+    measureSteps('final', [candidate, blank]),
+    measureSteps('both', [blank, candidate, blank]),
+  ]);
+  expect(summary.successes).toBe(1);
+  expect(summary.fallbackRate).toBe(0);
+  expect(summary.evidenceGaps).toEqual({
+    missingAnswererModelId: ['final', 'both'],
+    missingIntermediateModelId: ['intermediate', 'both'],
+    unknownCost: [],
   });
 });

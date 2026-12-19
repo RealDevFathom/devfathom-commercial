@@ -16,6 +16,7 @@ export function summarizeCases(cases: readonly MeasuredCase[]) {
   if (!cases.length) throw new Error('Expected measured cases');
   const hasModelId = (route: Answerer | null) => Boolean(route?.modelId?.trim());
   const missingAnswererModelId: string[] = [];
+  const missingIntermediateModelId: string[] = [];
   const unknownCost: string[] = [];
   let successes = 0;
   let fallbacks = 0;
@@ -29,8 +30,13 @@ export function summarizeCases(cases: readonly MeasuredCase[]) {
         (hasModelId(route) && route.modelId !== row.candidate.modelId)
     );
     if (fallback) fallbacks++;
-    if (!hasModelId(row.answerer)) missingAnswererModelId.push(row.id);
-    else if (row.passed && !fallback && row.steps.every(hasModelId)) successes++;
+    const hasAnswerer = hasModelId(row.answerer);
+    const firstMissing = row.steps.findIndex((step) => !hasModelId(step));
+    // The fixture also records the final answerer as the last step.
+    if (firstMissing !== -1 && (hasAnswerer || firstMissing < row.steps.length - 1))
+      missingIntermediateModelId.push(row.id);
+    if (!hasAnswerer) missingAnswererModelId.push(row.id);
+    else if (row.passed && !fallback && firstMissing === -1) successes++;
 
     if (row.costUsd === null || !Number.isFinite(row.costUsd)) unknownCost.push(row.id);
     else knownCostUsd += row.costUsd;
@@ -43,6 +49,6 @@ export function summarizeCases(cases: readonly MeasuredCase[]) {
     p95Ms: durations[Math.ceil(durations.length * 0.95) - 1],
     fallbackRate: fallbacks / cases.length,
     costPerSuccessUsd: successes && !unknownCost.length ? knownCostUsd / successes : null,
-    evidenceGaps: { missingAnswererModelId, unknownCost },
+    evidenceGaps: { missingAnswererModelId, missingIntermediateModelId, unknownCost },
   };
 }
