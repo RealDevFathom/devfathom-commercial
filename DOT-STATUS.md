@@ -1607,3 +1607,7 @@ B10-25 passed at `f0fe1fbf31fb5c7d8cb92d29aeff52cb7471f3c9` (turn `01a28bd7-eba7
 ### 06:35 PKT, 19 December
 
 [Medicines #2957](https://github.com/RealDevFathom/devfathom-commercial/pull/2957) remains at `246989255835586fc82dce1e9fb5a8768ae749ff`. On this head the author reports a signed-in synthetic receipt designer check rejecting 12 invalid edits with unchanged priority and no saved changes. A newer paired Medicines run reproduced the smaller payload, but all 12 server starts missed the predeclared request timing window; 4.60 s to the first usable link is descriptive only, not a passed speed target. The 284-page build used separate strict types and skipped duplicate Next validation. Keep #1276 open: persisted saves, physical print, representative timing, full checks and independent review remain open. No new campaign dispatch, merge or closure.
+
+### 06:45 PKT, 19 December
+
+[Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) advanced to `0c96f5dd9d42535e733abb511b70c5999f8ad90e`. Known anomaly facts use readable labels and correct units on screen and paper (e.g., PKR −20.00 instead of raw −2000 minor units); unknown values are preserved. Author reports 63 Reports page cases and 16 synthetic A4 PDFs. Fresh production and signed-in checks remain open on this head. The author separately verified two browser cases previously excluded on the earlier combined tree `43259cbe6`, with the Finance test fix now pushed. This does not clear the full combined release gate. No duplicate dispatch, merge or issue closure.
