@@ -1788,3 +1788,7 @@ Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/p
 ### 03:35 PKT — Reports failed-refresh fix pushed
 
 Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) at `5e497795daec3b624d06f6749462e0cda886d99e`. Ordinary reports hide stale figures and disable affected exports after refresh failure, with a retry route. Existing owner completed turn `01a29052-1623-7284-b3ac-dc5bbbf544d2` reporting 71 tests, 32 isolated browser scenarios, and strict TypeScript across the receipt and failed-refresh round; independent review and signed-in checks remain open. Latest existing owner turn `01a2906d-20e4-71cb-b774-5a5927347852` is active. One product push; no campaign dispatch, PR, merge or closure. 45 issues, 55 PRs open.
+
+### 03:45 PKT — Sales stale-response recovery and export evidence
+
+Existing [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) remains at `5e497795daec3b624d06f6749462e0cda886d99e`. Owner turn `01a29079-b807-72ed-b227-0b710f9c05ea` reports all 56 synthetic sales QA checks passed after correcting a dropdown-label harness assertion. A late response for the previous branch reached the cache but did not replace the current branch's displayed amounts, and recovered Excel and PDF kept the current branch and amount. The owner's evidence package includes 14 screenshots, four PDFs and three workbooks. Signed-in permission verification and independent review remain open. No product commit, new task, PR, merge or closure; 45 issues and 55 PRs open.
