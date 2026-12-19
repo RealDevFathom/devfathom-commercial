@@ -1720,3 +1720,7 @@ Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/p
 ### 22:45 PKT — Reports audit evidence
 
 Existing owner reports 71 Reports page and 212 router/anomaly tests at `cdd04dda0b5cb5b5d59d48be6203609532ed169b`, strict incremental TypeScript, and one synthetic PostgreSQL audit entry per acknowledge or snooze with reviewer, branch and signal. No historical records changed. Forty like-for-like screenshot pairs were byte-identical; the separate first-versus-later filter-edge variation disappeared in a caret styling control. This does not clear the earlier Print-focus discrepancy or full visual gate. The same owner is actively verifying signed-in Audit search by branch and the intended local snooze time in `01a28f59-eb04-770f-8d37-732952ecedfe`; no result established yet. No new commit, task, PR, merge or closure. Finance refresh remains private.
+
+### 22:55 PKT — Reports snooze time-zone fix
+
+Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) at `fba873992cb011b22487bc38c2e6506b3feb8cfb`. The existing owner's Reports page and test commit labels the workspace clock and converts the entered minute in the active workspace zone. It rejects skipped local minutes and uses the earlier occurrence for repeated minutes. Prior checks belong to earlier heads; new signed-in and exact-head receipts are not verified. Existing owner still active in `01a28f59-eb04-770f-8d37-732952ecedfe`. One product commit; no new campaign dispatches, PRs, merges or closures; 45 issues and 55 PRs open.
