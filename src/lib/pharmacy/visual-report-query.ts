@@ -53,7 +53,7 @@ type Row = {
 };
 const sql = Prisma.sql;
 
-function saleFacts(chart: ChartId, zone: string) {
+function saleFacts(chart: ChartId, zone: string, branchSuffix: Prisma.Sql) {
   let key = sql`s."businessDate"::text`;
   let label = key;
   let joins = Prisma.empty;
@@ -75,7 +75,7 @@ function saleFacts(chart: ChartId, zone: string) {
   }
   const returns = chart === 'returnRate' || chart === 'returnsDay' || chart === 'purchaseDay';
   return sql`SELECT ${key} AS key, ${label} AS label, l.id AS ref,
-    concat(${receiptLabel}, ' · ',m."productName") AS detail,
+    concat(${receiptLabel}, ' · ',m."productName"${branchSuffix}) AS detail,
     ${returns ? sql`0` : reportSaleLineMinor}::bigint AS amount, ${returns ? reportSaleLineMinor : sql`0`}::bigint AS base, 0 AS excluded
     FROM bounds b JOIN pharmacy_sales s ON s."organizationId"=${org} AND s."branchId"=b.id
       AND s.status='COMPLETED' AND s."businessDate">=b.first AND s."businessDate"<b.stop
@@ -86,10 +86,10 @@ function saleFacts(chart: ChartId, zone: string) {
 
 const org = sql`current_setting('app.current_organization_id',true)`;
 
-function chartFacts(chart: ChartId, zone: string) {
+function chartFacts(chart: ChartId, zone: string, branchSuffix: Prisma.Sql) {
   if (chart === 'salesPayment')
     return sql`SELECT t.type::text AS key, initcap(replace(t.type::text,'_',' ')) AS label,
-    t.id AS ref,concat('Payment · ',${receiptLabel}) AS detail,t."amountMinor"::bigint AS amount,0::bigint AS base,0 AS excluded
+    t.id AS ref,concat('Payment · ',${receiptLabel}${branchSuffix}) AS detail,t."amountMinor"::bigint AS amount,0::bigint AS base,0 AS excluded
     FROM bounds b JOIN pharmacy_tenders t ON t."organizationId"=${org} AND t."branchId"=b.id
     AND t."businessDate">=b.first AND t."businessDate"<b.stop
     LEFT JOIN pharmacy_sales s ON s."organizationId"=t."organizationId" AND s."branchId"=t."branchId" AND s.id=t."saleId"`;
@@ -109,9 +109,11 @@ function chartFacts(chart: ChartId, zone: string) {
       r."amountMinor"::bigint AS amount,0::bigint AS base,0 AS excluded
       FROM bounds b JOIN pharmacy_refunds r ON r."organizationId"=${org} AND r."branchId"=b.id
       AND r."businessDate">=b.first AND r."businessDate"<b.stop`;
-    return chart === 'returnReason' ? refunds : sql`${refunds} UNION ALL ${saleFacts(chart, zone)}`;
+    return chart === 'returnReason'
+      ? refunds
+      : sql`${refunds} UNION ALL ${saleFacts(chart, zone, branchSuffix)}`;
   }
-  return saleFacts(chart, zone);
+  return saleFacts(chart, zone, branchSuffix);
 }
 
 export async function readVisualChart(
@@ -172,6 +174,13 @@ export async function readVisualChart(
     );
     for (const d of days) d.day = shiftPharmacyDay(d.day, offsets.get(d.id)!);
   }
+  const showBranch =
+    drill &&
+    windows.length > 1 &&
+    (profit ||
+      REPORT_CHARTS.Sales.some((id) => id === chart) ||
+      ['purchaseDay', 'returnsDay', 'returnRate'].includes(chart));
+  const branchSuffix = showBranch ? sql`, b.receipt_suffix` : Prisma.empty;
   let coverage: ReportPeriod | null = null;
   async function selectFacts() {
     if (profit) return profitFacts(chart, windows, branches, zone, input.bucket !== undefined);
@@ -186,7 +195,7 @@ export async function readVisualChart(
         days
       );
     if (chart === 'purchaseDay')
-      return sql`${purchaseFacts(chart)} UNION ALL SELECT sales.*,NULL::text AS currency FROM (${saleFacts(chart, zone)}) sales`;
+      return sql`${purchaseFacts(chart)} UNION ALL SELECT sales.*,NULL::text AS currency FROM (${saleFacts(chart, zone, branchSuffix)}) sales`;
     if (chart === 'purchaseSupplier' || chart === 'supplierReturn') return purchaseFacts(chart);
     if (REPORT_CHARTS['Imported history'].some((id) => id === chart)) {
       if (!organizationId) throw new RangeError('Choose an authorized workspace.');
@@ -202,7 +211,7 @@ export async function readVisualChart(
         ${rate ? sql`"refundsMinor"` : sql`"salesMinor"`} AS amount,${rate ? sql`"salesMinor"` : sql`"refundsMinor"`} AS base,0 AS excluded
         FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS d(date text,"salesMinor" bigint,"refundsMinor" bigint)`;
     }
-    return chartFacts(chart, zone);
+    return chartFacts(chart, zone, branchSuffix);
   }
   const facts = await selectFacts();
   const groups = drill ? sql`ref,detail` : sql`key,label`;
@@ -239,9 +248,14 @@ export async function readVisualChart(
         ${w.start_at}::timestamp, ${w.stop_at}::timestamp)`
     )
   );
-  const data = await db.$queryRaw<Row[]>(sql`WITH bounds(id, first, stop, start_at, stop_at) AS (
-    VALUES ${bounds}
-  ), days AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(days)}::jsonb)
+  // Only enrich receipt details for branches already in the permitted windows.
+  const scopedBounds = showBranch
+    ? sql`bounds AS (SELECT w.*, ' · ' || br.name || ' (' || br.code || ')' AS receipt_suffix
+        FROM (VALUES ${bounds}) w(id, first, stop, start_at, stop_at)
+        LEFT JOIN pharmacy_branches br ON br."organizationId"=${org} AND br.id=w.id)`
+    : sql`bounds(id, first, stop, start_at, stop_at) AS (VALUES ${bounds})`;
+  const data = await db.$queryRaw<Row[]>(sql`WITH ${scopedBounds},
+    days AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(days)}::jsonb)
     AS d(id text,day text,start_at timestamp,stop_at timestamp)), facts AS (${facts}), grouped AS (${grouped}) ${result}`);
   if (Number(data[0]?.size) > STOCK_LINE_LIMIT)
     throw new RangeError('Too many stock postings. Choose one branch or an earlier date.');

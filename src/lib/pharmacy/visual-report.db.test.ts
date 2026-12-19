@@ -197,6 +197,68 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
       }
     });
   });
+  it('distinguishes matching receipts across reporting branches', async () => {
+    await scoped.withTenantDb(org, async (db) => {
+      const north = { id: org + '_north', name: 'North', code: 'NOR' };
+      const south = { id: org + '_south', name: 'South', code: 'SOU' };
+      const west = { id: org + '_west', name: 'West', code: 'WES' };
+      for (const site of [north, south, west]) {
+        await db.pharmacyBranch.create({
+          data: { ...site, addressLine: 'Test', city: 'Lahore', provinceCode: 'PB' },
+        });
+        await seedVisualReport(db, site.id, site.id, day, {
+          receiptNumber: site === west ? null : 1048,
+          includeUnposted: false,
+        });
+      }
+      const scope = [{ id: north.id }, { id: south.id }];
+      const buckets = {
+        salesDay: day,
+        salesHour: '17:00',
+        salesWeekday: '2',
+        salesCategory: 'Pharmaceutical',
+        salesPayment: 'CARD',
+        profitDay: day,
+      };
+      async function details(chart: keyof typeof buckets, selected = scope) {
+        const report = await readVisualChart(db, selected, 'Asia/Karachi', {
+          chart,
+          preset: 'custom',
+          custom,
+          bucket: buckets[chart],
+        });
+        return report.rows.map(({ label, amount }) => [label, amount]).sort();
+      }
+      const sales = [
+        ['Receipt 1048 · Sample tablets · North (NOR)', 900],
+        ['Receipt 1048 · Sample tablets · South (SOU)', 900],
+      ];
+      expect(await details('salesDay')).toEqual(sales);
+      expect(await details('salesHour')).toEqual(sales);
+      expect(await details('salesWeekday')).toEqual(sales);
+      expect(await details('salesCategory')).toEqual(sales);
+      expect(await details('salesDay', [...scope, { id: west.id }])).toEqual([
+        ...sales,
+        ['Receipt number unavailable · Sample tablets · West (WES)', 900],
+      ]);
+      expect(await details('salesPayment')).toEqual([
+        ['Payment · Receipt 1048 · North (NOR)', 900],
+        ['Payment · Receipt 1048 · South (SOU)', 900],
+      ]);
+      expect(await details('profitDay')).toEqual([
+        ['Sample tablets · Return · Receipt 1048 · North (NOR)', -40],
+        ['Sample tablets · Return · Receipt 1048 · South (SOU)', -40],
+        ['Sample tablets · Sale · Receipt 1048 · North (NOR)', 400],
+        ['Sample tablets · Sale · Receipt 1048 · South (SOU)', 400],
+      ]);
+      expect(await details('salesDay', [{ id: north.id }])).toEqual([
+        ['Receipt 1048 · Sample tablets', 900],
+      ]);
+      expect(await details('salesPayment', [{ id: org + '_other' }])).toEqual([
+        ['Payment · Receipt number unavailable', 900],
+      ]);
+    });
+  });
   it('returns only the ten ranked medicines, with opposite margin rankings and full-period exclusions', async () => {
     await scoped.withTenantDb(org, async (db) => {
       const id = org + '_ranks';
