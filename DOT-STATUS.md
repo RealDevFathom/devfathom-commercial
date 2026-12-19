@@ -1623,3 +1623,7 @@ Existing [Medicines #2957](https://github.com/RealDevFathom/devfathom-commercial
 ### 07:35 PKT, 19 December
 
 [Medicines #2957](https://github.com/RealDevFathom/devfathom-commercial/pull/2957) owner added a disposable Next preload-setting comparison on unchanged `246989255835586fc82dce1e9fb5a8768ae749ff`. The first hydrated link appeared earlier in all four pairs (median 4.62→2.61 s), but every start missed the preset timing condition and the link was below the fold. No accepted user-visible speedup or configuration change. Keep default and #1276 open; do not duplicate current owner’s work. No new claims or release state changes.
+
+### 07:55 PKT, 19 December
+
+[Medicines #2957](https://github.com/RealDevFathom/devfathom-commercial/pull/2957) owner added a separate-build comparison of visible controls on unchanged `246989255835586fc82dce1e9fb5a8768ae749ff`. 24 synthetic visits matched expected behavior; with startup preload off, the first Medicines guide was earlier in 4/4 pairs at 1440×1080, Reports was earlier in only 1/4, and Counter in 3/4. All 8 Node startup events missed the predeclared timing window; Reports and Counter used primed processes, and no develop comparison ran. Default unchanged; #1276 stays open. No new campaign claims, merges or closures.
