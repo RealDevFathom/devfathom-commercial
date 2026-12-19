@@ -1772,3 +1772,7 @@ Existing owner turn `01a29012-ef5a-7277-997f-2605c676f6ac` reports the private F
 ### 02:25 PKT — Private mobile reporting table patch verified
 
 Existing Reports owner turn `01a29020-437c-74f7-9a9f-c4cc38c1efce` produced a private patch for the existing [#2956 Charts owner](https://github.com/RealDevFathom/devfathom-commercial/pull/2956): mobile heading spacing and clipped keyboard focus for long amounts. Owner reports 32 browser scenarios, 22 component tests, strict TypeScript over 9,019 inputs, lint and formatting passed; simulated Counter merges preserved tap handling. Not pushed, signed-in QA and physical-device checks remain. The same Reports owner is checking long cashier headings separately in `01a2902c-7c1c-76c5-a8fe-8a7062fda45b`. No campaign dispatch, product pushes, PRs, merges or closures; 45 issues and 55 PRs open.
+
+### 02:35 PKT — Reports long cashier headings fix pushed
+
+Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) at `94b5e37ffc7ce20b7e68d89db658a08604bf0d06`: existing owner fixed long cashier headings overflowing on mobile. Owner reports 46 component tests and strict TypeScript passed, all 32 browser layouts fit horizontally, and one font-measurement assertion remains flagged. No approving review, signed-in QA pass or GitHub check result verified for the new head. Latest owner turn `01a2903a-baa3-70de-96f6-896a13d6ec0e` active. One product push, no new campaign task, PR, merge or closure. GitHub: 45 issues, 55 PRs open.
