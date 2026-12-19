@@ -1,6 +1,6 @@
 # Dot · DevFathom work tracker
 
-> **STOPPED on 19 December 2026 at Saad’s direction.** No new work, dispatches, merges, or scheduled reporting until explicit restart. See [safe-stop handoff](#devfathom-safe-stop-handoff--19-december-2026) below. Earlier register entries are retained as evidence, not authorization to resume.
+> **RESUMED on 19 December 2026 at Saad’s direction.** Prior handoff is retained below. Only existing ownership and separately recorded new claims authorize work.
 
 [Repository](https://github.com/RealDevFathom/devfathom-commercial) · [Live file after initialization](https://github.com/RealDevFathom/devfathom-commercial/blob/coordination/dot-status/DOT-STATUS.md) · [History](https://github.com/RealDevFathom/devfathom-commercial/commits/coordination/dot-status/DOT-STATUS.md) · [Claims](#claims-and-runs) · [Checks](#test-log) · [Changes](#change-ledger)
 
@@ -27,6 +27,8 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 
 | ID | Scope | Status | Effort | Owner | Cloud task | Progress / next action | Tested SHA | Landed SHA | Evidence | Updated PKT |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [B25-04](#b25-04) | Offline benchmark intermediate attribution | CLAIMED | medium | Existing B25-01 author | [Cloud task](https://chatgpt.com/c/6b248ca3-2654-83ee-9943-9db55779b059) | Reconcile the reviewer’s distinct blank intermediate answerer gap, only on #2939. No paid work. | `d33dd19e5f7a1cc9c0628ed9ff7d6dce7010957f` | — | B25-02 receipt | 2026-12-19 |
+| [B10-26](#b10-26) | Reports anomaly-print independent delta review | CLAIMED | high | Independent reviewer | — | Source-only review of the latest #2955 print change, separate from the author’s browser verification. No product edits or repeated tests. | `9d6c431850bfb085339405848b46764104d0c3a5` | — | #2955 | 2026-12-19 |
 | [A01](#a01) | Typecheck cost | DONE | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b2273af-f8d4-83ee-9332-3c2672f95085) | Experiment complete; reject patch. #2242 remains open. Next candidate: isolate compiler-input growth since the last passing budget, as a separate bounded claim. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` baseline; candidate tree `36c74c7ae84be1a39e7950800d9e1b3bdd5b08f6` | — | [Measurement receipt](https://chatgpt.com/c/6b2273af-f8d4-83ee-9332-3c2672f95085) | 2026-12-16T16:52:53+05:00 |
 | [A02](#a02) | Medicines timing | DONE | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b2273af-b080-83ee-bd31-eff06319608b) | Measurement complete: 12 fewer table reads, no repeatable browser speedup; #1276 stays open. | `e3b447729093069e28222afeef83c73921e1256a` → `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | [Measurement receipt](https://chatgpt.com/c/6b2273af-b080-83ee-bd31-eff06319608b) | 2026-12-16T16:54:58+05:00 |
 | [A03](#a03) | Actions upgrades | BLOCKED | high | Repository owner for non-deploy QA path | [Cloud task](https://chatgpt.com/c/6b248c36-7538-83ee-99eb-d09d8a4d3063) | #2935: 59 isolated contract checks passed, but exact runner pin verification and separate AWS OIDC authorization missing. | `4bc6787cf2c441d8135a6cce959224c8034c0918` (isolated) | — | [Receipt](https://chatgpt.com/c/6b248c36-7538-83ee-99eb-d09d8a4d3063) | 2026-12-18T06:34:39+05:00 |
@@ -1675,3 +1677,11 @@ PRs 2392, 2935 and 2954–2958 are not campaign drafts. Preserve their owners; t
 1. **Clear the shared gate once.** Standard Next build still hits the 8 GiB TypeScript heap on identified exact candidates; isolated diagnostics and 12 GiB comparison runs are not a waiver. Static QA-12 rejects the historical restaurant migration missing literal transaction markers; do not edit deployed history. Baseline formatting includes 218 existing failures and two stale deleted paths. The narrow workflow fix for deleted paths is awaiting permission; it does not fix the remaining formatting baseline. Verify hosted checks where required.
 2. **Reuse proof, then release serially.** Reconcile current base, head, existing tasks and file ownership first. Independently review exact deltas; run required checks at that candidate. Finance/Reports have shared paths; the mock-only fix cleared the focused failure, not the combined production gate. Do not land an unmounted helper as a finished user feature or close the related issue based on partial evidence.
 3. **Do not release held scopes.** Counter C01 and Warehouse B06 retain ownership. Wallet public-logo inventory classification awaits decision; no access change. Campaign audiences/budget and live messaging stay held. No storefront activation, DNS, live checkout, production deployment, hardware claims, or paid benchmark run; no Cloud transfer of the real Abuzar source. Preserve pending clinical, provider, and hardware approvals and existing closed/unmerged decisions. See the register for the individual holds.
+
+### B25-04
+
+Resumed after Saad’s instruction. Exclusive same-branch offline report/test lock; prior author terminal; no earlier claim for the reviewer-reported intermediate attribution gap. Astra/medium, exact #2939 `d33dd19e5f7a1cc9c0628ed9ff7d6dce7010957f`. No benchmark spending, provider calls, workflow changes or merges.
+
+### B10-26
+
+Astra/high, independent source-only review of the latest anomaly print delta on exact #2955 `9d6c431850bfb085339405848b46764104d0c3a5`, no product writer; keep signed-in and implementation with existing owner. No matching review found in register or discussion. Reuse existing check results; do not rerun unchanged tests.
