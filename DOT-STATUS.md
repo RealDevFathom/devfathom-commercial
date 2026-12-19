@@ -1712,3 +1712,7 @@ The existing Reports owner reported a private refresh patch for [Finance #2952](
 ### 22:15 PKT — Reports blank staff ID handling
 
 Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) remains draft at `f941ddd70d11cf60fc31284eafc1632d357775b4`. The new commit touches the Reports page and its tests: blank staff IDs no longer create an empty drilldown; the audit link can search by signal, and nonblank IDs are preserved. Checks listed in the draft are for earlier heads; no new exact-head receipt verified. The existing Reports turn `01a28f33-4724-715d-af32-d85d05713bc4` remains active. No new campaign task, PR, merge or closure. GitHub: 45 open issues and 55 open PRs.
+
+### 22:35 PKT — Reports anomaly audit target
+
+Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) and its branch at `cdd04dda0b5cb5b5d59d48be6203609532ed169b`. Its existing owner commit records the returned signal as the audit target of successful acknowledgement and snooze decisions, keeping the reviewer, branch and response. Existing owner turn `01a28f59-eb04-770f-8d37-732952ecedfe` is preparing a signed-in synthetic two-branch Audit fixture. This is not yet a branch-isolation or exact-head check pass. No duplicate task, new PR, merge or closure. 45 issues and 55 PRs open.
