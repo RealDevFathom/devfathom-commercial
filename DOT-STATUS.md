@@ -155,6 +155,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B24-04](#b24-04) | Wallet logo route inventory compliance | BLOCKED | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b24a460-ae58-83ee-ac55-7ea7ff49106b) | Needs owner decision on exact already-public logo classification; no route-only remedy. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | Turn `01a28722-2de2-7031-874f-94aed19c448e` | 2026-12-18T08:11:00+05:00 |
 
 | [B10-23](#b10-23) | Finance exact-head standard build | BLOCKED | high | Dot | [Cloud task](https://chatgpt.com/c/6b24ae1f-b3d4-83e8-8875-6c54c1b7a06c) | #2952 frozen install and compile passed; Next TypeScript heap exhaustion at standard 8 GiB. | `60d7da76e4d2d0b839ed2f15600770174d79ccc6` | — | Turn `01a28748-3b13-7777-861c-fb2ac51920ce` | 2026-12-18T08:52:30+05:00 |
+| [B10-24](#b10-24) | Finance test mock compatibility with Reports | DISPATCHING | medium | Existing B10-01 author | [Cloud task](https://chatgpt.com/c/6b2497c8-b004-83ec-8baa-83e050fe5067) | #2952 only, one test file. #2955 combined fixture exposed a whole-module mock that hides the archive selector. | `60d7da76e4d2d0b839ed2f15600770174d79ccc6` | — | Pending acceptance | 2026-12-19T06:05:00+05:00 |
 
 | [A01-02](#a01-02) | Generated-route type input comparison | DONE | xhigh (requested) | Existing typecheck owner | [Cloud task](https://chatgpt.com/c/6b248c36-6ee8-83e8-8803-540de2d04051) | Both standalone Next-style 8 GiB checks passed; production build cause still unknown. | `60d7da76e4d2d0b839ed2f15600770174d79ccc6` | — | Turn `01a287e7-59e2-75c1-8481-003927b25578` | 2026-12-18T11:47:00+05:00 |
 
@@ -1589,3 +1590,7 @@ Existing draft [#2958](https://github.com/RealDevFathom/devfathom-commercial/pul
 ### 05:55 PKT, 19 December
 
 [Win-back preview #2958](https://github.com/RealDevFathom/devfathom-commercial/pull/2958) remains at `77a4ce50772198210a771e157829a4fc9c6c135a`. Author added signed-in synthetic Chromium/PostgreSQL proof: page 100,001 and an unsafe integer returned to page one, page 100,000 remained accepted, and the 51 eligible fixture customers paged 50/1 with branch, dates and projection unchanged. No campaign, message, queue or dispatch records were written. Repository-wide checks and independent review remain open. Keep #750 open, no duplicate campaign dispatch, merge or closure.
+
+### B10-24
+
+Reserve the existing author for one test-only compatibility edit in `src/server/routers/pharmacy-reports.finance-totals.test.ts` on #2952. [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) reports one failure in the four-draft scratch combination (752 passed) and 19 Finance passes after preserving unmocked archive exports. No production or assertion edits, product branch merges, deployment, publication of synthetic records, or change to release gates. Do not assign a second worker.
