@@ -334,7 +334,7 @@ function ChartPanel({
           />
         )}
         {main && chart === 'salesDay' && (
-          <div className="mb-6 grid gap-4 sm:grid-cols-2">
+          <div className="mt-4 mb-6 grid gap-4 sm:grid-cols-2">
             <PaymentStat key="payments" filters={filters} compare={compare} currency={currency} />
           </div>
         )}

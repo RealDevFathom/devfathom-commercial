@@ -120,13 +120,21 @@ export function VisualReportTable({
         <div className="flex flex-wrap gap-2 print:hidden">
           <Button
             variant="outline"
+            size="touch"
+            className="lg:pointer-fine:h-8"
             aria-describedby={describedBy}
             disabled={!canExport || exporting}
             onClick={excel}
           >
             {exporting ? 'Preparing workbook…' : 'Export to Excel'}
           </Button>
-          <Button variant="outline" disabled={!canPrint} onClick={() => window.print()}>
+          <Button
+            variant="outline"
+            size="touch"
+            className="lg:pointer-fine:h-8"
+            disabled={!canPrint}
+            onClick={() => window.print()}
+          >
             Print / Save as PDF
           </Button>
         </div>
@@ -143,7 +151,8 @@ export function VisualReportTable({
           {showToggle && (
             <Button
               variant="outline"
-              className="print:hidden"
+              size="touch"
+              className="lg:pointer-fine:h-8 print:hidden"
               aria-expanded={showAll}
               onClick={() => setShowAll(!showAll)}
             >
@@ -161,6 +170,7 @@ export function VisualReportTable({
         Search figures
         <Input
           type="search"
+          className="h-11 lg:pointer-fine:h-8"
           aria-describedby={describedBy}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
@@ -191,7 +201,12 @@ export function VisualReportTable({
                 className={key === 'value' ? 'text-right' : ''}
                 aria-sort={key === sort ? (asc ? 'ascending' : 'descending') : 'none'}
               >
-                <Button variant="ghost" className="print:hidden" onClick={() => sortBy(key)}>
+                <Button
+                  variant="ghost"
+                  size="touch"
+                  className="my-2 lg:pointer-fine:h-8 print:hidden"
+                  onClick={() => sortBy(key)}
+                >
                   {key === 'label' ? 'Group' : 'Value'} {sort === key ? (asc ? '↑' : '↓') : ''}
                 </Button>
                 <span className="hidden print:inline">{key === 'label' ? 'Group' : 'Value'}</span>
@@ -204,7 +219,12 @@ export function VisualReportTable({
           {visible.map((row) => (
             <TableRow key={row.key}>
               <TableCell>
-                <Button variant="ghost" className="print:hidden" onClick={() => select(row)}>
+                <Button
+                  variant="ghost"
+                  size="touch"
+                  className="min-w-11 lg:pointer-fine:h-8 lg:pointer-fine:min-w-0 print:hidden"
+                  onClick={() => select(row)}
+                >
                   {row.label}
                 </Button>
                 <span className="hidden print:inline">{row.label}</span>
