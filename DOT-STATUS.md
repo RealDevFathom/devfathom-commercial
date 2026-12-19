@@ -1585,3 +1585,7 @@ Existing draft [#2957](https://github.com/RealDevFathom/devfathom-commercial/pul
 ### 05:35 PKT, 19 December
 
 Existing draft [#2958](https://github.com/RealDevFathom/devfathom-commercial/pull/2958) at `77a4ce50772198210a771e157829a4fc9c6c135a` covers read-only win-back preview links for [#750](https://github.com/RealDevFathom/devfathom-commercial/issues/750). Oversized page numbers fall back to page one; page 100,000, branch, period and permissions are unchanged. Author reports 73 tests, including two offline browser checks, and 15 selected checks with #2952. Signed-in navigation, full checks and independent review remain pending. Campaign delivery remains with #2946; no provider calls or messages, no duplicate dispatch, merge or closure. Keep #750 open.
+
+### 05:55 PKT, 19 December
+
+[Win-back preview #2958](https://github.com/RealDevFathom/devfathom-commercial/pull/2958) remains at `77a4ce50772198210a771e157829a4fc9c6c135a`. Author added signed-in synthetic Chromium/PostgreSQL proof: page 100,001 and an unsafe integer returned to page one, page 100,000 remained accepted, and the 51 eligible fixture customers paged 50/1 with branch, dates and projection unchanged. No campaign, message, queue or dispatch records were written. Repository-wide checks and independent review remain open. Keep #750 open, no duplicate campaign dispatch, merge or closure.
