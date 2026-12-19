@@ -1581,3 +1581,7 @@ Existing draft [#2957](https://github.com/RealDevFathom/devfathom-commercial/pul
 ### 05:15 PKT, 19 December
 
 [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) advanced to `f152d79a2875a9d3ddb452158d74028eb0f26e26`. Operational navigation remains available on screen but is omitted in print. The author reports 44 focused passing tests and signed-in synthetic A4 PDF checks: the ten-row and one-row reports preserved branch, dates and row counts, and had no navigation link. Build produced 284 pages with duplicate Next typecheck skipped. Physical printer margins, full checks and independent review remain unverified. Keep #2399 open. No campaign dispatch, merge or issue closure.
+
+### 05:35 PKT, 19 December
+
+Existing draft [#2958](https://github.com/RealDevFathom/devfathom-commercial/pull/2958) at `77a4ce50772198210a771e157829a4fc9c6c135a` covers read-only win-back preview links for [#750](https://github.com/RealDevFathom/devfathom-commercial/issues/750). Oversized page numbers fall back to page one; page 100,000, branch, period and permissions are unchanged. Author reports 73 tests, including two offline browser checks, and 15 selected checks with #2952. Signed-in navigation, full checks and independent review remain pending. Campaign delivery remains with #2946; no provider calls or messages, no duplicate dispatch, merge or closure. Keep #750 open.
