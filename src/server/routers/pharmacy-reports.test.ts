@@ -31,6 +31,8 @@ const mocks = vi.hoisted(() => ({
   stockDashboard: vi.fn(),
   stockDigest: vi.fn(),
   anomalyRead: vi.fn(),
+  anomalyAcknowledge: vi.fn(),
+  anomalySnooze: vi.fn(),
   expiryRead: vi.fn(),
   packRead: vi.fn(),
   returnsRead: vi.fn(),
@@ -95,8 +97,8 @@ vi.mock('@/lib/pharmacy/stock-signals-operations', () => ({
 vi.mock('@/lib/pharmacy/anomaly-signals-operations', () => ({
   readPharmacyAnomalySignals: mocks.anomalyRead,
   refreshPharmacyAnomalySignals: mocks.refresh,
-  acknowledgePharmacyAnomalySignal: vi.fn(),
-  snoozePharmacyAnomalySignal: vi.fn(),
+  acknowledgePharmacyAnomalySignal: mocks.anomalyAcknowledge,
+  snoozePharmacyAnomalySignal: mocks.anomalySnooze,
 }));
 vi.mock('@/lib/pharmacy/pack-authentication-operations', () => ({
   readPackAuthenticationFlags: mocks.packRead,
@@ -945,6 +947,59 @@ describe('pharmacy owner digest capability boundary', () => {
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(mocks.branchFindMany).not.toHaveBeenCalled();
   });
+
+  for (const operation of ['acknowledge', 'snooze'] as const) {
+    const service = operation === 'acknowledge' ? mocks.anomalyAcknowledge : mocks.anomalySnooze;
+    const input = { branchId: 'branch_1', signalId: 'sig_requested', reason: 'Reviewed' };
+    const snoozedUntil = '2026-09-05T12:00:00+05:00';
+    const decide = (ctx = context()) => {
+      mocks.can.mockResolvedValue(true);
+      mocks.branchFindMany.mockResolvedValue([{ id: 'branch_1', name: 'Main' }]);
+      const api = pharmacyReportsRouter.createCaller(ctx);
+      return operation === 'acknowledge'
+        ? api.acknowledgeAnomaly(input)
+        : api.snoozeAnomaly({ ...input, snoozedUntil });
+    };
+
+    it(`anomaly audit target uses the saved ID for ${operation}`, async () => {
+      const ctx = context();
+      const updated = {
+        id: 'sig_saved',
+        status: operation === 'acknowledge' ? 'ACKNOWLEDGED' : 'SNOOZED',
+      };
+      service.mockResolvedValueOnce(updated);
+
+      await expect(decide(ctx)).resolves.toBe(updated);
+      expect(service).toHaveBeenCalledExactlyOnceWith(ctx.db, {
+        ...input,
+        actorId: 'user_admin',
+        ...(operation === 'snooze' ? { snoozedUntil: new Date(snoozedUntil) } : {}),
+      });
+      expect(mocks.annotateAudit).toHaveBeenCalledTimes(1);
+      expect(mocks.annotateAudit).toHaveBeenCalledWith(ctx, {
+        targetType: 'PharmacyAnomalySignal',
+        targetId: updated.id,
+      });
+    });
+
+    it(`anomaly audit target stays unset when ${operation} fails`, async () => {
+      service.mockRejectedValueOnce(new Error('Anomaly update failed'));
+      await expect(decide()).rejects.toThrow('Anomaly update failed');
+      expect(service).toHaveBeenCalledTimes(1);
+      expect(mocks.annotateAudit).not.toHaveBeenCalled();
+    });
+
+    it(`anomaly audit target stays unset when ${operation} is outside branch scope`, async () => {
+      reachOnly('branch_2');
+      await expect(decide()).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Branch is outside your report scope.',
+      });
+      expect(mocks.anomalyAcknowledge).not.toHaveBeenCalled();
+      expect(mocks.anomalySnooze).not.toHaveBeenCalled();
+      expect(mocks.annotateAudit).not.toHaveBeenCalled();
+    });
+  }
 
   it('denies expiry advice and proposal without reports:financial before tenant data access', async () => {
     mocks.can.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
