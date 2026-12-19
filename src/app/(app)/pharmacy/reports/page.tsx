@@ -1185,6 +1185,7 @@ export default async function PharmacyReportsPage({
           )}
           {anomalies ? (
             <SectionCard
+              className="print:[&>:has(~ol)]:break-after-avoid print:[&>:has(~ol)]:break-inside-avoid"
               eyebrow={screenCopy.reports.reviewOnly}
               title={screenCopy.reports.anomalyReviewSignals}
               titleLevel={2}
@@ -1215,7 +1216,10 @@ export default async function PharmacyReportsPage({
                     const exactNumbers = signal.exactNumbers as Record<string, number>;
                     const unusable = signal.status === 'STALE';
                     return (
-                      <li className="py-5" key={signal.id}>
+                      <li
+                        className="py-5 print:first:break-before-avoid print:first:break-inside-avoid"
+                        key={signal.id}
+                      >
                         <article>
                           <div className="flex flex-wrap items-start justify-between gap-3">
                             <div>

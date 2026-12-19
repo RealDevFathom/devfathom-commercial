@@ -40,6 +40,7 @@ const winBackPreview = vi.fn(async (input: WinBackInput) => ({
   ],
 }));
 const reportBranches = vi.fn(async () => ({ branches: [{ id: 'b1', name: 'Main' }] }));
+const printExample = vi.hoisted(() => ({ expanded: false }));
 const expiryError = vi.hoisted(() => ({ value: null as Error | null }));
 const expiryEmpty = vi.hoisted(() => ({ value: false }));
 const suppliers = vi.hoisted(() => vi.fn());
@@ -141,8 +142,8 @@ vi.mock('@/server/routers/pharmacy-reports', () => ({
       suppliers,
       staffingSuggestions,
       commandCentre,
-      anomalySignals: async () => [
-        {
+      anomalySignals: async () => {
+        const cash = {
           id: 'anomaly_1',
           branchId: 'b1',
           kind: 'CASH_VARIANCE',
@@ -160,12 +161,31 @@ vi.mock('@/server/routers/pharmacy-reports', () => ({
           estimateWindow: null,
           estimateExclusions: null,
           estimateConfidence: null,
-        },
-      ],
+        };
+        if (!printExample.expanded) return [cash];
+        return [
+          cash,
+          {
+            ...cash,
+            id: 'anomaly_2',
+            kind: 'DISCOUNT_OVERRIDE',
+            explanation: 'Review the discounts on the affected lines.',
+            exactNumbers: {
+              grossMinor: 100_000,
+              affectedLines: 4,
+              discountMinor: 12_340,
+              thresholdLines: 3,
+              discountRateBps: 1234,
+              thresholdRateBps: 1000,
+              approvedOverrideLines: 1,
+            },
+          },
+        ];
+      },
       expiryAdvice: async () => {
         if (expiryError.value) throw expiryError.value;
         if (expiryEmpty.value) return [];
-        return [
+        const lots = [
           {
             lotId: 'lot-1',
             branchId: 'b1',
@@ -190,6 +210,19 @@ vi.mock('@/server/routers/pharmacy-reports', () => ({
             proposalAllowed: true,
             explanation: 'Observed 10 units over 30 days; projected clear after expiry.',
           },
+        ];
+        if (!printExample.expanded) return lots;
+        const lot = lots[0];
+        const note =
+          'Projected sales before expiry leave stock on hand. Check the supplier return window before sending the draft proposal for review.';
+        return [
+          lot,
+          ...[note, note, note, lot.explanation].map((explanation, index) => ({
+            ...lot,
+            lotId: `lot-${index + 2}`,
+            batchNumber: `B-${index + 2}`,
+            explanation,
+          })),
         ];
       },
       proposeExpiryReturn: async () => ({}),
@@ -272,6 +305,7 @@ describe('pharmacy report catalog filters', () => {
     commandCentre.mockClear();
     expiryError.value = null;
     expiryEmpty.value = false;
+    printExample.expanded = false;
     suppliers.mockResolvedValue([{ id: 'sup1', name: 'Acme Distribution' }]);
     extraCatalog.reports = [];
     extraCatalog.metrics = [];
@@ -512,6 +546,8 @@ describe('pharmacy report catalog filters', () => {
   it.skipIf(pdfToolsMissing)(
     'DEV-61 preserves off-screen report sections in Chromium A4 PDFs across the Studio matrix',
     async () => {
+      // Fill the preceding expiry section so the review heading approaches an A4 page break.
+      printExample.expanded = true;
       const { verifyReportPrint } =
         await import('../../../../../tests/helpers/pharmacy-report-print');
       const { container } = render(

@@ -77,7 +77,21 @@ export async function verifyReportPrint(markup: string) {
           expect(text).toContain('No digests captured yet.');
           expect(text).not.toContain('Synthetic workspace navigation');
           expect(text).not.toContain('Print / Save as PDF');
-          expect(text.split('\f').filter((part) => part.trim()).length).toBeGreaterThan(1);
+          const pages = text.split('\f').map((part) => part.replace(/\s+/g, ' ').trim());
+          expect(pages.filter(Boolean).length).toBeGreaterThan(1);
+          const review = pages.filter((part) => part.includes('Anomaly review signals'));
+          expect(review).toHaveLength(1);
+          const firstSignal = [
+            'A human opens and reviews the source records.',
+            'cash variance',
+            'The close count differs from expected cash.',
+            'Expected cash: PKR 100.00',
+            'Counted cash: PKR 80.00',
+            'Cash difference: PKR -20.00',
+          ];
+          const missing = firstSignal.filter((detail) => !review[0].includes(detail));
+          expect.soft(missing, 'First signal must print with its review heading').toEqual([]);
+          expect(text).toContain('discount override');
           // Verify printable boxes fit the page width as well as surviving vertically.
           expect(
             await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)
