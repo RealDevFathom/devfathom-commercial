@@ -155,7 +155,8 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B24-04](#b24-04) | Wallet logo route inventory compliance | BLOCKED | xhigh | Dot | [Cloud task](https://chatgpt.com/c/6b24a460-ae58-83ee-ac55-7ea7ff49106b) | Needs owner decision on exact already-public logo classification; no route-only remedy. | `0ce49cc1e4ca1408e268a50919cb6933f62a3278` | — | Turn `01a28722-2de2-7031-874f-94aed19c448e` | 2026-12-18T08:11:00+05:00 |
 
 | [B10-23](#b10-23) | Finance exact-head standard build | BLOCKED | high | Dot | [Cloud task](https://chatgpt.com/c/6b24ae1f-b3d4-83e8-8875-6c54c1b7a06c) | #2952 frozen install and compile passed; Next TypeScript heap exhaustion at standard 8 GiB. | `60d7da76e4d2d0b839ed2f15600770174d79ccc6` | — | Turn `01a28748-3b13-7777-861c-fb2ac51920ce` | 2026-12-18T08:52:30+05:00 |
-| [B10-24](#b10-24) | Finance test mock compatibility with Reports | RUNNING | medium (requested) | Existing B10-01 author | [Cloud task](https://chatgpt.com/c/6b2497c8-b004-83ec-8baa-83e050fe5067) | #2952 only, one test file. #2955 combined fixture exposed a whole-module mock that hides the archive selector. | `60d7da76e4d2d0b839ed2f15600770174d79ccc6` | — | Turn `01a28bd5-7195-72cd-8013-5d974fbe0c37` | 2026-12-19T06:05:00+05:00 |
+| [B10-24](#b10-24) | Finance test mock compatibility with Reports | PASS | medium (requested) | Existing B10-01 author | [Cloud task](https://chatgpt.com/c/6b2497c8-b004-83ec-8baa-83e050fe5067) | #2952 mock-only commit; combined 18/19 before and 19/19 after, Finance-only 19/19; lint and formatting pass. | `f0fe1fbf31fb5c7d8cb92d29aeff52cb7471f3c9` | — | Turn `01a28bd5-7195-72cd-8013-5d974fbe0c37` | 2026-12-19T06:07:00+05:00 |
+| [B10-25](#b10-25) | Finance mock-only independent delta review | DISPATCHING | low | Existing B10-20 reviewer | [Cloud task](https://chatgpt.com/c/6b24a02b-1f30-83ee-88ee-031c020a0077) | Read-only exact-head assertion and runtime-scope review; reuse B10-24 tests. | `f0fe1fbf31fb5c7d8cb92d29aeff52cb7471f3c9` | — | Pending acceptance | 2026-12-19T06:07:00+05:00 |
 
 | [A01-02](#a01-02) | Generated-route type input comparison | DONE | xhigh (requested) | Existing typecheck owner | [Cloud task](https://chatgpt.com/c/6b248c36-6ee8-83e8-8803-540de2d04051) | Both standalone Next-style 8 GiB checks passed; production build cause still unknown. | `60d7da76e4d2d0b839ed2f15600770174d79ccc6` | — | Turn `01a287e7-59e2-75c1-8481-003927b25578` | 2026-12-18T11:47:00+05:00 |
 
@@ -1594,3 +1595,9 @@ Existing draft [#2958](https://github.com/RealDevFathom/devfathom-commercial/pul
 ### B10-24
 
 Reserve the existing author for one test-only compatibility edit in `src/server/routers/pharmacy-reports.finance-totals.test.ts` on #2952. [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) reports one failure in the four-draft scratch combination (752 passed) and 19 Finance passes after preserving unmocked archive exports. No production or assertion edits, product branch merges, deployment, publication of synthetic records, or change to release gates. Do not assign a second worker.
+
+B10-24 completed: GitHub confirms draft #2952 at `f0fe1fbf31fb5c7d8cb92d29aeff52cb7471f3c9`, one changed test file. Verified worker receipt: combined previous head 18 pass/1 fail (missing archive branch selector), then 19/19 on Finance-only and combined scratch `43259cbe6ebc9b616546773ae7a5dc8a748c9fb8`. Signed-in QA and full combined suite not rerun. No branch merge or gate waiver.
+
+### B10-25
+
+Use the existing Finance reviewer for an independent source-only assessment of just the B10-24 delta on #2952; no repeated tests or production edits. Validate no assertion/fixture/access/runtime change, and preserve previous gates. No new duplicate reviewer.
