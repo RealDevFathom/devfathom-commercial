@@ -1,5 +1,6 @@
 import { selectFieldControl } from '@/lib/testing/select-field';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 const read = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/trpc', () => ({ trpc: { pharmacyReports: { visualChart: { useQuery: read } } } }));
@@ -901,6 +902,130 @@ it('keeps the selected chart day on every page of details after a branch closes'
       expect.objectContaining({ chart: 'salesDay', bucket: '2026-11-30', periodAnchor, offset }),
       expect.anything()
     );
+  }
+});
+
+it('retries the second profit records page without losing focus', async () => {
+  const day = '2026-11-30';
+  const period = { from: day, to: day };
+  const periodAnchor = '2026-11-30T23:30:00.000Z';
+  const first = Array.from({ length: 50 }, (_, i) => ({
+    key: String(i + 1),
+    label: 'Posted line ' + (i + 1),
+    amount: 1000,
+    base: 2000,
+    excluded: 0,
+  }));
+  const last = { key: '51', label: 'Missing posting 51', amount: 0, base: 0, excluded: 1 };
+  const retry = Promise.withResolvers<void>();
+  type Input = { chart: string; previous?: boolean; bucket?: string; offset?: number };
+  const request = vi.fn(async ({ chart, previous, bucket, offset }: Input) => {
+    if (!bucket) {
+      const profit = chart === 'profitDay' && !previous;
+      const total = {
+        key: day,
+        label: day,
+        value: 50000,
+        amount: 50000,
+        base: 100000,
+        excluded: 1,
+      };
+      return { period, periodAnchor, rows: profit ? [total] : [], excludedLines: profit ? 1 : 0 };
+    }
+    if (offset === 0) return { period, rows: first, more: true };
+    await retry.promise;
+    return { period, rows: [last], more: false };
+  });
+  // Count requests at the query boundary so React rerenders do not inflate the total.
+  read.mockImplementation(function useVisualChart(
+    input: Input,
+    options: { enabled?: boolean; retry: boolean }
+  ) {
+    return useQuery({ ...options, queryKey: [input], queryFn: () => request(input) });
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000 } } });
+  const { unmount } = render(
+    <QueryClientProvider client={client}>
+      <VisualReports
+        initialReport="Profit"
+        initialBranch="main"
+        branches={[{ id: 'main', name: 'Main' }]}
+        initialPeriod={period}
+        today={day}
+        currency="PKR"
+      />
+    </QueryClientProvider>
+  );
+  try {
+    const figure = within(await screen.findByRole('figure', { name: 'Gross profit by day' }));
+    fireEvent.click(figure.getByText('Chart values and details'));
+    const origin = figure.getByRole('button', { name: day });
+    const detail = {
+      chart: 'profitDay',
+      preset: 'custom',
+      custom: period,
+      branchId: 'main',
+      bucket: day,
+      periodAnchor,
+    };
+    const pageOne = { ...detail, offset: 0 };
+    const pageTwo = { ...detail, offset: 50 };
+    request.mockClear();
+    origin.focus();
+    fireEvent.click(origin);
+    const panel = document.getElementById('visual-report-details')!;
+    const records = within(panel);
+    await records.findByText('Posted line 50');
+    await waitFor(() => expect(panel).toHaveFocus());
+
+    const next = records.getByRole('button', { name: 'Next records' });
+    request.mockRejectedValueOnce(new Error('Interrupted read'));
+    next.focus();
+    fireEvent.click(next);
+    await records.findByText(/The records could not be loaded/);
+    const again = records.getByRole('button', { name: 'Retry records' });
+    expect(panel).toHaveFocus();
+    expect(request.mock.calls).toEqual([[pageOne], [pageTwo]]);
+    again.focus();
+    fireEvent.click(again);
+    await records.findByText('Loading records…');
+    expect(panel).toHaveFocus();
+    expect(records.queryByRole('button', { name: 'Retry records' })).toBeNull();
+    expect(records.getByRole('button', { name: 'Close details' })).toBeEnabled();
+
+    await act(async () => {
+      retry.resolve();
+    });
+    await records.findByText(last.label);
+    expect(records.getAllByRole('listitem')).toHaveLength(1);
+    expect(records.getByText('Excluded')).toBeVisible();
+    expect(panel).toHaveFocus();
+    expect(figure.getByText('PKR 500.00')).toBeVisible();
+    expect(request.mock.calls).toEqual([[pageOne], [pageTwo], [pageTwo]]);
+
+    const previous = records.getByRole('button', { name: 'Previous records' });
+    previous.focus();
+    fireEvent.click(previous);
+    await records.findByText('Posted line 1');
+    expect(records.getAllByRole('listitem')).toHaveLength(50);
+    expect(panel).toHaveFocus();
+
+    // A failed background refresh can leave data in the cache. Keep those rows off screen.
+    request.mockRejectedValueOnce(new Error('Interrupted refresh'));
+    await act(async () => {
+      await client.refetchQueries({ queryKey: [pageOne], exact: true });
+    });
+    await records.findByRole('button', { name: 'Retry records' });
+    expect(client.getQueryData([pageOne])).toBeDefined();
+    expect(records.queryByRole('listitem')).toBeNull();
+    expect(panel).toHaveFocus();
+    fireEvent.keyDown(panel, { key: 'Escape' });
+    expect(panel).not.toBeInTheDocument();
+    await waitFor(() => expect(origin).toHaveFocus());
+  } finally {
+    unmount();
+    client.clear();
+    read.mockReset();
   }
 });
 

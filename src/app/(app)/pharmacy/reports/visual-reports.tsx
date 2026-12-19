@@ -475,6 +475,13 @@ function DetailPanel({
         Incompatible currencies. Close details
       </Button>
     );
+  const canRetry = q.isError && !q.isFetching && !q.isPaused;
+  function showPage(button: HTMLElement, nextOffset: number) {
+    // The current button can disappear. Keep Escape available without moving focus on arrival.
+    button.closest<HTMLElement>('#visual-report-details')?.focus();
+    if (nextOffset === offset) void q.refetch({ cancelRefetch: false });
+    else setOffset(nextOffset);
+  }
   const postedCurrency = currencies[0] ?? currency;
   const amount = (v: number) =>
     unitCount(selection.chart) ? v + ' units' : reportMoney(v, postedCurrency);
@@ -487,8 +494,19 @@ function DetailPanel({
         </Button>
       }
     >
-      {!q.data ? (
-        <p role="status">{q.isError ? 'The records could not be loaded.' : 'Loading records…'}</p>
+      {!q.data || q.isError ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <p role="status">{canRetry ? 'The records could not be loaded.' : 'Loading records…'}</p>
+          {canRetry && (
+            <Button
+              variant="outline"
+              size="touch"
+              onClick={(event) => showPage(event.currentTarget, offset)}
+            >
+              Retry records
+            </Button>
+          )}
+        </div>
       ) : (
         <>
           <p className="text-sm text-text-muted">
@@ -512,14 +530,18 @@ function DetailPanel({
           </ul>
           {!q.data.rows.length && <p>No matching records for this group.</p>}
           {(offset > 0 || q.data.more) && (
-            <div className="flex gap-2">
-              <Button variant="outline" disabled={!offset} onClick={() => setOffset(offset - 50)}>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                disabled={!offset}
+                onClick={(event) => showPage(event.currentTarget, offset - 50)}
+              >
                 Previous records
               </Button>
               <Button
                 variant="outline"
                 disabled={!q.data.more}
-                onClick={() => setOffset(offset + 50)}
+                onClick={(event) => showPage(event.currentTarget, offset + 50)}
               >
                 Next records
               </Button>
