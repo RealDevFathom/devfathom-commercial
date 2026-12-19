@@ -742,20 +742,27 @@ export function VisualReports({
     ...(preset === 'custom' ? { custom } : {}),
     ...(branch ? { branchId: branch } : {}),
   };
+  // A refreshed directory can omit a branch chosen locally without remounting this view.
+  const scopedBranches = branch ? branches.filter((item) => item.id === branch) : branches;
+  const branchUnavailable = !!branch && scopedBranches.length === 0;
+  const branchLabel = branch
+    ? (scopedBranches[0]?.name ?? 'Branch unavailable')
+    : 'All available branches';
   let error = '';
   let period: ReportPeriod | undefined;
-  try {
-    // Until the chart resolves, use the business dates of the selected branches
-    // at page load. Branches with different closing hours can span two dates.
-    const days = branches
-      .filter((item) => !branch || item.id === branch)
-      .map((item) => item.today ?? today)
-      .sort();
-    const first = reportPeriod(preset, days[0] ?? today, custom);
-    const last = reportPeriod(preset, days.at(-1) ?? today, custom);
-    period = { from: first.from, to: last.to };
-  } catch (e) {
-    error = (e as Error).message;
+  if (branchUnavailable) {
+    error = 'This branch is no longer available. Choose another branch or all available branches.';
+  } else {
+    try {
+      // Until the chart resolves, use the business dates of the selected branches
+      // at page load. Branches with different closing hours can span two dates.
+      const days = scopedBranches.map((item) => item.today ?? today).sort();
+      const first = reportPeriod(preset, days[0] ?? today, custom);
+      const last = reportPeriod(preset, days.at(-1) ?? today, custom);
+      period = { from: first.from, to: last.to };
+    } catch (e) {
+      error = (e as Error).message;
+    }
   }
   const charts = REPORT_CHARTS[report];
   const current = useChart(charts[0], filters, false, !error);
@@ -781,7 +788,6 @@ export function VisualReports({
     setSelection(row);
     requestAnimationFrame(() => document.getElementById('visual-report-details')?.focus());
   }
-  const branchLabel = branches.find((b) => b.id === branch)?.name ?? 'All available branches';
   const content = (
     <div className="min-w-0 space-y-5" data-report-print>
       <div className="space-y-4 print:hidden">
@@ -824,11 +830,17 @@ export function VisualReports({
             Branch
             <SelectField
               value={branch}
+              aria-invalid={branchUnavailable || undefined}
               onChange={(e) => {
                 setBranch(e.target.value);
                 setSelection(null);
               }}
             >
+              {branchUnavailable && (
+                <option value={branch} disabled>
+                  {branchLabel}
+                </option>
+              )}
               <option value="">All available branches</option>
               {branches.map((b) => (
                 <option key={b.id} value={b.id}>

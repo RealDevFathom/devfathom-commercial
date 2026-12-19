@@ -859,6 +859,93 @@ it('shows imported weekday sales and refunds and opens the contributing daily su
   expect(figures.getByText('PKR 0.40')).toBeVisible();
 });
 
+function renderSalesDirectory() {
+  const day = '2026-11-24';
+  const garden = { id: 'a', name: 'Garden' };
+  const riverside = { id: 'b', name: 'Riverside' };
+  const period = { from: day, to: day };
+  read.mockImplementation(({ chart, branchId, previous }) => {
+    const amount = branchId === 'b' ? 2500 : branchId === 'a' ? 1000 : 3500;
+    // A disabled observer may still return the previous result for its branch.
+    return {
+      data: {
+        period: previous ? { from: '2026-11-23', to: '2026-11-23' } : period,
+        rows:
+          chart === 'salesDay' && !previous
+            ? [{ key: day, label: day, value: amount, amount, base: 0, excluded: 0 }]
+            : [],
+      },
+    };
+  });
+  const report = (branches: (typeof garden)[]) => (
+    <VisualReports
+      initialReport="Sales"
+      initialPeriod={period}
+      today={day}
+      currency="PKR"
+      branches={branches}
+    />
+  );
+  const view = render(report([garden, riverside]));
+  choose('Branch', riverside.id);
+  const figures = () => screen.getByRole('region', { name: 'Sales by day · figures' });
+  expect(within(figures()).getByText('PKR 25.00')).toBeVisible();
+  expect(screen.getByText('Riverside · 2026-11-24')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Export to Excel' })).toBeEnabled();
+  read.mockClear();
+  return {
+    figures,
+    update: (branches: (typeof garden)[]) => view.rerender(report(branches)),
+    garden,
+    riverside,
+  };
+}
+
+it('waits for a valid branch choice when the selected branch disappears', () => {
+  const { update, garden, figures } = renderSalesDirectory();
+  update([garden]);
+
+  const allScope = 'All available branches · 2026-11-24';
+  expect(screen.queryByText(allScope)?.textContent ?? null).toBeNull();
+  expect(screen.getByRole('alert')).toHaveTextContent(/branch is no longer available/i);
+  expect(screen.getByRole('combobox', { name: 'Branch' })).toBeEnabled();
+  expect(screen.queryByRole('link', { name: 'Operational reports' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Operational reports' })).toBeDisabled();
+  expect(screen.queryAllByText('PKR 25.00')).toHaveLength(0);
+  expect(screen.queryByRole('figure')).toBeNull();
+  expect(screen.queryByRole('region', { name: 'Sales by day · figures' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Export to Excel' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Print / Save as PDF' })).toBeNull();
+  for (const [, options] of read.mock.calls) expect(options.enabled).toBe(false);
+
+  choose('Branch', garden.id);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByText('Garden · 2026-11-24')).toBeVisible();
+  expect(within(figures()).getByText('PKR 10.00')).toBeVisible();
+  expect(screen.getByRole('figure', { name: 'Sales by day' })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Export to Excel' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Print / Save as PDF' })).toBeEnabled();
+  expect(operations()).toHaveAttribute(
+    'href',
+    '/pharmacy/reports/operations?branch=a&from=2026-11-24&to=2026-11-24'
+  );
+});
+
+it('keeps the selected branch when only its name changes', () => {
+  const { update, garden, riverside, figures } = renderSalesDirectory();
+  update([garden, { ...riverside, name: 'River Road' }]);
+
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByText('Riverside · 2026-11-24')).toBeNull();
+  expect(screen.getByText('River Road · 2026-11-24')).toBeVisible();
+  expect(within(figures()).getByText('PKR 25.00')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Export to Excel' })).toBeEnabled();
+  expect(operations()).toHaveAttribute(
+    'href',
+    '/pharmacy/reports/operations?branch=b&from=2026-11-24&to=2026-11-24'
+  );
+});
+
 it('links the active branch and preset dates, including mixed closing days and clearing the branch', () => {
   read.mockReturnValue({ data: undefined, isError: false });
   render(
