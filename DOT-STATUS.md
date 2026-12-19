@@ -1577,3 +1577,7 @@ Existing draft [#2957](https://github.com/RealDevFathom/devfathom-commercial/pul
 ### 04:45 PKT, 19 December
 
 [Counter #2392](https://github.com/RealDevFathom/devfathom-commercial/pull/2392) remains at `57d248854a901c0a73d0156515d5bfb5d2acaa78`. [#2957](https://github.com/RealDevFathom/devfathom-commercial/pull/2957) now reports a signed-in synthetic PostgreSQL/Chromium check on that head: the cashier could type with the open-bills request held, and text persisted when 200 bills arrived. Four phone and desktop keyboard paths passed, with the second Escape returning to More on mobile. Stock, tenders and allocations were unchanged. This confirms usability while the request is pending, not database latency or speed against develop. Keep #1276 open and existing Counter ownership. No campaign dispatch, merge or closure.
+
+### 05:15 PKT, 19 December
+
+[Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) advanced to `f152d79a2875a9d3ddb452158d74028eb0f26e26`. Operational navigation remains available on screen but is omitted in print. The author reports 44 focused passing tests and signed-in synthetic A4 PDF checks: the ten-row and one-row reports preserved branch, dates and row counts, and had no navigation link. Build produced 284 pages with duplicate Next typecheck skipped. Physical printer margins, full checks and independent review remain unverified. Keep #2399 open. No campaign dispatch, merge or issue closure.
