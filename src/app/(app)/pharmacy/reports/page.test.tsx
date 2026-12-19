@@ -1114,21 +1114,22 @@ describe('pharmacy report catalog filters', () => {
     printExample.expanded = true;
     signalRow.mockReturnValueOnce({
       branchId: 'b2',
-      scope: { userId: 'cashier_2', branchId: 'b2' },
+      scope: { userId: ' cashier_2 ', branchId: 'b2' },
     });
     render(await PharmacyReportsPage({ searchParams: Promise.resolve({}) }));
 
-    for (const [kind, branch, name, staff, signal] of [
-      ['cash variance', 'b2', 'Riverside', 'cashier_2', 'anomaly_1'],
-      ['discount override', 'b1', 'Main', 'cashier_1', 'anomaly_2'],
+    const verbatim = { normalizer: (text: string) => text };
+    for (const [kind, branch, name, staff, actorParam, signal] of [
+      ['cash variance', 'b2', 'Riverside', ' cashier_2 ', '+cashier_2+', 'anomaly_1'],
+      ['discount override', 'b1', 'Main', 'cashier_1', 'cashier_1', 'anomaly_2'],
     ]) {
       const article = screen.getByRole('heading', { name: kind }).closest('article')!;
       const row = within(article);
-      expect(row.getByText(`Scope · Branch: ${name} · Staff ID: ${staff}`)).toBeVisible();
-      expect(row.getByText(`Staff drill-down · ${staff}`)).toBeVisible();
+      expect(row.getByText(`Scope · Branch: ${name} · Staff ID: ${staff}`, verbatim)).toBeVisible();
+      expect(row.getByText(`Staff drill-down · ${staff}`, verbatim)).toBeVisible();
       expect(row.getByRole('link', { name: 'Open related audit trail' })).toHaveAttribute(
         'href',
-        `/audit-logs?actorId=${staff}`
+        `/audit-logs?actorId=${actorParam}`
       );
       for (const label of ['Acknowledgement reason', 'Snooze reason']) {
         const form = row.getByLabelText(label).closest('form')!;
@@ -1179,6 +1180,11 @@ describe('pharmacy report catalog filters', () => {
     render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
 
     expect(screen.getByText('Scope · Branch: Main')).toBeVisible();
+    expect(screen.queryByText(/Staff drill-down/)).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open related audit trail' })).toHaveAttribute(
+      'href',
+      '/audit-logs?search=anomaly_1'
+    );
   });
 
   it.each([

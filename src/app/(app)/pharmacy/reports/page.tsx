@@ -123,14 +123,16 @@ function formatAnomalyScope(
 ) {
   // Only name a branch when the recorded scope agrees with the signal and the reader can see it.
   const branchName = scope.branchId === branchId ? branchNames.get(branchId)?.trim() : undefined;
+  const rawUserId = scope.userId;
+  const userId = typeof rawUserId === 'string' && rawUserId.trim() ? rawUserId : undefined;
   const parts = [branchName ? `Branch: ${branchName}` : 'Branch unavailable'];
   for (const [key, item] of Object.entries(scope)) {
     if (key === 'branchId') continue;
-    if (key === 'userId' && (typeof item !== 'string' || !item.trim())) continue;
+    if (key === 'userId' && !userId) continue;
     const label = Object.hasOwn(anomalyScopeLabels, key) ? anomalyScopeLabels[key] : key;
     parts.push(`${label}: ${item}`);
   }
-  return parts.join(' · ');
+  return { text: parts.join(' · '), userId };
 }
 
 function ReportNotice({ title, detail }: { title: string; detail: string }) {
@@ -1239,7 +1241,11 @@ export default async function PharmacyReportsPage({
               {anomalies.length ? (
                 <ol className="mt-5 divide-y divide-border-subtle border-y border-border-subtle">
                   {anomalies.map((signal) => {
-                    const scope = signal.scope as Record<string, string>;
+                    const scope = formatAnomalyScope(
+                      signal.scope as Record<string, string>,
+                      signal.branchId,
+                      branchNames
+                    );
                     const exactNumbers = signal.exactNumbers as Record<string, number>;
                     const unusable = signal.status === 'STALE';
                     return (
@@ -1254,8 +1260,7 @@ export default async function PharmacyReportsPage({
                                 {signal.kind.replaceAll('_', ' ').toLowerCase()}
                               </h3>
                               <p className="mt-1 wrap-anywhere font-mono text-xs text-text-muted">
-                                {screenCopy.reports.scope}{' '}
-                                {formatAnomalyScope(scope, signal.branchId, branchNames)}
+                                {screenCopy.reports.scope} {scope.text}
                               </p>
                             </div>
                             <div className="flex flex-wrap gap-2">
