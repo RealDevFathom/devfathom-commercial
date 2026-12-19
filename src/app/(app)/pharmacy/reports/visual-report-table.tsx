@@ -89,14 +89,13 @@ export function VisualReportTable({
     setError(false);
     try {
       const { reportWorkbook } = await import('@/lib/pharmacy/visual-report-workbook');
-      const wb = reportWorkbook(
-        title,
-        capNote ? scope + ' · ' + capNote : scope,
-        exportRows,
-        unit,
-        currency,
-        extra?.label
-      );
+      let workbookScope = capNote ? scope + ' · ' + capNote : scope;
+      if (exportRows.length < rows.length) {
+        const count = exportRows.length.toLocaleString('en');
+        const total = rows.length.toLocaleString('en');
+        workbookScope = `Filtered results · Showing ${count} of ${total} rows. · ${scope}`;
+      }
+      const wb = reportWorkbook(title, workbookScope, exportRows, unit, currency, extra?.label);
       const bytes = await wb.xlsx.writeBuffer();
       const url = URL.createObjectURL(
         new Blob([new Uint8Array(bytes)], {

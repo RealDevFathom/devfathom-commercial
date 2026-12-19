@@ -349,6 +349,54 @@ it('print scope handles one unranked row and no matches without quoting the sear
   expectPrintScope();
 });
 
+it('labels a filtered unranked Excel subset and restores the full period after clearing', async () => {
+  const period = { from: '2026-11-24', to: '2026-11-24' };
+  const rows = [
+    { key: 'd', label: 'Device', value: 10000, amount: 10000, base: 50000, excluded: 0 },
+    { key: 'b', label: 'Biological', value: 30000, amount: 30000, base: 90000, excluded: 1 },
+  ];
+  read.mockImplementation(({ chart }) => ({
+    data: { period, excludedLines: 1, rows: chart === 'profitCategory' ? rows : [] },
+  }));
+  render(
+    <VisualReports
+      initialReport="Profit"
+      initialPeriod={period}
+      initialBranch="main"
+      branches={[{ id: 'main', name: 'Main' }]}
+      currency="PKR"
+      today={period.to}
+    />
+  );
+  choose('Figures to show', 'profitCategory');
+  const search = screen.getByRole('searchbox', { name: 'Search figures' });
+  const scope =
+    'Main · 2026-11-24 · 1 line excluded across the whole period due to a missing ledger posting.';
+  fireEvent.change(search, { target: { value: 'DEVI' } });
+  const filtered = await exportFigures();
+  expect(filtered.getCell('A2').value).toBe('Filtered results · Showing 1 of 2 rows. · ' + scope);
+  expect(JSON.stringify(filtered.getSheetValues())).not.toContain('DEVI');
+  expect(filtered.getColumn(1).values.slice(4)).toEqual(['Device']);
+  expect(filtered.getCell('B4').value).toBe(100);
+  expect(filtered.getCell('C4').value).toBe(500);
+  expect(filtered.getCell('D4').value).toBe(0);
+  expectPrintScope('Filtered results · Showing 1 of 2 rows.');
+
+  fireEvent.change(search, { target: { value: 'No match' } });
+  expect(screen.getByRole('button', { name: 'Export to Excel' })).toBeDisabled();
+  fireEvent.change(search, { target: { value: '' } });
+  const full = await exportFigures();
+  expect(full.getCell('A2').value).toBe(scope);
+  expect(full.getColumn(1).values.slice(4)).toEqual(['Biological', 'Device']);
+  expect(full.getColumn(2).values.slice(4)).toEqual([300, 100]);
+  expect(full.getColumn(4).values.slice(4)).toEqual([1, 0]);
+
+  fireEvent.change(search, { target: { value: 'i' } });
+  const allMatching = await exportFigures();
+  expect(allMatching.getCell('A2').value).toBe(scope);
+  expect(allMatching.rowCount).toBe(5);
+});
+
 it('hides the ranking toggle during search and restores the chosen list size', async () => {
   await renderRankedFigures();
   const search = screen.getByRole('searchbox', { name: 'Search figures' });

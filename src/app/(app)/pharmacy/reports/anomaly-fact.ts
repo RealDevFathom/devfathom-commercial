@@ -37,12 +37,49 @@ const labels: Readonly<Record<string, string>> = {
   comparisonReceipts: 'Earlier receipts',
 };
 
-export function formatAnomalyFact(key: string, value: number, money: (minor: number) => string) {
+// Only remove the detector's exact zero-rate phrase. Preserve any other recorded wording.
+function cashExplanation(text: string, facts: Record<string, number>) {
+  const start = text.match(
+    /^(?:Unusable until refreshed: )?The \d{4}-\d{2}-\d{2} close counted /
+  )?.[0];
+  const { countedMinor, varianceMinor } = facts;
+  if (!start || !Number.isSafeInteger(countedMinor) || !Number.isSafeInteger(varianceMinor)) {
+    return text;
+  }
+  const amounts = `${start}PKR ${formatMinor(countedMinor)} against PKR 0.00 expected, a PKR ${formatMinor(varianceMinor)} variance`;
+  const rest = '. Review the close evidence; no posting is created by this signal.';
+  return text === `${amounts} (0.00%)${rest}` ? amounts + rest : text;
+}
+
+export function anomalyRateDisplay(
+  kind: string,
+  facts: Record<string, number>,
+  explanation: string
+) {
+  // The detector records zero basis points when there is no expected cash to divide by.
+  if (kind === 'CASH_VARIANCE' && facts.expectedMinor === 0 && facts.varianceRateBps === 0) {
+    return { unavailableRate: 'varianceRateBps', explanation: cashExplanation(explanation, facts) };
+  }
+  if (kind === 'TENDER_MISMATCH' && facts.closeExpectedMinor === 0 && facts.mismatchRateBps === 0) {
+    return { unavailableRate: 'mismatchRateBps', explanation };
+  }
+  return { unavailableRate: undefined, explanation };
+}
+
+export function formatAnomalyFact(
+  key: string,
+  value: number,
+  money: (minor: number) => string,
+  unavailableRate?: string
+) {
   // Only interpret units for known evidence fields. Keep unfamiliar facts readable as recorded.
   if (!Object.hasOwn(labels, key) || !Number.isSafeInteger(value)) {
     return { label: key, value: String(value) };
   }
   const label = labels[key];
+  if (key === unavailableRate && value === 0) {
+    return { label, value: 'Unavailable (expected cash is zero)' };
+  }
   if (key.endsWith('Minor')) return { label, value: money(value) };
   // One basis point is one hundredth of a percent.
   if (key.endsWith('Bps')) return { label, value: `${formatMinor(value)}%` };

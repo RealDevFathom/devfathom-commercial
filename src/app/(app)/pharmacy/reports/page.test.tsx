@@ -7,7 +7,13 @@ import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const actor = vi.hoisted(() => ({ id: 'user_1', role: 'ADMIN' }));
-type SignalRow = { branchId: string; scope: Record<string, string | undefined> };
+type SignalRow = {
+  branchId: string;
+  scope: Record<string, string | undefined>;
+  kind?: 'CASH_VARIANCE' | 'TENDER_MISMATCH';
+  explanation?: string;
+  status?: 'OPEN' | 'STALE';
+};
 const signalRow = vi.hoisted(() => vi.fn<() => SignalRow>());
 const snoozeAnomaly = vi.hoisted(() => vi.fn(async () => ({})));
 const redirect = vi.hoisted(() => vi.fn<(href: string) => void>());
@@ -15,7 +21,7 @@ vi.mock('next/navigation', async (load) => {
   const navigation = await load<typeof import('next/navigation')>();
   return { ...navigation, redirect: redirect.mockImplementation(navigation.redirect) };
 });
-const signalNumbers = vi.hoisted(() => vi.fn<() => Record<string, number>>());
+const signalNumbers = vi.hoisted(() => vi.fn<() => Record<string, unknown>>());
 const reportModules = vi.hoisted(() => ({ enabled: ['pharmacy-reports'] }));
 type WinBackInput = { branchId: string; page: number; projectionMonths?: number };
 const winBackPreview = vi.fn(async (input: WinBackInput) => ({
@@ -153,13 +159,13 @@ vi.mock('@/server/routers/pharmacy-reports', () => ({
       anomalySignals: async () => {
         const cash = {
           id: 'anomaly_1',
-          ...signalRow(),
           kind: 'CASH_VARIANCE',
           status: 'OPEN',
           severity: 'REVIEW',
           exactNumbers: signalNumbers(),
           explanation:
             'The close count differs from expected cash. Review the close evidence; no posting is created by this signal.',
+          ...signalRow(),
           dataWindowStart: new Date('2026-09-01T00:00:00Z'),
           dataWindowEnd: new Date('2026-09-05T00:00:00Z'),
           sourceObservedAt: new Date('2026-09-04T10:00:00Z'),
@@ -1110,6 +1116,138 @@ describe('pharmacy report catalog filters', () => {
       'Total voids': '7',
       'Void threshold': '3',
       futureMinor: '251',
+    });
+  });
+
+  const zeroCash = {
+    expectedMinor: 0,
+    countedMinor: 125_000,
+    varianceMinor: 125_000,
+    varianceRateBps: 0,
+    materialityMinor: 100_000,
+  };
+  const legacyCash =
+    'The 2026-09-04 close counted PKR 1250.00 against PKR 0.00 expected, a PKR 1250.00 variance (0.00%). Review the close evidence; no posting is created by this signal.';
+  const cashWithoutRate = legacyCash.replace(' (0.00%)', '');
+  const unavailable = 'Unavailable (expected cash is zero)';
+
+  async function renderRateSignal(
+    kind: NonNullable<SignalRow['kind']>,
+    facts: Record<string, unknown>,
+    explanation: string,
+    status: SignalRow['status'] = 'OPEN'
+  ) {
+    signalRow.mockReturnValueOnce({
+      branchId: 'b1',
+      scope: { branchId: 'b1' },
+      kind,
+      explanation,
+      status,
+    });
+    signalNumbers.mockReturnValueOnce(facts);
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
+  }
+
+  it('anomaly zero base marks tender rate unavailable', async () => {
+    await renderRateSignal(
+      'TENDER_MISMATCH',
+      {
+        tenderNetMinor: 900_000,
+        closeExpectedMinor: 0,
+        mismatchMinor: 900_000,
+        mismatchRateBps: 0,
+        materialityMinor: 100_000,
+      },
+      'Review the tender and close records.'
+    );
+    expectAnomalyEvidence({
+      'Net cash payments': 'PKR 9,000.00',
+      'Expected cash at close': 'PKR 0.00',
+      'Payment difference': 'PKR 9,000.00',
+      'Payment difference rate': unavailable,
+    });
+  });
+
+  it('anomaly zero base removes legacy cash percentage', async () => {
+    await renderRateSignal('CASH_VARIANCE', zeroCash, legacyCash);
+    expectAnomalyEvidence({
+      'Expected cash': 'PKR 0.00',
+      'Counted cash': 'PKR 1,250.00',
+      'Cash difference': 'PKR 1,250.00',
+      'Cash difference rate': unavailable,
+    });
+    expect(screen.getByText(cashWithoutRate)).toBeVisible();
+  });
+
+  it('anomaly zero base keeps stale warning', async () => {
+    const warning = 'Unusable until refreshed: ';
+    await renderRateSignal('CASH_VARIANCE', zeroCash, warning + legacyCash, 'STALE');
+    expect(screen.getByText(warning + cashWithoutRate)).toBeVisible();
+    expectAnomalyEvidence({ 'Cash difference rate': unavailable });
+  });
+
+  it('anomaly rate keeps custom wording even when it quotes the legacy text', async () => {
+    const note = legacyCash + ' Manager note (0.00%).';
+    await renderRateSignal('CASH_VARIANCE', zeroCash, note);
+    expect(screen.getByText(note)).toBeVisible();
+  });
+
+  it('anomaly rate keeps a measured zero and unrelated fields', async () => {
+    await renderRateSignal(
+      'CASH_VARIANCE',
+      {
+        expectedMinor: 125_000,
+        varianceRateBps: 0,
+        closeExpectedMinor: 0,
+        mismatchRateBps: 0,
+        futureRateBps: 0,
+      },
+      'Review the cash count.'
+    );
+    expectAnomalyEvidence({
+      'Cash difference rate': '0.00%',
+      'Payment difference rate': '0.00%',
+      futureRateBps: '0',
+    });
+  });
+
+  it('anomaly rate keeps nonzero rates and signed differences', async () => {
+    await renderRateSignal(
+      'TENDER_MISMATCH',
+      {
+        tenderNetMinor: 900_000,
+        closeExpectedMinor: 1_100_000,
+        mismatchMinor: -200_000,
+        mismatchRateBps: 1_818,
+      },
+      'Review the tender and close records.'
+    );
+    expectAnomalyEvidence({
+      'Payment difference rate': '18.18%',
+      'Payment difference': 'PKR -2,000.00',
+    });
+  });
+
+  it('anomaly rate keeps recorded zero when expected cash is missing', async () => {
+    await renderRateSignal('CASH_VARIANCE', { varianceRateBps: 0 }, legacyCash);
+    expectAnomalyEvidence({ 'Cash difference rate': '0.00%' });
+    expect(screen.getByText(legacyCash)).toBeVisible();
+  });
+
+  it('anomaly rate keeps malformed evidence as recorded', async () => {
+    await renderRateSignal(
+      'TENDER_MISMATCH',
+      {
+        closeExpectedMinor: '0',
+        mismatchRateBps: 0,
+        varianceRateBps: '0',
+      },
+      'Review the tender and close records.'
+    );
+    expectAnomalyEvidence({
+      closeExpectedMinor: '0',
+      'Payment difference rate': '0.00%',
+      varianceRateBps: '0',
     });
   });
 

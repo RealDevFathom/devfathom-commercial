@@ -44,7 +44,7 @@ import {
 import { NoAccessCard } from '@/components/pharmacy/no-access-card';
 import { pharmacySalesRouter } from '@/server/routers/pharmacy-sales';
 import { createTRPCContext } from '@/server/trpc';
-import { formatAnomalyFact } from './anomaly-fact';
+import { anomalyRateDisplay, formatAnomalyFact } from './anomaly-fact';
 import { DailyWorkPack, DailyWorkPackLoading } from './daily-work-pack';
 import { ReportDetails } from '@/components/pharmacy/report-details';
 import { LostSalesRecovery } from './lost-sales-recovery';
@@ -1264,6 +1264,11 @@ export default async function PharmacyReportsPage({
                       branchNames
                     );
                     const exactNumbers = signal.exactNumbers as Record<string, number>;
+                    const { unavailableRate, explanation } = anomalyRateDisplay(
+                      signal.kind,
+                      exactNumbers,
+                      signal.explanation
+                    );
                     const unusable = signal.status === 'STALE';
                     return (
                       <li
@@ -1292,11 +1297,11 @@ export default async function PharmacyReportsPage({
                             </div>
                           </div>
                           <p className="mt-3 max-w-4xl text-sm leading-6 text-text-body">
-                            {signal.explanation}
+                            {explanation}
                           </p>
                           <dl className="mt-3 flex flex-wrap gap-x-5 gap-y-2 font-mono text-xs text-text-muted tabular-nums">
                             {Object.entries(exactNumbers).map(([key, item]) => {
-                              const fact = formatAnomalyFact(key, item, money);
+                              const fact = formatAnomalyFact(key, item, money, unavailableRate);
                               return (
                                 <div key={key} className="min-w-0 break-inside-avoid wrap-anywhere">
                                   <dt className="inline font-semibold text-text-body">
