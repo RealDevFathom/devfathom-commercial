@@ -1784,3 +1784,7 @@ Existing Reports owner turn `01a2903a-baa3-70de-96f6-896a13d6ec0e` reports six P
 ### 03:15 PKT — Reports purchase receipt counting fix pushed
 
 Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) at `5db457e7142ff87c653963582ac25a96197cc621`. The price-change anomaly query counts a previous **purchase receipt** once even when stock came in multiple lots; the earlier reference to split sales payments was incorrect. Existing owner reports strict TypeScript passed, and is separately checking how ordinary Sales and Profit retain cached figures after a failed refresh in `01a29052-1623-7284-b3ac-dc5bbbf544d2`. Finance #2952 scope stays separate. One product push, no new campaign task, PR, merge or closure. GitHub: 45 issues and 55 PRs open.
+
+### 03:35 PKT — Reports failed-refresh fix pushed
+
+Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) at `5e497795daec3b624d06f6749462e0cda886d99e`. Ordinary reports hide stale figures and disable affected exports after refresh failure, with a retry route. Existing owner completed turn `01a29052-1623-7284-b3ac-dc5bbbf544d2` reporting 71 tests, 32 isolated browser scenarios, and strict TypeScript across the receipt and failed-refresh round; independent review and signed-in checks remain open. Latest existing owner turn `01a2906d-20e4-71cb-b774-5a5927347852` is active. One product push; no campaign dispatch, PR, merge or closure. 45 issues, 55 PRs open.
