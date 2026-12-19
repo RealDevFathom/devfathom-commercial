@@ -1740,3 +1740,7 @@ Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/p
 ### 23:55 PKT — Reports drilldown retry pushed
 
 Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) at `caba36438a3ebf1c37b660e5a8dbb60b8da8e927`. New owner commit preserves chart, branch, comparison, date and page during retries for failed detail reads, and keeps the keyboard flow through loading, retry and close. No final exact-head check receipt verified. Existing owner turn `01a28f9a-00df-76b6-a704-cdcb84e9e7aa` remains active. One product commit; no new campaign dispatch, PR, merge or closure. GitHub: 45 issues and 55 PRs open.
+
+### 00:55 PKT, 20 Dec — Combined Reports checks and remaining findings
+
+Existing Reports turn `01a28fc5-667c-7797-b9fc-8af03eebdd43` reports 24 conflict-free integration orders for #2952, #2955, #2956 and #2958, strict TypeScript over 9,019 inputs and 34 selected tests passed. A failing-first Finance export filename patch awaits the Finance owner; no publication or full signed-in permissions/release clearance. In new active turn `01a28fd9-d0ae-7053-9b4b-abf996ed7ed3`, the existing owner is coordinating two separately identified Reports cases: mispaired prior days around month-end for branches closing at different hours, and a historical USD value mislabeled PKR when current profit postings are empty. No duplicate campaign work or policy change. No product pushes, PRs, merges or closures in this window; 45 issues and 55 PRs open.
