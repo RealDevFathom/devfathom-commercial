@@ -12,6 +12,7 @@ import { TRPCError } from '@trpc/server';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { Suspense } from 'react';
+import { z } from 'zod';
 
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -30,7 +31,12 @@ import {
   pharmacyBusinessDayRange,
   sharedPharmacyDayEnd,
 } from '@/lib/pharmacy/business-day';
-import { workspaceTimezone, workspaceZoneLabel } from '@/lib/timezone';
+import {
+  workspaceInstantFromInput,
+  workspaceMinuteInput,
+  workspaceTimezone,
+  workspaceZoneLabel,
+} from '@/lib/timezone';
 import {
   pharmacyReportAccessDetail,
   pharmacyReportsRouter,
@@ -622,12 +628,23 @@ export default async function PharmacyReportsPage({
     let failed = false;
     try {
       const actionCtx = await createTRPCContext();
-      const parsedUntil = new Date(String(data.get('snoozedUntil') ?? ''));
+      const rawUntil = String(data.get('snoozedUntil') ?? '');
+      const zone = actionCtx.organization?.timezone;
+      const snoozedUntil = z.iso
+        .datetime({ offset: true })
+        .parse(workspaceInstantFromInput(rawUntil, zone));
+      // Explicit instants pass through unchanged. A local minute skipped by the clock cannot round-trip.
+      if (
+        snoozedUntil !== rawUntil &&
+        workspaceMinuteInput(snoozedUntil, zone) !== rawUntil.slice(0, 16)
+      ) {
+        throw new Error('Invalid local snooze time.');
+      }
       await pharmacyReportsRouter.createCaller(actionCtx).snoozeAnomaly({
         branchId: String(data.get('branchId') ?? ''),
         signalId: String(data.get('signalId') ?? ''),
         reason: String(data.get('reason') ?? ''),
-        snoozedUntil: parsedUntil.toISOString(),
+        snoozedUntil,
       });
     } catch {
       failed = true;
@@ -1375,7 +1392,7 @@ export default async function PharmacyReportsPage({
                                 <input name="branchId" type="hidden" value={signal.branchId} />
                                 <input name="signalId" type="hidden" value={signal.id} />
                                 <label className="text-xs text-text-body">
-                                  {screenCopy.reports.snoozeUntil}
+                                  {screenCopy.reports.snoozeUntil} ({workspaceZoneLabel(timeZone)})
                                   <Input
                                     className="mt-1 min-h-11"
                                     name="snoozedUntil"

@@ -2,13 +2,19 @@ import { selectFieldControl } from '@/lib/testing/select-field';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const actor = vi.hoisted(() => ({ id: 'user_1', role: 'ADMIN' }));
 type SignalRow = { branchId: string; scope: Record<string, string | undefined> };
 const signalRow = vi.hoisted(() => vi.fn<() => SignalRow>());
+const snoozeAnomaly = vi.hoisted(() => vi.fn(async () => ({})));
+const redirect = vi.hoisted(() => vi.fn<(href: string) => void>());
+vi.mock('next/navigation', async (load) => {
+  const navigation = await load<typeof import('next/navigation')>();
+  return { ...navigation, redirect: redirect.mockImplementation(navigation.redirect) };
+});
 const signalNumbers = vi.hoisted(() => vi.fn<() => Record<string, number>>());
 const reportModules = vi.hoisted(() => ({ enabled: ['pharmacy-reports'] }));
 type WinBackInput = { branchId: string; page: number; projectionMonths?: number };
@@ -74,6 +80,7 @@ const reportAccess = vi.hoisted(() => ({
     granted: true,
     branches: 'ALL' as 'ALL' | string[],
   })),
+  timezone: 'Asia/Karachi',
   session: true,
   financial: true,
 }));
@@ -85,7 +92,7 @@ vi.mock('@/server/trpc', () => ({
   createTRPCContext: vi.fn(async () => ({
     db: {},
     requestMeta: { ip: null, userAgent: null },
-    organization: { id: 'org-a', currency: 'PKR', timezone: 'Asia/Karachi' },
+    organization: { id: 'org-a', currency: 'PKR', timezone: reportAccess.timezone },
     entitlements: {
       organizationId: 'org-a',
       enabledModules: reportModules.enabled,
@@ -229,7 +236,7 @@ vi.mock('@/server/routers/pharmacy-reports', () => ({
       proposeExpiryReturn: async () => ({}),
       refreshAnomalies: async () => ({ evaluated: 1, signals: [] }),
       acknowledgeAnomaly: async () => ({}),
-      snoozeAnomaly: async () => ({}),
+      snoozeAnomaly,
       digestOverview: async () => ({
         branches: [{ id: 'b1', name: 'Main' }],
         settings: [],
@@ -292,6 +299,8 @@ function pdfToolsAvailable() {
 describe('pharmacy report catalog filters', () => {
   beforeEach(() => {
     actor.role = 'ADMIN';
+    reportAccess.timezone = 'Asia/Karachi';
+    snoozeAnomaly.mockClear();
     reportAccess.can.mockReset().mockResolvedValue(true);
     reportAccess.session = true;
     reportAccess.financial = true;
@@ -1218,6 +1227,71 @@ describe('pharmacy report catalog filters', () => {
     expect(screen.getByRole('link', { name: 'Open related audit trail' })).toHaveAttribute(
       'href',
       '/audit-logs?search=anomaly_1'
+    );
+  });
+
+  async function submitSnooze(minute: string, actionZone: string) {
+    const filters = { branch: 'b1', from: '2026-09-01', to: '2026-09-04' };
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve(filters) }));
+    const until = screen.getByLabelText(/^Snooze until/);
+    fireEvent.change(until, { target: { value: minute } });
+    expect(until).toHaveValue(minute);
+    fireEvent.change(screen.getByLabelText('Snooze reason'), {
+      target: { value: 'Check invoice' },
+    });
+    reportAccess.timezone = actionZone;
+    // Capture this form's result while keeping real Next redirects for other routes.
+    redirect.mockClear().mockImplementationOnce(() => undefined);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Snooze with reason' }));
+    });
+    return until;
+  }
+
+  it.each([
+    {
+      scenario: 'preserves Karachi minutes across midnight',
+      zone: 'Asia/Karachi',
+      label: 'PKT',
+      minute: '2026-05-01T01:30',
+      instant: '2026-04-30T20:30:00Z',
+    },
+    {
+      scenario: 'chooses the earlier repeated London minute',
+      zone: 'Europe/London',
+      label: 'Europe/London',
+      minute: '2026-10-25T01:30',
+      instant: '2026-10-25T00:30:00Z',
+    },
+    {
+      scenario: 'uses the fresh action workspace',
+      zone: 'UTC',
+      actionZone: 'Europe/London',
+      label: 'UTC',
+      minute: '2026-07-01T09:17',
+      instant: '2026-07-01T08:17:00Z',
+    },
+  ])('anomaly snooze clock $scenario', async ({ zone, actionZone, label, minute, instant }) => {
+    reportAccess.timezone = zone;
+    const until = await submitSnooze(minute, actionZone ?? zone);
+    expect(snoozeAnomaly).toHaveBeenCalledExactlyOnceWith({
+      branchId: 'b1',
+      signalId: 'anomaly_1',
+      reason: 'Check invoice',
+      snoozedUntil: instant,
+    });
+    expect(until).toHaveAccessibleName(`Snooze until (${label})`);
+    expect(redirect).toHaveBeenCalledExactlyOnceWith(
+      '/pharmacy/reports?branch=b1&from=2026-09-01&to=2026-09-04&anomaly=saved'
+    );
+  });
+
+  it('anomaly snooze clock rejects a skipped London minute', async () => {
+    reportAccess.timezone = 'Europe/London';
+    await submitSnooze('2026-03-29T01:30', reportAccess.timezone);
+    expect(snoozeAnomaly).not.toHaveBeenCalled();
+    expect(redirect).toHaveBeenCalledExactlyOnceWith(
+      '/pharmacy/reports?branch=b1&from=2026-09-01&to=2026-09-04&anomaly=error'
     );
   });
 
