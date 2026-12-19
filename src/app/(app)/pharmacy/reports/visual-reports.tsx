@@ -522,6 +522,7 @@ function DetailPanel({
     unitCount(selection.chart) ? v + ' units' : reportMoney(v, postedCurrency);
   return (
     <SectionCard
+      className="wrap-anywhere"
       title={CHARTS[selection.chart] + ' · ' + selection.label}
       actions={
         <Button variant="outline" onClick={close}>
