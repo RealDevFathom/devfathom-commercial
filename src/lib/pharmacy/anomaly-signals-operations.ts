@@ -312,7 +312,7 @@ export async function readPharmacyAnomalyFacts(
       JOIN "pharmacy_manufacturing_batches" mb ON mb."organizationId"=il."organizationId" AND mb."id"=il."manufacturingBatchId"
     ) lot ON lot."organizationId"=line."organizationId" AND lot."branchId"=line."branchId" AND lot."id"=line."inventoryLotId"
     JOIN LATERAL (
-      SELECT ROUND(AVG(previous."unitCostMinor"))::int AS "trailingUnitCostMinor", COUNT(*)::int AS "comparisonReceipts"
+      SELECT ROUND(AVG(previous."unitCostMinor"))::int AS "trailingUnitCostMinor", COUNT(DISTINCT previous_gr."id")::int AS "comparisonReceipts"
       FROM "pharmacy_goods_receipt_lines" previous
       JOIN "pharmacy_goods_receipts" previous_gr ON previous_gr."organizationId"=previous."organizationId" AND previous_gr."branchId"=previous."branchId" AND previous_gr."id"=previous."goodsReceiptId"
       WHERE previous."organizationId"=line."organizationId" AND previous."branchId"=line."branchId"

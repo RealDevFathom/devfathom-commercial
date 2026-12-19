@@ -129,6 +129,18 @@ describe('AI-04 invariant 29 operation boundary', () => {
   });
 });
 
+it('counts a receipt split across lots only once for purchase price alerts', async () => {
+  const queryRaw = vi.fn().mockResolvedValue([]);
+  await readPharmacyAnomalyFacts({ $queryRaw: queryRaw } as never, filters, NOW);
+
+  const priceRead = queryRaw.mock.calls
+    .map(([query]) => (query as { sql: string }).sql)
+    .find((sql) => sql.includes('AS "comparisonReceipts"'));
+  // Two lots on one receipt supply two landed costs but only one prior receipt.
+  expect(priceRead).toContain('AVG(previous."unitCostMinor")');
+  expect(priceRead).toContain('COUNT(DISTINCT previous_gr."id")::int AS "comparisonReceipts"');
+});
+
 describe('DEV-631 a reopened close is not the standing close', () => {
   it('leaves a close reopened for trading out of the cash variance and tender mismatch reads', async () => {
     const queryRaw = vi.fn().mockResolvedValue([]);
