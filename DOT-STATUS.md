@@ -1792,3 +1792,7 @@ Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/p
 ### 03:45 PKT — Sales stale-response recovery and export evidence
 
 Existing [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) remains at `5e497795daec3b624d06f6749462e0cda886d99e`. Owner turn `01a29079-b807-72ed-b227-0b710f9c05ea` reports all 56 synthetic sales QA checks passed after correcting a dropdown-label harness assertion. A late response for the previous branch reached the cache but did not replace the current branch's displayed amounts, and recovered Excel and PDF kept the current branch and amount. The owner's evidence package includes 14 screenshots, four PDFs and three workbooks. Signed-in permission verification and independent review remain open. No product commit, new task, PR, merge or closure; 45 issues and 55 PRs open.
+
+### 20 December, 03:55 PKT — Reports phone QA
+
+Existing Reports turn `01a29079-b807-72ed-b227-0b710f9c05ea` reports a 16 px gap above Payments (previously zero) and six measured phone controls at 44 px. This is in-progress owner evidence, not a push or independent sign-off. Draft #2955 remains at `5e497795daec3b624d06f6749462e0cda886d99e`. Campaign: no running or queued turns, new tasks, product commits, PRs, merges or issue closures. 45 issues and 55 PRs open; shared release gates unchanged.
