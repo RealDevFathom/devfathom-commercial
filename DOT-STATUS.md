@@ -2040,3 +2040,7 @@ Existing turn `01a29231-3aaf-7571-b94d-412b8d149fbd` completed and updated [draf
 ### 12:25 PKT — First dependent-file TypeScript checkpoint
 
 Existing turn `01a2924d-24d0-7240-beb3-454f2c2eca4b` reports the first dependency pass on #2960 saved 3,882 further TypeScript results without errors and left 5,031 files pending. The next process picked up the compiler's remaining file list. This is partial evidence only; full TypeScript, standard build, historical migration validation and remaining formatting blockers are not cleared. No new Dot tasks, fix commits, PRs, merges or closures. GitHub: 45 issues and 57 open PRs. Release controls remain unchanged.
+
+### 12:55 PKT — Full incremental TypeScript passed on #2960
+
+Existing turn `01a2924d-24d0-7240-beb3-454f2c2eca4b` reports standard `tsc --noEmit` exited 0 using verified incremental checkpoints on [draft #2960](https://github.com/RealDevFathom/devfathom-commercial/pull/2960), head `42dcbad89a3e5cabd9232e68a429a934a4ed12ed`: 9,013 inputs, zero errors, zero pending diagnostics, 5.25 GiB peak and exactly 25 changed inputs relative to develop. Compiler settings unchanged. This does not clear the cold performance issue #2242 or substitute for the production build, full test suite, browser QA or formal approval. Remaining formatting and historical migration gates stay open. Existing follow-up `01a29272-5dac-7030-8388-bbf5e0b83918` active. Dot dispatched no tasks, pushed no fixes and opened no PRs; no merges or closures. GitHub: 45 issues and 57 open PRs. Scope, ownership and deployment unchanged.
