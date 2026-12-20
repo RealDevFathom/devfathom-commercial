@@ -1112,12 +1112,27 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
       const location = await db.pharmacyStockLocation.create({
         data: { branchId: branch, code: 'EXP', name: 'Shelf', kind: 'STORE' },
       });
-      for (const offset of [15, 45, 75]) {
+      // Fixed 24-hour days keep the expected cutoffs independent of local DST changes.
+      const dayMs = 86_400_000;
+      const receivedAt = new Date(at.getTime() - dayMs);
+      for (const { offsetMs, unitCostMinor } of [
+        { offsetMs: -1, unitCostMinor: 80 },
+        { offsetMs: 0, unitCostMinor: 90 },
+        { offsetMs: 1, unitCostMinor: 1 },
+        { offsetMs: 30 * dayMs - 1, unitCostMinor: 2 },
+        { offsetMs: 30 * dayMs, unitCostMinor: 3 },
+        { offsetMs: 60 * dayMs - 1, unitCostMinor: 4 },
+        { offsetMs: 60 * dayMs, unitCostMinor: 5 },
+        { offsetMs: 90 * dayMs - 1, unitCostMinor: 6 },
+        { offsetMs: 90 * dayMs, unitCostMinor: 7 },
+        { offsetMs: 180 * dayMs - 1, unitCostMinor: 8 },
+        { offsetMs: 180 * dayMs, unitCostMinor: 9 },
+      ]) {
         const batch = await db.pharmacyManufacturingBatch.create({
           data: {
             medicineId: medicine,
-            batchNumber: 'EXP-' + offset,
-            expiresAt: new Date(at.getTime() + offset * 86400000),
+            batchNumber: 'EXP-' + offsetMs,
+            expiresAt: new Date(at.getTime() + offsetMs),
           },
         });
         const lot = await db.pharmacyInventoryLot.create({
@@ -1127,10 +1142,10 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
             packLevelId: branch + '_pack',
             unitsPerPack: 1,
             supplierName: 'Test',
-            supplierInvoiceRef: 'EXP-' + offset,
-            unitCostMinor: offset,
+            supplierInvoiceRef: 'EXP-' + offsetMs,
+            unitCostMinor,
             printedMrpMinor: 100,
-            receivedAt: at,
+            receivedAt,
           },
         });
         await db.pharmacyStockMovement.create({
@@ -1139,6 +1154,7 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
             inventoryLotId: lot.id,
             stockLocationId: location.id,
             kind: 'RECEIPT',
+            occurredAt: receivedAt,
             disposition: 'AVAILABLE',
             quantityUnits: 10,
             sealedPackDelta: 10,
@@ -1178,16 +1194,18 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
           },
         });
       }
-      const [expiry] = await readExpiryBalances(db, [branch]);
       const query = (chart: 'stockExpiry' | 'stockout') =>
         readVisualChart(db, branches, 'Asia/Karachi', { chart, preset: 'custom', custom });
-      expect((await query('stockExpiry')).rows.map((r) => r.value)).toEqual([
-        expiry.d30,
-        expiry.d60,
-        expiry.d90,
-      ]);
+      // Ten units per lot. Each strict window includes costs 1 through 2, 4, 6 or 8.
       for (const timeZone of ['UTC', 'Asia/Karachi', 'America/New_York']) {
         await db.$queryRaw`SELECT set_config('TimeZone', ${timeZone}, true)`;
+        const [expiry] = await readExpiryBalances(db, [branch]);
+        expect.soft(expiry, timeZone).toMatchObject({ d30: 30, d60: 100, d90: 210, d180: 360 });
+        expect.soft((await query('stockExpiry')).rows, timeZone).toMatchObject([
+          { key: '30', value: 30 },
+          { key: '60', value: 100 },
+          { key: '90', value: 210 },
+        ]);
         expect.soft((await query('stockout')).rows, timeZone).toMatchObject([{ value: 8 }]);
       }
     });

@@ -61,7 +61,8 @@ export function stockActivityFacts(chart: ChartId) {
   JOIN pharmacy_medicines m ON m."organizationId"=b."organizationId" AND m.id=b."medicineId"
   CROSS JOIN (VALUES(30),(60),(90)) window_size(days)
   WHERE bal."disposition"='AVAILABLE' AND b.state='ACTIVE' AND bal."onHandUnits">0
-  AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+days*interval '1 day'`;
+  AND b."expiresAt" > date_trunc('milliseconds', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+  AND b."expiresAt" < date_trunc('milliseconds', CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + days * interval '1 day'`;
   if (chart === 'stockout')
     return sql`SELECT s."medicineId" AS key,m."productName" AS label,s.id AS ref,s.explanation AS detail,
   s."neededUnits"::bigint AS amount,0::bigint AS base,0 AS excluded
