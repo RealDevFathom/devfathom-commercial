@@ -244,8 +244,7 @@ export async function publishQuote(
       fail('Portion scaling requires a positive portion count.');
     const scale = line.portions.dividedBy(cost.portionCount);
     const requirements: FrozenRequirement[] = [];
-    if (!cost.lines.length || !line.portions.isPositive())
-      snapshot.missing.push(`line:${line.id}`);
+    if (!cost.lines.length || !line.portions.isPositive()) snapshot.missing.push(`line:${line.id}`);
     for (const leaf of cost.lines) {
       const unitCost = leaf.source === 'MISSING' ? null : leaf.unitCost.toString();
       const row: FrozenRequirement = {

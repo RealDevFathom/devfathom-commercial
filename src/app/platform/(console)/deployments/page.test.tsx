@@ -24,9 +24,11 @@ beforeEach(() => {
     run({
       organizationDeployment: { findMany: vi.fn().mockResolvedValue([]) },
       organization: {
-        findMany: vi.fn().mockResolvedValue([
-          { id: 'pharmacy_1', displayName: 'Clifton Chemist', slug: 'clifton-chemist' },
-        ]),
+        findMany: vi
+          .fn()
+          .mockResolvedValue([
+            { id: 'pharmacy_1', displayName: 'Clifton Chemist', slug: 'clifton-chemist' },
+          ]),
       },
     })
   );
