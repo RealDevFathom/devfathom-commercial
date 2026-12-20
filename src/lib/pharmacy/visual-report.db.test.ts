@@ -9,6 +9,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { postUnidentifiedSaleReturnEntry } from './finance-postings';
 import { grossMargin, ledgerCurrencies } from './finance-reports';
 import { readPharmacyOwnerCommandCentre } from './reports';
+import { evaluateStockSignals } from './stock-signals';
 import { readVisualChart } from './visual-report-query';
 import { seedVisualReport } from './visual-report.fixture';
 import { CHARTS, REPORT_CHARTS, type ChartRow } from './visual-chart';
@@ -1100,6 +1101,151 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
         });
         expect(result.rows).toMatchObject([{ amount: report.varianceMinor }]);
       }
+    });
+  });
+  it('filters stockouts by branch stock history before ranking and drilldown', async () => {
+    await scoped.withTenantDb(org, async (db) => {
+      const [clock] = await db.$queryRaw<{ ms: bigint }[]>`
+        SELECT floor(extract(epoch FROM CURRENT_TIMESTAMP) * 1000)::bigint AS ms`;
+      const at = new Date(Number(clock!.ms));
+      const opening = new Date(+at - 86_400_000);
+      const sold = org + '_sold';
+      const empty = org + '_empty';
+      // Ten larger catalogue-only signals would crowd the depleted medicine out of the ranking.
+      const catalogue = Array.from({ length: 10 }, (_, i) => org + '_catalogue_' + i);
+      await db.medicine.createMany({
+        data: catalogue.map((id) => ({
+          id,
+          productName: id,
+          productFamily: 'PHARMACEUTICAL' as const,
+        })),
+      });
+
+      async function seedBranch(branchId: string, medicineIds: string[]) {
+        await db.pharmacyBranch.create({
+          data: {
+            id: branchId,
+            code: branchId,
+            name: branchId,
+            addressLine: 'Test',
+            city: 'Lahore',
+            provinceCode: 'PB',
+          },
+        });
+        const location = await db.pharmacyStockLocation.create({
+          data: { branchId, code: 'STORE', name: 'Shelf', kind: 'STORE' },
+        });
+        // A zero-unit opening still creates a dated lot, but no OPENING movement.
+        const lot = await db.pharmacyInventoryLot.create({
+          data: {
+            branchId,
+            manufacturingBatchId: branch + '_batch',
+            packLevelId: branch + '_pack',
+            unitsPerPack: 1,
+            supplierName: 'OPENING',
+            supplierInvoiceRef: branchId,
+            unitCostMinor: 50,
+            printedMrpMinor: 100,
+            receivedAt: opening,
+          },
+        });
+        const stock = {
+          branchId,
+          inventoryLotId: lot.id,
+          stockLocationId: location.id,
+          actorId: 'sample',
+          disposition: 'AVAILABLE' as const,
+        };
+        if (branchId === sold) {
+          for (const [kind, units] of [
+            ['OPENING', 7],
+            ['SALE', -7],
+          ] as const) {
+            await db.pharmacyStockMovement.create({
+              data: {
+                ...stock,
+                kind,
+                quantityUnits: units,
+                sealedPackDelta: units,
+                occurredAt: kind === 'OPENING' ? opening : at,
+                idempotencyKey: lot.id + kind,
+              },
+            });
+          }
+        }
+        const signals = evaluateStockSignals({
+          organizationId: org,
+          branchId,
+          at,
+          sourceObservedAt: at,
+          lots: [],
+          inbound: [],
+          countVariances: [],
+          safetyStocks: medicineIds.map((medicineId) => ({
+            medicineId,
+            approvedAt: opening,
+            coverageDays: 30,
+            safetyStockUnits: medicineId === medicine ? 5 : 12,
+          })),
+        });
+        await db.pharmacyStockSignal.createMany({
+          data: signals.map((signal) => ({ ...signal, branchId })),
+        });
+        return stock;
+      }
+
+      await seedBranch(sold, [medicine, ...catalogue]);
+      const unstocked = await seedBranch(empty, [medicine]);
+      const scope = [{ id: sold }, { id: empty }];
+      const input = { chart: 'stockout', preset: 'custom', custom } as const;
+      const report = await readVisualChart(db, scope, 'UTC', input);
+      expect(report.rows, 'stockout history before ranking').toHaveLength(1);
+      expect(report.rows).toMatchObject([{ key: medicine, value: 5 }]);
+      const drill = { ...input, bucket: medicine };
+      expect((await readVisualChart(db, scope, 'UTC', drill)).rows).toMatchObject([{ value: 5 }]);
+      const emptyDetails = () => readVisualChart(db, [{ id: empty }], 'UTC', drill);
+      expect((await emptyDetails()).rows).toEqual([]);
+
+      // Reverse both sides of a sale. The positive reversal is not stock history either.
+      const receipt = {
+        ...unstocked,
+        kind: 'RECEIPT' as const,
+        occurredAt: opening,
+        quantityUnits: 1,
+        sealedPackDelta: 1,
+      };
+      const received = await db.pharmacyStockMovement.create({
+        data: { ...receipt, idempotencyKey: empty + '_receipt' },
+      });
+      const sale = await db.pharmacyStockMovement.create({
+        data: {
+          ...receipt,
+          kind: 'SALE',
+          quantityUnits: -1,
+          sealedPackDelta: -1,
+          idempotencyKey: empty + '_sale',
+        },
+      });
+      for (const original of [sale, received]) {
+        await db.pharmacyStockMovement.create({
+          data: {
+            ...receipt,
+            kind: 'ADJUSTMENT',
+            reversesMovementId: original.id,
+            quantityUnits: -original.quantityUnits,
+            sealedPackDelta: -original.sealedPackDelta,
+            occurredAt: at,
+            idempotencyKey: original.id + '_reversal',
+          },
+        });
+      }
+      await db.pharmacyStockMovement.createMany({
+        data: [
+          { ...receipt, disposition: 'QUARANTINE', idempotencyKey: empty + '_held' },
+          { ...receipt, occurredAt: new Date(+at + 1), idempotencyKey: empty + '_future' },
+        ],
+      });
+      expect((await emptyDetails()).rows).toEqual([]);
     });
   });
   it('matches command centre expiry balances and excludes stale stockout signals', async () => {
