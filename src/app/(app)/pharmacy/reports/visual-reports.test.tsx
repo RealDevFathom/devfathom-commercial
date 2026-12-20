@@ -648,7 +648,38 @@ it('offers only admitted source reports and does not sum daily stock balances', 
   expect(screen.getByText('Up PKR 10.00')).toBeVisible();
   expect(screen.queryByText('PKR 50.00')).not.toBeInTheDocument();
   expect(screen.getByText(/Available stock.*Current position/)).toBeVisible();
+  expect(screen.getByText('No recent stockout alerts for the selected branches.')).toBeVisible();
 });
+
+it('labels stockout units per alert in the chart, figures and Excel', async () => {
+  const period = { from: '2026-11-24', to: '2026-11-24' };
+  const rows = [{ key: 'm', label: 'Medicine', value: 5, amount: 5, base: 0, excluded: 0 }];
+  read.mockImplementation(({ chart }) => ({
+    data: { period, rows: chart === 'stockout' ? rows : [] },
+  }));
+  render(
+    <VisualReports
+      initialReport="Stock"
+      initialPeriod={period}
+      access={{ Stock: true }}
+      branches={[]}
+      currency="PKR"
+      today={period.to}
+    />
+  );
+  const scope = 'Units needed when each alert was calculated · Check Inventory for later changes';
+  expect(screen.getByText('Out-of-stock alerts · ' + scope + '.')).toBeVisible();
+
+  choose('Figures to show', 'stockout');
+  const figures = screen.getByRole('region', { name: 'Out of stock · figures' });
+  expect(within(figures).getByText('5 units')).toBeVisible();
+  const branchScope = 'All available branches · ' + scope;
+  expect(screen.getByText(branchScope)).toBeVisible();
+  const sheet = await exportFigures();
+  expect(sheet.getCell('A2').value).toBe(branchScope);
+  expect(sheet.getCell('B4').value).toBe(5);
+});
+
 it('labels the source and date range for imported sales and leaves missing days unavailable', () => {
   read.mockReturnValue({
     data: {

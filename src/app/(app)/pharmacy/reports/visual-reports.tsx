@@ -77,7 +77,7 @@ const caption: Record<ChartId, string> = {
   stockCategory:
     'Posted stock value by product category at period end or now, whichever is earlier',
   stockExpiry: 'Available stock at frozen unit cost. Each window includes the shorter windows',
-  stockout: 'Units needed on current out-of-stock alerts',
+  stockout: 'Out-of-stock alerts',
   slowUnits: 'Fewest units sold among medicines with completed sales',
   cashDay: 'Net variance on closed shifts. Positive is over, negative is short',
   cashCashier: 'Net over or short by cashier on closed shifts',
@@ -139,11 +139,23 @@ function baseTotal(chart: ChartId, rows?: ChartRow[]) {
   if (!rows.length && chart !== 'creditDay' && chart !== 'purchaseDay') return null;
   return rows.reduce((sum, row) => sum + row.base, 0);
 }
-const scopeLabel = (chart: ChartId, period: ReportPeriod, coverage?: ReportPeriod | null) =>
-  snapshot(chart)
-    ? 'Current position'
-    : (coverage ? 'Imported from Abuzar · ' + rangeLabel(coverage) + ' · Selected dates · ' : '') +
-      rangeLabel(period);
+function scopeLabel(chart: ChartId, period: ReportPeriod, coverage?: ReportPeriod | null) {
+  if (chart === 'stockout')
+    return 'Units needed when each alert was calculated · Check Inventory for later changes';
+  if (snapshot(chart)) return 'Current position';
+  return (
+    (coverage ? 'Imported from Abuzar · ' + rangeLabel(coverage) + ' · Selected dates · ' : '') +
+    rangeLabel(period)
+  );
+}
+
+function emptyChartMessage(chart: ChartId) {
+  if (chart === 'stockout') return 'No recent stockout alerts for the selected branches.';
+  if (snapshot(chart)) return 'No current records for the selected branches.';
+  if (REPORT_CHARTS['Imported history'].some((id) => id === chart))
+    return 'No imported activity for these dates and branches. Check the import range or select another branch.';
+  return 'No matching activity. Try a different branch or a wider period.';
+}
 
 function total(rows: ChartRow[] | undefined, chart: ChartId) {
   if (!rows) return null;
@@ -515,13 +527,7 @@ function ChartContent({
           <BusinessChart
             title={CHARTS[chart]}
             points={points}
-            empty={
-              snapshot(chart)
-                ? 'No current records for the selected branches.'
-                : REPORT_CHARTS['Imported history'].some((id) => id === chart)
-                  ? 'No imported activity for these dates and branches. Check the import range or select another branch.'
-                  : 'No matching activity. Try a different branch or a wider period.'
-            }
+            empty={emptyChartMessage(chart)}
             format={format}
             line={isDaily(chart)}
             comparison={compare && main && !!comparisonData}
