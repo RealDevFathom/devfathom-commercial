@@ -2016,3 +2016,7 @@ Completed existing turn `01a291f8-54d0-74ec-817c-f6aadd982341` reports 16/16 vis
 ### 11:25 PKT — Private Warehouse/Counter integration completed
 
 Existing turn `01a2920e-fc25-7258-9627-849581a0e9b5` completed a private candidate resolving all 14 Warehouse conflicts and two inventory test failures, with Warehouse and Counter ownership unchanged. Owner reported 1,455/1,455 combined focused tests, 780/780 corrected inventory tests, 82/82 changed-file formatting/lint checks and 43/44 migration checks. The historical Restaurant migration check still fails; Warehouse installation history, full build, React warnings and independent CTO/QA approval remain open. No published branch advanced, no tasks dispatched by Dot, PRs opened, merges or closures. GitHub: 45 open issues and 56 open PRs; existing owner turn terminal at check. No deployment.
+
+### 11:35 PKT — Narrow private formatting candidate tested
+
+Existing turn `01a29220-30fd-7213-85a7-4b7cc275b904` reports a 25-file formatting-only candidate with no path overlap against 56 open PRs; 25/25 files passed lint/format, 424 offline tests passed and 29 PostgreSQL cases were skipped by that run. Isolated database run pending. The wider formatting baseline remains and no workflow or non-pharmacy change is authorized by this tracker entry. No new campaign tasks, product commits, PRs, merges or closures. 45 issues and 56 PRs open.
