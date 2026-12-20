@@ -279,19 +279,14 @@ function SecondaryChart(props: PanelProps) {
   return <ChartPanel {...props} current={current} main={false} compare={false} />;
 }
 
-function ChartPanel({
-  chart,
-  filters,
-  compare,
-  currency,
-  main,
-  select,
-  current,
-}: PanelProps & {
+type ChartPanelProps = PanelProps & {
   compare: boolean;
   main: boolean;
   current: ReturnType<typeof useChart>;
-}) {
+};
+
+function ChartPanel(props: ChartPanelProps) {
+  const { chart, filters, current, compare, main, currency } = props;
   const prior = usePreviousChart(chart, filters, current, compare && main);
   const currencies = current.data?.postedCurrencies ?? [];
   const priorData = prior.isError ? undefined : prior.data;
@@ -316,6 +311,33 @@ function ChartPanel({
         </p>
       </SectionCard>
     );
+  return (
+    <ChartContent
+      {...props}
+      prior={prior}
+      periodComparison={comparisonData}
+      differentCurrency={differentCurrency}
+    />
+  );
+}
+
+function ChartContent({
+  chart,
+  filters,
+  compare,
+  currency,
+  main,
+  select,
+  current,
+  prior,
+  periodComparison,
+  differentCurrency,
+}: ChartPanelProps & {
+  prior: ReturnType<typeof usePreviousChart>;
+  periodComparison: ReturnType<typeof useChart>['data'];
+  differentCurrency: boolean;
+}) {
+  const currencies = current.data?.postedCurrencies ?? [];
   // A failed refresh can retain the last result. Payments have their own query.
   if (current.isError && current.data)
     return (
@@ -341,7 +363,7 @@ function ChartPanel({
       </SectionCard>
     );
   const rows = current.data?.rows ?? [];
-  const before = comparisonData?.rows ?? [];
+  const before = periodComparison?.rows ?? [];
   const chartData = current.data;
   const period = chartData?.period;
   // Each prior period ends the day before its branch's current start. If even the latest
@@ -352,11 +374,11 @@ function ChartPanel({
     period &&
     isDaily(chart) &&
     chart !== 'stockDay' &&
-    comparisonData?.comparisonDates &&
-    (comparisonData.period.to < period.from ||
-      comparisonData.comparisonDates.length !==
+    periodComparison?.comparisonDates &&
+    (periodComparison.period.to < period.from ||
+      periodComparison.comparisonDates.length !==
         (Date.parse(period.to) - Date.parse(period.from)) / 86400000 + 1);
-  const dailyComparison = main && !branchDatesOverlap ? comparisonData : undefined;
+  const comparisonData = branchDatesOverlap ? undefined : periodComparison;
   const previousRows = new Map(before.map((row) => [row.key, row]));
   const points: BusinessChartPoint[] = [];
   // Keep daily rates on the same calendar as totals, with gaps for unavailable rates.
@@ -366,8 +388,8 @@ function ChartPanel({
       const row = currentRows.get(date);
       // Branches can be in different months. Their previous windows need not be adjacent.
       let previousKey: string | undefined;
-      if (dailyComparison) {
-        const { comparisonDates, period: priorPeriod } = dailyComparison;
+      if (main && comparisonData) {
+        const { comparisonDates, period: priorPeriod } = comparisonData;
         // Stock snapshots are aligned by days back from the last close on the server.
         const candidate =
           chart === 'stockDay'
@@ -396,7 +418,7 @@ function ChartPanel({
       points.push({ key: row.key, label: row.label, value: row.value, secondary: row.base });
   const priorCurrency =
     chart === 'profitDay' && points.some((point) => point.previous != null)
-      ? dailyComparison?.postedCurrencies?.[0]
+      ? comparisonData?.postedCurrencies?.[0]
       : undefined;
   const format = formatter(chart, currencies[0] ?? priorCurrency ?? currency);
   const excluded = current.data?.excludedLines ?? 0;
@@ -431,7 +453,7 @@ function ChartPanel({
               <ChangeStat
                 label={headline[chart] ?? CHARTS[chart]}
                 value={total(rows, chart)}
-                prior={total(comparisonData?.rows, chart)}
+                prior={total(periodComparison?.rows, chart)}
                 compare={compare}
                 format={format}
               />
@@ -448,7 +470,7 @@ function ChartPanel({
                   label={chart === 'returnsDay' ? 'Return rate' : 'Gross margin'}
                   value={total(rows, chart === 'returnsDay' ? 'returnRate' : 'marginDay')}
                   prior={total(
-                    comparisonData?.rows,
+                    periodComparison?.rows,
                     chart === 'returnsDay' ? 'returnRate' : 'marginDay'
                   )}
                   compare={compare}
@@ -458,7 +480,7 @@ function ChartPanel({
                 <ChangeStat
                   label={secondary[chart]!}
                   value={baseTotal(chart, chartData.rows)}
-                  prior={baseTotal(chart, comparisonData?.rows)}
+                  prior={baseTotal(chart, periodComparison?.rows)}
                   compare={compare}
                   format={format}
                 />
@@ -502,11 +524,11 @@ function ChartPanel({
             }
             format={format}
             line={isDaily(chart)}
-            comparison={!!dailyComparison}
+            comparison={compare && main && !!comparisonData}
             secondaryLabel={secondary[chart]}
             unitScale={percent(chart) || unitCount(chart) ? 1 : 100}
             onSelectPrevious={
-              dailyComparison
+              main && comparisonData
                 ? (p) => {
                     if (p.previousKey)
                       select({
@@ -514,7 +536,7 @@ function ChartPanel({
                         key: p.previousKey,
                         label: p.previousKey + ' (previous period)',
                         previous: true,
-                        periodAnchor: dailyComparison.periodAnchor,
+                        periodAnchor: comparisonData.periodAnchor,
                       });
                   }
                 : undefined
@@ -528,9 +550,9 @@ function ChartPanel({
               })
             }
           />
-          {main && compare && comparisonData && (
+          {main && compare && periodComparison && (
             <p className="mt-2 text-xs text-text-muted">
-              Previous period · {rangeLabel(comparisonData.period)}
+              Previous period · {rangeLabel(periodComparison.period)}
             </p>
           )}
         </>
