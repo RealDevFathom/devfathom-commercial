@@ -1840,3 +1840,7 @@ Existing Reports turn `01a290f2-8dda-77f0-8c53-f5c26004a3f3` finished refund QA 
 ### 06:35 PKT — Ranking table Retry pushed
 
 Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) at `658a4c3da04235964c34a7140d92a0d62c822b2d`. A failed initial ranking table can retry without losing the chart or branch/date selection. Completed existing turn `01a29109-6468-757e-b1d8-5aec59fd9601` reports 55/55 component tests, 16/16 browser configurations, clean TypeScript and no blockers in independent source review of the fix. Existing turn `01a29116-10ed-74f2-a9da-e25d38b0626f` is active. Finance conflict, signed-in network failures and release approvals remain open. One existing-owner product commit; no new campaign tasks, PRs, merges or closures. GitHub: 45 issues and 55 PRs open.
+
+### 06:45 PKT — Browser cancellation diagnostic
+
+Existing Reports turn `01a29116-10ed-74f2-a9da-e25d38b0626f` reports a controlled Chromium comparison: version 159 recorded 12 completed transfers as finished and two deliberate interruptions as canceled; version 156 marked all transfers canceled. The signed-in synthetic dashboard comparison is underway. This does not clear the earlier signed-in network failures. Draft #2955 remains at `658a4c3da04235964c34a7140d92a0d62c822b2d`. No new campaign tasks, product commits, PRs, merges or closures; 45 issues and 55 PRs remain open.
