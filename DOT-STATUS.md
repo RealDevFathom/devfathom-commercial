@@ -1872,3 +1872,7 @@ Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/p
 ### 08:15 PKT — Signed-in navigation test harness timeout isolated
 
 Existing turn `01a2915b-b8db-7074-bc8a-598c23f1e253` reports that sign-in succeeded but the test waited for a bare dashboard path while the app returned the same path with a query parameter. The synthetic business data check across 557 tables was unchanged. The owner plans a fresh rerun retaining cancellation and access checks; the actual mid-request navigation and branch privacy outcome remains open. Reports #2955 unchanged at `332ca919e09c8d3316d37cfd9ff6159f6aa9a9ed`. No new campaign tasks, product commits, PRs, merges or issue closures. 45 open issues and 55 open PRs.
+
+### 08:25 PKT — Delayed dashboard response did not replace assigned-branch refund data
+
+Completed existing turn `01a2915b-b8db-7074-bc8a-598c23f1e253` reports the private Finance/Reports build showed only assigned-branch refunds during navigation with a delayed dashboard response. Network 100/100, migrations 402/402, TypeScript 9,020 inputs, fixture tables unchanged 557/557, no unauthorized detail reads observed. The separate 29.5-second stale display after access removal remains open; the Finance/Reports chart conflict has a private patch, not a published fix. Existing turn `01a29179-704a-77d0-8c10-842beddd60c3` is active. Draft #2955 unchanged at `332ca919e09c8d3316d37cfd9ff6159f6aa9a9ed`. No new campaign tasks, product commits, PRs, merges or closures. 45 open issues and 55 open PRs.
