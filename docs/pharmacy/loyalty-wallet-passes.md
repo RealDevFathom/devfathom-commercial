@@ -11,6 +11,10 @@ A pharmacy shopper can carry the same loyalty card on paper, in Apple Wallet or 
 
 Apple can display both owner colours. Google exposes a class background colour and controls text rendering. The Google class carries the programme name and logo. [Google loyalty class reference](https://developers.google.com/wallet/reference/rest/v1/loyaltyclass)
 
+**Public business logo.** The logo URL is public so Google Wallet can fetch the image without a staff session. Anyone with the URL can retrieve the business’s PNG logo or the platform icon if the logo is unavailable. Choose an image suitable for public display.
+
+The service checks that the tenant host identifies an accessible business licensed for the required module. The Google class suffix must be valid and match that business’s enabled programme. For uploaded logos, the service also checks that the file is registered as a wallet logo for that business. The URL gives no access to other uploads, shopper records, card codes, balances or issuer credentials.
+
 ## Modes and issuer ownership
 
 | Effective mode | What the shopper receives | What the operator needs |
