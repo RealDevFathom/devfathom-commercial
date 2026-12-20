@@ -1828,3 +1828,7 @@ Verified draft [#2955](https://github.com/RealDevFathom/devfathom-commercial/pul
 ### 06:05 PKT — Reports regression count and updated private integration
 
 [#2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) remains at `003dba575d826227a12e0d83ed94a15eac609f9e`. Completed owner turn `01a290e2-e312-7615-b00c-c7de507f29cd` confirms 54 component tests, 17 Chromium configurations, strict TypeScript, lint and formatting passed for that commit. Active turn `01a290f2-8dda-77f0-8c53-f5c26004a3f3` reports incremental TypeScript passed over 9,020 inputs on a private combination of the latest Reports and Finance, Charts and win-back drafts. Signed-in refund verification and dashboard network diagnostics are being prepared; neither has cleared. No new campaign tasks, product commits, PRs, merges or closures. 45 issues and 55 PRs open; independent review and shared release gates remain.
+
+### 06:15 PKT — Diagnostic Finance/Reports build ready for signed-in refund check
+
+Existing Reports turn `01a290f2-8dda-77f0-8c53-f5c26004a3f3` reports the private diagnostic build passed its integrity checks, the disposable database migrated and synthetic refunds reconciled. Signed-in branch reassignment and dashboard network checks remain underway. This diagnostic build does not establish the standard production build gate. Draft #2955 remains at `003dba575d826227a12e0d83ed94a15eac609f9e`. No new campaign tasks, product commits, PRs, merges or closures. GitHub: 45 open issues and 55 open PRs.
