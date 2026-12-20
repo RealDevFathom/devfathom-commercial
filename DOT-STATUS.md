@@ -2217,3 +2217,7 @@ Main's 16:21 read-only inventory (`MIGRATION-238.md`) covered 118 migration entr
 ### 16:35 PKT — Private branch-transfer tests for #2419
 
 Main turn `01a29330-c044-7082-9719-f080fd941d34` reports 134/134 in its stricter private trial, including three additional transfer tests. The transferred pharmacist saw fill details only from the current branch while both branches' fills still counted toward the prescription limit. The returns queue respected same-session transfer and revocation. This evidence is private; no published #2419 change, final integration gate or approval verified. Existing owners and the exact nine-PR build hold are unchanged.
+
+### 16:55 PKT — Loyalty and growth reporting formatting draft #2965
+
+Main opened [#2965](https://github.com/RealDevFathom/devfathom-commercial/pull/2965) at `7b70643cb3eb1e6f08d66091a2b94e61f414e2b5`. Two test files only; no fixture or assertion changes. 102 unit tests, five restricted PostgreSQL cases, 402 fresh migration checksum checks and strict incremental TypeScript across 9,013 inputs passed. No overlap with the 61 previously open PRs. Build, broader QA and formal independent approvals remain outstanding; the separate pinned nine-PR build remains unchanged. In the same main turn (`01a29341-1c96-76a1-a98b-8d10ccc7cde0`), a revised #2419 database test file is staged against unchanged candidate application code. No new result or product push for #2419 yet. GitHub: 45 open issues, 62 open PRs, no new merges or closures.
