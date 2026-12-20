@@ -2028,3 +2028,7 @@ Existing turn `01a29220-30fd-7213-85a7-4b7cc275b904` opened [draft #2960](https:
 ### 11:55 PKT — Formatting merge rehearsal passed; TypeScript pending
 
 Existing turn `01a29231-3aaf-7571-b94d-412b8d149fbd` reports #2960 combined cleanly with the other 28 conflict-free develop PRs in local trials, with both orders of the six-PR rehearsal yielding the same 204 files and passing Git whitespace checks. Its independent source review reported no blocking findings; that is not a recorded GitHub approval or a merge. The TypeScript check is still running. Standard full build, historical migration validation and remaining formatting warnings are not cleared. No new Dot tasks, commits or PRs, merges or issue closures. GitHub: 45 issues and 57 PRs open. Scope and deployment holds remain unchanged.
+
+### 12:05 PKT — TypeScript timeout; retry and integration evidence
+
+Existing turn `01a29231-3aaf-7571-b94d-412b8d149fbd` reports the first TypeScript verification hit a five-minute Cloud timeout under memory pressure without final diagnostics. The existing owner is retrying with all 9,013 TypeScript inputs and unchanged compiler settings. Its additional local trials combined each of the other 23 drafts individually with the six-PR tree; all were conflict-free. Five shared Counter files showed no lost text edits, but functional verification and Counter ownership are unchanged. No gate pass or GitHub merge implied. No new Dot task, fix commit or PR, merge or issue closure. GitHub: 45 issues and 57 PRs open. Deployment remains disabled.
