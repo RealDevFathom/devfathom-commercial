@@ -33,8 +33,6 @@ describe('DEV-681 supplier price-list storage contract', () => {
   });
 
   it('admits an approved supplier draft as a named price-policy source', () => {
-    expect(migration).toContain(
-      'CHECK ("source" IN (\'drap\', \'manual\', \'supplier\'))'
-    );
+    expect(migration).toContain("CHECK (\"source\" IN ('drap', 'manual', 'supplier'))");
   });
 });

@@ -122,7 +122,10 @@ export async function matchPriceListRow(
   row: Pick<PriceListRow, 'productText' | 'packText' | 'barcode'>,
   at = new Date()
 ): Promise<Match> {
-  const current = { effectiveFrom: { lte: at }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: at } }] };
+  const current = {
+    effectiveFrom: { lte: at },
+    OR: [{ effectiveTo: null }, { effectiveTo: { gt: at } }],
+  };
   if (row.barcode) {
     const barcode = await db.medicineBarcode.findFirst({
       where: { organizationId, normalizedCode: normalizeMedicineText(row.barcode) },
@@ -135,7 +138,11 @@ export async function matchPriceListRow(
         select: { id: true },
       });
       return pack
-        ? { matchStatus: 'MATCHED', medicineId: barcode.presentation.medicineId, packLevelId: pack.id }
+        ? {
+            matchStatus: 'MATCHED',
+            medicineId: barcode.presentation.medicineId,
+            packLevelId: pack.id,
+          }
         : unmatched('AMBIGUOUS');
     }
   }
@@ -151,7 +158,9 @@ export async function matchPriceListRow(
       select: { medicineId: true },
     }),
   ]);
-  const medicineIds = [...new Set([...byName.map((m) => m.id), ...byAlias.map((a) => a.medicineId)])];
+  const medicineIds = [
+    ...new Set([...byName.map((m) => m.id), ...byAlias.map((a) => a.medicineId)]),
+  ];
   if (medicineIds.length !== 1) return unmatched(medicineIds.length ? 'AMBIGUOUS' : 'NO_MATCH');
   // An unrecognized pack (for example "10 tablets") is never read as the outer
   // pack: comparing a unit or strip price with a box would draft a wrong MRP.
@@ -293,7 +302,12 @@ export async function importSupplierPriceList(
         action: 'pharmacySupplierPriceLists.import',
         targetType: 'PharmacySupplierPriceList',
         targetId: list.id,
-        changes: { supplierId: supplier.id, fileName: input.fileName, sourceHash, rowCount: rows.length },
+        changes: {
+          supplierId: supplier.id,
+          fileName: input.fileName,
+          sourceHash,
+          rowCount: rows.length,
+        },
       },
     });
     return { priceListId: list.id, replayed: false };
@@ -472,7 +486,8 @@ export async function decideSupplierPriceDrafts(
         actorId: scope.actorId,
         pin: input.pin,
       });
-      if ('blocked' in attempt) throw new TRPCError({ code: 'FORBIDDEN', message: APPROVAL_BLOCKED });
+      if ('blocked' in attempt)
+        throw new TRPCError({ code: 'FORBIDDEN', message: APPROVAL_BLOCKED });
     }
     const results = [];
     for (const id of [...ids].sort()) {
@@ -481,7 +496,10 @@ export async function decideSupplierPriceDrafts(
         return bad(`Row ${line.rowNumber} has no open price draft.`);
       let packPriceId: string | null = null;
       if (input.decision === 'APPROVE') {
-        if (line.draftSellingPriceMinor !== null && line.draftSellingPriceMinor > line.draftMrpMinor)
+        if (
+          line.draftSellingPriceMinor !== null &&
+          line.draftSellingPriceMinor > line.draftMrpMinor
+        )
           return bad('Selling price cannot exceed MRP');
         const pack = await scoped.packLevel.findFirst({
           where: {
@@ -492,7 +510,10 @@ export async function decideSupplierPriceDrafts(
           },
           select: { id: true, presentationId: true },
         });
-        if (!pack) return bad(`Row ${line.rowNumber}: this pack has been superseded. Import the list again.`);
+        if (!pack)
+          return bad(
+            `Row ${line.rowNumber}: this pack has been superseded. Import the list again.`
+          );
         const current = await currentPackPrice(scoped, scope.organizationId, pack.id, now);
         if ((current?.id ?? null) !== line.currentPackPriceId)
           throw new TRPCError({
@@ -523,7 +544,10 @@ export async function decideSupplierPriceDrafts(
         },
       });
       if (updated.count !== 1)
-        throw new TRPCError({ code: 'CONFLICT', message: 'This draft was decided by someone else.' });
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'This draft was decided by someone else.',
+        });
       await scoped.auditLog.create({
         data: {
           organizationId: scope.organizationId,

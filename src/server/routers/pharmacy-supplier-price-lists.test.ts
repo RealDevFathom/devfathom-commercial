@@ -112,7 +112,10 @@ describe('DEV-681 supplier price-list permissions', () => {
       }
     )._def.procedures;
     const capabilities = Object.fromEntries(
-      Object.entries(procedures).map(([name, procedure]) => [name, procedure._def.meta?.capabilities])
+      Object.entries(procedures).map(([name, procedure]) => [
+        name,
+        procedure._def.meta?.capabilities,
+      ])
     );
     expect(capabilities).toEqual({
       options: ['pharmacy:procurement'],
