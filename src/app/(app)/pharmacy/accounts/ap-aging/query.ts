@@ -40,7 +40,12 @@ export function parseAgingQuery(
   timeZone?: string | null
 ): { branchId?: string; asOf: string; invalid?: boolean } {
   const asOfRaw = query.asOf;
-  const asOf = asOfRaw === undefined ? pharmacyCalendarDay(timeZone, now) : typeof asOfRaw === 'string' ? asOfRaw : '';
+  const asOf =
+    asOfRaw === undefined
+      ? pharmacyCalendarDay(timeZone, now)
+      : typeof asOfRaw === 'string'
+        ? asOfRaw
+        : '';
   if (!isCalendarDay(asOf) || asOf > pharmacyCalendarDay(timeZone, now) || asOf < '2000-01-01') {
     return { asOf: pharmacyCalendarDay(timeZone, now), invalid: true };
   }
