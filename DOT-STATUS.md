@@ -2241,3 +2241,7 @@ Main turn `01a29371-c053-74bb-9487-71c3314c6b70` reports a private #2419 proposa
 ### 17:55 PKT — Register incident approval checks passed privately
 
 Main turn `01a2937b-0c83-75b6-8526-8cc8ceed76b1` reports 44 focused tests and 18 disposable PostgreSQL cases passed on its private #2419 proposal. Coverage includes dashboard counts, approval authorization, audit branch tags, and refusing invalid branch associations. Eight stock discrepancies yielded six approvals and two open incidents, with no approvals attributed to inactive or mismatched branches. Targeted TypeScript, lint and formatting passed. No published branch changed; updated conflict coverage has not yet been stated. Independent reviews, migration history and the pinned production build remain open. No new release or support-session policy is implied.
+
+### 18:05 PKT — Two-account approval verification
+
+Main turn `01a29385-a7f7-77ee-ad61-82316ba535b5` reports 12/12 two-account checks with zero skipped on the private #2419 candidate. A separate disposable database verification recorded an approval by assigned staff, one by the installed System Owner, and none by an administrator with only general all-branches access. The database and credentials were removed. Published #2419 and develop are unchanged. Main is checking the December 2 clinical migration ordering against develop's later ledger tip. That is separate from the historical QA-12 wrapper issue and does not release the existing migration history hold. No new approval, published fix, merge, or issue closure.
