@@ -2020,3 +2020,7 @@ Existing turn `01a2920e-fc25-7258-9627-849581a0e9b5` completed a private candida
 ### 11:35 PKT — Narrow private formatting candidate tested
 
 Existing turn `01a29220-30fd-7213-85a7-4b7cc275b904` reports a 25-file formatting-only candidate with no path overlap against 56 open PRs; 25/25 files passed lint/format, 424 offline tests passed and 29 PostgreSQL cases were skipped by that run. Isolated database run pending. The wider formatting baseline remains and no workflow or non-pharmacy change is authorized by this tracker entry. No new campaign tasks, product commits, PRs, merges or closures. 45 issues and 56 PRs open.
+
+### 11:45 PKT — Existing Codex owner opened formatting draft #2960
+
+Existing turn `01a29220-30fd-7213-85a7-4b7cc275b904` opened [draft #2960](https://github.com/RealDevFathom/devfathom-commercial/pull/2960). Owner reports 25 formatting-only files with no overlap with active PRs, 457/457 focused tests and 402 disposable migrations passing; 73 source formatting warnings remain. Independent review, full build and broader QA are outstanding. This includes Restaurant files, so the pharmacy-only campaign did not dispatch, adopt or approve it. Existing owner's follow-up turn `01a29231-3aaf-7571-b94d-412b8d149fbd` is active. Campaign running 0, queued 0, new fixes/PRs 0, merges 0, issues closed 0. GitHub: 45 open issues and 57 open PRs. No messaging or deployment enabled.
