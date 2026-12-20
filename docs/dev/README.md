@@ -6,17 +6,17 @@
 
 Start with the architecture overview, then set up your machine, then read the permissions guide before you touch any pharmacy code.
 
-| Read | For |
-|---|---|
-| [Architecture overview](architecture.md) | How the app is built: Next.js, tRPC, Prisma, Postgres, tenancy and request flow |
-| [Repository map](repo-map.md) | Where things live in the repo |
-| [Local setup](local-setup.md) | Running DevFathom on your machine (summary; the full steps are in [`../LOCAL_SETUP.md`](../LOCAL_SETUP.md)) |
-| [Data model overview](data-model.md) | The main Prisma model groups and the rules every new table must follow |
+| Read                                            | For                                                                                                          |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| [Architecture overview](architecture.md)        | How the app is built: Next.js, tRPC, Prisma, Postgres, tenancy and request flow                              |
+| [Repository map](repo-map.md)                   | Where things live in the repo                                                                                |
+| [Local setup](local-setup.md)                   | Running DevFathom on your machine (summary; the full steps are in [`../LOCAL_SETUP.md`](../LOCAL_SETUP.md))  |
+| [Data model overview](data-model.md)            | The main Prisma model groups and the rules every new table must follow                                       |
 | [Auth and permissions](auth-and-permissions.md) | Sign-in, roles, capabilities, branch scope and **separation of duties** (dispense, safety, catalogue review) |
-| [Branching and releases](branching.md) | Feature → `develop` → `staging` → `main`, and who may promote |
-| [Migrations and seeds](migrations-and-seeds.md) | Writing migrations under forced RLS, and what the seeds create |
-| [Testing and CI](testing-and-ci.md) | Unit, database, RLS and end-to-end tests, and what CI does today |
-| [Known issues](known-issues.md) | Open gaps a developer should know before building on an area |
+| [Branching and releases](branching.md)          | Feature → `develop` → `staging` → `main`, and who may promote                                                |
+| [Migrations and seeds](migrations-and-seeds.md) | Writing migrations under forced RLS, and what the seeds create                                               |
+| [Testing and CI](testing-and-ci.md)             | Unit, database, RLS and end-to-end tests, and what CI does today                                             |
+| [Known issues](known-issues.md)                 | Open gaps a developer should know before building on an area                                                 |
 
 **Not covered here:** infrastructure and access, running costs and the security summary. The CTO owns those; they live under [`../handover/`](../handover/) (added in PR #1436).
 

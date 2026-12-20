@@ -4,26 +4,26 @@
 
 DevFathom is **one multi-tenant Next.js application**. It serves four business verticals and one platform control plane from a single codebase, a single tRPC API and a single PostgreSQL database:
 
-| Vertical (`Organization.vertical`) | Status |
-|---|---|
-| `PHARMACY` | Pharmacy POS, dispensing, inventory, purchasing, reporting and compliance. |
-| `RESTAURANT` | Built; demo tenants. |
-| `AGENCY` | Built (the original "agency core": clients, projects, finance, team). |
-| `HOSPITALITY` (hotel) | Foundations only (properties, rooms, rates, function spaces). Hotel building is paused. |
-| Platform / SuperAdmin | A separate console at `src/app/platform/(console)` with its own login. |
+| Vertical (`Organization.vertical`) | Status                                                                                  |
+| ---------------------------------- | --------------------------------------------------------------------------------------- |
+| `PHARMACY`                         | Pharmacy POS, dispensing, inventory, purchasing, reporting and compliance.              |
+| `RESTAURANT`                       | Built; demo tenants.                                                                    |
+| `AGENCY`                           | Built (the original "agency core": clients, projects, finance, team).                   |
+| `HOSPITALITY` (hotel)              | Foundations only (properties, rooms, rates, function spaces). Hotel building is paused. |
+| Platform / SuperAdmin              | A separate console at `src/app/platform/(console)` with its own login.                  |
 
 ## Stack
 
-| Layer | Technology (from `package.json`) |
-|---|---|
-| Runtime / package manager | Bun 1.4.2 (`packageManager`); Node ≥ 22.20 for tooling |
-| Web | Next.js 16.4.6 (App Router), React 19.2.7, Tailwind 4 |
-| API | tRPC 11, Zod 4 |
-| Database | PostgreSQL with Prisma 7 (`prisma-client` generator) |
-| Auth | next-auth 5 (beta) for tenants; a separate session for the platform console |
-| AI | Vercel AI SDK with Anthropic, OpenAI and Amazon Bedrock adapters |
-| Realtime / meetings | Ably (optional), LiveKit (optional) |
-| Tests | Vitest 5, Playwright 1.64 |
+| Layer                     | Technology (from `package.json`)                                            |
+| ------------------------- | --------------------------------------------------------------------------- |
+| Runtime / package manager | Bun 1.4.2 (`packageManager`); Node ≥ 22.20 for tooling                      |
+| Web                       | Next.js 16.4.6 (App Router), React 19.2.7, Tailwind 4                       |
+| API                       | tRPC 11, Zod 4                                                              |
+| Database                  | PostgreSQL with Prisma 7 (`prisma-client` generator)                        |
+| Auth                      | next-auth 5 (beta) for tenants; a separate session for the platform console |
+| AI                        | Vercel AI SDK with Anthropic, OpenAI and Amazon Bedrock adapters            |
+| Realtime / meetings       | Ably (optional), LiveKit (optional)                                         |
+| Tests                     | Vitest 5, Playwright 1.64                                                   |
 
 ## Request flow
 

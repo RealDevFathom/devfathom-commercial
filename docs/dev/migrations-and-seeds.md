@@ -21,12 +21,12 @@ The app must run as a role that is `NOSUPERUSER NOBYPASSRLS` (see `prisma/prepar
 
 ## Seeds
 
-| Command | What it does |
-|---|---|
+| Command                                                 | What it does                                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `bun run db:seed` (`prisma db seed` → `prisma/seed.ts`) | The base local data set: the internal agency organization, its team members, clients, projects, tasks and sample finance records. It writes through RLS as a platform admin, using the migration role when set. Passwords come from your local env (`SEED_PASSWORD` / `ADMIN_PASSWORD`). **Never commit them.** |
-| `bunx tsx prisma/seed-demo.ts` | An additive, idempotent agency demo top-up (tasks, history, notes, documents) so the agency screens look lived-in. |
-| `bun run demo:seed` (`prisma/seed-demo/restaurant.ts`) | Restaurant demo data. |
-| `prisma/seeds/camera-brand-presets.ts` | Camera brand presets (used by the camera screens). |
-| Platform provisioning | Pharmacy tenants aren't seeded. Create them from the platform console, which runs the provisioning jobs: `MAIN` branch, role templates, SOP template grants, and the bootstrap admin with `*` + `pharmacy:safety`. E2E runners (`scripts/run-pharmacy-e2e.ts` and others) provision their own fixtures. |
+| `bunx tsx prisma/seed-demo.ts`                          | An additive, idempotent agency demo top-up (tasks, history, notes, documents) so the agency screens look lived-in.                                                                                                                                                                                              |
+| `bun run demo:seed` (`prisma/seed-demo/restaurant.ts`)  | Restaurant demo data.                                                                                                                                                                                                                                                                                           |
+| `prisma/seeds/camera-brand-presets.ts`                  | Camera brand presets (used by the camera screens).                                                                                                                                                                                                                                                              |
+| Platform provisioning                                   | Pharmacy tenants aren't seeded. Create them from the platform console, which runs the provisioning jobs: `MAIN` branch, role templates, SOP template grants, and the bootstrap admin with `*` + `pharmacy:safety`. E2E runners (`scripts/run-pharmacy-e2e.ts` and others) provision their own fixtures.         |
 
 TODO(confirm): whether staging and production run any seed beyond provisioning.
