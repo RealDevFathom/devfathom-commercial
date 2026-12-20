@@ -177,18 +177,24 @@ export async function readVisualChart(
     );
     for (const d of days) d.day = shiftPharmacyDay(d.day, offsets.get(d.id)!);
   }
+  const stockActivity = !stockValue && REPORT_CHARTS.Stock.some((id) => id === chart);
   const showBranch =
     drill &&
     windows.length > 1 &&
     (profit ||
+      stockActivity ||
       REPORT_CHARTS.Sales.some((id) => id === chart) ||
       ['purchaseDay', 'returnsDay', 'returnRate'].includes(chart));
-  const branchSuffix = showBranch ? sql`, b.receipt_suffix` : Prisma.empty;
+  const branchSuffix = !showBranch
+    ? Prisma.empty
+    : chart === 'stockExpiry'
+      ? sql`, w.receipt_suffix`
+      : sql`, b.receipt_suffix`;
   let coverage: ReportPeriod | null = null;
   async function selectFacts() {
     if (profit) return profitFacts(chart, windows, branches, zone, input.bucket !== undefined);
     if (stockValue) return stockValueFacts(chart, now);
-    if (REPORT_CHARTS.Stock.some((id) => id === chart)) return stockActivityFacts(chart);
+    if (stockActivity) return stockActivityFacts(chart, branchSuffix);
     if (REPORT_CHARTS['Cash and shifts'].some((id) => id === chart)) return cashFacts(chart);
     if (REPORT_CHARTS['Customers and credit'].some((id) => id === chart))
       return creditFacts(
@@ -249,7 +255,7 @@ export async function readVisualChart(
         ${w.start_at}::timestamp, ${w.stop_at}::timestamp)`
     )
   );
-  // Only enrich receipt details for branches already in the permitted windows.
+  // Only enrich drill-down details for branches already in the permitted windows.
   const scopedBounds = showBranch
     ? sql`bounds AS (SELECT w.*, ' · ' || br.name || ' (' || br.code || ')' AS receipt_suffix
         FROM (VALUES ${bounds}) w(id, first, stop, start_at, stop_at)

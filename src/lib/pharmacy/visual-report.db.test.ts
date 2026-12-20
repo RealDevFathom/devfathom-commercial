@@ -1103,6 +1103,148 @@ describe.skipIf(!testUrl)('chart parity on the same PostgreSQL transaction evide
       }
     });
   });
+  it('distinguishes stock activity details across reporting branches', async () => {
+    await scoped.withTenantDb(org, async (db) => {
+      const [clock] = await db.$queryRaw<{ ms: bigint }[]>`
+        SELECT floor(extract(epoch FROM CURRENT_TIMESTAMP) * 1000)::bigint AS ms`;
+      const at = new Date(Number(clock!.ms));
+      const batch = await db.pharmacyManufacturingBatch.create({
+        data: {
+          medicineId: medicine,
+          batchNumber: 'EXP-SHARED',
+          expiresAt: new Date(+at + 86_400_000),
+        },
+      });
+      const east = { id: org + '_stock_EAS', code: 'EAS', name: 'East' };
+      const west = { id: org + '_stock_WST', code: 'WST', name: 'West' };
+      const outside = { id: org + '_stock_OUT', code: 'OUT', name: 'Outside' };
+      for (const [site, units] of [
+        [east, 2],
+        [west, 3],
+        [outside, 8],
+      ] as const) {
+        const branchId = site.id;
+        await db.pharmacyBranch.create({
+          data: { ...site, addressLine: 'Test', city: 'Lahore', provinceCode: 'PB' },
+        });
+        const location = await db.pharmacyStockLocation.create({
+          data: { branchId, code: 'STORE', name: 'Shelf', kind: 'STORE' },
+        });
+        const lot = await db.pharmacyInventoryLot.create({
+          data: {
+            branchId,
+            manufacturingBatchId: batch.id,
+            packLevelId: branch + '_pack',
+            unitsPerPack: 1,
+            supplierName: 'OPENING',
+            supplierInvoiceRef: branchId,
+            unitCostMinor: 50,
+            printedMrpMinor: 100,
+            receivedAt: at,
+          },
+        });
+        await db.pharmacyStockMovement.create({
+          data: {
+            branchId,
+            inventoryLotId: lot.id,
+            stockLocationId: location.id,
+            kind: 'OPENING',
+            occurredAt: at,
+            disposition: 'AVAILABLE',
+            quantityUnits: units,
+            sealedPackDelta: units,
+            actorId: 'sample',
+            idempotencyKey: lot.id,
+          },
+        });
+        // The last stockout signal is still fresh when stock arrives.
+        const computedAt = new Date(+at - 60_000);
+        await db.pharmacyStockSignal.create({
+          data: {
+            branchId,
+            medicineId: medicine,
+            kind: 'STOCKOUT',
+            dedupKey: branchId,
+            cause: 'Short',
+            ownerUserId: 'fixture',
+            dueAt: at,
+            explanation: 'Shortage',
+            dataWindowStart: computedAt,
+            dataWindowEnd: computedAt,
+            sourceObservedAt: computedAt,
+            computedAt,
+            freshnessSeconds: 3600,
+            confidence: 'EXACT',
+            neededUnits: units,
+            onHandUnits: 0,
+            inboundUnits: 0,
+          },
+        });
+        const sale = await db.pharmacySale.create({
+          data: {
+            branchId,
+            status: 'COMPLETED',
+            createdByUserId: 'sample',
+            businessDate: new Date(day),
+            completedAt: new Date(day + 'T12:00:00Z'),
+          },
+        });
+        await db.pharmacySaleLine.create({
+          data: {
+            branchId,
+            saleId: sale.id,
+            medicineId: medicine,
+            presentationId: branch + '_presentation',
+            packLevelId: branch + '_pack',
+            saleUnit: 'PACK',
+            quantity: units,
+            canonicalUnitsPerSaleUnit: 1,
+            canonicalUnits: units,
+            unitPriceMinor: 100,
+            grossMinor: 100 * units,
+            proRataCeilingMinor: 100 * units,
+            unitCostMinor: 50,
+            idempotencyKey: sale.id,
+          },
+        });
+      }
+
+      const scope = [{ id: east.id }, { id: west.id }];
+      for (const [chart, bucket, detail, eastAmount, westAmount] of [
+        ['stockout', medicine, 'Shortage', 2, 3],
+        ['stockExpiry', '30', 'Sample tablets · EXP-SHARED', 100, 150],
+        ['slowUnits', medicine, day + ' · Sample tablets', 2, 3],
+      ] as const) {
+        const input = { chart, preset: 'custom', custom } as const;
+        const report = await readVisualChart(db, scope, 'UTC', input);
+        const total = eastAmount + westAmount;
+        expect(report.rows).toMatchObject(
+          chart === 'stockExpiry'
+            ? ['30', '60', '90'].map((key) => ({
+                key,
+                label: 'Within ' + key + ' days',
+                amount: total,
+                value: total,
+              }))
+            : [{ key: medicine, label: 'Sample tablets', amount: total, value: total }]
+        );
+        const drill = { ...input, bucket };
+        const single = await readVisualChart(db, [{ id: east.id }], 'UTC', drill);
+        expect(single.rows).toMatchObject([
+          { label: detail, amount: eastAmount, value: eastAmount },
+        ]);
+        const details = await readVisualChart(db, scope, 'UTC', drill);
+        const rows = details.rows.sort((a, b) => a.amount - b.amount);
+        expect(rows).toMatchObject([
+          { amount: eastAmount, value: eastAmount },
+          { amount: westAmount, value: westAmount },
+        ]);
+        const labels = [detail + ' · East (EAS)', detail + ' · West (WST)'];
+        const matching = rows.filter((row, i) => row.label === labels[i]);
+        expect.soft(matching.length, chart + ' branch labels').toBe(2);
+      }
+    });
+  });
   it('filters stockouts by branch stock history before ranking and drilldown', async () => {
     await scoped.withTenantDb(org, async (db) => {
       const [clock] = await db.$queryRaw<{ ms: bigint }[]>`
