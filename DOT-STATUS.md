@@ -2337,3 +2337,7 @@ Main’s active turn `01a294a8-ca88-7625-97e4-5e75be303d03` reports that six #23
 ### 21 December, 00:15 PKT — coordinator result unconfirmed
 
 Main turn `01a294a8-ca88-7625-97e4-5e75be303d03` still reports active, but its last visible result was the 23:21 PKT disposable catalogue upgrade. Nearly 54 minutes without a newer result is not proof that the turn or its processes stopped. Observe only; do not interrupt, restart or duplicate the schema comparison or typecheck. Main retains integration and merge ownership. No E05 #2957 run is visible and the existing chat does not accept messages from Dot. GitHub remains 45 open issues and 65 open PRs, with no new openings, merges or closures. Build storage, historical migration evidence and formal approvals remain unresolved.
+
+### 21 December, 00:45 PKT — expanded catalogue typecheck found a failing test type
+
+Main turn `01a294a8-ca88-7625-97e4-5e75be303d03` resumed the expanded check from verified checkpoints after memory interruptions; 32 saved checkpoints passed integrity verification. The full check found an incomplete expected-router-call table in the staged-review database test. Main is verifying the missing call and correcting the private proposal without weakening the exhaustive assertion; this candidate has not passed full TypeScript. E05 #2957 is still reserved and not started. Production build storage, historical migration evidence and formal approvals remain outstanding. GitHub unchanged: 45 open issues, 65 open PRs, no new PRs, merges or closures in the interval.
