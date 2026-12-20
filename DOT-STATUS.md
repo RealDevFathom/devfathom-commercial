@@ -10,6 +10,70 @@
 
 Dot alone maintains `DOT-STATUS.md` at the repository root on `coordination/dot-status`. Preserve user edits and prior claims. Never merge this branch or use it as a product base. Read back each claim before dispatch. Workers return evidence to Dot. Keep all current state in the register. The briefs define ownership. Logs record past events only.
 
+## Current owner decisions and issue reconciliation — 20 December 2026, 10:05 PKT
+
+**Read this section before dispatch.** Saad confirmed the following at 10:04 PKT. These decisions supersede older pending wording only for the items stated. The existing owners, open PRs, test and review gates, Counter/Warehouse reservations, and live messaging and deployment holds remain in place. This entry is not a new claim or approval to merge.
+
+| Issue | Confirmed decision | Use existing work |
+| --- | --- | --- |
+| [#2343](https://github.com/RealDevFathom/devfathom-commercial/issues/2343) | Restrict clinical staff to their currently assigned branches, with no exception for having entered a prescription at a former branch. Preserve authorized clinical safety checks, including those that must account for prior activity without exposing out-of-scope details. | B01 / [#2419](https://github.com/RealDevFathom/devfathom-commercial/pull/2419). Preserve the existing System Owner scope. This confirmation does not separately decide platform-support clinical access. Verify server reads, writes, counts and cross-branch safety checks through the existing owner. |
+| [#1755](https://github.com/RealDevFathom/devfathom-commercial/issues/1755) | Revalidate Finance permissions at least every 30 seconds while visible. Clear restricted figures immediately on denial; revalidate on resume before showing cached figures again. | B20 / [#2952](https://github.com/RealDevFathom/devfathom-commercial/pull/2952). Preserve assigned-branch and read-only scope. The observed stale display is not cleared until the existing Finance owner proves denial clearing and resume behavior. Other #1755 decisions stay open. |
+| [#2433](https://github.com/RealDevFathom/devfathom-commercial/issues/2433) | Document the existing public business Wallet logo exception. Preserve all existing checks. | B24 / existing Wallet work. Documentation only for the existing public logo route; do not widen public access or change route behavior, release modes, issuer or device approvals. |
+
+### All 45 open issues, one row each
+
+Reconciled the current GitHub inventory of 45 open issues and 55 open PRs against the existing tracker assignments, related drafts and recorded evidence. Related work is not evidence of closure. Use existing branches and owners; check for already-covered fixes before implementing any remaining delta. No duplicate task, fix or PR is authorized by this table.
+
+| Issue | Existing lane | Existing work or precise remaining boundary |
+| --- | --- | --- |
+| [#324](https://github.com/RealDevFathom/devfathom-commercial/issues/324) | B18 | Authorized tenant/operator coordination only. Do not access credentials or dispatch remediation by inference. |
+| [#383](https://github.com/RealDevFathom/devfathom-commercial/issues/383) | B19 | Existing migration/grant checks retained; only target effective ownership/rights evidence from an authorized operator remains. |
+| [#385](https://github.com/RealDevFathom/devfathom-commercial/issues/385) | B21 | Reuse #2941 Khata language/reconnect checks. Pairing, copy and provider approval remain; no live send. |
+| [#474](https://github.com/RealDevFathom/devfathom-commercial/issues/474) | A06 | Archive guard review and #4/#7/#8 overlap already mapped. Prior closure denied; consent/provider gates remain. |
+| [#488](https://github.com/RealDevFathom/devfathom-commercial/issues/488) | A06 | Archive recovery review and #4/#7/#8 overlap already mapped. Logging-only scheduler and other partial items not resolved; no closure. |
+| [#708](https://github.com/RealDevFathom/devfathom-commercial/issues/708) | B12 | #2940 and #2942 province proofs are partial. Sindh mode stays off pending regulatory wording and signed-in acceptance. |
+| [#712](https://github.com/RealDevFathom/devfathom-commercial/issues/712) | B12 | Existing provincial report/setup evidence; official confirmation and pharmacist acceptance remain. |
+| [#715](https://github.com/RealDevFathom/devfathom-commercial/issues/715) | B17 | Existing restore scripts are not full restricted-role drill evidence. Authorized isolated operator only; no infrastructure action. |
+| [#750](https://github.com/RealDevFathom/devfathom-commercial/issues/750) | A06 | #2958 owns read-only win-back preview; no campaigns or sends. |
+| [#1276](https://github.com/RealDevFathom/devfathom-commercial/issues/1276) | A02 / C01 | #2957 Medicines startup evidence is not a proven page-speed win; #2392 retains Counter ownership. No second benchmark. |
+| [#1300](https://github.com/RealDevFathom/devfathom-commercial/issues/1300) | B25 / B10 | #2947 offline Insights evidence, #2939 attribution benchmark. Provider config and runtime integration remain; no paid call. |
+| [#1303](https://github.com/RealDevFathom/devfathom-commercial/issues/1303) | B14 | #20 legacy fiscal and #2936 sandbox retry are separate evidence, not licensed live approval. No live fiscal calls. |
+| [#1317](https://github.com/RealDevFathom/devfathom-commercial/issues/1317) | B13 | #2937 covers skipped unregistered matches; catalog DRAP mapping and authorized live-feed acceptance remain disabled. |
+| [#1617](https://github.com/RealDevFathom/devfathom-commercial/issues/1617) | B17 | Existing QA review says eight of nine items covered; do not reopen completed fixes. Verify residual with operator and infrastructure hold. |
+| [#1698](https://github.com/RealDevFathom/devfathom-commercial/issues/1698) | B15 | Reuse print and camera fixtures; operator/device acceptance remains. |
+| [#1755](https://github.com/RealDevFathom/devfathom-commercial/issues/1755) | B20 | Apply only the approved Finance refresh policy through existing #2952. Other owner calls stay open. |
+| [#1948](https://github.com/RealDevFathom/devfathom-commercial/issues/1948) | B17 / C01 | Real-device Counter proof is still held; preserve #2392 and prior benchmarks, no parallel run against shared environment. |
+| [#2064](https://github.com/RealDevFathom/devfathom-commercial/issues/2064) | B07 | Reuse existing catalogue/alias and Counter work; confirm verified brand source and scope before any delta. |
+| [#2065](https://github.com/RealDevFathom/devfathom-commercial/issues/2065) | B08 | Existing #2411–#2388 chain covers stock/history inputs; verify approved local projections and migration proofs, no duplicate import. |
+| [#2126](https://github.com/RealDevFathom/devfathom-commercial/issues/2126) | B09 | Existing Windows export work; oldest supported OS/source shape and approved masked fixture remain. Coordinate #2411 contract. |
+| [#2136](https://github.com/RealDevFathom/devfathom-commercial/issues/2136) | B22 | [#2943](https://github.com/RealDevFathom/devfathom-commercial/pull/2943) is preview only; sending awaits wording/consent and remains disabled. |
+| [#2242](https://github.com/RealDevFathom/devfathom-commercial/issues/2242) | A01 | Measurement pilot only; paused. No compiler, CI or default-command changes. |
+| [#2295](https://github.com/RealDevFathom/devfathom-commercial/issues/2295) | A05 | Prior #2302 merged; #2954 is separate dropdown keyboard focus work. Verify residual before any new assignment. |
+| [#2343](https://github.com/RealDevFathom/devfathom-commercial/issues/2343) | B01 | Existing #2419. Apply current-branch decision; preserve safety checks. Platform-support policy is a separate decision; shared file/Counter gates stand. |
+| [#2355](https://github.com/RealDevFathom/devfathom-commercial/issues/2355) | B04 | Existing #2380; retain #2926/#2927 supervisor history. Offline selling remains disabled. |
+| [#2359](https://github.com/RealDevFathom/devfathom-commercial/issues/2359) | B05 | Reuse #2537 simulator; #2793 refund work is separate. Pakistan protocol and real hardware acceptance remain with existing owner. |
+| [#2366](https://github.com/RealDevFathom/devfathom-commercial/issues/2366) | B08 | Existing #2411; coordinate approved local export, field mapping and history. No real source data to Cloud. |
+| [#2385](https://github.com/RealDevFathom/devfathom-commercial/issues/2385) | B07 | Existing #2388 and #970; prefer the authorized Mac-only active starter catalogue handoff, not a second export. |
+| [#2387](https://github.com/RealDevFathom/devfathom-commercial/issues/2387) | C01 | Existing #2392 owns payment re-verification and focus behavior. |
+| [#2389](https://github.com/RealDevFathom/devfathom-commercial/issues/2389) | C01 | Existing #2392 owns eligible typed-search Unit default and barcode-level behavior. |
+| [#2391](https://github.com/RealDevFathom/devfathom-commercial/issues/2391) | C01 | Existing #2392 owns lost-demand and layout behavior; no duplicate Counter PR. |
+| [#2393](https://github.com/RealDevFathom/devfathom-commercial/issues/2393) | B02 | Existing #2395 and #25; preserve controlled-sale and register decisions. Remaining regulatory and shared-path gates apply. |
+| [#2396](https://github.com/RealDevFathom/devfathom-commercial/issues/2396) | C01 | Existing #2392 owns card, transfer and tender rules; keep wallet rules separate. |
+| [#2397](https://github.com/RealDevFathom/devfathom-commercial/issues/2397) | C01 | Existing #2392 owns counter Khata search. |
+| [#2399](https://github.com/RealDevFathom/devfathom-commercial/issues/2399) | B10 | Existing #2955 owns Reports; #2956 covers Charts, #2947–#2951 cover narrower helpers, #2952 owns Finance. Reuse the positive-stock rule in #2949 when wired; preserve new-branch guidance and unknown versus zero. Scope and export parity still need proof where not tested. |
+| [#2400](https://github.com/RealDevFathom/devfathom-commercial/issues/2400) | C01 | Existing #2392 owns auto-open stock and the Unit-default release. Do not duplicate. |
+| [#2403](https://github.com/RealDevFathom/devfathom-commercial/issues/2403) | B15 | Reuse existing camera playback fixtures; precise audited-event/recorder acceptance still needs authorized hardware. |
+| [#2404](https://github.com/RealDevFathom/devfathom-commercial/issues/2404) | B21 | Use the prior #2405 work and #2941 reconnect evidence. No live provider calls. |
+| [#2409](https://github.com/RealDevFathom/devfathom-commercial/issues/2409) | B16 | Five fixes already in #2422 per existing review. Remaining print-bridge scope is paused outside pharmacy. |
+| [#2414](https://github.com/RealDevFathom/devfathom-commercial/issues/2414) | B26 | Existing #2364; University remains paused. |
+| [#2415](https://github.com/RealDevFathom/devfathom-commercial/issues/2415) | B28 | Six site labels previously approved; verify the existing archive/site owner’s comparison. No site, DNS or in-app change. |
+| [#2428](https://github.com/RealDevFathom/devfathom-commercial/issues/2428) | B25 | PR #2939 offline evidence only. No paid requests or change to model defaults. |
+| [#2429](https://github.com/RealDevFathom/devfathom-commercial/issues/2429) | B11 | Existing #2944 and #2945 drafts; storefront stays disabled. |
+| [#2433](https://github.com/RealDevFathom/devfathom-commercial/issues/2433) | B24 | Merged #2434 and draft #2938; add the approved documentation only. Device and issuer acceptance remain. |
+| [#2441](https://github.com/RealDevFathom/devfathom-commercial/issues/2441) | B24 | #2434 shared Wallet groundwork; retail identity policy and device evidence remain separate. |
+
+At reconciliation, existing Reports turn `01a291cc-4cd5-73ba-94f8-8d7af6bae85f` was active on stock branch labels; lint, formatting and four Finance merge rehearsals had passed, with TypeScript and database checks pending. Campaign dispatch: 0 new tasks, product commits, PRs, merges or closures. Only this coordination file was updated.
+
 ## Dispatch
 
 **Every Cloud task and turn requires `gpt-6.3-astra`.** As of the December 18 in-place update, keep every accepted turn, owner and effort intact. For new/subsequent turns only: low for evidence/copy, medium default for bounded fixes and routine QA, high for complex implementation, independent review and merge-readiness, xhigh for money/access/tenant/migration or unresolved high, max only after documented xhigh with an explicit exit criterion. Log the reason. Planning shares are not targets.
@@ -41,7 +105,7 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [A08](#a08) | Operating mode stack | BLOCKED | xhigh | Dot | — | Wait for mode and authority rules | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [A09](#a09) | Mixed QA remainder | BLOCKED | high | Dot | — | Wait for decisions on residuals | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [A10](#a10) | Assistant tool choice | BLOCKED | high | Dot | — | Wait for required sign-offs | — | — | — | 2026-12-16T16:03:58+05:00 |
-| [B01](#b01) | Clinical privacy | BLOCKED | max | Dot | — | Await visibility policy | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B01](#b01) | Clinical privacy | BLOCKED | max | Dot | — | Current-branch policy confirmed; platform-support decision and C01/shared gates remain | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B02](#b02) | Controlled dispensing | BLOCKED | max | Dot | — | Confirm provincial rules | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B03](#b03) | Remaining Counter UX | BLOCKED | high | Dot | — | Hold preset and totals changes | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B04](#b04) | Offline cash | BLOCKED | max | Dot | — | Await six owner answers | — | — | — | 2026-12-16T16:03:58+05:00 |
@@ -60,11 +124,11 @@ Dot owns unassigned coordination. Replace the owner on handoff. Use the current 
 | [B17](#b17) | Operations hold | BLOCKED | xhigh | Dot | — | Await operator evidence | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B18](#b18) | SCIM remediation | BLOCKED | xhigh | Dot | — | Await human attestation | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B19](#b19) | Postgres privileges | BLOCKED | high | Dot | — | Await owner verification | — | — | — | 2026-12-16T16:03:58+05:00 |
-| [B20](#b20) | Owner decision log | BLOCKED | high | Dot | — | Await remaining owner calls | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B20](#b20) | Owner decision log | BLOCKED | high | Dot | — | Finance refresh policy confirmed on #2952; other owner calls remain | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B21](#b21) | Reminder providers | BLOCKED | xhigh | Dot | — | Await channel approvals | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B22](#b22) | Voucher messages | BLOCKED | xhigh | Dot | — | Recorded four modes and thermal plus mocked WhatsApp. Thermal child only now; storage and checkout reserved, messaging serialized and copy pending. | — | — | [Owner decision](https://github.com/RealDevFathom/devfathom-commercial/issues/2136#issuecomment-7827475549) | 2026-12-18T06:57:29+05:00 |
 | [B23](#b23) | Urdu and RTL | BLOCKED | xhigh | Dot | — | Await scope and suite decision | — | — | — | 2026-12-16T16:03:58+05:00 |
-| [B24](#b24) | Wallet identity | BLOCKED | xhigh | Dot | — | Await matching and issuers | — | — | — | 2026-12-16T16:03:58+05:00 |
+| [B24](#b24) | Wallet identity | BLOCKED | xhigh | Dot | — | Public logo documentation approved; matching, issuer and device gates remain | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B25](#b25) | AI evaluation | BLOCKED | xhigh | Dot | — | Await funded provider plan | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B26](#b26) | University | BLOCKED | max | Dot | — | Await legal and access policy | — | — | — | 2026-12-16T16:03:58+05:00 |
 | [B27](#b27) | Hotel salvage | BLOCKED | xhigh | Dot | — | Await scope and migration plan | — | — | — | 2026-12-16T16:03:58+05:00 |
@@ -289,7 +353,7 @@ A05 migration is already landed; do not assign it again. [#2302](https://github.
 - **Issues** [#2343](https://github.com/RealDevFathom/devfathom-commercial/issues/2343)
 - **PRs** [#2419](https://github.com/RealDevFathom/devfathom-commercial/pull/2419)
 - **Boundary** · Branch clinical lists, returns and administrator scope. Preserve staged branch and witness checks.
-- **Gate** · Owner decides prescription visibility and support access. Wait for C01. Share a single dispensing writer with B02 and B08.
+- **Gate** · Current-branch prescription scope is confirmed above. Platform-support policy remains separate. Wait for C01 on shared paths. Share a single dispensing writer with B02 and B08.
 - **Acceptance** · Test local and foreign branch access for pharmacist, administrator and support on reads, queues and mutations. Show refusal and audit behavior under the agreed policy.
 
 ### B02
@@ -479,7 +543,7 @@ A05 migration is already landed; do not assign it again. [#2302](https://github.
 - **Issues** [#1755](https://github.com/RealDevFathom/devfathom-commercial/issues/1755)
 - **PRs** —
 - **Boundary** · Tracking only. Preserve settled manager, DRAP, loyalty and archive decisions. Cross-reference the feature rows without reassigning their work.
-- **Gate** · Obtain dated decisions for remaining checklist items including regulatory profiles, Finance branch variance and refunds, retention and refill prescriptions. B17 covers human Counter QA.
+- **Gate** · Obtain dated decisions for remaining checklist items including regulatory profiles, retention and refill prescriptions. The Finance refresh decision above is confirmed and belongs to #2952. B17 covers human Counter QA.
 - **Acceptance** · Link each outstanding call to dated owner evidence and the affected task. Distinguish deferred decisions from approval. No implementation from this row.
 
 ### B21
@@ -519,7 +583,7 @@ A05 migration is already landed; do not assign it again. [#2302](https://github.
 - **Issues** [#2433](https://github.com/RealDevFathom/devfathom-commercial/issues/2433) [#2441](https://github.com/RealDevFathom/devfathom-commercial/issues/2441)
 - **PRs** —
 - **Boundary** · Keep wallet programs in test mode. Preserve accepted initial patient linkage while retail identity remains undecided.
-- **Gate** · Owner chooses automatic or staff-confirmed matching. Require Google demo access and Apple issuer and device arrangements. Serialize with A06 and B22.
+- **Gate** · Public Wallet logo exception documentation is approved above. Owner still chooses automatic or staff-confirmed matching. Require Google demo access and Apple issuer and device arrangements. Serialize with A06 and B22.
 - **Acceptance** · Show duplicate and ambiguous match handling, consent and isolation, then redacted operator installation and update proof for both platforms. Require owner acceptance.
 
 ### B25
