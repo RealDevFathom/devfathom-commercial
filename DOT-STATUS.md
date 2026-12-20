@@ -10,6 +10,12 @@
 
 Dot alone maintains `DOT-STATUS.md` at the repository root on `coordination/dot-status`. Preserve user edits and prior claims. Never merge this branch or use it as a product base. Read back each claim before dispatch. Workers return evidence to Dot. Keep all current state in the register. The briefs define ownership. Logs record past events only.
 
+## Owner instruction for the main Codex chat — 20 December 2026
+
+Saad confirmed that **the main Codex chat owns integration and merging into `develop`**. Prioritize existing PRs. Resolve merge conflicts and the shared build, migration validation and formatting failures. Reuse Dot’s completed work, coordinate with current owners and avoid duplicate implementation. Merge each eligible PR only after the required checks and independent approval. Report what actually merged into `develop`, which issues closed and what still blocks the rest.
+
+Dot continues coordination, testing and tracking. Existing assignments and release requirements stay in force. Production deployment remains disabled.
+
 ## Current owner decisions and issue reconciliation — 20 December 2026, 10:05 PKT
 
 **Read this section before dispatch.** Saad confirmed the following at 10:04 PKT. These decisions supersede older pending wording only for the items stated. The existing owners, open PRs, test and review gates, Counter/Warehouse reservations, and live messaging and deployment holds remain in place. This entry is not a new claim or approval to merge.
