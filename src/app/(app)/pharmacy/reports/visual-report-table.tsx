@@ -76,6 +76,11 @@ export function VisualReportTable({
     !capNote && ranking && (rows.length > 10 || matching.length < rows.length);
   const describedBy = capNote || showFullListNote ? noticeId : undefined;
   const visible = ranking && !showAll && !search ? matching.slice(0, 10) : matching;
+  const reordered = ranking && (sort === 'label' || asc !== rankAscending);
+  const printOrder =
+    sort === 'label'
+      ? `by group, ${asc ? 'A to Z' : 'Z to A'}`
+      : `by value, ${asc ? 'lowest first' : 'highest first'}`;
   const exportRows = ranking ? sorted : matching;
   const exclusionsOnly = rows.length === 0 && excludedLines > 0;
   const canExport = exportRows.length > 0 || exclusionsOnly;
@@ -179,9 +184,11 @@ export function VisualReportTable({
       {error && <p role="alert">The workbook could not be created. Try exporting again.</p>}
       {rows.length > 0 && (search || visible.length < rows.length) && (
         <p className="mb-3 hidden text-sm text-text-muted print:block">
-          {search && 'Filtered results · '}Showing {visible.length.toLocaleString('en')} of{' '}
-          {rows.length.toLocaleString('en')} {ranking && 'ranked '}
-          {rows.length === 1 ? 'row' : 'rows'}.
+          {search && 'Filtered results · '}Showing {reordered && !search && 'the first '}
+          {visible.length.toLocaleString('en')} of {rows.length.toLocaleString('en')}{' '}
+          {ranking && 'ranked '}
+          {rows.length === 1 ? 'row' : 'rows'}
+          {reordered && visible.length > 0 && ` ${printOrder}`}.
         </p>
       )}
       <Table

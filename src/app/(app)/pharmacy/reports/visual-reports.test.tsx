@@ -395,6 +395,42 @@ it('print scope restores the collapsed or expanded ranking after search', async 
   expect(screen.getByRole('button', { name: 'Medicine 11' })).toBeVisible();
 });
 
+it.each<['highest' | 'lowest', string]>([
+  ['highest', 'lowest first'],
+  ['lowest', 'highest first'],
+])('print scope explains a reversed %s ranking and resets', async (ranking, order) => {
+  const rows = rankedRows();
+  if (ranking === 'lowest') rows.reverse();
+  await renderRankedFigures(false, ranking, rows);
+  const value = screen.getByRole('button', { name: /^Value/ });
+  fireEvent.click(value);
+  expectPrintScope(`Showing the first 10 of 12 ranked rows by value, ${order}.`);
+  expect(screen.getAllByRole('button', { name: /^Medicine / })[0]).toHaveTextContent(
+    rows.at(-1)!.label
+  );
+  const search = screen.getByRole('searchbox');
+  fireEvent.change(search, { target: { value: 'MEDICINE 1' } });
+  expectPrintScope(`Filtered results · Showing 3 of 12 ranked rows by value, ${order}.`);
+  fireEvent.change(search, { target: { value: '' } });
+  fireEvent.click(value);
+  expectPrintScope('Showing 10 of 12 ranked rows.');
+});
+
+it('print scope follows both group sort directions in a collapsed ranking', async () => {
+  await renderRankedFigures();
+  const group = screen.getByRole('button', { name: /^Group/ });
+  fireEvent.click(group);
+  expectPrintScope('Showing the first 10 of 12 ranked rows by group, A to Z.');
+  fireEvent.click(group);
+  expectPrintScope('Showing the first 10 of 12 ranked rows by group, Z to A.');
+  fireEvent.click(screen.getByRole('button', { name: 'Show all 12' }));
+  expectPrintScope();
+  fireEvent.click(screen.getByRole('button', { name: 'Show first 10' }));
+  expectPrintScope('Showing the first 10 of 12 ranked rows by group, Z to A.');
+  fireEvent.click(screen.getByRole('button', { name: /^Value/ }));
+  expectPrintScope('Showing 10 of 12 ranked rows.');
+});
+
 it('print scope counts only available ranked rows and keeps the cap separate', async () => {
   const row = rankedRows()[0]!;
   const rows = Array.from({ length: 5000 }, (_, i) => ({
@@ -907,7 +943,11 @@ it('waits for a valid branch choice when the selected branch disappears', () => 
 
   const allScope = 'All available branches · 2026-11-24';
   expect(screen.queryByText(allScope)?.textContent ?? null).toBeNull();
-  expect(screen.getByRole('alert')).toHaveTextContent(/branch is no longer available/i);
+  const message = /branch is no longer available/i;
+  expect(screen.getByText(message)).toBe(screen.getByRole('alert'));
+  expect(screen.getByRole('button', { name: 'Operational reports' })).toHaveAccessibleDescription(
+    message
+  );
   expect(screen.getByRole('combobox', { name: 'Branch' })).toBeEnabled();
   expect(screen.queryByRole('link', { name: 'Operational reports' })).toBeNull();
   expect(screen.getByRole('button', { name: 'Operational reports' })).toBeDisabled();
@@ -1029,13 +1069,22 @@ it('carries both edited dates through 90 inclusive days, and prevents invalid or
   const reason = screen.getByText(/90 days or less/);
   expect(disabled).toBeDisabled();
   expect(reason).toBeVisible();
+  expect(reason).toHaveAttribute('role', 'status');
   expect(disabled).toHaveAccessibleDescription(/90 days or less/);
   const navigation = disabled.closest('[class~="print:hidden"]');
   expect(navigation).not.toBeNull();
   expect(navigation).toContainElement(reason);
   setDate('To', '');
   expect(screen.queryByRole('link', { name: 'Operational reports' })).not.toBeInTheDocument();
+  expect(reason).not.toBeInTheDocument();
+  const message = 'Choose valid start and end dates.';
+  expect(screen.getByText(message)).toBe(screen.getByRole('alert'));
+  expect(screen.getByLabelText('To')).toHaveAccessibleDescription(message);
+  expect(screen.getByRole('button', { name: 'Operational reports' })).toHaveAccessibleDescription(
+    message
+  );
   choose('Period', 'lastMonth');
+  expect(screen.queryByRole('alert')).toBeNull();
   expect(operations()).toHaveAttribute(
     'href',
     '/pharmacy/reports/operations?branch=east&from=2026-11-01&to=2026-11-30'
@@ -1083,7 +1132,7 @@ it('keeps the selected chart day on every page of details after a branch closes'
   }
 });
 
-it('retries the second profit records page without losing focus', async () => {
+it.each(['Retry records', 'Previous records'])('%s after a page two error', async (action) => {
   const day = '2026-11-30';
   const period = { from: day, to: day };
   const periodAnchor = '2026-11-30T23:30:00.000Z';
@@ -1164,27 +1213,34 @@ it('retries the second profit records page without losing focus', async () => {
     const again = records.getByRole('button', { name: 'Retry records' });
     expect(panel).toHaveFocus();
     expect(request.mock.calls).toEqual([[pageOne], [pageTwo]]);
-    again.focus();
-    fireEvent.click(again);
-    await records.findByText('Loading records…');
-    expect(panel).toHaveFocus();
-    expect(records.queryByRole('button', { name: 'Retry records' })).toBeNull();
-    expect(records.getByRole('button', { name: 'Close details' })).toBeEnabled();
+    expect(records.queryByRole('listitem')).toBeNull();
+    if (action === 'Retry records') {
+      again.focus();
+      fireEvent.click(again);
+      await records.findByText('Loading records…');
+      expect(panel).toHaveFocus();
+      expect(records.queryByRole('button', { name: 'Retry records' })).toBeNull();
+      expect(records.queryByRole('button', { name: 'Previous records' })).toBeNull();
+      expect(records.getByRole('button', { name: 'Close details' })).toBeEnabled();
 
-    await act(async () => {
-      retry.resolve();
-    });
-    await records.findByText(last.label);
-    expect(records.getAllByRole('listitem')).toHaveLength(1);
-    expect(records.getByText('Excluded')).toBeVisible();
-    expect(panel).toHaveFocus();
-    expect(figure.getByText('PKR 500.00')).toBeVisible();
-    expect(request.mock.calls).toEqual([[pageOne], [pageTwo], [pageTwo]]);
+      await act(async () => {
+        retry.resolve();
+      });
+      await records.findByText(last.label);
+      expect(records.getAllByRole('listitem')).toHaveLength(1);
+      expect(records.getByText('Excluded')).toBeVisible();
+      expect(panel).toHaveFocus();
+      expect(figure.getByText('PKR 500.00')).toBeVisible();
+      expect(request.mock.calls).toEqual([[pageOne], [pageTwo], [pageTwo]]);
+    }
 
+    const callsBeforeBack = request.mock.calls.length;
     const previous = records.getByRole('button', { name: 'Previous records' });
     previous.focus();
     fireEvent.click(previous);
     await records.findByText('Posted line 1');
+    expect(request).toHaveBeenCalledTimes(callsBeforeBack);
+    expect(records.queryByRole('button', { name: 'Retry records' })).toBeNull();
     expect(records.getAllByRole('listitem')).toHaveLength(50);
     expect(panel).toHaveFocus();
 
@@ -1195,6 +1251,7 @@ it('retries the second profit records page without losing focus', async () => {
     });
     await records.findByRole('button', { name: 'Retry records' });
     expect(client.getQueryData([pageOne])).toBeDefined();
+    expect(records.queryByRole('button', { name: 'Previous records' })).toBeNull();
     expect(records.queryByRole('listitem')).toBeNull();
     expect(panel).toHaveFocus();
     fireEvent.keyDown(panel, { key: 'Escape' });

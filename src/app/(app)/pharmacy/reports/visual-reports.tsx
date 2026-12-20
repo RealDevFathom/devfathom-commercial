@@ -1,5 +1,5 @@
 'use client';
-import { useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import {
   BusinessChart,
   reportMoney,
@@ -600,6 +600,15 @@ function DetailPanel({
               Retry records
             </Button>
           )}
+          {canRetry && offset > 0 && (
+            <Button
+              variant="outline"
+              size="touch"
+              onClick={(event) => showPage(event.currentTarget, offset - 50)}
+            >
+              Previous records
+            </Button>
+          )}
         </div>
       ) : (
         <>
@@ -748,6 +757,7 @@ export function VisualReports({
   const branchLabel = branch
     ? (scopedBranches[0]?.name ?? 'Branch unavailable')
     : 'All available branches';
+  const errorId = useId();
   let error = '';
   let period: ReportPeriod | undefined;
   if (branchUnavailable) {
@@ -764,6 +774,7 @@ export function VisualReports({
       error = (e as Error).message;
     }
   }
+  const dateError = !!error && !branchUnavailable;
   const charts = REPORT_CHARTS[report];
   const current = useChart(charts[0], filters, false, !error);
   // A preset can cross a business-day boundary after the page was opened.
@@ -831,6 +842,7 @@ export function VisualReports({
             <SelectField
               value={branch}
               aria-invalid={branchUnavailable || undefined}
+              aria-describedby={branchUnavailable ? errorId : undefined}
               onChange={(e) => {
                 setBranch(e.target.value);
                 setSelection(null);
@@ -856,6 +868,8 @@ export function VisualReports({
                 <Input
                   type="date"
                   value={custom[key]}
+                  aria-invalid={dateError || undefined}
+                  aria-describedby={dateError ? errorId : undefined}
                   onChange={(e) => {
                     setCustom({ ...custom, [key]: e.target.value });
                     setSelection(null);
@@ -870,7 +884,9 @@ export function VisualReports({
         </div>
       </div>
       {error ? (
-        <p role="alert">{error}</p>
+        <p id={errorId} role="alert">
+          {error}
+        </p>
       ) : (
         <>
           <div className="space-y-5 print:hidden">
@@ -944,10 +960,11 @@ export function VisualReports({
     <>
       <VisualReportHeader
         href={period && !tooLong ? operationalReportsHref({ branch, ...period }) : undefined}
+        errorId={error ? errorId : undefined}
         reason={
           tooLong
             ? `Choose a period of ${MAX_PHARMACY_REPORT_DAYS} days or less to open operational reports.`
-            : error
+            : undefined
         }
       />
       {content}
