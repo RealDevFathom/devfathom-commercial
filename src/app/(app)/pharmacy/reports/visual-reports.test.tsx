@@ -1019,6 +1019,35 @@ function renderSalesDirectory() {
   };
 }
 
+it.each(['previous', 'current'])('turning comparison off with %s records open', async (period) => {
+  renderSalesDirectory();
+  const figure = within(screen.getByRole('figure', { name: 'Sales by day' }));
+  fireEvent.click(figure.getByText('Chart values and details'));
+  const name = period === 'previous' ? 'Previous period, 2026-11-23' : '2026-11-24';
+  const origin = figure.getByRole('button', { name });
+  origin.focus();
+  fireEvent.click(origin);
+  const panel = document.getElementById('visual-report-details')!;
+  await waitFor(() => expect(panel).toHaveFocus());
+
+  const toggle = screen.getByRole('switch', { name: 'Compare with previous period' });
+  toggle.focus();
+  fireEvent.click(toggle);
+  expect(toggle).not.toBeChecked();
+  expect(toggle).toHaveFocus();
+  if (period === 'previous') {
+    expect(panel).not.toBeInTheDocument();
+    fireEvent.click(toggle);
+    expect(toggle).toBeChecked();
+    expect(screen.queryByRole('button', { name: 'Close details' })).toBeNull();
+  } else {
+    expect(panel).toBeVisible();
+    panel.focus();
+    fireEvent.keyDown(panel, { key: 'Escape' });
+    await waitFor(() => expect(origin).toHaveFocus());
+  }
+});
+
 function expectFilterError(message: string, ...fields: HTMLElement[]) {
   const alert = screen.getByRole('alert');
   expect(screen.getByText(message)).toBe(alert);

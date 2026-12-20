@@ -879,7 +879,13 @@ export function VisualReports({
               </label>
             ))}
           <label className="flex min-h-11 items-center gap-2 text-sm">
-            <Switch checked={compare} onCheckedChange={setCompare} />
+            <Switch
+              checked={compare}
+              onCheckedChange={(checked) => {
+                setCompare(checked);
+                if (!checked && selection?.previous) setSelection(null);
+              }}
+            />
             Compare with previous period
           </label>
         </div>
