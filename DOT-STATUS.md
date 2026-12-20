@@ -2211,3 +2211,7 @@ Main turn `01a2931e-2941-762e-83c6-54b3f12c0227` reproduced two deleted paths be
 ### 16:25 PKT — Migration inventory refreshed; no release gate cleared
 
 Main's 16:21 read-only inventory (`MIGRATION-238.md`) covered 118 migration entries across 61 open PRs and reports no new SQL conflicts in the latest revisions. This is not historical upgrade validation or QA-12 clearance. Main reports #23 is partially superseded and remains held on historical delivery and branch-assignment questions. Main resumed private #2419 conflict evidence in turn `01a29330-c044-7082-9719-f080fd941d34`; no new resolution or product push confirmed. The pinned nine-PR build still has no confirmed external start, and main reports only 48 KiB free on its principal workspace disk. No change to merge ownership, workflow approval or disabled deployment.
+
+### 16:35 PKT — Private branch-transfer tests for #2419
+
+Main turn `01a29330-c044-7082-9719-f080fd941d34` reports 134/134 in its stricter private trial, including three additional transfer tests. The transferred pharmacist saw fill details only from the current branch while both branches' fills still counted toward the prescription limit. The returns queue respected same-session transfer and revocation. This evidence is private; no published #2419 change, final integration gate or approval verified. Existing owners and the exact nine-PR build hold are unchanged.
