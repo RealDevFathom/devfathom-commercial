@@ -1599,6 +1599,90 @@ it('keeps overlapping branch comparisons in totals only', () => {
   );
 });
 
+function renderSalesAcrossCutoffs() {
+  const periodAnchor = '2026-12-01T23:30:00.000Z';
+  read.mockImplementation(({ chart, preset, previous, bucket }) => {
+    const comparisonDates =
+      preset === 'today' ? ['2026-11-30', '2026-12-01'] : ['2026-11-29', '2026-11-30'];
+    const key = previous ? '2026-11-30' : '2026-12-01';
+    const label = bucket && !previous ? 'Late receipt' : key;
+    return {
+      data: {
+        periodAnchor,
+        period: previous
+          ? { from: comparisonDates[0], to: comparisonDates[1] }
+          : { from: '2026-12-01', to: '2026-12-02' },
+        comparisonDates: previous ? comparisonDates : undefined,
+        rows:
+          chart === 'salesDay'
+            ? [{ key, label, amount: 10000, value: 10000, base: 0, excluded: 0 }]
+            : [],
+      },
+    };
+  });
+  render(
+    <VisualReports
+      initialReport="Sales"
+      today="2026-12-02"
+      branches={[
+        { id: 'late', name: 'Late', today: '2026-12-01' },
+        { id: 'midnight', name: 'Midnight', today: '2026-12-02' },
+      ]}
+      currency="PKR"
+    />
+  );
+  return periodAnchor;
+}
+
+it('compares only totals when branch day pairing conflicts despite equal date counts', () => {
+  // At 04:30 in Karachi, Dec 1 compares to Nov 30 at Late and Nov 29 at Midnight.
+  const periodAnchor = renderSalesAcrossCutoffs();
+  const sales = within(screen.getByText('Total sales').parentElement!);
+  expect(sales.getByText('PKR 100.00')).toBeVisible();
+  expect(sales.getByText('No change')).toBeVisible();
+  expect(screen.getByText('Previous period · 2026-11-29 to 2026-11-30')).toBeVisible();
+  expect(
+    screen.getByText('Branch dates overlap. Choose one branch to compare individual days.')
+  ).toBeVisible();
+  const figure = within(screen.getByRole('figure', { name: 'Sales by day' }));
+  fireEvent.click(figure.getByText('Chart values and details'));
+  expect(figure.queryByText('Dashed line · Previous period')).toBeNull();
+  expect(figure.queryByRole('columnheader', { name: 'Previous period' })).toBeNull();
+  expect(figure.queryByRole('button', { name: /^Previous period,/ })).toBeNull();
+  const first = figure.getByRole('button', { name: '2026-12-01' });
+  expect(first.closest('tr')).toHaveTextContent('PKR 100.00');
+  expect(figure.getByRole('button', { name: '2026-12-02' }).closest('tr')).toHaveTextContent(
+    'PKR 0.00'
+  );
+  fireEvent.click(first);
+  expect(read).toHaveBeenCalledWith(
+    expect.objectContaining({
+      chart: 'salesDay',
+      preset: 'month',
+      bucket: '2026-12-01',
+      periodAnchor,
+    }),
+    expect.anything()
+  );
+  expect(screen.getByText('Late receipt').closest('li')).toHaveTextContent('PKR 100.00');
+});
+
+it('keeps branch day pairing when both branches compare today to yesterday', () => {
+  renderSalesAcrossCutoffs();
+  choose('Period', 'today');
+  expect(screen.queryByText(/Branch dates overlap/)).toBeNull();
+  const figure = within(screen.getByRole('figure', { name: 'Sales by day' }));
+  fireEvent.click(figure.getByText('Chart values and details'));
+  const late = figure.getByRole('button', { name: '2026-12-01' }).closest('tr')!;
+  const midnight = figure.getByRole('button', { name: '2026-12-02' }).closest('tr')!;
+  expect(
+    within(late).getByRole('button', { name: 'Previous period, 2026-11-30' })
+  ).toHaveTextContent('PKR 100.00');
+  expect(
+    within(midnight).getByRole('button', { name: 'Previous period, 2026-12-01' })
+  ).toHaveTextContent('PKR 0.00');
+});
+
 it('pairs sales and payment comparisons across the Karachi cutoff', () => {
   // Both current reads precede 05:00. A fresh previous read after that would repeat today.
   const today = '2026-11-24';

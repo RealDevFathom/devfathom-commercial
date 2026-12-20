@@ -344,15 +344,18 @@ function ChartPanel({
   const before = comparisonData?.rows ?? [];
   const chartData = current.data;
   const period = chartData?.period;
-  // Overlapping branch windows still give valid totals but cannot pair individual days.
+  // Each prior period ends the day before its branch's current start. If even the latest
+  // prior end precedes the earliest current start, distinct prior spans share an end but
+  // have different lengths. The same current day then maps to different prior days.
   const branchDatesOverlap =
     main &&
     period &&
     isDaily(chart) &&
     chart !== 'stockDay' &&
     comparisonData?.comparisonDates &&
-    comparisonData.comparisonDates.length !==
-      (Date.parse(period.to) - Date.parse(period.from)) / 86400000 + 1;
+    (comparisonData.period.to < period.from ||
+      comparisonData.comparisonDates.length !==
+        (Date.parse(period.to) - Date.parse(period.from)) / 86400000 + 1);
   const dailyComparison = main && !branchDatesOverlap ? comparisonData : undefined;
   const previousRows = new Map(before.map((row) => [row.key, row]));
   const points: BusinessChartPoint[] = [];
