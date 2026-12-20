@@ -728,6 +728,88 @@ const choose = (name: string, value: string) =>
     target: { value },
   });
 
+it('retries only the full ranked figures when their first load fails', async () => {
+  const period = { from: '2026-11-24', to: '2026-11-24' };
+  const title = 'Medicines with the highest margin';
+  const rows = rankedRows();
+  const retry = Promise.withResolvers<void>();
+  type Input = { chart: string; allRankedFigures?: boolean };
+  const request = vi.fn(async ({ chart, allRankedFigures }: Input) => {
+    if (allRankedFigures) {
+      await retry.promise;
+      return { period, rows };
+    }
+    return { period, rows: chart === 'topMargin' ? rows.slice(0, 10) : [] };
+  });
+  read.mockImplementation(function useVisualChart(
+    input: Input,
+    options: { enabled?: boolean; retry: boolean }
+  ) {
+    return useQuery({ ...options, queryKey: [input], queryFn: () => request(input) });
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000 } } });
+  const { unmount } = render(
+    <QueryClientProvider client={client}>
+      <VisualReports
+        initialReport="Profit"
+        initialPeriod={period}
+        initialBranch="main"
+        branches={[{ id: 'main', name: 'Main' }]}
+        currency="PKR"
+        today={period.to}
+      />
+    </QueryClientProvider>
+  );
+  try {
+    const chart = within(await screen.findByRole('figure', { name: title }));
+    const input = {
+      chart: 'topMargin',
+      preset: 'custom',
+      custom: period,
+      branchId: 'main',
+      previous: false,
+      allRankedFigures: true,
+    };
+    const excel = { name: 'Export to Excel' };
+    const print = { name: 'Print / Save as PDF' };
+    const expectUnavailable = () => {
+      expect(screen.queryByRole('region', { name: title + ' · figures' })).toBeNull();
+      expect(screen.queryByRole('button', excel)).toBeNull();
+      expect(screen.queryByRole('button', print)).toBeNull();
+    };
+    request.mockClear();
+    request.mockRejectedValueOnce(new Error('Interrupted ranking'));
+    choose('Figures to show', 'topMargin');
+    const again = await screen.findByRole('button', { name: 'Retry figures' });
+    expect(screen.getByRole('alert')).toHaveTextContent('Figures could not be loaded.');
+    expectUnavailable();
+    expect(request.mock.calls).toEqual([[input]]);
+    fireEvent.click(chart.getByText('Chart values and details'));
+    const medicine = chart.getByRole('button', { name: 'Medicine 0' });
+    expect(medicine).toBeVisible();
+
+    fireEvent.click(again);
+    await screen.findByText('Loading figures…');
+    expect(screen.queryByRole('button', { name: 'Retry figures' })).toBeNull();
+    expectUnavailable();
+    expect(medicine).toBeVisible();
+
+    await act(async () => {
+      retry.resolve();
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Show all 12' }));
+    const figures = screen.getByRole('region', { name: title + ' · figures' });
+    expect(within(figures).getByRole('button', { name: 'Medicine 11' })).toBeVisible();
+    expect(screen.getByRole('button', excel)).toBeEnabled();
+    expect(screen.getByRole('button', print)).toBeEnabled();
+    expect(request.mock.calls).toEqual([[input], [input]]);
+  } finally {
+    unmount();
+    client.clear();
+    read.mockReset();
+  }
+});
+
 it.each([1, 0])('checks empty margin ranking actions (exclusions %i)', async (excludedLines) => {
   const period = { from: '2026-11-24', to: '2026-11-24' };
   read.mockReturnValue({ data: { period, excludedLines, rows: [] } });
@@ -937,20 +1019,42 @@ function renderSalesDirectory() {
   };
 }
 
+function expectFilterError(message: string, ...fields: HTMLElement[]) {
+  const alert = screen.getByRole('alert');
+  expect(screen.getByText(message)).toBe(alert);
+  const disabled = screen.getByRole('button', { name: 'Operational reports' });
+  expect(disabled).toBeDisabled();
+  for (const field of fields) expect(field).toHaveAttribute('aria-invalid', 'true');
+  for (const control of [...fields, disabled]) {
+    expect(control).toBeVisible();
+    expect(control).toHaveAttribute('aria-describedby', alert.id);
+    expect(control).toHaveAccessibleDescription(message);
+  }
+}
+
+function expectFilterErrorCleared(...fields: HTMLElement[]) {
+  expect(screen.queryByRole('alert')).toBeNull();
+  for (const field of fields) {
+    expect(field).toBeVisible();
+    expect(field).not.toHaveAttribute('aria-invalid');
+    expect(field).not.toHaveAttribute('aria-describedby');
+    expect(field).not.toHaveAccessibleDescription();
+  }
+}
+
 it('waits for a valid branch choice when the selected branch disappears', () => {
   const { update, garden, figures } = renderSalesDirectory();
   update([garden]);
 
   const allScope = 'All available branches · 2026-11-24';
   expect(screen.queryByText(allScope)?.textContent ?? null).toBeNull();
-  const message = /branch is no longer available/i;
-  expect(screen.getByText(message)).toBe(screen.getByRole('alert'));
-  expect(screen.getByRole('button', { name: 'Operational reports' })).toHaveAccessibleDescription(
-    message
+  const branch = screen.getByRole('combobox', { name: 'Branch' });
+  expect(branch).toBeEnabled();
+  expectFilterError(
+    'This branch is no longer available. Choose another branch or all available branches.',
+    branch
   );
-  expect(screen.getByRole('combobox', { name: 'Branch' })).toBeEnabled();
   expect(screen.queryByRole('link', { name: 'Operational reports' })).toBeNull();
-  expect(screen.getByRole('button', { name: 'Operational reports' })).toBeDisabled();
   expect(screen.queryAllByText('PKR 25.00')).toHaveLength(0);
   expect(screen.queryByRole('figure')).toBeNull();
   expect(screen.queryByRole('region', { name: 'Sales by day · figures' })).toBeNull();
@@ -959,7 +1063,7 @@ it('waits for a valid branch choice when the selected branch disappears', () => 
   for (const [, options] of read.mock.calls) expect(options.enabled).toBe(false);
 
   choose('Branch', garden.id);
-  expect(screen.queryByRole('alert')).toBeNull();
+  expectFilterErrorCleared(branch);
   expect(screen.getByText('Garden · 2026-11-24')).toBeVisible();
   expect(within(figures()).getByText('PKR 10.00')).toBeVisible();
   expect(screen.getByRole('figure', { name: 'Sales by day' })).toBeVisible();
@@ -1077,12 +1181,17 @@ it('carries both edited dates through 90 inclusive days, and prevents invalid or
   setDate('To', '');
   expect(screen.queryByRole('link', { name: 'Operational reports' })).not.toBeInTheDocument();
   expect(reason).not.toBeInTheDocument();
-  const message = 'Choose valid start and end dates.';
-  expect(screen.getByText(message)).toBe(screen.getByRole('alert'));
-  expect(screen.getByLabelText('To')).toHaveAccessibleDescription(message);
-  expect(screen.getByRole('button', { name: 'Operational reports' })).toHaveAccessibleDescription(
-    message
+  const from = screen.getByLabelText('From');
+  const to = screen.getByLabelText('To');
+  expectFilterError('Choose valid start and end dates.', from, to);
+
+  setDate('To', '2026-03-30');
+  expectFilterErrorCleared(from, to);
+  expect(operations()).toHaveAttribute(
+    'href',
+    '/pharmacy/reports/operations?branch=east&from=2026-01-01&to=2026-03-30'
   );
+  setDate('To', '');
   choose('Period', 'lastMonth');
   expect(screen.queryByRole('alert')).toBeNull();
   expect(operations()).toHaveAttribute(

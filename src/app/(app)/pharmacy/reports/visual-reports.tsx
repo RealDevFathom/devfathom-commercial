@@ -673,7 +673,8 @@ function Figures({
     { ...filters, chart, previous: false, ...(ranked ? { allRankedFigures: true as const } : {}) },
     chartQueryOptions
   );
-  if (q.isError && q.data)
+  // Ranked figures load separately, so the chart cannot retry their first request.
+  if (q.isError && (ranked || q.data))
     return q.isFetching || q.isPaused ? (
       <p role="status">Loading figures…</p>
     ) : (
