@@ -2086,3 +2086,7 @@ Existing turn `01a29272-5dac-7030-8388-bbf5e0b83918` reports 16 Reports configur
 ### 13:25 PKT — Pharmacy formatting draft #2961 and E05 release
 
 The main coordinator opened [draft #2961](https://github.com/RealDevFathom/devfathom-commercial/pull/2961) at `35d875e4612abfe22ee04fc4a3d8805fa1486c2a`: six Pharmacy files, 93/93 focused checks (39 PostgreSQL), 402 disposable migrations, and compatible Git trials with 29 other conflict-free develop PRs. With #2960, 30 of 98 source warnings addressed; full production build remains blocked by Cloud storage. E05 approved for #2958 review only; E03 remains held. No Dot implementation starts, product pushes, merges or closures. GitHub: 45 open issues and 58 open PRs.
+
+### 13:35 PKT — Full TypeScript on #2961
+
+Main Codex reports full strict TypeScript on [#2961](https://github.com/RealDevFathom/devfathom-commercial/pull/2961) at `35d875e4612abfe22ee04fc4a3d8805fa1486c2a`: 9,013 inputs, zero errors or pending diagnostics, 181 seconds, complementing 93/93 focused passes. The full production build is still blocked by Cloud storage. The separate cold performance issue and migration/formatting gates remain open. Latest main turn `01a29296-86da-720f-91a8-6b48e866c292` active. E05 assignment recorded, no direct new turn; E03 remains held. No campaign product changes, merges or closures. GitHub: 45 issues and 58 open PRs.
