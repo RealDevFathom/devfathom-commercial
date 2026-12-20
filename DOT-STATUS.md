@@ -2036,3 +2036,7 @@ Existing turn `01a29231-3aaf-7571-b94d-412b8d149fbd` reports the first TypeScrip
 ### 12:15 PKT — Scoped TypeScript passed; project gate incomplete
 
 Existing turn `01a29231-3aaf-7571-b94d-412b8d149fbd` completed and updated [draft #2960](https://github.com/RealDevFathom/devfathom-commercial/pull/2960) with evidence: strict targeted TypeScript semantic checks passed on all 25 changed files across smaller processes. The full project check remains incomplete after two timeouts and a Node heap failure. Independent source review found no blocking issues but formal approvals in GitHub are still zero. Full build and browser QA remain open; source formatting and the historical migration gate are not cleared. Existing follow-up `01a2924d-24d0-7240-beb3-454f2c2eca4b` is active. Dot dispatched no tasks, pushed no fixes, and opened no PRs. GitHub: 45 issues, 57 open PRs, no merges or issues closed. Scope, owners and deployment holds unchanged.
+
+### 12:25 PKT — First dependent-file TypeScript checkpoint
+
+Existing turn `01a2924d-24d0-7240-beb3-454f2c2eca4b` reports the first dependency pass on #2960 saved 3,882 further TypeScript results without errors and left 5,031 files pending. The next process picked up the compiler's remaining file list. This is partial evidence only; full TypeScript, standard build, historical migration validation and remaining formatting blockers are not cleared. No new Dot tasks, fix commits, PRs, merges or closures. GitHub: 45 issues and 57 open PRs. Release controls remain unchanged.
