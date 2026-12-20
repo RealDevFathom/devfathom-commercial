@@ -1986,3 +1986,7 @@ Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/p
 ### 10:25 PKT — Wallet logo documentation PR opened
 
 Verified [#2959](https://github.com/RealDevFathom/devfathom-commercial/pull/2959) at `f49d8e137f1dbed28faa3edb1bf26de6e1eb214e`; this is the existing docs-only response to the approved #2433 exception. It describes the public business-logo PNG and fallback without changing the route, checks or release modes. CTO review outstanding. Existing Reports turn `01a291de-2e54-7191-b2b0-44f249bf4674` is testing wording that distinguishes last-calculated stockout signals from current expiry figures. No other campaign task dispatch, merge or closure verified. 45 issues and 56 PRs open.
+
+### 10:35 PKT — Stockout snapshot wording under final verification
+
+Existing Reports turn `01a291de-2e54-7191-b2b0-44f249bf4674` reports 352 offline browser checks across 16 layouts and settings on the candidate; the chart and branch details still agree on five needed units. Independent review found that a combined report may include alerts calculated at different times. Final wording now says units needed when each alert was calculated; screen and workbook rechecks are underway. Signed-in acceptance remains open. Published #2955 still at `dbb76264ac256e6c2498fd963072933c2bbfad46`. No new campaign tasks, product commits, PRs, merges or closures. 45 issues and 56 PRs open.
