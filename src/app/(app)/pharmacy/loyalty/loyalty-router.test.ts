@@ -49,7 +49,9 @@ function caller({
       pharmacyBranch: {
         // `branchReach` lists ids only; the branches screen asks for names.
         findMany: (args: { select?: { name?: boolean } }) =>
-          args.select?.name ? mocks.branches(args) : Promise.resolve([{ id: 'branch-a' }, { id: 'branch-b' }]),
+          args.select?.name
+            ? mocks.branches(args)
+            : Promise.resolve([{ id: 'branch-a' }, { id: 'branch-b' }]),
         findFirst: mocks.branch,
       },
       pharmacyCustomer: { updateMany: mocks.updateCustomers, findFirst: mocks.findCustomer },
