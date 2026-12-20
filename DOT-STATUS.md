@@ -1844,3 +1844,7 @@ Verified [Reports #2955](https://github.com/RealDevFathom/devfathom-commercial/p
 ### 06:45 PKT — Browser cancellation diagnostic
 
 Existing Reports turn `01a29116-10ed-74f2-a9da-e25d38b0626f` reports a controlled Chromium comparison: version 159 recorded 12 completed transfers as finished and two deliberate interruptions as canceled; version 156 marked all transfers canceled. The signed-in synthetic dashboard comparison is underway. This does not clear the earlier signed-in network failures. Draft #2955 remains at `658a4c3da04235964c34a7140d92a0d62c822b2d`. No new campaign tasks, product commits, PRs, merges or closures; 45 issues and 55 PRs remain open.
+
+### 06:55 PKT — Chromium stream versus buffered-read control
+
+Existing Reports turn `01a29116-10ed-74f2-a9da-e25d38b0626f` reports Chromium 156 marked four fully read streams as canceled, while four whole-buffer reads finished normally. The disposable database completed 402/402 migration checks. This controlled browser result does not reclassify or clear signed-in dashboard cancellations. #2955 remains at `658a4c3da04235964c34a7140d92a0d62c822b2d`. No new campaign tasks, product commits, PRs, merges or closures; 45 issues and 55 PRs open.
