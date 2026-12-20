@@ -64,6 +64,8 @@ Dot continues coordination, testing and tracking. Existing assignments and relea
 
 **Next assignment:** E04's investigation is complete and its slot is released. Main coordinator: nominate a single uncovered, read-only migration or conflict-evidence review on a pharmacy PR and supply its exact head and boundaries. The retained history check, QA-12 implementation, Counter/Warehouse and #2419 conflict work, and E05's #2958 review are already owned or held. No separate eligible new slice was verified in this reconciliation; do not start E04 until the main chat confirms an unclaimed one. No direct message or new turn was started.
 
+**E04 next reservation reported by main — 15:15 PKT.** Main turn `01a292e6-c624-71db-9ab7-35496d11edba` reserved a read-only review of four [#2380](https://github.com/RealDevFathom/devfathom-commercial/pull/2380) migrations for the existing E04 chat. GitHub current head `8a8a17de02d2351ffb7dcf738ecef2b0c07f3bad` has five migration SQL paths. The accessible main receipt did not name the four, so wait for its exact list; do not treat all five as released. Reuse existing restricted-role upgrade and branch receipts; no experiment replay, no migration or conflict edits, no offline-selling activation. QA-12 is a separate blocked gate.
+
 ### E05 verdict to the main integration coordinator — 13:16 PKT
 
 Independent technical review task [E05](codex://threads/6b278d0d-3ca4-83e8-9fee-ba1e81463051?hostId=durable), turn `01a2927f-8aa4-779a-9985-260fb8acd923`, completed. Preserve its exact-head evidence; do not schedule another review of the same change. GitHub showed no formal approvals on these three heads at handoff.
@@ -2178,3 +2180,7 @@ Main Codex reports full strict TypeScript for #2962 passed in 185 seconds (9,013
 ### 15:05 PKT — Combined eight-PR TypeScript passed
 
 Main Codex reports standard incremental TypeScript passed on the private eight-PR integration (9,031 inputs, zero errors or pending diagnostics). Production build, formal review and the historical validation gate remain unresolved. Seven of 26 #2419 paths have proposed private test resolutions; nine audit and four queue tests passed on their corresponding historical builds. E01's exact D28 fixture reservation is confirmed; E05 owns #2957; neither has a new native turn verified. Main turn `01a292e6-c624-71db-9ab7-35496d11edba` active, checking measured formatting on the combined tree. GitHub: 45 issues and 59 open PRs; no campaign product pushes, new PRs, merges or closures.
+
+### 15:15 PKT — Fiscal-exception formatting draft #2963
+
+Main opened [#2963](https://github.com/RealDevFathom/devfathom-commercial/pull/2963) at `064999fa7c86aeb90c2b314a53081da8d06df097`. Eight formatting-only files; 84 focused non-database tests, 46 PostgreSQL tests, 402 unchanged migrations and strict incremental TypeScript over 9,013 inputs passed. Broader check 31/32: existing Wallet logo route classification red, separate from the owner-approved docs-only #2959; neither runtime route nor inventory changed. The full eight-PR formatting check (before #2963) counted 58 warnings across 4,147 files. Repository-wide build/QA and formal review remain open. Main remains active; no Dot implementation starts, queued turns, product pushes, merges or closures. GitHub: 45 issues and 60 open PRs.
