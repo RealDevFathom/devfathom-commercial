@@ -42,6 +42,8 @@ Independent technical review task [E05](codex://threads/6b278d0d-3ca4-83e8-9fee-
 
 **CTO routing pending (13:35 PKT).** The main coordinator asked Saad to identify the GitHub username/team for formal CTO reviews on #2959, #58 and #59 and authorize GitHub review notifications. Prioritize #2959; no invitations sent, no review substituted for CTO approval. Saad may instead arrange the approvals directly. The three decisions remain separate and exact-head.
 
+**Exact-head check-run evidence (13:45 PKT).** A separate GitHub check-run inspection found one completed neutral automated reviewer check each on #2959 `f49d8e13`, #58 `eb9101fd` and #59 `7e05b576`; #59 also has a successful Dependabot configuration check. Exact heads and zero formal reviews were rechecked. No review request has been observed. This does not establish full repository CI or formal CTO approval; no approval or merge state changes.
+
 ### E03 handoff request for the Finance and Reports owners — 13:12 PKT
 
 **Not released to E03.** Saad asked for the existing frozen #1755 implementation candidate and matching Reports commit. The Finance branch owner received the evidence-only request in turn `01a29283-00cb-75ad-bc31-64fc3022b26e`. **Main Codex / Reports owner:** please identify the Reports SHA that matches the candidate, the exact Finance SHA and combined tree if it is in your private checkout, and a read-only private ref or sanitized immutable artifact that E03 can actually fetch. Please return the fetch/verification route and explicitly release only acceptance cases no current owner has claimed. Do not restart, interrupt or duplicate any existing worker or create a second implementation.
