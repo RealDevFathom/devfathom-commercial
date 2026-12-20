@@ -1664,3 +1664,68 @@ it('pairs sales and payment comparisons across the Karachi cutoff', () => {
   );
   expect(screen.getByText('Receipt 42').closest('li')).toHaveTextContent('PKR 6.00');
 });
+
+it('keeps the full ranking and its retry on the selected chart’s side of the Karachi cutoff', async () => {
+  const rows = rankedRows();
+  const periodAnchor = '2026-11-30T23:59:59.999Z';
+  const afterCutoff = '2026-12-01T00:00:00.000Z';
+  const november = { from: '2026-11-01', to: '2026-11-30' };
+  const december = { from: '2026-12-01', to: '2026-12-01' };
+  const source = { chart: 'returnMedicine', branchId: 'main', preset: 'month', previous: false };
+  const full = { ...source, allRankedFigures: true, periodAnchor };
+  type Input = { chart: string; allRankedFigures?: boolean; periodAnchor?: string };
+  const ranking = vi.fn(async (input: Input) => {
+    if (!input.allRankedFigures) return { periodAnchor, period: november, rows: rows.slice(0, 10) };
+    const anchor = input.periodAnchor ?? afterCutoff;
+    return anchor < afterCutoff
+      ? { periodAnchor: anchor, period: november, rows }
+      : { periodAnchor: anchor, period: december, rows: [] };
+  });
+  read.mockImplementation(function useVisualChart(
+    input: Input,
+    options: { enabled?: boolean; retry: boolean }
+  ) {
+    return useQuery({
+      ...options,
+      queryKey: [input],
+      queryFn: () =>
+        input.chart === source.chart
+          ? ranking(input)
+          : { periodAnchor: afterCutoff, period: december, rows: [] },
+    });
+  });
+  const client = new QueryClient();
+  const { unmount } = render(
+    <QueryClientProvider client={client}>
+      <VisualReports
+        initialReport="Returns"
+        initialBranch="main"
+        branches={[{ id: 'main', name: 'Main' }]}
+        currency="PKR"
+        today={november.to}
+      />
+    </QueryClientProvider>
+  );
+  try {
+    await screen.findByRole('figure', { name: 'Top returned medicines' });
+    ranking.mockRejectedValueOnce(new Error('Interrupted ranking'));
+    choose('Figures to show', source.chart);
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry figures' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Show all 12' }));
+    expect(screen.getByText('Main · 2026-11-01 to 2026-11-30')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Medicine 11' })).toBeVisible();
+    expect(ranking.mock.calls).toEqual([[source], [full], [full]]);
+
+    ranking.mockRejectedValueOnce(new Error('Interrupted chart refresh'));
+    await act(async () => {
+      await client.refetchQueries({ queryKey: [source], exact: true });
+    });
+    await screen.findByRole('button', { name: 'Retry figures' });
+    expect(screen.queryByRole('button', { name: 'Export to Excel' })).toBeNull();
+    expect(ranking.mock.calls).toEqual([[source], [full], [full], [source]]);
+  } finally {
+    unmount();
+    client.clear();
+    read.mockReset();
+  }
+});

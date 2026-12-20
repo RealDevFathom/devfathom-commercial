@@ -126,14 +126,14 @@ export async function readVisualChart(
 ) {
   if (!branches.length) throw new RangeError('A report needs at least one permitted branch.');
   const zone = workspaceTimezone(timeZone);
-  // Resolve comparisons and drill-downs at the same instant as their current chart.
+  // Resolve comparisons, drill-downs and expanded rankings at the chart's original instant.
   // Only dates are pinned. Permission checks and current inventory still use the live clock.
   const drill = input.bucket !== undefined;
+  const ranked = !drill && isRankedChart(input.chart);
+  const expanded = ranked && input.allRankedFigures === true;
+  const canAnchor = drill || input.previous || (expanded && input.preset !== 'custom');
   const anchor = input.periodAnchor === undefined ? now : new Date(input.periodAnchor);
-  if (
-    input.periodAnchor !== undefined &&
-    ((!drill && !input.previous) || !Number.isFinite(+anchor) || anchor > now)
-  )
+  if (input.periodAnchor !== undefined && (!canAnchor || !Number.isFinite(+anchor) || anchor > now))
     throw new RangeError('Choose a valid report time for these details.');
   // A second branch's cutoff must not shift the dates paired with the archive's daily rows.
   const archiveBranch =
@@ -219,8 +219,6 @@ export async function readVisualChart(
   const facts = await selectFacts();
   const groups = drill ? sql`ref,detail` : sql`key,label`;
   const rankMargin = input.chart === 'topMargin' || input.chart === 'bottomMargin';
-  const ranked = !drill && isRankedChart(input.chart);
-  const expanded = ranked && input.allRankedFigures === true;
   const currencies =
     profit || purchases || stockValue
       ? sql`ARRAY_AGG(DISTINCT currency) FILTER(WHERE currency IS NOT NULL)`

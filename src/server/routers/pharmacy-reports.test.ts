@@ -2640,7 +2640,7 @@ describe('OW4 owner-level report gates reach only the branches the person reache
 describe('visual chart read boundary', () => {
   const input = { chart: 'salesDay' as const, preset: 'today' as const };
 
-  it('keeps the previous summary paired across the Karachi branch cutoff', async () => {
+  function karachiReportCaller() {
     mocks.can.mockResolvedValue(true);
     vi.mocked(hasModule).mockReturnValue(true);
     mocks.branchFindMany.mockResolvedValue([
@@ -2649,7 +2649,54 @@ describe('visual chart read boundary', () => {
     mocks.queryRaw.mockResolvedValue([]);
     const ctx = context();
     ctx.organization = { ...ctx.organization!, timezone: 'Asia/Karachi' };
-    const api = pharmacyReportsRouter.createCaller(ctx);
+    return pharmacyReportsRouter.createCaller(ctx);
+  }
+
+  it('keeps expanded rankings on the displayed business day across the Karachi branch cutoff', async () => {
+    const api = karachiReportCaller();
+    const request = { ...input, chart: 'returnMedicine' as const, branchId: 'branch_1' };
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime('2026-11-24T23:59:59.999Z');
+      const chart = await api.visualChart(request);
+      expect(chart.period).toEqual({ from: '2026-11-24', to: '2026-11-24' });
+
+      vi.setSystemTime('2026-11-25T00:00:00.000Z');
+      const full = { ...request, allRankedFigures: true as const, previous: false };
+      await expect(api.visualChart(full)).resolves.toMatchObject({
+        period: { from: '2026-11-25', to: '2026-11-25' },
+      });
+      const pinned = { ...full, periodAnchor: chart.periodAnchor };
+      await expect(api.visualChart(pinned)).resolves.toMatchObject({
+        period: chart.period,
+        periodAnchor: chart.periodAnchor,
+      });
+      expect(mocks.queryRaw.mock.calls[2][0].values.slice(0, 5)).toEqual([
+        'branch_1',
+        '2026-11-24',
+        '2026-11-25',
+        '2026-11-24T00:00:00.000Z',
+        '2026-11-25T00:00:00.000Z',
+      ]);
+
+      for (const invalid of [
+        { ...request, periodAnchor: chart.periodAnchor },
+        { ...pinned, chart: input.chart },
+        { ...pinned, preset: 'custom' as const, custom: chart.period },
+        { ...pinned, periodAnchor: 'not-a-date' },
+        { ...pinned, periodAnchor: '2026-11-25T00:00:00.001Z' },
+      ])
+        await expect(api.visualChart(invalid)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      reachOnly('branch_2');
+      await expect(api.visualChart(pinned)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(mocks.queryRaw).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the previous summary paired across the Karachi branch cutoff', async () => {
+    const api = karachiReportCaller();
     const request = { ...input, branchId: 'branch_1' };
     const today = { from: '2026-11-24', to: '2026-11-24' };
     vi.useFakeTimers({ toFake: ['Date'] });

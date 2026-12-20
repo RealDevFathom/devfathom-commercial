@@ -655,19 +655,34 @@ function DetailPanel({
     </SectionCard>
   );
 }
-function Figures({
-  chart,
-  filters,
-  currency,
-  branchLabel,
-  select,
-}: {
-  chart: ChartId;
-  filters: Filters;
-  currency: string | null;
-  branchLabel: string;
-  select: (v: Drill) => void;
-}) {
+type FiguresProps = PanelProps & { branchLabel: string };
+
+function Figures(props: FiguresProps) {
+  return isRankedChart(props.chart) && props.filters.preset !== 'custom' ? (
+    <RelativeRankedFigures {...props} />
+  ) : (
+    <FiguresTable {...props} />
+  );
+}
+
+function RelativeRankedFigures(props: FiguresProps) {
+  // Observe the selected chart without refetching its top ten across a business-day cutoff.
+  const current = useChart(props.chart, props.filters, false, false);
+  if (current.isError && !current.isFetching && !current.isPaused)
+    return (
+      <RetryNotice
+        message="Figures could not be loaded."
+        label="Retry figures"
+        onRetry={() => current.refetch()}
+      />
+    );
+  if (current.isError || current.isPlaceholderData || !current.data?.periodAnchor)
+    return <p role="status">Loading figures…</p>;
+  const filters = { ...props.filters, periodAnchor: current.data.periodAnchor };
+  return <FiguresTable {...props} filters={filters} />;
+}
+
+function FiguresTable({ chart, filters, currency, branchLabel, select }: FiguresProps) {
   const ranked = isRankedChart(chart);
   const q = trpc.pharmacyReports.visualChart.useQuery(
     { ...filters, chart, previous: false, ...(ranked ? { allRankedFigures: true as const } : {}) },
@@ -684,7 +699,7 @@ function Figures({
         onRetry={() => q.refetch()}
       />
     );
-  if (!q.data)
+  if (!q.data || q.isPlaceholderData)
     return <p role="status">{q.isError ? 'Figures could not be loaded.' : 'Loading figures…'}</p>;
   const currencies = q.data.postedCurrencies ?? [];
   if (
