@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 21 December 2026, 19:35 PKT — Khata test coverage merged
+
+[#2984](https://github.com/RealDevFathom/devfathom-commercial/pull/2984) merged to develop at 19:34 PKT. It adds scheduled Khata reminder locale/consent tests only; no runtime, consent-policy or live-message change. #385 remains open. Dependency PR [#2974](https://github.com/RealDevFathom/devfathom-commercial/pull/2974) also merged this hour. No issue closures; 45 issues and 77 PRs open. Finance #1755 remains in progress (turn `01a298f7-158f-7615-968e-47c7cdfc8dfa`); no new Finance push verified. Main remains sole integration coordinator.
+
 ## 21 December 2026, 19:17 PKT — Finance recovery received; three existing Cloud tasks resumed
 
 Saad supplied the private #1755 recovery archive and authorized verification and normal publication of eligible deltas. Three existing owners received new GPT-6.3 Astra turns; no duplicate work, no publication yet at dispatch:
