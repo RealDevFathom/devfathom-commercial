@@ -214,7 +214,7 @@ On top of that, there are ready-made **pharmacy roles** that owners can pick:
 | ---------------- | -------------------------------------------------------------------------------------------------------- |
 | Owner            | All everyday pharmacy permissions and reports, but **not** the three protected jobs                      |
 | Owner / Operator | Optional, given on purpose: all everyday pharmacy permissions, reports, and **all three protected jobs** |
-| Pharmacist       | Dispensing, catalog review and daily close                                                             |
+| Pharmacist       | Dispensing, catalog review and daily close                                                               |
 | Manager          | Pharmacy management, customer orders and buying from suppliers                                           |
 | Cashier          | The counter and customer orders                                                                          |
 | Procurement      | Buying from suppliers                                                                                    |
