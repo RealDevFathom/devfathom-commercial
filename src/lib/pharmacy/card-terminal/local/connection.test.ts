@@ -55,6 +55,17 @@ describe('local fake-machine link', () => {
     expect(sent).not.toHaveBeenCalled();
   });
 
+  it('rejects a late simulator greeting even when the timeout callback is delayed', async () => {
+    const { port, input, sent } = serialFixture();
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    const pending = connectTestMachine(port, lifetime());
+    await vi.waitFor(() => expect(port.readable.locked).toBe(true));
+    clock.mockReturnValue(5_001);
+    input.enqueue(bytes(READY));
+    await expect(pending).rejects.toThrow('Fake machine unavailable');
+    expect(sent).not.toHaveBeenCalled();
+  });
+
   it('caches one dispatch for concurrent duplicates and keeps a lost reply UNKNOWN', async () => {
     const { port, input, sent } = serialFixture();
     input.enqueue(bytes(READY));
@@ -131,6 +142,30 @@ describe('local fake-machine link', () => {
     expect(connection.disconnected.aborted).toBe(true);
     await connection.disconnect();
   });
+
+  it.each([
+    [4_999, 'RECEIVED'],
+    [5_000, 'UNKNOWN'],
+    [5_001, 'UNKNOWN'],
+  ] as const)(
+    'handles a receipt after %i ms before the timeout callback runs',
+    async (elapsed, expected) => {
+      const { port, input, sent } = serialFixture();
+      input.enqueue(bytes(READY));
+      const connection = await connectTestMachine(port, lifetime());
+      const clock = vi.spyOn(performance, 'now').mockReturnValue(1_000);
+      sent.mockImplementation(() => {
+        // A busy browser can deliver the matching reply before running an overdue timer.
+        clock.mockReturnValue(1_000 + elapsed);
+        input.enqueue(bytes(receiptFrame(ref, 100)));
+      });
+      expect(await connection.sendTestAmount(ref, 100)).toBe(expected);
+      expect(connection.disconnected.aborted).toBe(expected === 'UNKNOWN');
+      expect(await connection.sendTestAmount(ref, 100)).toBe(expected);
+      expect(sent).toHaveBeenCalledTimes(1);
+      await connection.disconnect();
+    }
+  );
 
   it('keeps unsolicited synthetic card fields out of results, storage, logs and outgoing frames', async () => {
     const logs = (['debug', 'info', 'log', 'warn', 'error'] as const).map((level) =>
