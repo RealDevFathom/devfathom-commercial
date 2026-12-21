@@ -8,13 +8,18 @@ import { ProfilePanel } from './profile-panel';
 import { VoucherPanel } from './voucher-panel';
 import Link from 'next/link';
 import { TRPCError } from '@trpc/server';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
+import { hasModule } from '@/lib/entitlements';
+import {
+  canReadPharmacyFinancialReports,
+  canReadPharmacyOperationalReports,
+} from '@/lib/pharmacy/finance-access';
 import { pharmacyMarketingRouter } from '@/server/routers/pharmacy-marketing';
-import { createTRPCContext } from '@/server/trpc';
+import { createTRPCContext, type TRPCContext } from '@/server/trpc';
 import { MarketingActionForm } from './action-form';
 import {
   localDateTimeLabel,
@@ -27,6 +32,22 @@ const control =
   'mt-1 min-h-11 w-full rounded-md border border-input bg-surface-raised px-3 text-sm focus-visible:outline-2 focus-visible:outline-ring disabled:bg-muted disabled:text-text-muted';
 const scalar = (value: string | string[] | undefined) =>
   typeof value === 'string' ? value : undefined;
+
+async function canOpenWinBackPreview(ctx: TRPCContext) {
+  const { session } = ctx;
+  if (
+    !session?.user.id ||
+    session.user.role !== 'ADMIN' ||
+    session.user.organizationId !== ctx.entitlements.organizationId ||
+    !hasModule(ctx.entitlements, 'pharmacy-reports')
+  )
+    return false;
+  const reportContext = { ...ctx, session };
+  return (
+    (await canReadPharmacyOperationalReports(reportContext)) &&
+    (await canReadPharmacyFinancialReports(reportContext))
+  );
+}
 
 async function loadWorkspace(params: Record<string, string | string[] | undefined>) {
   const ctx = await createTRPCContext();
@@ -75,7 +96,16 @@ async function loadWorkspace(params: Record<string, string | string[] | undefine
   } catch {
     vouchersUnavailable = true;
   }
+  // Marketing and the preview use the same active branch reach. Never guess a branch
+  // for a repeated parameter or load customer data before the user opens Reports.
+  const selectedBranch = Array.isArray(params.branch)
+    ? undefined
+    : branches.find((branch) => branch.id === branchId);
   return {
+    winBackBranch:
+      selectedBranch && (await canOpenWinBackPreview(ctx).catch(() => false))
+        ? selectedBranch
+        : null,
     approvalKind,
     branches,
     branchId,
@@ -176,6 +206,7 @@ export default async function PharmacyMarketingPage({
       </div>
     );
   const {
+    winBackBranch,
     approvalKind,
     branches,
     branchId,
@@ -217,6 +248,24 @@ export default async function PharmacyMarketingPage({
           No customer messages are sent yet. Everything here is a practice run. Quiet hours, dates
           and send times below use {zoneLabel}.
         </p>
+        {winBackBranch && (
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <Link
+              href={`/pharmacy/reports?${new URLSearchParams({
+                branch: winBackBranch.id,
+                section: 'win-back-preview',
+              })}`}
+              prefetch={false}
+              className={buttonVariants({ variant: 'outline', size: 'touch' })}
+              aria-describedby="win-back-detail"
+            >
+              Win-back preview
+            </Link>
+            <p id="win-back-detail" className="text-sm text-text-muted wrap-anywhere">
+              See who would receive each message at {winBackBranch.name}. This report is read-only.
+            </p>
+          </div>
+        )}
       </SectionCard>
       <SectionCard title="Run due campaigns (practice)" titleLevel={2}>
         <p className="mb-3 text-sm text-text-muted">
