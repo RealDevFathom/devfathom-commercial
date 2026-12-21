@@ -288,6 +288,12 @@ export function SelectField(allProps: SelectFieldProps) {
   const nativeProps = Object.fromEntries(
     Object.entries(props).filter(([key]) => !key.startsWith('data-'))
   );
+  const fieldLabel = {
+    'aria-label':
+      snapshot?.aria['aria-label'] ??
+      (snapshot?.aria['aria-labelledby'] ? undefined : snapshot?.label || undefined),
+    'aria-labelledby': snapshot?.aria['aria-labelledby'],
+  };
   const describedBy =
     [
       snapshot?.aria['aria-describedby'] ?? props['aria-describedby'],
@@ -426,10 +432,7 @@ export function SelectField(allProps: SelectFieldProps) {
             accessKey={accessKey}
             dir={dir}
             lang={lang}
-            aria-label={
-              snapshot.aria['aria-label'] ??
-              (snapshot.aria['aria-labelledby'] ? undefined : snapshot.label || undefined)
-            }
+            {...fieldLabel}
             aria-required={props.required || undefined}
             aria-invalid={
               (snapshot.aria['aria-invalid'] as React.AriaAttributes['aria-invalid']) ||
@@ -443,6 +446,7 @@ export function SelectField(allProps: SelectFieldProps) {
             <SelectValue>{selectedLabel ?? ''}</SelectValue>
           </SelectTrigger>
           <SelectContent
+            {...fieldLabel}
             onKeyDownCapture={(event) => {
               // Base UI intentionally lets disabled menu items receive focus.
               // Native single selects skip them; preserve that navigation here.

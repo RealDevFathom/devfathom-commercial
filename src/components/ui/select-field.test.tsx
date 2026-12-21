@@ -108,6 +108,33 @@ describe('SelectField native form parity', () => {
     expect(screen.getByRole('combobox', { name: 'Tender' })).toHaveTextContent('Cash');
   });
 
+  it.each([
+    { labelledBy: undefined, name: 'Tender' },
+    { labelledBy: 'payment-label', name: 'Payment method' },
+  ])(
+    'names both the trigger and its keyboard-opened listbox "$name"',
+    async ({ labelledBy, name }) => {
+      render(
+        <>
+          <label htmlFor="tender">Tender</label>
+          <span id="payment-label">Payment method</span>
+          <SelectField id="tender" aria-labelledby={labelledBy} defaultValue="cash">
+            <Options />
+          </SelectField>
+        </>
+      );
+      const trigger = screen.getByRole('combobox', { name });
+      trigger.focus();
+      fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+      const listbox = await screen.findByRole('listbox');
+      expect(listbox).toHaveAccessibleName(name);
+      expect(trigger).toHaveAttribute('aria-controls', listbox.id);
+      fireEvent.keyDown(listbox, { key: 'Escape' });
+      await waitFor(() => expect(trigger).toHaveFocus());
+      expect(trigger).toHaveTextContent('Cash');
+    }
+  );
+
   it('keeps both hidden controls small under auth and platform native field styles', () => {
     const { container } = render(
       <div className="studio-auth platform-workspace">
