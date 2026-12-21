@@ -283,6 +283,20 @@ describe('runtime role preparation', () => {
       expect(output.log).toHaveBeenCalledWith(verified);
     });
 
+    it('skips the configured administrator when a denied grant leaves verified access intact', async () => {
+      const { client } = clientWithRoles([correctRole, correctRole], { similarity: denied() }, [
+        callable,
+        callable,
+      ]);
+      const open = vi.fn(async () => {
+        throw new Error('extension administrator unavailable');
+      });
+      const output = logger();
+      await prepareRuntimeRole(client, undefined, 'devfathom', output, open);
+      expect(open).not.toHaveBeenCalled();
+      expect(output.log).toHaveBeenCalledWith(verified);
+    });
+
     it('rethrows errors other than permission denied', async () => {
       const broken = Object.assign(new Error('function does not exist'), { code: '42883' });
       const { client } = clientWithRoles([correctRole, correctRole], { similarity: broken });
