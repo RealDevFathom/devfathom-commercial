@@ -92,6 +92,7 @@ import { auditedProtectedProcedure, capabilityProcedure, router, type TRPCContex
 import { managerBranchIds } from '../pharmacy-manager-branches';
 import {
   pharmacyBranchDayEndsField,
+  pharmacyBusinessDay,
   pharmacyDayEndField,
   withClientPharmacyDayEnd,
   type PharmacyDayEndChange,
@@ -103,7 +104,13 @@ import {
 } from '@/lib/pharmacy/category-growth-report';
 
 import { CHARTS, REPORT_CHARTS, type ChartId } from '@/lib/pharmacy/visual-chart';
+import { reportPeriod } from '@/lib/pharmacy/visual-report-period';
 import { readVisualChart } from '@/lib/pharmacy/visual-report-query';
+import { SUPPLIER_CREDIT_CURRENCY } from '@/lib/pharmacy/accounts/ap-payables-drafts';
+import {
+  comparePurchasingPeriod,
+  type PurchasingSnapshot,
+} from '@/lib/pharmacy/reports/purchasing-comparison/purchasing-comparison';
 import { MAX_PHARMACY_REPORT_BRANCHES } from '@/lib/pharmacy/reports';
 
 const reports = capabilityProcedure('reports:operational');
@@ -507,6 +514,39 @@ async function visualModules(ctx: TRPCContext, chart?: ChartId) {
   };
 }
 
+/** The same complete groupings feed the comparison and its three charts. */
+async function readPurchasingCharts(db: ScopedDb, snapshot: PurchasingSnapshot) {
+  async function read<K extends (typeof REPORT_CHARTS.Purchasing)[number]>(chart: K) {
+    const result = await readVisualChart(
+      db,
+      [snapshot.branch],
+      snapshot.timeZone,
+      { chart, preset: 'custom', custom: snapshot.period, allRankedFigures: true },
+      snapshot.at,
+      snapshot.organizationId
+    );
+    return { snapshot, chart, result };
+  }
+  const purchaseDay = await read('purchaseDay');
+  const purchaseSupplier = await read('purchaseSupplier');
+  const supplierReturn = await read('supplierReturn');
+  // Dispatched claims have an expected credit basis, not a posted currency.
+  const supplierCreditCurrency = SUPPLIER_CREDIT_CURRENCY;
+  return {
+    ...purchaseDay.result,
+    supplierCreditCurrency,
+    purchasingComparison: comparePurchasingPeriod(snapshot, {
+      purchaseDay,
+      purchaseSupplier,
+      supplierReturn,
+    }),
+    purchasingCharts: {
+      purchaseSupplier: { ...purchaseSupplier.result, supplierCreditCurrency },
+      supplierReturn: { ...supplierReturn.result, supplierCreditCurrency },
+    },
+  };
+}
+
 export const pharmacyReportsRouter = router({
   visualChart: reports
     .input(
@@ -535,32 +575,72 @@ export const pharmacyReportsRouter = router({
           code: 'FORBIDDEN',
           message: 'Organization is outside your report scope.',
         });
-      await requireFinancialReports(ctx);
-      const available = await reportScope(ctx, await pharmacyReportAccess(ctx));
-      const branches = available.branches.filter(
-        (branch) => !input.branchId || branch.id === input.branchId
-      );
-      if (!branches.length)
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
-      if (branches.length > MAX_PHARMACY_REPORT_BRANCHES)
-        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Choose one branch for this report.' });
-      const access = await visualModules(ctx, input.chart);
-      for (const report of Object.keys(access) as (keyof typeof access)[]) {
-        if (!access[report] && REPORT_CHARTS[report].some((chart) => chart === input.chart))
+      // Only the current summary can establish a new anchor. Detail and previous
+      // reads retain their existing anchor validation and never feed a comparison.
+      const purchasing =
+        input.chart === 'purchaseDay' &&
+        !input.previous &&
+        input.bucket === undefined &&
+        input.periodAnchor === undefined;
+      const read = async (db: ScopedDb) => {
+        const scoped = { ...ctx, db };
+        await requireFinancialReports(scoped);
+        const available = await reportScope(scoped, await pharmacyReportAccess(scoped));
+        const branches = available.branches.filter(
+          (branch) => !input.branchId || branch.id === input.branchId
+        );
+        if (!branches.length)
           throw new TRPCError({
             code: 'FORBIDDEN',
-            message: 'This report requires additional access.',
+            message: 'Branch is outside your report scope.',
           });
-      }
+        if (branches.length > MAX_PHARMACY_REPORT_BRANCHES)
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'Choose one branch for this report.',
+          });
+        const access = await visualModules(scoped, input.chart);
+        for (const report of Object.keys(access) as (keyof typeof access)[]) {
+          if (!access[report] && REPORT_CHARTS[report].some((chart) => chart === input.chart))
+            throw new TRPCError({
+              code: 'FORBIDDEN',
+              message: 'This report requires additional access.',
+            });
+        }
+        const at = new Date();
+        const timeZone = ctx.organization?.timezone ?? '';
+        if (purchasing && branches.length === 1) {
+          const branch = branches[0]!;
+          const today = pharmacyBusinessDay(
+            { timeZone, dayEnd: branch.businessDayEndsAtHistory },
+            at
+          );
+          return readPurchasingCharts(db, {
+            organizationId,
+            branch,
+            timeZone,
+            currency: reportCurrency(ctx),
+            period: reportPeriod(input.preset, today, input.custom),
+            at,
+          });
+        }
+        return {
+          ...(await readVisualChart(db, branches, timeZone, input, at, organizationId)),
+          supplierCreditCurrency: REPORT_CHARTS.Purchasing.some((chart) => chart === input.chart)
+            ? SUPPLIER_CREDIT_CURRENCY
+            : null,
+          purchasingComparison: null,
+          purchasingCharts: null,
+        };
+      };
       try {
-        return await readVisualChart(
-          ctx.db,
-          branches,
-          ctx.organization?.timezone,
-          input,
-          new Date(),
-          organizationId
-        );
+        // HTTP opens its tenant transaction at this level. The per-statement
+        // server-rendering facade needs an explicit snapshot including branch scope.
+        return purchasing
+          ? await ctx.db.$transaction((tx) => read(tx as ScopedDb), {
+              isolationLevel: 'RepeatableRead',
+            })
+          : await read(ctx.db);
       } catch (error) {
         if (error instanceof RangeError)
           throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });

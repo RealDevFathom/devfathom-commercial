@@ -2750,6 +2750,158 @@ describe('visual chart read boundary', () => {
     expect(mocks.queryRaw).toHaveBeenCalledOnce();
   });
 
+  describe('Purchasing comparison (#2399)', () => {
+    const request = { chart: 'purchaseDay', preset: 'today' } as const;
+    const anchor = '2026-11-24T23:59:59.999Z';
+    const period = { from: '2026-11-24', to: '2026-11-24' };
+    const main = { id: 'branch_1', name: 'Main', businessDayEndsAtHistory: 5 };
+    const other = { id: 'branch_2', name: 'Other' };
+
+    function grouped(key: string, amount: number, base = 0, currencies: string[] | null = ['PKR']) {
+      return {
+        key,
+        label: key,
+        amount: BigInt(amount),
+        base: BigInt(base),
+        currencies,
+        included: BigInt(1),
+        excluded: BigInt(0),
+      };
+    }
+
+    function purchasingCaller() {
+      const ctx = context('EMPLOYEE');
+      ctx.organization = { ...ctx.organization!, timezone: 'Asia/Karachi', currency: 'PKR' };
+      return pharmacyReportsRouter.createCaller(ctx);
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(anchor);
+      mocks.can.mockResolvedValue(true);
+      vi.mocked(hasModule).mockReturnValue(true);
+      mocks.branchFindMany.mockResolvedValue([main, other]);
+      reachOnly(main.id);
+      mocks.queryRaw.mockResolvedValue([]);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('reuses all three complete charts in one authorized snapshot across the branch cutoff', async () => {
+      const query = vi
+        .fn()
+        .mockImplementationOnce(async () => {
+          vi.setSystemTime('2026-11-25T00:00:00.000Z');
+          return [grouped(period.to, 550, 1000)];
+        })
+        .mockResolvedValueOnce([grouped('a', 600), grouped('b', -50)])
+        .mockResolvedValueOnce([grouped('a', 75, 0, null)]);
+      const api = purchasingCaller();
+      const tx = { ...mocks.comparisonTx, $queryRaw: query };
+      mocks.transaction.mockImplementationOnce((run) => run(tx));
+      const result = await api.visualChart(request);
+      expect(mocks.transaction).toHaveBeenCalledExactlyOnceWith(expect.any(Function), {
+        isolationLevel: 'RepeatableRead',
+      });
+      expect(mocks.branchReach.mock.calls[0][0]).toBe(tx);
+      expect(mocks.queryRaw).not.toHaveBeenCalled();
+      expect(query).toHaveBeenCalledTimes(3);
+      for (const [statement] of query.mock.calls) {
+        expect(statement.values.slice(0, 5)).toEqual([
+          main.id,
+          period.from,
+          '2026-11-25',
+          '2026-11-24T00:00:00.000Z',
+          '2026-11-25T00:00:00.000Z',
+        ]);
+        expect(statement.values).not.toContain(other.id);
+      }
+      expect(result.purchasingComparison).toEqual({
+        branchId: main.id,
+        period,
+        periodAnchor: anchor,
+        currency: 'PKR',
+        netPurchasesMinor: 550,
+        completedSalesMinor: 1000,
+        expectedReturnCreditMinor: 75,
+        purchasesComparedWithSales: 'below',
+      });
+      expect(result.purchasingCharts).toMatchObject({
+        purchaseSupplier: {
+          period,
+          periodAnchor: anchor,
+          rows: [{ amount: 600 }, { amount: -50 }],
+        },
+        supplierReturn: {
+          period,
+          periodAnchor: anchor,
+          rows: [{ amount: 75 }],
+          supplierCreditCurrency: 'PKR',
+          postedCurrencies: [],
+        },
+      });
+      expect(result).not.toHaveProperty('snapshot');
+    });
+
+    it('withholds a comparison when supplier and daily postings do not reconcile', async () => {
+      mocks.queryRaw
+        .mockResolvedValueOnce([grouped(period.to, 550, 1000)])
+        .mockResolvedValueOnce([grouped('a', 551)])
+        .mockResolvedValueOnce([]);
+      const api = purchasingCaller();
+      const result = await api.visualChart({
+        ...request,
+        branchId: main.id,
+        preset: 'custom',
+        custom: period,
+      });
+      expect(result.purchasingComparison).toMatchObject({
+        netPurchasesMinor: null,
+        completedSalesMinor: 1000,
+        expectedReturnCreditMinor: 0,
+        purchasesComparedWithSales: null,
+      });
+    });
+
+    it('never bundles another branch, prior period, or drill into the comparison', async () => {
+      reachEverything();
+      const api = purchasingCaller();
+      for (const selection of [
+        {},
+        { branchId: main.id, previous: true, periodAnchor: anchor },
+        { branchId: main.id, bucket: period.to, periodAnchor: anchor },
+      ]) {
+        await expect(api.visualChart({ ...request, ...selection })).resolves.toMatchObject({
+          purchasingCharts: null,
+          purchasingComparison: null,
+        });
+      }
+      expect(mocks.queryRaw).toHaveBeenCalledTimes(3);
+    });
+
+    it('rejects unauthorized, unlicensed and client-pinned summaries before reading rows', async () => {
+      const api = purchasingCaller();
+      await expect(api.visualChart({ ...request, branchId: other.id })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+      await expect(api.visualChart({ ...request, periodAnchor: anchor })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+      for (const missing of ['pharmacy-finance', 'pharmacy-procurement']) {
+        vi.mocked(hasModule).mockImplementation((_, key) => key !== missing);
+        await expect(api.visualChart(request)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      }
+      vi.mocked(hasModule).mockReturnValue(true);
+      for (const denied of ['reports:financial', 'finance:read']) {
+        mocks.can.mockImplementation(async (_, action) => action !== denied);
+        await expect(api.visualChart(request)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      }
+      expect(mocks.queryRaw).not.toHaveBeenCalled();
+    });
+  });
+
   describe('visual report role templates (#2399)', () => {
     beforeEach(async () => {
       // Exercise the real policy with a single assigned branch and all source modules licensed.
@@ -2798,7 +2950,9 @@ describe('visual chart read boundary', () => {
     );
 
     it('admits finance to purchasing and counter reports but keeps stock ledger charts private', async () => {
-      const api = pharmacyReportsRouter.createCaller(employee('finance'));
+      const ctx = employee('finance');
+      ctx.organization = { ...ctx.organization!, timezone: 'Asia/Karachi', currency: 'PKR' };
+      const api = pharmacyReportsRouter.createCaller(ctx);
       await expect(api.catalog()).resolves.toMatchObject({
         permissions: { operational: true, financial: true, owner: false },
         visualModules: {
@@ -2818,6 +2972,15 @@ describe('visual chart read boundary', () => {
         { rows: [] }
       );
       expect(mocks.queryRaw).toHaveBeenCalledOnce();
+      mocks.queryRaw.mockResolvedValue([]);
+      await expect(api.visualChart({ ...input, chart: 'purchaseDay' })).resolves.toMatchObject({
+        purchasingComparison: {
+          branchId: 'branch_1',
+          netPurchasesMinor: 0,
+          completedSalesMinor: 0,
+        },
+      });
+      expect(mocks.queryRaw).toHaveBeenCalledTimes(4);
     });
   });
 

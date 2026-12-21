@@ -225,6 +225,274 @@ it.each<[keyof typeof comparisonReports, string, string, string]>([
   expect(stat.getByText(delta)).toBeVisible();
 });
 
+function purchasingReport(currency = 'PKR') {
+  const date = '2026-11-24';
+  const period = { from: date, to: date };
+  const periodAnchor = date + 'T12:00:00.000Z';
+  const chart = (key: string, amount: number, base = 0) => ({
+    period,
+    periodAnchor,
+    supplierCreditCurrency: 'PKR',
+    postedCurrencies: key === 'Claim' ? [] : [currency],
+    rows: [{ key, label: key, amount, value: amount, base, excluded: 0 }],
+  });
+  return {
+    ...chart(date, -125, 800),
+    purchasingComparison: {
+      currency,
+      period,
+      periodAnchor,
+      branchId: 'main',
+      netPurchasesMinor: -125,
+      completedSalesMinor: 800,
+      expectedReturnCreditMinor: currency === 'PKR' ? 50 : null,
+      purchasesComparedWithSales: 'below',
+    },
+    purchasingCharts: {
+      purchaseSupplier: chart('Supplier', -125),
+      supplierReturn: chart('Claim', 50),
+    },
+  };
+}
+
+function purchasingView(currency = 'PKR', admitted = true) {
+  return (
+    <VisualReports
+      initialReport="Purchasing"
+      access={{ Purchasing: admitted }}
+      initialBranch="main"
+      branches={[
+        { id: 'main', name: 'Main' },
+        { id: 'west', name: 'West' },
+      ]}
+      today="2026-11-24"
+      currency={currency}
+    />
+  );
+}
+
+it('uses one current purchasing read for the comparison, supplier charts, figures and Excel', async () => {
+  const data = purchasingReport();
+  const request = vi.fn(async (input: { previous?: boolean; bucket?: string }) => {
+    if (input.bucket) return { ...data.purchasingCharts.supplierReturn, rows: [] };
+    if (input.previous) return { period: { from: '2026-10-31', to: '2026-10-31' }, rows: [] };
+    return data;
+  });
+  read.mockImplementation(function useVisualChart(input, options) {
+    return useQuery({ ...options, queryKey: [input], queryFn: () => request(input) });
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 0 } } });
+  const { unmount } = render(
+    <QueryClientProvider client={client}>{purchasingView()}</QueryClientProvider>
+  );
+  try {
+    const note = await screen.findByText(/^Net purchases were below completed sales/);
+    expect(note).toHaveTextContent('separate from purchases and cash payments');
+    expect(screen.getByText('Expected return credit').parentElement).toHaveTextContent('PKR 0.50');
+    expect(screen.getByText('Net purchases').parentElement).toHaveTextContent('PKR -1.25');
+    expect(
+      screen.getByText('Completed sales', { selector: '.eyebrow' }).parentElement
+    ).toHaveTextContent('PKR 8.00');
+    fireEvent.click(screen.getByRole('switch', { name: 'Compare with previous period' }));
+    expect(note).toBeVisible();
+    choose('Figures to show', 'purchaseSupplier');
+    expect(
+      within(screen.getByRole('region', { name: 'Purchases by supplier · figures' })).getByRole(
+        'button',
+        { name: 'Supplier' }
+      )
+    ).toBeVisible();
+    choose('Figures to show', 'supplierReturn');
+    const sheet = await exportFigures();
+    expect(sheet.getCell('A2').value).toEqual(
+      expect.stringContaining(
+        'Main · 2026-11-24 · Whole period · Net purchases PKR -1.25 · Completed sales PKR 8.00 · Expected return credit PKR 0.50'
+      )
+    );
+    expect(sheet.getCell('A4').value).toBe('Claim');
+    expect(sheet.getCell('B4').value).toBe(0.5);
+    expect(request.mock.calls.filter(([input]) => !input.previous)).toHaveLength(1);
+    fireEvent.click(
+      within(screen.getByRole('region', { name: 'Returns to suppliers · figures' })).getByRole(
+        'button',
+        { name: 'Claim' }
+      )
+    );
+    await screen.findByText('No matching records for this group.');
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        chart: 'supplierReturn',
+        bucket: 'Claim',
+        branchId: 'main',
+        periodAnchor: data.periodAnchor,
+      })
+    );
+  } finally {
+    unmount();
+    client.clear();
+  }
+});
+
+it('preserves missing purchase totals and confirmed zero credit, then hides a failed refresh', () => {
+  const data = purchasingReport();
+  const partial = {
+    ...data,
+    purchasingComparison: {
+      ...data.purchasingComparison,
+      netPurchasesMinor: null,
+      purchasesComparedWithSales: null,
+      expectedReturnCreditMinor: 0,
+    },
+  };
+  read.mockReturnValue({ data: partial });
+  const view = render(purchasingView());
+  expect(screen.getByText('Net purchases').parentElement).toHaveTextContent('—');
+  expect(screen.getByText('Expected return credit').parentElement).toHaveTextContent('PKR 0.00');
+  expect(screen.getByText(/^Purchases and sales could not be compared/)).toBeVisible();
+  expect(screen.getByText(/Whole period · Net purchases Unavailable/)).toBeVisible();
+  choose('Figures to show', 'purchaseSupplier');
+  read.mockReturnValue({ data: partial, isError: true });
+  view.rerender(purchasingView());
+  expect(screen.queryByText(/Whole period/)).toBeNull();
+  expect(screen.queryByText('Expected return credit')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Export to Excel' })).toBeNull();
+});
+
+it('isolates a replaced sole branch even when its purchasing comparison is unavailable', async () => {
+  const data = { ...purchasingReport(), purchasingComparison: null };
+  const request = vi.fn(
+    async ({
+      branchId,
+      previous,
+      bucket,
+    }: {
+      branchId: string;
+      previous?: boolean;
+      bucket?: string;
+    }) => {
+      if (previous || bucket) return { ...data, rows: [] };
+      const row = {
+        ...data.purchasingCharts.purchaseSupplier.rows[0]!,
+        label: branchId + ' supplier',
+      };
+      return {
+        ...data,
+        purchasingCharts: {
+          ...data.purchasingCharts,
+          purchaseSupplier: { ...data.purchasingCharts.purchaseSupplier, rows: [row] },
+        },
+      };
+    }
+  );
+  read.mockImplementation(function useVisualChart(input, options) {
+    return useQuery({ ...options, queryKey: [input], queryFn: () => request(input) });
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  const view = (id: string) => (
+    <QueryClientProvider client={client}>
+      <VisualReports
+        initialReport="Purchasing"
+        access={{ Purchasing: true }}
+        branches={[{ id, name: id }]}
+        currency="PKR"
+        today="2026-11-24"
+      />
+    </QueryClientProvider>
+  );
+  const { rerender, unmount } = render(view('Main'));
+  try {
+    await screen.findByText(/^Main · 2026-11-24 · Whole period/);
+    choose('Figures to show', 'purchaseSupplier');
+    const figures = () =>
+      within(screen.getByRole('region', { name: 'Purchases by supplier · figures' }));
+    fireEvent.click(figures().getByRole('button', { name: 'Main supplier' }));
+    await screen.findByText('No matching records for this group.');
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({ branchId: 'Main', bucket: 'Supplier' })
+    );
+    rerender(view('West'));
+    expect(screen.queryByText(/Main supplier/)).toBeNull();
+    await screen.findByText(/^West · 2026-11-24 · Whole period/);
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({ branchId: 'West', previous: true })
+    );
+    expect(screen.queryByRole('button', { name: 'Close details' })).toBeNull();
+    const sheet = await exportFigures();
+    expect(sheet.getCell('A4').value).toBe('West supplier');
+  } finally {
+    unmount();
+    client.clear();
+  }
+});
+
+it.each(['refusal', 'new anchor'])(
+  'hides open supplier records after a main report refresh with %s',
+  (reason) => {
+    const data = purchasingReport();
+    const details = {
+      ...data.purchasingCharts.purchaseSupplier,
+      rows: [{ key: 'invoice', label: 'Receipt details', amount: -125, excluded: 0 }],
+    };
+    read.mockImplementation(({ bucket }) => ({ data: bucket ? details : data }));
+    const view = render(purchasingView());
+    choose('Figures to show', 'purchaseSupplier');
+    const figures = within(screen.getByRole('region', { name: 'Purchases by supplier · figures' }));
+    fireEvent.click(figures.getByRole('button', { name: 'Supplier' }));
+    expect(screen.getByText('Receipt details')).toBeVisible();
+    const refreshed =
+      reason === 'refusal'
+        ? { isError: true, data }
+        : { data: { ...data, periodAnchor: '2026-11-25T12:00:00.000Z' } };
+    read.mockClear();
+    read.mockImplementation(({ bucket }) => (bucket ? { data: details } : refreshed));
+    view.rerender(purchasingView());
+    expect(screen.queryByText('Receipt details')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Close details' })).toBeNull();
+    expect(read.mock.calls.some(([input]) => input.bucket)).toBe(false);
+  }
+);
+
+it('hides cached purchasing figures when the branch scope or report access changes', () => {
+  const data = purchasingReport();
+  read.mockReturnValue({ data });
+  const view = render(purchasingView());
+  choose('Branch', 'west');
+  expect(screen.getByText(/The purchasing scope changed/)).toBeVisible();
+  expect(screen.queryByText(/Whole period/)).toBeNull();
+  choose('Branch', 'main');
+  expect(screen.getByText('Expected return credit')).toBeVisible();
+  view.rerender(purchasingView('PKR', false));
+  expect(screen.getByText(/Purchasing is no longer available/)).toBeVisible();
+  expect(screen.queryByText('Expected return credit')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Export to Excel' })).toBeNull();
+  expect(read).toHaveBeenLastCalledWith(
+    expect.anything(),
+    expect.objectContaining({ enabled: false })
+  );
+});
+
+it('keeps expected supplier credit in its own currency across figures and records', async () => {
+  const data = purchasingReport('USD');
+  read.mockImplementation(({ bucket }) => ({
+    data: bucket ? data.purchasingCharts.supplierReturn : data,
+  }));
+  await act(async () => {
+    render(purchasingView('USD'));
+  });
+  expect(screen.getByText('Expected return credit').parentElement).toHaveTextContent('Unavailable');
+  choose('Figures to show', 'supplierReturn');
+  const sheet = await exportFigures();
+  expect(sheet.getCell('B4').numFmt).toContain('PKR');
+  fireEvent.click(
+    within(screen.getByRole('region', { name: 'Returns to suppliers · figures' })).getByRole(
+      'button',
+      { name: 'Claim' }
+    )
+  );
+  expect(screen.getByRole('listitem')).toHaveTextContent('PKR 0.50');
+  expect(screen.queryByText('USD 0.50')).toBeNull();
+});
+
 it('reserves the chart area for each independently loading panel', () => {
   read.mockReturnValue({ data: undefined, isError: false });
   render(<VisualReports initialReport="Sales" branches={[]} currency="PKR" today="2026-11-24" />);
