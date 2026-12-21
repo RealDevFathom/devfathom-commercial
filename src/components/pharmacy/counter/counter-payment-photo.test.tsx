@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { CounterPaymentPhoto } from './counter-payment-photo';
 
@@ -28,6 +28,42 @@ it('attaches one image to an existing tender, confirms removal and refreshes pay
   fireEvent.click(screen.getByText('Confirm removal'));
   await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(2));
   expect(fetch.mock.calls[2]![1].body.get('operation')).toBe('remove');
+});
+
+it('keeps a transfer photo upload pending when the cashier collapses and reopens it', async () => {
+  const onSaved = vi.fn();
+  const upload = Promise.withResolvers<Response>();
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ attached: false, editable: true }))
+    .mockReturnValueOnce(upload.promise)
+    .mockResolvedValueOnce(Response.json({ attached: false, editable: true }));
+  vi.stubGlobal('fetch', fetch);
+  render(<CounterPaymentPhoto tenderId="transfer-1" onSaved={onSaved} />);
+  const summary = screen.getByText('Payment photo (optional)');
+  fireEvent.click(summary);
+  const file = new File(['sample'], 'transfer.jpg', { type: 'image/jpeg' });
+  fireEvent.change(await screen.findByLabelText('Add photo'), { target: { files: [file] } });
+
+  // Wait for both native toggle events so the browser cannot coalesce them.
+  for (let i = 0; i < 2; i++) {
+    await act(async () => {
+      const toggled = new Promise<void>((resolve) =>
+        summary.closest('details')!.addEventListener('toggle', () => resolve(), { once: true })
+      );
+      fireEvent.click(summary);
+      await toggled;
+    });
+  }
+  expect(screen.getByLabelText('Add photo')).toBeDisabled();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  await act(async () => upload.resolve(new Response(null, { status: 204 })));
+  expect(onSaved).toHaveBeenCalledOnce();
+  expect(screen.getByLabelText('Replace photo')).toBeEnabled();
+  expect(screen.getByRole('link')).toHaveAttribute(
+    'href',
+    '/api/pharmacy/payment-photo?tender=transfer-1'
+  );
 });
 
 it('requests the rear camera separately and replaces a photo only after a capture', async () => {

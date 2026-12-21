@@ -75,11 +75,11 @@ export function CounterPaymentPhoto({
     <details
       className="min-w-0 basis-full space-y-2 text-sm print:hidden"
       onToggle={(event) => {
+        // A status read during a save can restore stale controls and unlock a second write.
+        if (pending) return;
+        setPhoto(null);
         if (event.currentTarget.open) void load();
-        else {
-          setPhoto(null);
-          setRemoving(false);
-        }
+        else setRemoving(false);
       }}
     >
       <summary className="min-h-11 cursor-pointer py-3 font-semibold">
