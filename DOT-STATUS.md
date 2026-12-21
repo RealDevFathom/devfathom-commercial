@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 21 December 2026, 19:45 PKT — Four coverage and formatting merges
+
+GitHub confirms four additional merges to develop: #2941 Khata reconnect coverage, #2940 branch province-move coverage, #2953 pharmacist reinvite fixture stability and #2965 loyalty/reporting test formatting. No issue closures. New non-draft [#2985](https://github.com/RealDevFathom/devfathom-commercial/pull/2985) at `4060726dedb8d97be4ac6ec058ad502978cf4851` includes the exact Urdu Khata test fixture in the Docker context. The PR reports 78 Khata tests and a narrow Docker context proof; the full combined production build is not verified. Finance #1755 and Main still running; no new #1755 push verified. 45 issues and 74 PRs open.
+
 ## 21 December 2026, 19:35 PKT — Khata test coverage merged
 
 [#2984](https://github.com/RealDevFathom/devfathom-commercial/pull/2984) merged to develop at 19:34 PKT. It adds scheduled Khata reminder locale/consent tests only; no runtime, consent-policy or live-message change. #385 remains open. Dependency PR [#2974](https://github.com/RealDevFathom/devfathom-commercial/pull/2974) also merged this hour. No issue closures; 45 issues and 77 PRs open. Finance #1755 remains in progress (turn `01a298f7-158f-7615-968e-47c7cdfc8dfa`); no new Finance push verified. Main remains sole integration coordinator.
