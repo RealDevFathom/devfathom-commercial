@@ -25,6 +25,7 @@ const orgFind = vi.fn();
 
 function tools() {
   const db = {
+    user: { findUnique: async () => ({ organizationRole: null }) },
     organization: { findUnique: orgFind },
     pharmacyBranch: { findMany: branchFindMany },
     $queryRaw: queryRaw,

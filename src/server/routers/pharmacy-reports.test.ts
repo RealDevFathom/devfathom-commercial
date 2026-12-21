@@ -243,6 +243,9 @@ describe('normal Reports daily work pack', () => {
   const input = { from: '2026-09-01', to: '2026-09-10', asOf: '2026-09-11T00:00:00Z' };
   beforeEach(() => {
     mocks.can.mockResolvedValue(true);
+    mocks.userFindUnique.mockResolvedValue({
+      organizationRole: { key: 'finance', isSystem: true },
+    });
     vi.mocked(hasModule).mockImplementation(
       (_entitlements, module) => module === 'pharmacy-reports'
     );
@@ -3072,6 +3075,7 @@ describe('Reports CSV export (reports:financial, organization scoped, audited)',
   }
 
   beforeEach(() => {
+    mocks.userFindUnique.mockResolvedValue({ organizationRole: null });
     vi.mocked(hasModule).mockReturnValue(true);
     mocks.can.mockResolvedValue(true);
     mocks.branchFindMany.mockImplementation(

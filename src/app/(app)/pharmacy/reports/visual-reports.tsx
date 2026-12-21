@@ -11,9 +11,11 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { SelectField } from '@/components/ui/select-field';
+import { currentFinanceQuery, financeQueryOptions } from '@/lib/pharmacy/reports/finance-query';
 import { trpc } from '@/lib/trpc';
 import {
   CHARTS,
+  cashOrRefundChart,
   REPORT_CHARTS,
   isRankedChart,
   chartValue,
@@ -170,11 +172,26 @@ function total(rows: ChartRow[] | undefined, chart: ChartId) {
 }
 const chartQueryOptions = { retry: false, trpc: { context: { independentSection: true } } };
 
+function useReportQuery(
+  input: Exclude<Parameters<typeof trpc.pharmacyReports.visualChart.useQuery>[0], symbol>,
+  enabled = true,
+  figures = false
+) {
+  const restricted = cashOrRefundChart(input.chart);
+  const result = trpc.pharmacyReports.visualChart.useQuery(input, {
+    ...chartQueryOptions,
+    enabled,
+    ...(restricted && {
+      ...financeQueryOptions,
+      // Non-ranked figures already observe the mounted chart's query.
+      refetchOnMount: figures && !input.allRankedFigures ? false : ('always' as const),
+    }),
+  });
+  return restricted ? currentFinanceQuery(result) : result;
+}
+
 function useChart(chart: ChartId, filters: Filters, previous = false, enabled = true) {
-  return trpc.pharmacyReports.visualChart.useQuery(
-    { ...filters, chart, previous },
-    { ...chartQueryOptions, enabled }
-  );
+  return useReportQuery({ ...filters, chart, previous }, enabled);
 }
 type ChartQuery = ReturnType<typeof useChart>;
 type ChartData = NonNullable<ChartQuery['data']>;
@@ -261,11 +278,15 @@ function usePreviousChart(
   current: ReturnType<typeof useChart>,
   enabled: boolean
 ) {
-  const custom = filters.preset === 'custom';
+  // Finance totals accept only a preset or explicit dates. Detail-capable
+  // relative reports still pair their previous period at the current cutoff.
+  const unanchored = filters.preset === 'custom' || current.data?.financeTotalMinor !== undefined;
   const periodAnchor =
-    custom || current.isPlaceholderData || current.isError ? undefined : current.data?.periodAnchor;
+    unanchored || current.isPlaceholderData || current.isError
+      ? undefined
+      : current.data?.periodAnchor;
   const priorFilters = periodAnchor ? { ...filters, periodAnchor } : filters;
-  const prior = useChart(chart, priorFilters, true, enabled && (custom || !!periodAnchor));
+  const prior = useChart(chart, priorFilters, true, enabled && (unanchored || !!periodAnchor));
   // A disabled observer can still return a cached result from an unanchored query.
   return prior.isEnabled === false || prior.isPlaceholderData
     ? { data: undefined, isError: false, refetch: prior.refetch }
@@ -350,7 +371,43 @@ function ChartPanel(props: ChartPanelProps) {
     (currencies.length === 1 &&
       priorCurrencies.length === 1 &&
       currencies[0] !== priorCurrencies[0]);
-  const comparisonData = !compare || differentCurrency ? undefined : priorData;
+  if (current.data?.financeTotalMinor !== undefined) {
+    const sameScope =
+      current.data.financeScope && current.data.financeScope === priorData?.financeScope;
+    const cash = chart === 'cashDay';
+    const imported = chart === 'importedRate';
+    return (
+      <SectionCard title={cash ? 'Cash variance' : imported ? 'Imported refunds' : 'Refunds'}>
+        <p className="mb-4 text-sm text-text-muted">
+          {cash
+            ? 'Counted cash less expected cash on final daily closes'
+            : imported
+              ? 'Imported daily summaries'
+              : 'Refunds paid'}{' '}
+          · Assigned branches only · {rangeLabel(current.data.period)}
+        </p>
+        <ChangeStat
+          label={cash ? 'Total cash variance' : 'Total refunds'}
+          value={current.data.financeTotalMinor}
+          prior={sameScope && !differentCurrency ? (priorData?.financeTotalMinor ?? null) : null}
+          compare={compare}
+          format={formatter(imported ? 'returnsDay' : chart, currency)}
+        />
+        {cash && current.data.financeTotalMinor === null && (
+          <p className="text-sm text-text-muted">No final close for this period.</p>
+        )}
+        {compare && prior.isError && (
+          <Button variant="ghost" onClick={() => prior.refetch()}>
+            Retry comparison
+          </Button>
+        )}
+      </SectionCard>
+    );
+  }
+  const comparisonData =
+    !compare || differentCurrency || priorData?.financeTotalMinor !== undefined
+      ? undefined
+      : priorData;
   if (
     !current.isError &&
     (currencies.length > 1 ||
@@ -420,6 +477,12 @@ function ChartContent({
   const before = periodComparison?.rows ?? [];
   const purchasing =
     chart === 'purchaseDay' && current.data ? purchasingSummary(current.data, currency) : null;
+  const salesOnly = chartData?.financeSalesOnly;
+  const title = salesOnly
+    ? chart === 'importedWeekday'
+      ? 'Imported sales by weekday'
+      : 'Imported sales by day'
+    : CHARTS[chart];
   const period = chartData?.period;
   // Each prior period ends the day before its branch's current start. If even the latest
   // prior end precedes the earliest current start, distinct prior spans share an end but
@@ -483,11 +546,7 @@ function ChartContent({
   );
   const excluded = chartData?.excludedLines ?? 0;
   return (
-    <SectionCard
-      title={CHARTS[chart]}
-      className={main ? 'min-w-0' : 'min-w-0 h-full'}
-      compact={!main}
-    >
+    <SectionCard title={title} className={main ? 'min-w-0' : 'min-w-0 h-full'} compact={!main}>
       {!chartData ? (
         current.isError ? (
           <p role="alert">
@@ -540,7 +599,7 @@ function ChartContent({
                   compare={compare}
                   format={formatter('returnRate', currency)}
                 />
-              ) : secondary[chart] ? (
+              ) : secondary[chart] && !salesOnly ? (
                 <ChangeStat
                   label={secondary[chart]!}
                   value={purchasing ? purchasing.sales : baseTotal(chart, chartData.rows)}
@@ -590,13 +649,13 @@ function ChartContent({
             </p>
           )}
           <BusinessChart
-            title={CHARTS[chart]}
+            title={title}
             points={points}
             empty={emptyChartMessage(chart)}
             format={format}
             line={isDaily(chart)}
             comparison={compare && main && !!comparisonData}
-            secondaryLabel={secondary[chart]}
+            secondaryLabel={salesOnly ? undefined : secondary[chart]}
             unitScale={percent(chart) || unitCount(chart) ? 1 : 100}
             onSelectPrevious={
               main && comparisonData
@@ -643,17 +702,14 @@ function DetailPanel({
   close: () => void;
 }) {
   const [offset, setOffset] = useState(0);
-  const q = trpc.pharmacyReports.visualChart.useQuery(
-    {
-      ...filters,
-      chart: selection.chart,
-      bucket: selection.key,
-      previous: selection.previous,
-      periodAnchor: selection.periodAnchor,
-      offset,
-    },
-    chartQueryOptions
-  );
+  const q = useReportQuery({
+    ...filters,
+    chart: selection.chart,
+    bucket: selection.key,
+    previous: selection.previous,
+    periodAnchor: selection.periodAnchor,
+    offset,
+  });
   const currencies = q.data?.postedCurrencies ?? [];
   if (
     currencies.length > 1 ||
@@ -720,7 +776,7 @@ function DetailPanel({
                 <span className="min-w-0 break-words">{row.label}</span>
                 <span className="tabular-nums">
                   {row.excluded ? 'Excluded' : amount(row.amount)}
-                  {extraLabel(selection.chart) && row.base !== 0
+                  {!q.data?.financeSalesOnly && extraLabel(selection.chart) && row.base !== 0
                     ? ' · ' +
                       extraLabel(selection.chart) +
                       ' ' +
@@ -785,9 +841,10 @@ function RelativeRankedFigures(props: FiguresProps) {
 function FiguresTable(props: FiguresProps) {
   const { chart, filters } = props;
   const ranked = isRankedChart(chart);
-  const q = trpc.pharmacyReports.visualChart.useQuery(
+  const q = useReportQuery(
     { ...filters, chart, previous: false, ...(ranked ? { allRankedFigures: true as const } : {}) },
-    chartQueryOptions
+    true,
+    true
   );
   return <FiguresResult {...props} q={q} />;
 }
@@ -813,6 +870,7 @@ function FiguresResult({
     );
   if (!q.data || q.isPlaceholderData)
     return <p role="status">{q.isError ? 'Figures could not be loaded.' : 'Loading figures…'}</p>;
+  if (q.data.financeTotalMinor !== undefined) return null;
   const data = chartResult(chart, q.data)!;
   const currencies = data.postedCurrencies ?? [];
   if (
@@ -838,13 +896,13 @@ function FiguresResult({
       rankingTruncated={data.rankingTruncated}
       unit={percent(chart) ? 'percent' : unitCount(chart) ? 'units' : 'money'}
       currency={postedCurrency}
-      title={CHARTS[chart]}
+      title={q.data.financeSalesOnly ? 'Imported sales' : CHARTS[chart]}
       scope={[branchLabel, scopeLabel(chart, data.period, data.coverage), summary?.scope]
         .filter(Boolean)
         .join(' · ')}
       format={formatter(chart, postedCurrency)}
       extra={
-        extraLabel(chart)
+        !q.data.financeSalesOnly && extraLabel(chart)
           ? {
               label: extraLabel(chart)!,
               format: (r) => reportMoney(r.base, postedCurrency),
@@ -933,6 +991,10 @@ export function VisualReports({
       period = undefined;
     }
   }
+  const showDetails =
+    !cashOrRefundChart(charts[0]) || (current.data && current.data.financeTotalMinor === undefined);
+  const visibleTable =
+    current.data?.financeSalesOnly && table === 'importedRate' ? 'importedDay' : table;
   // A preset can cross a business-day boundary after the page was opened.
   if (
     period &&
@@ -955,8 +1017,9 @@ export function VisualReports({
       ? JSON.stringify([scopedBranches.map(({ id }) => id), current.data.periodAnchor])
       : undefined;
   const showSelection =
-    report !== 'Purchasing' ||
-    (!!purchasingScope && selection?.purchasingScope === purchasingScope);
+    !(current.data?.financeSalesOnly && selection?.chart === 'importedRate') &&
+    (report !== 'Purchasing' ||
+      (!!purchasingScope && selection?.purchasingScope === purchasingScope));
   const origin = useRef<HTMLElement | null>(null);
   function closeDetails() {
     setSelection(null);
@@ -1073,65 +1136,80 @@ export function VisualReports({
               main
               select={select}
             />
-            <div className="grid min-w-0 gap-4 lg:grid-cols-2">
-              {charts.slice(1).map((chart) => {
-                const props = { chart, filters, currency, select };
-                if (!purchasing) return <SecondaryChart key={chart} {...props} />;
-                if (purchasing.isError || !purchasing.data?.purchasingCharts) return null;
-                return (
-                  <ChartPanel
-                    key={chart}
-                    {...props}
-                    current={purchasing}
-                    main={false}
-                    compare={false}
-                  />
-                );
-              })}
-            </div>
+            {showDetails && (
+              <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+                {charts.slice(1).map((chart) => {
+                  const props = { chart, filters, currency, select };
+                  if (!purchasing) return <SecondaryChart key={chart} {...props} />;
+                  if (purchasing.isError || !purchasing.data?.purchasingCharts) return null;
+                  return (
+                    <ChartPanel
+                      key={chart}
+                      {...props}
+                      current={purchasing}
+                      main={false}
+                      compare={false}
+                    />
+                  );
+                })}
+              </div>
+            )}
           </div>
-          {selection && showSelection && (
-            <div
-              id="visual-report-details"
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') closeDetails();
-              }}
-              tabIndex={-1}
-              className="print:hidden"
-            >
-              <DetailPanel
-                key={JSON.stringify([
-                  selection.chart,
-                  selection.key,
-                  selection.previous,
-                  selection.periodAnchor,
-                ])}
-                selection={selection}
+          {showDetails && (
+            <>
+              {selection && showSelection && (
+                <div
+                  id="visual-report-details"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') closeDetails();
+                  }}
+                  tabIndex={-1}
+                  className="print:hidden"
+                >
+                  <DetailPanel
+                    key={JSON.stringify([
+                      selection.chart,
+                      selection.key,
+                      selection.previous,
+                      selection.periodAnchor,
+                    ])}
+                    selection={selection}
+                    filters={filters}
+                    currency={currency}
+                    close={closeDetails}
+                  />
+                </div>
+              )}
+              <label className="block max-w-sm text-sm font-medium print:hidden">
+                Figures to show
+                <SelectField
+                  value={visibleTable}
+                  onChange={(e) => setTable(e.target.value as ChartId)}
+                >
+                  {charts
+                    .filter((id) => !current.data?.financeSalesOnly || id !== 'importedRate')
+                    .map((id) => (
+                      <option key={id} value={id}>
+                        {current.data?.financeSalesOnly
+                          ? id === 'importedWeekday'
+                            ? 'Imported sales by weekday'
+                            : 'Imported sales by day'
+                          : CHARTS[id]}
+                      </option>
+                    ))}
+                </SelectField>
+              </label>
+              <Figures
+                key={visibleTable}
+                chart={visibleTable}
+                purchasing={purchasing}
                 filters={filters}
+                branchLabel={branchLabel}
                 currency={currency}
-                close={closeDetails}
+                select={select}
               />
-            </div>
+            </>
           )}
-          <label className="block max-w-sm text-sm font-medium print:hidden">
-            Figures to show
-            <SelectField value={table} onChange={(e) => setTable(e.target.value as ChartId)}>
-              {charts.map((id) => (
-                <option key={id} value={id}>
-                  {CHARTS[id]}
-                </option>
-              ))}
-            </SelectField>
-          </label>
-          <Figures
-            key={table}
-            chart={table}
-            filters={filters}
-            purchasing={purchasing}
-            branchLabel={branchLabel}
-            currency={currency}
-            select={select}
-          />
         </>
       )}
     </div>

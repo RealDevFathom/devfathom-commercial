@@ -674,14 +674,19 @@ export default async function PharmacyReportsPage({
   const metrics = result?.metrics;
   // DEV-733: abnormal refund ratio / cash variance get an amber review flag (label + text, not
   // colour alone); a variance with no final close is shown as unavailable, never as 0.00.
-  const kpiFlags = metrics ? pharmacyReportKpiFlags(metrics) : {};
+  const cashRefunds = result?.metricScopes?.cashRefunds;
+  const kpiFlags = cashRefunds?.flags ?? (metrics ? pharmacyReportKpiFlags(metrics) : {});
   const varianceNotComputed =
-    metrics != null && metrics.salesMinor != null && metrics.cashVarianceMinor == null;
+    cashRefunds?.available !== false &&
+    metrics != null &&
+    metrics.salesMinor != null &&
+    metrics.cashVarianceMinor == null;
   const cards: Array<{
     label: string;
     figure: string | number;
     flag?: { detail: string };
     note?: string;
+    coverage?: string;
     short?: boolean;
   }> = metrics
     ? [
@@ -693,12 +698,14 @@ export default async function PharmacyReportsPage({
           figure: cashVarianceLabel(metrics.cashVarianceMinor, currency),
           short: metrics.cashVarianceMinor != null && metrics.cashVarianceMinor < 0,
           flag: kpiFlags.cashVarianceMinor,
+          coverage: cashRefunds?.coverage,
           note: varianceNotComputed ? copy.owner.noClose : undefined,
         },
         {
           label: screenCopy.reports.refunds,
           figure: money(metrics.refundsMinor),
           flag: kpiFlags.refundsMinor,
+          coverage: cashRefunds?.coverage,
         },
         // DEV-729: null means stock signals were never worked out for this scope, not zero.
         {
@@ -877,7 +884,10 @@ export default async function PharmacyReportsPage({
               />
             ) : (
               <ReportCsvButton
-                rows={cards.map((card) => ({ label: card.label, figure: String(card.figure) }))}
+                rows={cards.map((card) => ({
+                  label: card.coverage ? `${card.label} · ${card.coverage}` : card.label,
+                  figure: String(card.figure),
+                }))}
                 context={{
                   Branch: branch
                     ? (branchResult.branches.find((item) => item.id === branch)?.name ?? branch)
@@ -909,7 +919,7 @@ export default async function PharmacyReportsPage({
           </p>
           <p className="mb-4 text-sm text-text-muted">{copy.owner.currentStock}</p>
           <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
-            {cards.map(({ label, figure, flag, note, short }) => (
+            {cards.map(({ label, figure, flag, note, coverage, short }) => (
               <Stat
                 key={label}
                 label={label}
@@ -925,6 +935,7 @@ export default async function PharmacyReportsPage({
                 data-flagged={flag ? 'true' : undefined}
                 sub={
                   <span className="flex flex-col gap-1">
+                    {coverage ? <span>{coverage}</span> : null}
                     {flag ? (
                       <>
                         <StatusPill status="Review" tone="warning" />
