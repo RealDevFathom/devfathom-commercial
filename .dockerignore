@@ -7,4 +7,5 @@ node_modules
 coverage
 private-uploads
 docs
+!docs/pharmacy/templates/khata-reminder-ur.draft.json
 *.log
