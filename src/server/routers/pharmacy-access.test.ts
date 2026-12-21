@@ -5,22 +5,29 @@ const mocks = vi.hoisted(() => ({
   counterAccess: vi.fn(),
   closeAccess: vi.fn(),
   managerReportBranches: vi.fn(),
+  grantedReportBranches: vi.fn(),
 }));
 vi.mock('@/lib/abac', () => ({ can: mocks.can, subjectFromSession: (user: unknown) => user }));
 vi.mock('./pharmacy-sales', () => ({
   canAccessPharmacyCounter: mocks.counterAccess,
   canClosePharmacyDay: mocks.closeAccess,
 }));
-// The reports decision: the ABAC grant reaches every branch, otherwise a
-// Manager's assigned branches (DEV-505).
+// The reports decision: the ABAC grant, over the branches the holder reaches ('ALL' for the
+// owner or an all-branches holder, otherwise assigned ones); otherwise a Manager's assigned
+// branches (DEV-505, OW5).
 vi.mock('./pharmacy-reports', () => ({
-  pharmacyReportAccess: async (ctx: { db: unknown; session: { user: unknown } }) =>
-    (await mocks.can(ctx.session.user, 'reports:operational', undefined, {
-      db: ctx.db,
-      source: 'TRPC',
-    }))
-      ? 'ALL'
-      : mocks.managerReportBranches(),
+  pharmacyReportAccessDetail: async (ctx: { db: unknown; session: { user: unknown } }) => {
+    const granted = Boolean(
+      await mocks.can(ctx.session.user, 'reports:operational', undefined, {
+        db: ctx.db,
+        source: 'TRPC',
+      })
+    );
+    return {
+      granted,
+      branches: granted ? await mocks.grantedReportBranches() : await mocks.managerReportBranches(),
+    };
+  },
 }));
 vi.mock('server-only', () => ({}));
 vi.mock('@/lib/tenancy/scoped-db', () => ({ createTenantDb: vi.fn(() => ({})) }));
@@ -41,7 +48,12 @@ import { PHARMACY_NAVIGATION_CAPABILITIES, pharmacyAccessRouter } from './pharma
 
 const db = {};
 
-function caller(user: { id: string; role: string } = { id: 'cashier', role: 'EMPLOYEE' }) {
+function caller(
+  user: { id: string; role: string; isSupportSession?: boolean } = {
+    id: 'cashier',
+    role: 'EMPLOYEE',
+  }
+) {
   return pharmacyAccessRouter.createCaller({
     db,
     entitlements: {
@@ -65,6 +77,7 @@ beforeEach(() => {
   mocks.counterAccess.mockReset().mockResolvedValue(false);
   mocks.closeAccess.mockReset().mockResolvedValue(false);
   mocks.managerReportBranches.mockReset().mockResolvedValue([]);
+  mocks.grantedReportBranches.mockReset().mockResolvedValue('ALL');
 });
 
 describe('#979 pharmacy rail capability read', () => {
@@ -94,7 +107,7 @@ describe('#979 pharmacy rail capability read', () => {
     }
   });
 
-  it('offers the catalogue to a member whose exact review grant is resolved by ABAC', async () => {
+  it('offers the catalog to a member whose exact review grant is resolved by ABAC', async () => {
     mocks.can.mockImplementation(
       async (_subject, action) => action === 'pharmacy:catalogue-review'
     );
@@ -103,7 +116,7 @@ describe('#979 pharmacy rail capability read', () => {
     ).toEqual(['pharmacy:catalogue-review']);
   });
 
-  it('returns exactly what the ABAC engine grants, in catalogue order', async () => {
+  it('returns exactly what the ABAC engine grants, in catalog order', async () => {
     mocks.can.mockImplementation(
       async (_subject: unknown, action: string) =>
         action === 'reports:operational' || action === 'pharmacy:procurement'
@@ -129,12 +142,44 @@ describe('#979 pharmacy rail capability read', () => {
     expect(mocks.closeAccess).toHaveBeenCalledTimes(1);
   });
 
+  it('offers admin:access to a granted employee outside support sessions', async () => {
+    mocks.can.mockImplementation(async (_, action) => action === 'admin:access');
+    const user = { id: 'reader', role: 'EMPLOYEE' };
+    expect((await caller(user).navigation()).capabilities).toEqual(['admin:access']);
+    const support = caller({ ...user, isSupportSession: true });
+    expect((await support.navigation()).capabilities).not.toContain('admin:access');
+  });
+
+  it('withholds admin:access from navigation without the counter module', async () => {
+    const { hasModule } = await import('@/lib/entitlements');
+    vi.mocked(hasModule).mockImplementation((_, key) => key !== 'pharmacy-counter');
+    mocks.can.mockImplementation(async (_, action) => action === 'admin:access');
+    try {
+      expect((await caller().navigation()).capabilities).not.toContain('admin:access');
+    } finally {
+      vi.mocked(hasModule).mockReturnValue(true);
+    }
+  });
+
   it('advertises Counter only when the counter server guard authorizes access', async () => {
     // A coarse ABAC grant must not bypass the counter's alias DENYs or branch scope.
     mocks.can.mockResolvedValue(true);
     expect((await caller().navigation()).capabilities).not.toContain('pharmacy:counter');
     mocks.counterAccess.mockResolvedValue(true);
     expect((await caller().navigation()).capabilities).toContain('pharmacy:counter');
+  });
+
+  it('advertises Customer orders to a holder of pharmacy:orders by ABAC, and not to anyone else', async () => {
+    mocks.can.mockImplementation(
+      async (_subject: unknown, action: string) => action === 'pharmacy:orders'
+    );
+    expect((await caller({ id: 'orders', role: 'EMPLOYEE' }).navigation()).capabilities).toEqual([
+      'pharmacy:orders',
+    ]);
+    mocks.can.mockResolvedValue(false);
+    expect(
+      (await caller({ id: 'nobody', role: 'EMPLOYEE' }).navigation()).capabilities
+    ).not.toContain('pharmacy:orders');
   });
 
   it('advertises Day close exactly when the day-close server guard authorizes it (DEV-127)', async () => {
@@ -174,6 +219,22 @@ describe('#979 pharmacy rail capability read', () => {
     );
     expect((await manager.navigation()).reportsGranted).toBe(true);
   });
+
+  // OW5: the grant says what, the reached branches say where.
+  it('advertises Reports to a grant holder who reaches some branch, not one who reaches none', async () => {
+    const holder = caller({ id: 'holder', role: 'EMPLOYEE' });
+    mocks.can.mockImplementation(
+      async (_subject: unknown, action: string) => action === 'reports:operational'
+    );
+    mocks.grantedReportBranches.mockResolvedValue(['branch-a']);
+    const assigned = await holder.navigation();
+    expect(assigned.capabilities).toContain('reports:operational');
+    expect(assigned.reportsGranted).toBe(true);
+    mocks.grantedReportBranches.mockResolvedValue([]);
+    const none = await holder.navigation();
+    expect(none.capabilities).not.toContain('reports:operational');
+    expect(none.reportsGranted).toBe(false);
+  });
 });
 
 describe('DEV-240 member- and tenant-bound rail read', () => {
@@ -203,4 +264,17 @@ describe('DEV-240 member- and tenant-bound rail read', () => {
       'pharmacy:manage',
     ]);
   });
+});
+
+it('excludes Finance when its module is disabled even for a holder of finance read', async () => {
+  const { hasModule } = await import('@/lib/entitlements');
+  vi.mocked(hasModule).mockImplementation((_, key) => key !== 'pharmacy-finance');
+  mocks.can.mockImplementation(async (_, key) => key === 'finance:read');
+  try {
+    expect((await caller({ id: 'owner', role: 'ADMIN' }).navigation()).capabilities).not.toContain(
+      'finance:read'
+    );
+  } finally {
+    vi.mocked(hasModule).mockReturnValue(true);
+  }
 });

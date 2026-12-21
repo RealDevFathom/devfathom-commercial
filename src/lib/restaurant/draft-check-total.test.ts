@@ -30,7 +30,34 @@ function rule(category: 'CASH' | 'CARD' | 'OTHER', rate: string): TaxRule {
   };
 }
 
+const zeroRate = { profiles: [profile], rules: [rule('CASH', '0')] };
+
 describe('quoteDraftCheckTotal', () => {
+  it.each([
+    { profiles: undefined, reason: 'MISSING' },
+    { profiles: [], reason: 'MISSING' },
+    { profiles: [{ ...profile, effectiveTo: at }], reason: 'EXPIRED' },
+  ])('refuses a draft estimate for $reason profiles', ({ profiles, reason }) => {
+    expect(() =>
+      quoteDraftCheckTotal({
+        at,
+        profiles,
+        rules: [rule('CASH', '0')],
+        lines: [{ id: 'coffee', unitPrice: '4.00', quantity: 1 }],
+      })
+    ).toThrow(expect.objectContaining({ code: 'TAX_PROFILE_UNAVAILABLE', reason }));
+  });
+
+  it('requires a cash rule even when an approved profile is present', () => {
+    expect(() =>
+      quoteDraftCheckTotal({
+        at,
+        profiles: [profile],
+        lines: [{ id: 'coffee', unitPrice: '4.00', quantity: 1 }],
+      })
+    ).toThrow('No effective tax rule for CASH');
+  });
+
   it('includes modifier deltas, tax, service, and delivery without truncating a third decimal', () => {
     const total = quoteDraftCheckTotal({
       at,
@@ -45,6 +72,7 @@ describe('quoteDraftCheckTotal', () => {
     expect(
       quoteDraftCheckTotal({
         at,
+        ...zeroRate,
         lines: [{ id: 'rounded', unitPrice: '10.005', quantity: 1 }],
       })
     ).toBe('10.01');
@@ -78,6 +106,7 @@ describe('quoteDraftCheckTotal', () => {
     expect(
       quoteDraftCheckTotal({
         at,
+        ...zeroRate,
         lines: [{ id: 'coffee', unitPrice: '4.00', quantity: 1, modifierDeltas: ['0.50'] }],
       })
     ).toBe('4.50');
@@ -109,10 +138,11 @@ describe('quoteDraftCheckTotal', () => {
     ).toEqual({ tax, serviceCharge: '0.00', total });
   });
 
-  it('quotes large quantities with the default zero-tax configuration', () => {
+  it('quotes large quantities with the approved zero-rate cash rule', () => {
     expect(
       quoteDraftCheckTotal({
         at,
+        ...zeroRate,
         lines: [{ id: 'bulk-item', unitPrice: '1.00', quantity: 150_000 }],
       })
     ).toBe('150000.00');
@@ -175,7 +205,13 @@ describe('quoteDraftCheckTotal', () => {
 
   it('quotes an empty draft with flat service and delivery charges', () => {
     expect(
-      quoteDraftCheckBreakdown({ at, lines: [], serviceCharge: '2.50', deliveryFee: '4.00' })
+      quoteDraftCheckBreakdown({
+        at,
+        ...zeroRate,
+        lines: [],
+        serviceCharge: '2.50',
+        deliveryFee: '4.00',
+      })
     ).toEqual({ tax: '0.00', serviceCharge: '2.50', total: '6.50' });
   });
 

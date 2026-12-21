@@ -18,6 +18,7 @@ import {
   counterSetupReason,
   type CounterSetupReason,
 } from './counter-setup';
+import { MIS_SIZED_LOT_REASON } from './counter-pricing';
 
 /** The refusal the server sends when the actor may not sell a prescription-only line. */
 const RX_SALE_DENIED_SERVER_MESSAGE =
@@ -55,6 +56,25 @@ export const COUNTER_PAYMENT_NEEDS_COUNTER_ACCESS_MESSAGE = `Your role does not 
 /** The server's generic capability refusal (no `pharmacy:counter` for payment and drawer). */
 const NO_PERMISSION_SERVER_MESSAGE = 'You do not have permission for this action.';
 
+/**
+ * Why a controlled-medicine line was refused once the pharmacist's PIN passed, in shop words.
+ * The router returns the code with the sentence, so a cashier knows what to fix.
+ */
+export const COUNTER_CONTROLLED_REFUSALS = {
+  NO_CNIC: "This patient has no CNIC on file. Add the patient's CNIC, then add the medicine again.",
+  NO_ADDRESS:
+    'Enter the patient address for this supply. The address on file is missing or incomplete.',
+  NO_PRESCRIBER: "Enter the prescriber's name for this emergency supply.",
+  NO_PRESCRIBER_REG: "That prescription has no registration number for the prescriber's name.",
+  NO_PRESCRIPTION:
+    'Choose a prescription line for this medicine, or tick emergency supply and give the prescriber.',
+  RX_OTHER_MEDICINE:
+    'That prescription is for a different medicine or pack. Choose the line for this medicine.',
+  RX_OTHER_PATIENT: 'That prescription belongs to a different patient.',
+  RX_EXPIRED: 'That prescription is out of date. Ask for a new one.',
+} as const;
+export type CounterControlledRefusal = keyof typeof COUNTER_CONTROLLED_REFUSALS;
+
 /** DEV-712: the refusal a payment gets when a supervisor discarded its attempt. */
 export const TENDER_ATTEMPT_DISCARDED = 'TENDER_ATTEMPT_DISCARDED';
 
@@ -66,8 +86,18 @@ export const TENDER_ATTEMPT_DISCARDED = 'TENDER_ATTEMPT_DISCARDED';
  * DEV-929: the refusal a manual discount gets when the operator does not hold the discount
  * right and no manager's PIN came with it. The counter asks for the PIN when it sees it.
  */
+export const COUNTER_FEFO_APPROVAL_REQUIRED =
+  'A non-FEFO batch needs a pharmacist to approve it with their PIN.';
 export const COUNTER_DISCOUNT_APPROVAL_REQUIRED =
   'A discount needs a manager to approve it with their PIN.';
+
+export function counterApprovalMessage(pinMessage: string, mode: 'CODE' | 'PIN') {
+  return mode === 'CODE' ? pinMessage.replace('their PIN', 'their authenticator code') : pinMessage;
+}
+
+export function isCounterApprovalMessage(message: string, pinMessage: string) {
+  return message === pinMessage || message === counterApprovalMessage(pinMessage, 'CODE');
+}
 
 export const COUNTER_DISCOUNT_NOTICES = {
   PROMOTION_ABOVE_MAXIMUM:
@@ -83,6 +113,8 @@ export const COUNTER_ERROR_MESSAGES: Record<string, string> = {
   INVALID_ARRANGEMENT:
     'This quantity does not match how the batch sits on the shelf. Sell the open loose units first, or break a pack in Inventory before selling strips or loose units.',
   INSUFFICIENT_STOCK: 'There is not enough safe stock on hand for this quantity.',
+  // T3e: only a batch received at the wrong pack size could have served this line.
+  MIS_SIZED_LOT: MIS_SIZED_LOT_REASON,
   LABEL_LOT_MISMATCH:
     "This shelf label's batch can no longer cover this line. Rescan the label or choose another batch.",
   BLOCKED_STOCK:
@@ -97,7 +129,7 @@ export const COUNTER_ERROR_MESSAGES: Record<string, string> = {
   SALE_BATCH_BLOCKED:
     'A batch on this bill can no longer be sold. Void the bill and sell from a safe batch.',
   OVERRIDE_EVIDENCE_MISSING: 'Dispensing this batch needs a recorded override reason.',
-  COAUTH_REQUIRED: 'This action needs a second authorised pharmacist to countersign.',
+  COAUTH_REQUIRED: 'This action needs a second pharmacist to approve it with their PIN.',
   INVALID_UNITS: 'That quantity is not a whole number of units.',
   INVALID_QUANTITY: 'Enter a whole quantity of at least one.',
   // DEV-830: the chosen pack, strip or loose unit does not match the stored pack setup.
@@ -185,6 +217,8 @@ export const COUNTER_ERROR_MESSAGES: Record<string, string> = {
   // DEV-630: the server books money on today in the workspace zone only.
   BUSINESS_DATE_NOT_CURRENT:
     'Payments, refunds and drawers use today’s business date only. Refresh the counter and try again.',
+  INVALID_BUSINESS_DATE: 'Choose a business date between years 0001 and 9999.',
+  BUSINESS_DAY_NOT_STARTED: 'You cannot close a day that has not started yet.',
   // #1338: only cash needs the drawer. Shared by cash payments, cash refunds
   // and drawer counts/close, so it names cash in or out, not one operation.
   DRAWER_NOT_OPEN:
@@ -196,6 +230,9 @@ export const COUNTER_ERROR_MESSAGES: Record<string, string> = {
   // DEV-743: the day cannot close while a terminal payment on it may have charged the customer.
   CARD_TERMINAL_PAYMENT_OPEN:
     'A card terminal payment on this day is still open. Check its status on the counter, or have a manager review it, before closing the day.',
+  // DEV-1073: a refund sent to the payment company is not settled, so nothing can close over it.
+  PROVIDER_REFUND_OPEN:
+    'A card or wallet refund is not settled yet. A manager must check it and settle it before the shift, day or period closes.',
   // DEV-743: a terminal charge goes back through the card provider, never as cash.
   CARD_TERMINAL_REFUND_VIA_PROVIDER:
     'Do not give cash. Record the amount owed without a cash fallback, refund it through the card provider’s own refund process, and keep the refund slip with this bill.',
@@ -265,14 +302,13 @@ export const COUNTER_ERROR_MESSAGES: Record<string, string> = {
   // DEV-712: a supervisor discarded this payment attempt; the next one gets a new key.
   [TENDER_ATTEMPT_DISCARDED]:
     'A supervisor discarded that payment attempt, so it was not recorded. Take the payment again.',
-  UNCERTIFIED_PROVIDER: 'This tender needs a connected provider. Take another tender.',
+  UNCERTIFIED_PROVIDER: 'This payment method is not connected yet. Take payment another way.',
   INVALID_MANUAL_CAPTURE:
-    'Check the payment reference and approval code, or confirm this tender is enabled at this branch.',
+    'Check the payment reference and approval code, or confirm this payment method is enabled at this branch.',
   // DEV-863: prepaid money goes back to the customer's prepaid balance, never as cash.
   PREPAID_REFUND_RESTORES_BALANCE:
     'This payment came from the customer’s prepaid balance. The refund goes back to that balance; do not give cash.',
-  MOCK_PROVIDER_IN_RELEASE:
-    'Card payments are not configured on this deployment. Take another tender.',
+  MOCK_PROVIDER_IN_RELEASE: 'Card payments are not set up here. Take payment another way.',
   REOPEN_REASON_REQUIRED: 'Reopening a closed day needs a recorded reason.',
   INVALID_RECEIPT_LEASE:
     "This counter's offline receipt numbers are out of date. Reconnect the counter so it can renew them, then try again.",
@@ -283,6 +319,8 @@ export const COUNTER_ERROR_MESSAGES: Record<string, string> = {
     'That payment is more than the khata balance still owed. Enter the amount owed or less.',
   ACCOUNT_NOT_FOUND: 'That khata account is not active on this branch. Search again.',
   REFERENCE_REQUIRED: 'Enter the transfer or wallet reference for a non-cash payment.',
+  REFERENCE_ALREADY_RECORDED:
+    'A khata payment with this transfer or wallet reference is already recorded. Check the reference; the balance was not reduced again.',
   PERIOD_CLOSED: 'The accounting period for today is closed. Ask the owner to reopen it.',
   // DEV-622: the server's Rx sale refusal (a default Cashier on a prescription line, at
   // add-line or at payment) names who can finish the bill.
@@ -335,6 +373,11 @@ function counterReason(error: unknown): string {
   return counterSetupReason(error) ?? (error instanceof Error ? error.message : '');
 }
 
+/** DEV-1073: a close was refused because a card or wallet refund is not settled yet. */
+export function isProviderRefundOpenError(error: unknown): boolean {
+  return counterReason(error) === 'PROVIDER_REFUND_OPEN';
+}
+
 export function counterErrorTone(error: unknown): CounterNoticeTone {
   const reason = counterReason(error);
   if (COUNTER_INFO_REASONS.has(reason)) return 'info';
@@ -365,7 +408,7 @@ const RAW_REASON_CODE = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/;
  * Payment-specific, so it may say the other tenders still work.
  */
 export const COUNTER_CASH_DRAWER_CLOSED_MESSAGE =
-  'Open the cash drawer to take cash. Other tenders do not need the drawer.';
+  'Open the cash drawer to take cash. Other payment methods do not need the drawer.';
 
 export const COUNTER_UNKNOWN_ERROR_MESSAGE =
   'That action could not be completed at the counter. Refresh and try again, or ask a supervisor.';
@@ -381,10 +424,10 @@ export const COUNTER_GENERIC_ERROR_MESSAGE = 'Request failed.';
  * onto the counter during the POS browser run. The shape is therefore checked
  * rather than trusted, and only prose is ever passed through.
  */
-export function counterErrorMessage(error: unknown): string {
+export function counterErrorMessage(error: unknown, mode: 'PIN' | 'CODE' = 'PIN'): string {
   if (!(error instanceof Error) || !error.message) return COUNTER_GENERIC_ERROR_MESSAGE;
   const mapped = COUNTER_ERROR_MESSAGES[counterReason(error)];
-  if (mapped) return mapped;
+  if (mapped) return counterApprovalMessage(mapped, mode);
   if (RAW_REASON_CODE.test(error.message)) return COUNTER_UNKNOWN_ERROR_MESSAGE;
   return error.message;
 }
@@ -420,9 +463,10 @@ function trpcErrorCode(error: unknown): string | null {
  * failure, a network or client fault, serialized validation output, an unmapped code)
  * shows the generic counter sentence, so unexpected text never reaches the screen.
  */
-export function counterSaleErrorMessage(error: unknown): string {
+export function counterSaleErrorMessage(error: unknown, mode: 'PIN' | 'CODE' = 'PIN'): string {
   const reason = counterReason(error);
-  if (Object.hasOwn(COUNTER_ERROR_MESSAGES, reason)) return COUNTER_ERROR_MESSAGES[reason]!;
+  if (Object.hasOwn(COUNTER_ERROR_MESSAGES, reason))
+    return counterApprovalMessage(COUNTER_ERROR_MESSAGES[reason]!, mode);
   if (!(error instanceof Error) || !error.message) return COUNTER_UNKNOWN_ERROR_MESSAGE;
   const code = trpcErrorCode(error);
   const message = error.message.trim();

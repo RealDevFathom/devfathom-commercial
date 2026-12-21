@@ -44,7 +44,10 @@ test('authorized unavailable upload returns 503 without a link or sensitive deta
   const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   const response = await POST(request());
   expect(response.status).toBe(503);
-  expect(await response.json()).toEqual({ error: 'Uploads are unavailable.' });
+  expect(await response.json()).toEqual({
+    error:
+      'Uploads are unavailable right now. Try again in a few minutes, or ask your DevFathom account manager.',
+  });
   expect(log).not.toHaveBeenCalled();
 });
 test('authentication and file validation precede storage', async () => {

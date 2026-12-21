@@ -2,7 +2,7 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
 import { useEntitlements } from '@/components/entitlements-provider';
 import { CameraLivePlayer } from '@/components/camera/camera-live-player';
@@ -18,6 +18,7 @@ import { CAMERA_PRESET_LABELS } from '@/lib/cameras/camera-preset';
 import { CAMERA_DIAGNOSTIC_MESSAGES, CAMERA_H265_NOTE } from '@/lib/cameras/diagnostic-messages';
 import { isModuleGranted } from '@/lib/module-catalog';
 import { trpc } from '@/lib/trpc';
+import { NoAccessCard } from '@/components/pharmacy/no-access-card';
 import { PharmacyCameraWizard, type PharmacyCameraWizardValues } from './pharmacy-camera-wizard';
 import {
   PharmacyConfiguredSetup,
@@ -183,6 +184,8 @@ export function PharmacyCamerasConsole() {
   const [viewer, setViewer] = useState<Viewer | null>(null);
   const [viewerOpening, setViewerOpening] = useState<string | null>(null);
   const [accessLost, setAccessLost] = useState<string | null>(null);
+  const openingRequest = useRef<symbol | null>(null);
+  const restoreEvidenceFocus = useRef<string | null>(null);
   const [enrollBranchId, setEnrollBranchId] = useState('');
   const [liveCameraId, setLiveCameraId] = useState<string | null>(null);
 
@@ -249,13 +252,7 @@ export function PharmacyCamerasConsole() {
   }, [viewer, enabled, utils]);
 
   if (!enabled)
-    return (
-      <SectionCard title="Pharmacy cameras unavailable">
-        <p role="status" className="text-sm text-text-muted">
-          This module is not enabled for your organization.
-        </p>
-      </SectionCard>
-    );
+    return <NoAccessCard what="Pharmacy cameras" whoToAsk="a workspace administrator" />;
   if (workspace.isLoading)
     return (
       <SectionCard title="Checking pharmacy cameras">
@@ -268,18 +265,18 @@ export function PharmacyCamerasConsole() {
     return (
       <div className="space-y-6">
         <PageHeader eyebrow="Pharmacy devices" heading="Cameras" />
-        <SectionCard title="Cameras unavailable" titleLevel={2}>
-          <p role="alert" className="text-sm text-text-muted">
-            {ACCESS_CODES.has(errorCode(workspace.error))
-              ? 'Camera settings are available to pharmacy owners only.'
-              : 'Camera settings could not be loaded.'}
-          </p>
-          {!ACCESS_CODES.has(errorCode(workspace.error)) ? (
+        {ACCESS_CODES.has(errorCode(workspace.error)) ? (
+          <NoAccessCard what="Camera settings" />
+        ) : (
+          <SectionCard title="Cameras unavailable" titleLevel={2}>
+            <p role="alert" className="text-sm text-text-muted">
+              Camera settings could not be loaded.
+            </p>
             <Button className="mt-3" variant="secondary" onClick={() => void workspace.refetch()}>
               Try again
             </Button>
-          ) : null}
-        </SectionCard>
+          </SectionCard>
+        )}
       </div>
     );
 
@@ -303,20 +300,32 @@ export function PharmacyCamerasConsole() {
     await register.mutateAsync({ ...values, registerAnyway: false });
   }
   async function openEvidence(cameraId: string) {
+    const request = Symbol();
+    openingRequest.current = request;
     setAccessLost(null);
     setViewerOpening(cameraId);
     try {
       const issued = await grant.mutateAsync({ cameraId });
-      setViewer({ cameraId, grantId: issued.id });
+      if (openingRequest.current === request) {
+        setViewer({ cameraId, grantId: issued.id });
+      } else {
+        // The disclosure was dismissed before issuance completed. Do not reopen it.
+        revoke.mutate({ cameraId, grantId: issued.id });
+      }
     } catch {
-      setAccessLost(cameraId);
+      if (openingRequest.current === request) setAccessLost(cameraId);
     } finally {
-      setViewerOpening(null);
+      if (openingRequest.current === request) {
+        openingRequest.current = null;
+        setViewerOpening(null);
+      }
     }
   }
   function closeEvidence() {
+    openingRequest.current = null;
     if (viewer) revoke.mutate({ cameraId: viewer.cameraId, grantId: viewer.grantId });
     setViewer(null);
+    setViewerOpening(null);
     setAccessLost(null);
   }
   function enrollGateway(event: FormEvent<HTMLFormElement>) {
@@ -538,10 +547,18 @@ export function PharmacyCamerasConsole() {
                         onCapturePending={
                           simulated ? () => capture.mutate({ cameraId: camera.id }) : undefined
                         }
-                        onClose={closeEvidence}
+                        onClose={() => {
+                          restoreEvidenceFocus.current = camera.id;
+                          closeEvidence();
+                        }}
                       />
                     ) : (
                       <Button
+                        ref={(trigger) => {
+                          if (!trigger || restoreEvidenceFocus.current !== camera.id) return;
+                          restoreEvidenceFocus.current = null;
+                          trigger.focus();
+                        }}
                         variant="secondary"
                         disabled={!camera.enabled || Boolean(viewerOpening)}
                         onClick={() => {

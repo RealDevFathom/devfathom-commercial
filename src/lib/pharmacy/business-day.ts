@@ -134,6 +134,8 @@ export function withClientPharmacyDayEnd<T extends { businessDayEndsAtHistory: u
 
 /** The hour business day `day` (`YYYY-MM-DD`) starts at, from the changes in force on it. */
 function hourOnDay(schedule: readonly PharmacyDayEndChange[], day: string): number {
+  // The exclusive end of 9999-12-31 is beyond every four-digit history key.
+  if (day === '10000-01-01') return schedule.at(-1)?.hour ?? PHARMACY_DEFAULT_DAY_END_HOUR;
   let hour = PHARMACY_DEFAULT_DAY_END_HOUR;
   for (const change of schedule) {
     if (change.from > day) break;
@@ -304,26 +306,6 @@ export function isPharmacyCurrentBusinessDate(
 }
 
 /**
- * The first instant of business day `day` on the branch's clock: calendar date `day` at the
- * hour in force on it. Found by bisection over {@link pharmacyBusinessDay} itself, so a window
- * and the day an instant is booked on can never disagree, whatever daylight-saving change
- * falls nearby.
- */
-function pharmacyBusinessDayStart(day: number, clock: PharmacyDayClock): Date {
-  const hour = pharmacyDayEndHourOn(clock, new Date(day).toISOString().slice(0, 10));
-  const dayOf = (instant: number) =>
-    Date.parse(`${pharmacyBusinessDay(clock, new Date(instant))}T00:00:00.000Z`);
-  let before = day + (hour - 15) * 3_600_000;
-  let reached = day + (hour + 15) * 3_600_000;
-  while (reached - before > 1) {
-    const middle = before + Math.floor((reached - before) / 2);
-    if (dayOf(middle) < day) before = middle;
-    else reached = middle;
-  }
-  return new Date(reached);
-}
-
-/**
  * The instants bounding the inclusive business days `from`..`to` on the branch's clock: the
  * start of `from` and the start of the day after `to`. Filter timestamps with `>= from` and
  * `< to`. Midnight throughout, this is exactly {@link workspaceDateRange}.
@@ -333,12 +315,12 @@ export function pharmacyBusinessDayRange(
   to: string,
   clock: PharmacyDayClock
 ): { from: Date; to: Date } {
-  if (midnightThroughout(pharmacyDayEndSchedule(clock.dayEnd)))
-    return workspaceDateRange(from, to, clock.timeZone);
-  return {
-    from: pharmacyBusinessDayStart(Date.parse(`${from}T00:00:00.000Z`), clock),
-    to: pharmacyBusinessDayStart(Date.parse(`${to}T00:00:00.000Z`) + 86_400_000, clock),
-  };
+  const schedule = pharmacyDayEndSchedule(clock.dayEnd);
+  if (midnightThroughout(schedule)) return workspaceDateRange(from, to, clock.timeZone);
+  // pharmacyBusinessDay can only roll a calendar date back one day. For a boundary D,
+  // earlier dates always book before D and later dates always book on or after D.
+  // Only D's own start hour matters, so resolve it once per boundary before bisection.
+  return workspaceDateRange(from, to, clock.timeZone, (day) => hourOnDay(schedule, day));
 }
 
 /**

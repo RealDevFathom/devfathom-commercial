@@ -9,14 +9,23 @@
  * it would outlive the support session. Those procedures carry `.meta(refuseSupportSession)`
  * and the central rule in `src/server/trpc.ts` refuses them.
  *
- * May: reading, and fixing the data a ticket is about. The one read a support session may
- * not do is a member's connected mailbox: those queries are listed in
- * `SUPPORT_MAY_NOT_QUERIES`, and the test fails when a query is under the rule without being
- * listed there, or listed without being under the rule.
+ * May: reading and fixing the data a ticket is about. The exceptions for connected mailboxes
+ * and offline receipt reviews are listed in `SUPPORT_MAY_NOT_QUERIES`. The test checks that
+ * the list and the queries under the rule match exactly.
  */
 
 /** Refused by the central rule. Keys are paths; `standalone:` marks a router outside `appRouter`. */
-export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonly string[] }> = [
+export const SUPPORT_MAY_NOT: ReadonlyArray<{
+  reason: string;
+  mutations: readonly string[];
+  /** DEV-1071: refused with the clinical-decision message instead of the access one. */
+  message?: 'clinical';
+}> = [
+  {
+    reason:
+      'Wallet programme branding, activation and branch enrollment posters belong to the business admin.',
+    mutations: ['walletCards.save', 'walletCards.poster'],
+  },
   {
     reason:
       'Members: creating, inviting, activating or deactivating a member, or changing who a member is.',
@@ -39,6 +48,7 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
     mutations: [
       'organizationAdmin.applyMemberRoleTemplate',
       'organizationAdmin.setMemberSubRole',
+      'organizationAdmin.keepConvertedBranchAccess',
       'organizationAdmin.setRoleSubRole',
       'organizationAdmin.upsertRole',
       'organizationAdmin.removeRole',
@@ -61,6 +71,7 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
     reason:
       'Passwords and signed-in sessions. Starting or completing a password reset is public, and is refused when the request carries a support session: the reset link goes to the member\u2019s mailbox, and a session acting as that member could otherwise use it to set a password it knows.',
     mutations: [
+      'invitations.accept',
       'passwordReset.request',
       'passwordReset.reset',
       'organizationAdmin.resetMemberPassword',
@@ -70,11 +81,19 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
     ],
   },
   {
+    reason: 'Setting business payment controls or approving an outflow draft.',
+    mutations: [
+      'pharmacyFinance.setSupplierPaymentLimit',
+      'pharmacyFinance.postSupplierPaymentDraft',
+    ],
+  },
+  {
     reason: 'PINs and operator credentials.',
     mutations: [
       'pharmacyPurchasing.provisionMyPurchasePin',
       'restaurantStaff.issueCredential',
       'restaurantStaff.revokeCredential',
+      'restaurantStaff.revokeMyTerminalCredential',
       'restaurantStaff.rotateCredential',
       'standalone:pharmacyPrepaid.setPin',
     ],
@@ -87,6 +106,7 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
       'twoFactor.disable',
       'approvalAuthenticator.beginEnrollment',
       'approvalAuthenticator.confirmEnrollment',
+      'approvalAuthenticator.regenerateRecoveryCodes',
       'approvalAuthenticator.resetForMember',
       'approvalAuthenticator.setRequired',
       'approvalAuthenticator.useRecoveryCode',
@@ -99,6 +119,7 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
       'apiTokens.revoke',
       'organizationAdmin.createScimToken',
       'organizationAdmin.revokeScimToken',
+      'organizationAdmin.scheduleScimRetirement',
     ],
   },
   {
@@ -108,6 +129,7 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
       'webhooks.create',
       'webhooks.update',
       'webhooks.delete',
+      'restaurantPayments.rotateTerminalWebhookSecret',
       'restaurantNotifications.configureWebhook',
       'restaurantNotifications.deleteWebhook',
       'organizationAdmin.updateEmail',
@@ -150,6 +172,17 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
     ],
   },
   {
+    reason:
+      'Money: settling a refund to the payment company. Both can end in a booked refund, so a support session never runs them.',
+    mutations: ['pharmacyProviderRefunds.recheck', 'pharmacyProviderRefunds.resolve'],
+  },
+  {
+    reason:
+      'A pharmacist\u2019s clinical decision on a prescription line: signing it (also signing a line one rang up alone under the solo rule, with one\u2019s own PIN), refusing it, or overriding a refusal. It is the registered pharmacist\u2019s own professional judgement, and a signature or an override releases a medicine for sale, so an operator acting as a pharmacist may not make it (DEV-1071).',
+    mutations: ['pharmacyDispensing.decideReview', 'pharmacyDispensing.selfSignReview'],
+    message: 'clinical',
+  },
+  {
     reason: 'Access links handed to people outside the business.',
     mutations: [
       'meetings.createGuestInvitation',
@@ -162,8 +195,7 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{ reason: string; mutations: readonl
 ];
 
 /**
- * Queries refused by the central rule. Reading is otherwise open to a support session; a
- * query is listed here only when the read itself would hand over lasting access.
+ * Queries refused by the central rule. Other queries are open to a support session.
  */
 export const SUPPORT_MAY_NOT_QUERIES: ReadonlyArray<{
   reason: string;
@@ -173,6 +205,11 @@ export const SUPPORT_MAY_NOT_QUERIES: ReadonlyArray<{
     reason:
       'A member\u2019s connected mailbox. It receives password reset links and invitations, so reading it is a way to take the account over. A support session cannot list the mailboxes, list the messages or open one.',
     queries: ['email.listMailboxes', 'email.listMessages', 'email.getMessage'],
+  },
+  {
+    reason:
+      'Reviewing offline receipts and matching held cash to unpaid sales require a branch supervisor’s own session.',
+    queries: ['pharmacyOffline.refusedReceipts', 'pharmacyOffline.matchingUnpaidSales'],
   },
 ];
 
@@ -202,7 +239,12 @@ export const SUPPORT_MAY_NOT_BY_ROUTER: ReadonlyArray<{
   {
     reason:
       'Pharmacy staff PINs: both resolvers refuse a support session with "A support session cannot set or reset a PIN." Proved by pharmacy-pin.test.ts.',
-    mutations: ['pharmacyPin.resetForMember', 'pharmacyPin.setMine'],
+    mutations: [
+      'pharmacyPin.resetForMember',
+      'pharmacyPin.setMine',
+      'accountPin.resetForMember',
+      'accountPin.setMine',
+    ],
   },
   {
     reason:
@@ -245,7 +287,6 @@ export const SUPPORT_MAY: Readonly<Record<string, string>> = {
   'hotelProperty.spaces': 'create setActive update',
   hotelProperty: 'update',
   'hotelRates.mealPlans': 'create setActive update',
-  invitations: 'accept',
   meetings:
     'cancelOccurrence create delete logJoin logLeave markJoined rescheduleOccurrence update',
   notes: 'create delete restoreRevision setShares update',
@@ -255,9 +296,9 @@ export const SUPPORT_MAY: Readonly<Record<string, string>> = {
     'approveCreditSetOff pay record rejectCreditSetOff requestCreditSetOff reverseCreditSetOff reverseInvoice reverseSettlement',
   pharmacyCameras: 'capturePending setRetention testConnection',
   pharmacyCardTerminal: 'charge checkStatus recordRefundAction resolveReview',
-  pharmacyDispensing: 'decideReview enqueueReview recordSubstitution selfSignReview',
+  pharmacyDispensing: 'enqueueReview recordSubstitution',
   pharmacyFinance:
-    'closePeriod createSettlementBatch importBankLine post publishTaxProfile reconcile reopenPeriod reverse',
+    'cancelOutflowDraft closePeriod createSettlementBatch importBankLine post publishTaxProfile reconcile reopenPeriod reverse',
   pharmacyGeneralJournal: 'cancelDraft createDraft post reverse updateDraft',
   pharmacyInventory:
     'acknowledgeRecall acknowledgeSignal allocateForSale allocateRequestedTransfer allocateTransfer approveCount approveSafetyStock approveTransfer breakPack closeRecall configureTemperatureMonitoring confirmDrapPrice confirmDrapRecall createCount createDraftAction createLocation createRecall dismissDrapRecall dismissSignal dispatchTransfer draftExpiryMarkdown draftExpiryReturn draftExpiryReturnClaim importTemperatureCsv ingestDrapFile ingestDrapManual markStaleSignals quarantineExpiring quarantinePart receiveLot receiveTransferLine receiveTransferWithVariance recordTemperature recordUnrecordedBatch refreshStockSignals registerBatch releaseQuarantinedPart releaseSafetyQuarantine reserveSupplierClaim reverseDrapRecall setBatchState setBranchTransfersEnabled snoozeSignal transfer writeOff',
@@ -277,7 +318,7 @@ export const SUPPORT_MAY: Readonly<Record<string, string>> = {
     'capture captureRefillReminder createPatient createPrescriber draftCartFromSource extractSource recordConsent uploadSource',
   pharmacyPrinting: 'enqueueReceipt retryJob',
   pharmacyPurchasing:
-    'allocateCentralReceipt allocateSupplierCredit approvePurchaseOrder authenticatePack createCentralPurchaseOrder createGoodsReceipt createPurchaseOrder createPurchaseReturn createRequisition createSupplier decideReceiptDebitNote dispatchPurchaseReturn ignoreLostDemandAdvice issueDebitNote postGoodsReceipt recordQuote recordSupplierCredit recordSupplierLicence requestLostDemandTransfer resolveReceivingException reverseGoodsReceipt sendPurchaseOrder setLostDemandTriggerSettings setSupplierAuthorization submitPurchaseOrder submitPurchaseReturn submitRequisition verifySupplierLicence',
+    'allocateCentralReceipt allocateSupplierCredit approvePurchaseOrder authenticatePack createCentralPurchaseOrder createGoodsReceipt createPurchaseOrder createPurchaseReturn createRequisition createSupplier decideReceiptDebitNote dispatchPurchaseReturn draftCentralTransfer ignoreLostDemandAdvice issueDebitNote postGoodsReceipt recordQuote recordSupplierCredit recordSupplierLicence requestLostDemandTransfer resolveReceivingException reverseGoodsReceipt sendPurchaseOrder setLostDemandTriggerSettings setSupplierAuthorization submitPurchaseOrder submitPurchaseReturn submitRequisition verifySupplierLicence',
   pharmacyReports:
     'acknowledgeAnomaly acknowledgePackAuthenticationFlag createPharmacovigilanceReport deleteSeasonalWindow proposeExpiryReturn recordPharmacovigilanceSubmission refreshAnomalies saveSeasonalWindow snoozeAnomaly transitionPharmacovigilanceReport updateDigestSetting updatePreferences',
   pharmacySafety:
@@ -310,7 +351,7 @@ export const SUPPORT_MAY: Readonly<Record<string, string>> = {
     'addStockCountLine addStockTransferLine completeStockTransfer createLowStockRule createStockCount createStockItem createStockLocation createStockTransfer deleteLowStockRule postSaleReversal postStockCount postWastage setStockLocationActive submitStockCount updateLowStockRule',
   restaurantJobs: 'requeueDeadJob',
   restaurantLoyalty: 'adjust configure enrollAccount redeem',
-  restaurantMenuImport: 'commit discard reviewLine upload',
+  restaurantMenuImport: 'commit discard reviewLine',
   restaurantMenus:
     'activatePriceListVersion addAvailabilityWindow addPriceEntry clearItemOverride createItem createMenu createPriceList createPriceListVersion createPublication createSection deleteItem deleteMenu deleteSection publishPublication removeAvailabilityException removeAvailabilityWindow removePriceEntry retirePublication setAvailabilityException setItemOverride setPublicationChannels supersedePriceListVersion updateItem updateMenu updatePriceEntry updateSection',
   restaurantNotifications: 'markAllRead markRead retryWebhook testWebhook updateMatrix',
@@ -342,8 +383,6 @@ export const SUPPORT_MAY: Readonly<Record<string, string>> = {
 export const SUPPORT_MAY_NOTES: Readonly<Record<string, string>> = {
   'pharmacySales.counterUploadReceiptLogo':
     'Ordinary receipt branding setup, audited with the support operator’s identity.',
-  'invitations.accept':
-    'Public. Needs the one-time invitation link from the invited person\u2019s mailbox, which a support session cannot read; inviting is refused too.',
   'team.markNotificationRead':
     'An ordinary notice. The "support access started" notice is refused in the resolver for a support session.',
   'team.markAllNotificationsRead':

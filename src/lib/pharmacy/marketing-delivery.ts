@@ -6,6 +6,7 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { lockCustomerConsent } from './consent-writer';
 import { whatsappMarketingPause } from './whatsapp/account-quality';
 import {
+  lintMarketingBody,
   marketingConsent,
   requireCaptureWindow,
   reviewMarketingCampaign,
@@ -74,7 +75,7 @@ export const dueSandboxInput = z
 export async function dispatchDueSandboxCampaigns(
   transaction: MarketingTransaction,
   raw: z.input<typeof dueSandboxInput>,
-  now = new Date()
+  fixedNow?: Date
 ) {
   const input = dueSandboxInput.parse(raw);
   const due = await transaction((db, scope) =>
@@ -85,7 +86,7 @@ export async function dispatchDueSandboxCampaigns(
         id: { in: input.campaignIds },
         status: 'CAPTURED',
         ownerApprovedAt: { not: null },
-        scheduledAt: { lte: now },
+        scheduledAt: { lte: fixedNow ?? new Date() },
       },
       select: { id: true },
       orderBy: [{ scheduledAt: 'asc' }, { id: 'asc' }],
@@ -112,7 +113,7 @@ export async function dispatchDueSandboxCampaigns(
           outcome: input.outcome,
           retry: false,
         },
-        now
+        fixedNow
       ),
     });
   }
@@ -127,7 +128,7 @@ export async function reserveSandboxAttempt(
   scope: MarketingScope,
   captureId: string,
   input: z.infer<typeof sandboxDispatchInput>,
-  now: Date
+  fixedNow?: Date
 ) {
   await db.$queryRaw(Prisma.sql`SELECT id FROM pharmacy_campaign_captures
     WHERE "organizationId" = ${scope.organizationId} AND "branchId" = ${scope.branchId}
@@ -148,7 +149,7 @@ export async function reserveSandboxAttempt(
     orderBy: { attemptNumber: 'desc' },
   });
   const replay = prior.find((a) => a.requestKey === input.requestKey);
-  if (replay) return { attempt: replay, execute: false };
+  if (replay) return { attempt: replay, execute: false as const };
   if (
     prior.length &&
     (!input.retry ||
@@ -157,21 +158,28 @@ export async function reserveSandboxAttempt(
         a.events.some((e) => ['PROVIDER_ACCEPTED', 'DELIVERED', 'UNKNOWN'].includes(e.state))
       ))
   )
-    return { attempt: prior[0], execute: false };
+    return { attempt: prior[0], execute: false as const };
   if (!prior.length && input.retry)
     throw new MarketingWorkflowError('Only a confirmed rejection can be retried.');
   await lockCustomerConsent(db, scope.organizationId, capture.customerId);
   const { campaign, frequencyCap } = await reviewMarketingCampaign(db, scope, capture.campaignId);
   if (campaign.status !== 'CAPTURED')
     throw new MarketingWorkflowError('Capture the approved campaign first.');
-  let reason: string | null = await marketingConsent(db, scope, capture.customerId, now);
   const policy = await readMarketingSendPolicy(db, scope.organizationId);
-  try {
-    requireCaptureWindow(campaign, scope, now, policy);
-  } catch (error) {
-    if (!(error instanceof MarketingWorkflowError)) throw error;
-    reason = 'WINDOW_CLOSED';
-  }
+  const windowClosed = (at: Date) => {
+    try {
+      requireCaptureWindow(campaign, scope, at, policy);
+      return false;
+    } catch (error) {
+      if (!(error instanceof MarketingWorkflowError)) throw error;
+      return true;
+    }
+  };
+  // A dispatch can cross a quiet-hours boundary waiting for earlier recipients
+  // or for the capture and consent locks. Only an explicit fixture date is fixed.
+  const now = fixedNow ?? new Date();
+  let reason: string | null = await marketingConsent(db, scope, capture.customerId, now);
+  if (windowClosed(now)) reason = 'WINDOW_CLOSED';
   // Current capture consumes one place; count other captures across campaigns/branches.
   const others = await db.pharmacyCampaignCapture.count({
     where: {
@@ -220,7 +228,7 @@ export async function reserveSandboxAttempt(
         occurredAt: now,
       },
     });
-  return { attempt, execute: !reason };
+  return { attempt, execute: !reason, windowClosed };
 }
 
 /** Pure deterministic adapter: no provider config, phone, template payload, network or environment. */
@@ -237,12 +245,12 @@ export function sandboxAdapter(attemptId: string, outcome: string) {
 export async function dispatchSandboxCampaign(
   transaction: MarketingTransaction,
   raw: z.input<typeof sandboxDispatchInput>,
-  now = new Date()
+  fixedNow?: Date
 ) {
   const input = sandboxDispatchInput.parse(raw);
   const captures = await transaction(async (db, scope) => {
     // DEV-22: a WhatsApp account block or quality flag pauses every marketing send.
-    const pause = await whatsappMarketingPause(db, scope.organizationId, now);
+    const pause = await whatsappMarketingPause(db, scope.organizationId, fixedNow ?? new Date());
     if (pause.paused)
       throw new MarketingWorkflowError(
         `Marketing sends are paused: WhatsApp reported ${pause.reason}. Review or appeal the account first.`
@@ -258,19 +266,34 @@ export async function dispatchSandboxCampaign(
       take: 501,
     });
     if (rows.length > 500) throw new MarketingWorkflowError('Sandbox audience exceeds the limit.');
+    // Capture may predate a catalogue update. Check the immutable copy once
+    // per dispatch (including retries), before reserving any recipient attempt.
+    if (rows.length) {
+      const { template } = await reviewMarketingCampaign(db, scope, input.campaignId);
+      await lintMarketingBody(db, template.body, 'MARKETING_CAMPAIGN', input.campaignId);
+    }
     return rows;
   });
   for (const capture of captures) {
     const reservation = await transaction((db, scope) =>
-      reserveSandboxAttempt(db, scope, capture.id, input, now)
+      reserveSandboxAttempt(db, scope, capture.id, input, fixedNow)
     );
     if (!reservation.execute) continue;
     const { attempt } = reservation;
-    let outcome: ReturnType<typeof sandboxAdapter>;
-    try {
-      outcome = sandboxAdapter(attempt.id, attempt.sandboxOutcome!);
-    } catch {
-      outcome = { state: 'UNKNOWN', reason: 'ADAPTER_FAULT', messageId: null };
+    // The reservation must commit before the adapter runs. Check the clock
+    // again after that wait, recording suppression against the same attempt.
+    const now = fixedNow ?? new Date();
+    let outcome:
+      | ReturnType<typeof sandboxAdapter>
+      | { state: 'SUPPRESSED'; reason: 'WINDOW_CLOSED'; messageId: null };
+    if (reservation.windowClosed(now)) {
+      outcome = { state: 'SUPPRESSED', reason: 'WINDOW_CLOSED', messageId: null };
+    } else {
+      try {
+        outcome = sandboxAdapter(attempt.id, attempt.sandboxOutcome!);
+      } catch {
+        outcome = { state: 'UNKNOWN', reason: 'ADAPTER_FAULT', messageId: null };
+      }
     }
     // A persistence failure propagates. NEVER rewrite acceptance as rejection or invoke adapter again.
     await transaction(async (db, scope) => {

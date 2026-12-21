@@ -17,7 +17,9 @@ import {
 } from '@/server/routers/pharmacy-inventory';
 import { createTRPCContext } from '@/server/trpc';
 
-export const metadata: Metadata = { title: 'Shelf and price labels' };
+export const metadata: Metadata = { title: 'Print labels' };
+
+const formRowClass = 'grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-end gap-2';
 
 const inputClass =
   'mt-1 min-h-11 w-full rounded-[var(--radius-sm)] border border-border-default bg-surface-raised px-3 text-sm text-text-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
@@ -64,8 +66,8 @@ export default async function PharmacyShelfLabelsPage({
   const header = (
     <PageHeader
       eyebrow="Pharmacy operations · Inventory"
-      heading="Shelf and price labels"
-      description="Print stickers for legacy packs and loose strips: name, strength, MRP per pack and strip, expiry, and a lot code the counter scans."
+      heading="Print labels"
+      description="Print shelf and price stickers for medicine packs and loose strips."
     />
   );
   if (!ctx?.session?.user || !moduleEnabled || !permitted) {
@@ -102,7 +104,7 @@ export default async function PharmacyShelfLabelsPage({
         ) : (
           <SectionCard title="Create an active branch first">
             <p className="text-sm text-text-muted">
-              Shelf labels are branch-scoped. Finish pharmacy onboarding to create a branch.
+              You need a branch to print shelf labels. Finish pharmacy setup to add one.
             </p>
           </SectionCard>
         )}
@@ -143,12 +145,12 @@ export default async function PharmacyShelfLabelsPage({
   return (
     <div className="min-w-0 space-y-6">
       {header}
-      <SectionCard eyebrow="Branch-scoped" title="Choose what to label">
+      <SectionCard title="Choose what to label">
         <div className="grid gap-5 lg:grid-cols-2">
-          <form className="flex flex-wrap items-end gap-3" method="get">
+          <form className={formRowClass} method="get">
             <input name="branch" type="hidden" value={branch.id} />
-            <label className="min-w-64 flex-1 text-sm text-text-body">
-              Posted goods receipt
+            <label className="min-w-0 text-sm text-text-body">
+              Delivery receipt
               <StudioSelect
                 className={inputClass}
                 defaultValue={query.receipt ?? ''}
@@ -157,7 +159,7 @@ export default async function PharmacyShelfLabelsPage({
                 required
               >
                 <option value="" disabled>
-                  {receipts.length === 0 ? 'No posted receipt in this branch' : 'Select a receipt'}
+                  {receipts.length === 0 ? 'No receipts yet' : 'Select a receipt'}
                 </option>
                 {receipts.map((receipt) => (
                   <option key={receipt.id} value={receipt.id}>
@@ -167,20 +169,20 @@ export default async function PharmacyShelfLabelsPage({
               </StudioSelect>
             </label>
             <Button disabled={receipts.length === 0} size="touch" type="submit" variant="secondary">
-              Load receipt
+              Show labels
             </Button>
           </form>
-          <form className="flex flex-wrap items-end gap-3" method="get">
+          <form className={formRowClass} method="get">
             <input name="branch" type="hidden" value={branch.id} />
-            <label className="min-w-64 flex-1 text-sm text-text-body">
-              Search medicines
+            <label className="min-w-0 text-sm text-text-body">
+              Medicine
               <input
                 className={inputClass}
                 defaultValue={searchText}
                 maxLength={120}
                 minLength={2}
                 name="q"
-                placeholder="Name, brand, salt or barcode"
+                placeholder="Name or barcode"
                 required
                 type="search"
               />
@@ -190,9 +192,9 @@ export default async function PharmacyShelfLabelsPage({
             </Button>
           </form>
         </div>
-        <div className="mt-4 flex flex-wrap items-end gap-3 border-t border-border-subtle pt-4">
-          <form className="flex flex-wrap items-end gap-3" method="get">
-            <label className="min-w-64 text-sm text-text-body">
+        <div className="mt-4 grid gap-2 border-t border-border-subtle pt-4 sm:flex sm:items-end">
+          <form className={`${formRowClass} sm:w-full sm:max-w-sm`} method="get">
+            <label className="min-w-0 text-sm text-text-body">
               Branch
               <StudioSelect className={inputClass} defaultValue={branch.id} name="branch">
                 {workingBranches.map((item) => (
@@ -203,11 +205,15 @@ export default async function PharmacyShelfLabelsPage({
               </StudioSelect>
             </label>
             <Button size="touch" type="submit" variant="ghost">
-              Switch branch
+              Switch
             </Button>
           </form>
           <Link
-            className={buttonVariants({ variant: 'ghost', size: 'touch' })}
+            className={buttonVariants({
+              variant: 'ghost',
+              size: 'touch',
+              className: 'justify-self-start',
+            })}
             href={`/pharmacy/inventory?branch=${encodeURIComponent(branch.id)}`}
           >
             Back to inventory
@@ -227,8 +233,8 @@ export default async function PharmacyShelfLabelsPage({
       ) : (
         <SectionCard title="Nothing selected yet">
           <p className="rounded-[var(--radius-sm)] bg-surface-sunken p-5 text-sm text-text-muted">
-            Load a posted goods receipt to print one label per received pack, or search for the
-            medicines on a shelf.
+            Choose a delivery receipt to print one label per pack received, or search for a
+            medicine.
           </p>
         </SectionCard>
       )}

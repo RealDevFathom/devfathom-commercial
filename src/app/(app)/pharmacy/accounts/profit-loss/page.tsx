@@ -1,3 +1,4 @@
+import { operationalReportsHref } from '@/lib/pharmacy/operational-reports-href';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import type { Metadata } from 'next';
 import Link from 'next/link';
@@ -6,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
+import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
 import { pharmacyFinanceRouter } from '@/server/routers/pharmacy-finance';
 import { pharmacyReportsRouter } from '@/server/routers/pharmacy-reports';
 import { createTRPCContext } from '@/server/trpc';
@@ -43,7 +45,15 @@ export default async function ProfitAndLossPage({
   try {
     const ctx = await createTRPCContext();
     timeZone = ctx.organization?.timezone ?? 'UTC';
-    branches = (await pharmacyReportsRouter.createCaller(ctx).branches()).branches;
+    // The router refuses a missing session first. Then only the branches this person reaches:
+    // the picker and the default branch never offer another one.
+    const listed = (await pharmacyReportsRouter.createCaller(ctx).branches()).branches;
+    if (!ctx.session?.user?.id) throw new TRPCError({ code: 'UNAUTHORIZED' });
+    const reaches = await reachedBranchFilter(ctx.db, {
+      organizationId: ctx.entitlements.organizationId,
+      actorId: ctx.session.user.id,
+    });
+    branches = listed.filter((branch) => reaches(branch.id));
     if ([query.branch, query.from, query.to].some(Array.isArray)) {
       throw new TRPCError({ code: 'BAD_REQUEST' });
     }
@@ -85,7 +95,7 @@ export default async function ProfitAndLossPage({
       />
       <Link
         className="text-sm underline focus-visible:outline-2 focus-visible:outline-ring"
-        href="/pharmacy/reports"
+        href={operationalReportsHref(query)}
       >
         Back to reports
       </Link>
@@ -123,6 +133,7 @@ export default async function ProfitAndLossPage({
             Read profit and loss
           </Button>
         </form>
+        <p className="mt-3 text-sm text-text-muted">Up to 92 days.</p>
       </SectionCard>
       {error && (
         <SectionCard title="Report unavailable">

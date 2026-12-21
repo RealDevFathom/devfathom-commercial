@@ -292,7 +292,24 @@ const RECEIPT_LINE = {
   stockLocationId: 'loc_a',
 };
 
+const transferPlan = {
+  fromBranchId: 'branch_a',
+  toBranchId: 'branch_b',
+  destinationStockLocationId: 'loc_b',
+  medicineId: 'med_a',
+  windowDays: 14,
+  policy: {
+    shortageCoverDays: 3,
+    targetCoverDays: 7,
+    surplusReserveDays: 10,
+    minimumShelfLifeDays: 2,
+  },
+};
+
 const CALLS = {
+  suggestCentralTransfer: (c: Caller) => c.suggestCentralTransfer(transferPlan),
+  draftCentralTransfer: (c: Caller) =>
+    c.draftCentralTransfer({ ...transferPlan, fingerprint: 'a'.repeat(64) }),
   provisionMyPurchasePin: (c: Caller) =>
     c.provisionMyPurchasePin({ pin: '4821', currentPassword: 'current password' }),
   createSupplier: (c: Caller) => c.createSupplier({ name: 'Karachi Distributors' }),
@@ -564,6 +581,8 @@ const EXPECTED_CAPABILITIES: Record<ProcedureName, string[]> = {
   centralDemand: PROCUREMENT,
   reorderDrafts: PROCUREMENT,
   createCentralPurchaseOrder: PROCUREMENT,
+  suggestCentralTransfer: PROCUREMENT,
+  draftCentralTransfer: PROCUREMENT,
   allocateCentralReceipt: PROCUREMENT,
   lostDemandAdvice: PROCUREMENT,
   lostDemandTriggerSettings: PROCUREMENT,
@@ -607,6 +626,8 @@ const BRANCH_SCOPED: ProcedureName[] = [
   'reorderDrafts',
   // DEV-936: receiving and destination branches of central purchasing.
   'createCentralPurchaseOrder',
+  'draftCentralTransfer',
+  'suggestCentralTransfer',
   'allocateCentralReceipt',
 ];
 const ORDER_SCOPED: ProcedureName[] = [
@@ -1095,8 +1116,8 @@ describe('approving and sending a purchase order needs the approver capability',
     assignments({ manager_a: ['branch_b'] });
     m('pharmacyPurchaseOrder').findFirst.mockResolvedValue(order({ createdByUserId: 'buyer' }));
     await expect(CALLS.approvePurchaseOrder(caller('manager_a'))).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: OUTSIDE_BRANCH,
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expect(m('pharmacyPurchaseOrder').update).not.toHaveBeenCalled();
     expect(m('pharmacyPurchaseOrderApproval').create).not.toHaveBeenCalled();
@@ -1114,8 +1135,8 @@ describe('approving and sending a purchase order needs the approver capability',
       })
     );
     await expect(CALLS.approvePurchaseOrder(caller('manager_a'))).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: OUTSIDE_BRANCH,
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
   });
 });
@@ -1258,8 +1279,8 @@ describe('a procurement member acts only at branches they are assigned to', () =
     const approving = name === 'approvePurchaseOrder' || name === 'sendPurchaseOrder';
     const who = approving ? 'manager_a' : 'buyer';
     await expect(CALLS[name](caller(who))).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: OUTSIDE_BRANCH,
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expect(m('pharmacyPurchaseOrder').update).not.toHaveBeenCalled();
   });
@@ -1310,8 +1331,8 @@ describe("Goods-in against an organization-wide order checks its requisition's b
     );
     m('pharmacyRequisition').findFirst.mockResolvedValue({ branchId: 'branch_b' });
     await expect(receiveAgainstOrder(caller('buyer'))).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: OUTSIDE_BRANCH,
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expect(m('pharmacyGoodsReceipt').create).not.toHaveBeenCalled();
   });
@@ -1334,8 +1355,8 @@ describe("Goods-in against an organization-wide order checks its requisition's b
       purchaseOrder: { branchId: null, requisition: { branchId: 'branch_b' } },
     });
     await expect(CALLS.postGoodsReceipt(caller('buyer'))).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: OUTSIDE_BRANCH,
+      code: 'NOT_FOUND',
+      message: 'NOT_FOUND',
     });
     expect(db.$transaction).not.toHaveBeenCalled();
     // One receipt read, scoped to the tenant and the posting branch; the order

@@ -80,6 +80,7 @@ describe('isolation', () => {
     expect(isDemoProcedureBlocked(path, 'mutation')).toBe(true);
   });
   it.each([
+    'organizationAdmin.scheduleScimRetirement',
     'restaurantStaff.create',
     'restaurantDevices.revoke',
     'restaurantNotifications.configureWebhook',

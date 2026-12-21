@@ -4,6 +4,8 @@ import type {
   AskFathomUnavailableReason,
 } from '@/lib/ai/ask-fathom-settings';
 
+export const DEMO_WORKSPACE_MESSAGE = 'Ask Fathom is not available in demo workspaces.';
+
 type AssistantState = {
   organizationId: string | null;
   askFathomEnabled: boolean | null;
@@ -46,6 +48,9 @@ export function assistantAvailabilityMessage(
   const confirmed = Boolean(organizationId && state.organizationId === organizationId);
   if (confirmed && state.askFathomEnabled === false) {
     return 'Ask Fathom chat is off for this organization.';
+  }
+  if (confirmed && state.unavailableReason === 'DEMO_WORKSPACE') {
+    return DEMO_WORKSPACE_MESSAGE;
   }
   if (confirmed && state.unavailableReason === 'AI_NOT_CONFIGURED') {
     return "Ask Fathom isn't set up yet, contact support.";

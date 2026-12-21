@@ -2,7 +2,9 @@
 
 import { useId, useState, useTransition, type ReactNode } from 'react';
 import Link from 'next/link';
+import { browserUuid } from '@/lib/browser-uuid';
 import { Button } from '@/components/ui/button';
+import type { OwnApprovalKind } from '@/lib/approval-secret-input';
 import { marketingAction } from './actions';
 
 export function MarketingActionForm({
@@ -13,6 +15,7 @@ export function MarketingActionForm({
   children,
   disabled = false,
   timeZone,
+  approvalKind,
 }: {
   branchId: string;
   operation: string;
@@ -20,6 +23,7 @@ export function MarketingActionForm({
   label: string;
   children?: ReactNode;
   disabled?: boolean;
+  approvalKind?: OwnApprovalKind;
   /** Workspace zone the form's calendar days and local times are entered in. */
   timeZone?: string;
 }) {
@@ -39,6 +43,9 @@ export function MarketingActionForm({
         if (pending || disabled) return;
         setResult(null);
         const data = new FormData(event.currentTarget);
+        // One identity for this submission and its transport retries only.
+        if (['template', 'draft', 'basket-generate', 'growth-generate'].includes(operation))
+          data.set('requestId', browserUuid());
         startTransition(async () => {
           let next: Awaited<ReturnType<typeof marketingAction>>;
           try {
@@ -91,7 +98,17 @@ export function MarketingActionForm({
           role={result.error ? 'alert' : 'status'}
           className={`whitespace-pre-wrap break-words text-sm ${result.error ? 'text-destructive' : 'text-text-body'}`}
         >
-          {result.message}
+          {approvalKind === 'CODE'
+            ? result.message
+                .replace(
+                  'The approver PIN is 4 to 8 digits.',
+                  'Enter a six-digit authenticator code.'
+                )
+                .replace('with their PIN.', 'with their authenticator code.')
+                .replace('Enter your current owner PIN.', 'Enter your current authenticator code.')
+                .replace('Repeated failures lock the PIN', 'Repeated failures lock approval')
+                .replace('with PIN audit', 'with audit')
+            : result.message}
         </p>
       )}
     </form>

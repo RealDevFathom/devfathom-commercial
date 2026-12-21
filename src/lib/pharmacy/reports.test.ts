@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { Prisma } from '@/generated/prisma/client';
 import {
   PHARMACY_METRIC_CONTRACT,
   pharmacyReportCatalog,
+  moneyCountsFromRow,
   readPharmacyOwnerCommandCentre,
   validatePharmacyReportFilters,
 } from './reports';
@@ -18,12 +20,25 @@ describe('PH-RPT metric contract', () => {
     }
   });
 
+  it('opens operational sales details and the visual gross profit report', () => {
+    const link = (key: string) =>
+      PHARMACY_METRIC_CONTRACT.find((metric) => metric.key === key)?.drillThrough;
+    expect(link('salesMinor')).toBe('/pharmacy/reports/operations?section=sales');
+    expect(link('marginMinor')).toBe('/pharmacy/reports?section=profit');
+  });
+
   it.each([30, 60, 90, 180])(
     'drills expiry value within %i days into the expiry board filtered to that window',
     (days) => {
       const metric = PHARMACY_METRIC_CONTRACT.find(
         (item) => item.key === `expiryValueMinor${days}`
       );
+      expect(metric?.definition).toContain(
+        `active batches that expire in less than ${days} days from now`
+      );
+      expect(metric?.definition).toContain('excludes expired stock');
+      expect(metric?.definition).toContain('available units on hand by the recorded unit cost');
+      expect(metric?.definition).not.toMatch(/\b(?:AVAILABLE|ACTIVE|disposition)\b/);
       expect(metric?.drillThrough).toBe(`/pharmacy/inventory/expiry?within=${days}`);
     }
   );
@@ -102,7 +117,7 @@ describe('PH-RPT metric contract', () => {
             { effectiveTo: { gt: new Date('2026-10-29T12:00:00.000Z') } },
           ],
           qualifiedPersonValidFrom: { lte: new Date('2026-10-29T12:00:00.000Z') },
-          qualifiedPersonValidTo: { gt: new Date('2026-10-29T12:00:00.000Z') },
+          qualifiedPersonValidTo: { gte: new Date('2026-10-29T00:00:00.000Z') },
         },
       });
     } finally {
@@ -230,6 +245,28 @@ describe('PH-RPT aggregate corrections', () => {
     expect(safetyQuery.values).toEqual([]);
   });
 
+  it('counts pharmacist reviews with the same pending rule as the dashboard tile (DEV-1071)', async () => {
+    const queryRaw = vi.fn().mockResolvedValue([]);
+    const count = vi.fn().mockResolvedValue(0);
+    await readPharmacyOwnerCommandCentre(
+      {
+        $queryRaw: queryRaw,
+        pharmacyRecallNotice: { count },
+        pharmacySupplierClaim: { count },
+        pharmacyReceivingException: { count },
+        branchRegulatoryProfile: { count },
+      } as never,
+      { branchIds: ['branch_1'], from: '2026-09-04', to: '2026-09-04' }
+    );
+    const safetyQuery = queryRaw.mock.calls
+      .map(([query]) => (query as { strings: readonly string[] }).strings.join('?'))
+      .find((text) => text.includes('pharmacy_pharmacist_review_items'));
+    // Refused or overridden reviews on removed or finished bills are not pending; the same
+    // function decides the dashboard approvals tile (clinicalReviewScope).
+    expect(safetyQuery).toContain('pharmacy_rx_review_pending(i."organizationId", i."id")');
+    expect(safetyQuery).not.toContain(`d."kind"='SIGN'`);
+  });
+
   async function captureQueries() {
     const queryRaw = vi.fn().mockResolvedValue([]);
     const count = vi.fn().mockResolvedValue(0);
@@ -329,6 +366,117 @@ describe('PH-RPT aggregate corrections', () => {
     expect(metrics.recommendedOrders).toBe(0);
   });
 
+  it('reads a 3,000,000,000 paisa total as a plain number, not a 32-bit overflow', async () => {
+    expect(
+      moneyCountsFromRow({
+        salesMinor: BigInt(3_000_000_000),
+        marginMinor: '1200000000',
+        cashMinor: BigInt(3_000_000_000),
+        refundsMinor: BigInt(0),
+        cashVarianceMinor: null,
+      })
+    ).toEqual({
+      salesMinor: 3_000_000_000,
+      marginMinor: 1_200_000_000,
+      cashMinor: 3_000_000_000,
+      refundsMinor: 0,
+      cashVarianceMinor: null,
+    });
+    expect(() =>
+      moneyCountsFromRow({
+        salesMinor: BigInt('1152921504606846976'),
+        marginMinor: null,
+        cashMinor: null,
+        refundsMinor: null,
+        cashVarianceMinor: null,
+      })
+    ).toThrow(/too large/);
+    // The command centre sums in bigint, so nothing above 21,474,836.47 PKR is cut off.
+    const queryRaw = vi.fn().mockImplementation(async (query: { strings: readonly string[] }) => {
+      const sql = query.strings.join('?');
+      if (sql.includes('AS "salesMinor"'))
+        return [
+          {
+            salesMinor: BigInt(3_000_000_000),
+            marginMinor: null,
+            cashMinor: BigInt(3_000_000_000),
+            refundsMinor: BigInt(0),
+            cashVarianceMinor: null,
+          },
+        ];
+      if (sql.includes('AS "evaluatedBranches"')) return [{ evaluatedBranches: 1 }];
+      return [];
+    });
+    const result = await readPharmacyOwnerCommandCentre(
+      {
+        $queryRaw: queryRaw,
+        pharmacyRecallNotice: { count: vi.fn().mockResolvedValue(0) },
+        pharmacySupplierClaim: { count: vi.fn().mockResolvedValue(0) },
+        pharmacyReceivingException: { count: vi.fn().mockResolvedValue(0) },
+        branchRegulatoryProfile: { count: vi.fn().mockResolvedValue(0) },
+      } as never,
+      { branchIds: ['branch_1'], from: '2026-09-04', to: '2026-09-04' }
+    );
+    expect(result.metrics.salesMinor).toBe(3_000_000_000);
+    expect(result.metrics.cashMinor).toBe(3_000_000_000);
+    const moneySql = queryRaw.mock.calls
+      .map(([q]) => (q as { strings: readonly string[] }).strings.join('?'))
+      .find((sql) => sql.includes('AS "salesMinor"'))!;
+    expect(moneySql).not.toMatch(/::int AS "(cash|refunds|cashVariance|sales|margin)Minor"/);
+    expect(moneySql).toContain('::bigint AS "cashMinor"');
+  });
+
+  it('skips a reopened close when it works out the cash shortage', async () => {
+    const queryRaw = vi.fn().mockResolvedValue([]);
+    await readPharmacyOwnerCommandCentre(
+      {
+        $queryRaw: queryRaw,
+        pharmacyRecallNotice: { count: vi.fn().mockResolvedValue(0) },
+        pharmacySupplierClaim: { count: vi.fn().mockResolvedValue(0) },
+        pharmacyReceivingException: { count: vi.fn().mockResolvedValue(0) },
+        branchRegulatoryProfile: { count: vi.fn().mockResolvedValue(0) },
+      } as never,
+      { branchIds: ['branch_1'], from: '2026-09-04', to: '2026-09-04' }
+    );
+    const moneySql = queryRaw.mock.calls
+      .map(([q]) => (q as { strings: readonly string[] }).strings.join('?'))
+      .find((sql) => sql.includes('"cashVarianceMinor"'))!;
+    expect(moneySql).toContain('"pharmacy_day_reopens" reopen');
+  });
+
+  it('on the dashboard names the branches not calculated yet and still shows the known count', async () => {
+    const queryRaw = vi.fn().mockImplementation(async (query: unknown) => {
+      const strings = Array.isArray(query) ? query : (query as { strings: string[] }).strings;
+      const sql = strings.join('?');
+      if (sql.includes('AS events')) return [{ events: 0 }];
+      if (sql.includes('AS "evaluatedBranches"'))
+        return [{ evaluatedBranches: 1, ids: ['gulberg'] }];
+      if (sql.includes('FROM "pharmacy_stock_signals" s'))
+        return [{ branchId: 'gulberg', open: 286, recommended: 12 }];
+      return [];
+    });
+    const result = await readPharmacyOwnerCommandCentre(
+      {
+        $queryRaw: queryRaw,
+        pharmacyRecallNotice: { count: vi.fn().mockResolvedValue(0) },
+        pharmacySupplierClaim: { count: vi.fn().mockResolvedValue(0) },
+        pharmacyReceivingException: { count: vi.fn().mockResolvedValue(0) },
+        branchRegulatoryProfile: { count: vi.fn().mockResolvedValue(0) },
+      } as never,
+      { branchIds: ['gulberg', 'johar'], from: '2026-09-04', to: '2026-09-04' },
+      new Date('2026-09-04T10:00:00Z')
+    );
+    expect(result.metrics.openStockSignals).toBe(286);
+    expect(result.metrics.recommendedOrders).toBe(12);
+    expect(result).toMatchObject({
+      reorderByBranch: [
+        { branchId: 'gulberg', count: 286 },
+        { branchId: 'johar', count: null },
+      ],
+      signalsNotCalculatedBranchIds: ['johar'],
+    });
+  });
+
   it.each([30, 60, 90, 180])(
     'limits the %i-day valuation to available active future-expiry stock',
     async (days) => {
@@ -337,11 +485,11 @@ describe('PH-RPT aggregate corrections', () => {
         sql.includes('FROM "pharmacy_stock_balances" bal')
       )!;
       expect(sql).toContain(
-        `CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE' AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+interval '${days} days' THEN bal."onHandUnits"*lot."unitCostMinor" ELSE 0 END),0)::int AS "d${days}"`
+        `CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE' AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+interval '${days} days' THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d${days}"`
       );
       // Eligibility belongs inside each valuation CASE so quarantine remains counted.
       expect(sql).toContain(
-        `CASE WHEN bal."disposition"='QUARANTINE' OR b."state"='QUARANTINED' THEN bal."onHandUnits" ELSE 0 END`
+        `CASE WHEN bal."disposition"='QUARANTINE' OR b."state"='QUARANTINED' THEN bal."onHandUnits"::bigint ELSE 0 END`
       );
       expect(sql).toContain('bal."branchId" IN (?,?) AND bal."onHandUnits">0');
       expect(sql).toContain(
@@ -555,11 +703,21 @@ describe('DEV-256 supplier, ingredient and batch report filters', () => {
 
 describe('pharmacist coverage count on a profile start day (DEV-298)', () => {
   it.each([
-    ['00:30 PKT on the start day', '2026-10-20T19:30:00.000Z', '2026-10-21T00:00:00.000Z'],
-    ['23:59 PKT the day before', '2026-10-20T18:59:00.000Z', '2026-10-20T18:59:00.000Z'],
+    [
+      '00:30 PKT on the start day',
+      '2026-10-20T19:30:00.000Z',
+      '2026-10-21T00:00:00.000Z',
+      '2026-10-21',
+    ],
+    [
+      '23:59 PKT the day before',
+      '2026-10-20T18:59:00.000Z',
+      '2026-10-20T18:59:00.000Z',
+      '2026-10-20',
+    ],
   ])(
-    'starts profile and coverage on the workspace day at %s; expiry stays at the instant',
-    async (_label, now, asOf) => {
+    'starts profile and coverage on the workspace day at %s, with an inclusive business end date',
+    async (_label, now, asOf, businessDay) => {
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(new Date(now));
       try {
@@ -588,11 +746,69 @@ describe('pharmacist coverage count on a profile start day (DEV-298)', () => {
           effectiveFrom: { lte: new Date(asOf) },
           OR: [{ effectiveTo: null }, { effectiveTo: { gt: new Date(asOf) } }],
           qualifiedPersonValidFrom: { lte: new Date(asOf) },
-          qualifiedPersonValidTo: { gt: new Date(now) },
+          qualifiedPersonValidTo: { gte: new Date(`${businessDay}T00:00:00.000Z`) },
         });
       } finally {
         vi.useRealTimers();
       }
     }
   );
+});
+
+describe('pharmacist coverage on the last business day (Q1b)', () => {
+  it.each([
+    ['04:59', '2026-10-21T23:59:00.000Z', '2026-10-21', 1],
+    ['05:00', '2026-10-22T00:00:00.000Z', '2026-10-22', 0],
+  ])('uses each branch clock at %s PKT', async (_label, at, businessDay, expected) => {
+    const validTo = new Date('2026-10-21T00:00:00.000Z');
+    const count = vi.fn((input: { where: Prisma.BranchRegulatoryProfileWhereInput }) => {
+      const where = input.where;
+      const windows = where.AND && Array.isArray(where.AND) ? where.AND[0].OR! : [where];
+      return Promise.resolve(
+        windows.filter((window) => {
+          const expiry = window.qualifiedPersonValidTo;
+          return (
+            expiry &&
+            typeof expiry === 'object' &&
+            'gte' in expiry &&
+            expiry.gte instanceof Date &&
+            validTo >= expiry.gte
+          );
+        }).length
+      );
+    });
+    const result = await readPharmacyOwnerCommandCentre(
+      {
+        $queryRaw: vi.fn(async (query: unknown) => (Array.isArray(query) ? [{ events: 0 }] : [])),
+        pharmacyRecallNotice: { count: vi.fn().mockResolvedValue(0) },
+        pharmacySupplierClaim: { count: vi.fn().mockResolvedValue(0) },
+        pharmacyReceivingException: { count: vi.fn().mockResolvedValue(0) },
+        branchRegulatoryProfile: { count },
+      } as never,
+      {
+        branchIds: ['late', 'midnight'],
+        from: '2026-10-21',
+        to: '2026-10-22',
+        timeZone: 'Asia/Karachi',
+        dayEnds: { late: [{ from: '2026-10-01', hour: 5 }] },
+      },
+      new Date(at)
+    );
+    const where = count.mock.lastCall![0].where;
+    const midnightCutoff = { gte: new Date('2026-10-22T00:00:00.000Z') };
+    if (businessDay === '2026-10-21') {
+      expect(where.AND).toEqual([
+        {
+          OR: [
+            { branchId: { in: ['late'] }, qualifiedPersonValidTo: { gte: validTo } },
+            { branchId: { in: ['midnight'] }, qualifiedPersonValidTo: midnightCutoff },
+          ],
+        },
+      ]);
+    } else {
+      expect(where.branchId).toEqual({ in: ['late', 'midnight'] });
+      expect(where.qualifiedPersonValidTo).toEqual(midnightCutoff);
+    }
+    expect(result.metrics.pharmacistCoverage).toBe(expected);
+  });
 });

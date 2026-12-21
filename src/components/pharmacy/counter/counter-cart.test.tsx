@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { CounterCart } from '@/lib/pharmacy/counter';
 import { counterAlertsFor } from '@/lib/pharmacy/counter-alerts';
+import { expiryInstant } from '@/lib/pharmacy/stock-ledger';
 
 import {
   CounterCartPanel,
@@ -56,19 +57,107 @@ function cart(expiries: string[]): CounterCart {
 }
 
 describe('nearExpiryDays', () => {
+  // Stored expiries are the exclusive boundary: Karachi midnight after the printed date.
+  const printed = (date: string) =>
+    expiryInstant(new Date(`${date}T00:00:00.000Z`), 'DAY').toISOString();
+  const KARACHI = 'Asia/Karachi';
+  const MIDDAY = new Date('2026-09-02T07:00:00.000Z'); // 12:00 on 2 Sep in Karachi
+
   it.each([
-    [0, 0],
-    [45, 45],
-    [89, 89],
-    [90, null],
-    [365, null],
-    [-1, null],
-  ])('%i days out → %s', (days, expected) => {
-    expect(nearExpiryDays(inDays(days), NOW)).toBe(expected);
+    ['2026-09-02', 0],
+    ['2026-09-03', 1],
+    ['2026-12-01', 90], // the server counts the 90th day too (days <= window)
+    ['2026-12-02', null],
+    ['2026-09-01', null], // printed yesterday: expired and sale-blocked
+  ])('printed %s → %s', (date, expected) => {
+    expect(nearExpiryDays(printed(date), MIDDAY, KARACHI)).toBe(expected);
+  });
+
+  it('is not near expiry from the boundary on, and has no gap before it', () => {
+    const expiry = printed('2026-09-02');
+    expect(nearExpiryDays(expiry, new Date('2026-09-02T18:59:59.999Z'), KARACHI)).toBe(0);
+    expect(nearExpiryDays(expiry, new Date('2026-09-02T19:00:00.000Z'), KARACHI)).toBeNull();
+  });
+
+  it('never differs from the counter alert for the same lot and instant', () => {
+    const now = new Date('2026-09-02T07:00:00.000Z');
+    for (const date of ['2026-09-01', '2026-09-02', '2026-12-01', '2026-12-02']) {
+      const alert = counterAlertsFor(
+        [
+          {
+            ref: 'l',
+            medicine: {
+              medicineId: 'm',
+              displayName: 'M',
+              rx: false,
+              controlled: false,
+              restricted: false,
+              highAlert: false,
+              lasa: false,
+              coldChain: false,
+            },
+            blocked: [],
+            prescription: null,
+            requestedCanonicalUnits: 1,
+            nearestSafeExpiry: new Date(printed(date)),
+            discountMinor: 0,
+          },
+        ],
+        { at: now, timeZone: KARACHI }
+      ).some((a) => a.code === 'NEAR_EXPIRY_BATCH');
+      expect(nearExpiryDays(printed(date), now, KARACHI) !== null, date).toBe(alert);
+    }
+  });
+
+  it('is never near for an expiry that was never recorded', () => {
+    expect(nearExpiryDays(null, MIDDAY, KARACHI)).toBeNull();
   });
 });
 
 describe('CounterCartPanel', () => {
+  it('uses Studio body text only for safety block remedies on the bill', () => {
+    const value = cart([]);
+    const saleLineRef = value.lines[0]!.saleLineId;
+    render(
+      <CounterCartPanel
+        cart={value}
+        state="ready"
+        onRetry={vi.fn()}
+        now={NOW}
+        alerts={[
+          {
+            key: 'pack',
+            saleLineRef,
+            severity: 'SAFETY_BLOCK',
+            code: 'PACK_MISMATCH',
+            message: 'Pack mismatch',
+            remedy: 'Scan a matching pack.',
+          },
+          {
+            key: 'advice',
+            saleLineRef,
+            severity: 'CLINICAL_ADVICE',
+            code: 'COLD_CHAIN_HANDLING',
+            message: 'Cold chain',
+            remedy: 'Keep refrigerated.',
+          },
+        ]}
+      />
+    );
+    const block = within(screen.getByRole('alert'));
+    expect(block.getByText('Scan a matching pack.')).toHaveClass('text-text-body');
+    expect(screen.getByText('Keep refrigerated.')).not.toHaveClass('text-text-body');
+  });
+
+  it('QA 07.10: a one-unit batch reads "1 unit", not "1 units"', () => {
+    const value = cart([inDays(400)]);
+    value.lines[0]!.allocations[0]!.canonicalUnits = 1;
+    render(<CounterCartPanel cart={value} state="ready" onRetry={vi.fn()} now={NOW} />);
+    const list = within(screen.getByRole('table', { name: 'Cart lines' })).getByRole('list');
+    expect(list).toHaveTextContent(/1 unit(?!s)/);
+    expect(list).not.toHaveTextContent('1 units');
+  });
+
   it('renders five table columns with the actual selling unit, quantity, price, and net amount', () => {
     const value = cart([inDays(400)]);
     value.lines[0] = {
@@ -85,25 +174,80 @@ describe('CounterCartPanel', () => {
         .getAllByRole('columnheader')
         .map((cell) => cell.textContent)
     ).toEqual(['#', 'Medicine', 'Unit × qty', 'Batch · Expiry', 'Amount']);
-    const row = within(table)
-      .getByRole('rowheader', { name: /Synthetic tablet/ })
-      .closest('tr')!;
+    const medicine = within(table).getByRole('rowheader', { name: /Synthetic tablet/ });
+    const row = medicine.closest('tr')!;
     expect(
       within(row)
         .getAllByRole('cell')
         .map((cell) => cell.textContent)
     ).toEqual(['1', '2 × strip20 units', expect.stringContaining('Batch B-0'), '47.00']);
-    expect(within(row).getByRole('rowheader')).toHaveTextContent(
-      'Tablet · strip · 20 units @ 25.00 · less 3.00'
-    );
+    expect(within(medicine).getByText('Tablet · PKR 25.00 per strip · less 3.00')).toBeVisible();
     expect(within(row).getByRole('list')).toHaveTextContent('Rack STORE-1');
     expect(screen.queryByText('Gross')).toBeNull();
     expect(screen.queryByText('Tendered')).toBeNull();
     expect(screen.queryByText('Balance')).toBeNull();
   });
 
+  it('uses the organisation currency for the sale unit price', () => {
+    render(
+      <CounterCartPanel cart={cart([])} state="ready" onRetry={vi.fn()} now={NOW} currency="AED" />
+    );
+    const medicine = within(screen.getByRole('rowheader'));
+    expect(medicine.getByText('Tablet · AED 25.00 per strip')).toBeVisible();
+  });
+
+  it.each([
+    {
+      saleUnit: 'PACK',
+      grossMinor: 5000,
+      discountMinor: 300,
+      price: 'PKR 25.00 per pack (average) · less 3.00',
+      amount: '47.00',
+    },
+    {
+      saleUnit: 'STRIP',
+      grossMinor: 5001,
+      discountMinor: 0,
+      price: 'PKR 50.01 for 2 strips',
+      amount: '50.01',
+    },
+    // The net divides evenly here, but the gross still has a paisa left over.
+    {
+      saleUnit: 'STRIP',
+      grossMinor: 5001,
+      discountMinor: 1,
+      price: 'PKR 50.01 for 2 strips · less 0.01',
+      amount: '50.00',
+    },
+  ] as const)(
+    'shows the mixed-batch price "$price" and net $amount',
+    ({ saleUnit, grossMinor, discountMinor, price, amount }) => {
+      const bill = cart([inDays(400), inDays(401)]);
+      const line = bill.lines[0]!;
+      const netMinor = grossMinor - discountMinor;
+      bill.lines[0] = {
+        ...line,
+        saleUnit,
+        quantity: 2,
+        canonicalUnits: 20,
+        allocations: line.allocations.map((lot) => ({
+          ...lot,
+          canonicalUnits: 10,
+          overridden: false,
+        })),
+        discountMinor,
+        lineTotalMinor: netMinor,
+      };
+      bill.totals = { grossMinor, discountMinor, netMinor, tenderedMinor: 0 };
+      render(<CounterCartPanel cart={bill} state="ready" onRetry={vi.fn()} now={NOW} />);
+      const medicine = within(screen.getByRole('rowheader'));
+      expect(medicine.getByText(`Tablet · ${price}`)).toBeVisible();
+      expect(screen.getByRole('cell', { name: amount })).toBeVisible();
+    }
+  );
+
   it('renders actual line-specific notes and safety remedies once, without treating expiry as FEFO', () => {
-    const value = cart([inDays(30)]);
+    const value = cart([inDays(31)]);
     const line = value.lines[0]!;
     line.rx = true;
     line.allocations[0]!.overridden = true;
@@ -115,7 +259,7 @@ describe('CounterCartPanel', () => {
           blocked: [],
           prescription: null,
           requestedCanonicalUnits: line.canonicalUnits,
-          nearestSafeExpiry: new Date(inDays(30)),
+          nearestSafeExpiry: new Date(inDays(31)),
           discountMinor: line.discountMinor,
         },
         {
@@ -133,7 +277,9 @@ describe('CounterCartPanel', () => {
     render(
       <CounterCartPanel cart={value} state="ready" onRetry={vi.fn()} alerts={alerts} now={NOW} />
     );
-    const note = screen.getByText('Synthetic tablet dispenses from a batch expiring in 30 day(s).');
+    const note = screen.getByText(
+      'Synthetic tablet dispenses from a batch expiring in 30 day(s). 30-day near-expiry alert.'
+    );
     expect(note.parentElement?.parentElement).toHaveTextContent(
       'Tell the customer the expiry before completing the sale.'
     );
@@ -167,7 +313,7 @@ describe('CounterCartPanel', () => {
   it('shows batch, expiry and a near-expiry warning only on the batch under 90 days', () => {
     render(
       <CounterCartPanel
-        cart={cart([inDays(30), inDays(400)])}
+        cart={cart([inDays(31), inDays(400)])}
         state="ready"
         onRetry={vi.fn()}
         now={NOW}
@@ -226,7 +372,7 @@ const lots: CounterLotOption[] = [
   {
     inventoryLotId: 'lot-fefo',
     batchNumber: 'SOON-1',
-    expiresAt: inDays(20),
+    expiresAt: inDays(21),
     sellableUnits: 40,
     blockedBy: null,
   },
@@ -346,7 +492,8 @@ it('DEV-705 displays a loose tablet line with its quantity and exact price', () 
   render(<CounterCartPanel cart={value} state="ready" onRetry={vi.fn()} now={NOW} />);
   expect(screen.getByText('1 × tablet')).toBeVisible();
   expect(screen.getByText('1 tablet')).toBeVisible();
-  expect(screen.getByRole('rowheader')).toHaveTextContent('Tablet · tablet · 1 tablet @ 2.50');
+  const medicine = within(screen.getByRole('rowheader'));
+  expect(medicine.getByText('Tablet · PKR 2.50 per tablet')).toBeVisible();
 });
 
 describe('DEV-977 bill states (Counter v2)', () => {
@@ -426,6 +573,20 @@ describe('DEV-977B (Counter v2, A1) quantity, unit and removal on the bill line'
     return controls;
   }
 
+  it('keeps the stepper, selected quantity and unit counts together in the quantity cell', () => {
+    renderLine(editable({ quantity: 12, canonicalUnits: 120, lineTotalMinor: 30000 }));
+    const quantity = within(screen.getAllByRole('cell')[1]!);
+    expect(quantity.getByText('12 × strip')).toBeVisible();
+    expect(quantity.getByText(/\b120 units$/)).toBeVisible();
+    expect(quantity.getByRole('button', { name: '− Synthetic tablet' })).toBeVisible();
+    expect(quantity.getByRole('button', { name: '+ Synthetic tablet' })).toBeVisible();
+    const input = quantity.getByLabelText('Quantity: Synthetic tablet');
+    expect(input).toHaveValue('12');
+    input.focus();
+    expect(input).toHaveSelection('12');
+    cleanup();
+  });
+
   it('steps the quantity up and down on the line, keeping its unit', () => {
     const controls = renderLine(editable());
     fireEvent.click(screen.getByRole('button', { name: '+ Synthetic tablet' }));
@@ -442,26 +603,62 @@ describe('DEV-977B (Counter v2, A1) quantity, unit and removal on the bill line'
     cleanup();
   });
 
-  it('takes a typed quantity on Enter, ignores a blank or zero, and removes at one with minus', () => {
+  it.each(['', '0', '-2', '1.5', '12a', '1e2', ' 12', '12345', '00001'])(
+    'rejects a malformed or oversized quantity "%s" without converting it to a sale',
+    (value) => {
+      const controls = renderLine(editable());
+      const input = screen.getByLabelText('Quantity: Synthetic tablet');
+      fireEvent.change(input, { target: { value } });
+      expect(input).toHaveValue(value);
+      fireEvent.keyDown(input, { key: 'Enter' });
+      fireEvent.blur(input);
+      expect(input).toHaveValue('2');
+      expect(input).toHaveAccessibleDescription(/Quantity unchanged/);
+      expect(screen.getByRole('alert')).toHaveTextContent('1 to 9999');
+      expect(controls.onChange).not.toHaveBeenCalled();
+      expect(controls.onRemove).not.toHaveBeenCalled();
+      cleanup();
+    }
+  );
+
+  it('keeps the recorded quantity until confirmed and never repeats Enter on blur', () => {
     const controls = renderLine(editable({ quantity: 1, canonicalUnits: 10 }));
     const input = screen.getByLabelText('Quantity: Synthetic tablet');
-    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.change(input, { target: { value: '12' } });
     fireEvent.keyDown(input, { key: 'Enter' });
-    expect(controls.onChange).not.toHaveBeenCalled();
     expect(input).toHaveValue('1');
-    fireEvent.change(input, { target: { value: '0' } });
-    fireEvent.keyDown(input, { key: 'Enter' });
-    expect(controls.onChange).not.toHaveBeenCalled();
-    expect(input).toHaveValue('1');
-    fireEvent.change(input, { target: { value: '12a' } });
-    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.blur(input);
     expect(controls.onChange).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ saleLineId: 'line-a' }),
-      expect.objectContaining({ quantity: 12 })
+      { kind: 'STRIP', packLevelId: 'pack-strip', canonicalUnitsPerSaleUnit: 10, quantity: 12 }
     );
-    // At one, minus takes the line off the bill.
+    // At one, minus still takes the line off the bill.
     fireEvent.click(screen.getByRole('button', { name: '− Synthetic tablet' }));
     expect(controls.onRemove).toHaveBeenCalledTimes(1);
+    cleanup();
+  });
+
+  it('validates on blur, clears errors on edit, and cancels an unfinished change on Escape', () => {
+    const controls = renderLine(editable());
+    const input = screen.getByLabelText('Quantity: Synthetic tablet');
+    fireEvent.change(input, { target: { value: '1.5' } });
+    fireEvent.blur(input);
+    expect(input).toHaveValue('2');
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+    fireEvent.change(input, { target: { value: '3' } });
+    expect(input).not.toHaveAttribute('aria-invalid');
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    fireEvent.blur(input);
+    expect(input).toHaveValue('2');
+    expect(controls.onChange).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: '9999' } });
+    fireEvent.blur(input);
+    expect(controls.onChange).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ saleLineId: 'line-a' }),
+      expect.objectContaining({ quantity: 9999 })
+    );
+    expect(input).toHaveValue('2');
     cleanup();
   });
 
@@ -534,6 +731,28 @@ describe('DEV-977B (Counter v2, A1) quantity, unit and removal on the bill line'
     expect(controls.onChange).not.toHaveBeenCalled();
     cleanup();
   });
+
+  it.each(['COMPLETED', 'VOID', 'HELD', 'QUOTATION'])(
+    'shows only the recorded line on a %s bill even when passed enabled controls',
+    (status) => {
+      const bill = editable({ lineTotalMinor: 5000 });
+      bill.status = status;
+      bill.totals = {
+        grossMinor: 5000,
+        discountMinor: 0,
+        netMinor: 5000,
+        tenderedMinor: status === 'COMPLETED' ? 5000 : 0,
+      };
+      renderLine(bill);
+      expect(screen.getByText('2 × strip')).toBeVisible();
+      expect(screen.getByText('20 units')).toBeVisible();
+      expect(screen.getByRole('cell', { name: '50.00' })).toBeVisible();
+      expect(screen.queryByLabelText('Quantity: Synthetic tablet')).toBeNull();
+      expect(screen.queryByRole('radiogroup')).toBeNull();
+      expect(screen.queryByRole('button', { name: /Synthetic tablet/ })).toBeNull();
+      cleanup();
+    }
+  );
 
   it('stays read-only without line controls', () => {
     render(<CounterCartPanel cart={editable()} state="ready" onRetry={vi.fn()} now={NOW} />);

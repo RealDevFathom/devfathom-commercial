@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import urduDraft from '../../../../docs/pharmacy/templates/khata-reminder-ur.draft.json';
+import * as smsFallback from '../sms/fallback';
+import { MockSmsProvider, readSmsConfig } from '../sms/provider';
+import { lintWhatsAppMessage } from './compliance-linter';
+
 type LogRow = { id: string; organizationId: string; dedupeKey: string; [key: string]: unknown };
 
 const store = vi.hoisted(() => ({
@@ -7,6 +12,7 @@ const store = vi.hoisted(() => ({
   customers: [] as Array<Record<string, unknown>>,
   consents: [] as Array<Record<string, unknown>>,
   logs: [] as LogRow[],
+  conditionalUpdates: [] as unknown[],
   /** DEDUPE_ALIAS placeholder rows: another key format's claim, never a message. */
   aliases: [] as LogRow[],
   /** Runs once, just before the next claim: another worker's insert landing first. */
@@ -66,6 +72,13 @@ vi.mock('@/lib/tenancy/scoped-db', () => {
         store.consents.find((consent) => consent.patientId === where.patientId) ?? null,
     },
     pharmacyMessageLog: {
+      updateMany: async (args: never) => {
+        store.conditionalUpdates.push(args);
+        if ((store as { denyAuthority?: boolean }).denyAuthority) return { count: 0 };
+        const { applySendAuthorityUpdate } =
+          await import('../../../../tests/support/whatsapp-message-log-store');
+        return applySendAuthorityUpdate(store.logs, args);
+      },
       findFirst: async ({
         where,
       }: {
@@ -133,6 +146,7 @@ import { MockWhatsAppProvider, readWhatsAppConfig } from './provider';
 import {
   formatKhataDueDate,
   planKhataReminder,
+  khataReminderAmountMinor,
   processDueWhatsAppKhataReminders,
   readDueKhataAccounts,
   sanitizeReminderDisplayName,
@@ -173,6 +187,7 @@ beforeEach(() => {
   store.customers = [];
   store.consents = [];
   store.logs = [];
+  store.conditionalUpdates = [];
   store.aliases = [];
   store.beforeClaim = null;
   store.catalog = [];
@@ -424,6 +439,20 @@ describe('processDueWhatsAppKhataReminders', () => {
     expect(result).toMatchObject({ duplicate: 0, prepared: 1 });
     expect(provider.calls).toHaveLength(1);
   });
+  it('counts a reminder another attempt already holds as a duplicate: no send, no failure', async () => {
+    store.accounts = [account()];
+    store.customers = [customer(true)];
+    store.consents = [{ patientId: 'patient-1', granted: true, revokedAt: null }];
+    const provider = new MockWhatsAppProvider(config);
+    (store as { denyAuthority?: boolean }).denyAuthority = true;
+    try {
+      const result = await processDueWhatsAppKhataReminders({ now: NOW, config, provider });
+      expect(result).toMatchObject({ duplicate: 1, sent: 0, prepared: 0, unknown: 0, failed: 0 });
+      expect(provider.calls).toEqual([]);
+    } finally {
+      (store as { denyAuthority?: boolean }).denyAuthority = false;
+    }
+  });
   it('sends once per family account per week across repeated runs', async () => {
     store.accounts = [account()];
     store.customers = [customer(true)];
@@ -545,6 +574,122 @@ describe('processDueWhatsAppKhataReminders', () => {
       language: 'ur',
       parameters: ['500.00', 'Khan household'],
     });
+  });
+
+  describe('immediate send after a language change', () => {
+    const bilingual = readWhatsAppConfig({
+      PHARMACY_WHATSAPP_ORGANIZATION_ID: 'org_a',
+      PHARMACY_WHATSAPP_PHONE_NUMBER_ID: 'sandbox-owner',
+      PHARMACY_WHATSAPP_TEMPLATE_KHATA_REMINDER_EN: 'khata_due_en',
+      PHARMACY_WHATSAPP_TEMPLATE_KHATA_REMINDER_UR: 'khata_due_ur',
+      PHARMACY_WHATSAPP_TEMPLATE_KHATA_REMINDER_UR_PARAMETERS: 'balance,name',
+    });
+    const smsConfig = readSmsConfig({
+      PHARMACY_SMS_PROVIDER: 'mock',
+      PHARMACY_SMS_ORGANIZATION_ID: 'org_a',
+    });
+
+    beforeEach(({ onTestFinished }) => {
+      const fallback = vi.spyOn(smsFallback, 'sendUtilitySmsFallback');
+      onTestFinished(() => fallback.mockRestore());
+      store.accounts = [account()];
+      store.consents = [
+        { patientId: 'patient-1', granted: true, revokedAt: null, recordedAt: NOW },
+      ];
+    });
+
+    it.each([
+      ['en', 'ur', true],
+      ['ur', 'en', true],
+      ['en', 'fr', true],
+      ['ur', 'en', false],
+    ] as const)(
+      'rechecks %s to %s before delivery, with WhatsApp opt-in now %s',
+      async (initial, current, optedIn) => {
+        const provider = new MockWhatsAppProvider(bilingual);
+        const smsProvider = new MockSmsProvider(smsConfig);
+        const run = () =>
+          processDueWhatsAppKhataReminders({
+            now: NOW,
+            config: bilingual,
+            provider,
+            smsConfig,
+            smsProvider,
+          });
+        store.customers = [customer(true, initial)];
+        // The claim already has the chosen template. Replace the stored row before send.
+        store.beforeClaim = () => {
+          store.customers = [{ ...customer(optedIn), preferredLanguage: current }];
+        };
+        const first = await run();
+        // STOP takes precedence. The mock reports an ignored opt-out as PREPARED.
+        const cancellation = optedIn
+          ? { status: 'CANCELLED_STALE', error: 'LANGUAGE_CHANGED_BEFORE_SEND' }
+          : { status: 'IGNORED', error: 'OPTED_OUT_BEFORE_SEND' };
+        expect(first).toMatchObject({
+          scanned: 1,
+          sent: 0,
+          prepared: optedIn ? 0 : 1,
+          failed: optedIn ? 1 : 0,
+          duplicate: 0,
+          skippedConfiguration: 0,
+          sms: smsFallback.emptySmsFallbackCounts(),
+        });
+        expect(store.logs).toMatchObject([
+          {
+            dedupeKey: 'khata:family-1:w2026-43',
+            templateName: bilingual.khataTemplates[initial],
+            ...cancellation,
+          },
+        ]);
+        expect(store.conditionalUpdates).toContainEqual({
+          where: {
+            id: store.logs[0]!.id,
+            organizationId: 'org_a',
+            status: 'PENDING',
+            error: 'UNKNOWN_PROVIDER_OUTCOME',
+          },
+          data: cancellation,
+        });
+
+        // Even restoring the original preference and opt-in cannot reopen this week's claim.
+        store.customers = [customer(true, initial)];
+        expect(await run()).toMatchObject({ duplicate: 1, failed: 0, prepared: 0, sent: 0 });
+        expect(store.logs).toMatchObject([cancellation]);
+        expect(store.conditionalUpdates).toHaveLength(2);
+        expect(provider.calls).toEqual([]);
+        expect(smsFallback.sendUtilitySmsFallback).not.toHaveBeenCalled();
+        expect(smsProvider.calls).toEqual([]);
+      }
+    );
+  });
+
+  it('keeps the Urdu review draft compatible with the reminder job without enabling it', async () => {
+    expect(readWhatsAppConfig({}).khataTemplates.ur).toBeNull();
+    expect(urduDraft).toMatchObject({ status: 'DRAFT', category: 'UTILITY', language: 'ur' });
+    const config = readWhatsAppConfig({
+      PHARMACY_WHATSAPP_ORGANIZATION_ID: 'org_a',
+      PHARMACY_WHATSAPP_PHONE_NUMBER_ID: 'sandbox-owner',
+      PHARMACY_WHATSAPP_TEMPLATE_KHATA_REMINDER_UR: 'mock_review_only',
+      PHARMACY_WHATSAPP_TEMPLATE_KHATA_REMINDER_UR_PARAMETERS: urduDraft.parameters.join(','),
+    });
+    store.accounts = [{ ...account(), overdueMinor: 12_000 }];
+    store.customers = [customer(true, 'ur')];
+    store.consents = [{ patientId: 'patient-1', granted: true, revokedAt: null }];
+    const provider = new MockWhatsAppProvider(config);
+    await processDueWhatsAppKhataReminders({ now: NOW, config, provider });
+    expect(provider.calls).toHaveLength(1);
+    expect(provider.calls[0]).toMatchObject({
+      language: urduDraft.language,
+      templateName: 'mock_review_only',
+      parameters: ['Khan household', '120.00'],
+    });
+    expect(urduDraft.body.match(/\{\{\d+\}\}/g)).toEqual(['{{1}}', '{{2}}']);
+    expect(urduDraft.body).toContain('{{1}} کے کھاتے میں {{2}} روپے واجب الادا ہیں');
+    expect(urduDraft.body).toContain('STOP');
+    expect(lintWhatsAppMessage({ purpose: 'UTILITY', template: urduDraft.body }).outcome).toBe(
+      'PASS'
+    );
   });
 
   it('accepts an Urdu-only template with an explicit parameter contract', async () => {
@@ -776,7 +921,7 @@ describe('DEV-29 send-time variable compliance re-check', () => {
       targetId: 'family-1',
       outcome: 'FAILURE',
       metadata: {
-        linterVersion: 'wa-compliance-lint-v1',
+        linterVersion: 'wa-compliance-lint-v2',
         outcome: 'BLOCK',
         reasons: [expect.objectContaining({ source: 'VARIABLE', index: 0, outcome: 'BLOCK' })],
       },
@@ -852,6 +997,35 @@ describe('DEV-76 khata collection reminders', () => {
       ],
     });
     expect(store.logs[0]).toMatchObject({ kind: 'KHATA_REMINDER', dueDate: '2026-10-10' });
+  });
+
+  it('P34: names only the overdue amount as due, never a future-dated charge', async () => {
+    consented();
+    // PKR 500 owed, of which PKR 200 was due on 10 Oct; PKR 300 falls due later.
+    store.accounts = [{ ...account(), overdueMinor: 20_000 }];
+    store.branch = {
+      id: 'branch-1',
+      khataReminderEnabled: true,
+      manualPaymentSettings: {
+        RAAST: { destination: 'PK36 SCBL 0000 0011 2345 6702', allowReferenceSkip: false },
+      },
+    };
+    const provider = new MockWhatsAppProvider(fullConfig);
+    await processDueWhatsAppKhataReminders({ now: NOW, config: fullConfig, provider });
+    expect(provider.calls[0]).toMatchObject({
+      parameters: [
+        'Khan household',
+        '200.00',
+        '10 Oct 2026',
+        'Raast PK36 SCBL 0000 0011 2345 6702',
+      ],
+    });
+    expect(khataReminderAmountMinor({ balanceMinor: 50_000, overdueMinor: 20_000 })).toBe(20_000);
+    // Unallocated payments can leave the balance below the overdue charges.
+    expect(khataReminderAmountMinor({ balanceMinor: 15_000, overdueMinor: 20_000 })).toBe(15_000);
+    expect(
+      khataReminderAmountMinor({ balanceMinor: BigInt(50_000), overdueMinor: BigInt(0) })
+    ).toBe(0);
   });
 
   it('falls back to a wallet destination when Raast has none', async () => {

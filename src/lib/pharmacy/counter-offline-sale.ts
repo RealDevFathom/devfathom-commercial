@@ -29,9 +29,14 @@ import type {
 import { MAX_OFFLINE_DRAFT_LINES } from './counter-offline-runtime';
 import type { OfflineSaleRow } from './counter-offline-catalogue';
 import { OFFLINE_SALE_SNAPSHOT_KINDS } from './counter-offline-catalogue';
-import { saleUnitLabel, type SaleUnitKind, type SaleUnitOption } from './counter-pricing';
+import {
+  saleUnitLabel,
+  ZERO_PRICE_UNIT_REASON,
+  type SaleUnitKind,
+  type SaleUnitOption,
+} from './counter-pricing';
 import type { CounterReceipt } from './counter-receipt';
-import { priceFromLot } from './medicine';
+import { PharmacyMedicineError, priceFromLot } from './medicine';
 
 /** The replay schema's ceiling on one line's quantity. */
 export const MAX_OFFLINE_LINE_QUANTITY = 1000;
@@ -131,13 +136,26 @@ export function priceOfflineBill(
       );
       continue;
     }
-    const price = offlineLinePrice({
-      printedMrpMinor: row.packPriceMinor,
-      unitsPerPack: row.unitsPerPack,
-      canonicalUnitsPerSaleUnit: option.canonicalUnitsPerSaleUnit,
-      roundingIncrementMinor: row.roundingIncrementMinor,
-      quantity: line.quantity,
-    });
+    let price: ReturnType<typeof offlineLinePrice>;
+    try {
+      price = offlineLinePrice({
+        printedMrpMinor: row.packPriceMinor,
+        unitsPerPack: row.unitsPerPack,
+        canonicalUnitsPerSaleUnit: option.canonicalUnitsPerSaleUnit,
+        roundingIncrementMinor: row.roundingIncrementMinor,
+        quantity: line.quantity,
+      });
+    } catch (error) {
+      // Never throw while a screen renders for a unit that prices to zero: that is a problem
+      // line. Any other failure is a real defect and must surface.
+      if (!(error instanceof PharmacyMedicineError && error.reason === 'INVALID_PRICE')) {
+        throw error;
+      }
+      problems.push(
+        `${row.medicineName}: ${ZERO_PRICE_UNIT_REASON} Take it off to pay for the rest.`
+      );
+      continue;
+    }
     const canonicalUnits = line.quantity * option.canonicalUnitsPerSaleUnit;
     used.set(bucketKey(row), (used.get(bucketKey(row)) ?? 0) + canonicalUnits);
     lines.push({
@@ -251,7 +269,9 @@ export type ComposedOfflineSale =
   | { ok: false; message: string };
 
 function snapshotOf(state: CounterRuntimeState, kind: string): StoredCounterSnapshot | undefined {
-  return state.catalog?.snapshots.find((stored) => stored.envelope.kind === kind && stored.verified);
+  return state.catalog?.snapshots.find(
+    (stored) => stored.envelope.kind === kind && stored.verified
+  );
 }
 
 /** What the counter says while offline cash selling is switched off (review B1). */
@@ -271,6 +291,22 @@ export function offlineCashSellingOn(state: CounterRuntimeState): boolean {
     (rules as { offlineCashSelling?: unknown }).offlineCashSelling === true
   );
 }
+
+/**
+ * False only when the signed RULES say the server cut the offline price list short. An older
+ * price list without the field is treated as complete.
+ */
+export function offlineCatalogueComplete(state: CounterRuntimeState): boolean {
+  const rules = snapshotOf(state, 'RULES')?.payload;
+  return !(
+    rules &&
+    typeof rules === 'object' &&
+    (rules as { catalogComplete?: unknown }).catalogComplete === false
+  );
+}
+
+export const OFFLINE_CATALOGUE_INCOMPLETE_MESSAGE =
+  'The offline price list is incomplete: some medicines are missing and cannot be sold while offline.';
 
 /**
  * The CASH_OTC_SALE command for a bill, with the matrix inputs, or a plain sentence that
@@ -302,7 +338,10 @@ export function composeOfflineCashSale(input: {
   if (!Number.isSafeInteger(input.cashReceivedMinor) || input.cashReceivedMinor <= 0)
     return { ok: false, message: 'Enter the cash the customer handed over.' };
   if (input.cashReceivedMinor < bill.totalMinor)
-    return { ok: false, message: 'The cash received is less than the total. Take the full amount.' };
+    return {
+      ok: false,
+      message: 'The cash received is less than the total. Take the full amount.',
+    };
   const snapshots = OFFLINE_SALE_SNAPSHOT_KINDS.map((kind) => snapshotOf(state, kind));
   if (snapshots.some((snapshot) => !snapshot))
     return {

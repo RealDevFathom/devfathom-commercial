@@ -27,7 +27,10 @@ import {
 } from '@/lib/tenancy/host';
 import { withPlatformDb, withTenantDb } from '@/lib/tenancy/scoped-db';
 import type { SupportIdentity } from '@/lib/tenancy/support-session';
-import { responseForPasswordChange } from '@/lib/auth/session-state';
+import {
+  ApprovalAuthenticatorSetupRequiredError,
+  responseForPasswordChange,
+} from '@/lib/auth/session-state';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import { anonymousToken, classifyAnonymousRequest } from '@/lib/auth/anonymous-access';
 import { organizationForAnonymousToken } from '@/lib/auth/anonymous-tenant';
@@ -152,12 +155,34 @@ function procedurePaths(req: Request): string[] {
   return decodeURIComponent(path).split(',');
 }
 
+/**
+ * P01: a POST carries mutations, and a request runs in ONE transaction that a nested
+ * `$transaction` reuses and whose procedures share one `ctx.audit`. Two mutations in one POST
+ * would therefore share that transaction: the row locks, advisory locks and idempotency reads
+ * that keep two payments from settling the same balance could not tell them apart. So a POST
+ * names exactly one procedure; a batch of several is refused before any transaction is opened.
+ * The app's client sends every mutation on its own request (`@/lib/trpc-provider`); GET query
+ * batches are unaffected.
+ */
+function refusedMutationBatch(req: Request): Response | null {
+  if (req.method !== 'POST' || procedurePaths(req).length <= 1) return null;
+  return requestFailed(
+    new TRPCError({
+      code: 'BAD_REQUEST',
+      message:
+        'Send one mutation per request: each mutation must run in its own transaction. Use a non-batching link for mutations.',
+    })
+  );
+}
+
 function isPlatformAiSettingsRequest(req: Request): boolean {
   const paths = procedurePaths(req);
   return paths.length > 0 && paths.every((path) => path.startsWith('aiSettings.'));
 }
 
 async function servePlatformAiSettings(req: Request) {
+  const refused = refusedMutationBatch(req);
+  if (refused) return refused;
   if (wantsStreamedResponse(req)) {
     return requestFailed(
       new TRPCError({
@@ -342,13 +367,17 @@ async function withoutDiscardedResults(req: Request, response: Response): Promis
  *     is the conservative direction — a client can retry, whereas a half-applied
  *     batch cannot be repaired — and `withoutDiscardedResults` reports each one
  *     as discarded, naming the failure that caused it. A rolled-back write must
- *     never come back wearing a `result`.
+ *     never come back wearing a `result`. Since P01 a POST names exactly one
+ *     procedure (`refusedMutationBatch`), so this is a single mutation's own
+ *     transaction; the rewrite stays as defence in depth.
  */
 async function serveInTenantScope(
   req: Request,
   organization: TenantOrganization,
   actor: { session: Session | null; support: SupportIdentity | null }
 ): Promise<Response> {
+  const refused = refusedMutationBatch(req);
+  if (refused) return refused;
   if (wantsStreamedResponse(req)) {
     return requestFailed(
       new TRPCError({
@@ -357,6 +386,17 @@ async function serveInTenantScope(
       })
     );
   }
+  // The preview's nested transaction reuses this one. Choose its snapshot before
+  // even the first tenant statement, including when the preview is a batch sibling.
+  const paths = actor.session && req.method === 'GET' ? procedurePaths(req) : [];
+  const batch = paths.length > 1 && new URL(req.url).searchParams.get('batch') === '1';
+  const preview = paths.includes('pharmacyReports.winBackPreview') && (paths.length === 1 || batch);
+  // Receipt history also sets the transaction-local branch, but needs no snapshot upgrade.
+  const serializeBranchReads =
+    batch &&
+    (preview ||
+      paths.includes('pharmacyOffline.refusedReceipts') ||
+      paths.includes('pharmacyOffline.matchingUnpaidSales'));
   return withTenantDb(
     organization.id,
     async (scopedDb) => {
@@ -372,6 +412,7 @@ async function serveInTenantScope(
             db: scopedDb,
             organization,
             support: actor.support,
+            ...(serializeBranchReads && { serializeBranchReads: true }),
           }),
         onError: ({ error, path }) => {
           procedureFailed = true;
@@ -385,7 +426,11 @@ async function serveInTenantScope(
       if (procedureFailed) throw new TransactionAborted(response);
       return response;
     },
-    { timeout: 60_000, userId: actor.session?.user?.id }
+    {
+      timeout: 60_000,
+      userId: actor.session?.user?.id,
+      ...(preview && { isolationLevel: 'RepeatableRead' }),
+    }
   ).catch((error: unknown) => {
     if (!(error instanceof TransactionAborted)) throw error;
     return req.method === 'POST' ? withoutDiscardedResults(req, error.response) : error.response;
@@ -534,7 +579,7 @@ async function dispatch(req: Request) {
         response.headers.set('retry-after', String(Math.max(1, admission.retryAfter)));
         return response;
       }
-      await preflightTrelloImport(req, importIndex);
+      req = await preflightTrelloImport(req, importIndex);
     } else {
       const bounded = await boundPost(req, AUTHENTICATED_BODY_BYTES);
       if (bounded instanceof Response) return bounded;
@@ -555,6 +600,9 @@ async function dispatch(req: Request) {
       support: actor.support,
     });
   } catch (error) {
+    // Keep the account gate's denial, but use the envelope tRPC clients can decode.
+    if (error instanceof ApprovalAuthenticatorSetupRequiredError)
+      return requestFailed(new TRPCError({ code: 'FORBIDDEN', message: error.message }));
     const passwordChange = responseForPasswordChange(error);
     if (passwordChange) return passwordChange;
     if (error instanceof TRPCError) return requestFailed(error);

@@ -1,8 +1,10 @@
 import 'server-only';
 
+import { MAX_PHARMACY_REPORT_DAYS } from './operational-reports-href';
 import { dashboardLedgerBalances } from './financial-statements';
 import { Prisma } from '@/generated/prisma/client';
 import {
+  pharmacyBusinessDate,
   pharmacyBusinessDay,
   pharmacyBranchDayWindows,
   type PharmacyBranchDayEnds,
@@ -24,7 +26,7 @@ const PREPAID_ALLOCATION_TIER_DISCOUNT = Prisma.sql`COALESCE((l."tierAllocationD
 const LINE_ALLOCATION_DISCOUNT = Prisma.sql`COALESCE((l."lineAllocationDiscounts" ->> a."id")::int, 0)`;
 const BILL_ALLOCATION_DISCOUNT = Prisma.sql`COALESCE((l."billAllocationDiscounts" ->> a."id")::int, 0)`;
 
-export const MAX_PHARMACY_REPORT_DAYS = 90;
+export { MAX_PHARMACY_REPORT_DAYS };
 export const MAX_PHARMACY_REPORT_BRANCHES = 100;
 
 export type PharmacyReportFilters = {
@@ -54,6 +56,10 @@ export type PharmacyMetricContract = {
   permission: 'reports:operational' | 'reports:financial';
 };
 
+function expiryValueDefinition(days: 30 | 60 | 90 | 180) {
+  return `This total covers active batches that expire in less than ${days} days from now. It excludes expired stock. The report multiplies each lot’s available units on hand by the recorded unit cost and adds the results.`;
+}
+
 export const PHARMACY_METRIC_CONTRACT: readonly PharmacyMetricContract[] = [
   [
     'salesMinor',
@@ -61,7 +67,7 @@ export const PHARMACY_METRIC_CONTRACT: readonly PharmacyMetricContract[] = [
     'Completed sale line revenue less line discounts.',
     'pharmacy_sales + pharmacy_sale_lines',
     'selected branches and business dates',
-    '/pharmacy/reports?section=sales',
+    '/pharmacy/reports/operations?section=sales',
     'reports:financial',
   ],
   [
@@ -70,7 +76,7 @@ export const PHARMACY_METRIC_CONTRACT: readonly PharmacyMetricContract[] = [
     'Posted revenue less discounts and exact allocated lot cost, including return and reversal postings. Missing journal evidence is unknown; source completeness is not asserted.',
     'finance_journal_entries + finance_journal_lines',
     'selected branches and posting times within workspace dates',
-    '/pharmacy/reports?section=sales',
+    '/pharmacy/reports?section=profit',
     'reports:financial',
   ],
   [
@@ -130,7 +136,7 @@ export const PHARMACY_METRIC_CONTRACT: readonly PharmacyMetricContract[] = [
   [
     'expiryValueMinor30',
     'Expiry value · 30 days',
-    'On-hand units in AVAILABLE disposition and ACTIVE batches, expiring after read time and before 30 days, multiplied by frozen unit cost.',
+    expiryValueDefinition(30),
     'pharmacy_stock_balances + pharmacy_inventory_lots + pharmacy_manufacturing_batches',
     'selected branches at read time',
     '/pharmacy/inventory/expiry?within=30',
@@ -139,7 +145,7 @@ export const PHARMACY_METRIC_CONTRACT: readonly PharmacyMetricContract[] = [
   [
     'expiryValueMinor60',
     'Expiry value · 60 days',
-    'On-hand units in AVAILABLE disposition and ACTIVE batches, expiring after read time and before 60 days, multiplied by frozen unit cost.',
+    expiryValueDefinition(60),
     'pharmacy_stock_balances + pharmacy_inventory_lots + pharmacy_manufacturing_batches',
     'selected branches at read time',
     '/pharmacy/inventory/expiry?within=60',
@@ -148,7 +154,7 @@ export const PHARMACY_METRIC_CONTRACT: readonly PharmacyMetricContract[] = [
   [
     'expiryValueMinor90',
     'Expiry value · 90 days',
-    'On-hand units in AVAILABLE disposition and ACTIVE batches, expiring after read time and before 90 days, multiplied by frozen unit cost.',
+    expiryValueDefinition(90),
     'pharmacy_stock_balances + pharmacy_inventory_lots + pharmacy_manufacturing_batches',
     'selected branches at read time',
     '/pharmacy/inventory/expiry?within=90',
@@ -157,7 +163,7 @@ export const PHARMACY_METRIC_CONTRACT: readonly PharmacyMetricContract[] = [
   [
     'expiryValueMinor180',
     'Expiry value · 180 days',
-    'On-hand units in AVAILABLE disposition and ACTIVE batches, expiring after read time and before 180 days, multiplied by frozen unit cost.',
+    expiryValueDefinition(180),
     'pharmacy_stock_balances + pharmacy_inventory_lots + pharmacy_manufacturing_batches',
     'selected branches at read time',
     '/pharmacy/inventory/expiry?within=180',
@@ -310,6 +316,29 @@ type MoneyCounts = {
   cashVarianceMinor: number | null;
 };
 
+/** What the money query returns: sums are read as bigint so a big pharmacy never overflows 32 bits. */
+type MoneyCountsRead = {
+  [K in keyof MoneyCounts]: MoneyCounts[K] | bigint | string;
+};
+
+/** A bigint total from the database as an ordinary number; refuses one a number cannot hold exactly. */
+function safeMinor(value: number | bigint | string | null | undefined): number | null {
+  if (value === null || value === undefined) return null;
+  const minor = Number(value);
+  if (!Number.isSafeInteger(minor)) throw new Error('A report total is too large to show exactly.');
+  return minor;
+}
+
+export function moneyCountsFromRow(row: MoneyCountsRead): MoneyCounts {
+  return {
+    salesMinor: safeMinor(row.salesMinor),
+    marginMinor: safeMinor(row.marginMinor),
+    cashMinor: safeMinor(row.cashMinor),
+    refundsMinor: safeMinor(row.refundsMinor),
+    cashVarianceMinor: safeMinor(row.cashVarianceMinor),
+  };
+}
+
 export const DASHBOARD_KHATA_EVENT_LIMIT = 10000;
 
 /** Caller has already selected this branch under Khata FORCE RLS. */
@@ -322,6 +351,10 @@ export async function khataHistoryWithinLimit(
     SELECT 1 FROM pharmacy_khata_events WHERE "organizationId"=current_setting('app.current_organization_id',true)
     AND "branchId"=${branchId} LIMIT ${limit + 1}) bounded`;
   return size.events <= limit;
+}
+
+export function khataSettlements(branchId: string) {
+  return Prisma.sql`WITH settlements AS (SELECT e."organizationId", e."branchId",e.id,e."familyAccountId", e."kind", e."amountMinor"::bigint AS amount, COALESCE(bounced."settlesChargeId", e."settlesChargeId") AS "chargeId" FROM "pharmacy_khata_events" e LEFT JOIN "pharmacy_khata_events" bounced ON e."kind"='DISHONOURED_CHEQUE' AND bounced."kind"='PAYMENT' AND bounced."organizationId"=e."organizationId" AND bounced."branchId"=e."branchId" AND bounced."id"=e."settlesChargeId" WHERE e."organizationId"=current_setting('app.current_organization_id',true) AND e."branchId"=${branchId} AND e."kind" IN ('PAYMENT','DISHONOURED_CHEQUE')), payments AS (SELECT "organizationId", "branchId", "chargeId" AS "settlesChargeId", SUM(CASE WHEN "kind"='PAYMENT' THEN amount ELSE -amount END) AS paid FROM settlements WHERE "chargeId" IS NOT NULL GROUP BY "organizationId", "branchId", "chargeId")`;
 }
 
 export function readKhataAgingMinor(
@@ -358,7 +391,7 @@ export async function readKhataAgingMinor(
         // A dishonoured cheque re-opens what it bounced, exactly as readKhataBalance counts it:
         // linked to a payment it re-opens that payment's charge, linked to a charge it re-opens
         // that charge, and otherwise it is owed now with no due date of its own.
-        Prisma.sql`WITH settlements AS (SELECT e."organizationId", e."branchId", e."kind", e."amountMinor"::bigint AS amount, COALESCE(bounced."settlesChargeId", e."settlesChargeId") AS "chargeId" FROM "pharmacy_khata_events" e LEFT JOIN "pharmacy_khata_events" bounced ON e."kind"='DISHONOURED_CHEQUE' AND bounced."kind"='PAYMENT' AND bounced."organizationId"=e."organizationId" AND bounced."branchId"=e."branchId" AND bounced."id"=e."settlesChargeId" WHERE e."organizationId"=current_setting('app.current_organization_id',true) AND e."branchId"=${branchId} AND e."kind" IN ('PAYMENT','DISHONOURED_CHEQUE')), payments AS (SELECT "organizationId", "branchId", "chargeId" AS "settlesChargeId", SUM(CASE WHEN "kind"='PAYMENT' THEN amount ELSE -amount END) AS paid FROM settlements WHERE "chargeId" IS NOT NULL GROUP BY "organizationId", "branchId", "chargeId"), unlinked AS (SELECT COALESCE(SUM(s.amount),0) AS owed FROM settlements s WHERE s."kind"='DISHONOURED_CHEQUE' AND NOT EXISTS (SELECT 1 FROM "pharmacy_khata_events" c WHERE c."organizationId"=s."organizationId" AND c."branchId"=s."branchId" AND c."id"=s."chargeId" AND c."kind"='CHARGE')) SELECT (COALESCE(SUM(GREATEST(charge."amountMinor"::bigint-COALESCE(payments.paid,0),0)),0)+(SELECT owed FROM unlinked))::bigint AS value FROM "pharmacy_khata_events" charge LEFT JOIN payments ON payments."organizationId"=charge."organizationId" AND payments."branchId"=charge."branchId" AND payments."settlesChargeId"=charge."id" WHERE charge."organizationId"=current_setting('app.current_organization_id',true) AND charge."branchId"=${branchId} AND charge."kind"='CHARGE' AND charge."dueAt"<=CURRENT_TIMESTAMP`
+        Prisma.sql`${khataSettlements(branchId)}, unlinked AS (SELECT COALESCE(SUM(s.amount),0) AS owed FROM settlements s WHERE s."kind"='DISHONOURED_CHEQUE' AND NOT EXISTS (SELECT 1 FROM "pharmacy_khata_events" c WHERE c."organizationId"=s."organizationId" AND c."branchId"=s."branchId" AND c."id"=s."chargeId" AND c."kind"='CHARGE')) SELECT (COALESCE(SUM(GREATEST(charge."amountMinor"::bigint-COALESCE(payments.paid,0),0)),0)+(SELECT owed FROM unlinked))::bigint AS value FROM "pharmacy_khata_events" charge LEFT JOIN payments ON payments."organizationId"=charge."organizationId" AND payments."branchId"=charge."branchId" AND payments."settlesChargeId"=charge."id" WHERE charge."organizationId"=current_setting('app.current_organization_id',true) AND charge."branchId"=${branchId} AND charge."kind"='CHARGE' AND charge."dueAt"<=CURRENT_TIMESTAMP`
       );
       total += rows[0]?.value ?? BigInt(0);
     }
@@ -375,16 +408,63 @@ export async function readKhataAgingMinor(
   return value;
 }
 
-export function readExpiryBalances(
+/** Expiry value at risk (paisa) per window, and quarantined units. */
+export type ExpiryBalances = {
+  d30: number;
+  d60: number;
+  d90: number;
+  d180: number;
+  quarantine: number;
+};
+
+export async function readExpiryBalances(
   db: Prisma.TransactionClient,
   branchIds: string[],
   dimensions = Prisma.empty
-) {
-  return db.$queryRaw<
-    Array<{ d30: number; d60: number; d90: number; d180: number; quarantine: number }>
+): Promise<ExpiryBalances[]> {
+  // Sums are read as bigint: a large pharmacy's stock value in paisa passes 2,147,483,647.
+  const rows = await db.$queryRaw<
+    Array<{
+      d30: bigint | number;
+      d60: bigint | number;
+      d90: bigint | number;
+      d180: bigint | number;
+      quarantine: bigint | number;
+    }>
   >(
-    Prisma.sql`SELECT COALESCE(SUM(CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE' AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+interval '30 days' THEN bal."onHandUnits"*lot."unitCostMinor" ELSE 0 END),0)::int AS "d30", COALESCE(SUM(CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE' AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+interval '60 days' THEN bal."onHandUnits"*lot."unitCostMinor" ELSE 0 END),0)::int AS "d60", COALESCE(SUM(CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE' AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+interval '90 days' THEN bal."onHandUnits"*lot."unitCostMinor" ELSE 0 END),0)::int AS "d90", COALESCE(SUM(CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE' AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+interval '180 days' THEN bal."onHandUnits"*lot."unitCostMinor" ELSE 0 END),0)::int AS "d180", COALESCE(SUM(CASE WHEN bal."disposition"='QUARANTINE' OR b."state"='QUARANTINED' THEN bal."onHandUnits" ELSE 0 END),0)::int AS "quarantine" FROM "pharmacy_stock_balances" bal JOIN "pharmacy_inventory_lots" lot ON lot."organizationId"=bal."organizationId" AND lot."branchId"=bal."branchId" AND lot."id"=bal."inventoryLotId" JOIN "pharmacy_manufacturing_batches" b ON b."organizationId"=lot."organizationId" AND b."id"=lot."manufacturingBatchId" WHERE bal."branchId" IN (${Prisma.join(branchIds)}) AND bal."onHandUnits">0 AND (bal."disposition"='AVAILABLE' OR bal."disposition"='QUARANTINE') ${dimensions}`
+    Prisma.sql`SELECT COALESCE(SUM(CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE' AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+interval '30 days' THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d30", COALESCE(SUM(CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE' AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+interval '60 days' THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d60", COALESCE(SUM(CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE' AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+interval '90 days' THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d90", COALESCE(SUM(CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE' AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+interval '180 days' THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d180", COALESCE(SUM(CASE WHEN bal."disposition"='QUARANTINE' OR b."state"='QUARANTINED' THEN bal."onHandUnits"::bigint ELSE 0 END),0)::bigint AS "quarantine" FROM "pharmacy_stock_balances" bal JOIN "pharmacy_inventory_lots" lot ON lot."organizationId"=bal."organizationId" AND lot."branchId"=bal."branchId" AND lot."id"=bal."inventoryLotId" JOIN "pharmacy_manufacturing_batches" b ON b."organizationId"=lot."organizationId" AND b."id"=lot."manufacturingBatchId" WHERE bal."branchId" IN (${Prisma.join(branchIds)}) AND bal."onHandUnits">0 AND (bal."disposition"='AVAILABLE' OR bal."disposition"='QUARANTINE') ${dimensions}`
   );
+  return rows.map((row) => ({
+    d30: safeMinor(row.d30) ?? 0,
+    d60: safeMinor(row.d60) ?? 0,
+    d90: safeMinor(row.d90) ?? 0,
+    d180: safeMinor(row.d180) ?? 0,
+    quarantine: safeMinor(row.quarantine) ?? 0,
+  }));
+}
+
+/** A coverage end date includes the whole last business day of its own branch. */
+function coverageEndWhere(
+  filters: PharmacyReportFilters,
+  at: Date
+): Prisma.BranchRegulatoryProfileWhereInput {
+  const byDate = new Map<number, string[]>();
+  for (const branchId of filters.branchIds) {
+    const date = pharmacyBusinessDate(
+      { timeZone: filters.timeZone, dayEnd: filters.dayEnds?.[branchId] },
+      at
+    ).getTime();
+    const branchIds = byDate.get(date) ?? [];
+    branchIds.push(branchId);
+    byDate.set(date, branchIds);
+  }
+  const windows = [...byDate].map(([date, branchIds]) => ({
+    branchId: { in: branchIds },
+    qualifiedPersonValidTo: { gte: new Date(date) },
+  }));
+  return windows.length === 1
+    ? { qualifiedPersonValidTo: windows[0].qualifiedPersonValidTo }
+    : { AND: [{ OR: windows }] };
 }
 
 export async function readPharmacyOwnerCommandCentre(
@@ -463,11 +543,11 @@ export async function readPharmacyOwnerCommandCentre(
   // DEV-863: a prepaid tier discount is kept per allocation in the line's own snapshot, since
   // allocation rows are append-only; subtract it so the filtered total matches the charged bill.
   const salesQuery = lotScoped
-    ? Prisma.sql`(SELECT CASE WHEN BOOL_OR(a."grossMinor" IS NULL OR a."discountMinor" IS NULL) THEN NULL ELSE COALESCE(SUM(a."grossMinor" - a."discountMinor" - ${PREPAID_ALLOCATION_TIER_DISCOUNT} - ${BILL_ALLOCATION_DISCOUNT}) - SUM(${LINE_ALLOCATION_DISCOUNT}),0) END FROM "pharmacy_sale_line_allocations" a JOIN "pharmacy_sale_lines" l ON l."organizationId"=a."organizationId" AND l."branchId"=a."branchId" AND l."id"=a."saleLineId" JOIN "pharmacy_sales" s ON ${reportSaleLineJoin} JOIN "pharmacy_inventory_lots" lot ON lot."organizationId"=a."organizationId" AND lot."branchId"=a."branchId" AND lot."id"=a."inventoryLotId" WHERE ${saleWindow} ${ingredientOf(Prisma.sql`l."organizationId"`, Prisma.sql`l."medicineId"`)} ${lotDimension(lot, filters, false)})::int`
-    : Prisma.sql`COALESCE((SELECT SUM(${reportSaleLineMinor}) FROM "pharmacy_sale_lines" l JOIN "pharmacy_sales" s ON ${reportSaleLineJoin} WHERE ${saleWindow} ${ingredientOf(Prisma.sql`l."organizationId"`, Prisma.sql`l."medicineId"`)}),0)::int`;
+    ? Prisma.sql`(SELECT CASE WHEN BOOL_OR(a."grossMinor" IS NULL OR a."discountMinor" IS NULL) THEN NULL ELSE COALESCE(SUM(a."grossMinor" - a."discountMinor" - ${PREPAID_ALLOCATION_TIER_DISCOUNT} - ${BILL_ALLOCATION_DISCOUNT}) - SUM(${LINE_ALLOCATION_DISCOUNT}),0) END FROM "pharmacy_sale_line_allocations" a JOIN "pharmacy_sale_lines" l ON l."organizationId"=a."organizationId" AND l."branchId"=a."branchId" AND l."id"=a."saleLineId" JOIN "pharmacy_sales" s ON ${reportSaleLineJoin} JOIN "pharmacy_inventory_lots" lot ON lot."organizationId"=a."organizationId" AND lot."branchId"=a."branchId" AND lot."id"=a."inventoryLotId" WHERE ${saleWindow} ${ingredientOf(Prisma.sql`l."organizationId"`, Prisma.sql`l."medicineId"`)} ${lotDimension(lot, filters, false)})::bigint`
+    : Prisma.sql`COALESCE((SELECT SUM(${reportSaleLineMinor}) FROM "pharmacy_sale_lines" l JOIN "pharmacy_sales" s ON ${reportSaleLineJoin} WHERE ${saleWindow} ${ingredientOf(Prisma.sql`l."organizationId"`, Prisma.sql`l."medicineId"`)}),0)::bigint`;
   const tenderMoney = dimensional
-    ? Prisma.sql`NULL::int AS "cashMinor", NULL::int AS "refundsMinor", NULL::int AS "cashVarianceMinor"`
-    : Prisma.sql`COALESCE((SELECT ${reportTenderTotal} FROM "pharmacy_tenders" t WHERE t."branchId" IN (${branches}) AND t."type"='CASH' AND ${dateWindow('t')}),0)::int AS "cashMinor", COALESCE((SELECT SUM(r."amountMinor") FROM "pharmacy_refunds" r WHERE r."branchId" IN (${branches}) AND ${dateWindow('r')}),0)::int AS "refundsMinor", (SELECT SUM(c."cashVarianceMinor") FROM "pharmacy_daily_closes" c WHERE c."branchId" IN (${branches}) AND ${dateWindow('c')} AND c."isFinal"=true AND NOT EXISTS (SELECT 1 FROM "pharmacy_daily_closes" newer WHERE newer."organizationId"=c."organizationId" AND newer."branchId"=c."branchId" AND newer."businessDate"=c."businessDate" AND newer."sequence">c."sequence"))::int AS "cashVarianceMinor"`;
+    ? Prisma.sql`NULL::bigint AS "cashMinor", NULL::bigint AS "refundsMinor", NULL::bigint AS "cashVarianceMinor"`
+    : Prisma.sql`COALESCE((SELECT ${reportTenderTotal} FROM "pharmacy_tenders" t WHERE t."branchId" IN (${branches}) AND t."type"='CASH' AND ${dateWindow('t')}),0)::bigint AS "cashMinor", COALESCE((SELECT SUM(r."amountMinor") FROM "pharmacy_refunds" r WHERE r."branchId" IN (${branches}) AND ${dateWindow('r')}),0)::bigint AS "refundsMinor", (SELECT SUM(c."cashVarianceMinor") FROM "pharmacy_daily_closes" c WHERE c."branchId" IN (${branches}) AND ${dateWindow('c')} AND c."isFinal"=true AND NOT EXISTS (SELECT 1 FROM "pharmacy_daily_closes" newer WHERE newer."organizationId"=c."organizationId" AND newer."branchId"=c."branchId" AND newer."businessDate"=c."businessDate" AND newer."sequence">c."sequence") AND NOT EXISTS (SELECT 1 FROM "pharmacy_day_reopens" reopen WHERE reopen."organizationId"=c."organizationId" AND reopen."closeId"=c."id"))::bigint AS "cashVarianceMinor"`;
   const signalScope = Prisma.sql`${ingredientOf(Prisma.sql`s."organizationId"`, Prisma.sql`s."medicineId"`)} ${
     lotScoped
       ? Prisma.sql`AND EXISTS (SELECT 1 FROM "pharmacy_inventory_lots" lot WHERE lot."organizationId"=s."organizationId" AND lot."branchId"=s."branchId" AND lot."id"=s."inventoryLotId" ${lotDimension(lot, filters, false)})`
@@ -476,8 +556,8 @@ export async function readPharmacyOwnerCommandCentre(
   const none = Promise.resolve(null);
   const [money, stock, lostDemand, expiry, recalls, claims, receiving, coverage, safety, fiscal] =
     await Promise.all([
-      db.$queryRaw<MoneyCounts[]>(
-        Prisma.sql`SELECT ${salesQuery} AS "salesMinor", (SELECT SUM("grossMarginMinor")::int FROM (${marginQuery}) journal_margin) AS "marginMinor", ${tenderMoney}`
+      db.$queryRaw<MoneyCountsRead[]>(
+        Prisma.sql`SELECT ${salesQuery} AS "salesMinor", (SELECT SUM("grossMarginMinor")::bigint FROM (${marginQuery}) journal_margin) AS "marginMinor", ${tenderMoney}`
       ),
       db.$queryRaw<Array<{ branchId?: string; open: number; recommended: number }>>(
         Prisma.sql`SELECT ${dashboardAt ? Prisma.sql`s."branchId",` : Prisma.empty} COUNT(*)::int AS "open", COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM "pharmacy_stock_signal_actions" a WHERE a."organizationId"=s."organizationId" AND a."branchId"=s."branchId" AND a."signalId"=s."id" AND a."kind"='DRAFT_REQUISITION' AND a."requisitionId" IS NOT NULL))::int AS "recommended" FROM "pharmacy_stock_signals" s WHERE s."branchId" IN (${branches}) AND s."status" IN ('OPEN','ACKNOWLEDGED','SNOOZED') ${signalScope} ${dashboardAt ? Prisma.sql`GROUP BY s."branchId"` : Prisma.empty}`
@@ -528,14 +608,14 @@ export async function readPharmacyOwnerCommandCentre(
         : db.branchRegulatoryProfile.count({
             where: {
               branchId: { in: filters.branchIds },
-              // DEV-298: profile and coverage start on the workspace's calendar day; expiry stays at `at`.
+              // DEV-298: profile and coverage still start on the workspace's calendar day.
               ...regulatoryProfileInForceWhere(at, filters.timeZone),
               qualifiedPersonValidFrom: { lte: regulatoryStartInstant(at, filters.timeZone) },
-              qualifiedPersonValidTo: { gt: at },
+              ...coverageEndWhere(filters, at),
             },
           }),
       db.$queryRaw<Array<{ value: number }>>(
-        Prisma.sql`SELECT (SELECT COUNT(*)::int FROM "pharmacy_pharmacist_review_items" i WHERE i."organizationId"=current_setting('app.current_organization_id',true) AND NOT EXISTS (SELECT 1 FROM "pharmacy_pharmacist_review_decisions" d WHERE d."organizationId"=i."organizationId" AND d."reviewItemId"=i."id" AND d."kind"='SIGN')) + (SELECT COUNT(*)::int FROM "pharmacy_register_incidents" r WHERE r."organizationId"=current_setting('app.current_organization_id',true) AND r."status"='OPEN') AS value`
+        Prisma.sql`SELECT (SELECT COUNT(*)::int FROM "pharmacy_pharmacist_review_items" i WHERE i."organizationId"=current_setting('app.current_organization_id',true) AND pharmacy_rx_review_pending(i."organizationId", i."id")) + (SELECT COUNT(*)::int FROM "pharmacy_register_incidents" r WHERE r."organizationId"=current_setting('app.current_organization_id',true) AND r."status"='OPEN') AS value`
       ),
       dimensional
         ? none
@@ -560,13 +640,15 @@ export async function readPharmacyOwnerCommandCentre(
     ledger && dashboardAt && !dimensional
       ? await dashboardLedgerBalances(db, { ...ledger, branchIds: filters.branchIds }, dashboardAt)
       : { accountsPayableMinor: null, accountsReceivableMinor: null };
-  const m = money[0] ?? {
-    salesMinor: 0,
-    marginMinor: null,
-    cashMinor: dimensional ? null : 0,
-    refundsMinor: dimensional ? null : 0,
-    cashVarianceMinor: null,
-  };
+  const m = money[0]
+    ? moneyCountsFromRow(money[0])
+    : {
+        salesMinor: 0,
+        marginMinor: null,
+        cashMinor: dimensional ? null : 0,
+        refundsMinor: dimensional ? null : 0,
+        cashVarianceMinor: null,
+      };
   const s = stock.reduce(
     (sum, row) => ({ open: sum.open + row.open, recommended: sum.recommended + row.recommended }),
     { open: 0, recommended: 0 }
@@ -575,8 +657,11 @@ export async function readPharmacyOwnerCommandCentre(
   const evaluated = new Set(signalHistory[0]?.ids);
   // Stock signals and recommended orders are only a count once every selected
   // branch has been evaluated; before that a zero would read as "all fine".
-  const signalsCalculated =
+  const everyBranchCalculated =
     (signalHistory[0]?.evaluatedBranches ?? 0) >= new Set(filters.branchIds).size;
+  // The all-branches dashboard shows the count it does know and names the branches still to
+  // calculate; an explicit report stays all-or-nothing, as its page has no place to name them.
+  const signalsCalculated = everyBranchCalculated || Boolean(dashboardAt && evaluated.size > 0);
   const e = expiry[0] ?? { d30: 0, d60: 0, d90: 0, d180: 0, quarantine: 0 };
   return {
     filters,
@@ -586,6 +671,9 @@ export async function readPharmacyOwnerCommandCentre(
             branchId,
             count: evaluated.has(branchId) ? (counts.get(branchId) ?? 0) : null,
           })),
+          signalsNotCalculatedBranchIds: [...new Set(filters.branchIds)].filter(
+            (branchId) => !evaluated.has(branchId)
+          ),
         }
       : {}),
     metricScopes: {

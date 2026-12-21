@@ -4,6 +4,7 @@ import {
   annotateAudit,
   diffChanges,
   toAuditJson,
+  toAuditMetadataJson,
   type AuditContext,
   type AuditOperationT,
 } from '@/server/audit';
@@ -178,6 +179,8 @@ export function recordHotelAudit(ctx: AuditContext, entry: HotelAuditEntry): voi
     targetId: entry.entity.id,
     ...(entry.entity.label != null ? { targetLabel: entry.entity.label } : {}),
     changes: changesFor(entry),
-    ...(entry.metadata ? { metadata: toAuditJson(entry.metadata) as Record<string, unknown> } : {}),
+    ...(entry.metadata
+      ? { metadata: toAuditMetadataJson(entry.metadata) as Record<string, unknown> }
+      : {}),
   });
 }

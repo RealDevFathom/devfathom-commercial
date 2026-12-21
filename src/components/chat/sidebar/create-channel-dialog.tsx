@@ -2,7 +2,7 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -33,6 +33,7 @@ export function CreateChannelDialog({
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [topic, setTopic] = useState('');
+  const typeSelectId = useId();
   const [type, setType] = useState<'GROUP' | 'PROJECT'>('GROUP');
   const [isPrivate, setIsPrivate] = useState(false);
   const [selectedMembers, setSelectedMembers] = useState<string[]>([]);
@@ -133,8 +134,14 @@ export function CreateChannelDialog({
           {/* Type + Privacy row */}
           <div className="flex items-end gap-4">
             <div className="flex-1">
-              <label className="mb-1 block text-xs font-medium text-foreground">Type</label>
+              <label
+                htmlFor={typeSelectId}
+                className="mb-1 block text-xs font-medium text-foreground"
+              >
+                Type
+              </label>
               <StudioSelect
+                id={typeSelectId}
                 value={type}
                 onChange={(e) => setType(e.target.value as 'GROUP' | 'PROJECT')}
                 className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-sm text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"

@@ -17,23 +17,46 @@ import {
   SUPPORT_SESSION_STARTED_NOTIFICATION_TYPE,
 } from '@/lib/tenancy/support-session-rule';
 import { can, subjectFromSession } from '@/lib/abac';
+import {
+  allowedCapabilities,
+  assertCanSetRole,
+  assertHoldsCapabilities,
+} from '@/lib/team/role-grant-authority';
 import { assertNotificationOwner } from '../authz';
 import { annotateAudit, diffChanges } from '../audit';
 import { appUrl, templates, sendEmail } from '@/lib/email';
+import { INVITE_HOST_UNAVAILABLE, tenantInviteOrigin } from '@/lib/tenancy/invite-url';
 import { notify } from '@/lib/notifications';
 import type { NotificationPrefs } from '@/lib/notifications';
 import { emailSchema } from '@/lib/email-address';
 import { assertInOrganization, workspaceId } from '../org-refs';
 import { passwordSchema } from '@/lib/password-policy';
-import { adminPasswordResetData, passwordResetDenial } from '@/lib/auth/admin-password-reset';
+import { refundRateLimit, reserveRateLimit } from '@/lib/rate-limit';
+import {
+  tenantLoginAccountKey,
+  tenantLoginIpKey,
+  TENANT_LOGIN_ACCOUNT_LIMIT,
+  TENANT_LOGIN_IP_LIMIT,
+  TENANT_LOGIN_WINDOW_MS,
+} from '@/lib/auth/login-rate-limits';
+import {
+  adminPasswordResetData,
+  passwordResetDenial,
+  RESET_PARTY_SELECT,
+} from '@/lib/auth/admin-password-reset';
+import { canGrantRole, loadRoleGrantIssuer } from '@/lib/team/invitation-authority';
 import {
   applyMemberEmailChangeEffects,
   emailChangeDenial,
   sendMemberEmailChangeNotices,
   type MemberEmailChange,
 } from '@/lib/auth/member-email-change';
-import { requirePasswordReauthentication } from '@/lib/password-reauthentication';
+import {
+  requirePasswordReauthentication,
+  tooManyAttemptsMessage,
+} from '@/lib/password-reauthentication';
 import { createMemberInvitation } from '@/lib/member-invitation';
+import { assertSeatAvailableUnderLock, occupiesSeat } from '@/lib/organization-seat';
 import { inviteRoleRefusal } from '@/lib/vertical-catalog';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { guardMemberEdit, isPharmacyContext, verifyMemberEditPin } from '../pharmacy-access';
@@ -107,24 +130,17 @@ async function withPharmacyEmailRefusal<T>(active: boolean, run: () => Promise<T
   }
 }
 
-// #435: admin:access lets a member into the admin procedures, but granting or
-// revoking a role is its own `team:setRole` capability. Evaluate it through the
-// ABAC engine so a custom role or DENY override on an admin is enforced before
-// any role is written.
-async function assertCanSetRole(
-  user: Parameters<typeof subjectFromSession>[0],
-  db: NonNullable<Parameters<typeof can>[3]>['db'],
-  resource: { type: 'User'; id?: string; targetRole: string }
+async function assertRoleGrant(
+  tx: Prisma.TransactionClient,
+  issuerId: string,
+  role: Parameters<typeof canGrantRole>[1],
+  pharmacyEmailChange = false
 ) {
-  const allowed = await can(subjectFromSession(user), 'team:setRole', resource, {
-    source: 'TRPC',
-    db,
-  });
-  if (!allowed) {
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'You do not have permission to change member roles.',
-    });
+  const issuer = await loadRoleGrantIssuer(tx, issuerId);
+  if (!issuer || !(await canGrantRole(issuer, role))) {
+    const message = 'You do not have permission to grant this member access.';
+    if (pharmacyEmailChange) throw new AccessChangeError({ code: 'FORBIDDEN', message });
+    throw new TRPCError({ code: 'FORBIDDEN', message });
   }
 }
 
@@ -186,6 +202,35 @@ function tasksVisibleTo(viewerId: string): Prisma.TaskWhereInput {
       { column: { board: { project: { members: { some: { userId: viewerId } } } } } },
     ],
   };
+}
+
+// Reserve before comparing passwords. Give back this request's slots if a
+// later budget blocks it or the change succeeds. Earlier failures still count.
+async function reservePasswordChange(
+  userId: string,
+  organizationId: string,
+  email: string,
+  ip: string | null
+) {
+  const budgets = [
+    [`password-change:user:${userId}`, TENANT_LOGIN_ACCOUNT_LIMIT],
+    [tenantLoginIpKey(ip), TENANT_LOGIN_IP_LIMIT],
+    [tenantLoginAccountKey(organizationId, email), TENANT_LOGIN_ACCOUNT_LIMIT],
+  ] as const;
+  const refunds: (() => Promise<void>)[] = [];
+  const refund = () => Promise.all(refunds.map((giveBack) => giveBack()));
+  for (const [key, limit] of budgets) {
+    const attempt = await reserveRateLimit(key, limit, TENANT_LOGIN_WINDOW_MS);
+    if (!attempt.ok) {
+      await refund();
+      throw new TRPCError({
+        code: 'TOO_MANY_REQUESTS',
+        message: tooManyAttemptsMessage(attempt.retryAfter),
+      });
+    }
+    refunds.push(() => refundRateLimit(key, TENANT_LOGIN_WINDOW_MS, attempt));
+  }
+  return refund;
 }
 
 export const teamRouter = router({
@@ -277,12 +322,8 @@ export const teamRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      // Inviting a new member at the baseline EMPLOYEE role with no role template
-      // grants no privilege; any other role or a role template is a role grant.
-      // A baseline re-invite of a pending member is checked below, in the
-      // transaction, because it can still revoke that member's role.
-      const grantsRole = input.role !== 'EMPLOYEE' || input.organizationRoleId !== null;
-      if (grantsRole) {
+      // Retain the shared role gate. Issuance rechecks the live grant under the workspace lock.
+      if (input.role !== 'EMPLOYEE' || input.organizationRoleId !== null) {
         await assertCanSetRole(ctx.session.user, ctx.db, { type: 'User', targetRole: input.role });
       }
       const email = input.email;
@@ -299,6 +340,15 @@ export const teamRouter = router({
         : null;
       if (input.organizationRoleId && !organizationRole) {
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid role template.' });
+      }
+      // Inviting with a custom role hands out everything it allows: the inviter must hold
+      // every capability it grants. A pharmacy runs the stricter access guard instead.
+      if (organizationRole && !isPharmacyContext(ctx)) {
+        const permissions = await ctx.db.organizationRolePermission.findMany({
+          where: { organizationId: workspaceId(ctx), organizationRoleId: organizationRole.id },
+          select: { capability: true, effect: true },
+        });
+        await assertHoldsCapabilities(ctx.session.user, ctx.db, allowedCapabilities(permissions));
       }
       // SEC-I (DEV-827): the invite grants exactly what the chosen role's label says.
       const roleRefusal = inviteRoleRefusal(
@@ -326,6 +376,10 @@ export const teamRouter = router({
         input.pin,
         'team.inviteMember'
       );
+      const inviteOrigin = await tenantInviteOrigin(ctx.db, workspaceId(ctx));
+      if (!inviteOrigin) {
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message: INVITE_HOST_UNAVAILABLE });
+      }
       let issuedAt: Date | undefined;
       const { user, token } = await ctx.db.$transaction(async (tx) => {
         // DEV-959B: an invite creates (or refreshes) the member with their role now, so in a
@@ -361,20 +415,39 @@ export const teamRouter = router({
               seatLimit: ctx.entitlements.seatLimit,
               invitedById: ctx.session.user.id,
               profile,
-              // Re-inviting overwrites the pending member's role and role template.
-              onRefresh: async (existing) => {
-                if (grantsRole) return;
-                const current = await tx.user.findUnique({
-                  where: { id: existing.id },
-                  select: { role: true, organizationRoleId: true },
-                });
-                if (current?.role !== input.role || current.organizationRoleId !== null) {
-                  await assertCanSetRole(ctx.session.user, tx, {
-                    type: 'User',
-                    id: existing.id,
-                    targetRole: input.role,
-                  });
+              authorize: async (existing) => {
+                const selectedRole =
+                  organizationRole &&
+                  (await tx.organizationRole.findUnique({
+                    where: { id: organizationRole.id },
+                    select: { permissions: { select: { capability: true, effect: true } } },
+                  }));
+                if (organizationRole && !selectedRole) {
+                  throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid role template.' });
                 }
+                const current =
+                  existing &&
+                  (await tx.user.findUnique({
+                    where: { id: existing.id },
+                    select: { ...RESET_PARTY_SELECT, organizationRoleId: true },
+                  }));
+                if (existing && !current) {
+                  throw new TRPCError({ code: 'NOT_FOUND', message: 'Member not found.' });
+                }
+                const template = selectedRole ?? current?.organizationRole;
+                const overrides = current?.permissionOverrides ?? [];
+                await assertRoleGrant(tx, ctx.session.user.id, {
+                  id: existing?.id,
+                  role: input.role,
+                  changesRole:
+                    !!current &&
+                    (current.role !== input.role ||
+                      (!selectedRole && current.organizationRoleId !== null)),
+                  permissions:
+                    template || overrides.length
+                      ? [...(template?.permissions ?? []), ...overrides]
+                      : undefined,
+                });
               },
             });
             if (isPharmacyContext(ctx))
@@ -389,7 +462,7 @@ export const teamRouter = router({
         );
       });
 
-      const inviteUrl = `${appUrl()}/invite/${token}`;
+      const inviteUrl = `${inviteOrigin}/invite/${token}`;
 
       // Preserve the invitation on delivery failure so the admin can share its link.
       let emailDelivery: 'SENT' | 'FAILED' = 'SENT';
@@ -408,9 +481,9 @@ export const teamRouter = router({
           html: mail.html,
           text: mail.text,
         });
-      } catch (err) {
+      } catch {
         emailDelivery = 'FAILED';
-        console.error('[inviteMember] invite email failed for', email, err);
+        console.error('[inviteMember] invite email failed.');
       }
 
       return { id: user.id, inviteUrl, emailDelivery };
@@ -910,6 +983,21 @@ export const teamRouter = router({
 
   changePassword: protectedProcedure
     .meta(refuseSupportSession)
+    .use(async ({ ctx, next }) => {
+      annotateAudit(ctx, {
+        targetType: 'User',
+        targetId: ctx.session.user.id,
+        description: 'Password change attempted',
+      });
+      const result = await next();
+      // A driver error may include the password hash in query arguments.
+      if (!result.ok && result.error.code === 'INTERNAL_SERVER_ERROR')
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Could not change password.',
+        });
+      return result;
+    })
     .input(
       z.object({
         currentPassword: z.string().min(1),
@@ -917,12 +1005,19 @@ export const teamRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      const organizationId = workspaceId(ctx);
       const user = await ctx.db.user.findUnique({
-        where: { id: ctx.session.user.id },
-        select: { password: true },
+        where: { id: ctx.session.user.id, organizationId },
+        select: { password: true, email: true },
       });
       if (!user || !user.password) throw new TRPCError({ code: 'NOT_FOUND' });
 
+      const refund = await reservePasswordChange(
+        ctx.session.user.id,
+        organizationId,
+        user.email,
+        ctx.requestMeta.ip
+      );
       const valid = await compare(input.currentPassword, user.password);
       if (!valid)
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'Current password is incorrect' });
@@ -941,6 +1036,8 @@ export const teamRouter = router({
           tokenVersion: { increment: 1 },
         },
       });
+      await refund();
+      annotateAudit(ctx, { description: 'Password changed successfully' });
       return { success: true };
     }),
 
@@ -1107,7 +1204,7 @@ export const teamRouter = router({
       const { before, updated, emailChange } = await withPharmacyEmailRefusal(
         reissuingInvitation && !roleOrStatusChanging && isPharmacyContext(ctx),
         () =>
-          withAdminRosterLock(ctx.db, organizationId, rosterChange, async (tx) =>
+          withAdminRosterLock(ctx.db, organizationId, rosterChange || emailMayChange, async (tx) =>
             guardMemberEdit(
               ctx,
               tx as unknown as ScopedDb,
@@ -1164,6 +1261,29 @@ export const teamRouter = router({
             throw new TRPCError({ code: 'NOT_FOUND', message: denial });
           }
           if (denial) throw new TRPCError({ code: 'FORBIDDEN', message: denial });
+          if (
+            id !== actorId &&
+            ['ACTIVE', 'ON_LEAVE', 'INVITED'].includes(input.status ?? before.status)
+          ) {
+            const target = await tx.user.findUnique({ where: { id }, select: RESET_PARTY_SELECT });
+            if (!target) throw new TRPCError({ code: 'NOT_FOUND', message: 'Member not found.' });
+            await assertRoleGrant(
+              tx,
+              actorId,
+              {
+                id,
+                role: input.role ?? target.role,
+                permissions:
+                  target.organizationRole || target.permissionOverrides.length
+                    ? [
+                        ...(target.organizationRole?.permissions ?? []),
+                        ...target.permissionOverrides,
+                      ]
+                    : undefined,
+              },
+              isPharmacyContext(ctx)
+            );
+          }
           const clash = await tx.user.findFirst({
             where: { email: input.email, id: { not: id } },
             select: { id: true },
@@ -1194,6 +1314,10 @@ export const teamRouter = router({
               message: 'Cannot demote or deactivate the last active admin.',
             });
           }
+        }
+        // withAdminRosterLock already locked the organization before reading this member.
+        if (before && input.status && occupiesSeat(input.status) && !occupiesSeat(before.status)) {
+          await assertSeatAvailableUnderLock(tx, organizationId, ctx.entitlements.seatLimit);
         }
         // Return only the member profile needed by callers. Prisma returns every
         // scalar column when `select` is omitted, which would expose credential
@@ -1277,20 +1401,36 @@ export const teamRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const denial = await passwordResetDenial(ctx.db, {
-        actorId: ctx.session.user.id,
-        targetId: input.id,
-      });
-      if (denial === 'Member not found.') {
-        throw new TRPCError({ code: 'NOT_FOUND', message: denial });
-      }
-      if (denial) throw new TRPCError({ code: 'FORBIDDEN', message: denial });
-      const hashed = await hash(input.newPassword, 12);
-      // AUTH-01: an admin reset must also revoke the member's existing sessions.
-      const user = await ctx.db.user.update({
-        where: { id: input.id },
-        data: adminPasswordResetData(hashed),
-        select: { name: true },
+      const user = await withAdminRosterLock(ctx.db, workspaceId(ctx), true, async (tx) => {
+        const denial = await passwordResetDenial(tx as ScopedDb, {
+          actorId: ctx.session.user.id,
+          targetId: input.id,
+        });
+        if (denial === 'Member not found.') {
+          throw new TRPCError({ code: 'NOT_FOUND', message: denial });
+        }
+        if (denial) throw new TRPCError({ code: 'FORBIDDEN', message: denial });
+        const target = await tx.user.findUnique({
+          where: { id: input.id },
+          select: RESET_PARTY_SELECT,
+        });
+        if (!target) throw new TRPCError({ code: 'NOT_FOUND', message: 'Member not found.' });
+        await assertRoleGrant(tx, ctx.session.user.id, {
+          id: input.id,
+          role: target.role,
+          changesRole: true,
+          permissions: [
+            ...(target.organizationRole?.permissions ?? []),
+            ...target.permissionOverrides,
+          ],
+        });
+        const hashed = await hash(input.newPassword, 12);
+        // AUTH-01: an admin reset must also revoke the member's existing sessions.
+        return tx.user.update({
+          where: { id: input.id },
+          data: adminPasswordResetData(hashed),
+          select: { name: true },
+        });
       });
       // The new password is redacted by the audit layer; record only that a
       // reset happened, by whom, and for whom.

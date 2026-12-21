@@ -9,6 +9,35 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const actor = vi.hoisted(() => ({ id: 'user_1', role: 'ADMIN' }));
 const signalStaff = vi.hoisted(() => ({ userId: 'cashier_1' as string | undefined }));
 const reportModules = vi.hoisted(() => ({ enabled: ['pharmacy-reports'] }));
+type WinBackInput = { branchId: string; page: number; projectionMonths?: number };
+const winBackPreview = vi.fn(async (input: WinBackInput) => ({
+  branchId: input.branchId,
+  projectionMonths: input.projectionMonths ?? 3,
+  pageSize: 50,
+  page: input.page,
+  pageCount: 3,
+  total: 101,
+  scoredCustomers: 300,
+  winBackChurnScorePercent: 60,
+  segmentCounts: { CHAMPION: 1, LOYAL: 2, PROMISING: 3, NEEDS_ATTENTION: 4, AT_RISK: 5 },
+  offerTemplateAvailable: true,
+  kindCounts: { REFILL_DUE_UTILITY: 0, NON_DRUG_MARKETING: 1 },
+  items: [
+    {
+      customerId: 'c1',
+      displayName: 'Ayesha',
+      segment: 'AT_RISK',
+      lastPurchaseDate: '2026-08-10',
+      kind: 'NON_DRUG_MARKETING',
+      text: 'Save on personal-care essentials. Reply STOP to opt out.',
+      includesOffer: true,
+      churnScore: 80,
+      observedValueMinor: 250_000,
+      estimatedClvMinor: input.projectionMonths === 6 ? 375_000 : 312_500,
+      clvIsEstimate: true,
+    },
+  ],
+}));
 const reportBranches = vi.fn(async () => ({ branches: [{ id: 'b1', name: 'Main' }] }));
 const expiryError = vi.hoisted(() => ({ value: null as Error | null }));
 const expiryEmpty = vi.hoisted(() => ({ value: false }));
@@ -16,6 +45,7 @@ const suppliers = vi.hoisted(() => vi.fn());
 const demandAggregate = vi.hoisted(() => vi.fn());
 const staffingSuggestions = vi.hoisted(() => vi.fn(async () => null));
 const extraCatalog = vi.hoisted(() => ({
+  visualModules: vi.fn(() => ({})),
   reports: [] as Array<{ key: string; label: string; metrics: string[]; filters: string[] }>,
   metrics: [] as Array<Record<string, string | null>>,
 }));
@@ -36,7 +66,13 @@ const commandCentre = vi.fn(async () => ({
 }));
 const reportAccess = vi.hoisted(() => ({
   can: vi.fn(async (..._args: unknown[]) => true),
+  // What the menu and the report procedures answer: the grant itself, or a Manager's branches.
+  detail: vi.fn(async (..._args: unknown[]) => ({
+    granted: true,
+    branches: 'ALL' as 'ALL' | string[],
+  })),
   session: true,
+  financial: true,
 }));
 vi.mock('@/lib/abac', () => ({
   can: reportAccess.can,
@@ -71,15 +107,36 @@ vi.mock('@/server/routers/pharmacy-sales', () => ({
     }),
   },
 }));
-// The installed Next Vitest guide excludes async RSC rendering; this case covers sibling reports.
+// Render the real visual header while its independent chart requests are pending.
+vi.mock('@/lib/trpc', () => ({
+  trpc: {
+    pharmacyReports: {
+      visualChart: { useQuery: () => ({ data: undefined }) },
+      filterOptions: {
+        useQuery: ({ dimension }: { dimension: string }) => ({
+          data: {
+            options:
+              dimension === 'ingredient'
+                ? [{ id: 'ing1', label: 'Paracetamol' }]
+                : [{ id: 'lot1', label: 'Tablet · Batch B1 · Expiry not recorded' }],
+            more: false,
+            hasMatches: true,
+          },
+        }),
+      },
+    },
+  },
+}));
 vi.mock('./daily-work-pack', () => ({
   DailyWorkPack: () => null,
   DailyWorkPackLoading: () => null,
 }));
 vi.mock('@/server/routers/pharmacy-reports', () => ({
+  pharmacyReportAccessDetail: reportAccess.detail,
   pharmacyReportsRouter: {
     createCaller: () => ({
       branches: reportBranches,
+      winBackPreview,
       suppliers,
       staffingSuggestions,
       commandCentre,
@@ -150,7 +207,12 @@ vi.mock('@/server/routers/pharmacy-reports', () => ({
         input.supplierId ? null : [],
       acknowledgePackAuthenticationFlag: async () => ({}),
       catalog: async () => ({
-        permissions: { operational: true, financial: true, owner: true },
+        visualModules: extraCatalog.visualModules(),
+        permissions: {
+          operational: true,
+          financial: reportAccess.financial,
+          owner: actor.role === 'ADMIN',
+        },
         reports: [
           {
             key: 'sales-margin',
@@ -177,7 +239,7 @@ vi.mock('@/server/routers/pharmacy-reports', () => ({
   },
 }));
 
-import PharmacyReportsPage from './page';
+import PharmacyReportsPage from './operations/page';
 
 /** True only when both a Chromium binary and Poppler's pdftotext can run here. Mirrors the
  * browser lookup in tests/helpers/pharmacy-report-print.ts, including Playwright's bundled one. */
@@ -197,6 +259,7 @@ describe('pharmacy report catalog filters', () => {
     actor.role = 'ADMIN';
     reportAccess.can.mockReset().mockResolvedValue(true);
     reportAccess.session = true;
+    reportAccess.financial = true;
     signalStaff.userId = 'cashier_1';
     reportModules.enabled = ['pharmacy-reports'];
     reportBranches.mockClear();
@@ -208,17 +271,155 @@ describe('pharmacy report catalog filters', () => {
     extraCatalog.metrics = [];
   });
 
+  it('opens the read-only win-back preview for one chosen branch and page', async () => {
+    winBackPreview.mockClear();
+    render(
+      await PharmacyReportsPage({
+        searchParams: Promise.resolve({ section: 'win-back-preview', branch: 'b1', page: '2' }),
+      })
+    );
+    expect(screen.getByRole('heading', { name: 'Win-back preview' })).toBeVisible();
+    expect(winBackPreview).toHaveBeenCalledWith({ branchId: 'b1', page: 2 });
+    expect(screen.getByText('Page 2 of 3 · 50 per page')).toBeVisible();
+    // The narrow-width card and the wide-width table each show the amount.
+    expect(screen.getAllByText('PKR 2,500.00')).toHaveLength(2);
+    expect(screen.getAllByText('PKR 3,125.00')).toHaveLength(2);
+    expect(screen.getByRole('link', { name: '3 months' })).toHaveAttribute('aria-current', 'true');
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('preserves the branch, dates, page and selected win-back projection in read-only links', async () => {
+    winBackPreview.mockClear();
+    const scope = {
+      section: 'win-back-preview',
+      branch: 'b1',
+      from: '2026-09-01',
+      to: '2026-09-04',
+      projectionMonths: '6',
+    };
+    const query = { ...scope, page: '2' };
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve(query) }));
+    expect(winBackPreview).toHaveBeenCalledWith({ branchId: 'b1', page: 2, projectionMonths: 6 });
+    expect(screen.getAllByText('PKR 3,750.00')).toHaveLength(2);
+    expect(screen.getByRole('link', { name: '6 months' })).toHaveAttribute('aria-current', 'true');
+    const params = (name: string) =>
+      Object.fromEntries(
+        new URL((screen.getByRole('link', { name }) as HTMLAnchorElement).href).searchParams
+      );
+    expect(params('1 month')).toEqual({ ...query, projectionMonths: '1' });
+    expect(params('12 months')).toEqual({ ...query, projectionMonths: '12' });
+    expect(params('Next page')).toEqual({ ...query, page: '3' });
+    expect(params('Previous page')).toEqual(scope);
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it.each(
+    ['', '03', '2', '3.0', '1e0', ['1', '3']].map((projectionMonths) => ({ projectionMonths }))
+  )(
+    'refuses a malformed or repeated win-back projection %j before reading customer rows',
+    async ({ projectionMonths }) => {
+      winBackPreview.mockClear();
+      render(
+        await PharmacyReportsPage({
+          searchParams: Promise.resolve({
+            section: 'win-back-preview',
+            branch: 'b1',
+            projectionMonths,
+          }),
+        })
+      );
+      expect(winBackPreview).not.toHaveBeenCalled();
+      expect(screen.getByText(/Invalid projection period/)).toBeVisible();
+      expect(screen.getByRole('link', { name: 'Main' }).getAttribute('href')).not.toContain(
+        'projectionMonths'
+      );
+    }
+  );
+
+  it.each([{ branch: ['b1', 'b2'] }, { branch: 'foreign' }])(
+    'does not read a win-back preview for %j',
+    async (extra) => {
+      winBackPreview.mockClear();
+      render(
+        await PharmacyReportsPage({
+          searchParams: Promise.resolve({ section: 'win-back-preview', ...extra }),
+        })
+      );
+      expect(screen.getByRole('heading', { name: 'Win-back preview' })).toBeVisible();
+      expect(winBackPreview).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps repeated branch parameters from widening Category Growth to every branch', async () => {
+    render(
+      await PharmacyReportsPage({
+        searchParams: Promise.resolve({ section: 'category-growth', branch: ['b1', 'b2'] }),
+      })
+    );
+    expect(screen.getByRole('heading', { name: 'Category Growth' })).toBeVisible();
+    expect(
+      screen.getByText('Choose an available branch and a valid period in Reports.')
+    ).toBeVisible();
+    expect(reportBranches).toHaveBeenCalledTimes(1);
+    expect(commandCentre).not.toHaveBeenCalled();
+  });
+
   it('DEV-61 puts summary figures before caveats and supporting reports', async () => {
     render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
     const summary = screen.getByRole('heading', { name: 'Selected period at a glance' });
     const sales = within(summary.closest('[data-slot="section-card"]')!).getByText('PKR 100.00');
     const caveat = screen.getByText(/Currency basis: current organization setting/);
     expect(sales.compareDocumentPosition(caveat) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const demand = screen.getByRole('heading', { name: 'Observed unmet demand' });
+    const demand = screen.getByRole('heading', { name: 'Medicines customers asked for' });
     expect(summary.compareDocumentPosition(demand) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it('offers CSV export of the summary and expiry tables for the current filters', async () => {
+    render(
+      await PharmacyReportsPage({
+        searchParams: Promise.resolve({
+          branch: 'b1',
+          supplier: 's-x',
+          ingredient: 'ing-9',
+          batch: 'batch-3',
+          from: '2026-09-01',
+          to: '2026-09-04',
+        }),
+      })
+    );
+    expect(
+      screen.getByRole('link', { name: 'Export CSV: selected period summary' })
+    ).toHaveAttribute(
+      'href',
+      '/api/pharmacy/reports/export?report=period-summary&branch=b1&from=2026-09-01&to=2026-09-04&supplier=s-x&ingredient=ing-9&batch=batch-3'
+    );
+    expect(
+      screen.getByRole('link', { name: 'Export CSV: expiry and supplier-return advisor' })
+    ).toHaveAttribute(
+      'href',
+      '/api/pharmacy/reports/export?report=expiry&branch=b1&from=2026-09-01&to=2026-09-04&supplier=s-x&ingredient=ing-9&batch=batch-3'
+    );
+    const totals = screen.getByLabelText('Expiry advisor totals');
+    expect(totals).toHaveTextContent('Total on hand 90 units');
+    expect(totals).toHaveTextContent('Total value at risk PKR 400.00');
+  });
+
+  it('keeps the local summary without offering financial downloads', async () => {
+    reportAccess.financial = false;
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
+    expect(screen.getByRole('button', { name: 'Export CSV' })).toBeVisible();
+    expect(screen.queryByRole('link', { name: /Export CSV/ })).not.toBeInTheDocument();
+  });
+
+  it('offers a financial manager the summary but keeps detailed downloads owner-only', async () => {
+    actor.role = 'MANAGER';
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
+    expect(screen.getByRole('link', { name: 'Export CSV: selected period summary' })).toBeVisible();
+    expect(screen.queryByRole('link', { name: /Export CSV: expiry/ })).not.toBeInTheDocument();
+  });
+
   it('DEV-61 exports CSV that records every active report filter', async () => {
+    reportAccess.financial = false;
     let blob: Blob | undefined;
     Object.assign(URL, {
       createObjectURL: (value: Blob) => {
@@ -289,7 +490,9 @@ describe('pharmacy report catalog filters', () => {
       within(summary.closest('[data-slot="section-card"]')!).getByText('PKR 100.00')
     ).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Print / Save as PDF' })).toHaveClass('print:hidden');
-    expect(screen.getByRole('button', { name: 'Export CSV' })).toHaveClass('print:hidden');
+    expect(screen.getByRole('link', { name: 'Export CSV: selected period summary' })).toHaveClass(
+      'print:hidden'
+    );
     const css = readFileSync('src/app/globals.css', 'utf8');
     const printBlock = css.slice(css.indexOf('body:has([data-report-print])'));
     expect(printBlock).toContain('color-scheme: light !important');
@@ -326,7 +529,7 @@ describe('pharmacy report catalog filters', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Print / Save as PDF' }));
       expect(print).toHaveBeenCalledOnce();
       expect(screen.getByLabelText('From')).toHaveValue('2026-09-01');
-      expect(screen.getByLabelText('To')).toHaveValue('2026-09-04');
+      expect(screen.getByLabelText('To (included)')).toHaveValue('2026-09-04');
     } finally {
       print.mockRestore();
     }
@@ -388,21 +591,59 @@ describe('pharmacy report catalog filters', () => {
     }
   );
 
+  it('shows a finance employee only the licensed chart sections in their catalog (#2399)', async () => {
+    actor.role = 'EMPLOYEE';
+    extraCatalog.visualModules.mockReturnValueOnce({
+      Purchasing: true,
+      Stock: false,
+      'Customers and credit': true,
+      'Cash and shifts': true,
+    });
+    const { default: Entry } = await import('./page');
+    render(await Entry({ searchParams: Promise.resolve({ section: 'profit', branch: 'b1' }) }));
+
+    const tabs = within(screen.getByRole('navigation', { name: 'Visual reports' }));
+    expect(tabs.getByRole('button', { name: 'Profit' })).toHaveAttribute('aria-pressed', 'true');
+    for (const name of [
+      'Sales',
+      'Returns',
+      'Purchasing',
+      'Customers and credit',
+      'Cash and shifts',
+    ]) {
+      expect(tabs.getByRole('button', { name })).toBeVisible();
+    }
+    expect(tabs.queryByRole('button', { name: 'Stock' })).not.toBeInTheDocument();
+  });
+
   it('locks a member without the reports permission before any report read (DEV-35)', async () => {
     actor.role = 'MANAGER';
-    reportAccess.can.mockResolvedValue(false);
+    reportAccess.detail.mockResolvedValueOnce({ granted: false, branches: [] });
 
     render(await PharmacyReportsPage({ searchParams: Promise.resolve({}) }));
 
-    expect(screen.getByText(/You need the operational reports permission/)).toBeVisible();
-    expect(reportAccess.can).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'user_1' }),
-      'reports:operational',
-      undefined,
-      expect.objectContaining({ source: 'TRPC' })
+    // The shared "not open to your role" card: what it is, who to ask, one way back, no retry.
+    expect(screen.getByText(/You do not have access to Reports/)).toBeVisible();
+    expect(screen.getByText(/ask the owner/)).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Back to dashboard' })).toHaveAttribute(
+      'href',
+      '/dashboard'
     );
+    expect(screen.queryByText(/retry/i)).toBeNull();
     expect(reportBranches).not.toHaveBeenCalled();
     expect(commandCentre).not.toHaveBeenCalled();
+  });
+
+  it('opens for a branch-assigned manager who holds no reports grant of their own', async () => {
+    actor.role = 'MANAGER';
+    reportAccess.detail.mockResolvedValueOnce({ granted: false, branches: ['b1'] });
+
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve({}) }));
+
+    expect(screen.queryByText(/not open to your role/)).toBeNull();
+    expect(reportBranches).toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Export CSV' })).toBeVisible();
+    expect(screen.queryByRole('link', { name: /Export CSV/ })).not.toBeInTheDocument();
   });
 
   it('asks a signed-out visitor to sign in before any report read (DEV-35)', async () => {
@@ -411,7 +652,7 @@ describe('pharmacy report catalog filters', () => {
     render(await PharmacyReportsPage({ searchParams: Promise.resolve({}) }));
 
     expect(screen.getByText('Sign in again to access pharmacy reports.')).toBeVisible();
-    expect(reportAccess.can).not.toHaveBeenCalled();
+    expect(reportAccess.detail).not.toHaveBeenCalled();
     expect(reportBranches).not.toHaveBeenCalled();
   });
 
@@ -427,7 +668,7 @@ describe('pharmacy report catalog filters', () => {
     expect(detail.closest('[id="sales"]')).not.toBeNull();
     expect(screen.getByRole('link', { name: 'Back to overview' })).toHaveAttribute(
       'href',
-      '/pharmacy/reports?branch=b1'
+      '/pharmacy/reports/operations?branch=b1'
     );
   });
 
@@ -446,9 +687,8 @@ describe('pharmacy report catalog filters', () => {
 
     render(await PharmacyReportsPage({ searchParams: Promise.resolve({}) }));
 
-    expect(screen.getByText(/You need the operational reports permission/)).toHaveTextContent(
-      'Ask your workspace administrator to grant it.'
-    );
+    expect(screen.getByText(/You do not have access to Reports/)).toBeVisible();
+    expect(screen.queryByText(/retry/i)).toBeNull();
     expect(commandCentre).not.toHaveBeenCalled();
   });
 
@@ -520,7 +760,7 @@ describe('pharmacy report catalog filters', () => {
       receiptsPerStaffHour: 12,
       minimumStaff: 1,
     });
-    expect(screen.getByLabelText('To')).toHaveValue('2026-11-15');
+    expect(screen.getByLabelText('To (included)')).toHaveValue('2026-11-15');
     expect(screen.getByText('Updated 4 Sep 2026, 3:00 PM PKT')).toBeVisible();
     const calculation = screen
       .getByText(/to the start of the day after the last, in PKT\. Finance/)
@@ -569,8 +809,12 @@ describe('pharmacy report catalog filters', () => {
       true
     );
     expect(screen.getByRole('option', { hidden: true, name: 'All suppliers' })).toHaveValue('');
-    expect(screen.getByLabelText('Ingredient ID')).toHaveValue('ing1');
-    expect(screen.getByLabelText('Batch ID')).toHaveValue('lot1');
+    const ingredient = screen.getByRole('combobox', { name: 'Ingredient' });
+    const batch = screen.getByRole('combobox', { name: 'Batch' });
+    expect(selectFieldControl(ingredient)).toHaveValue('ing1');
+    expect(selectFieldControl(batch)).toHaveValue('lot1');
+    expect(ingredient).toHaveTextContent('Paracetamol');
+    expect(batch).toHaveTextContent('Tablet · Batch B1 · Expiry not recorded');
     expect(commandCentre).toHaveBeenCalledWith(
       expect.objectContaining({ supplierId: 'sup1', ingredientId: 'ing1', batchId: 'lot1' })
     );
@@ -736,7 +980,7 @@ describe('pharmacy report catalog filters', () => {
         expect.objectContaining({ source: 'TRPC' })
       );
       expect(demandAggregate).not.toHaveBeenCalled();
-      expect(screen.queryByRole('heading', { name: 'Observed unmet demand' })).toBeNull();
+      expect(screen.queryByRole('heading', { name: 'Medicines customers asked for' })).toBeNull();
       expect(screen.queryByText(/Demand unavailable/)).toBeNull();
       expect(screen.queryByText(/Choose one authorized branch to view recorded/)).toBeNull();
     }
@@ -751,7 +995,7 @@ describe('pharmacy report catalog filters', () => {
     render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
 
     expect(demandAggregate).toHaveBeenCalledOnce();
-    expect(screen.queryByRole('heading', { name: 'Observed unmet demand' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Medicines customers asked for' })).toBeNull();
     expect(screen.queryByText(/Demand unavailable/)).toBeNull();
   });
 
@@ -761,7 +1005,7 @@ describe('pharmacy report catalog filters', () => {
 
     render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
 
-    expect(screen.getByRole('heading', { name: 'Observed unmet demand' })).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Medicines customers asked for' })).toBeVisible();
     expect(screen.getByRole('alert')).toHaveTextContent(/Demand unavailable/);
   });
 
@@ -794,6 +1038,8 @@ describe('pharmacy report catalog filters', () => {
       'Replenishment',
       'Repeat purchasing',
       'Supplier-credit follow-up',
+      'Category Growth',
+      'Win-back preview',
       'Compare branches',
     ]);
     expect(links[0]).toHaveAttribute('href', '/pharmacy/reports/replenishment?branch=b1');
@@ -890,4 +1136,52 @@ describe('pharmacy report catalog filters', () => {
     );
     expect(within(owner).queryByText(/All available branches · ledger source/)).toBeNull();
   });
+});
+
+it('opens the visual reports without reading the legacy command centre', async () => {
+  reportAccess.can.mockResolvedValue(true);
+  reportAccess.session = true;
+  commandCentre.mockClear();
+  const { default: VisualEntry } = await import('./page');
+  const element = await VisualEntry({ searchParams: Promise.resolve({}) });
+  expect(commandCentre).not.toHaveBeenCalled();
+  expect(element).toBeDefined();
+});
+
+it('sends an operational-only reader directly to their scoped operational reports', async () => {
+  const { default: Entry } = await import('./page');
+  reportAccess.financial = false;
+  try {
+    await expect(
+      Entry({
+        searchParams: Promise.resolve({ branch: 'b1', from: '2026-11-23', to: '2026-11-24' }),
+      })
+    ).rejects.toMatchObject({
+      digest: expect.stringContaining(
+        '/pharmacy/reports/operations?branch=b1&from=2026-11-23&to=2026-11-24'
+      ),
+    });
+  } finally {
+    reportAccess.financial = true;
+  }
+});
+
+it('keeps the branch and period when opening Operational reports from the visual header', async () => {
+  const { default: Entry } = await import('./page');
+  render(
+    await Entry({
+      searchParams: Promise.resolve({ branch: 'b1', from: '2026-11-23', to: '2026-11-24' }),
+    })
+  );
+  expect(screen.getByRole('link', { name: 'Operational reports' })).toHaveAttribute(
+    'href',
+    '/pharmacy/reports/operations?branch=b1&from=2026-11-23&to=2026-11-24'
+  );
+});
+
+it('does not load visual controls for an unavailable branch', async () => {
+  const { default: Entry } = await import('./page');
+  render(await Entry({ searchParams: Promise.resolve({ branch: 'unassigned' }) }));
+  expect(screen.getByText('Branch unavailable')).toBeVisible();
+  expect(screen.queryByRole('navigation', { name: 'Visual reports' })).not.toBeInTheDocument();
 });

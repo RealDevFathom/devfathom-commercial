@@ -1,4 +1,4 @@
-import { type FormEvent, type KeyboardEvent, useState } from 'react';
+import { type FormEvent, type KeyboardEvent, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -53,6 +53,7 @@ type MenuGridProps = {
 
 export function MenuGrid({ menu, pending, onAdd, cacheState = 'live' }: MenuGridProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const quantityInput = useRef<HTMLInputElement>(null);
   const [quantity, setQuantity] = useState('1');
   const [course, setCourse] = useState('1');
   const [seat, setSeat] = useState('');
@@ -90,6 +91,9 @@ export function MenuGrid({ menu, pending, onAdd, cacheState = 'live' }: MenuGrid
 
   function commit(item: EffectiveMenuItem, modifiers: string[]) {
     if (!menu?.channelOpen || !item.available || item.price === null || pending) return;
+    // Search Enter is outside the form. Use the same native quantity constraints as Add.
+    const input = quantityInput.current;
+    if (!input?.reportValidity()) return;
     const problem = modifierProblem(item, modifiers);
     if (problem) {
       setSelectedId(item.id);
@@ -99,7 +103,7 @@ export function MenuGrid({ menu, pending, onAdd, cacheState = 'live' }: MenuGrid
     setModifierError(null);
     onAdd({
       menuItemId: item.id,
-      quantity: Math.max(1, Number.parseInt(quantity, 10) || 1),
+      quantity: input.valueAsNumber,
       course: Math.max(1, Number.parseInt(course, 10) || 1),
       seatNumber: seat ? Math.max(1, Number.parseInt(seat, 10) || 1) : null,
       modifierOptionIds: modifiers,
@@ -271,8 +275,10 @@ export function MenuGrid({ menu, pending, onAdd, cacheState = 'live' }: MenuGrid
                   </button>
                   <Input
                     id="pos-quantity"
+                    ref={quantityInput}
                     type="number"
                     min={1}
+                    required
                     inputMode="numeric"
                     value={quantity}
                     onChange={(event) => setQuantity(event.target.value)}

@@ -1,4 +1,5 @@
 import { claimUploadOrThrow } from '../upload-claims';
+import { uploadNameFromRef } from '@/lib/uploads/registry';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import type { PrismaClient } from '@/generated/prisma/client';
@@ -286,7 +287,7 @@ export const chatRouter = router({
         }
       }
       // Attachment URLs must be ones our upload route issued — no arbitrary/external URLs.
-      if (input.attachments?.some((a) => !a.url.startsWith('/uploads/'))) {
+      if (input.attachments?.some(({ url }) => url !== url.trim() || !uploadNameFromRef(url))) {
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid attachment URL' });
       }
       // Authoritative server-side derivation — never trust client content/mentions.

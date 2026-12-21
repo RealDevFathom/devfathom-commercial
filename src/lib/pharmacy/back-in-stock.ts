@@ -229,7 +229,7 @@ export function selectRecoveryLine<T extends RecoveryCandidateLine>(
 /** Owner-facing definitions for the DEV-79 lost-sales recovery report. */
 export const LOST_SALES_RECOVERY_DEFINITIONS = {
   estimatedLost:
-    'Sum of recorded estimated values on explicit POS-10 demand events captured in the selected branches and inclusive UTC dates. Events without an estimate add nothing and are counted separately.',
+    'Sum of recorded estimated values on requests staff recorded at the counter, captured in the selected branches and inclusive UTC dates. Events without an estimate add nothing and are counted separately.',
   recovered:
     'Net value (gross less discount) of the receipted sale line each event was linked to: a back-in-stock recovery within the configured window after the notice, or a recorded alternate.',
   net: 'Estimated lost less recovered. An estimate, not a realized loss.',

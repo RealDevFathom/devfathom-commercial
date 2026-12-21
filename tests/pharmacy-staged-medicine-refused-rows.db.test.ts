@@ -108,6 +108,11 @@ function ownerFile() {
             `INSERT INTO pharmacy_branch_assignments (id,"organizationId","branchId","userId","updatedAt") VALUES ($1,$2,$3,$4,now())`,
             [id('reviewer_assignment'), id('org'), id('branch'), id('reviewer')]
           );
+          // The editor works at the branch too: an administrator reaches only assigned branches.
+          await c.query(
+            `INSERT INTO pharmacy_branch_assignments (id,"organizationId","branchId","userId","updatedAt") VALUES ($1,$2,$3,$4,now())`,
+            [id('editor_assignment'), id('org'), id('branch'), id('editor')]
+          );
           await c.query(
             `INSERT INTO user_permission_overrides (id,"organizationId","userId",capability,effect,reason,"updatedAt") VALUES ($1,$2,$3,'pharmacy:catalogue-review','ALLOW','fixture',now())`,
             [id('review'), id('org'), id('reviewer')]
@@ -229,7 +234,7 @@ function ownerFile() {
           );
           assert.equal(
             refusedLink.notCreatedReason,
-            'A value in this row is not accepted by the catalogue. Correct the row in the file and upload the file again: medicines already created are matched, never made twice.'
+            'A value in this row is not accepted by the catalog. Correct the row in the file and upload the file again: medicines already created are matched, never made twice.'
           );
           // The row's own detail shows the reason.
           const detail = await staging.stagedDetail({

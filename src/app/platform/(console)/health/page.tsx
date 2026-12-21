@@ -5,6 +5,7 @@ import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill, type StatusTone } from '@/components/ui/status-pill';
 import { Button } from '@/components/ui/button';
 import { requirePlatformRead } from '@/lib/platform/page-access';
+import { ALL_VERTICALS, VERTICALS } from '@/lib/vertical-catalog';
 import {
   healthFilters,
   readPlatformHealth,
@@ -80,9 +81,11 @@ export default async function HealthPage({
               className={control}
             >
               <option value="">All verticals</option>
-              <option value="AGENCY">Agency</option>
-              <option value="PHARMACY">Pharmacy</option>
-              <option value="RESTAURANT">Restaurant</option>
+              {ALL_VERTICALS.map((vertical) => (
+                <option key={vertical} value={vertical}>
+                  {VERTICALS[vertical].label}
+                </option>
+              ))}
             </StudioSelect>
           </label>
           <label className="space-y-2 text-sm font-semibold">

@@ -2,6 +2,7 @@ import 'server-only';
 
 import { Prisma } from '@/generated/prisma/client';
 import { can, subjectFromSession } from '@/lib/abac';
+import { reachesBranch, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { PHARMACY_METRIC_CONTRACT, readPharmacyOwnerCommandCentre } from './reports';
 import {
@@ -322,7 +323,16 @@ async function readAuthorizedDigestSetting(db: ScopedDb, id: string, organizatio
     can(subject, 'reports:operational', undefined, { db, source: 'SYSTEM', now: at }),
     can(subject, 'reports:financial', undefined, { db, source: 'SYSTEM', now: at }),
   ]);
-  return operational && financial ? setting : null;
+  if (!operational || !financial) return null;
+  // The person must still reach this branch: role and report capabilities say what they may
+  // see, branch reach says where.
+  const reaches = await reachesBranch(
+    db,
+    { organizationId, actorId: setting.userId },
+    setting.branchId,
+    SWITCHED_PATH_REACH
+  );
+  return reaches ? setting : null;
 }
 
 class DigestAuthorityChanged extends Error {}

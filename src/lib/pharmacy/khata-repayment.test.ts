@@ -10,6 +10,7 @@ vi.mock('./bookkeeping', async (original) => ({
 import { postBookkeepingTransaction } from './bookkeeping';
 import {
   recordKhataRepayment,
+  sameTransferReference,
   searchKhataRepaymentAccounts,
   type KhataRepaymentInput,
 } from './khata-repayment';
@@ -48,6 +49,8 @@ function fixture(options: { prior?: Record<string, unknown>; closed?: boolean } 
     },
     pharmacyBookkeepingTransaction: {
       findFirst: vi.fn().mockResolvedValue(options.prior ?? null),
+      // P34: recent receipts on this account for the duplicate-reference check.
+      findMany: vi.fn().mockResolvedValue([]),
     },
     pharmacyKhataEvent: {
       findMany: vi.fn(async () => events),
@@ -462,5 +465,17 @@ describe('K4 counter khata repayment (DEV-731)', () => {
         },
       })
     );
+  });
+});
+
+describe('P34 sameTransferReference', () => {
+  it('matches one transfer across case, spaces and digit tails, and nothing else', () => {
+    expect(sameTransferReference('RAAST-TXN-0001', ' raast-txn-0001 ')).toBe(true);
+    expect(sameTransferReference('123456', '3456')).toBe(true);
+    expect(sameTransferReference('3456', '9123456')).toBe(true);
+    expect(sameTransferReference('123456', '123457')).toBe(false);
+    expect(sameTransferReference('123456', '12345')).toBe(false);
+    expect(sameTransferReference('TXN3456', '3456')).toBe(false);
+    expect(sameTransferReference('  ', '  ')).toBe(false);
   });
 });

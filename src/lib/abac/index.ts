@@ -10,6 +10,7 @@
  *   if (!(await can(subject, 'resignation:review', { type: 'Resignation', ... })))
  *     throw new TRPCError({ code: 'FORBIDDEN' });
  */
+import { hasAllCapabilityAccess } from './owner-access';
 import { decideFromRules } from './capabilities';
 import { isPharmacyFinanceAction, PHARMACY_FINANCE_MANAGE } from './pharmacy-finance-actions';
 import type { AuthzDb } from '@/lib/authz';
@@ -60,17 +61,24 @@ async function customDecision(
   // grants remain authoritative for it, including DENYs, without granting
   // tenant administrators the wider dispensing capability (`decideFromRules`).
   const roleRules = user.organizationRole?.permissions ?? [];
-  // Pharmacy's built-in finance grants are paired with tenant ADMIN. A personal grant
-  // is evaluated independently, and every role or personal DENY still participates.
+  // Finance employees can exercise their assigned grants. Other system roles keep
+  // their tenant-admin boundary, including the privileged Owner / Operator template.
   const effectiveRoleRules =
     checkSystemFinanceGrant &&
     user.organizationRole?.isSystem &&
+    user.organizationRole.key !== 'finance' &&
     user.organization?.vertical === 'PHARMACY'
       ? roleRules.filter((rule) => rule.capability !== action || rule.effect !== 'ALLOW')
       : roleRules;
   const decision = decideFromRules([...user.permissionOverrides, ...effectiveRoleRules], action);
   return {
-    decision,
+    // Recorded footage requires an active member with an explicit grant or
+    // live workspace ownership. An exact or wildcard DENY defeats either.
+    decision:
+      action === 'camera:playback'
+        ? user.status === 'ACTIVE' &&
+          (decision ?? (user.role === 'ADMIN' && hasAllCapabilityAccess(user)))
+        : decision,
     hasOrganizationRole: user.organizationRole !== null,
     isSystemOwner:
       user.status === 'ACTIVE' &&

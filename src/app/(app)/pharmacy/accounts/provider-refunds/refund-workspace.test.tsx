@@ -8,6 +8,10 @@ const api = vi.hoisted(() => ({
   invalidate: vi.fn(),
   refetch: vi.fn(),
   mode: vi.fn(),
+  zone: { value: 'UTC' },
+}));
+vi.mock('@/components/entitlements-provider', () => ({
+  useWorkspaceTimeZone: () => api.zone.value,
 }));
 vi.mock('@/lib/trpc', () => ({
   trpc: {
@@ -37,6 +41,7 @@ const data = {
   today: '2026-11-22',
   records: [row],
   historical: [],
+  pendingApprovals: [],
   peers: [],
   owner: true,
   actorId: 'owner',
@@ -62,6 +67,28 @@ describe('provider refund accounts workspace', () => {
     view.rerender(<RefundWorkspace branches={[{ id: 'b', name: 'Branch' }]} />);
     expect(screen.getByRole('alert')).toHaveTextContent('Finance read access');
   });
+  it('lists a late approval even when the original bill is no longer at the counter', () => {
+    api.list.mockReturnValue({
+      data: {
+        ...data,
+        pendingApprovals: [
+          {
+            attemptKey: 'earlier',
+            approvedAmountMinor: 1234,
+            reviewReason: 'Late approval: customer may have been charged twice',
+            reviewAccess: { mayResolve: false, askName: 'Manager A' },
+          },
+        ],
+      },
+    });
+    show();
+    expect(screen.getByRole('heading', { name: 'Payments awaiting review' })).toBeVisible();
+    expect(screen.getByText('Terminal approved PKR 12.34')).toBeVisible();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Late approval: customer may have been charged twice. Ask Manager A'
+    );
+  });
+
   it('shows the balance and access required when actions are unavailable', () => {
     api.list.mockReturnValue({ data: { ...data, canWrite: false } });
     show();
@@ -98,6 +125,37 @@ describe('provider refund accounts workspace', () => {
     expect(screen.getByText('Approved by Finance Owner')).toBeVisible();
     expect(screen.getByText('Refund owed · PKR 7.55')).toBeVisible();
     expect(screen.queryByText(/actor-internal|approver-internal/)).toBeNull();
+  });
+  it('dates a review event on the workspace calendar at 02:00 Karachi', () => {
+    api.zone.value = 'Asia/Karachi';
+    try {
+      api.history.mockReturnValue({
+        data: {
+          attempt: { status: 'REVERSED', reviewerName: 'Original Reviewer' },
+          events: [
+            {
+              id: 'late-event',
+              kind: 'OWED',
+              amountMinor: 755,
+              actorId: 'a',
+              actorName: 'Review Manager',
+              secondApproverId: null,
+              secondApproverName: null,
+              // 21:00 UTC on 15 November is 02:00 on 16 November in Karachi.
+              createdAt: new Date('2026-11-15T21:00:00Z'),
+              settledOn: null,
+              reason: 'Statement checked',
+              slipRef: 'Slip 42',
+            },
+          ],
+        },
+      });
+      show();
+      fireEvent.click(screen.getByRole('button', { name: 'View Slip 42' }));
+      expect(screen.getByText(/2026-11-16 · Review Manager/)).toBeVisible();
+    } finally {
+      api.zone.value = 'UTC';
+    }
   });
   it('submits the provider amount, date and reference and refreshes linked history', async () => {
     show();

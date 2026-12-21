@@ -72,3 +72,24 @@ it('hides provider errors and drops a reviewer name that is a medicine', async (
   expect(result.body).toBe(templateReviewReply({ rating: 3, tone: 'FRIENDLY' }));
   expect(JSON.stringify(result)).not.toContain('secret');
 });
+
+it('uses a fixed anonymous Urdu draft when the free-text safety check only covers English', async () => {
+  const result = await draftReviewReply(
+    { rating: 1, tone: 'FORMAL', reviewerFirstName: 'Sara' },
+    { ...context, locale: 'ur' }
+  );
+  expect(result).toEqual({
+    body: expect.stringContaining('معذرت'),
+    source: 'TEMPLATE',
+    approved: false,
+    posted: false,
+  });
+  expect(result.body).not.toContain('Sara');
+  expect(mocks.route).not.toHaveBeenCalled();
+});
+it('uses an English template if the provider replies in the wrong script', async () => {
+  mocks.route.mockResolvedValue({ text: 'آپ کا شکریہ۔' });
+  const result = await draftReviewReply({ rating: 4, tone: 'FRIENDLY' }, context);
+  expect(result.source).toBe('TEMPLATE');
+  expect(result.body).toContain('Thank you');
+});

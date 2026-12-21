@@ -67,7 +67,12 @@ afterAll(async () => {
   if (!TEST_DATABASE_URL) return;
   await retirePharmacyRegulatoryRules(withPlatformDb, ruleSetIds);
 });
-async function cart(prices = [100, 200], quantities = [1, 1], costs = prices.map(() => 1)) {
+async function cart(
+  prices = [100, 200],
+  quantities = [1, 1],
+  costs = prices.map(() => 1),
+  unitsPerSaleUnit = 1
+) {
   return tenant(async (db) => {
     const medicine = await db.medicine.create({
       data: {
@@ -87,8 +92,8 @@ async function cart(prices = [100, 200], quantities = [1, 1], costs = prices.map
         presentationId: presentation.id,
         versionGroupId: randomUUID(),
         version: 1,
-        level: 'UNIT',
-        unitsPerParent: 1,
+        level: unitsPerSaleUnit === 1 ? 'UNIT' : 'BOX',
+        unitsPerParent: unitsPerSaleUnit,
         effectiveFrom: new Date('2020-01-01'),
       },
     });
@@ -107,7 +112,7 @@ async function cart(prices = [100, 200], quantities = [1, 1], costs = prices.map
         manufacturingBatchId: batch.id,
         packLevelId: pack.id,
         stockLocationId: locationId,
-        unitsPerPack: 1,
+        unitsPerPack: unitsPerSaleUnit,
         supplierName: 'QA',
         supplierInvoiceRef: randomUUID(),
         unitCostMinor: costs[i]!,
@@ -126,9 +131,9 @@ async function cart(prices = [100, 200], quantities = [1, 1], costs = prices.map
       medicineId: medicine.id,
       presentationId: presentation.id,
       packLevelId: pack.id,
-      saleUnit: 'UNIT',
-      quantity: quantities.reduce((a, b) => a + b, 0),
-      canonicalUnitsPerSaleUnit: 1,
+      saleUnit: unitsPerSaleUnit === 1 ? 'UNIT' : 'PACK',
+      quantity: quantities.reduce((a, b) => a + b, 0) / unitsPerSaleUnit,
+      canonicalUnitsPerSaleUnit: unitsPerSaleUnit,
       idempotencyKey: randomUUID(),
     });
     return { sale, line, lots };
@@ -280,7 +285,9 @@ test.each([0, 1])(
   }
 );
 test('restores a free zero-cost allocation and posts one balanced marker across retries', async () => {
-  const f = await cart([0, 200], [1, 1], [0, 1]);
+  // Half of the first 1-paisa pack contributes 0 paisa to the allocation.
+  // Both packs are positively priced, and the mixed line still totals 200 paisa.
+  const f = await cart([1, 399], [1, 1], [0, 1], 2);
   await tenant((db) =>
     applyPharmacyTender(db, scope, {
       saleId: f.sale.id,

@@ -2,14 +2,14 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { useCallback, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useId, useRef, useState, type FormEvent } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
-import { counterConflictMessage } from '@/lib/pharmacy/counter-replay-transport';
+import { OWN_APPROVAL_INPUT } from '@/lib/approval-secret-input';
 import { unsettledCommands } from '@/lib/pharmacy/counter-command-queue';
 import {
   forgetCounterEnrolment,
@@ -33,12 +33,14 @@ import {
 } from '@/lib/pharmacy/counter-offline-transport';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
 import { clearCounterShell } from '@/lib/pharmacy/counter-shell';
+import { BRANCH_NOT_ASSIGNED } from '@/lib/pharmacy/counter-setup';
 import { ed25519Supported } from '@/lib/pharmacy/counter-snapshot-verifier';
 import { trpc } from '@/lib/trpc';
 import { useApprovalSecretKind } from './own-approval-copy';
 import { Switch } from '@/components/ui/switch';
 
 import { browserCounterOfflineDeps, useCounterEnrolment } from './counter/use-counter-offline';
+import { formatCounterTime as when, OfflineReceiptHistory } from './offline-receipt-history';
 
 const controlClass =
   'mt-1 min-h-11 w-full rounded-[var(--radius-sm)] border border-border-default bg-surface-raised px-3 text-sm text-text-body outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60';
@@ -53,12 +55,6 @@ function errorText(error: unknown, fallback: string): string {
   if (code === 'NOT_FOUND')
     return 'This counter no longer exists at this branch. Refresh the list.';
   return fallback;
-}
-
-function when(value: Date | string | null, empty: string): string {
-  if (!value) return empty;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? empty : date.toLocaleString();
 }
 
 function NoticeLine({ notice }: { notice: Notice | null }) {
@@ -140,10 +136,20 @@ function EnrolThisComputer({
   const [name, setName] = useState('');
   const [notice, setNotice] = useState<Notice | null>(null);
   const busy = useRef(false);
+  // Keep the secret only in this form's memory until binding. An uncertain
+  // confirmation retries the same ticket without asking for a second secret.
+  const pending = useRef<{
+    organizationId: string;
+    branchId: string;
+    name: string;
+    enrollmentToken: string;
+    secret: string;
+  } | null>(null);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy.current || !name.trim()) return;
+    const counterName = name.trim();
+    if (busy.current || !counterName) return;
     busy.current = true;
     setNotice(null);
     try {
@@ -154,7 +160,28 @@ function EnrolThisComputer({
         });
         return;
       }
-      const result = await enroll.mutateAsync({ branchId, name: name.trim() });
+      const input = { branchId, name: counterName };
+      let attempt = pending.current;
+      if (
+        !attempt ||
+        attempt.organizationId !== organizationId ||
+        attempt.branchId !== branchId ||
+        attempt.name !== counterName
+      ) {
+        const prepared = await enroll.mutateAsync(input);
+        if (prepared.stage !== 'prepared') throw new Error('Enrollment was not prepared');
+        attempt = pending.current = {
+          organizationId,
+          ...input,
+          enrollmentToken: prepared.enrollmentToken,
+          secret: prepared.secret,
+        };
+      }
+      const result = await enroll.mutateAsync({
+        ...input,
+        enrollmentToken: attempt.enrollmentToken,
+      });
+      if (result.stage !== 'enrolled') throw new Error('Enrollment was not confirmed');
       const enrolment: CounterEnrolment = {
         organizationId,
         branchId: result.device.branchId,
@@ -163,29 +190,45 @@ function EnrolThisComputer({
         enrolledAt: new Date().toISOString(),
       };
       try {
-        await adoptSecretOnThisComputer(result.secret, enrolment);
+        await adoptSecretOnThisComputer(attempt.secret, enrolment);
       } catch (error) {
         // Never leave a usable counter nobody holds: revoke the one just made.
-        await revoke.mutateAsync({ branchId, deviceId: result.device.id }).catch(() => undefined);
+        const revoked = await revoke.mutateAsync({ branchId, deviceId: result.device.id }).then(
+          () => true,
+          () => false
+        );
+        if (revoked) pending.current = null;
         setNotice({
           tone: 'alert',
-          text: `${counterSetupMessage(error)} Enrolment did not finish on this computer, so the new counter was revoked.`,
+          text: `${counterSetupMessage(error)} ${
+            revoked
+              ? 'Enrolment did not finish on this computer, so the new counter was revoked.'
+              : 'Enrolment did not finish on this computer. Retry here or check the counter list.'
+          }`,
         });
         return;
       }
+      pending.current = null;
       setName('');
       // This form unmounts once the browser is enrolled, so the parent says it.
       onDone(
         `This computer is now the counter ${enrolment.name} of ${branchName}. Prepare it for offline below.`
       );
     } catch (error) {
-      setNotice({
-        tone: 'alert',
-        text: errorText(
-          error,
-          'This computer was not enrolled. Check the connection and try again.'
-        ),
-      });
+      const refusal = error as { message?: string; data?: { code?: string } } | null;
+      if (refusal?.data?.code === 'CONFLICT' && refusal.message === 'STALE_ENROLLMENT') {
+        // This ticket cannot complete. Prepare a new one only on the next submit.
+        pending.current = null;
+        setNotice({
+          tone: 'alert',
+          text: 'This enrolment can no longer be completed. Check the counter list. To start a new enrolment, select Enrol this computer again.',
+        });
+      } else {
+        setNotice({
+          tone: 'alert',
+          text: errorText(error, 'Enrolment did not finish. Check the connection and retry here.'),
+        });
+      }
     } finally {
       busy.current = false;
       enroll.reset();
@@ -376,7 +419,12 @@ function PrepareThisComputer({
           Receive stock first, or check that medicines are marked saleable.
         </p>
       ) : (
-        <div className="max-h-[28rem] overflow-auto rounded-[var(--radius-sm)] border border-border-subtle">
+        <div
+          role="region"
+          aria-label="Stock to set aside for offline selling"
+          tabIndex={0}
+          className="max-h-[28rem] overflow-auto rounded-[var(--radius-sm)] border border-border-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        >
           <table className="w-full min-w-[40rem] text-sm">
             <caption className="sr-only">Stock to set aside for offline selling</caption>
             <thead className="sticky top-0 bg-surface-sunken">
@@ -500,10 +548,12 @@ function BranchCounters({
   organizationId,
   branchId,
   branchName,
+  timeZone,
 }: {
   organizationId: string;
   branchId: string;
   branchName: string;
+  timeZone: string | null | undefined;
 }) {
   const utils = trpc.useUtils();
   const counters = trpc.pharmacyOffline.counters.useQuery({ branchId }, { retry: false });
@@ -657,17 +707,17 @@ function BranchCounters({
                     ) : null}
                   </div>
                   <p className="text-xs text-text-muted">
-                    Enrolled {when(row.enrolledAt, 'unknown')} ·{' '}
+                    Enrolled {when(row.enrolledAt, 'unknown', timeZone)} ·{' '}
                     {row.status === 'REVOKED'
-                      ? `revoked ${when(row.revokedAt, 'unknown')}`
+                      ? `revoked ${when(row.revokedAt, 'unknown', timeZone)}`
                       : counterHoldsLine(row, sellingOn)}{' '}
-                    · last seen {when(row.lastSeenAt, 'not recorded yet')}
+                    · last seen {when(row.lastSeenAt, 'not recorded yet', timeZone)}
                   </p>
                   {row.status === 'ACTIVE' ? (
                     <p className="text-xs text-text-muted">
                       {!row.credentialExpired
-                        ? `Credential valid until ${when(row.credentialExpiresAt, 'unknown')}; the counter renews it by itself when it opens online in its last 7 days.`
-                        : `Credential expired ${when(row.credentialExpiresAt, 'unknown')}: it gets no new price list, receipt numbers or stock for offline selling. Rotate it from that computer to renew it.`}
+                        ? `Credential valid until ${when(row.credentialExpiresAt, 'unknown', timeZone)}; the counter renews it by itself when it opens online in its last 7 days.`
+                        : `Credential expired ${when(row.credentialExpiresAt, 'unknown', timeZone)}: it gets no new price list, receipt numbers or stock for offline selling. Renew it on that computer.`}
                     </p>
                   ) : null}
                 </div>
@@ -757,24 +807,34 @@ function BranchCounters({
         </ul>
       )}
       <p className="text-xs text-text-muted">
-        A counter&apos;s credential is rotated from the computer that holds it. Another computer is
-        revoked here and enrolled again from that computer.
+        Renew a counter&apos;s sign-in on that same computer. To stop a lost or replaced computer,
+        revoke it here and enrol it again later.
       </p>
-      <p className="max-w-prose text-xs text-text-muted" data-counter-revoke-rule="">
-        Revoking from another computer: from that moment the server refuses everything the revoked
-        counter sends and its earmarked units go back to the branch. The next time it reaches the
-        server it deletes its price lists, receipt numbers, unfinished bills and stored page, and it
-        can never take another sale; once its signed price list expires at the configured offline
-        limit it cannot sell offline even if it never reconnects. Offline sales it never sent are
-        not deleted: that computer keeps them, read-only, under Sales to reconcile on the counter
-        page, for a manager to export and record what was done with each one. Sales it sent before
-        the revoke stay booked.
-      </p>
+      <div className="max-w-prose space-y-1 text-xs text-text-muted" data-counter-revoke-rule="">
+        <p>
+          A revoked counter can never sell again. Sales it never sent stay on that computer under
+          Sales to reconcile, for a manager to review.
+        </p>
+        <details>
+          <summary className="min-h-11 cursor-pointer py-2 font-medium text-text-body">
+            More detail
+          </summary>
+          <p>
+            From the moment you revoke, the server refuses everything that counter sends and the
+            units set aside for it go back to the branch. The next time it reaches the server it
+            deletes its price lists, receipt numbers, unfinished bills and stored page. Once its
+            signed price list expires or the reconnect limit is reached, it cannot sell offline,
+            even if it never reconnects. Offline sales it never sent are not deleted: that computer
+            keeps them, read-only, under Sales to reconcile on the counter page, for a manager to
+            export and record what was done with each one. Sales it sent before the revoke stay
+            booked.
+          </p>
+        </details>
+      </div>
       <NoticeLine notice={notice} />
       <OfflineCashSellingSwitch branchId={branchId} />
-      <ReconnectLimit key={branchId} branchId={branchId} />
-      <RefusedReceipts key={branchId} branchId={branchId} />
-      <ReceiptNumberGaps branchId={branchId} />
+      <ReconnectLimit branchId={branchId} />
+      <ReceiptNumberGaps branchId={branchId} timeZone={timeZone} />
     </div>
   );
 }
@@ -836,10 +896,6 @@ function OfflineCashSellingSwitch({ branchId }: { branchId: string }) {
   );
 }
 
-/**
- * DEV-957 phase 2: receipt numbers a revoked counter, or one whose credential expired,
- * reserved and never printed. They are never reused; this explains each gap.
- */
 function ReconnectLimit({ branchId }: { branchId: string }) {
   const limit = trpc.pharmacyOffline.reconnectLimit.useQuery({ branchId }, { retry: false });
   const save = trpc.pharmacyOffline.setReconnectLimit.useMutation({ retry: false });
@@ -908,10 +964,12 @@ function ReconnectLimit({ branchId }: { branchId: string }) {
 function ResolveOfflineCashForm({
   branchId,
   eventId,
+  timeZone,
   onResolved,
 }: {
   branchId: string;
   eventId: string;
+  timeZone: string | null | undefined;
   onResolved: () => void;
 }) {
   const [outcome, setOutcome] = useState<'REBOOK' | 'REFUND' | 'WRITE_OFF'>('REBOOK');
@@ -921,11 +979,15 @@ function ResolveOfflineCashForm({
   const [saleId, setSaleId] = useState('');
   const matches = trpc.pharmacyOffline.matchingUnpaidSales.useQuery(
     { branchId, eventId, after: pages.at(-1) },
-    { enabled: expanded && outcome === 'REBOOK', retry: false }
+    { enabled: expanded && outcome === 'REBOOK', retry: false, gcTime: 0 }
   );
+  const loadingSales = matches.isLoading || matches.isFetching || matches.isPlaceholderData;
+  const available = loadingSales || matches.isError || matches.isPaused ? null : matches.data;
   const approvalKind = useApprovalSecretKind();
-  const resolve = trpc.pharmacyOffline.resolveCash.useMutation();
-  const owner = trpc.pharmacyOffline.reconnectLimit.useQuery({ branchId });
+  const approval = OWN_APPROVAL_INPUT[approvalKind];
+  const helpId = useId();
+  const resolve = trpc.pharmacyOffline.resolveCash.useMutation({ retry: false, gcTime: 0 });
+  const owner = trpc.pharmacyOffline.reconnectLimit.useQuery({ branchId }, { retry: false });
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -950,11 +1012,14 @@ function ResolveOfflineCashForm({
   }
   return (
     <details onToggle={(event) => setExpanded(event.currentTarget.open)}>
-      <summary className="cursor-pointer py-2">Resolve held cash</summary>
+      <summary className="min-h-11 cursor-pointer py-2 font-medium text-text-body">
+        Resolve held cash
+      </summary>
       <form onSubmit={submit} className="space-y-3">
-        <Label>
+        <Label className="flex-col items-stretch">
           Outcome
           <StudioSelect
+            className="min-h-11 w-full"
             value={outcome}
             onChange={(e) => setOutcome(e.target.value as typeof outcome)}
           >
@@ -967,44 +1032,53 @@ function ResolveOfflineCashForm({
         </Label>
         {outcome === 'REBOOK' && (
           <div className="space-y-2">
-            <Label>
+            <Label className="flex-col items-stretch">
               Matching unpaid sale
               <StudioSelect
-                className="min-h-11"
+                className="min-h-11 w-full"
+                wrapLabels
                 name="saleId"
                 value={saleId}
                 onChange={(e) => setSaleId(e.target.value)}
                 required
-                disabled={!matches.data?.rows.length}
+                disabled={!available?.rows.length}
               >
                 <option value="">Choose an unpaid sale</option>
-                {matches.data?.rows.map((sale) => (
+                {available?.rows.map((sale) => (
                   <option key={sale.id} value={sale.id}>
                     {sale.item}
                     {sale.lineCount > 1 ? ' + ' + (sale.lineCount - 1) : ''} ·{' '}
-                    {when(sale.createdAt, 'Unknown time')} · {matches.data.currency}{' '}
-                    {formatMinor(matches.data.amountMinor)} · {sale.id.slice(-8)}
+                    {when(sale.createdAt, 'Unknown time', timeZone)} · {available.currency}{' '}
+                    {formatMinor(available.amountMinor)} · {sale.id.slice(-8)}
                   </option>
                 ))}
               </StudioSelect>
             </Label>
-            {matches.isLoading ? (
+            {matches.isPaused ? (
+              <p role="status">Unpaid sales will load when you reconnect.</p>
+            ) : loadingSales ? (
               <p role="status">Looking for unpaid sales…</p>
             ) : matches.isError ? (
               <p role="alert">
                 Unpaid sales could not be loaded.{' '}
-                <Button type="button" variant="outline" onClick={() => void matches.refetch()}>
+                <Button
+                  size="touch"
+                  type="button"
+                  variant="outline"
+                  onClick={() => void matches.refetch()}
+                >
                   Reload sales
                 </Button>
               </p>
             ) : (
-              !matches.data?.rows.length && (
+              !available?.rows.length && (
                 <p>No unpaid sale in this branch matches the held amount.</p>
               )
             )}
-            {(pages.length > 0 || matches.data?.nextCursor) && (
-              <div className="flex gap-2">
+            {(pages.length > 0 || available?.nextCursor) && (
+              <div className="flex flex-wrap gap-2">
                 <Button
+                  size="touch"
                   type="button"
                   variant="outline"
                   disabled={!pages.length}
@@ -1016,11 +1090,12 @@ function ResolveOfflineCashForm({
                   Previous sales
                 </Button>
                 <Button
+                  size="touch"
                   type="button"
                   variant="outline"
-                  disabled={!matches.data?.nextCursor}
+                  disabled={!available?.nextCursor}
                   onClick={() => {
-                    const cursor = matches.data?.nextCursor;
+                    const cursor = available?.nextCursor;
                     if (cursor) {
                       setSaleId('');
                       setPages((p) => [...p, cursor]);
@@ -1033,11 +1108,11 @@ function ResolveOfflineCashForm({
             )}
           </div>
         )}
-        <Label>
+        <Label className="flex-col items-stretch">
           Reason
-          <Input name="reason" required maxLength={500} />
+          <Input className="min-h-11" name="reason" required maxLength={500} />
         </Label>
-        <Label>
+        <Label className="flex-col items-stretch">
           {approvalKind === 'CODE' ? 'Your authenticator code' : 'Your PIN'}
           <Input
             type="password"
@@ -1045,9 +1120,15 @@ function ResolveOfflineCashForm({
             inputMode="numeric"
             autoComplete="off"
             required
-            pattern="[0-9]{4,8}"
+            className="min-h-11"
+            aria-describedby={helpId}
+            pattern={approval.pattern}
+            maxLength={approval.maxLength}
           />
         </Label>
+        <p id={helpId} className="text-sm text-text-muted">
+          {approval.description}
+        </p>
         {problem && (
           <p role="alert" className="text-destructive">
             {problem}
@@ -1058,7 +1139,8 @@ function ResolveOfflineCashForm({
           className="min-h-11"
           disabled={
             resolve.isPending ||
-            (outcome === 'REBOOK' && !matches.data?.rows.some((s) => s.id === saleId))
+            (outcome === 'WRITE_OFF' && !owner.data?.canChange) ||
+            (outcome === 'REBOOK' && !available?.rows.some((s) => s.id === saleId))
           }
         >
           {resolve.isPending ? 'Recording…' : 'Confirm resolution'}
@@ -1068,89 +1150,40 @@ function ResolveOfflineCashForm({
   );
 }
 
-export function RefusedReceipts({ branchId }: { branchId: string }) {
-  const [pages, setPages] = useState<{ at: string; id: string }[]>([]);
-  const history = trpc.pharmacyOffline.refusedReceipts.useQuery(
-    { branchId, after: pages.at(-1) },
-    { retry: false }
-  );
-  const next = history.data?.nextCursor;
-  const statuses: Record<string, { label: string; tone: 'warning' | 'success' | 'danger' }> = {
-    REFUSED: { label: 'Needs review', tone: 'warning' },
-    REJECTED: { label: 'Rejected', tone: 'danger' },
-    RETRIED: { label: 'Booked after review', tone: 'success' },
-    QUARANTINED: { label: 'Quarantined', tone: 'warning' },
-  };
+export function RefusedReceipts({
+  branchId,
+  timeZone,
+}: {
+  branchId: string;
+  timeZone?: string | null;
+}) {
   return (
-    <section className="space-y-2 border-t border-border-subtle pt-4">
-      <h3 className="text-sm font-semibold text-text-strong">Offline receipt reviews</h3>
-      {history.isLoading ? (
-        <p role="status">Loading receipt history…</p>
-      ) : history.isError ? (
-        <p role="alert" className="text-destructive">
-          Receipt history could not be loaded.{' '}
-          <Button variant="outline" onClick={() => void history.refetch()}>
-            Reload
-          </Button>
-        </p>
-      ) : !history.data?.rows.length ? (
-        <p className="text-sm text-text-muted">
-          No offline receipts have been refused in this branch.
-        </p>
-      ) : (
-        <ul className="divide-y divide-border-subtle text-sm">
-          {history.data.rows.map((row) => (
-            <li key={row.id} className="space-y-1 py-2">
-              <strong>
-                Receipt {row.receiptNumber} · {row.device.name}
-              </strong>
-              <p>
-                <StatusPill
-                  status={row.kind}
-                  {...(statuses[row.kind] ?? { label: 'Reviewed', tone: 'warning' })}
-                />{' '}
-                · {when(row.createdAt, 'Unknown time')}
-              </p>
-              <p>{row.kind === 'REFUSED' ? counterConflictMessage(row.reason) : row.reason}</p>
-              {row.cashState === 'held' && (
-                <ResolveOfflineCashForm
-                  branchId={branchId}
-                  eventId={row.id}
-                  onResolved={() => void history.refetch()}
-                />
-              )}
-              {row.cashState === 'resolved' && <p>Cash resolved</p>}
-            </li>
-          ))}
-        </ul>
+    <OfflineReceiptHistory
+      branchId={branchId}
+      timeZone={timeZone}
+      renderHeldCash={(eventId, onResolved) => (
+        <ResolveOfflineCashForm
+          branchId={branchId}
+          eventId={eventId}
+          timeZone={timeZone}
+          onResolved={onResolved}
+        />
       )}
-      {(pages.length > 0 || next) && (
-        <nav aria-label="Receipt history pages" className="flex flex-wrap gap-2">
-          <Button
-            className="min-h-11"
-            variant="outline"
-            disabled={!pages.length || history.isFetching}
-            onClick={() => setPages((p) => p.slice(0, -1))}
-          >
-            Previous
-          </Button>
-          <Button
-            className="min-h-11"
-            variant="outline"
-            disabled={!next || history.isFetching}
-            onClick={() => {
-              if (next) setPages((p) => [...p, next]);
-            }}
-          >
-            Next
-          </Button>
-        </nav>
-      )}
-    </section>
+    />
   );
 }
 
-function ReceiptNumberGaps({ branchId }: { branchId: string }) {
+/**
+ * DEV-957 phase 2: receipt numbers a revoked counter, or one whose credential expired,
+ * reserved and never printed. They are never reused; this explains each gap.
+ */
+function ReceiptNumberGaps({
+  branchId,
+  timeZone,
+}: {
+  branchId: string;
+  timeZone: string | null | undefined;
+}) {
   const gaps = trpc.pharmacyOffline.receiptNumberGaps.useQuery({ branchId }, { retry: false });
   return (
     <div className="space-y-2 border-t border-border-subtle pt-4" data-counter-receipt-gaps="">
@@ -1183,8 +1216,8 @@ function ReceiptNumberGaps({ branchId }: { branchId: string }) {
                 </span>{' '}
                 ({gap.unused} unused, block {gap.blockStart} to {gap.blockEnd}) · {gap.deviceName} ·{' '}
                 {gap.cause === 'REVOKED'
-                  ? `counter revoked ${when(gap.since, 'unknown')}`
-                  : `credential expired ${when(gap.since, 'unknown')}; unused unless a manager renews it`}
+                  ? `counter revoked ${when(gap.since, 'unknown', timeZone)}`
+                  : `credential expired ${when(gap.since, 'unknown', timeZone)}; unused unless a manager renews it`}
               </li>
             ))}
           </ul>
@@ -1196,26 +1229,27 @@ function ReceiptNumberGaps({ branchId }: { branchId: string }) {
 
 /**
  * DEV-957 phase 1: enrol this computer as a pharmacy counter, list the branch's
- * counters, rotate and revoke them, and prepare this counter for offline. Every
- * procedure is administrator-only and branch-scoped on the server; `canManage`
- * only avoids a dead end for everyone else.
+ * counters, rotate and revoke them, and prepare this counter for offline. Receipt
+ * history has a separate read gate. The server checks access for each branch.
  */
 export function PharmacyCounterComputersConsole({
   canManage,
+  canReadHistory = false,
   organizationId,
 }: {
   canManage: boolean;
+  canReadHistory?: boolean;
   organizationId: string;
 }) {
   const utils = trpc.useUtils();
   const branchesQuery = trpc.pharmacySales.counterBranches.useQuery(undefined, {
     staleTime: 60_000,
-    enabled: canManage,
+    enabled: canManage || canReadHistory,
   });
   const enrolment = useCounterEnrolment(organizationId);
   const branches = branchesQuery.data?.branches ?? [];
   const [selected, setSelected] = useState('');
-  const preferred = enrolment?.branchId ?? '';
+  const preferred = canManage ? (enrolment?.branchId ?? '') : '';
   const branchId = branches.some((branch) => branch.id === selected)
     ? selected
     : branches.some((branch) => branch.id === preferred)
@@ -1228,7 +1262,7 @@ export function PharmacyCounterComputersConsole({
   );
   const [enrolledNotice, setEnrolledNotice] = useState<string | null>(null);
 
-  if (!canManage)
+  if (!canManage && !canReadHistory)
     return (
       <SectionCard title="Counter computers" titleLevel={2}>
         <p className="text-sm text-text-body">
@@ -1254,8 +1288,46 @@ export function PharmacyCounterComputersConsole({
         >
           {branchesQuery.isError
             ? 'Branches could not be loaded. Reload the page to try again.'
-            : 'No active pharmacy branch is available. Add or activate a branch first.'}
+            : branchesQuery.data?.setupReason === BRANCH_NOT_ASSIGNED
+              ? canManage
+                ? 'You are not assigned to an active pharmacy branch. Ask the owner to assign you to a branch before enrolling this computer.'
+                : 'Ask the owner to assign you to an active pharmacy branch to view receipt history.'
+              : 'No active pharmacy branch is available. Add or activate a branch first.'}
         </p>
+      </SectionCard>
+    );
+
+  const branchSelector = (
+    <div className="max-w-md">
+      <Label htmlFor="counter-computers-branch">Branch</Label>
+      <StudioSelect
+        id="counter-computers-branch"
+        className={controlClass}
+        value={branchId}
+        onChange={(event) => setSelected(event.target.value)}
+      >
+        {branches.map((option) => (
+          <option key={option.id} value={option.id}>
+            {option.name} ({option.code})
+          </option>
+        ))}
+      </StudioSelect>
+    </div>
+  );
+  const history = canReadHistory ? (
+    <RefusedReceipts
+      key={`history-${branchId}`}
+      branchId={branchId}
+      timeZone={branchesQuery.data?.timezone}
+    />
+  ) : null;
+  if (!canManage)
+    return (
+      <SectionCard title={`Counters of ${branch.name}`} titleLevel={2}>
+        <div className="space-y-6">
+          {branchSelector}
+          {history}
+        </div>
       </SectionCard>
     );
 
@@ -1266,21 +1338,7 @@ export function PharmacyCounterComputersConsole({
     <>
       <SectionCard title="This computer" titleLevel={2}>
         <div className="space-y-6">
-          <div className="max-w-md">
-            <Label htmlFor="counter-computers-branch">Branch</Label>
-            <StudioSelect
-              id="counter-computers-branch"
-              className={controlClass}
-              value={branchId}
-              onChange={(event) => setSelected(event.target.value)}
-            >
-              {branches.map((option) => (
-                <option key={option.id} value={option.id}>
-                  {option.name} ({option.code})
-                </option>
-              ))}
-            </StudioSelect>
-          </div>
+          {branchSelector}
           {enrolledHere ? (
             <div className="space-y-6">
               <div className="flex flex-wrap items-center gap-2">
@@ -1332,7 +1390,9 @@ export function PharmacyCounterComputersConsole({
           organizationId={organizationId}
           branchId={branchId}
           branchName={branch.name}
+          timeZone={branchesQuery.data?.timezone}
         />
+        {history}
       </SectionCard>
     </>
   );

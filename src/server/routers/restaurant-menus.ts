@@ -80,7 +80,7 @@ const LOCALIZED = z.record(z.string(), z.string());
 // Money arrives as a string so it never passes through a float (C4); the lib
 // normalizes it through `Prisma.Decimal` and rejects anything malformed.
 const MONEY = z.string().min(1);
-const MINUTE_OF_DAY = z.number().int().min(0).max(1440);
+const WINDOW_MINUTE = z.number().int().min(0);
 const DAY_OF_WEEK = z.number().int().min(0).max(6);
 
 /** Translate a menu-domain error into the right tRPC status; rethrow anything else. */
@@ -675,8 +675,8 @@ export const restaurantMenusRouter = router({
         menuItemId: z.string().nullable().optional(),
         label: z.string().max(120).nullable().optional(),
         daysOfWeek: z.array(DAY_OF_WEEK).max(7),
-        startMinutes: MINUTE_OF_DAY,
-        endMinutes: MINUTE_OF_DAY,
+        startMinutes: WINDOW_MINUTE.max(1439),
+        endMinutes: WINDOW_MINUTE.max(1440), // Exclusive end may be 24:00.
       })
     )
     .mutation(async ({ ctx, input }) => {

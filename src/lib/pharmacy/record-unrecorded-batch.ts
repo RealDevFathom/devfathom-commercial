@@ -33,6 +33,7 @@ export class PharmacyUnrecordedBatchError extends Error {
       | 'EXPIRY_ALREADY_RECORDED'
       | 'BATCH_EXPIRY_CONFLICT'
       | 'BATCH_BLOCKED'
+      | 'LOT_UNTRACKED'
   ) {
     super(reason);
     this.name = 'PharmacyUnrecordedBatchError';
@@ -47,6 +48,8 @@ export const UNRECORDED_BATCH_MESSAGES: Record<PharmacyUnrecordedBatchError['rea
   EXPIRY_ALREADY_RECORDED: 'This lot already has an expiry recorded.',
   BATCH_EXPIRY_CONFLICT:
     'A batch with that number is already recorded with a different expiry. Check the pack.',
+  LOT_UNTRACKED:
+    'This stock was received without batch and expiry on purpose, so no single batch can be recorded for it. Count and check it by hand.',
   BATCH_BLOCKED:
     'This lot is recalled or quarantined. Release it before recording its batch number.',
 };
@@ -81,9 +84,12 @@ export async function recordUnrecordedBatch(
       organizationId: scope.organizationId,
       branchId: scope.branchId,
     },
-    select: { batch: { select: { medicineId: true } } },
+    select: { untracked: true, batch: { select: { medicineId: true } } },
   });
   if (!target) throw new PharmacyUnrecordedBatchError('NOT_FOUND');
+  // UR1: an untracked lot is a mix of packs from unknown batches. One strip's printed batch must
+  // not label the whole lot, so recording is refused before any row is locked.
+  if (target.untracked) throw new PharmacyUnrecordedBatchError('LOT_UNTRACKED');
   const findExisting = () =>
     batchNumber === null
       ? Promise.resolve(null)
@@ -118,6 +124,7 @@ export async function recordUnrecordedBatch(
     },
     select: {
       id: true,
+      untracked: true,
       manufacturingBatchId: true,
       receivedExpiresAt: true,
       batch: {
@@ -133,6 +140,7 @@ export async function recordUnrecordedBatch(
     },
   });
   if (!lot) throw new PharmacyUnrecordedBatchError('NOT_FOUND');
+  if (lot.untracked) throw new PharmacyUnrecordedBatchError('LOT_UNTRACKED');
   if (batchNumber !== null && lot.batch.batchNumber !== null) {
     throw new PharmacyUnrecordedBatchError('BATCH_ALREADY_RECORDED');
   }

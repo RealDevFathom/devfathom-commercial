@@ -34,6 +34,31 @@ it('books upfront money as cash against a liability and reverses cash refunds', 
     );
   }
 });
+it('posts prepaid cash in the same currency as the wallet tender that spends it (R3.5)', async () => {
+  // The workspace keeps the schema default (USD); the pharmacy's cash postings do not read it.
+  const db = {
+    organization: { findUnique: vi.fn(async () => ({ currency: 'USD' })) },
+    pharmacyTender: {
+      findFirst: vi.fn(async () => ({
+        id: 'tender-a',
+        branchId: 'branch-a',
+        type: 'WALLET',
+        provider: 'CUSTOMER_PREPAID',
+        amountMinor: 1000,
+      })),
+    },
+  };
+  await postPrepaidCash(db as never, scope, {
+    id: 'entry-a',
+    kind: 'PAYMENT',
+    amountMinor: 1000,
+    createdAt: new Date(),
+  });
+  await postTenderEntry(db as never, scope, { tenderId: 'tender-a', at: new Date() });
+  const [funding, spending] = post.mock.calls.map((call) => call[2]);
+  expect(funding.currency).toBe(spending.currency);
+  expect(db.organization.findUnique).not.toHaveBeenCalled();
+});
 it('spends and restores customer liabilities through the wallet tender, never bank money', async () => {
   const db = {
     pharmacyTender: {

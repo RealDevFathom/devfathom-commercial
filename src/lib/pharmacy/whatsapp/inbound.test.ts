@@ -16,19 +16,35 @@ const store = vi.hoisted(() => ({
 
 vi.mock('@/lib/tenancy/scoped-db', () => {
   const db = {
-    $queryRaw: async () => [{ id: 'patient-a', patientId: 'patient-a' }],
+    $queryRaw: async (
+      query: { sql?: string } | TemplateStringsArray,
+      orgId: string,
+      numbers: string[]
+    ) => {
+      if (Array.isArray(query) && query.join('').includes('FROM pharmacy_customers c')) {
+        return store.customers
+          .filter(
+            (row) =>
+              row.organizationId === orgId &&
+              row.active &&
+              numbers.includes(String(row.phone).replace(/\D/g, ''))
+          )
+          .map(({ id, userId, active, whatsappOptIn }) => ({
+            id,
+            userId,
+            active,
+            whatsappOptIn,
+            patientId: 'patient-a',
+          }));
+      }
+      return [{ id: 'patient-a', patientId: 'patient-a' }];
+    },
     pharmacyCustomer: {
       findFirst: async () => ({
         ...store.customers[0],
         patientId: 'patient-a',
         patient: { dateOfBirth: null },
       }),
-      findMany: async () =>
-        store.customers.map((customer) => ({
-          ...customer,
-          patientId: 'patient-a',
-          patient: { phone: customer.phone },
-        })),
       updateMany: async ({
         where,
         data,
@@ -72,6 +88,10 @@ vi.mock('@/lib/tenancy/scoped-db', () => {
     pharmacyCustomerOrder: { findFirst: async () => null },
     pharmacyBranch: { findMany: async () => [{ id: 'branch-1', name: 'Gulberg' }] },
     pharmacyMessageLog: {
+      updateMany: async (args: never) =>
+        (
+          await import('../../../../tests/support/whatsapp-message-log-store')
+        ).applySendAuthorityUpdate(store.logs, args),
       createManyAndReturn: async ({ data }: { data: Array<Record<string, unknown>> }) => {
         const row = data[0]!;
         if (store.logs.some((log) => log.dedupeKey === row.dedupeKey)) return [];
@@ -212,6 +232,28 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe('handleInboundWhatsAppMessage consent gate', () => {
+  it.each(['band karo', 'unsubscribe', 'رُک‌جاؤ', 'Band kar do!'])(
+    'removes an eligible customer from marketing after a %s reply',
+    async (keyword) => {
+      knownCustomer(true);
+      store.consents = [recordedConsent('MARKETING', true, new Date('2026-10-06T09:00:00Z'))];
+      expect(await marketingEligibility()).toBeNull();
+
+      const reply = message(keyword);
+      await expect(handleInboundWhatsAppMessage('org_a', provider, reply)).resolves.toBe(
+        'OPTED_OUT'
+      );
+      expect(store.consents.at(-1)).toMatchObject({
+        purpose: 'MARKETING',
+        channel: 'WHATSAPP',
+        granted: false,
+        recordedAt: reply.receivedAt,
+        source: 'REPLY',
+      });
+      expect(await marketingEligibility()).toBe('OPTED_OUT');
+    }
+  );
+
   it('START enables utility replies without granting marketing consent', async () => {
     knownCustomer(false);
     const utility = recordedConsent('REMINDERS', true, new Date('2026-10-06T09:00:00Z'));
@@ -282,8 +324,16 @@ describe('handleInboundWhatsAppMessage consent gate', () => {
     const at = new Date('2026-10-06T09:00:00Z');
     const sms = { ...recordedConsent('MARKETING', true, at), id: 'sms', channel: 'SMS' };
     const email = { ...recordedConsent('MARKETING', true, at), id: 'email', channel: 'EMAIL' };
-    const loyalty = { ...recordedConsent('MARKETING', true, at), id: 'loyalty', purpose: 'LOYALTY' };
-    const reminders = { ...recordedConsent('REMINDERS', true, at), id: 'reminders', channel: 'SMS' };
+    const loyalty = {
+      ...recordedConsent('MARKETING', true, at),
+      id: 'loyalty',
+      purpose: 'LOYALTY',
+    };
+    const reminders = {
+      ...recordedConsent('REMINDERS', true, at),
+      id: 'reminders',
+      channel: 'SMS',
+    };
     store.consents = [sms, email, loyalty, reminders];
     await expect(handleInboundWhatsAppMessage('org_a', provider, message('STOP'))).resolves.toBe(
       'OPTED_OUT'
@@ -346,15 +396,17 @@ describe('handleInboundWhatsAppMessage consent gate', () => {
   });
   it('places an order and confirms for a consented, known customer', async () => {
     knownCustomer(true);
-    await expect(
-      handleInboundWhatsAppMessage('org_a', provider, message('Panadol 2 packs'))
-    ).resolves.toBe('ORDER_PLACED');
+    const sent = message('Panadol 2 packs');
+    await expect(handleInboundWhatsAppMessage('org_a', provider, sent)).resolves.toBe(
+      'ORDER_PLACED'
+    );
     expect(store.placed).toEqual([
       {
         scope: { organizationId: 'org_a', branchId: 'branch-1', actorId: 'user-1' },
         input: expect.objectContaining({
           staff: false,
           fulfillment: 'COLLECT',
+          clientRequestKey: `whatsapp:${sent.providerMessageId}`,
           lines: [expect.objectContaining({ medicineId: 'medicine-1', quantity: 2 })],
         }),
       },
@@ -395,6 +447,39 @@ describe('handleInboundWhatsAppMessage consent gate', () => {
     ).resolves.toBe('UNKNOWN_SENDER');
     expect(provider.calls).toEqual([]);
   });
+
+  it.each([
+    ['STOP', 'OPT_OUT'],
+    ['START', 'OPT_IN'],
+  ])(
+    'ignores an unknown %s exactly once, even if the sender later becomes known',
+    async (keyword, kind) => {
+      const incoming = message(keyword);
+      await expect(handleInboundWhatsAppMessage('org_a', provider, incoming)).resolves.toBe(
+        'UNKNOWN_SENDER'
+      );
+      expect(store.customers).toEqual([]);
+      knownCustomer(keyword === 'STOP');
+      await expect(handleInboundWhatsAppMessage('org_a', provider, incoming)).resolves.toBe(
+        'DUPLICATE'
+      );
+      expect(store.logs).toEqual([
+        expect.objectContaining({
+          organizationId: 'org_a',
+          customerId: null,
+          status: 'IGNORED',
+          kind,
+          dedupeKey: `in:${incoming.providerMessageId}`,
+        }),
+      ]);
+      expect(store.customers[0]).toMatchObject({
+        whatsappOptIn: keyword === 'STOP',
+        whatsappOptInChangedAt: null,
+      });
+      expect(store.consents).toEqual([]);
+      expect(provider.calls).toEqual([]);
+    }
+  );
 
   it('STOP opts the customer out and later orders are not answered', async () => {
     knownCustomer(true);
@@ -483,6 +568,22 @@ describe('handleInboundWhatsAppMessage consent gate', () => {
     );
     expect(store.placed).toHaveLength(1);
     expect(provider.calls).toHaveLength(1);
+  });
+
+  it('derives the order request key from the inbound message id', async () => {
+    knownCustomer(true);
+    const first = message('Panadol 2 packs');
+    const second = message('Panadol 2 packs');
+    await handleInboundWhatsAppMessage('org_a', provider, first);
+    await handleInboundWhatsAppMessage('org_a', provider, second);
+    const keys = (store.placed as Array<{ input: { clientRequestKey?: string } }>).map(
+      (entry) => entry.input.clientRequestKey
+    );
+    expect(keys).toEqual([
+      `whatsapp:${first.providerMessageId}`,
+      `whatsapp:${second.providerMessageId}`,
+    ]);
+    expect(keys[0]).not.toBe(keys[1]);
   });
 
   it('rolls back the inbound claim when order placement fails so Meta can retry', async () => {

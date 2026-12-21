@@ -48,6 +48,14 @@ test.beforeAll(async () => {
       "SELECT set_config('app.is_platform_admin', 'true', true), set_config('app.current_organization_id', $1, true)",
       [PHARMACY_E2E.organizationId]
     );
+    // The synthetic admin needs an explicit assignment to work at this counter.
+    await db.query(
+      `INSERT INTO pharmacy_branch_assignments
+         (id, "organizationId", "branchId", "userId", "updatedAt")
+       VALUES ('pba_pharmacy_counter_e2e_admin', $1, $2, $3, now())
+       ON CONFLICT ("organizationId", "branchId", "userId") DO NOTHING`,
+      [PHARMACY_E2E.organizationId, PHARMACY_E2E.branchId, PHARMACY_E2E.adminId]
+    );
     await db.query(`INSERT INTO pharmacy_jurisdiction_rule_sets
       (id,code,version,"effectiveFrom","licenceCategories","permittedSchedules","prescriptionOnlyClasses","prescriptionRetentionDays","controlledRegisterFlags","pharmacistCoverageRule","recordRetentionByClass")
       VALUES ('jurisdiction_pharmacy_counter_e2e','PHARMACY-COUNTER-E2E',1,'2026-09-01',
@@ -235,7 +243,7 @@ async function openDrawer(page: Page) {
   } else {
     await openingCash.fill('0');
   }
-  await pressControl(page.getByRole('button', { name: 'Open drawer' }));
+  await pressControl(page.getByRole('button', { name: 'Open cash drawer' }));
   await expect(
     page.getByRole('status').filter({ hasText: /Cash drawer opened for this counter/i })
   ).toBeVisible();
@@ -293,8 +301,28 @@ test('a11y — counter targets, names, skip destinations and full-page axe acros
   await signIn(page);
   await page.goto('/pharmacy/counter');
   await expect(page.getByRole('heading', { name: 'Counter', level: 1 })).toBeVisible();
-  await expect(page.getByLabel('Opening cash', { exact: true })).toBeEnabled();
+  const openingCash = page.getByLabel('Opening cash', { exact: true });
+  await expect(openingCash).toBeEnabled({ timeout: 15_000 });
   await expectCounterTargets(page);
+  const drawerLink = page.getByRole('link', { name: 'Skip to cash drawer', exact: true });
+  await expect(drawerLink).toBeAttached({ timeout: 15_000 });
+  // Readiness actions can sit between the drawer and the shortcut.
+  await expect(openingCash).toBeFocused();
+  await expect
+    .poll(async () => {
+      await page.keyboard.press('Shift+Tab');
+      return drawerLink.evaluate((link) => link.matches(':focus-visible'));
+    })
+    .toBe(true);
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#counter-scan-search')).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(openingCash).toBeFocused();
+  await expect(page.getByRole('complementary', { name: /^Bill (total|options)$/ })).toBeHidden();
+  const desktop = page.viewportSize()!;
+  await page.setViewportSize({ width: 375, height: 900 });
+  await expect(page.getByLabel('Phone payment')).toBeHidden();
+  await page.setViewportSize(desktop);
   await openDrawer(page);
   await search(page, PHARMACY_E2E.medicines.otc.brandName);
   await stageFirstResult(page, PHARMACY_E2E.medicines.otc.name);
@@ -352,7 +380,8 @@ test('a11y — counter targets, names, skip destinations and full-page axe acros
   await pressControl(page.getByRole('button', { name: 'Shortcuts', exact: true }));
   await expectCounterTargets(page);
   await page.keyboard.press('Escape');
-  await pressControl(page.getByRole('button', { name: 'Open bills', exact: true }));
+  await pressControl(page.getByRole('button', { name: 'More', exact: true }));
+  await pressControl(page.getByRole('button', { name: /^Open bills(?: \(\d+\))?$/ }));
   await expectCounterTargets(page);
   await page.keyboard.press('Escape');
 });
@@ -610,7 +639,14 @@ test('DEV-498 keeps cart and payment visible while searching across the Studio v
     idempotencyKey: 'pharmacy-counter-layout-open-stock',
   });
   await search(page, otc.brandName);
+  // "Quantity or batch first" must carry the strip chosen under "Adds as" into the preview.
+  await page.keyboard.press('F4');
+  const addsAs = page.getByRole('radiogroup', { name: 'Adds as' });
+  await expect(addsAs.getByRole('radio', { name: /Strip/ })).toBeChecked();
   await stageFirstResult(page, otc.name);
+  await expect(saleUnits(page).getByRole('radio', { name: /Strip/ })).toBeChecked();
+  const unitPrice = nextLine(page).getByText('Unit price', { exact: true }).locator('..');
+  await expect(unitPrice.locator('dd')).toHaveText(PHARMACY_E2E_EXPECTED.otcStripPrice);
   await page.keyboard.press('F5');
   await setQuantity(page, 1);
   for (let line = 1; line <= 20; line++) {
@@ -729,7 +765,10 @@ test('bill 1 — barcode scan, strip unit, cash tender and a bilingual receipt',
   await page.keyboard.press('F6');
   const cart = page.getByRole('table', { name: 'Cart lines' });
   await expect(cart).toContainText(otc.name, { timeout: 15_000 });
-  await expect(cart).toContainText('2 ×');
+  const strips = billLine(page, otc.name).filter({ hasText: '2 × strip' });
+  const stripPrice = strips.getByText(`PKR ${PHARMACY_E2E_EXPECTED.otcStripPrice} per strip`);
+  await expect(stripPrice).toBeVisible();
+  await expect(strips).toContainText('20 tablets');
   await expect(page.getByText('Bill open · 1 line')).toBeVisible();
 
   // POS-03: the cart shows the FEFO allocation, batch and expiry included.
@@ -747,10 +786,19 @@ test('bill 1 — barcode scan, strip unit, cash tender and a bilingual receipt',
   await scan(page, otc.barcode);
   await expect(page.getByText(`1 × ${otc.name} added.`)).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText('Bill open · 2 lines')).toBeVisible();
-  await expect(cart.getByRole('row').filter({ hasText: otc.name }).last()).toContainText(
-    '1 × pack'
-  );
-  await expect(cart).toContainText(`pack · ${otc.unitsPerPack} tablets @ ${packPrice}`);
+  const pack = billLine(page, otc.name).filter({ hasText: '1 × pack' });
+  await expect(pack.getByText(`PKR ${packPrice} per pack`)).toBeVisible();
+  await expect(pack).toContainText(`${otc.unitsPerPack} tablets`);
+
+  // Tab through the stepper in the same cell as the recorded strip quantity.
+  const cell = strips.getByRole('cell').filter({ hasText: '2 × strip' });
+  const quantity = cell.getByRole('textbox', { name: `Quantity: ${otc.name}` });
+  await expect(quantity).toBeEditable();
+  await cell.getByRole('button', { name: `− ${otc.name}` }).press('Tab');
+  await expect(quantity).toBeFocused();
+  await expect(quantity).toHaveValue('2');
+  await page.keyboard.press('Tab');
+  await expect(cell.getByRole('button', { name: `+ ${otc.name}` })).toBeFocused();
 
   await tenderCash(page, billTotal);
 
@@ -782,6 +830,16 @@ test('bill 1 — barcode scan, strip unit, cash tender and a bilingual receipt',
   await expect(urduReceipt).toContainText(otc.batchNumber);
   await localeSelect.selectOption('en');
   await expect(receipt).toBeVisible();
+
+  // Back on the settled bill, the cashier can read both lines but cannot edit either.
+  await page.keyboard.press('Escape');
+  await expect(receipt).toBeHidden();
+  await expect(page.getByLabel('Scan or search')).toBeFocused();
+  await expect(stripPrice).toBeVisible();
+  await expect(pack.getByText(`PKR ${packPrice} per pack`)).toBeVisible();
+  await expect(cart.getByRole('textbox')).toHaveCount(0);
+  await expect(cart.getByRole('radio')).toHaveCount(0);
+  await expect(cart.getByRole('button')).toHaveCount(0);
 });
 
 test('bill 2 — name search and a loose unit on a medicine with no strip level', async ({
@@ -1618,6 +1676,35 @@ test('Counter v2 — cash with change, the paid bill and its receipt, and a prin
   await holdPrintDialogsOpen(page);
   await openCounter(page);
   await openDrawer(page);
+
+  // Several seeded medicines share this prefix. Both ways of closing results keep the
+  // search ready for the next key, and Down starts again at the first match.
+  const query = 'Fathom';
+  await search(page, query);
+  const field = page.getByLabel('Scan or search');
+  const results = page.locator('[data-counter-results]');
+  const rows = results.getByRole('list', { name: 'Search results' }).locator(':scope > li');
+  const first = rows.first().getByRole('button').first();
+  const second = rows.nth(1).getByRole('button').first();
+  await pressControl(results.getByRole('button', { name: 'Close search results' }));
+  await expect(results).toBeHidden();
+  await expect(field).toHaveValue(query);
+  await expect(field).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(first).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('ArrowDown');
+  await expect(second).toHaveAttribute('aria-pressed', 'true');
+  await expect(field).toBeFocused();
+  await second.focus();
+  await expect(second).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(results).toBeHidden();
+  await expect(field).toHaveValue(query);
+  await expect(field).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(first).toHaveAttribute('aria-pressed', 'true');
+  await expect(field).toBeFocused();
+
   await search(page, otc.brandName);
   await addFirstResult(page, otc.name);
   await expect(billLine(page, otc.name)).toContainText('2.50', { timeout: 15_000 });
@@ -1666,6 +1753,18 @@ test('Counter v2 — cash with change, the paid bill and its receipt, and a prin
   const totals = page.getByRole('complementary', { name: 'Bill total' });
   await expect(totals).toContainText(`Paid · receipt ${receiptNumber}`);
   await expect(totals).toContainText('497.50');
+  const desktopViewport = page.viewportSize()!;
+  await page.setViewportSize({ width: 375, height: 812 });
+  const phonePayment = page.getByLabel('Phone payment');
+  await expect(
+    phonePayment.getByText(`Paid · receipt ${receiptNumber}`, { exact: true })
+  ).toBeVisible();
+  await expect(phonePayment.getByText('2.50', { exact: true })).toBeVisible();
+  const nextBill = phonePayment.getByRole('button', { name: 'Start next bill', exact: true });
+  await expect(nextBill).toBeVisible();
+  await expect(nextBill).toBeEnabled();
+  await expect(phonePayment.getByRole('button', { name: /^Take payment/ })).toHaveCount(0);
+  await page.setViewportSize(desktopViewport);
   await qaShots(page, 'paid', {
     focus: totals.getByRole('button', { name: 'Start next bill', exact: true }),
   });
@@ -2598,7 +2697,7 @@ test('[DEF-13] cashier float guidance and refusal preserve empty-drawer access',
   await page.reload();
   await expect(openingCash).toBeEditable();
   await openingCash.fill('5000');
-  await pressControl(page.getByRole('button', { name: 'Open drawer' }));
+  await pressControl(page.getByRole('button', { name: 'Open cash drawer' }));
   await expect(
     page.getByRole('alert').filter({ hasText: 'Only a manager or owner can open with a float.' })
   ).toContainText(

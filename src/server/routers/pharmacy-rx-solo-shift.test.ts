@@ -136,6 +136,7 @@ describe('pharmacyRxSoloShift.setPolicy', () => {
       userId: 'user-1',
       pin: '2468',
       action: 'pharmacy.rxSoloShiftPolicy',
+      reportSetupRequired: true,
     });
     expect(f.writes).toHaveLength(1);
     // The append-only row stores the branch, the statement version and the exact text accepted.
@@ -191,6 +192,16 @@ describe('pharmacyRxSoloShift.setPolicy', () => {
       f.caller.setPolicy({ ...turnOn, branchId: 'branch-elsewhere' })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(verifyOwnerExportPin).not.toHaveBeenCalled();
+    expect(f.writes).toHaveLength(0);
+  });
+
+  it('links the unenrolled owner to setup without writing the policy', async () => {
+    const f = fixture(OWNER);
+    vi.mocked(verifyOwnerExportPin).mockResolvedValueOnce('SETUP_REQUIRED');
+    await expect(f.caller.setPolicy(turnOn)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: 'Set up your approval code first',
+    });
     expect(f.writes).toHaveLength(0);
   });
 

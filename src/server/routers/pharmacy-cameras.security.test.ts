@@ -126,6 +126,7 @@ function makeDb() {
       findMany: vi.fn(async () => []),
     },
     cameraGateway: {
+      count: vi.fn(async () => 1),
       findFirst: vi.fn(async () => null as unknown),
       findMany: vi.fn(async () => []),
       create: vi.fn(async () => ({ id: 'gw_new' })),
@@ -289,15 +290,15 @@ describe('S1 branch scope (organisation-wide admin convention)', () => {
     const c = caller();
     await expect(
       c.configure({ cameraId: 'cam_1', preset: 'COUNTER', enabled: true })
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Branch unavailable.' });
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'NOT_FOUND' });
     await expect(c.issueViewerGrant({ cameraId: 'cam_1' })).rejects.toMatchObject({
-      code: 'FORBIDDEN',
+      code: 'NOT_FOUND',
     });
     await expect(c.evidence({ cameraId: 'cam_1', grantId: 'grant_1' })).rejects.toMatchObject({
-      code: 'FORBIDDEN',
+      code: 'NOT_FOUND',
     });
     await expect(c.capturePending({ cameraId: 'cam_1' })).rejects.toMatchObject({
-      code: 'FORBIDDEN',
+      code: 'NOT_FOUND',
     });
     expect(db.camera.update).not.toHaveBeenCalled();
     expect(db.cameraStreamGrant.create).not.toHaveBeenCalled();

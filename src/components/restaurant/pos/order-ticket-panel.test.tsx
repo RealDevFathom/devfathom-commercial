@@ -93,6 +93,32 @@ describe('OrderTicketPanel', () => {
     }
   });
 
+  it('lets both move-table controls grow to show long table names', () => {
+    const names = ['Garden terrace by the courtyard', 'Upper dining room by the window'];
+    render(
+      <OrderTicketPanel
+        order={order}
+        tables={names.map((label, index) => ({
+          id: `table-${index + 1}`,
+          label,
+          occupied: index === 0,
+          activeOrderIds: index === 0 ? [order.id] : [],
+        }))}
+        actingOperatorId="staff-1"
+        pending={false}
+        {...handlers()}
+      />
+    );
+
+    for (const [index, name] of ['Current table', 'Destination table'].entries()) {
+      const trigger = screen.getByRole('combobox', { name });
+      const native = selectFieldControl(trigger);
+      fireEvent.change(native, { target: { value: `table-${index + 1}` } });
+      expect(trigger).toHaveTextContent(names[index]);
+      expect(trigger).toHaveClass('min-h-11', 'h-auto', 'whitespace-normal', 'wrap-anywhere');
+    }
+  });
+
   it('routes hold, fire, and whole-order send actions', () => {
     const actions = handlers();
     render(
@@ -285,6 +311,22 @@ describe('OrderTicketPanel', () => {
     expect(actions.onCollectPayment).toHaveBeenCalledOnce();
     expect(actions.onClose).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: 'Close order' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { tax: null, label: 'Tax unavailable' },
+    { tax: '0.00', label: 'Tax 0.00' },
+  ])('shows $label alongside the recorded service charge', ({ tax, label }) => {
+    render(
+      <OrderTicketPanel
+        order={{ ...order, totals: { ...order.totals, tax, serviceCharge: '1.20' } }}
+        actingOperatorId="staff-1"
+        pending={false}
+        {...handlers()}
+      />
+    );
+    expect(screen.getByText(label + ' · Service 1.20')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Void Steak' })).toBeVisible();
   });
 
   it('opens delivery checkout before dispatch without calling close and shows its fee separately', () => {

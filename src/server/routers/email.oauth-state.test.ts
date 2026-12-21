@@ -54,7 +54,17 @@ let mailboxCreate: ReturnType<typeof vi.fn>;
 let mailboxUpdate: ReturnType<typeof vi.fn>;
 
 function fakeDb(organizationId: string) {
+  const transaction = {
+    $executeRaw: vi.fn(),
+    mailbox: {
+      findFirst: vi.fn(async () => null),
+      create: mailboxCreate,
+      update: mailboxUpdate,
+    },
+  };
   return {
+    ...transaction,
+    $transaction: <T>(work: (tx: typeof transaction) => Promise<T>) => work(transaction),
     mailboxOAuthState: {
       create: vi.fn(
         async ({ data }: { data: Omit<StateRow, 'id' | 'usedAt' | 'organizationId'> }) => {
@@ -104,11 +114,6 @@ function fakeDb(organizationId: string) {
         row.usedAt = new Date();
         return { count: 1 };
       }),
-    },
-    mailbox: {
-      findFirst: vi.fn(async () => null),
-      create: mailboxCreate,
-      update: mailboxUpdate,
     },
   };
 }
@@ -271,4 +276,27 @@ describe('email OAuth connect state (F11)', () => {
       caller(attacker).connectCallback({ provider: 'GMAIL', code: 'code', state: live.state })
     ).resolves.toMatchObject({ mailboxId: 'mb_1' });
   });
+});
+
+describe('outbound mail input validation', () => {
+  it.each(['to', 'cc', 'subject'] as const)(
+    'rejects CR and LF in %s before looking up a mailbox',
+    async (field) => {
+      for (const ending of ['\r', '\n']) {
+        const value = 'fixture' + ending;
+        const input = {
+          mailboxId: 'mailbox',
+          idempotencyKey: 'de77f740-29d2-40ec-aec4-887a78df6681',
+          to: ['to@example.invalid'],
+          cc: ['cc@example.invalid'],
+          subject: 'Sample',
+          html: 'Body',
+          [field]: field === 'subject' ? value : [value],
+        };
+        await expect(caller(victim).sendMessage(input)).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+        });
+      }
+    }
+  );
 });

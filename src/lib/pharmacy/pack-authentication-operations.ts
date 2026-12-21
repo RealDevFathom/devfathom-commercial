@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { createHash } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { normalizeMedicineText } from './medicine';
@@ -21,6 +22,8 @@ export async function authenticatePharmacyPack(
     actorId: string;
     source: AuthenticationSource;
     payload: string;
+    /** One identity per physical scan. Omit to always record a fresh scan. */
+    requestId?: string;
   }
 ) {
   const branch = await db.pharmacyBranch.findFirst({
@@ -31,6 +34,14 @@ export async function authenticatePharmacyPack(
   // TRPCError: a plain Error reaches a production client only as "Something went wrong".
   if (!branch)
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your pharmacy scope.' });
+
+  const { organizationId, branchId, actorId, source, requestId } = input;
+  const digest = (parts: unknown[]) =>
+    createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+  const scanId = requestId
+    ? 'scan_' + digest([organizationId, branchId, actorId, source, requestId])
+    : undefined;
+  if (scanId) await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${scanId}, 0))`;
 
   const parsed = parseGs1DataMatrix(input.payload);
   const fields = parsed.kind === 'parsed' ? parsed.fields : null;
@@ -83,8 +94,32 @@ export async function authenticatePharmacyPack(
       : null,
     serialSeenOnDifferentPack: Boolean(prior),
   });
+  // Always run the live safety checks above. A transport retry may reuse the
+  // original scan only when the payload, matched records and verdict still agree.
+  let eventId: string | undefined;
+  if (scanId) {
+    // The immutable SCANNED event identifies the exact result without storing the raw payload.
+    eventId =
+      'scanned_' +
+      digest([scanId, input.payload, medicineId, batch?.id, verdict.status, verdict.issues]);
+    const previousScan = await db.pharmacyPackAuthenticationScan.findFirst({
+      where: { id: scanId, organizationId, branchId, scannedByUserId: actorId, source },
+      select: {
+        events: { where: { id: eventId, kind: 'SCANNED', actorId }, select: { id: true } },
+      },
+    });
+    if (previousScan) {
+      if (!previousScan.events.length)
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'The pack or its safety status changed. Scan it again with a new request ID.',
+        });
+      return { ...verdict, id: scanId };
+    }
+  }
   const scan = await db.pharmacyPackAuthenticationScan.create({
     data: {
+      ...(scanId && { id: scanId }),
       organizationId: input.organizationId,
       branchId: input.branchId,
       source: input.source,
@@ -101,6 +136,7 @@ export async function authenticatePharmacyPack(
       scannedByUserId: input.actorId,
       events: {
         create: {
+          ...(eventId && { id: eventId }),
           kind: 'SCANNED',
           actorId: input.actorId,
         },
@@ -167,7 +203,10 @@ export async function readPackAuthenticationFlags(
   const medicineIds = dimensions.ingredientId
     ? (
         await db.medicineStrengthComponent.findMany({
-          where: { organizationId: dimensions.organizationId, ingredientId: dimensions.ingredientId },
+          where: {
+            organizationId: dimensions.organizationId,
+            ingredientId: dimensions.ingredientId,
+          },
           select: { medicineId: true },
         })
       ).map((row) => row.medicineId)

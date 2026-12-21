@@ -964,7 +964,7 @@ test('denies the Insights route and its authenticated API when the module entitl
   await expect(canvas.getByRole('heading', { name: 'This module is not enabled' })).toBeVisible();
   await expect(canvas).toContainText('Module control');
   await expect(canvas).toContainText(
-    `does not include ${tenant.insightsEntitlement.moduleKey}. Organization administrators can review the license ledger in settings.`
+    'does not include Restaurant Insights. Organization administrators can review the license ledger in settings.'
   );
   await expect(canvas.getByRole('link', { name: 'Open organization settings' })).toHaveAttribute(
     'href',
@@ -975,9 +975,29 @@ test('denies the Insights route and its authenticated API when the module entitl
   await expect(page.getByRole('combobox', { name: 'Branch', exact: true })).toHaveCount(0);
   await expect(page.getByLabel('From date')).toHaveCount(0);
 
-  // The shell's chat affordance is live here, which separates this denial from
-  // the company chat control the previous case covers.
-  await expect(page.getByRole('button', { name: 'Open Ask Fathom assistant' })).toBeEnabled();
+  // Company chat remains enabled independently of Insights. A provider-free
+  // test server must still hide the launcher without reporting a company denial.
+  const settings = await page.request.get(
+    new URL('/api/trpc/organizationAdmin.askFathomSettings', origin).href
+  );
+  expect(settings.status()).toBe(200);
+  const { result } = (await settings.json()) as {
+    result: { data: { json: { available: boolean; unavailableReason: string | null } } };
+  };
+  const availability = result.data.json;
+  expect(availability).toMatchObject({
+    organizationId: tenant.organizationId,
+    askFathomEnabled: true,
+    available: expect.any(Boolean),
+  });
+  const launcher = page.getByRole('button', { name: 'Open Ask Fathom assistant' });
+  if (availability.available) {
+    expect(availability.unavailableReason).toBeNull();
+    await expect(launcher).toBeEnabled();
+  } else {
+    expect(availability.unavailableReason).toBe('AI_NOT_CONFIGURED');
+    await expect(launcher).toHaveCount(0);
+  }
   for (const amount of money) await expect(page.locator('body')).not.toContainText(amount);
 
   // The same authenticated session still reads a licensed sibling module, so the

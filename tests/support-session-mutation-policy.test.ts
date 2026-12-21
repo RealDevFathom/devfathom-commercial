@@ -16,6 +16,7 @@
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
+import ts from 'typescript';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -41,7 +42,7 @@ vi.mock('@/server/audit', async (importOriginal) => ({
 type Procedure = {
   _def: {
     type: 'query' | 'mutation' | 'subscription';
-    meta?: { supportSession?: 'refuse' };
+    meta?: { supportSession?: 'refuse'; supportRefusal?: 'clinical' };
     middlewares: readonly unknown[];
   };
 };
@@ -108,7 +109,17 @@ const NOT_A_SESSION_ROUTER: ReadonlySet<string> = new Set([
 const MESSAGE =
   'A support session cannot do this. It would create or change sign-in details, staff access, a device or a key, or export the whole business. Ask the business owner to do it from their own account.';
 
+/** DEV-1071: a pharmacist's clinical decision is refused with its own message. */
+const CLINICAL_MESSAGE =
+  'A support session cannot do this. Signing, refusing or overriding a pharmacist\u2019s check of a prescription line is a clinical decision a support session cannot make. Ask a pharmacist at the branch to do it from their own account.';
+
 const mayNot = SUPPORT_MAY_NOT.flatMap((group) => group.mutations);
+const clinical: ReadonlySet<string> = new Set(
+  SUPPORT_MAY_NOT.filter((group) => group.message === 'clinical').flatMap(
+    (group) => group.mutations
+  )
+);
+const messageFor = (name: string) => (clinical.has(name) ? CLINICAL_MESSAGE : MESSAGE);
 const mayNotByRouter = SUPPORT_MAY_NOT_BY_ROUTER.flatMap((group) => group.mutations);
 const mayNotQueries = SUPPORT_MAY_NOT_QUERIES.flatMap((group) => group.queries);
 /** Everything the central rule refuses: mutations and queries. */
@@ -125,6 +136,64 @@ function sourceFiles(dir: string): string[] {
     if (statSync(full).isDirectory()) return entry === 'generated' ? [] : sourceFiles(full);
     return /\.tsx?$/.test(entry) && !/\.test\.tsx?$/.test(entry) ? [full] : [];
   });
+}
+
+/**
+ * The assistant rebuilds a qualified caller so the existing resignations
+ * procedures run under their mounted paths. Verify its imports and sole mount
+ * structurally. No path exemption: a second router or a procedure of its own
+ * must still trigger the coverage check.
+ */
+function wrapsMountedResignations(source: string): boolean {
+  const file = ts.createSourceFile('caller.ts', source, ts.ScriptTarget.Latest, true);
+  const references: string[] = [];
+  const imports: string[] = [];
+  const mounts: string[] = [];
+  function visit(node: ts.Node) {
+    if (
+      ts.isIdentifier(node) &&
+      ['router', 'resignationsRouter', 'query', 'mutation', 'subscription'].includes(node.text)
+    ) {
+      references.push(node.text);
+    }
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isObjectBindingPattern(node.name) &&
+      node.initializer &&
+      ts.isAwaitExpression(node.initializer)
+    ) {
+      const call = node.initializer.expression;
+      if (
+        ts.isCallExpression(call) &&
+        call.expression.kind === ts.SyntaxKind.ImportKeyword &&
+        call.arguments.length === 1 &&
+        ts.isStringLiteral(call.arguments[0])
+      ) {
+        for (const binding of node.name.elements) {
+          if (
+            ts.isIdentifier(binding.name) &&
+            !binding.propertyName &&
+            !binding.initializer &&
+            !binding.dotDotDotToken
+          )
+            imports.push(call.arguments[0].text + '#' + binding.name.text);
+        }
+      }
+    }
+    if (ts.isReturnStatement(node) && node.expression) {
+      const expression = node.expression.getText(file).replace(/\s+/g, '');
+      if (expression.startsWith('router(')) mounts.push(expression);
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(file);
+  return (
+    imports.includes('@/server/trpc#router') &&
+    imports.includes('@/server/routers/resignations#resignationsRouter') &&
+    references.join(',') === 'router,resignationsRouter,router,resignationsRouter' &&
+    mounts.length === 1 &&
+    mounts[0] === 'router({resignations:resignationsRouter}).createCaller(ctx).resignations'
+  );
 }
 
 /** A context whose database refuses every use: a refused call must never reach it. */
@@ -266,6 +335,13 @@ describe('DEV-1053 every mutation has a support-session decision', () => {
     expect(ofType('mutation')).toEqual([...mayNot].sort());
     expect(ofType('query')).toEqual([...mayNotQueries].sort());
     expect(enforced.map(([name]) => name).sort()).toEqual([...refused].sort());
+    // DEV-1071: exactly the clinical decisions carry the clinical refusal.
+    expect(
+      enforced
+        .filter(([, entry]) => entry.procedure._def.meta?.supportRefusal === 'clinical')
+        .map(([name]) => name)
+        .sort()
+    ).toEqual([...clinical].sort());
   });
 
   it('classifies each refused query once, and only real queries', () => {
@@ -279,7 +355,28 @@ describe('DEV-1053 every mutation has a support-session decision', () => {
     expect(email.filter((name) => !refused.includes(name))).toEqual(['email.providers']);
   });
 
-  it('covers every router file: mounted in the app router or listed as standalone', () => {
+  it('the assistant calls the same classified procedures under the mounted resignations namespace', async () => {
+    const { resignationsRouter } = await import('@/server/routers/resignations');
+    const mounted = Object.entries((resignationsRouter as unknown as RouterLike)._def.procedures);
+    expect(mounted.length).toBeGreaterThan(0);
+    for (const [name, procedure] of mounted)
+      expect(procedures.get('resignations.' + name)?.procedure, name).toBe(procedure);
+    const source = readFileSync(
+      path.resolve(__dirname, '../src/lib/ai/tools/resignations.ts'),
+      'utf8'
+    );
+    expect(wrapsMountedResignations(source)).toBe(true);
+    expect(
+      wrapsMountedResignations(
+        source.replace('resignations: resignationsRouter', 'other: resignationsRouter')
+      )
+    ).toBe(false);
+    expect(wrapsMountedResignations(source + '\nrouter({extra: procedure.mutation(run)})')).toBe(
+      false
+    );
+  });
+
+  it('covers every router file: mounted, an exact caller of a mounted router, or listed as standalone', () => {
     const root = path.resolve(__dirname, '..');
     const routerFiles = sourceFiles(path.join(root, 'src'))
       .filter((file) => /\brouter\(\{/.test(readFileSync(file, 'utf8')))
@@ -291,7 +388,8 @@ describe('DEV-1053 every mutation has a support-session decision', () => {
     const standaloneFiles = new Set(Object.values(STANDALONE).map((entry) => entry.file));
     const uncovered = routerFiles.filter((file) => {
       if (standaloneFiles.has(file) || NOT_A_SESSION_ROUTER.has(file)) return false;
-      if (!file.startsWith(routersDir)) return true;
+      if (!file.startsWith(routersDir))
+        return !wrapsMountedResignations(readFileSync(path.join(root, file), 'utf8'));
       // Mounted: another router file imports it (the app router, or a parent router).
       const base = path.basename(file).replace(/\.ts$/, '');
       return !mountedSources.some((source) => source.includes(`from './${base}'`));
@@ -307,7 +405,7 @@ describe('DEV-1053 a refused mutation or query, called as a support session', ()
       for (const name of refused) {
         audited.calls.length = 0;
         const result = await call(name, kind);
-        expect(result, name).toEqual({ code: 'FORBIDDEN', message: MESSAGE });
+        expect(result, name).toEqual({ code: 'FORBIDDEN', message: messageFor(name) });
         expect(audited.calls, name).toHaveLength(1);
         const entry = audited.calls[0] as {
           path: string;
@@ -343,6 +441,7 @@ describe('DEV-1053 a refused mutation or query, called as a support session', ()
     for (const name of refused) {
       const result = await call(name, 'member');
       expect(result.message, name).not.toBe(MESSAGE);
+      expect(result.message, name).not.toBe(CLINICAL_MESSAGE);
     }
   }, 120_000);
 
@@ -350,6 +449,7 @@ describe('DEV-1053 a refused mutation or query, called as a support session', ()
     for (const name of [...may, ...mayNotByRouter]) {
       const result = await call(name, 'support');
       expect(result.message, name).not.toBe(MESSAGE);
+      expect(result.message, name).not.toBe(CLINICAL_MESSAGE);
     }
     expect(
       audited.calls.filter(

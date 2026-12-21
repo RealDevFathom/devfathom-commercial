@@ -21,13 +21,12 @@ import {
   prepaidTierSettings,
   prepaidSettings,
   publishPrepaidSettings,
-  movePrepaid,
-  postPrepaidCash,
   prepaidPin,
-  prepaidPinIsSet,
   PrepaidError,
+  PREPAID_PIN_STALE,
   setPrepaidPin,
 } from '@/lib/pharmacy/prepaid-tiers';
+import { recordPrepaidCash } from '@/lib/pharmacy/prepaid-cash';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { actorIsPharmacyOwner } from '@/lib/pharmacy/procurement-access';
 
@@ -69,10 +68,27 @@ export const prepaidMovementInput = z
       .optional(),
     /** PAYMENT only: the spend PIN the customer chooses; required on their first payment. */
     customerPin: prepaidPin.optional(),
+    /** R3.9: with a new customer PIN, the PIN version the payment form was opened on. */
+    expectedPinVersion: z.number().int().min(0).optional(),
   })
+  .strict()
+  .refine(
+    (input) => (input.customerPin === undefined) === (input.expectedPinVersion === undefined),
+    {
+      message: 'A new customer PIN names the PIN version the form was opened on.',
+    }
+  );
+/** R3.6: the settings version the owner's form was opened on; 0 when none existed. */
+export const prepaidSettingsSaveInput = prepaidTierSettings
+  .extend({ expectedVersion: z.number().int().min(0) })
   .strict();
 export const prepaidPinInput = z
-  .object({ customerId: z.string().min(1), customerPin: prepaidPin })
+  .object({
+    customerId: z.string().min(1),
+    customerPin: prepaidPin,
+    /** R3.9: the customer's PIN version the reset form was opened on. */
+    expectedPinVersion: z.number().int().min(0),
+  })
   .strict();
 export const pharmacyPrepaidRouter = router({
   overview: adminProcedure
@@ -101,6 +117,7 @@ export const pharmacyPrepaidRouter = router({
                 refundableMinor: true,
                 tierName: true,
                 spendPinHash: true,
+                pinVersion: true,
               },
             },
           },
@@ -152,17 +169,26 @@ export const pharmacyPrepaidRouter = router({
             refundableMinor: prepaidAccount.refundableMinor,
             tierName: prepaidAccount.tierName,
             pinSet: !!prepaidAccount.spendPinHash,
+            pinVersion: prepaidAccount.pinVersion,
           },
         })),
         branches,
         entries,
       };
     }),
-  save: adminProcedure.input(prepaidTierSettings).mutation(async ({ ctx, input }) => {
+  save: adminProcedure.input(prepaidSettingsSaveInput).mutation(async ({ ctx, input }) => {
     const scope = await scopeFor(ctx);
-    const version = await ctx.db.$transaction((tx) =>
-      publishPrepaidSettings(tx as ScopedDb, scope, input)
-    );
+    const { expectedVersion, ...settings } = input;
+    const version = await ctx.db
+      .$transaction((tx) =>
+        publishPrepaidSettings(tx as ScopedDb, scope, settings, expectedVersion)
+      )
+      .catch((error: unknown) => {
+        // A stale form is refused with a plain message; the newer settings stay.
+        if (error instanceof PrepaidError)
+          throw new TRPCError({ code: 'CONFLICT', message: error.message });
+        throw error;
+      });
     annotateAudit(ctx, {
       category: 'PHARMACY',
       operation: 'CREATE',
@@ -183,6 +209,7 @@ export const pharmacyPrepaidRouter = router({
           setPrepaidPin(tx as ScopedDb, scope, {
             customerId: input.customerId,
             pin: input.customerPin,
+            expectedPinVersion: input.expectedPinVersion,
           })
         );
         annotateAudit(ctx, {
@@ -195,7 +222,11 @@ export const pharmacyPrepaidRouter = router({
         return result;
       } catch (error) {
         if (error instanceof PrepaidError)
-          throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
+          throw new TRPCError({
+            // A reset from a stale form is refused with a plain message; the newer PIN stays.
+            code: error.message === PREPAID_PIN_STALE ? 'CONFLICT' : 'BAD_REQUEST',
+            message: error.message,
+          });
         throw error;
       }
     }),
@@ -230,37 +261,25 @@ export const pharmacyPrepaidRouter = router({
         const drawer = await lockOpenPharmacyDrawer(db, scope, input.deviceId);
         await requireCurrentPharmacyBusinessDate(db, scope, drawer.businessDate);
         assertDrawerOperator(drawer, scope, { kind: 'COUNTER', actorIsManager: true });
-        // The customer chooses their spend PIN when they first pay; nothing spends without it.
-        if (
-          input.kind === 'PAYMENT' &&
-          !input.customerPin &&
-          !(await prepaidPinIsSet(db, scope.organizationId, input.customerId))
-        )
-          throw new PrepaidError(
-            'The customer must choose a prepaid PIN with their first payment.'
-          );
-        const entry = await movePrepaid(db, scope, {
+        const movement = {
           customerId: input.customerId,
           kind: input.kind,
           amountMinor: input.amountMinor,
           idempotencyKey: input.idempotencyKey,
-        });
-        if (!entry.replayed && input.kind === 'PAYMENT' && input.customerPin)
-          await setPrepaidPin(db, scope, { customerId: input.customerId, pin: input.customerPin });
-        if (!entry.replayed) {
-          await db.pharmacyDrawerMovement.create({
-            data: {
-              organizationId: scope.organizationId,
-              drawerSessionId: drawer.id,
-              kind: input.kind === 'PAYMENT' ? 'PAID_IN' : 'PAID_OUT',
-              amountMinor: input.amountMinor,
-              reason: `Prepaid ${entry.id}`,
-              actorId: scope.actorId,
-            },
-          });
-          await postPrepaidCash(db, scope, entry);
-        }
-        return entry;
+        };
+        // The input refinement guarantees a new PIN always comes with its PIN version.
+        return recordPrepaidCash(
+          db,
+          scope,
+          drawer,
+          input.customerPin !== undefined && input.expectedPinVersion !== undefined
+            ? {
+                ...movement,
+                customerPin: input.customerPin,
+                expectedPinVersion: input.expectedPinVersion,
+              }
+            : movement
+        );
       });
       annotateAudit(ctx, {
         category: 'PHARMACY',
@@ -276,7 +295,7 @@ export const pharmacyPrepaidRouter = router({
       return entry;
     } catch (error) {
       if (error instanceof PrepaidError)
-        throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
+        throw new TRPCError({ code: 'BAD_REQUEST', message: error.message, cause: error });
       throw error;
     }
   }),

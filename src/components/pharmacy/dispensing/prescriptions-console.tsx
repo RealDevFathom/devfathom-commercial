@@ -2,11 +2,10 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { CalendarClock, Plus, Upload } from 'lucide-react';
 import { trpc } from '@/lib/trpc';
 import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
-import type { PrescriptionUpload } from '@/lib/pharmacy/prescription-files';
 import {
   formatPrescriptionDate,
   prescriptionCalendarDate,
@@ -15,8 +14,16 @@ import { Button } from '@/components/ui/button';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
-import { AccessDeniedState, Field, WorkspaceState, fieldClass, isAccessDenied } from './field';
+import {
+  AccessDeniedState,
+  Field,
+  LoadFailedState,
+  WorkspaceState,
+  fieldClass,
+  isAccessDenied,
+} from './field';
 import { MedicationCard } from './medication-card';
+import { attachmentUrl, fileError, imageBase64, isImageType } from './prescription-client';
 import { PrescriptionDirectoryCard } from './prescription-directory';
 
 /** Private, authenticated, no-store evidence thumbnail; next/image would cache it. */
@@ -30,53 +37,6 @@ function EvidenceThumbnail({ url, label }: { url: string; label: string }) {
       className="size-12 shrink-0 rounded-md border border-border-subtle object-cover"
     />
   );
-}
-
-// Matches the pharmacy upload contract; its runtime module is server-only.
-const maxPrescriptionBytes = 5 * 1024 * 1024;
-const evidenceTypes: Record<PrescriptionUpload['contentType'], readonly string[]> = {
-  'image/jpeg': ['jpg', 'jpeg'],
-  'image/png': ['png'],
-  'image/webp': ['webp'],
-};
-
-export function isImageType(value: string): value is PrescriptionUpload['contentType'] {
-  return value === 'image/png' || value === 'image/jpeg' || value === 'image/webp';
-}
-
-export function fileError(file: File | null) {
-  if (!file || file.size === 0) return 'Choose a non-empty prescription image.';
-  if (file.size > maxPrescriptionBytes) return 'Choose a file no larger than 5 MiB.';
-  if (
-    !isImageType(file.type) ||
-    !evidenceTypes[file.type].includes(file.name.split('.').pop()?.toLowerCase() ?? '')
-  )
-    return 'Use a JPEG, PNG or WebP with a matching file extension.';
-  return null;
-}
-
-export function attachmentUrl(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    /^\/api\/pharmacy\/prescription-files\?id=[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
-      value
-    )
-  );
-}
-
-export function imageBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('The image could not be read. Select it again.'));
-    reader.onload = () => {
-      if (typeof reader.result !== 'string' || !reader.result.includes(',')) {
-        reject(new Error('The image could not be read. Select it again.'));
-        return;
-      }
-      resolve(reader.result.slice(reader.result.indexOf(',') + 1));
-    };
-    reader.readAsDataURL(file);
-  });
 }
 
 export type PrescriptionsConsoleProps = { initialPatientId?: string };
@@ -98,10 +58,13 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
   );
   const capture = trpc.pharmacyPrescriptions.capture.useMutation();
   const uploadSource = trpc.pharmacyPrescriptions.uploadSource.useMutation();
+  const [refillNotice, setRefillNotice] = useState<{ branchId: string; fillId: string } | null>(
+    null
+  );
   const captureReminder = trpc.pharmacyPrescriptions.captureRefillReminder.useMutation({
-    onSuccess: async () => {
+    onSuccess: async (_, { branchId, fillId }) => {
       await utils.pharmacyPrescriptions.workspace.invalidate();
-      setNotice('Refill reminder captured. Nothing has been sent.');
+      setRefillNotice({ branchId, fillId });
     },
   });
   const [notice, setNotice] = useState('');
@@ -167,7 +130,7 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
 
   async function submitReminder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setNotice('');
+    setRefillNotice(null);
     const data = new FormData(event.currentTarget);
     const fillId = String(data.get('fillId'));
     await captureReminder.mutateAsync({
@@ -290,14 +253,12 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
       ) : null}
       {workspace.error ? (
         isAccessDenied(workspace.error) ? (
-          <AccessDeniedState title="You do not have prescription access">
-            Prescription records are restricted to pharmacists and administrators holding the
-            prescription permission.
-          </AccessDeniedState>
+          <AccessDeniedState title="You do not have prescription access" />
         ) : (
-          <WorkspaceState title="Prescriptions could not be loaded" tone="danger">
-            {workspace.error.message} Try again when the connection is restored.
-          </WorkspaceState>
+          <LoadFailedState
+            title="Prescriptions could not be loaded"
+            onRetry={() => void workspace.refetch()}
+          />
         )
       ) : null}
       {workspace.data ? (
@@ -779,7 +740,10 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
                   className={`${fieldClass} min-w-56`}
                   value={effectiveBranchId}
                   disabled={workspace.data.branches.length === 0 || captureReminder.isPending}
-                  onChange={(event) => setSelectedBranchId(event.target.value)}
+                  onChange={(event) => {
+                    setRefillNotice(null);
+                    setSelectedBranchId(event.target.value);
+                  }}
                 >
                   {workspace.data.branches.length === 0 ? (
                     <option value="">No active branch</option>
@@ -794,9 +758,7 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
             </div>
 
             {!workspace.data.canDispense ? (
-              <WorkspaceState title="Dispensing permission required">
-                Refill reminders are captured by staff with the pharmacy dispensing permission.
-              </WorkspaceState>
+              <AccessDeniedState title="Dispensing permission required" />
             ) : workspace.data.branches.length === 0 ? (
               <WorkspaceState title="No active pharmacy branch">
                 Refill reminders are captured at a branch you are assigned to. Ask the owner to
@@ -822,18 +784,8 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
                     const reminder = workspace.data.reminderCaptures.find(
                       (capture) => capture.prescriptionFillId === fill.id
                     );
-                    return reminder ? (
-                      <MedicationCard
-                        key={fill.id}
-                        card={{
-                          ...reminder,
-                          reminderAt: new Date(reminder.reminderAt),
-                          expectedExhaustionAt: new Date(reminder.expectedExhaustionAt),
-                        }}
-                      />
-                    ) : (
+                    const reminderForm = !reminder ? (
                       <form
-                        key={fill.id}
                         className="rounded-lg border border-border-subtle bg-surface-sunken p-5"
                         onSubmit={submitReminder}
                       >
@@ -866,21 +818,7 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
                           <StatusPill status="draft" label="Needs capture" />
                         </div>
                         <div className="mt-5 grid gap-4 md:grid-cols-[12rem_minmax(18rem,1fr)_auto] md:items-end">
-                          <Field
-                            label="Reminder channel"
-                            hint="Consent is checked for this channel."
-                          >
-                            <StudioSelect
-                              name="channel"
-                              className={fieldClass}
-                              defaultValue="WHATSAPP"
-                            >
-                              <option value="WHATSAPP">WhatsApp</option>
-                              <option value="SMS">SMS</option>
-                              <option value="PHONE">Phone</option>
-                              <option value="EMAIL">Email</option>
-                            </StudioSelect>
-                          </Field>
+                          <ReminderChannel />
                           <Field
                             label="Urdu directions"
                             hint="Enter the pharmacist-reviewed wording printed on the card."
@@ -906,6 +844,30 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
                           </Button>
                         </div>
                       </form>
+                    ) : null;
+
+                    return (
+                      <div key={fill.id}>
+                        {reminderForm}
+                        {/* Keep the live region mounted as the form becomes a card. */}
+                        <div role="status">
+                          {refillNotice?.branchId === effectiveBranchId &&
+                          refillNotice.fillId === fill.id ? (
+                            <p className="my-2 text-sm text-success">
+                              Refill reminder captured. Nothing has been sent.
+                            </p>
+                          ) : null}
+                        </div>
+                        {reminder ? (
+                          <MedicationCard
+                            card={{
+                              ...reminder,
+                              reminderAt: new Date(reminder.reminderAt),
+                              expectedExhaustionAt: new Date(reminder.expectedExhaustionAt),
+                            }}
+                          />
+                        ) : null}
+                      </div>
                     );
                   }
                 )}
@@ -915,5 +877,29 @@ export function PrescriptionsConsole({ initialPatientId }: PrescriptionsConsoleP
         </>
       ) : null}
     </div>
+  );
+}
+
+function ReminderChannel() {
+  const hintId = useId();
+  const label = 'Reminder channel';
+  return (
+    <Field label={label}>
+      <StudioSelect
+        name="channel"
+        aria-label={label}
+        aria-describedby={hintId}
+        className={fieldClass}
+        defaultValue="WHATSAPP"
+      >
+        <option value="WHATSAPP">WhatsApp</option>
+        <option value="SMS">SMS</option>
+        <option value="PHONE">Phone</option>
+        <option value="EMAIL">Email</option>
+      </StudioSelect>
+      <span id={hintId} className="text-xs font-normal text-text-muted">
+        Consent is checked for this channel.
+      </span>
+    </Field>
   );
 }

@@ -41,6 +41,20 @@ describe('utilitySmsBody', () => {
     expect(utilitySmsBody(content, 'en')).toContain('due 10 Oct 2026');
   });
 
+  it('P34: the English khata SMS calls only the given amount overdue, like the Urdu text', () => {
+    const english = utilitySmsBody(
+      { kind: 'KHATA_REMINDER', balance: '200.00', dueDate: '10 Oct 2026' },
+      'en'
+    );
+    expect(english.split('\n')[0]).toBe(
+      '200.00 of your pharmacy account is overdue (due 10 Oct 2026). Please settle it at your convenience.'
+    );
+    expect(english).not.toContain('outstanding balance');
+    expect(utilitySmsBody({ kind: 'KHATA_REMINDER', balance: '200.00' }, 'en')).toContain(
+      '200.00 of your pharmacy account is overdue. Please'
+    );
+  });
+
   it('keeps placeholders single-line and link-free', () => {
     const body = utilitySmsBody(
       { kind: 'ORDER_READY', reference: 'AB12CD', branch: 'Main\nhttps://evil.example/x branch' },

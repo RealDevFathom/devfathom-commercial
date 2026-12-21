@@ -20,9 +20,10 @@ const ALLOWED: Record<CardTerminalAttemptStatus, readonly CardTerminalAttemptSta
   SENT: ['APPROVED', 'DECLINED', 'UNKNOWN', 'MANUAL_REVIEW'],
   UNKNOWN: ['UNKNOWN', 'APPROVED', 'DECLINED', 'MANUAL_REVIEW'],
   APPROVED: ['SETTLED', 'MANUAL_REVIEW'],
-  MANUAL_REVIEW: ['DECLINED', 'REVERSED'],
+  MANUAL_REVIEW: ['DECLINED', 'REVERSED', 'LATE_APPROVAL_REVIEW'],
+  LATE_APPROVAL_REVIEW: ['REVERSED'],
   SETTLED: [],
-  DECLINED: [],
+  DECLINED: ['MANUAL_REVIEW', 'LATE_APPROVAL_REVIEW'],
   ABANDONED: [],
   REVERSED: [],
 };
@@ -144,7 +145,9 @@ export function createInMemoryAttemptStore(
       }
       if (patch.status === 'DECLINED' && (patch.providerRef ?? row.providerRef))
         throw new Error('an approved charge cannot be marked declined');
-      const resolving = row.status === 'MANUAL_REVIEW';
+      const resolving =
+        (row.status === 'MANUAL_REVIEW' || row.status === 'LATE_APPROVAL_REVIEW') &&
+        patch.status !== 'LATE_APPROVAL_REVIEW';
       for (const field of RESOLUTION)
         if (field in patch && (!resolving || row[field] !== null))
           throw new Error(`${field} is written once, by a review resolution`);

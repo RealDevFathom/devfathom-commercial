@@ -112,7 +112,7 @@ it('shows recorded payment, exact change and an issued receipt preview without p
   expect(screen.getByRole('heading', { name: 'Receipt preview' })).toBeTruthy();
   const preview = within(screen.getByRole('region', { name: 'Receipt 12' }));
   expect(preview.getByText(/Medicine/)).toBeTruthy();
-  expect(preview.getByText('CASH')).toBeTruthy();
+  expect(preview.getByText('Cash')).toBeTruthy();
   expect(preview.getByText('Tendered').nextElementSibling).toHaveTextContent('2.00');
   expect(preview.getByText('Cash received').nextElementSibling).toHaveTextContent('2.00');
   expect(input.onPrint).not.toHaveBeenCalled();
@@ -182,7 +182,7 @@ it('renders every Urdu receipt amount in Urdu digits', () => {
   const item = within(region).getByRole('listitem');
   // Line total (its own span) and the unit price (inside the quantity line).
   expect(within(item).getByText('۱۲۳۴٫۵۶')).toBeTruthy();
-  expect(within(item).getByText(/×\s*۱۲۳۴٫۵۶/)).toBeTruthy();
+  expect(within(item).getByText(/×\s*۱٬۲۳۴٫۵۶/)).toBeTruthy();
   // Gross, net and tendered are 100; discount and change are 0; the tender is 123456.
   expect(within(region).getAllByText('۱٫۰۰')).toHaveLength(3);
   expect(within(region).getAllByText('۰٫۰۰')).toHaveLength(2);
@@ -290,10 +290,23 @@ it('disables printing when shared semantic validation rejects the receipt', () =
   expect(screen.queryByRole('heading', { name: 'Payment recorded' })).toBeNull();
 });
 
-it('keeps Rx printing disabled when receipt has no sourced directions or licence', () => {
+it('QA 07.10: shows no Rx label button on a receipt with no Rx lines', () => {
   render(<CounterReceiptView {...props()} />);
-  expect(screen.getByRole('button', { name: /Print Rx labels/ })).toBeDisabled();
-  expect(screen.getByText(/sourced Rx directions/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Print Rx labels/ })).toBeNull();
+  expect(screen.queryByText(/sourced Rx directions/)).toBeNull();
+});
+
+it('QA 07.03 and 07.12: names payment types in shop words and the preview plainly', () => {
+  const input = props();
+  input.receipt!.tenders = [
+    { tenderId: 'bank', type: 'BANK_TRANSFER', amountMinor: 300, changeGivenMinor: null },
+    { tenderId: 'khata', type: 'CREDIT', amountMinor: 200, changeGivenMinor: null },
+  ] as never;
+  render(<CounterReceiptView {...input} />);
+  expect(screen.queryByText('BANK_TRANSFER')).toBeNull();
+  expect(screen.queryByText('CREDIT')).toBeNull();
+  expect(screen.getByText('Khata')).toBeTruthy();
+  expect(screen.queryByText(/not queued/)).toBeNull();
 });
 
 it.each([false, true])(

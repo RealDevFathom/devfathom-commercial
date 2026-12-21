@@ -11,7 +11,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { assertDisposableRlsDatabase } from './disposable-rls-database';
 import { isPharmacyFinanceAction } from '@/lib/abac/pharmacy-finance-actions';
 import { PHARMACY_SUB_ROLES } from '@/lib/abac/pharmacy-sub-roles';
-import { isWeightyPharmacySubRole } from '@/lib/abac/pharmacy-sub-role-weight';
+import {
+  ALL_BRANCHES_SUB_ROLE_KEY,
+  isWeightyPharmacySubRole,
+} from '@/lib/abac/pharmacy-sub-role-weight';
 import type { TRPCContext } from '@/server/trpc';
 
 vi.mock('server-only', () => ({}));
@@ -298,8 +301,24 @@ const member = (key: string) => MEMBERS.find((candidate) => candidate.key === ke
       expect(forced.every((row) => row.relforcerowsecurity)).toBe(true);
     });
 
+    // OW2: "All branches" is given to a person, never to a role, so a role can no longer tick it
+    // (the refusal is asserted below and in tests/pharmacy-all-branches-grant.db.test.ts).
+    const ROLE_SUB_ROLES = PHARMACY_SUB_ROLES.filter(
+      (subRole) => subRole.key !== ALL_BRANCHES_SUB_ROLE_KEY
+    );
     const cashierRoleB = `${orgB}_role_cashier`;
-    describe.each(PHARMACY_SUB_ROLES)('role-wide $label', (subRole) => {
+    it('refuses to tick All branches on any role', async () => {
+      for (const roleId of [`${orgD}_role_pharmacist`, `${orgD}_role_roundcustom`])
+        await expect(
+          callers.admin('roleowner').setRoleSubRole({
+            roleId,
+            subRoleKey: ALL_BRANCHES_SUB_ROLE_KEY,
+            ticked: true,
+            pin: PIN,
+          })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    });
+    describe.each(ROLE_SUB_ROLES)('role-wide $label', (subRole) => {
       const action = subRole.actions[0];
       const roleId = isPharmacyFinanceAction(action) ? `${orgB}_role_auditor` : cashierRoleB;
       let original: string | undefined;
@@ -361,8 +380,11 @@ const member = (key: string) => MEMBERS.find((candidate) => candidate.key === ke
       );
     });
 
-    it('edits all twenty pharmacy sub-roles as the default owner without personal grants', async () => {
-      expect(PHARMACY_SUB_ROLES).toHaveLength(20);
+    it('checks the pharmacy sub-role catalogue for the default owner without personal grants', async () => {
+      expect(PHARMACY_SUB_ROLES).toHaveLength(23);
+      expect(ROLE_SUB_ROLES.find(({ key }) => key === 'watch-recordings')?.actions).toEqual([
+        'camera:playback',
+      ]);
       const { decideFromRules } = await import('@/lib/abac/capabilities');
       const impliedPairs = PHARMACY_SUB_ROLES.flatMap((parent) =>
         PHARMACY_SUB_ROLES.filter(
@@ -379,11 +401,12 @@ const member = (key: string) => MEMBERS.find((candidate) => candidate.key === ke
       );
       expect(impliedPairs).toEqual([['dispense-prescriptions', 'record-prescriptions']]);
       expect(await overrides('roleowner')).toEqual([]);
+      expect(await allowed('roleowner', 'camera:playback')).toBe(true);
       expect(await allowed('roleowner', 'pharmacy:catalogue-review')).toBe(false);
     });
 
     describe.each(['pharmacist', 'roundcustom'])('default owner editing the %s role', (roleKey) => {
-      it.each(PHARMACY_SUB_ROLES)(
+      it.each(ROLE_SUB_ROLES)(
         'unticks and restores $label on the server',
         async (subRole) => {
           const action = subRole.actions[0];
@@ -1400,6 +1423,27 @@ const member = (key: string) => MEMBERS.find((candidate) => candidate.key === ke
       ).rejects.toMatchObject({ message: expect.stringMatching(/owner/) });
       expect((await userRow('solo')).status).toBe('ACTIVE');
       expect(await activeOwners(orgC)).toEqual([{ id: id('solo') }]);
+    });
+
+    it('retains the only pharmacy owner on a scheduled exit even with another administrator', async () => {
+      const { processDueResignationOffboarding } = await import('@/lib/resignation-offboarding');
+      const notice = id('scheduled_solo');
+      const day = new Date('2099-05-01');
+      await rows(
+        `INSERT INTO resignations (id,"organizationId","userId",reason,"proposedLastDay","updatedAt") VALUES ($1,$2,$3,'Moving on',$4,now())`,
+        [notice, orgC, id('solo'), day]
+      );
+      const result = await callers
+        .resignations('managerc')
+        .review({ id: notice, decision: 'APPROVED', lastWorkingDay: day });
+      await expect(
+        processDueResignationOffboarding(result.offboardingDueAt!, 5, orgC)
+      ).resolves.toMatchObject({ offboarded: 0, blocked: 1 });
+      expect((await userRow('solo')).status).toBe('ACTIVE');
+      expect(await activeOwners(orgC)).toEqual([{ id: id('solo') }]);
+      expect(await rows('SELECT "offboardedAt" FROM resignations WHERE id=$1', [notice])).toEqual([
+        { offboardedAt: null },
+      ]);
     });
 
     // ── DEV-959B round-2 review: races, re-activation and invitation acceptance ──

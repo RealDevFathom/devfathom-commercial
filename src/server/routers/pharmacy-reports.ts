@@ -1,3 +1,7 @@
+import { isDeepStrictEqual } from 'node:util';
+import { batchPhrase, EXPIRY_NOT_RECORDED } from '@/lib/pharmacy/unrecorded-batch';
+import { dashboardPeriodInput } from '@/lib/pharmacy/dashboard-period';
+import { readDashboardTrade } from '@/lib/pharmacy/dashboard-trade';
 import { readDashboardApprovals } from '../pharmacy-dashboard-approvals';
 import {
   type WatchRow,
@@ -6,6 +10,7 @@ import {
   readSupplierPosition,
 } from '@/lib/pharmacy/owner-watch';
 import { isLiveOrganizationOwner } from '@/lib/pharmacy/owner-data-export';
+import { branchReach, GROUP_B_REACH, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
 import { canReadPharmacyLedger, canAccessPharmacyFinance } from '@/lib/pharmacy/finance-access';
 import { dashboardPeriods, readDailyTrade, readOwnerTrading } from '@/lib/pharmacy/owner-trading';
 import { readRepeatPurchasing, validateRepeatFilters } from '@/lib/pharmacy/repeat-purchasing';
@@ -14,6 +19,8 @@ import {
   validateMarketingReportFilters,
 } from '@/lib/pharmacy/marketing-report';
 import { readLostSalesRecovery } from '@/lib/pharmacy/lost-sales-recovery-report';
+import { readWinBackPreview } from '@/lib/pharmacy/winback-preview';
+import { requestFingerprint } from '@/lib/pharmacy/sales';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import {
@@ -33,14 +40,11 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { hasModule } from '@/lib/entitlements';
 import { can, subjectFromSession } from '@/lib/abac';
 import {
+  emptyPharmacyDailyWorkPack,
   readPharmacyDailyWorkPack,
   validateDailyWorkPackInput,
 } from '@/lib/pharmacy/daily-work-pack';
-import {
-  PHARMACY_WIDGET_KEYS,
-  pharmacyDashboardDefault,
-  type PharmacyDashboardPreference,
-} from '@/lib/pharmacy/dashboard';
+import { PHARMACY_WIDGET_KEYS, pharmacyDashboardDefault } from '@/lib/pharmacy/dashboard';
 import {
   PHARMACY_METRIC_CONTRACT,
   MAX_PHARMACY_REPORT_DAYS,
@@ -75,6 +79,15 @@ import {
   STAFFING_LIMITS,
   StaffingSuggestionError,
 } from '@/lib/pharmacy/staffing-suggestions';
+import {
+  PHARMACY_REPORT_EXPORTS,
+  branchComparisonCsv,
+  expiryAdviceCsv,
+  periodSummaryCsv,
+  periodSummaryRows,
+  type ReportCsvContext,
+} from '@/lib/pharmacy/report-csv';
+import { annotateAudit } from '../audit';
 import { auditedProtectedProcedure, capabilityProcedure, router, type TRPCContext } from '../trpc';
 import { managerBranchIds } from '../pharmacy-manager-branches';
 import {
@@ -89,29 +102,43 @@ import {
   readPharmacyCategoryGrowthReport,
 } from '@/lib/pharmacy/category-growth-report';
 
+import { CHARTS, REPORT_CHARTS, type ChartId } from '@/lib/pharmacy/visual-chart';
+import { readVisualChart } from '@/lib/pharmacy/visual-report-query';
+import { MAX_PHARMACY_REPORT_BRANCHES } from '@/lib/pharmacy/reports';
+
 const reports = capabilityProcedure('reports:operational');
 
 /**
- * DEV-505: who may read the operational reports, and over which branches.
- * `reports:operational` keeps its organization-wide reach (Owner, Owner /
- * Operator, Auditor). A Manager (`pharmacy:manage`) reads the same operational
- * reports for the active branches they are assigned to and no others, unless
- * `reports:operational` is explicitly denied to them. The Manager template does
- * not carry `reports:operational` itself, so this never widens the finance,
- * accounts or digest surfaces that grant reaches organization-wide.
+ * DEV-505 / OW5: who may read the operational reports, and over which branches. The
+ * `reports:operational` grant says what a person may read; the branches are the ones they reach
+ * (`branchReach`): `'ALL'` only for someone who works at every branch (the owner, or an
+ * all-branches holder), otherwise the active branches they are assigned to, even for a holder of
+ * the grant. A Manager (`pharmacy:manage`) without the grant reads the same reports for their
+ * assigned branches, unless `reports:operational` is explicitly denied. The Manager template does
+ * not carry `reports:operational` itself, so this never widens the finance, accounts or digest
+ * surfaces that grant reaches.
  */
-export async function pharmacyReportAccess(ctx: TRPCContext): Promise<'ALL' | string[]> {
+export async function pharmacyReportAccessDetail(
+  ctx: TRPCContext
+): Promise<{ granted: boolean; branches: 'ALL' | string[] }> {
   const user = ctx.session?.user;
-  if (!user?.id) return [];
-  if (
-    await can(subjectFromSession(user), 'reports:operational', undefined, {
-      db: ctx.db,
-      source: 'TRPC',
-      ip: ctx.requestMeta.ip,
-    })
-  )
-    return 'ALL';
-  return managerBranchIds(ctx, 'reports:operational');
+  if (!user?.id) return { granted: false, branches: [] };
+  const granted = await can(subjectFromSession(user), 'reports:operational', undefined, {
+    db: ctx.db,
+    source: 'TRPC',
+    ip: ctx.requestMeta.ip,
+  });
+  const organizationId = ctx.entitlements?.organizationId;
+  if (granted) {
+    if (!organizationId || user.organizationId !== organizationId) return { granted, branches: [] };
+    const reach = await reportReach(ctx, organizationId);
+    return { granted, branches: reach.organisationWide ? 'ALL' : reach.branchIds };
+  }
+  return { granted, branches: await managerBranchIds(ctx, 'reports:operational') };
+}
+
+export async function pharmacyReportAccess(ctx: TRPCContext): Promise<'ALL' | string[]> {
+  return (await pharmacyReportAccessDetail(ctx)).branches;
 }
 
 /** Operational reports a Manager may also run, narrowed to their branches. */
@@ -134,24 +161,75 @@ async function reportScope(ctx: TRPCContext, reportBranches: 'ALL' | string[]) {
     branches: available.branches.filter((branch) => reportBranches.includes(branch.id)),
   };
 }
-async function dashboardScope(ctx: TRPCContext, reportBranches: 'ALL' | string[]) {
+/**
+ * OW4: the branches a person reaches (`branchReach`): every active branch for the owner or an
+ * all-branches holder, otherwise their assigned active branches. A role ADMIN or `admin:access`
+ * alone reaches none. Used by every report gate that was "owner or administrator".
+ */
+async function reportReach(ctx: TRPCContext, organizationId: string) {
+  return branchReach(
+    ctx.db,
+    { organizationId, actorId: ctx.session!.user.id },
+    undefined,
+    SWITCHED_PATH_REACH
+  );
+}
+
+/** `scope` narrowed to the branches the person reaches, for the owner-level report gates. */
+async function ownerScope(ctx: TRPCContext) {
+  const available = await scope(ctx);
+  const reach = await reportReach(ctx, available.organizationId);
+  return {
+    ...available,
+    branches: available.branches.filter((branch) => reach.branchIds.includes(branch.id)),
+    wholeBusiness: reach.organisationWide,
+  };
+}
+
+async function dashboardScope(
+  ctx: TRPCContext,
+  reportBranches: 'ALL' | string[],
+  financialScope = false
+) {
   const available = await scope(ctx);
   const user = ctx.session?.user;
   if (!user?.id || user.organizationId !== available.organizationId)
     return { ...available, branches: [], owner: false, wholeBusiness: false, unassigned: false };
-  const owner = await isLiveOrganizationOwner(ctx.db, available.organizationId, user.id);
-  if (
-    owner ||
-    (await can(subjectFromSession(user), 'admin:access', undefined, {
-      db: ctx.db,
-      source: 'TRPC',
-      ip: ctx.requestMeta.ip,
-    }))
-  )
-    return { ...available, owner, administrator: true, wholeBusiness: true, unassigned: false };
-  const assigned = new Set(
-    await assignedRegisterBranchIds(ctx.db, available.organizationId, user.id)
-  );
+  // Consolidated monetary totals include inactive branches and branchless postings.
+  // The converted grant only counts for those totals once the owner has kept it.
+  const reach = financialScope
+    ? await branchReach(
+        ctx.db,
+        { organizationId: available.organizationId, actorId: user.id },
+        undefined,
+        GROUP_B_REACH
+      )
+    : await reportReach(ctx, available.organizationId);
+  // `administrator` is the `admin:access` decision, not reach: an all-branches holder who does
+  // not hold administrator access is not an administrator. Reach below only decides the branches.
+  const administrator = await can(subjectFromSession(user), 'admin:access', undefined, {
+    db: ctx.db,
+    source: 'TRPC',
+    ip: ctx.requestMeta.ip,
+  });
+  // OW4: the whole business only for organisation-wide reach (the owner or an all-branches
+  // holder). An administrator who is not organisation-wide sees the branches they reach.
+  if (reach.organisationWide) {
+    const owner = await isLiveOrganizationOwner(ctx.db, available.organizationId, user.id);
+    return { ...available, owner, administrator, wholeBusiness: true, unassigned: false };
+  }
+  if (administrator) {
+    const branches = available.branches.filter((branch) => reach.branchIds.includes(branch.id));
+    return {
+      ...available,
+      branches,
+      owner: false,
+      administrator: true,
+      wholeBusiness: false,
+      unassigned: branches.length === 0,
+    };
+  }
+  const assigned = new Set(reach.branchIds);
   const branches = available.branches.filter(
     (branch) =>
       assigned.has(branch.id) && (reportBranches === 'ALL' || reportBranches.includes(branch.id))
@@ -326,11 +404,26 @@ async function requireFinancialReports(ctx: TRPCContext) {
     });
 }
 
-async function ownerFilters(ctx: TRPCContext, input: z.infer<typeof filters>) {
+async function financialReaderBranches(ctx: TRPCContext): Promise<'ALL' | string[]> {
+  const org = ctx.entitlements.organizationId;
+  const user = ctx.session?.user;
+  if (
+    !org ||
+    ctx.organization?.id !== org ||
+    !user?.id ||
+    (user.organizationId && user.organizationId !== org)
+  )
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Organization is outside your report scope.',
+    });
+  const reach = await reportReach(ctx, org);
+  return reach.organisationWide ? 'ALL' : reach.branchIds;
+}
+
+async function financialReportFilters(ctx: TRPCContext, input: z.infer<typeof filters>) {
   await requireFinancialReports(ctx);
-  const available = await scope(ctx);
-  if (ctx.session!.user.role !== 'ADMIN')
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'Owner access is required.' });
+  const available = await reportScope(ctx, await financialReaderBranches(ctx));
   const branchIds = input.branchId
     ? [input.branchId]
     : available.branches.map((branch) => branch.id);
@@ -351,8 +444,23 @@ function reportDimensions(input: z.infer<typeof filters>) {
   };
 }
 
+const reportExport = filters.extend({
+  report: z.enum(PHARMACY_REPORT_EXPORTS),
+  from: z.iso.date(),
+  to: z.iso.date(),
+});
+
+/** Same currency rule as the Reports screen: the authenticated tenant's own setting only. */
+function reportCurrency(ctx: TRPCContext) {
+  const organizationCurrency =
+    ctx.organization?.id === ctx.entitlements.organizationId ? ctx.organization?.currency : null;
+  return organizationCurrency && /^[A-Z]{3}$/.test(organizationCurrency)
+    ? organizationCurrency
+    : null;
+}
+
 async function requireOwnerBranch(ctx: TRPCContext, branchId: string) {
-  const available = await scope(ctx);
+  const available = await ownerScope(ctx);
   if (ctx.session!.user.role !== 'ADMIN')
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Owner access is required.' });
   if (!available.branches.some((branch) => branch.id === branchId))
@@ -360,7 +468,7 @@ async function requireOwnerBranch(ctx: TRPCContext, branchId: string) {
 }
 
 async function requireReportBranch(ctx: TRPCContext, branchId: string) {
-  const available = await scope(ctx);
+  const available = await ownerScope(ctx);
   if (!available.branches.some((branch) => branch.id === branchId))
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
   return { organizationId: available.organizationId, branchId };
@@ -375,7 +483,91 @@ function badRequest(error: unknown, fallback: string): never {
 
 const seasonalBranch = z.object({ branchId: z.string().trim().min(1).max(128) }).strict();
 
+async function visualModules(ctx: TRPCContext, chart?: ChartId) {
+  const needs = (charts: readonly ChartId[]) => !chart || charts.includes(chart);
+  const counter = hasModule(ctx.entitlements, 'pharmacy-counter');
+  const finance = hasModule(ctx.entitlements, 'pharmacy-finance');
+  return {
+    Purchasing:
+      needs(REPORT_CHARTS.Purchasing) &&
+      finance &&
+      hasModule(ctx.entitlements, 'pharmacy-procurement') &&
+      (await canAccessPharmacyFinance(ctx.session!.user, {
+        db: ctx.db,
+        source: 'TRPC',
+        ip: ctx.requestMeta.ip,
+      })),
+    Stock:
+      needs(REPORT_CHARTS.Stock) &&
+      finance &&
+      hasModule(ctx.entitlements, 'pharmacy-inventory') &&
+      (await canReadPharmacyLedger(ctx)),
+    'Customers and credit': counter,
+    'Cash and shifts': counter,
+  };
+}
+
 export const pharmacyReportsRouter = router({
+  visualChart: reports
+    .input(
+      z
+        .object({
+          chart: z.enum(Object.keys(CHARTS) as [ChartId, ...ChartId[]]),
+          preset: z.enum(['today', 'yesterday', 'week', 'month', 'lastMonth', 'year', 'custom']),
+          custom: filters.pick({ from: true, to: true }).optional(),
+          branchId: z.string().min(1).max(128).optional(),
+          previous: z.boolean().optional(),
+          allRankedFigures: z.literal(true).optional(),
+          bucket: z.string().max(4096).optional(),
+          periodAnchor: z.iso.datetime().optional(),
+          offset: z.number().int().nonnegative().max(2147483647).optional(),
+        })
+        .strict()
+    )
+    .query(async ({ ctx, input }) => {
+      const organizationId = ctx.entitlements.organizationId;
+      if (
+        !organizationId ||
+        ctx.organization?.id !== organizationId ||
+        ctx.session.user.organizationId !== organizationId
+      )
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Organization is outside your report scope.',
+        });
+      await requireFinancialReports(ctx);
+      const available = await reportScope(ctx, await pharmacyReportAccess(ctx));
+      const branches = available.branches.filter(
+        (branch) => !input.branchId || branch.id === input.branchId
+      );
+      if (!branches.length)
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
+      if (branches.length > MAX_PHARMACY_REPORT_BRANCHES)
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Choose one branch for this report.' });
+      const access = await visualModules(ctx, input.chart);
+      for (const report of Object.keys(access) as (keyof typeof access)[]) {
+        if (!access[report] && REPORT_CHARTS[report].some((chart) => chart === input.chart))
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'This report requires additional access.',
+          });
+      }
+      try {
+        return await readVisualChart(
+          ctx.db,
+          branches,
+          ctx.organization?.timezone,
+          input,
+          new Date(),
+          organizationId
+        );
+      } catch (error) {
+        if (error instanceof RangeError)
+          throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
+        throw error;
+      }
+    }),
+
   categoryGrowth: reports
     .input(
       filters
@@ -396,7 +588,7 @@ export const pharmacyReportsRouter = router({
         .strict()
     )
     .query(async ({ ctx, input }) => {
-      const scoped = await ownerFilters(ctx, input);
+      const scoped = await financialReportFilters(ctx, input);
       let period: ReturnType<typeof validatePharmacyReportFilters>;
       try {
         period = validatePharmacyReportFilters(scoped);
@@ -420,7 +612,7 @@ export const pharmacyReportsRouter = router({
   marketing: reports
     .input(filters.pick({ branchId: true, from: true, to: true }))
     .query(async ({ ctx, input }) => {
-      const scoped = await ownerFilters(ctx, input);
+      const scoped = await financialReportFilters(ctx, input);
       try {
         validateMarketingReportFilters(scoped);
       } catch (error) {
@@ -437,11 +629,48 @@ export const pharmacyReportsRouter = router({
         ctx.organization?.timezone
       );
     }),
+  /**
+   * G9d: READ-ONLY win-back preview for one branch. A query: it creates no message, queue row or
+   * provider call. Same gate as the other customer reports (operational + financial reports,
+   * workspace administrator) and the branch must be one the caller may report on.
+   */
+  winBackPreview: reports
+    .input(
+      z
+        .object({
+          branchId: z.string().trim().min(1).max(128),
+          page: z.number().int().min(1).max(100_000).default(1),
+          projectionMonths: z
+            .number()
+            .int()
+            .refine((months) => [1, 3, 6, 12].includes(months))
+            .optional(),
+        })
+        .strict()
+    )
+    .query(async ({ ctx, input }) => {
+      await requireFinancialReports(ctx);
+      await requireOwnerBranch(ctx, input.branchId);
+      // Server-rendered reports use a per-statement facade. Keep the branch setting for
+      // refill reads and count and page the same snapshot. HTTP reuses its request transaction.
+      return ctx.db.$transaction(
+        (tx) =>
+          readWinBackPreview(tx as ScopedDb, ctx.entitlements.organizationId, {
+            branchId: input.branchId,
+            page: input.page,
+            ...(input.projectionMonths !== undefined && {
+              projectionMonths: input.projectionMonths,
+            }),
+            timeZone: ctx.organization?.timezone,
+          }),
+        { isolationLevel: 'RepeatableRead' }
+      );
+    }),
   /** DEV-79: estimated lost, recovered and net demand value by branch, salt and distributor. */
   lostSalesRecovery: reports
     .input(filters.pick({ branchId: true, from: true, to: true }))
     .query(async ({ ctx, input }) => {
-      const scoped = await ownerFilters(ctx, input);
+      const scoped = await financialReportFilters(ctx, input);
       try {
         validateMarketingReportFilters(scoped);
       } catch (error) {
@@ -469,6 +698,8 @@ export const pharmacyReportsRouter = router({
           medicineId: z.string().min(1).optional(),
           inventoryLotId: z.string().min(1).optional(),
           prescriberId: z.string().min(1).optional(),
+          // X11b: generated once per attempt; a retry with the same key returns the first report.
+          clientRequestKey: z.string().min(8).max(128).optional(),
         })
         .strict()
         .refine((value) => !value.inventoryLotId || value.medicineId, {
@@ -482,6 +713,31 @@ export const pharmacyReportsRouter = router({
       return ctx.db.$transaction(async (tx) => {
         const db = tx as ScopedDb;
         await bindPvBranch(db, input.branchId);
+        const { clientRequestKey, ...filing } = input;
+        const actorId = ctx.session.user.id;
+        const hash = clientRequestKey
+          ? requestFingerprint({
+              ...filing,
+              occurredAt: filing.occurredAt.toISOString(),
+            })
+          : null;
+        if (clientRequestKey) {
+          await db.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(
+            hashtextextended(${[organizationId, input.branchId, actorId, 'pv-report', clientRequestKey].join(':')}, 0))`;
+          const previous = await db.pharmacyPharmacovigilanceReport.findFirst({
+            where: {
+              organizationId,
+              branchId: input.branchId,
+              createdByUserId: actorId,
+              clientRequestKey,
+            },
+          });
+          if (previous) {
+            if (previous.clientRequestHash !== hash)
+              throw new TRPCError({ code: 'CONFLICT', message: 'IDEMPOTENCY_CONFLICT' });
+            return previous;
+          }
+        }
         if (input.inventoryLotId) {
           const lot = await db.pharmacyInventoryLot.findFirst({
             where: {
@@ -504,7 +760,12 @@ export const pharmacyReportsRouter = router({
           skipInput: true,
         };
         return db.pharmacyPharmacovigilanceReport.create({
-          data: { ...input, organizationId, createdByUserId: ctx.session.user.id },
+          data: {
+            ...filing,
+            organizationId,
+            createdByUserId: actorId,
+            ...(clientRequestKey ? { clientRequestKey, clientRequestHash: hash } : {}),
+          },
         });
       });
     }),
@@ -589,6 +850,8 @@ export const pharmacyReportsRouter = router({
               organizationId,
               approverUserId: actorId,
               credentialHash: credential.credentialHash,
+              approvalPinMustChange: credential.approvalPinMustChange,
+              deviceBound: credential.deviceId != null,
               secret: input.pin,
               action: 'pharmacyReports.transitionPharmacovigilanceReport',
               approverRight: 'OWNER',
@@ -768,8 +1031,9 @@ export const pharmacyReportsRouter = router({
     }),
   /**
    * DEV-20: every pharmacy dashboard reads this list, so it never refuses a signed-in member
-   * of the licensed workspace. Operational-report holders see every active branch; anyone
-   * else sees only the active branches they are assigned to (possibly none). A session that
+   * of the licensed workspace. The branches listed are the ones the person reaches: every
+   * active branch for the owner or an all-branches holder, otherwise only the active branches
+   * they are assigned to (possibly none); holding the operational-reports permission does not widen it. A session that
    * does not belong to this organization gets an empty list.
    */
   branches: auditedProtectedProcedure
@@ -788,8 +1052,9 @@ export const pharmacyReportsRouter = router({
         return { branches: [], organizationId };
       // DEV-505: an operational-report holder reads every branch; a Manager only
       // the branches their reports are scoped to.
-      const reportBranches = await pharmacyReportAccess(ctx);
-      if (input?.dashboard) return dashboardScope(ctx, reportBranches);
+      const access = await pharmacyReportAccess(ctx);
+      if (input?.dashboard) return dashboardScope(ctx, access);
+      const reportBranches = access;
       if (reportBranches === 'ALL' || reportBranches.length)
         return reportScope(ctx, reportBranches);
       const assigned = await assignedRegisterBranchIds(ctx.db, organizationId, user.id);
@@ -809,6 +1074,82 @@ export const pharmacyReportsRouter = router({
       select: { id: true, name: true },
     });
   }),
+  filterOptions: branchReports
+    .input(
+      z
+        .object({
+          dimension: z.enum(['ingredient', 'batch']),
+          branchId: z.string().trim().min(1).max(128).optional(),
+          selectedId: z.string().trim().min(1).max(128).optional(),
+          search: z.string().trim().max(100),
+        })
+        .strict()
+    )
+    .query(async ({ ctx, input }) => {
+      const { organizationId, branches } = await reportScope(ctx, ctx.reportBranches);
+      const branchIds = branches
+        .filter((b) => !input.branchId || b.id === input.branchId)
+        .map((b) => b.id);
+      if (!branchIds.length)
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
+
+      const limit = 20;
+      const match = {
+        contains: input.search.replace(/[\\%_]/g, (char) => `\\${char}`),
+        mode: 'insensitive' as const,
+      };
+      // A retained selection uses the same scope as search, even outside the first page.
+      const read = async (id?: string) => {
+        const take = id ? 1 : limit + 1;
+        if (input.dimension === 'ingredient') {
+          // Ingredients are catalogue-wide. Lost demand can include medicines never stocked.
+          const ingredients = await ctx.db.ingredient.findMany({
+            where: { organizationId, ...(id ? { id } : input.search ? { name: match } : {}) },
+            select: { id: true, name: true },
+            orderBy: { name: 'asc' },
+            take,
+          });
+          return ingredients.map(({ id, name }) => ({ id, label: name }));
+        }
+        // A manufacturing batch may span branches. Include historic lots without requiring
+        // stock on hand, an active medicine or an unexpired batch.
+        const batches = await ctx.db.pharmacyManufacturingBatch.findMany({
+          where: {
+            organizationId,
+            lots: { some: { organizationId, branchId: { in: branchIds } } },
+            ...(id
+              ? { id }
+              : input.search
+                ? {
+                    OR: [{ batchNumber: match }, { medicine: { productName: match } }],
+                  }
+                : {}),
+          },
+          select: {
+            id: true,
+            batchNumber: true,
+            expiresAt: true,
+            medicine: { select: { productName: true } },
+          },
+          orderBy: [{ medicine: { productName: 'asc' } }, { batchNumber: 'asc' }, { id: 'asc' }],
+          take,
+        });
+        return batches.map(({ id, batchNumber, expiresAt, medicine }) => ({
+          id,
+          label: [
+            medicine.productName,
+            batchPhrase(batchNumber),
+            expiresAt ? `Expires ${expiresAt.toISOString().slice(0, 10)}` : EXPIRY_NOT_RECORDED,
+          ].join(' · '),
+        }));
+      };
+      const matches = await read();
+      const options = matches.slice(0, limit);
+      if (input.selectedId && !options.some((item) => item.id === input.selectedId)) {
+        options.unshift(...(await read(input.selectedId)));
+      }
+      return { options, more: matches.length > limit, hasMatches: matches.length > 0 };
+    }),
   replenishment: branchReports
     .input(pharmacyReplenishmentReportInput)
     .query(async ({ ctx, input }) => {
@@ -816,13 +1157,16 @@ export const pharmacyReportsRouter = router({
       const available = await reportScope(ctx, ctx.reportBranches);
       if (!available.branches.some((branch) => branch.id === input.branchId))
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
-      const financial =
-        ctx.session!.user.role === 'ADMIN' &&
-        (await can(subjectFromSession(ctx.session!.user), 'reports:financial', undefined, {
+      const financial = await can(
+        subjectFromSession(ctx.session!.user),
+        'reports:financial',
+        undefined,
+        {
           db: ctx.db,
           source: 'TRPC',
           ip: ctx.requestMeta.ip,
-        }));
+        }
+      );
       const readAt = new Date();
       // The caller's own organisation's days; the screen offers the same days. DEV-958A: each
       // ends at the branch's "day ends at" hour.
@@ -929,36 +1273,55 @@ export const pharmacyReportsRouter = router({
         branchIds.some((id) => !available.branches.some((branch) => branch.id === id))
       )
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
-      // Preserve the existing owner gate on anomaly/expiry financial sources.
-      const financial =
-        ctx.session!.user.role === 'ADMIN' &&
-        (await can(subjectFromSession(ctx.session!.user), 'reports:financial', undefined, {
-          db: ctx.db,
-          source: 'TRPC',
-          ip: ctx.requestMeta.ip,
-        }));
+      const user = ctx.session.user;
+      const options = { db: ctx.db, source: 'TRPC' as const, ip: ctx.requestMeta.ip };
+      const subject = subjectFromSession(user);
+      const hasFinancialReports = await can(subject, 'reports:financial', undefined, options);
+      let admitted = branchIds;
+      if (
+        user.role !== 'ADMIN' &&
+        (hasFinancialReports || (await can(subject, 'finance:read', undefined, options)))
+      ) {
+        if (
+          available.organizationId !== ctx.organization?.id ||
+          (user.organizationId && user.organizationId !== available.organizationId)
+        )
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'Organization is outside your report scope.',
+          });
+        const assigned = await assignedRegisterBranchIds(ctx.db, available.organizationId, user.id);
+        admitted = branchIds.filter((branch) => assigned.includes(branch));
+        if (input.branchId && !admitted.length)
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'Branch is outside your report scope.',
+          });
+      }
       const resolved = {
         ...input,
-        branchIds,
+        branchIds: admitted,
         organizationId: available.organizationId,
         actorId: ctx.session!.user.id,
-        financial,
+        financial: hasFinancialReports && admitted.length > 0,
         timeZone: ctx.organization?.timezone,
-        ...reportDayEnds(available, branchIds),
+        ...reportDayEnds(available, admitted),
       };
       const readAt = new Date();
       try {
-        validateDailyWorkPackInput(resolved, readAt);
+        validateDailyWorkPackInput(admitted.length ? resolved : { ...resolved, branchIds }, readAt);
       } catch {
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'Invalid report period or as-of time.',
         });
       }
+      if (!admitted.length) return emptyPharmacyDailyWorkPack(resolved, readAt);
       return readPharmacyDailyWorkPack(ctx.db, resolved, readAt);
     }),
   catalog: branchReports.query(async ({ ctx }) => ({
     reports: pharmacyReportCatalog(),
+    visualModules: await visualModules(ctx),
     currency:
       ctx.organization?.id === ctx.entitlements.organizationId
         ? (ctx.organization?.currency ?? null)
@@ -975,8 +1338,17 @@ export const pharmacyReportsRouter = router({
   branchComparison: reports
     .input(
       z
-        .object({ from: z.iso.date(), to: z.iso.date(), dashboard: z.literal(true).optional() })
+        .object({
+          from: z.iso.date(),
+          to: z.iso.date(),
+          dashboard: z.literal(true).optional(),
+          branchIds: z.array(z.string().min(1).max(128)).min(1).optional(),
+          dashboardDemandPeriod: z.literal(true).optional(),
+        })
         .strict()
+        .refine((input) => !input.dashboardDemandPeriod || input.dashboard, {
+          message: 'Selected demand dates require dashboard scope.',
+        })
         .refine((input) => input.from <= input.to, {
           message: 'The report start date must not be after the end date.',
         })
@@ -991,17 +1363,26 @@ export const pharmacyReportsRouter = router({
     )
     .query(async ({ ctx, input }) => {
       await requireFinancialReports(ctx);
-      if (ctx.session!.user.role !== 'ADMIN')
+      if (input.dashboard && ctx.session.user.role !== 'ADMIN')
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Owner access is required.' });
       const available = input.dashboard
-        ? await dashboardScope(ctx, await pharmacyReportAccess(ctx))
-        : await scope(ctx);
+        ? await dashboardScope(ctx, await pharmacyReportAccess(ctx), true)
+        : await reportScope(ctx, await financialReaderBranches(ctx));
+      const branches = input.branchIds
+        ? available.branches.filter((branch) => input.branchIds!.includes(branch.id))
+        : available.branches;
+      if (
+        (ctx.session.user.role !== 'ADMIN' && !branches.length) ||
+        (input.branchIds && branches.length !== new Set(input.branchIds).size)
+      )
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
       // The RSC tenant facade otherwise gives each statement its own transaction, losing
       // the transaction-local branch context before the khata ledger is read.
       return ctx.db.$transaction((tx) =>
         readPharmacyBranchComparison(tx as typeof ctx.db, {
           ...(input.dashboard ? { dashboardAt: new Date() } : {}),
-          branches: available.branches,
+          ...(input.dashboardDemandPeriod ? { dashboardDemandPeriod: true as const } : {}),
+          branches,
           from: input.from,
           to: input.to,
           timeZone: ctx.organization?.timezone,
@@ -1032,7 +1413,7 @@ export const pharmacyReportsRouter = router({
         .strict()
     )
     .query(async ({ ctx, input }) => {
-      const available = await scope(ctx);
+      const available = await ownerScope(ctx);
       if (!available.branches.some((branch) => branch.id === input.branchId))
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
       try {
@@ -1053,6 +1434,126 @@ export const pharmacyReportsRouter = router({
         throw error;
       }
     }),
+  /**
+   * CSV of a Reports screen table for the current filters. reports:financial is enforced here,
+   * not only by the hidden button; every attempt (allowed or denied) is audited.
+   */
+  exportCsv: reports.input(reportExport).query(async ({ ctx, input }) => {
+    annotateAudit(ctx, {
+      category: 'PHARMACY',
+      operation: 'READ',
+      action: 'report_csv_export',
+      description: `Pharmacy ${input.report} report CSV export`,
+      targetType: 'PharmacyReport',
+      targetId: input.report,
+      metadata: {
+        report: input.report,
+        from: input.from,
+        to: input.to,
+        branchId: input.branchId ?? null,
+        ...reportDimensions(input),
+      },
+    });
+    await requireFinancialReports(ctx);
+    if (input.from > input.to)
+      throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid report period.' });
+    if ((Date.parse(input.to) - Date.parse(input.from)) / 86_400_000 + 1 > MAX_PHARMACY_REPORT_DAYS)
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: `Interactive pharmacy reports are limited to ${MAX_PHARMACY_REPORT_DAYS} days.`,
+      });
+    if (input.report !== 'period-summary' && ctx.session!.user.role !== 'ADMIN')
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Owner access is required.' });
+    const dimensions = reportDimensions(input);
+    if (input.report === 'branch-comparison' && (input.branchId || Object.keys(dimensions).length))
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'Branch comparison only accepts dates.',
+      });
+
+    // An administrator may have a limited assignment. Apply the same branch reach,
+    // business-day history and workspace clock as the interactive readers.
+    const reportBranches = await financialReaderBranches(ctx);
+    const available = await reportScope(ctx, reportBranches);
+    const branchIds = input.branchId ? [input.branchId] : available.branches.map(({ id }) => id);
+    if (
+      !branchIds.length ||
+      (input.branchId && !available.branches.some(({ id }) => id === input.branchId))
+    )
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Branch is outside your report scope.' });
+    const branchScope = input.branchId
+      ? (available.branches.find((branch) => branch.id === input.branchId)?.name ?? input.branchId)
+      : 'All available branches';
+    const generatedAt = new Date();
+    const base = {
+      currency: reportCurrency(ctx),
+      from: input.from,
+      to: input.to,
+      generatedAt,
+      ...dimensions,
+    } satisfies Omit<ReportCsvContext, 'branchScope'>;
+    let content: string;
+    let rowCount: number;
+    if (input.report === 'period-summary') {
+      try {
+        validatePharmacyReportFilters({ ...dimensions, from: input.from, to: input.to, branchIds });
+      } catch (error) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: error instanceof Error ? error.message : 'Invalid report filters.',
+        });
+      }
+      // Reader or SQL failures stay INTERNAL_SERVER_ERROR so the route answers a generic 500.
+      const result = await ctx.db.$transaction((tx) =>
+        readPharmacyOwnerCommandCentre(tx, {
+          ...dimensions,
+          from: input.from,
+          to: input.to,
+          branchIds,
+          timeZone: ctx.organization?.timezone,
+          ...reportDayEnds(available, branchIds),
+        })
+      );
+      // DEV-505: the safety queue counts the whole business, even on a filtered report.
+      const metrics =
+        reportBranches === 'ALL' ? result.metrics : { ...result.metrics, safetyQueue: null };
+      content = periodSummaryCsv(metrics, {
+        ...base,
+        branchScope,
+        branchSelected: !!input.branchId,
+      });
+      rowCount = periodSummaryRows(metrics, !!input.branchId).length + 1;
+    } else if (input.report === 'branch-comparison') {
+      const comparison = await ctx.db.$transaction((tx) =>
+        readPharmacyBranchComparison(tx as typeof ctx.db, {
+          branches: available.branches,
+          timeZone: ctx.organization?.timezone,
+          from: input.from,
+          to: input.to,
+        })
+      );
+      content = branchComparisonCsv(comparison, { ...base, branchScope });
+      rowCount = comparison.rows.length;
+    } else {
+      const advice = await readExpiryAdvice(ctx.db, {
+        organizationId: available.organizationId,
+        timeZone: ctx.organization?.timezone,
+        branchIds,
+        ...dimensions,
+      });
+      content = expiryAdviceCsv(advice, available.branches, {
+        ...base,
+        branchScope,
+      });
+      rowCount = advice.length;
+    }
+    annotateAudit(ctx, { metadata: { branchIds, rowCount } });
+    return {
+      filename: `pharmacy-${input.report}-${input.from}-to-${input.to}.csv`,
+      contentType: 'text/csv; charset=utf-8',
+      content,
+    };
+  }),
   repeatPurchasing: reports
     .input(
       filters
@@ -1061,7 +1562,7 @@ export const pharmacyReportsRouter = router({
         .strict()
     )
     .query(async ({ ctx, input }) => {
-      const scoped = { ...(await ownerFilters(ctx, input)), asOf: input.asOf };
+      const scoped = { ...(await financialReportFilters(ctx, input)), asOf: input.asOf };
       try {
         validateRepeatFilters(scoped, new Date(), ctx.organization?.timezone);
       } catch (error) {
@@ -1215,6 +1716,22 @@ export const pharmacyReportsRouter = router({
         },
       ];
     }),
+  dashboardTrade: branchReports.input(dashboardPeriodInput).query(async ({ ctx, input }) => {
+    await requireFinancialReports(ctx);
+    const available = await dashboardScope(ctx, ctx.reportBranches, true);
+    const branches = available.branches.filter((b) => !input.branchId || b.id === input.branchId);
+    if (!branches.length)
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Branch is outside your dashboard scope.',
+      });
+    return readDashboardTrade(
+      ctx.db,
+      available.organizationId,
+      dashboardPeriods(branches, ctx.organization?.timezone),
+      input
+    );
+  }),
   dailyTrade: branchReports
     .input(
       z
@@ -1226,7 +1743,7 @@ export const pharmacyReportsRouter = router({
     )
     .query(async ({ ctx, input }) => {
       await requireFinancialReports(ctx);
-      const available = await dashboardScope(ctx, ctx.reportBranches);
+      const available = await dashboardScope(ctx, ctx.reportBranches, true);
       const branches = available.branches.filter((b) => !input.branchId || b.id === input.branchId);
       if (!branches.length)
         throw new TRPCError({
@@ -1265,7 +1782,13 @@ export const pharmacyReportsRouter = router({
         .strict()
     )
     .query(async ({ ctx, input }) => {
-      const available = await dashboardScope(ctx, ctx.reportBranches);
+      const financial = await can(
+        subjectFromSession(ctx.session!.user),
+        'reports:financial',
+        undefined,
+        { db: ctx.db }
+      );
+      const available = await dashboardScope(ctx, ctx.reportBranches, financial);
       const branches = input.branchId
         ? available.branches.filter((b) => b.id === input.branchId)
         : available.branches;
@@ -1274,12 +1797,6 @@ export const pharmacyReportsRouter = router({
           code: 'FORBIDDEN',
           message: 'Branch is outside your dashboard scope.',
         });
-      const financial = await can(
-        subjectFromSession(ctx.session!.user),
-        'reports:financial',
-        undefined,
-        { db: ctx.db }
-      );
       const at = new Date();
       return readOwnerTrading(
         ctx.db,
@@ -1287,7 +1804,7 @@ export const pharmacyReportsRouter = router({
         dashboardPeriods(branches, ctx.organization?.timezone, at),
         input.section,
         financial,
-        available.wholeBusiness && !input.branchId
+        financial && available.wholeBusiness && !input.branchId
           ? { timeZone: ctx.organization?.timezone, at }
           : undefined
       );
@@ -1295,9 +1812,10 @@ export const pharmacyReportsRouter = router({
   commandCentre: branchReports
     .input(filters.extend({ dashboard: z.literal(true).optional() }))
     .query(async ({ ctx, input }) => {
+      const reportBranches = ctx.reportBranches;
       const available = input.dashboard
         ? await dashboardScope(ctx, ctx.reportBranches)
-        : await reportScope(ctx, ctx.reportBranches);
+        : await reportScope(ctx, reportBranches);
       const branchIds = input.branchId
         ? [input.branchId]
         : available.branches.map((branch) => branch.id);
@@ -1365,7 +1883,7 @@ export const pharmacyReportsRouter = router({
           metrics:
             input.dashboard && (input.branchId || !('owner' in available && available.owner))
               ? { ...metrics, openRecalls: null, safetyQueue: null }
-              : ctx.reportBranches === 'ALL'
+              : reportBranches === 'ALL'
                 ? metrics
                 : { ...metrics, safetyQueue: null },
         };
@@ -1390,14 +1908,14 @@ export const pharmacyReportsRouter = router({
       }
     }),
   anomalySignals: reports.input(filters).query(async ({ ctx, input }) => {
-    const bounded = await ownerFilters(ctx, input);
+    const bounded = await financialReportFilters(ctx, input);
     return readPharmacyAnomalySignals(ctx.db, {
       ...bounded,
       timeZone: ctx.organization?.timezone,
     });
   }),
   expiryAdvice: reports.input(filters).query(async ({ ctx, input }) => {
-    const bounded = await ownerFilters(ctx, input);
+    const bounded = await financialReportFilters(ctx, input);
     return readExpiryAdvice(ctx.db, {
       timeZone: ctx.organization?.timezone,
       organizationId: ctx.entitlements.organizationId,
@@ -1429,7 +1947,9 @@ export const pharmacyReportsRouter = router({
       );
     }),
   packAuthenticationFlags: reports.input(filters).query(async ({ ctx, input }) => {
-    const resolved = await ownerFilters(ctx, input);
+    if (ctx.session.user.role !== 'ADMIN')
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Owner access is required.' });
+    const resolved = await financialReportFilters(ctx, input);
     return readPackAuthenticationFlags(ctx.db, resolved.branchIds, {
       organizationId: ctx.entitlements.organizationId,
       ...reportDimensions(input),
@@ -1450,7 +1970,9 @@ export const pharmacyReportsRouter = router({
       return { acknowledged: true };
     }),
   refreshAnomalies: reports.input(filters).mutation(async ({ ctx, input }) => {
-    const bounded = await ownerFilters(ctx, input);
+    if (ctx.session.user.role !== 'ADMIN')
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Owner access is required.' });
+    const bounded = await financialReportFilters(ctx, input);
     return refreshPharmacyAnomalySignals(
       ctx.db,
       { ...bounded, timeZone: ctx.organization?.timezone },
@@ -1476,12 +1998,13 @@ export const pharmacyReportsRouter = router({
   }),
   digestOverview: reports.query(async ({ ctx }) => {
     await requireFinancialReports(ctx);
-    const available = await scope(ctx);
+    const available = await ownerScope(ctx);
     if (ctx.session!.user.role !== 'ADMIN')
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Owner access is required.' });
+    const reached = available.branches.map((branch) => branch.id);
     const [settings, history] = await Promise.all([
       ctx.db.pharmacyOwnerDigestSetting.findMany({
-        where: { userId: ctx.session!.user.id },
+        where: { userId: ctx.session!.user.id, branchId: { in: reached } },
         orderBy: { branch: { name: 'asc' } },
         select: {
           branchId: true,
@@ -1492,7 +2015,7 @@ export const pharmacyReportsRouter = router({
         },
       }),
       ctx.db.pharmacyOwnerDigestCapture.findMany({
-        where: { userId: ctx.session!.user.id },
+        where: { userId: ctx.session!.user.id, branchId: { in: reached } },
         orderBy: { capturedAt: 'desc' },
         take: 30,
         select: {
@@ -1517,7 +2040,7 @@ export const pharmacyReportsRouter = router({
   }),
   updateDigestSetting: reports.input(digestSetting).mutation(async ({ ctx, input }) => {
     await requireFinancialReports(ctx);
-    const available = await scope(ctx);
+    const available = await ownerScope(ctx);
     if (ctx.session!.user.role !== 'ADMIN')
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Owner access is required.' });
     if (!available.branches.some((branch) => branch.id === input.branchId))
@@ -1529,32 +2052,39 @@ export const pharmacyReportsRouter = router({
       select: { timezone: true },
     });
     if (!organization) throw new TRPCError({ code: 'NOT_FOUND', message: 'Workspace not found.' });
-    return ctx.db.pharmacyOwnerDigestSetting.upsert({
-      where: {
-        organizationId_userId_branchId: {
-          organizationId: available.organizationId,
-          userId: ctx.session!.user.id,
-          branchId: input.branchId,
-        },
-      },
-      update: {
+    const scope = {
+      organizationId: available.organizationId,
+      userId: ctx.session.user.id,
+      branchId: input.branchId,
+    };
+    return ctx.db.$transaction(async (tx) => {
+      const key = JSON.stringify(['owner-digest', scope]);
+      await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
+      const where = { organizationId_userId_branchId: scope };
+      const select = { branchId: true, enabled: true, timeMinutes: true, nextDueAt: true } as const;
+      const current = await tx.pharmacyOwnerDigestSetting.findUnique({ where, select });
+      // The scheduler owns an existing due time. Resubmitting the same schedule
+      // must never move a pending delivery to tomorrow.
+      if (
+        current &&
+        current.enabled === input.enabled &&
+        current.timeMinutes === timeMinutes &&
+        (current.nextDueAt !== null) === input.enabled
+      )
+        return current;
+      const schedule = {
         enabled: input.enabled,
         timeMinutes,
         nextDueAt: input.enabled
           ? nextDigestDueAt(new Date(), organization.timezone, timeMinutes)
           : null,
-      },
-      create: {
-        organizationId: available.organizationId,
-        userId: ctx.session!.user.id,
-        branchId: input.branchId,
-        enabled: input.enabled,
-        timeMinutes,
-        nextDueAt: input.enabled
-          ? nextDigestDueAt(new Date(), organization.timezone, timeMinutes)
-          : null,
-      },
-      select: { branchId: true, enabled: true, timeMinutes: true, nextDueAt: true },
+      };
+      return tx.pharmacyOwnerDigestSetting.upsert({
+        where,
+        update: schedule,
+        create: { ...scope, ...schedule },
+        select,
+      });
     });
   }),
   getPreferences: branchReports.query(async ({ ctx }) => {
@@ -1571,18 +2101,25 @@ export const pharmacyReportsRouter = router({
     return parsed.success ? parsed.data : fallback;
   }),
   updatePreferences: branchReports.input(preference).mutation(async ({ ctx, input }) => {
-    const user = await ctx.db.user.findUnique({
-      where: { id: ctx.session!.user.id },
-      select: { preferences: true },
+    const userId = ctx.session.user.id;
+    const organizationId = ctx.entitlements.organizationId;
+    return ctx.db.$transaction(async (tx) => {
+      // Compare and merge on the locked row so concurrent retries see the saved layout.
+      const [user] = await tx.$queryRaw<{ preferences: unknown }[]>`
+        SELECT preferences FROM users
+        WHERE id=${userId} AND "organizationId"=${organizationId} FOR NO KEY UPDATE`;
+      if (!user) throw new TRPCError({ code: 'NOT_FOUND', message: 'User not found.' });
+      const base =
+        user.preferences && typeof user.preferences === 'object' && !Array.isArray(user.preferences)
+          ? (user.preferences as Record<string, unknown>)
+          : {};
+      if (!isDeepStrictEqual(base.pharmacyDashboard, input)) {
+        await tx.user.update({
+          where: { id: userId, organizationId },
+          data: { preferences: { ...base, pharmacyDashboard: input } },
+        });
+      }
+      return input;
     });
-    const base =
-      user?.preferences && typeof user.preferences === 'object' && !Array.isArray(user.preferences)
-        ? (user.preferences as Record<string, unknown>)
-        : {};
-    await ctx.db.user.update({
-      where: { id: ctx.session!.user.id },
-      data: { preferences: { ...base, pharmacyDashboard: input } },
-    });
-    return input as PharmacyDashboardPreference;
   }),
 });

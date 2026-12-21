@@ -39,6 +39,7 @@ import {
   quoteTaxSettlement,
   splitFractionalMoney,
   splitMoney,
+  TaxConfigurationError,
   type PaymentCategory,
   type TaxQuoteResult,
 } from './tax-calculator';
@@ -312,9 +313,7 @@ export async function applyTenderInTransaction(
                 ? (input.tender.terminalConfirmation ?? null)
                 : undefined,
             manualConfirmation:
-              input.tender.type === 'CARD'
-                ? (input.tender.manualConfirmation ?? null)
-                : undefined,
+              input.tender.type === 'CARD' ? (input.tender.manualConfirmation ?? null) : undefined,
           },
   });
   const legacy = await tx.restaurantMoneyIdempotencyKey.findUnique({
@@ -393,6 +392,18 @@ export async function applyTenderInTransaction(
   })) as TenderRow[];
   const settlement = await loadSettlementContext(tx, bill, existing, input.tender.type, at);
   const outstanding = settlement.quote.remainingDue;
+  // Terminal approvals cover the entire quoted balance. Recheck under the
+  // bill lock so a price change cannot turn an approval into a partial payment.
+  if (
+    input.tender.type === 'CARD' &&
+    input.tender.terminalConfirmation &&
+    !equals(amount, outstanding)
+  ) {
+    throw new TenderError(
+      'The terminal approval no longer matches the current server quote.',
+      'TAX_SETTLEMENT_REPRICE_REQUIRED'
+    );
+  }
   // Validate the amount AGAINST the outstanding balance so a zero amount is
   // accepted only as the settlement of an already-fully-covered bill (e.g. a
   // fully comped, zero grand-total bill). The applied amount may never exceed
@@ -486,23 +497,17 @@ export async function applyTenderInTransaction(
 }
 
 /**
- * Compute the live, tax-inclusive settlement quote for an OPEN bill exactly as a
- * CASH tender would — WITHOUT applying anything (QA-143). The stored open-bill
- * `grandTotal` is pre-tax and its `taxTotal` is 0 until settlement (tax is only
- * frozen once a tender's payment category is known), so the register summary read
- * must recompute here to disclose tax and a `remainingDue` that actually settles
- * the bill rather than the pre-tax total.
- *
- * CASH is used as the proposed category because that is the TenderPad default; any
- * PRIOR tenders keep their own category weighting, so a summary taken after a
- * partial tender reports the true remaining tax rather than 0.00. Returns null when
- * the bill is missing, not OPEN, or its tax cannot be quoted (e.g. no effective
- * profile) — the caller then falls back to the stored totals.
+ * Quote an OPEN bill for the proposed tender without applying it (QA-143).
+ * The stored grand total excludes tax until settlement. Keep prior tenders'
+ * category weights and use the proposed category for the remaining balance.
+ * The register defaults to CASH. Terminal approvals require a CARD quote.
+ * Return null if the bill is unavailable or its tax cannot be quoted.
  */
 export async function quoteOpenBillSettlement(
   tx: ScopedDb,
   billId: string,
-  at: Date
+  at: Date,
+  proposedTenderType: TenderType = 'CASH'
 ): Promise<TaxQuoteResult | null> {
   const bill = await tx.restaurantBill.findUnique({
     where: { id: billId },
@@ -532,10 +537,10 @@ export async function quoteOpenBillSettlement(
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
   })) as TenderRow[];
   try {
-    const settlement = await loadSettlementContext(tx, bill, existing, 'CASH', at);
+    const settlement = await loadSettlementContext(tx, bill, existing, proposedTenderType, at);
     return settlement.quote;
   } catch (err) {
-    if (err instanceof TenderError) return null;
+    if (err instanceof TenderError || err instanceof TaxConfigurationError) return null;
     throw err;
   }
 }

@@ -156,6 +156,11 @@ export function OrdersConsole() {
     { orderId: selectedOrderId },
     { enabled: listEnabled && selectedOrderId.length > 0 }
   );
+  // Match cancelOrder: served and voided items are already resolved, so only
+  // active items that reached preparation require a disposition.
+  const requiresWastageDisposition = orderQuery.data?.items.some(
+    ({ status }) => status === 'FIRING' || status === 'PREPARED' || status === 'REMAKE_REQUESTED'
+  );
 
   const cancel = trpc.restaurantOrders.cancel.useMutation({
     onSuccess: () => {
@@ -200,6 +205,10 @@ export function OrdersConsole() {
     const form = event.currentTarget;
     const data = new FormData(form);
     const wastageDisposition = text(data, 'wastageDisposition') as Disposition | '';
+    if (requiresWastageDisposition && !wastageDisposition) {
+      setCancelError('Choose a wastage disposition before confirming cancellation.');
+      return;
+    }
     const approvingStaffProfileId = text(data, 'approvingStaffProfileId') || null;
     const approvingType: 'PIN' | 'BADGE' =
       text(data, 'approvingType') === 'BADGE' ? 'BADGE' : 'PIN';
@@ -475,7 +484,10 @@ export function OrdersConsole() {
           if (!cancel.isPending) setCancelOpen(open);
         }}
       >
-        <DialogContent showCloseButton={false} className="sm:max-w-lg">
+        <DialogContent
+          showCloseButton={false}
+          className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
+        >
           <form className="space-y-4" onSubmit={submitCancellation}>
             <DialogHeader>
               <DialogTitle>
@@ -484,6 +496,9 @@ export function OrdersConsole() {
               <DialogDescription>
                 This is destructive and appends an attributed cancellation event. It cannot reopen
                 the order.
+                {requiresWastageDisposition
+                  ? ' Choose a wastage disposition for the prepared items before confirming.'
+                  : ''}
               </DialogDescription>
             </DialogHeader>
             {terminalOrder ? (
@@ -510,8 +525,15 @@ export function OrdersConsole() {
             </Field>
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Wastage disposition">
-                <StudioSelect name="wastageDisposition" className={selectClass} defaultValue="">
-                  <option value="">Not specified</option>
+                <StudioSelect
+                  name="wastageDisposition"
+                  className={selectClass}
+                  defaultValue=""
+                  required={requiresWastageDisposition}
+                >
+                  <option value="">
+                    {requiresWastageDisposition ? 'Choose a disposition' : 'Not specified'}
+                  </option>
                   <option value="WASTE">Waste</option>
                   <option value="RESTOCK">Restock</option>
                   <option value="NONE">None</option>

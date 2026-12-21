@@ -21,6 +21,12 @@
 
 import { duplicateSaltGroups, type DuplicateSaltGroup } from './duplicate-salt';
 import type { BlockReason } from './inventory';
+import {
+  daysUntilExpiry,
+  isNearExpiry,
+  nearExpiryAlertBand,
+  NEAR_EXPIRY_WINDOW_DAYS,
+} from './near-expiry-alerts';
 import { prescriptionIsCurrent } from './prescription-calendar';
 import { PHARMACIST_CHECK_OFF_NOTE } from './pharmacist-check';
 
@@ -90,6 +96,8 @@ export type CounterAlertLine = {
   medicine: CounterAlertMedicine;
   /** Blocked lots FEFO refused for this line (INV-03). */
   blocked: readonly BlockReason[];
+  /** The last pack scan for this specific bill line did not match. */
+  packCheckBlocked?: boolean;
   /** A verified prescription covering this line, when one has been attached. */
   prescription: {
     id: string;
@@ -126,8 +134,6 @@ export type CounterAlertContext = {
   pharmacistCheckOff?: boolean;
 };
 
-const DAY_MS = 86_400_000;
-
 function push(alerts: CounterAlert[], alert: CounterAlert): void {
   alerts.push(alert);
 }
@@ -140,10 +146,26 @@ function push(alerts: CounterAlert[], alert: CounterAlert): void {
  * because an alert that fires whether or not the operator did the right thing
  * teaches the operator to dismiss it.
  */
-function alertsForLine(line: CounterAlertLine, context: CounterAlertContext): CounterAlert[] {
+function alertsForLine(
+  line: CounterAlertLine,
+  context: CounterAlertContext,
+  lineNumber: number
+): CounterAlert[] {
   const alerts: CounterAlert[] = [];
   const { medicine } = line;
   const name = medicine.displayName;
+
+  if (line.packCheckBlocked) {
+    push(alerts, {
+      key: `pack-mismatch:${line.ref}`,
+      severity: 'SAFETY_BLOCK',
+      code: 'PACK_MISMATCH',
+      message: `The scanned pack does not match ${name} on bill line ${lineNumber}.`,
+      saleLineRef: line.ref,
+      remedy:
+        'Set the pack aside and tell the pharmacist. Open More, then Pack check to scan a matching pack.',
+    });
+  }
 
   for (const reason of line.blocked) {
     push(alerts, {
@@ -271,17 +293,16 @@ function alertsForLine(line: CounterAlertLine, context: CounterAlertContext): Co
     });
   }
 
-  const nearExpiryDays = context.nearExpiryDays ?? 90;
+  const nearExpiryDays = context.nearExpiryDays ?? NEAR_EXPIRY_WINDOW_DAYS;
   if (line.nearestSafeExpiry) {
-    const remainingDays = Math.floor(
-      (line.nearestSafeExpiry.getTime() - context.at.getTime()) / DAY_MS
-    );
-    if (remainingDays >= 0 && remainingDays <= nearExpiryDays) {
+    const remainingDays = daysUntilExpiry(line.nearestSafeExpiry, context.at, context.timeZone);
+    if (isNearExpiry(line.nearestSafeExpiry, context.at, context.timeZone, nearExpiryDays)) {
+      const band = nearExpiryAlertBand(remainingDays);
       push(alerts, {
         key: `near-expiry:${medicine.medicineId}`,
         severity: 'COMMERCIAL',
         code: 'NEAR_EXPIRY_BATCH',
-        message: `${name} dispenses from a batch expiring in ${remainingDays} day(s).`,
+        message: `${name} dispenses from a batch expiring in ${remainingDays} day(s).${band ? ` ${band}-day near-expiry alert.` : ''}`,
         saleLineRef: line.ref,
         remedy: 'Tell the customer the expiry before completing the sale.',
       });
@@ -333,8 +354,8 @@ export function counterAlertsFor(
   context: CounterAlertContext
 ): CounterAlert[] {
   const byKey = new Map<string, CounterAlert>();
-  for (const line of lines) {
-    for (const alert of alertsForLine(line, context)) {
+  for (const [index, line] of lines.entries()) {
+    for (const alert of alertsForLine(line, context, index + 1)) {
       if (!byKey.has(alert.key)) byKey.set(alert.key, alert);
     }
   }

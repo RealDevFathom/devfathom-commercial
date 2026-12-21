@@ -1,3 +1,4 @@
+import { formatCloseMoney } from './format-close-money';
 import { PHARMACY_ANOMALY_POLICY } from './anomaly-signals';
 
 /**
@@ -101,8 +102,8 @@ const abs = (value: number) => Math.abs(value);
 const rateBps = (part: number, total: number) =>
   total <= 0 ? 0 : Math.round((abs(part) * 10_000) / abs(total));
 const pct = (bps: number) => `${(bps / 100).toFixed(2)}%`;
-export const formatCloseMoney = (minor: number, currency = 'PKR') =>
-  `${minor < 0 ? '-' : ''}${currency} ${(abs(minor) / 100).toFixed(2)}`;
+export { formatCloseMoney };
+
 /** Binds the money formatters to one organization currency. */
 function moneyIn(currency: string) {
   const money = (minor: number) => formatCloseMoney(minor, currency);

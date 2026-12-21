@@ -19,11 +19,18 @@ import {
   manualConfirmerNames,
   movementsByOtherThanOperator,
   PharmacySettlementError,
+  requirePharmacyDayStarted,
   saleTotalMinor,
   type DrawerMovement,
 } from './settlement';
 
-export async function readPharmacyClose(db: ScopedDb, scope: LedgerScope, businessDate: Date) {
+export async function readPharmacyClose(
+  db: ScopedDb,
+  scope: LedgerScope,
+  businessDate: Date,
+  now: Date = new Date()
+) {
+  await requirePharmacyDayStarted(db, scope, businessDate, now);
   await lockPharmacyDay(db, scope, businessDate);
   const where = { organizationId: scope.organizationId, branchId: scope.branchId, businessDate };
   const branch = await db.pharmacyBranch.findFirst({
@@ -70,6 +77,8 @@ export async function readPharmacyClose(db: ScopedDb, scope: LedgerScope, busine
         organizationId: scope.organizationId,
         branchId: scope.branchId,
         status: { in: ['OPEN', 'HELD'] },
+        // A bill with no lines holds no stock (a refused first line leaves one behind).
+        lines: { some: {} },
       },
       select: { status: true },
     }),

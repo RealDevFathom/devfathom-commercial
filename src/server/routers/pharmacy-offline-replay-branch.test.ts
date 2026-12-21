@@ -12,6 +12,7 @@ import { randomBytes } from 'node:crypto';
 
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { reachUserRow, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 import type { OfflineSnapshotEnvelope } from '@/lib/pharmacy/offline-snapshot-envelope';
 import { offlineSaleChain } from '@/lib/test-support/offline-sale-seal';
 
@@ -26,6 +27,8 @@ const mocks = vi.hoisted(() => ({
   user: { id: 'actor_a', role: 'EMPLOYEE', organizationId: 'org_a' },
   grants: new Set<string>(),
   assignedBranches: [] as string[],
+  // OW3: what the live user row says about the actor (branch reach reads it).
+  reachKind: 'staff' as ReachKind,
   recordOfflineCommand: vi.fn(),
   createSale: vi.fn(),
 }));
@@ -72,17 +75,18 @@ vi.mock('@/lib/pharmacy/offline-command-log', async (importOriginal) => ({
   recordOfflineCommand: mocks.recordOfflineCommand,
 }));
 
-const assignmentLookup = vi.fn(
-  async ({ where }: { where: { userId: string; branchId: string; active: boolean } }) =>
-    where.active && mocks.assignedBranches.includes(where.branchId)
-      ? { branchId: where.branchId }
-      : null
+const assignmentLookup = vi.fn(async ({ where }: { where: { userId: string; active: boolean } }) =>
+  where.active ? mocks.assignedBranches.map((branchId) => ({ branchId })) : []
 );
 const db = {
   $queryRaw: vi.fn(async () => []),
-  pharmacyBranch: { findFirst: vi.fn(async () => ({ id: BRANCH })) },
+  pharmacyBranch: {
+    findFirst: vi.fn(async () => ({ id: BRANCH })),
+    findMany: vi.fn(async () => [{ id: BRANCH }, { id: 'branch_b' }]),
+  },
   // The member's persisted counter rules mirror the grants of the current request.
   user: {
+    findFirst: vi.fn(async () => reachUserRow(mocks.reachKind)),
     findUnique: vi.fn(async () => ({
       status: 'ACTIVE',
       organizationId: ORG,
@@ -94,7 +98,7 @@ const db = {
       permissionOverrides: [],
     })),
   },
-  pharmacyBranchAssignment: { findFirst: assignmentLookup },
+  pharmacyBranchAssignment: { findMany: assignmentLookup },
   pharmacyInventoryLot: {
     findMany: vi.fn(async () => [{ id: 'lot_1', batch: { state: 'ACTIVE' } }]),
   },
@@ -148,15 +152,17 @@ function envelope(
   };
 }
 
-
 /**
  * DEV-957 phase 2 (hardening 4): the counter seals each sale when it is taken; the route
  * checks that seal. This counter's first sale names no sale before it.
  */
 function command() {
-  return offlineSaleChain({ organizationId: ORG, branchId: BRANCH }, DEVICE, SECRET).seal(unsealedCommand(), {
-    previousHash: null,
-  });
+  return offlineSaleChain({ organizationId: ORG, branchId: BRANCH }, DEVICE, SECRET).seal(
+    unsealedCommand(),
+    {
+      previousHash: null,
+    }
+  );
 }
 
 function unsealedCommand() {
@@ -215,8 +221,14 @@ async function call(operation: 'establish' | 'replay', body: unknown, token = ''
  * Establish a terminal session while the actor may operate this branch, then replay one
  * queued sale with the grants and assignments the actor holds at replay time.
  */
-async function replayAs(options: { grants: string[]; assigned: string[]; role?: string }) {
+async function replayAs(options: {
+  grants: string[];
+  assigned: string[];
+  role?: string;
+  kind?: ReachKind;
+}) {
   mocks.user.role = options.role ?? 'EMPLOYEE';
+  mocks.reachKind = options.kind ?? 'staff';
   mocks.grants = new Set(['pharmacy:orders', 'pharmacy:counter']);
   mocks.assignedBranches = [BRANCH];
   const established = await call('establish', {});
@@ -246,7 +258,6 @@ describe('DEV-830 offline replay branch gate', () => {
     expect(assignmentLookup.mock.calls[0]![0].where).toEqual({
       organizationId: ORG,
       userId: 'actor_a',
-      branchId: BRANCH,
       active: true,
       branch: { organizationId: ORG, active: true },
     });
@@ -273,8 +284,29 @@ describe('DEV-830 offline replay branch gate', () => {
     expect(mocks.recordOfflineCommand).toHaveBeenCalledOnce();
   });
 
-  it('keeps the organization administrator able to replay on any active branch', async () => {
-    const response = await replayAs({ grants: ['pharmacy:counter'], assigned: [], role: 'ADMIN' });
+  it('refuses a mere organization administrator on a branch they are not assigned to (OW3)', async () => {
+    const response = await replayAs({
+      grants: ['pharmacy:counter'],
+      assigned: [],
+      role: 'ADMIN',
+      kind: 'admin',
+    });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'branch_forbidden' });
+    expect(mocks.recordOfflineCommand).not.toHaveBeenCalled();
+    expect(mocks.createSale).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, ReachKind, string]>([
+    ['the owner', 'owner', 'ADMIN'],
+    ['a non-owner holding the personal all-branches grant', 'holder', 'EMPLOYEE'],
+  ])('lets %s replay on any active branch without an assignment', async (_label, kind, role) => {
+    const response = await replayAs({
+      grants: ['pharmacy:counter'],
+      assigned: [],
+      role,
+      kind,
+    });
     expect(response.status).toBe(200);
     expect(assignmentLookup).not.toHaveBeenCalled();
   });

@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({ signOut: vi.fn() }));
 
 vi.mock('next-auth/react', () => ({ signOut: mocks.signOut }));
 
+import { dayCloseDraftKey, saveDayCloseDraft } from '@/components/pharmacy/counter/day-close-draft';
 import {
   counterReadinessOkayKey,
   readCounterReadinessOkay,
@@ -19,6 +20,7 @@ describe('signOutEverything', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    window.sessionStorage.clear();
   });
 
   it('clears the login intent before ending the session', async () => {
@@ -65,6 +67,36 @@ describe('signOutEverything', () => {
       credentials: 'include',
     });
     expect(mocks.signOut).toHaveBeenCalledWith({ callbackUrl: '/login' });
+  });
+
+  it('removes all day-close counts and notes in this tab before waiting on the network', async () => {
+    const first = dayCloseDraftKey('org-a', 'owner', 'branch-a', '2026-11-06');
+    const second = dayCloseDraftKey('org-b', 'manager', 'branch-b', '2026-11-05');
+    for (const key of [first, second]) {
+      expect(saveDayCloseDraft(key, { counts: { drawer: '125' }, note: 'Recount' })).toBe('');
+    }
+    const other = 'devfathom.pharmacy.day-close.v1-other';
+    window.sessionStorage.setItem(other, 'kept');
+    vi.mocked(fetch).mockRejectedValueOnce(new Error('network unavailable'));
+
+    const pending = signOutEverything();
+    expect(window.sessionStorage.getItem(first)).toBeNull();
+    expect(window.sessionStorage.getItem(second)).toBeNull();
+    expect(window.sessionStorage.getItem(other)).toBe('kept');
+    await pending;
+    expect(mocks.signOut).toHaveBeenCalledWith({ callbackUrl: '/login' });
+  });
+
+  it('still signs out when the tab refuses access to draft storage', async () => {
+    const storage = vi.spyOn(window, 'sessionStorage', 'get').mockImplementation(() => {
+      throw new Error('Storage blocked');
+    });
+    try {
+      await signOutEverything();
+      expect(mocks.signOut).toHaveBeenCalledWith({ callbackUrl: '/login' });
+    } finally {
+      storage.mockRestore();
+    }
   });
 
   // DEV-970: the next sign-in sees the counter's ready-to-sell panel in full again.

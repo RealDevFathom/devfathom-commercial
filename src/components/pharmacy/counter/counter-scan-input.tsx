@@ -57,8 +57,7 @@ export function CounterScanInput({
     // A post-add clear (an empty or unchanged value, or the counter echoing the draft)
     // keeps what was typed during the save; any other value set by the counter (a
     // suggestion, a key typed over a receipt) replaces it.
-    const keep =
-      next.buffered && (value === '' || value === next.value || value === next.draft);
+    const keep = next.buffered && (value === '' || value === next.value || value === next.draft);
     next = { ...next, value, resetVersion, draft: keep ? next.draft : value, buffered: keep };
   }
   // The save finished: anything typed meanwhile becomes a normal edit, which clears

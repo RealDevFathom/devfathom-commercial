@@ -1,9 +1,11 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { verticalForModuleKey } from '@/lib/module-catalog';
 
 const mocks = vi.hoisted(() => ({
   role: 'USER',
   vertical: 'PHARMACY',
+  modules: [] as string[],
   signIns: [] as { id: string; ip: string | null; userAgent: string | null; createdAt: string }[],
   profileSave: vi.fn(),
   passwordSave: vi.fn(),
@@ -31,7 +33,11 @@ vi.mock('@/components/preferences-provider', () => ({
   }),
 }));
 vi.mock('@/components/entitlements-provider', () => ({
-  useEntitlements: () => ({ vertical: mocks.vertical, modules: [], enabledModules: [] }),
+  useEntitlements: () => ({
+    vertical: mocks.vertical,
+    modules: mocks.modules.map((key) => ({ key, enabled: true })),
+    enabledModules: mocks.modules,
+  }),
 }));
 vi.mock('@/lib/trpc', () => {
   const endpoint = (path = ''): unknown =>
@@ -70,6 +76,7 @@ beforeEach(() => {
   mocks.role = 'USER';
   mocks.vertical = 'PHARMACY';
   mocks.signIns = [];
+  mocks.modules = [];
   vi.clearAllMocks();
 });
 describe('the complete settings workspace', () => {
@@ -86,6 +93,28 @@ describe('the complete settings workspace', () => {
     expect(screen.queryByText('Notifications', { exact: true })).not.toBeInTheDocument();
   });
 
+  it.each([
+    ['ADMIN', 'PHARMACY', 'pharmacy-crm', true],
+    ['ADMIN', verticalForModuleKey('restaurant-loyalty')!, 'restaurant-loyalty', true],
+    ['USER', 'PHARMACY', 'pharmacy-crm', false],
+    ['ADMIN', 'PHARMACY', 'restaurant-loyalty', false],
+    ['ADMIN', 'AGENCY', 'restaurant-loyalty', false],
+  ] as const)(
+    'keeps the PIN link and gates wallet settings for %s in %s with %s',
+    (role, vertical, module, visible) => {
+      mocks.role = role;
+      mocks.vertical = vertical;
+      mocks.modules = [module];
+      render(<SettingsContent />);
+      expect(screen.getByRole('link', { name: 'Manage your approval PIN' })).toHaveAttribute(
+        'href',
+        '/settings/pin'
+      );
+      const link = screen.queryByRole('link', { name: 'Manage card and branch posters' });
+      if (visible) expect(link).toHaveAttribute('href', '/settings/wallet');
+      else expect(link).not.toBeInTheDocument();
+    }
+  );
   it('preserves separate profile and password drafts while the sections share the workspace', () => {
     const { container } = render(<SettingsContent />);
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));

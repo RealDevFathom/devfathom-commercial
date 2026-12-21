@@ -24,6 +24,22 @@ vi.mock('@/server/audit', () => ({
 import { pharmacyMedicineRouter } from './pharmacy-medicine';
 import type { TRPCContext } from '../trpc';
 import { moduleForProcedure } from '@/lib/module-catalog';
+import { reachUserRow } from '../../../tests/helpers/branch-reach-fakes';
+
+const tabletPresentation = {
+  medicineId: 'medicine_a',
+  dosageForm: 'Tablet',
+  packLevels: [
+    {
+      id: 'pack_a',
+      level: 'BOX',
+      parentPackLevelId: null,
+      unitsPerParent: 100,
+      effectiveFrom: new Date('2020-01-01'),
+      effectiveTo: null,
+    },
+  ],
+};
 
 function model() {
   return {
@@ -40,7 +56,10 @@ function makeDb() {
     user: {
       findUnique: vi.fn().mockResolvedValue({ organizationRole: null, permissionOverrides: [] }),
       findMany: vi.fn().mockResolvedValue([]),
+      // OW3: the live row `branchReach` reads for the session actor: an ordinary assigned member.
+      findFirst: vi.fn().mockResolvedValue(reachUserRow('staff')),
     },
+    pharmacyBranch: { findMany: vi.fn().mockResolvedValue([{ id: 'branch_a' }]) },
     ingredient: model(),
     medicine: {
       ...model(),
@@ -238,7 +257,7 @@ describe('staged import proposal read', () => {
     const refusal = {
       code: 'FORBIDDEN',
       message:
-        'This import needs a catalogue reviewer assigned to an active branch covered by the request. Ask the pharmacy owner to check the branch assignment.',
+        'This import needs a catalog reviewer assigned to an active branch covered by the request. Ask the pharmacy owner to check the branch assignment.',
     };
     await expect(reviewer.proposedImport({ editId: 'edit' })).rejects.toMatchObject(refusal);
     await expect(
@@ -256,17 +275,17 @@ describe('staged import proposal read', () => {
     await expect(cashier.proposedImport({ editId: 'edit' })).rejects.toMatchObject({
       code: 'FORBIDDEN',
       message:
-        'Only a catalogue reviewer can inspect the proposed medicines. Ask the pharmacy owner to assign a reviewer.',
+        'Only a catalog reviewer can inspect the proposed medicines. Ask the pharmacy owner to assign a reviewer.',
     });
     await expect(cashier.createStagedMedicines({ batchId: 'batch_a' })).rejects.toMatchObject({
       code: 'FORBIDDEN',
       message:
-        'An administrator with catalogue edit access can submit this import. Ask the pharmacy owner to assign an editor to submit it or a reviewer to approve it.',
+        'An administrator with catalog edit access can submit this import. Ask the pharmacy owner to assign an editor to submit it or a reviewer to approve it.',
     });
     const refusal = {
       code: 'FORBIDDEN',
       message:
-        'Only a catalogue editor or reviewer can check or create medicines from this file. Ask the pharmacy owner for catalogue edit or review access.',
+        'Only a catalog editor or reviewer can check or create medicines from this file. Ask the pharmacy owner for catalog edit or review access.',
     };
     await expect(cashier.stagedMedicineCreation({ batchId: 'batch_a' })).rejects.toMatchObject(
       refusal
@@ -325,9 +344,9 @@ const catalogueEdits = [
   ['addAlias', { medicineId: 'medicine_a', type: 'BRAND', value: 'Panadol' }, 'medicineAlias'],
 ] as const;
 
-describe('catalogue edits require catalogue administration (DEV-19)', () => {
+describe('catalog edits require catalog administration (DEV-19)', () => {
   it.each(catalogueEdits)(
-    'refuses a cashier %s before any catalogue write',
+    'refuses a cashier %s before any catalog write',
     async (name, input, model) => {
       db.user.findUnique.mockResolvedValue({
         organizationRole: {
@@ -350,7 +369,7 @@ describe('catalogue edits require catalogue administration (DEV-19)', () => {
     }
   );
 
-  it('refuses a pharmacy-wide role grant that lacks catalogue administration', async () => {
+  it('refuses a pharmacy-wide role grant that lacks catalog administration', async () => {
     db.user.findUnique.mockResolvedValue({
       organizationRole: { permissions: [{ capability: 'pharmacy:*', effect: 'ALLOW' }] },
       permissionOverrides: [],
@@ -434,7 +453,7 @@ describe('catalogue edits require catalogue administration (DEV-19)', () => {
     expect(db.pharmacyCatalogueEdit.create).not.toHaveBeenCalled();
   });
 
-  it('refuses an administrator whose catalogue review is explicitly denied', async () => {
+  it('refuses an administrator whose catalog review is explicitly denied', async () => {
     db.user.findUnique.mockResolvedValue({
       organizationRole: null,
       permissionOverrides: [{ capability: 'pharmacy:catalogue-review', effect: 'DENY' }],
@@ -449,7 +468,7 @@ describe('catalogue edits require catalogue administration (DEV-19)', () => {
     expect(db.pharmacyCatalogueEdit.updateMany).not.toHaveBeenCalled();
   });
 
-  it('refuses an administrator without the catalogue review grant', async () => {
+  it('refuses an administrator without the catalog review grant', async () => {
     await expect(
       caller(['pharmacy-core'], 'ADMIN', 'user_b').decideCatalogueEdit({
         editId: 'edit',
@@ -584,7 +603,7 @@ describe('catalogue-edit capability, queue access and solo owner (DEV-19)', () =
   ] as const;
 
   it.each(edits)(
-    'refuses %s to an administrator whose assigned role lacks catalogue editing',
+    'refuses %s to an administrator whose assigned role lacks catalog editing',
     async (name, input) => {
       db.user.findUnique.mockResolvedValue(managerTemplate);
       const procedure = caller()[name] as (value: typeof input) => Promise<unknown>;
@@ -596,7 +615,7 @@ describe('catalogue-edit capability, queue access and solo owner (DEV-19)', () =
   );
 
   it.each(edits)(
-    'refuses %s to an administrator whose catalogue editing is explicitly denied',
+    'refuses %s to an administrator whose catalog editing is explicitly denied',
     async (name, input) => {
       db.user.findUnique.mockResolvedValue({
         organizationRole: null,
@@ -964,7 +983,7 @@ describe('catalogue-edit capability, queue access and solo owner (DEV-19)', () =
       expect(db.medicineAlias.create).not.toHaveBeenCalled();
     });
 
-    it('is refused when catalogue review is explicitly denied', async () => {
+    it('is refused when catalog review is explicitly denied', async () => {
       db.user.findUnique.mockResolvedValue({
         ...owner,
         permissionOverrides: [{ capability: 'pharmacy:catalogue-review', effect: 'DENY' }],
@@ -1421,7 +1440,10 @@ describe('pharmacy medicine tenant and entitlement boundaries', () => {
     grantCatalogueReview('user_b');
     db.packLevel.findFirst.mockResolvedValue({
       id: 'pack_a',
-      presentation: { medicineId: 'medicine_a' },
+      effectiveFrom: new Date('2020-01-01'),
+      effectiveTo: null,
+      presentation: tabletPresentation,
+      inventoryLots: [],
     });
     db.medicine.findFirst.mockResolvedValue({
       id: 'medicine_a',
@@ -1452,7 +1474,7 @@ describe('pharmacy medicine tenant and entitlement boundaries', () => {
   });
 });
 
-describe('non-drug retail catalogue fields (#718)', () => {
+describe('non-drug retail catalog fields (#718)', () => {
   it('creates a front-shop item with a shop retail price, category and EAN-13', async () => {
     await caller().createMedicine({
       productName: 'Baby lotion 200 ml',
@@ -1525,7 +1547,7 @@ describe('non-drug retail catalogue fields (#718)', () => {
   });
 });
 
-describe('DEV-766 catalogue review separation and immutable evidence', () => {
+describe('DEV-766 catalog review separation and immutable evidence', () => {
   beforeEach(() => grantCatalogueReview('user_a'));
   const original = {
     id: 'assertion',
@@ -1689,7 +1711,8 @@ describe('DEV-766 catalogue review separation and immutable evidence', () => {
     const pack = {
       id: 'pack_a',
       presentationId: 'presentation_a',
-      presentation: { medicineId: 'medicine_a' },
+      presentation: tabletPresentation,
+      inventoryLots: [],
       barcodes: [],
       effectiveFrom: new Date('2020-01-01'),
       effectiveTo: null,

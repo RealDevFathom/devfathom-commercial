@@ -17,7 +17,7 @@ async function readable<T>(run: () => Promise<T>) {
         ['BAD_REQUEST', 'FORBIDDEN', 'UNAUTHORIZED'].includes(error.code)
           ? error.code === 'BAD_REQUEST'
             ? 'Check the file, column mapping, and quantity choice. ' + error.message
-            : 'Only a workspace administrator with catalogue edit permission can upload or stage this file. Ask a catalogue editor to submit it for review.'
+            : 'Only a workspace administrator with catalog edit permission can upload or stage this file. Ask a catalog editor to submit it for review.'
           : 'The file could not be staged. Try again.',
     };
   }

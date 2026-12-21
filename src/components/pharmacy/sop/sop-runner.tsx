@@ -91,7 +91,7 @@ const OWNER_STATE: Partial<Record<SopStatus, string>> = {
 
 /** What the person reworking a sent-back procedure does, said once by the reason. */
 export const REWORK_GUIDANCE =
-  'Steps stay done; add what you changed. On any step you can add a new photo or signature, link another record, or write a note. Then say what you changed below and send it for review again.';
+  'Steps stay done; add what you changed. On any step you can add a new photo or signature or write a note. If the step takes records, you can link another one. Then say what you changed below and send it for review again.';
 
 /** What the overall rework note asks for: any rework note, here or on a step, meets it. */
 export const REWORK_NOTE_HINT =
@@ -670,6 +670,9 @@ function StepItem({
   const photos = stepEvidence(occurrence, step, 'photo');
   const signatures = stepEvidence(occurrence, step, 'signature');
   const links = stepLinks(occurrence, step);
+  const signatureUploaders = [
+    ...new Set(signatures.flatMap((row) => (row.uploaderName ? [row.uploaderName] : []))),
+  ];
   const stepNotes = reworkNotes(occurrence).filter((note) => note.occurrenceStepId === step.id);
   const newProof = [...photos, ...signatures].some((row) => row.createdAfterLatestRejection);
   // Proof that is on the step but does not count here yet. It exists, so it is
@@ -729,9 +732,8 @@ function StepItem({
           ))}
         </ul>
       ) : null}
-      {/* While editing, each control and the "still needed" list say what the
-          step needs; the summary line would only repeat it. */}
-      {needs.length && !(editable && !step.completed) ? (
+      {/* Editable steps have a "still needed" list. Done steps show saved work instead. */}
+      {needs.length > 0 && !editable && !step.completed ? (
         <p className="mt-2 text-xs text-text-muted">Needs a {needs.join(', ')}</p>
       ) : null}
       {step.completed ? (
@@ -751,11 +753,21 @@ function StepItem({
               {newProof ? <NewSinceSentBack /> : null}
             </p>
           ) : null}
-          <RecordLinkList
-            links={links}
-            timezone={timezone}
-            label={`Linked records for step ${step.stepOrder}`}
-          />
+          {signatureUploaders.length > 0 ? (
+            <p>Signature proof uploaded by {signatureUploaders.join(', ')}</p>
+          ) : null}
+          {links.length > 0 ? (
+            <div className="grid gap-2">
+              <p className="font-medium text-text-strong">
+                {links.length === 1 ? 'Record linked' : `${links.length} records linked`}
+              </p>
+              <RecordLinkList
+                links={links}
+                timezone={timezone}
+                label={`Linked records for step ${step.stepOrder}`}
+              />
+            </div>
+          ) : null}
           {links.some((link) => link.detail?.outOfRange) && excursionTarget ? (
             <p className="text-sm text-warning">
               {excursionTarget.title === step.title
@@ -797,20 +809,18 @@ function StepItem({
                 onUploaded={onChanged}
                 onConflict={onConflict}
               />
-              {step.requiresSignature ? (
-                <SopEvidenceUpload
-                  pharmacyBranchId={pharmacyBranchId}
-                  occurrenceId={occurrence.id}
-                  occurrenceStepId={step.id}
-                  stepTitle={step.title}
-                  purpose="signature"
-                  required={false}
-                  evidenceCount={signatures.length}
-                  recount={() => recount('signature')}
-                  onUploaded={onChanged}
-                  onConflict={onConflict}
-                />
-              ) : null}
+              <SopEvidenceUpload
+                pharmacyBranchId={pharmacyBranchId}
+                occurrenceId={occurrence.id}
+                occurrenceStepId={step.id}
+                stepTitle={step.title}
+                purpose="signature"
+                required={false}
+                evidenceCount={signatures.length}
+                recount={() => recount('signature')}
+                onUploaded={onChanged}
+                onConflict={onConflict}
+              />
               {step.requiredRecordType ? (
                 <SopRecordPicker
                   pharmacyBranchId={pharmacyBranchId}
@@ -828,7 +838,14 @@ function StepItem({
                   stepNote={step.note}
                   onConflict={onConflict}
                 />
-              ) : null}
+              ) : (
+                <div className="grid gap-1 rounded-md border border-border-subtle bg-surface-sunken p-4">
+                  <p className="text-sm font-medium text-text-strong">Record link unavailable</p>
+                  <p className="text-sm text-text-muted">
+                    This step is not set up to accept a linked record.
+                  </p>
+                </div>
+              )}
               <label
                 className="grid gap-1.5 text-sm font-medium text-text-strong"
                 htmlFor={`${id}-rework-note`}

@@ -30,8 +30,10 @@ import { inviteCopyForVertical } from '@/lib/team/invite-copy';
 import { trpc } from '@/lib/trpc';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@/server/routers/_app';
+import { enumLabel } from '@/lib/enum-label';
 import { cn } from '@/lib/utils';
 import { MemberAccessButton } from './member-access-panel';
+import { ConvertedBranchAccessNotice } from './converted-branch-access-notice';
 import { formatDistanceToNow } from 'date-fns';
 
 type TeamMember = inferRouterOutputs<AppRouter>['team']['getAll'][number];
@@ -39,11 +41,12 @@ type OrganizationOverview = inferRouterOutputs<AppRouter>['organizationAdmin']['
 
 const departmentColors: Record<string, string> = {
   LEADERSHIP: 'bg-primary/10 text-primary',
-  ENGINEERING: 'bg-blue-500/10 text-blue-500',
-  PRODUCT: 'bg-violet-500/10 text-violet-500',
-  QUALITY: 'bg-amber-500/10 text-amber-500',
-  MARKETING: 'bg-emerald-500/10 text-emerald-500',
-  DESIGN: 'bg-pink-500/10 text-pink-500',
+  // Keep the department tints with Studio text that meets AA in both themes.
+  ENGINEERING: 'bg-blue-500/10 text-foreground',
+  PRODUCT: 'bg-violet-500/10 text-foreground',
+  QUALITY: 'bg-amber-500/10 text-foreground',
+  MARKETING: 'bg-emerald-500/10 text-foreground',
+  DESIGN: 'bg-pink-500/10 text-foreground',
 };
 
 const statusDot: Record<string, string> = {
@@ -112,7 +115,9 @@ export function TeamContent() {
         heading="Team"
         description={
           canReadDirectory
-            ? `${memberCountLabel(team?.length ?? 0)} across ${departments.length} departments.`
+            ? entitlements.vertical === 'PHARMACY'
+              ? `${memberCountLabel(team?.length ?? 0)} in this pharmacy.`
+              : `${memberCountLabel(team?.length ?? 0)} across ${departments.length} departments.`
             : `${memberCountLabel(members?.length ?? entitlements.activeSeats)} in this workspace.`
         }
         actions={
@@ -127,6 +132,10 @@ export function TeamContent() {
           ) : undefined
         }
       />
+
+      {canManageMembers && entitlements.vertical === 'PHARMACY' ? (
+        <ConvertedBranchAccessNotice />
+      ) : null}
 
       {/* Toolbar */}
       {canReadDirectory ? (
@@ -164,7 +173,7 @@ export function TeamContent() {
                     : 'text-muted-foreground hover:bg-secondary hover:text-foreground'
                 )}
               >
-                {d.charAt(0) + d.slice(1).toLowerCase()}
+                {enumLabel(d)}
               </button>
             ))}
           </div>
@@ -197,9 +206,9 @@ export function TeamContent() {
       ) : filtered.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border py-20">
           <Users className="h-12 w-12 text-muted-foreground/20" />
-          <h3 className="mt-4 font-display text-lg font-semibold text-foreground">
+          <h2 className="mt-4 font-display text-lg font-semibold text-foreground">
             No team members found
-          </h3>
+          </h2>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -346,9 +355,9 @@ const TeamMemberCard = memo(function TeamMemberCard({ member }: { member: TeamMe
               />
             </div>
             <div className="flex-1 min-w-0">
-              <h3 className="text-sm font-semibold text-foreground truncate group-hover:text-primary transition-colors">
+              <h2 className="text-sm font-semibold text-foreground truncate group-hover:text-primary transition-colors">
                 {member.name}
-              </h3>
+              </h2>
               <p className="text-xs text-muted-foreground mt-0.5 truncate">{member.title}</p>
               <div className="flex items-center gap-2 mt-2">
                 <span
@@ -357,7 +366,7 @@ const TeamMemberCard = memo(function TeamMemberCard({ member }: { member: TeamMe
                     departmentColors[member.department]
                   )}
                 >
-                  {member.department.charAt(0) + member.department.slice(1).toLowerCase()}
+                  {enumLabel(member.department)}
                 </span>
                 {member.role === 'ADMIN' && (
                   <span className="rounded-md bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">

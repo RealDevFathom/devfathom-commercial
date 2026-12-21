@@ -25,7 +25,7 @@ const mocks = vi.hoisted(() => ({
   userCreate: vi.fn(),
   userUpdate: vi.fn(),
   userCount: vi.fn(),
-  invitationUpsert: vi.fn(),
+  invitationCreate: vi.fn(),
   roleFindMany: vi.fn(),
   organizationFindUnique: vi.fn(),
   departmentFindMany: vi.fn(),
@@ -61,6 +61,7 @@ vi.mock('@/lib/restaurant/job-roles', async () => ({
   resolveStaffCapabilities: mocks.resolveStaffCapabilities,
 }));
 
+import { templates } from '@/lib/email';
 import { restaurantStaffRouter } from './restaurant-staff';
 import type { TRPCContext } from '../trpc';
 
@@ -84,7 +85,7 @@ function makeClient() {
       update: mocks.userUpdate,
       count: mocks.userCount,
     },
-    invitation: { upsert: mocks.invitationUpsert },
+    invitation: { create: mocks.invitationCreate },
     organizationRole: { findMany: mocks.roleFindMany },
     organization: { findUnique: mocks.organizationFindUnique },
     organizationDepartment: { findMany: mocks.departmentFindMany },
@@ -182,6 +183,8 @@ beforeEach(() => {
   // DEV-974: the acting administrator and the pending invitees are ordinary members.
   mocks.userFindUnique.mockImplementation(async ({ where }: { where: { id: string } }) => ({
     role: where.id === 'user_actor' ? 'ADMIN' : 'EMPLOYEE',
+    email: 'pending@example.com',
+    invitation: null,
     status: 'ACTIVE',
     organizationRole: null,
     permissionOverrides: [],
@@ -210,11 +213,16 @@ beforeEach(() => {
     id: 'user_invited',
     ...data,
   }));
-  mocks.invitationUpsert.mockResolvedValue({});
+  mocks.invitationCreate.mockResolvedValue({});
   mocks.roleFindMany.mockResolvedValue(ROLES);
   // The vertical's default department is absent from this tenant's catalog, so
   // the invitee is filed under the tenant's first active department.
-  mocks.organizationFindUnique.mockResolvedValue({ vertical: 'AGENCY' });
+  mocks.organizationFindUnique.mockResolvedValue({
+    vertical: 'AGENCY',
+    slug: 'diner',
+    deploymentMode: 'SHARED',
+    domains: [{ host: 'staff.diner.test' }],
+  });
   mocks.departmentFindMany.mockResolvedValue([{ key: 'FRONT_OF_HOUSE' }]);
   mocks.sendEmail.mockResolvedValue(undefined);
 });
@@ -231,7 +239,7 @@ describe('restaurantStaff.invite', () => {
     expect(result).toEqual({
       staffProfileId: 'staff_new',
       userId: 'user_invited',
-      inviteUrl: expect.stringMatching(/^https:\/\/www\.devfathom\.com\/invite\/.+/),
+      inviteUrl: expect.stringMatching(/^https:\/\/staff\.diner\.test\/invite\/.+/),
     });
     expect(mocks.userCreate).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -245,9 +253,9 @@ describe('restaurantStaff.invite', () => {
         status: 'INVITED',
       }),
     });
-    expect(mocks.invitationUpsert).toHaveBeenCalledWith(
+    expect(mocks.invitationCreate).toHaveBeenCalledWith(
       expect.objectContaining({
-        create: expect.objectContaining({ userId: 'user_invited', invitedById: 'user_actor' }),
+        data: expect.objectContaining({ userId: 'user_invited', invitedById: 'user_actor' }),
       })
     );
     // The profile links the still-INVITED account — the ordinary link path refuses it.
@@ -268,6 +276,15 @@ describe('restaurantStaff.invite', () => {
         status: 'ACTIVE',
       },
     });
+    expect(templates.inviteMember).toHaveBeenCalledWith(
+      expect.objectContaining({ acceptUrl: result.inviteUrl })
+    );
+    expect(mocks.organizationFindUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'org_workspace' },
+        select: expect.objectContaining({ domains: expect.anything() }),
+      })
+    );
     expect(mocks.sendEmail).toHaveBeenCalledWith(
       expect.objectContaining({ to: { email: 'sara@example.com', name: 'Sara Waiter' } })
     );
@@ -290,7 +307,7 @@ describe('restaurantStaff.invite', () => {
     expect(transactions).toHaveLength(1);
     const [tx] = transactions;
     expect(mocks.userCreate.mock.contexts).toEqual([tx!.user]);
-    expect(mocks.invitationUpsert.mock.contexts).toEqual([tx!.invitation]);
+    expect(mocks.invitationCreate.mock.contexts).toEqual([tx!.invitation]);
     expect(mocks.staffCreate.mock.contexts).toEqual([tx!.restaurantStaffProfile]);
   });
 
@@ -309,7 +326,7 @@ describe('restaurantStaff.invite', () => {
       })
     ).rejects.toMatchObject({ code: 'CONFLICT' });
     expect(mocks.userUpdate).not.toHaveBeenCalled();
-    expect(mocks.invitationUpsert).not.toHaveBeenCalled();
+    expect(mocks.invitationCreate).not.toHaveBeenCalled();
     expect(mocks.staffCreate).not.toHaveBeenCalled();
   });
 
@@ -335,7 +352,7 @@ describe('restaurantStaff.invite', () => {
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(mocks.userUpdate).not.toHaveBeenCalled();
-    expect(mocks.invitationUpsert).not.toHaveBeenCalled();
+    expect(mocks.invitationCreate).not.toHaveBeenCalled();
   });
 
   it('lets an administrator re-send a pending invitation as a staff invite', async () => {
@@ -361,7 +378,7 @@ describe('restaurantStaff.invite', () => {
       })
     ).resolves.toMatchObject({ userId: 'user_pending' });
     expect(mocks.userUpdate).toHaveBeenCalledWith({
-      where: { id: 'user_pending' },
+      where: { id: 'user_pending', status: 'INVITED', email: 'pending@example.com' },
       data: expect.objectContaining({ organizationRoleId: 'role_server', status: 'INVITED' }),
     });
     expect(mocks.userCreate).not.toHaveBeenCalled();
@@ -464,7 +481,9 @@ describe('restaurantStaff.invite', () => {
   });
 
   it('still returns the link when the email cannot be delivered', async () => {
-    mocks.sendEmail.mockRejectedValue(new Error('smtp down'));
+    mocks.sendEmail.mockImplementationOnce(async () => {
+      throw new Error(vi.mocked(templates.inviteMember).mock.calls[0]![0].acceptUrl);
+    });
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await expect(
       caller().invite({
@@ -473,6 +492,7 @@ describe('restaurantStaff.invite', () => {
         organizationRoleId: 'role_server',
       })
     ).resolves.toMatchObject({ inviteUrl: expect.stringContaining('/invite/') });
+    expect(error.mock.calls).toEqual([['[restaurantStaff.invite] invite email failed.']]);
     error.mockRestore();
   });
 

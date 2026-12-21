@@ -23,6 +23,7 @@ vi.mock('@/lib/email', () => ({
 }));
 vi.mock('@/lib/notifications', () => ({ notify: vi.fn() }));
 
+import { provisionIdentityUser } from '@/lib/sso';
 import { createTenantDb, withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 import { router, type TRPCContext } from '../trpc';
 import { teamRouter } from './team';
@@ -104,7 +105,12 @@ describe.skipIf(!databaseUrl)('team invitations against PostgreSQL', () => {
     await client.query("SELECT set_config('app.is_platform_admin', 'true', false)");
   });
 
-  beforeEach(async () => {
+  beforeEach(async ({ onTestFinished }) => {
+    // Exercise host resolution even when the test runner has no deployment domain.
+    vi.stubEnv('PLATFORM_BASE_DOMAIN', 'localhost');
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     organizationId = `invite_${suffix}_${organizations.length}`;
     organizations.push(organizationId);
     await client.query(
@@ -187,6 +193,53 @@ describe.skipIf(!databaseUrl)('team invitations against PostgreSQL', () => {
       expect(results[0].error?.json.data.code).toBe('CONFLICT');
       expect(results[1].result).toBeDefined();
       expect(await occupiedSeats(tx)).toBe(2);
+    });
+  });
+
+  it('refuses JIT when an uncommitted invitation takes the last seat', async ({
+    onTestFinished,
+  }) => {
+    const connection = await withTenantDb(organizationId, (tx) =>
+      tx.organizationIdentityConnection.create({
+        data: { organizationId, name: 'Test', protocol: 'OIDC', status: 'ACTIVE', allowJit: true },
+        include: { organization: { select: { id: true, slug: true, status: true } } },
+      })
+    );
+    const email = 'invited@test.invalid';
+    const { userId, outcome } = await withTenantDb(organizationId, async (tx) => {
+      const { id } = await app.createCaller(context(tx)).team.inviteMember(invite(email));
+      const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+      // JIT sees the pre-invite count. Commit only once its transaction is waiting on ours.
+      const outcome = provisionIdentityUser(connection, { email: 'jit@test.invalid' }).then(
+        () => null,
+        (error: unknown) => error
+      );
+      onTestFinished(async () => {
+        await outcome;
+      });
+      await vi.waitFor(
+        async () => {
+          const { rows } = await client.query(
+            'SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))',
+            [pid]
+          );
+          expect(rows).toHaveLength(1);
+        },
+        { timeout: 3000 }
+      );
+      return { userId: id, outcome };
+    });
+
+    expect(await outcome).toMatchObject({
+      name: 'Error',
+      message: 'The organization seat limit has been reached.',
+    });
+    await withTenantDb(organizationId, async (tx) => {
+      expect(await occupiedSeats(tx)).toBe(2);
+      expect(await tx.user.count({ where: { email: 'jit@test.invalid' } })).toBe(0);
+      expect(await tx.invitation.findMany({ select: { userId: true, email: true } })).toEqual([
+        { userId, email },
+      ]);
     });
   });
 

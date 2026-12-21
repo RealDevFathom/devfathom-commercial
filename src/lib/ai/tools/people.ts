@@ -20,9 +20,16 @@ import {
   type ToolSet,
 } from '@/lib/ai/context';
 import { appUrl, templates, sendEmail } from '@/lib/email';
+import { INVITE_HOST_UNAVAILABLE, tenantInviteOrigin } from '@/lib/tenancy/invite-url';
 import { normalizeEmail } from '@/lib/email-address';
 import { assertSeatAvailable, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { generateInviteToken } from '@/lib/invite-token';
+import { lockOrganizationSeat, OrganizationSeatLimitError } from '@/lib/organization-seat';
+import {
+  allowedCapabilities,
+  expandGrantedActions,
+  isWorkspaceOwner,
+} from '@/lib/team/role-grant-authority';
 import { inviteRoleRefusal } from '@/lib/vertical-catalog';
 import { ACTIVE_STATUSES } from '@/lib/auth/session-state';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
@@ -37,7 +44,7 @@ import {
   PASSWORD_RESET_TTL_MS,
   unusablePasswordHash,
 } from '@/lib/auth/admin-password-reset';
-import { emailChangeDenial } from '@/lib/auth/member-email-change';
+import { InvitationReissueError, reissueMemberInvitation } from '@/lib/member-invitation';
 
 // "LEADERSHIP" → "Leadership", "ADMIN" → "Admin"; the acronym role stays as-is.
 const titleCase = (s: string) => (s === 'HR' ? 'HR' : s.charAt(0) + s.slice(1).toLowerCase());
@@ -81,15 +88,15 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
     const pharmacy = vertical
       ? vertical === 'PHARMACY'
       : await isPharmacyOrganization(h.db, ctx.organizationId);
-    if (!pharmacy)
-      return {
-        value: (
-          await write(h.db, (run) =>
-            h.db.$transaction((transaction) => run(transaction as unknown as ScopedDb))
-          )
-        ).value,
-      };
     try {
+      if (!pharmacy)
+        return {
+          value: (
+            await write(h.db, (run) =>
+              h.db.$transaction((transaction) => run(transaction as unknown as ScopedDb))
+            )
+          ).value,
+        };
       const value = await h.db.$transaction(async (transaction) => {
         const tx = transaction as unknown as ScopedDb;
         const { value } = await guardPharmacyAccessChange(
@@ -111,6 +118,8 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
       });
       return { value };
     } catch (error) {
+      if (error instanceof OrganizationSeatLimitError) return { error: error.message };
+      if (!pharmacy) throw error;
       if (error instanceof AccessChangeError) return { error: error.message };
       if (error instanceof Error && 'code' in error && error.code === 'FORBIDDEN')
         return { error: error.message };
@@ -793,16 +802,22 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
           return { name: before.name, status, message: `${before.name} is already ${status}.` };
         }
 
+        // Both allowed statuses occupy a seat. Resolve commercial terms before
+        // locking, then let the live member decide whether another seat is needed.
+        const { seatLimit } = await resolveOrganizationEntitlements(ctx.organizationId, h.db);
         const written = await guardedMemberWrite(
           before.id,
           'setMemberStatus',
           (person) => `Set ${person}'s status to ${status}`,
-          async (db) => ({
+          async (_db, atomically) => ({
             targetId: before.id,
-            value: await db.user.update({
-              where: { id: before.id },
-              data: { status },
-              select: { id: true, name: true, status: true },
+            value: await atomically(async (tx) => {
+              await lockOrganizationSeat(tx, ctx.organizationId, seatLimit, before.id);
+              return tx.user.update({
+                where: { id: before.id },
+                data: { status },
+                select: { id: true, name: true, status: true },
+              });
             }),
           })
         );
@@ -887,6 +902,10 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
         skills,
       }) => {
         if (!h.isAdmin) return { error: 'Only admins can invite members.' };
+        // An invite assigns a role: same `team:setRole` gate as team.inviteMember.
+        if (!(await h.can('team:setRole', { type: 'User', targetRole: role ?? 'EMPLOYEE' }))) {
+          return { error: 'You do not have permission to change member roles.' };
+        }
         // D10: normalize BEFORE validating, so a padded or upper-cased address
         // the model echoed back from a chat message is accepted and stored in the
         // one canonical form used by the guard, the create, and the invitation.
@@ -915,6 +934,31 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
         if (organizationRoleId && !organizationRole) {
           return { error: 'Invalid role template.' };
         }
+        // A custom role hands out everything it allows: the inviter must hold every
+        // capability it grants (the owner holds all). A pharmacy runs the access guard instead.
+        const pharmacyWorkspace = assistantVertical(ctx.vertical)
+          ? assistantVertical(ctx.vertical) === 'PHARMACY'
+          : await isPharmacyOrganization(h.db, ctx.organizationId);
+        if (organizationRole && !pharmacyWorkspace) {
+          const permissions = await h.db.organizationRolePermission.findMany({
+            where: { organizationId: ctx.organizationId, organizationRoleId: organizationRole.id },
+            select: { capability: true, effect: true },
+          });
+          const needed = expandGrantedActions(allowedCapabilities(permissions));
+          if (
+            needed.length > 0 &&
+            !(await isWorkspaceOwner(
+              { id: ctx.userId, organizationId: ctx.organizationId },
+              h.db as never
+            ))
+          ) {
+            for (const capability of needed) {
+              if (!(await h.can(capability as Parameters<typeof h.can>[0]))) {
+                return { error: 'You cannot grant a permission you do not hold yourself.' };
+              }
+            }
+          }
+        }
         // SEC-I (DEV-827): grant exactly what the chosen role's label says, as the
         // team invite form and router do. A baseline invite grants nothing to check.
         if (finalRole !== 'EMPLOYEE' || organizationRole) {
@@ -932,23 +976,17 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
         if (existing && existing.status !== 'INVITED') {
           return { error: 'A user with this email already exists.' };
         }
-        // DEV-974: a refresh rewrites a pending account and re-issues its sign-in link.
-        // A pending account can be a member confirming a changed email, so it follows
-        // the same hierarchy as an email change (as team.inviteMember does).
-        if (existing) {
-          const denial = await emailChangeDenial(h.db, {
-            actorId: ctx.userId,
-            targetId: existing.id,
-          });
-          if (denial) return { error: 'Only the owner can re-send this invitation.' };
-        }
-        // A pending invite already occupies a seat, so refreshing it is safe.
-        // A new invite must use the same effective entitlement snapshot as the
-        // by-hand team router before it creates another seat-occupying user.
-        if (!existing) {
-          const entitlements = await resolveOrganizationEntitlements(ctx.organizationId, h.db);
+        // Keep the early refusal, but never rely on this snapshot to claim a seat.
+        // Reissues verify the same still-INVITED account under the organization lock.
+        const admission = existing
+          ? { kind: 'reissue' as const, id: existing.id }
+          : {
+              kind: 'create' as const,
+              entitlements: await resolveOrganizationEntitlements(ctx.organizationId, h.db),
+            };
+        if (admission.kind === 'create') {
           try {
-            assertSeatAvailable(entitlements);
+            assertSeatAvailable(admission.entitlements);
           } catch (error) {
             return {
               error: error instanceof Error ? error.message : 'Seat limit reached.',
@@ -956,6 +994,8 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
           }
         }
 
+        const inviteOrigin = await tenantInviteOrigin(h.db, ctx.organizationId);
+        if (!inviteOrigin) return { error: INVITE_HOST_UNAVAILABLE };
         const { token, tokenHash } = generateInviteToken();
         const expiresAt = new Date(Date.now() + INVITE_TTL_MS);
         const profile = {
@@ -978,24 +1018,35 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
           (person) => `Invited ${person} with their role`,
           async (_db, atomically) => {
             const value = await atomically(async (tx) => {
-              const u = existing
-                ? await tx.user.update({
-                    where: { id: existing.id },
-                    data: { ...profile, password: null, status: 'INVITED' },
-                  })
-                : await tx.user.create({
-                    data: { ...profile, email: lowerEmail, password: null, status: 'INVITED' },
-                  });
-              await tx.invitation.upsert({
-                where: { userId: u.id },
-                create: {
+              if (admission.kind === 'reissue') {
+                // The assistant can run outside the pharmacy access guard.
+                // Lock before relying on the earlier lookup, as acceptance does.
+                await tx.$queryRaw`SELECT "id" FROM "organizations" WHERE "id" = ${ctx.organizationId} FOR UPDATE`;
+                await reissueMemberInvitation(tx, {
+                  organizationId: ctx.organizationId,
+                  actorId: ctx.userId,
+                  targetId: admission.id,
+                  email: lowerEmail,
+                  tokenHash,
+                  expiresAt,
+                });
+                return tx.user.update({
+                  where: { id: admission.id, status: 'INVITED', email: lowerEmail },
+                  data: { ...profile, password: null, status: 'INVITED' },
+                });
+              }
+              await lockOrganizationSeat(tx, ctx.organizationId, admission.entitlements.seatLimit);
+              const u = await tx.user.create({
+                data: { ...profile, email: lowerEmail, password: null, status: 'INVITED' },
+              });
+              await tx.invitation.create({
+                data: {
                   userId: u.id,
                   email: lowerEmail,
                   tokenHash,
                   invitedById: ctx.userId,
                   expiresAt,
                 },
-                update: { tokenHash, expiresAt, acceptedAt: null, invitedById: ctx.userId },
               });
               return u;
             });
@@ -1003,11 +1054,14 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
           },
           // Re-sending gives everything again: no earlier approval is carried forward.
           { reissue: true }
-        );
+        ).catch((error: unknown) => {
+          if (error instanceof InvitationReissueError) return { error: error.message };
+          throw error;
+        });
         if ('error' in invited) return { error: invited.error };
         const user = invited.value;
 
-        const inviteUrl = `${appUrl()}/invite/${token}`;
+        const inviteUrl = `${inviteOrigin}/invite/${token}`;
         let emailed = true;
         const mail = templates.inviteMember({
           name: user.name,
@@ -1024,8 +1078,8 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
             html: mail.html,
             text: mail.text,
           });
-        } catch (err) {
-          console.error('[assistant] invite email failed for', lowerEmail, err);
+        } catch {
+          console.error('[assistant] invite email failed.');
           emailed = false;
         }
 
@@ -1108,6 +1162,10 @@ export function buildPeopleTools(h: AssistantHelpers): ToolSet {
         const data: Prisma.UserUncheckedUpdateInput = {};
         const changes: Record<string, { before: unknown; after: unknown }> = {};
         if (role != null && role !== before.role) {
+          // Same `team:setRole` gate as team.adminUpdateMember, before any write.
+          if (!(await h.can('team:setRole', { type: 'User', id: before.id, targetRole: role }))) {
+            return { error: 'You do not have permission to change member roles.' };
+          }
           // Changing a role is privilege escalation/de-escalation: never demote
           // the last active admin out of the ADMIN role.
           if (before.role === 'ADMIN' && role !== 'ADMIN') {

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ annotateAudit: vi.fn() }));
+const mocks = vi.hoisted(() => ({ annotateAudit: vi.fn(), recordAudit: vi.fn() }));
 
 vi.mock('server-only', () => ({}));
 vi.mock('@/lib/tenancy/scoped-db', () => ({ createTenantDb: vi.fn() }));
@@ -11,6 +11,7 @@ vi.mock('@/lib/entitlements', () => ({
 }));
 vi.mock('@/server/audit', () => ({
   annotateAudit: mocks.annotateAudit,
+  recordAudit: mocks.recordAudit,
   ipFromHeaders: () => null,
   isAuditExcludedPath: () => true,
   recordTrpcAudit: vi.fn(),
@@ -29,8 +30,14 @@ function fixture(longestDays: number | null) {
   const db = {
     pharmacyRetentionClass: {
       aggregate: vi.fn().mockResolvedValue({ _max: { retentionDays: longestDays } }),
-      create: vi.fn(async ({ data }) => ({ ...data })),
+      // R29.2: the id is the server's; the fixture names it after the input.
+      create: vi.fn(async ({ data }) => ({
+        id: `rc_${data.recordClass}_${data.retentionDays}`,
+        ...data,
+      })),
     },
+    $executeRaw: vi.fn().mockResolvedValue(0),
+    $transaction: vi.fn(async (run: (tx: unknown) => unknown) => run(db)),
   };
   const ctx = {
     db,
@@ -43,7 +50,6 @@ function fixture(longestDays: number | null) {
 }
 
 const input = (recordClass: 'AUDIT' | 'FISCAL', retentionDays: number) => ({
-  id: `rc_${recordClass}_${retentionDays}`,
   recordClass,
   retentionDays,
   effectiveFrom: new Date('2026-11-15T00:00:00.000Z'),
@@ -64,6 +70,7 @@ describe('DEV-96 setRetentionClass only lengthens a period', () => {
     });
     expect(f.db.pharmacyRetentionClass.create).not.toHaveBeenCalled();
     expect(mocks.annotateAudit).not.toHaveBeenCalled();
+    expect(mocks.recordAudit).not.toHaveBeenCalled();
   });
 
   it('records a longer period and audits the change with the previous value', async () => {
@@ -84,6 +91,16 @@ describe('DEV-96 setRetentionClass only lengthens a period', () => {
           retentionDays: 4000,
         }),
       })
+    );
+    // R29.6: the history row is written on the same transaction as the class row.
+    expect(f.db.$transaction).toHaveBeenCalledOnce();
+    expect(mocks.recordAudit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'pharmacy.retentionClass.history',
+        targetId: 'rc_FISCAL_4000',
+        metadata: expect.objectContaining({ previousDays: 3653, retentionDays: 4000 }),
+      }),
+      f.db
     );
   });
 

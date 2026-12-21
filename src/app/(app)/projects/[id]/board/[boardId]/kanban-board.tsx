@@ -144,7 +144,9 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
 
   const { data: teamMembers } = trpc.team.getRoster.useQuery();
   const [addingToColumn, setAddingToColumn] = useState<string | null>(null);
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [selectedTask, setSelectedTask] = useState<{ id: string; opener: HTMLElement } | null>(
+    null
+  );
   const [addingColumn, setAddingColumn] = useState(false);
   const [newColumnName, setNewColumnName] = useState('');
   const [editingColumnId, setEditingColumnId] = useState<string | null>(null);
@@ -345,8 +347,8 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
 
   // Stable selection handler so memoized children don't re-render on every change.
   const handleSelectTask = useCallback(
-    (taskId: string) => setSelectedTaskId(taskId),
-    [setSelectedTaskId]
+    (id: string, opener: HTMLElement) => setSelectedTask({ id, opener }),
+    [setSelectedTask]
   );
 
   // Compute unique assignees and labels from board data for filter options
@@ -492,6 +494,7 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
 
           {/* Priority filter */}
           <StudioSelect
+            aria-label="Filter by priority"
             value={filterPriority}
             onChange={(e) => setFilterPriority(e.target.value)}
             className={cn(
@@ -510,6 +513,7 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
 
           {/* Assignee filter */}
           <StudioSelect
+            aria-label="Filter by assignee"
             value={filterAssignee}
             onChange={(e) => setFilterAssignee(e.target.value)}
             className={cn(
@@ -530,6 +534,7 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
           {/* Label filter */}
           {allLabels.length > 0 && (
             <StudioSelect
+              aria-label="Filter by label"
               value={filterLabel}
               onChange={(e) => setFilterLabel(e.target.value)}
               className={cn(
@@ -705,6 +710,7 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
                                   </button>
                                   <button
                                     onClick={() => setAddingToColumn(column.id)}
+                                    aria-label={`Add task to ${column.name}`}
                                     className="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
                                   >
                                     <Plus className="h-4 w-4" />
@@ -771,34 +777,52 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
                                           <div
                                             ref={taskProvided.innerRef}
                                             {...(taskProvided.draggableProps as HTMLAttributes<HTMLDivElement>)}
-                                            {...(taskProvided.dragHandleProps as HTMLAttributes<HTMLDivElement>)}
-                                            onClick={() =>
-                                              selectionMode
-                                                ? toggleSelect(task.id)
-                                                : handleSelectTask(task.id)
-                                            }
-                                            className={cn(
-                                              'group/card relative rounded-xl border bg-card p-3.5 cursor-pointer transition-all',
-                                              isSelected
-                                                ? 'border-primary ring-2 ring-primary/30'
-                                                : 'border-border/60',
-                                              taskSnapshot.isDragging
-                                                ? 'shadow-xl shadow-black/10 rotate-[2deg] border-primary/30'
-                                                : 'hover:border-border hover:shadow-md hover:shadow-black/5 dark:hover:shadow-black/20'
-                                            )}
+                                            className="group/task relative"
                                           >
-                                            {/* IMP-PROJ-08: per-card select checkbox */}
+                                            {/* Drag/open and selection are separate keyboard targets. */}
+                                            <div
+                                              {...(taskProvided.dragHandleProps as HTMLAttributes<HTMLDivElement>)}
+                                              onClick={(event) =>
+                                                selectionMode
+                                                  ? toggleSelect(task.id)
+                                                  : handleSelectTask(task.id, event.currentTarget)
+                                              }
+                                              onKeyDown={(event) => {
+                                                // Keep Space available to the keyboard drag handle.
+                                                if (
+                                                  event.key === 'Enter' &&
+                                                  event.target === event.currentTarget &&
+                                                  !taskSnapshot.isDragging
+                                                ) {
+                                                  event.preventDefault();
+                                                  if (selectionMode) toggleSelect(task.id);
+                                                  else
+                                                    handleSelectTask(task.id, event.currentTarget);
+                                                }
+                                              }}
+                                              className={cn(
+                                                'group/card rounded-xl border bg-card p-3.5 cursor-pointer transition-all focus-visible:outline-2 focus-visible:outline-ring',
+                                                isSelected
+                                                  ? 'border-primary ring-2 ring-primary/30'
+                                                  : 'border-border/60',
+                                                taskSnapshot.isDragging
+                                                  ? 'shadow-xl shadow-black/10 rotate-[2deg] border-primary/30'
+                                                  : 'hover:border-border hover:shadow-md hover:shadow-black/5 dark:hover:shadow-black/20'
+                                              )}
+                                            >
+                                              <TaskCard task={task} />
+                                            </div>
                                             <button
-                                              onClick={(e) => {
-                                                e.stopPropagation();
+                                              type="button"
+                                              onClick={() => {
                                                 if (!selectionMode) setSelectionMode(true);
                                                 toggleSelect(task.id);
                                               }}
                                               className={cn(
-                                                'absolute right-2 top-2 z-10 flex h-5 w-5 items-center justify-center rounded-md border transition-all',
+                                                'absolute right-2 top-2 z-10 flex h-5 w-5 items-center justify-center rounded-md border transition-all focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring',
                                                 isSelected
                                                   ? 'border-primary bg-primary text-primary-foreground opacity-100'
-                                                  : 'border-border bg-card text-transparent opacity-0 group-hover/card:opacity-100',
+                                                  : 'border-border bg-card text-transparent opacity-0 group-hover/task:opacity-100',
                                                 selectionMode && 'opacity-100'
                                               )}
                                               title={isSelected ? 'Deselect task' : 'Select task'}
@@ -810,7 +834,6 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
                                                 <Check className="h-3.5 w-3.5" strokeWidth={3} />
                                               )}
                                             </button>
-                                            <TaskCard task={task} />
                                           </div>
                                         )}
                                       </Draggable>
@@ -885,6 +908,7 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
                           {createColumn.isPending ? 'Adding...' : 'Add Column'}
                         </button>
                         <button
+                          aria-label="Cancel adding column"
                           onClick={() => {
                             setAddingColumn(false);
                             setNewColumnName('');
@@ -1071,11 +1095,12 @@ export function KanbanBoardContent({ projectId, boardId }: { projectId: string; 
       )}
 
       {/* Task detail slide-over */}
-      {selectedTaskId && (
+      {selectedTask && (
         <TaskDetailSheet
-          taskId={selectedTaskId}
+          taskId={selectedTask.id}
           boardId={boardId}
-          onClose={() => setSelectedTaskId(null)}
+          opener={selectedTask.opener}
+          onClose={() => setSelectedTask(null)}
         />
       )}
     </>
@@ -1258,7 +1283,11 @@ function AddTaskForm({
         >
           Add
         </button>
-        <button onClick={onCancel} className="text-muted-foreground hover:text-foreground">
+        <button
+          aria-label="Cancel adding task"
+          onClick={onCancel}
+          className="text-muted-foreground hover:text-foreground"
+        >
           <X className="h-4 w-4" />
         </button>
       </div>
@@ -1490,7 +1519,7 @@ function ColumnOwners({
         ) : (
           <>
             <UserPlus className="h-3 w-3 text-muted-foreground/60 shrink-0" />
-            <span className="text-muted-foreground/60">Set column owner</span>
+            <span className="text-muted-foreground">Set column owner</span>
           </>
         )}
       </button>

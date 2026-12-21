@@ -1,3 +1,4 @@
+import { runDeferredSenderJob } from '@/lib/pharmacy/whatsapp/waha-deferred';
 import { timingSafeEqual } from 'node:crypto';
 
 import { NextResponse } from 'next/server';
@@ -29,8 +30,9 @@ export async function POST(request: Request) {
   }
   const input = (await request.json().catch(() => ({}))) as { limit?: unknown };
   const limit = typeof input.limit === 'number' && Number.isFinite(input.limit) ? input.limit : 100;
+  const deferred = await runDeferredSenderJob(['REFILL_REMINDER', 'RECEIPT_LINK'], limit);
   const captures = await processDueWhatsAppRefillReminders({ limit });
   // DEV-73: refill-subscription cycles use the same neutral template and consent gates.
   const subscriptions = await processDueSubscriptionRefillReminders({ limit });
-  return NextResponse.json({ ...captures, subscriptions });
+  return NextResponse.json({ ...captures, subscriptions, ...(deferred ? { deferred } : {}) });
 }

@@ -1,0 +1,57 @@
+/**
+ * One name for each pharmacy screen: the heading the page shows, the title in the
+ * breadcrumb trail and the entry on the accounts index all read from here, so the same
+ * screen is never called two things.
+ */
+export const pharmacyPageTitles = {
+  '/pharmacy/accounts/account-activity-bridge': 'Account activity',
+  '/pharmacy/accounts/account-code-reference': 'Account code reference',
+  '/pharmacy/accounts/ap-aging': 'Supplier expense invoice aging',
+  '/pharmacy/accounts/balance-sheet': 'Balance sheet',
+  '/pharmacy/accounts/cash-flow': 'Cash flow',
+  '/pharmacy/accounts/cheque-maturity': 'Cheques due',
+  '/pharmacy/accounts/fiscal-exceptions': 'Fiscal exception evidence',
+  '/pharmacy/accounts/general-journal': 'General journal vouchers',
+  '/pharmacy/accounts/journal-entry-lookup': 'Journal entry lookup',
+  '/pharmacy/accounts/journal-evidence-export': 'Download account entries',
+  '/pharmacy/accounts/liquidity-kpi': 'Posted cash coverage',
+  '/pharmacy/accounts/profit-loss': 'Profit and loss',
+  '/pharmacy/accounts/provider-refunds': 'Card provider refunds',
+  '/pharmacy/accounts/refund-reviews': 'Refunds waiting for a person',
+  '/pharmacy/accounts/tax-profile-review': 'Tax profile review',
+  '/pharmacy/accounts/trial-balance-control': 'Trial-balance control',
+  '/pharmacy/inventory/drap-recalls': 'DRAP recall alerts',
+  '/pharmacy/inventory/expiry': 'Expiry board',
+  '/pharmacy/inventory/import': 'Import opening stock',
+  '/pharmacy/inventory/imports': 'Imported stock',
+  '/pharmacy/inventory/labels': 'Print labels',
+  '/pharmacy/inventory/transfers': 'Stock transfers',
+  '/pharmacy/loyalty/prepaid': 'Prepaid tiers',
+  '/pharmacy/medicines/prices': 'Price intelligence',
+  '/pharmacy/medicines/staged': 'Staged medicines',
+  '/pharmacy/orders/refills': 'Refill program',
+  '/pharmacy/purchasing/brand-mix': 'Brand mix',
+  '/pharmacy/purchasing/orders': 'Requisitions & orders',
+  '/pharmacy/purchasing/price-lists': 'Supplier price lists',
+  '/pharmacy/purchasing/receiving': 'Goods in',
+  '/pharmacy/purchasing/reorder': 'Reorder',
+  '/pharmacy/purchasing/returns': 'Returns & claims',
+  '/pharmacy/purchasing/suppliers': 'Suppliers',
+  '/pharmacy/regulatory/fbr-tier-1': 'Am I Tier-1?',
+  '/pharmacy/reports/branch-comparison': 'Branch comparison',
+  '/pharmacy/reports/repeat-purchasing': 'Repeat purchasing',
+  '/pharmacy/reports/replenishment': 'Replenishment',
+  '/pharmacy/reports/supplier-credit-follow-up': 'Supplier-credit follow-up',
+  '/pharmacy/settings/branches': 'Branch assignments',
+  '/pharmacy/settings/counters': 'Counter computers',
+  '/pharmacy/settings/counters/card-machine': 'Connect card machine',
+  '/pharmacy/settings/data-export': 'Download my data',
+  '/pharmacy/settings/one-pharmacist-per-shift': 'One pharmacist per shift',
+  '/pharmacy/settings/pharmacist-check': 'Pharmacist check at each sale',
+  '/pharmacy/settings/provider-refunds': 'Provider refund account',
+  '/pharmacy/settings/receipts': 'Receipt design',
+  '/pharmacy/settings/whatsapp': 'Connect WhatsApp',
+} as const satisfies Record<string, string>;
+
+/** What the menu calls the reports screen; its loading screen and page title use the same words. */
+export const pharmacyReportsMenuName = 'Reports & Insights';

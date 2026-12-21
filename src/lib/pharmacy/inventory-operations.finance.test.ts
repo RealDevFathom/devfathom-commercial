@@ -76,6 +76,8 @@ describe('approveCount journals each variance', () => {
           .mockResolvedValue({ id: 'count_1', status: 'APPROVED', approvedAt: APPROVED_AT }),
       },
       pharmacyStockMovement: { create: vi.fn().mockResolvedValue({ id: 'movement' }) },
+      // DEV-1070: none of the counted lots belongs to a recalled batch.
+      pharmacyInventoryLot: { findFirst: vi.fn().mockResolvedValue(null) },
     };
     return db;
   }
@@ -88,6 +90,16 @@ describe('approveCount journals each variance', () => {
       [db, scope, { countLineId: 'line_short', at: APPROVED_AT }],
       [db, scope, { countLineId: 'line_over', at: APPROVED_AT }],
     ]);
+    // DEV-1070: only the line that adds units is checked for a recalled batch.
+    expect(db.pharmacyInventoryLot.findFirst).toHaveBeenCalledExactlyOnceWith({
+      where: {
+        organizationId: 'org_a',
+        branchId: 'branch_a',
+        id: { in: ['lot_3'] },
+        batch: { state: 'RECALLED' },
+      },
+      select: { id: true },
+    });
     // The adapter refuses a count that is not APPROVED, so it runs after the write.
     expect(finance.postCountAdjustmentEntry.mock.invocationCallOrder[0]).toBeGreaterThan(
       db.pharmacyInventoryCount.update.mock.invocationCallOrder[0]!
@@ -121,6 +133,8 @@ describe('inter-branch transfers journal dispatch and receipt', () => {
           : [
               {
                 onHandUnits: 40,
+                sealedPacks: 4,
+                looseUnits: 0,
                 unitsPerPack: 10,
                 state: 'ACTIVE',
                 expiresAt: new Date('2099-01-01T00:00:00.000Z'),
@@ -139,6 +153,11 @@ describe('inter-branch transfers journal dispatch and receipt', () => {
           dispatchedAt: DISPATCHED_AT,
         }),
       },
+      pharmacyStockBalance: {
+        findFirst: vi
+          .fn()
+          .mockResolvedValue({ onHandUnits: 1100, sealedPacks: 100, looseUnits: 100 }),
+      },
       pharmacyStockMovement: { create: vi.fn().mockResolvedValue({ id: 'movement' }) },
     };
 
@@ -153,6 +172,11 @@ describe('inter-branch transfers journal dispatch and receipt', () => {
   it('brings what arrived out of transit at the destination', async () => {
     const destination = { ...scope, branchId: 'branch_dest' };
     const db = {
+      $queryRaw: vi
+        .fn()
+        .mockResolvedValue([
+          { id: 'transfer_1', unitsPerPack: 10, onHandUnits: 20, sealedPacks: 1, looseUnits: 10 },
+        ]),
       pharmacyInterbranchTransfer: {
         findFirst: vi.fn().mockResolvedValue({
           id: 'transfer_1',
@@ -179,7 +203,13 @@ describe('inter-branch transfers journal dispatch and receipt', () => {
         }),
         create: vi.fn().mockResolvedValue({ id: 'lot_dest' }),
       },
+      pharmacyStockBalance: {
+        findFirst: vi
+          .fn()
+          .mockResolvedValue({ onHandUnits: 1100, sealedPacks: 100, looseUnits: 100 }),
+      },
       pharmacyStockMovement: {
+        findMany: vi.fn().mockResolvedValue([]),
         create: vi
           .fn()
           .mockResolvedValueOnce({ id: 'transit_out', occurredAt: RECEIVED_AT })

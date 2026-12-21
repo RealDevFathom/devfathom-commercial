@@ -32,6 +32,8 @@ function ledger(
     pharmacyAccountingPeriod: { findFirst: vi.fn().mockResolvedValue(null) },
     // No branch bound: the ledger replay reads every branch of the tenant as it is.
     $queryRaw: vi.fn(async () => [{ branchId: null }]),
+    // A void also releases the sale's prescription fills (none in this bill).
+    $executeRaw: vi.fn(async () => 0),
     pharmacyTender: {
       findMany: vi.fn(async ({ where }: { where: { type?: unknown } }) =>
         tenders.filter((tender) =>

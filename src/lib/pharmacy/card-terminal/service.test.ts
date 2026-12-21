@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { BranchOperationDeniedError } from '../regulatory';
+import { PharmacyRxReferenceError } from '../rx-prescription-reference';
 import { PharmacySettlementError } from '../settlement';
 import {
   beginCardTerminalCharge,
@@ -295,6 +297,42 @@ describe('DEV-743 card terminal around one durable attempt (mocked end to end)',
       reviewReason: 'Approved charge could not be recorded: OVER_TENDER',
     });
     expect(store.tenders).toEqual([]);
+  });
+
+  it.each(['PRESCRIPTION_REQUIRED', 'CONTROLLED_LINE_UNCHECKED'] as const)(
+    'routes the approved charge to review when the bill has %s',
+    async (reason) => {
+      const { deps, terminal } = setup({
+        beforeSettle: () => {
+          throw new PharmacyRxReferenceError(reason);
+        },
+      });
+      terminal.scriptCharge(approved);
+      await expect(chargeCardTerminal(deps, scope, input)).resolves.toMatchObject({
+        status: 'MANUAL_REVIEW',
+        providerRef: approved.providerRef,
+        reviewReason: `Approved charge could not be recorded: ${reason}`,
+      });
+    }
+  );
+
+  it('settles the same approval once a pharmacist is present again', async () => {
+    let present = false;
+    const { deps, terminal } = setup({
+      beforeSettle: () => {
+        if (!present) throw new BranchOperationDeniedError('PHARMACIST_NOT_PRESENT');
+      },
+    });
+    terminal.scriptCharge(approved);
+    await expect(chargeCardTerminal(deps, scope, input)).resolves.toMatchObject({
+      status: 'APPROVED',
+    });
+    present = true;
+    await expect(recoverCardTerminalAttempt(deps, scope, input.attemptKey)).resolves.toMatchObject({
+      status: 'SETTLED',
+    });
+    expect(terminal.charges).toHaveLength(1);
+    expect(terminal.queries).toHaveLength(0);
   });
 
   it('keeps an approval after a transient settlement failure and settles it on recovery', async () => {

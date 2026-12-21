@@ -14,8 +14,10 @@ import { AIUnavailableError, createAIModel } from './provider';
 import {
   CIRCUIT_LONG_OPEN_MS,
   CIRCUIT_OPEN_MS,
+  RESERVED_OUTPUT_TOKENS,
   __setRouterDependenciesForTests,
   candidateChain,
+  estimateCallTokens,
   karachiMonthBounds,
   readRoutedAvailability,
   resolveRoutingSettings,
@@ -146,6 +148,8 @@ function setup(
     stored?: StoredAISettings | null;
     keys?: Partial<Record<'anthropic' | 'openai', string | null>>;
     spendFails?: boolean;
+    /** The saved-settings read throws (database down, permission error). */
+    settingsFail?: boolean;
     deepStrategy?: boolean | 'fails';
     /** Use the router's real (timer-based) sleep, for fake-timer tests. */
     realSleep?: boolean;
@@ -165,7 +169,10 @@ function setup(
   const clock = { now: new Date('2026-11-02T12:00:00Z') };
   const deps: Partial<RouterDependencies> = {
     now: () => clock.now,
-    storedSettings: async () => options.stored ?? null,
+    storedSettings: async () => {
+      if (options.settingsFail) throw new Error('settings db down');
+      return options.stored ?? null;
+    },
     spend: async (provider) => {
       if (options.spendFails) throw new Error('db down');
       return options.spend?.[provider] ?? 0;
@@ -236,6 +243,7 @@ function setup(
     behaviours,
     timers,
     fireTimer,
+    deps,
   };
 }
 
@@ -249,6 +257,8 @@ const stored = (overrides: Partial<StoredAISettings>): StoredAISettings => ({
   updatedBy: 'operator-1',
   ...overrides,
 });
+
+const BEDROCK_FIRST: Provider[] = ['bedrock', 'anthropic', 'openai'];
 
 const generate = (
   env: Record<string, string | undefined> = ENV,
@@ -343,8 +353,8 @@ describe('routing policy', () => {
   it.each([
     ['Auto', {}, ['anthropic', 'openai', 'bedrock']],
     ['Auto', { AI_PROVIDER: 'openai' }, ['openai', 'anthropic', 'bedrock']],
-    ['ForceBedrock', { AI_PROVIDER: 'openai' }, ['bedrock', 'anthropic', 'openai']],
-    ['ForceOpenAI', {}, ['openai', 'anthropic', 'bedrock']],
+    ['ForceBedrock', { AI_PROVIDER: 'openai' }, ['bedrock']],
+    ['ForceOpenAI', {}, ['openai']],
     ['Disabled', {}, []],
   ] as const)('mode %s with %j tries %j', (mode, env, expected) => {
     expect(candidateChain(resolveRoutingSettings(stored({ mode }), env), env)).toEqual(expected);
@@ -373,6 +383,47 @@ describe('routing policy', () => {
 });
 
 describe('fallback chain', () => {
+  it('caps the provider call at the output tokens it reserved when the caller sets none', async () => {
+    const { log } = setup();
+    await generate();
+    expect(log[0].options.maxOutputTokens).toBe(RESERVED_OUTPUT_TOKENS);
+
+    const own = setup();
+    await generateText({
+      model: createAIModel(ENV, { feature: 'ask-fathom', organizationId: 'org-1' }).model,
+      prompt: 'hello',
+      maxOutputTokens: 300,
+      maxRetries: 0,
+    });
+    expect(own.log[0].options.maxOutputTokens).toBe(300);
+  });
+
+  it('releases the reservation when model setup fails before sending a request', async () => {
+    const { deps, calls } = setup();
+    const release = vi.fn(async () => undefined);
+    __setRouterDependenciesForTests({
+      ...deps,
+      reserve: async () => ({ reserved: true, id: 'hold-1', spentUsd: 0, estimateUsd: 1 }),
+      release,
+      model: () => {
+        throw new Error('bad model configuration');
+      },
+    });
+    await expect(generate()).rejects.toThrow('bad model configuration');
+    expect(release).toHaveBeenCalledExactlyOnceWith('hold-1');
+    expect(calls).toEqual([]);
+  });
+
+  it('reserves input at no fewer tokens than the prompt has UTF-8 bytes', () => {
+    // Byte-level tokenizers never produce more tokens than bytes, whatever the script.
+    const text = 'دواؤں کی فہرست 薬のリスト';
+    const estimate = estimateCallTokens({
+      prompt: [{ role: 'user', content: [{ type: 'text', text }] }],
+    });
+    expect(estimate.inputTokens).toBeGreaterThanOrEqual(new TextEncoder().encode(text).length);
+    expect(estimate.outputTokens).toBe(RESERVED_OUTPUT_TOKENS);
+  });
+
   it('answers from the first provider and records its priced usage', async () => {
     const { calls, recorded, alerts } = setup();
     const result = await generate();
@@ -574,6 +625,67 @@ describe('fallback chain', () => {
     const { calls } = setup({ spendFails: true });
     await expect(generate()).rejects.toThrow();
     expect(calls).toEqual([]);
+  });
+
+  it('refuses paid calls when the saved settings cannot be read (N1.2)', async () => {
+    quiet();
+    const { calls } = setup({ settingsFail: true });
+    await expect(generate()).rejects.toMatchObject({
+      name: 'AIUnavailableError',
+      reason: 'SETTINGS_UNAVAILABLE',
+    });
+    let streamError: unknown;
+    await streamText({
+      model: createAIModel(ENV, { feature: 'ask-fathom', organizationId: 'org-1' }).model,
+      prompt: 'hello',
+      maxRetries: 0,
+      onError: ({ error }) => {
+        streamError = error;
+      },
+    }).consumeStream();
+    expect(streamError).toMatchObject({ reason: 'SETTINGS_UNAVAILABLE' });
+    expect(calls).toEqual([]);
+    await expect(readRoutedAvailability(ENV)).resolves.toEqual({
+      available: false,
+      reason: 'SETTINGS_UNAVAILABLE',
+    });
+  });
+
+  it('never lifts a saved restriction when a later settings read fails', async () => {
+    quiet();
+    // A read failure after the cache expires cannot lift a saved Disabled switch.
+    let fail = false;
+    const disabled = setup({ stored: stored({ mode: 'Disabled' }) });
+    __setRouterDependenciesForTests({
+      ...disabled.deps,
+      storedSettings: async () => {
+        if (fail) throw new Error('settings db down');
+        return stored({ mode: 'Disabled' });
+      },
+    });
+    await expect(generate()).rejects.toMatchObject({ reason: 'DISABLED' });
+    fail = true;
+    disabled.advance(31_000);
+    await expect(generate()).rejects.toMatchObject({ reason: 'DISABLED' });
+    expect(disabled.calls).toEqual([]);
+  });
+
+  it('reads the settings again once the failure backoff expires', async () => {
+    quiet();
+    let fail = true;
+    const env = setup();
+    __setRouterDependenciesForTests({
+      ...env.deps,
+      storedSettings: async () => {
+        if (fail) throw new Error('settings db down');
+        return null;
+      },
+    });
+    await expect(generate()).rejects.toMatchObject({ reason: 'SETTINGS_UNAVAILABLE' });
+    fail = false;
+    await expect(generate()).rejects.toMatchObject({ reason: 'SETTINGS_UNAVAILABLE' });
+    env.advance(3_001);
+    await expect(generate()).resolves.toMatchObject({ text: 'answer from anthropic' });
   });
 
   it('is unavailable (PROVIDERS_FAILED) when every attempt fails', async () => {
@@ -800,7 +912,8 @@ describe('workloads', () => {
 
     const forcedElsewhere = setup({ stored: stored({ mode: 'ForceOpenAI' }) });
     await generate(ENV, 'weekly-owner-summary');
-    expect(models(forcedElsewhere.calls)).toEqual(['anthropic:claude-opus-5-5']);
+    // A forced provider is exclusive for every workload, the pinned one included.
+    expect(providers(forcedElsewhere.calls)).toEqual(['openai']);
 
     const disabled = setup({ stored: stored({ mode: 'Disabled' }) });
     await expect(generate(ENV, 'weekly-owner-summary')).rejects.toMatchObject({
@@ -1010,7 +1123,7 @@ describe('streaming failover before the first output', () => {
   it('fails over when Bedrock answers 200 and then throttles before any output', async () => {
     quiet();
     const { calls, log, sleeps, recorded } = setup({
-      stored: stored({ mode: 'ForceBedrock' }),
+      stored: stored({ providerOrder: BEDROCK_FIRST }),
       behaviours: { bedrock: { parts: bedrockException('throttlingException') } },
     });
     await expect(routedStreamText().text).resolves.toBe('streamed from anthropic');
@@ -1026,7 +1139,7 @@ describe('streaming failover before the first output', () => {
     async (exception) => {
       quiet();
       const { calls } = setup({
-        stored: stored({ mode: 'ForceBedrock' }),
+        stored: stored({ providerOrder: BEDROCK_FIRST }),
         behaviours: { bedrock: { parts: bedrockException(exception) } },
       });
       await expect(routedStreamText().text).resolves.toBe('streamed from anthropic');
@@ -1140,11 +1253,16 @@ describe('per-attempt first-output timeout', () => {
     quiet();
     const turn = createTurnBudget();
     const harness = setup({ manualTimers: true, behaviours: { anthropic: { stall: true } } });
-    const pending = generate(ENV, 'ask-fathom', { turn });
+    // Streaming keeps the 20 s first-output timer; a generate call has none.
+    const pending = streamText({
+      model: createAIModel(ENV, { feature: 'ask-fathom', organizationId: 'org-1', turn }).model,
+      prompt: 'hello',
+      maxRetries: 0,
+    }).text;
     await harness.fireTimer();
     // A timeout is transient: one retry, which stalls too, then failover.
     await harness.fireTimer();
-    await expect(pending).resolves.toMatchObject({ text: 'answer from openai' });
+    await expect(pending).resolves.toBe('streamed from openai');
     expect(providers(harness.calls)).toEqual(['anthropic', 'anthropic', 'openai']);
     expect(harness.timers[0].ms).toBe(20_000);
     expect(harness.timers.every((timer) => timer.cancelled)).toBe(true);
@@ -1174,10 +1292,14 @@ describe('per-attempt first-output timeout', () => {
     const harness = setup({ manualTimers: true, behaviours: { anthropic: { stall: true } } });
     // Two attempts (first try and retry) per call: three calls make six counted failures.
     for (let index = 0; index < 3; index++) {
-      const pending = generate();
+      const pending = streamText({
+        model: createAIModel(ENV, { feature: 'ask-fathom', organizationId: 'org-1' }).model,
+        prompt: 'hello',
+        maxRetries: 0,
+      }).text;
       await harness.fireTimer();
       if (index < 2) await harness.fireTimer();
-      await expect(pending).resolves.toMatchObject({ text: 'answer from openai' });
+      await expect(pending).resolves.toBe('streamed from openai');
     }
     harness.calls.length = 0;
     await expect(generate()).resolves.toMatchObject({ text: 'answer from openai' });
@@ -1245,11 +1367,18 @@ describe('prompts with images and Bedrock', () => {
     });
   });
 
-  it('skips a forced Bedrock for an image prompt and uses the next provider', async () => {
+  it('skips a first-in-order Bedrock for an image prompt and uses the next provider', async () => {
     quiet();
-    const { calls } = setup({ stored: stored({ mode: 'ForceBedrock' }) });
+    const { calls } = setup({ stored: stored({ providerOrder: BEDROCK_FIRST }) });
     await expect(imagePrompt()).resolves.toMatchObject({ text: 'answer from anthropic' });
     expect(providers(calls)).toEqual(['anthropic']);
+  });
+
+  it('fails a forced Bedrock for an image prompt instead of using another provider', async () => {
+    quiet();
+    const { calls } = setup({ stored: stored({ mode: 'ForceBedrock' }) });
+    await expect(imagePrompt()).rejects.toMatchObject({ name: 'AIUnavailableError' });
+    expect(calls).toEqual([]);
   });
 
   it('still sends text prompts to Bedrock', async () => {

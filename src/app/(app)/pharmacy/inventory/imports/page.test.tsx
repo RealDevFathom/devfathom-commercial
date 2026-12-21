@@ -55,7 +55,9 @@ describe('import reference reconciliation copy', () => {
     expect(within(table).getByRole('cell', { name: '2.00' })).toBeVisible();
     expect(within(table).getByRole('cell', { name: 'Unknown' })).toBeVisible();
     expect(within(table).getByText('Source row: 7')).toBeVisible();
-    expect(within(table).getByText('Row ID: row-1')).toBeVisible();
+    expect(within(table).queryByText(/Row ID|Import batch|Source:/)).not.toBeInTheDocument();
+    expect(table).not.toHaveTextContent('row-1');
+    expect(table).not.toHaveTextContent('batch-1');
     expect(screen.queryByText(/awaiting verification/i)).not.toBeInTheDocument();
     expect(
       screen.queryByRole('columnheader', { name: 'Verification status' })

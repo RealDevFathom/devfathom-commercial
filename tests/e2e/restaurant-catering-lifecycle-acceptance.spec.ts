@@ -389,7 +389,10 @@ async function createOrder(
     dialog.getByRole('combobox', { name: 'Order branch', exact: true }),
     fixture.branchId
   );
-  await dialog.getByLabel('Customer').selectOption(fixture.customer.id);
+  await chooseSelectField(
+    dialog.getByRole('combobox', { name: 'Customer', exact: true }),
+    fixture.customer.id
+  );
   await dialog.getByLabel('Event name').fill(input.eventName);
   await dialog.getByLabel('Event date').fill(input.eventDate);
   await dialog.getByLabel('Headcount').fill(input.headcount);
@@ -412,7 +415,10 @@ async function createOrder(
 }
 
 async function addRecipeLine(page: Page, description: string, portions: string, unitPrice: string) {
-  await page.getByLabel('Recipe', { exact: true }).selectOption(acceptance.recipe.id);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Recipe', exact: true }),
+    acceptance.recipe.id
+  );
   await page.getByLabel('Description').fill(description);
   await page.getByLabel('Portions').fill(portions);
   await page.getByLabel('Unit price').fill(unitPrice);
@@ -433,8 +439,14 @@ async function moveTo(page: Page, eventName: string, status: string) {
     const date = dates.rows[0]!.date;
     await page.getByLabel('Booking start with UTC offset').fill(`${date}T12:00:00+00:00`);
     await page.getByLabel('Booking end with UTC offset').fill(`${date}T14:00:00+00:00`);
-    await page.getByLabel('Fulfillment').selectOption('PICKUP');
-    await page.getByLabel('Stock location').selectOption(stockLocationId);
+    await chooseSelectField(
+      page.getByRole('combobox', { name: 'Fulfillment', exact: true }),
+      'PICKUP'
+    );
+    await chooseSelectField(
+      page.getByRole('combobox', { name: 'Stock location', exact: true }),
+      stockLocationId
+    );
     await waitForMutation(page, 'restaurantCatering.setBooking', () =>
       page.getByRole('button', { name: 'Save booking', exact: true }).click()
     );
@@ -755,8 +767,14 @@ test('cancelling a delivered order retains consumption until explicit unused ret
   expect(originals.rows).toHaveLength(2);
   const disposition = page.getByRole('form', { name: 'Record physical disposition' });
   for (const movement of originals.rows) {
-    await disposition.getByLabel('Original consumption').selectOption(movement.id);
-    await disposition.getByRole('combobox', { name: /^Disposition/ }).selectOption('UNUSED_RETURN');
+    await chooseSelectField(
+      disposition.getByRole('combobox', { name: 'Original consumption', exact: true }),
+      movement.id
+    );
+    await chooseSelectField(
+      disposition.getByRole('combobox', { name: /^Disposition/ }),
+      'UNUSED_RETURN'
+    );
     await disposition.getByLabel('Canonical quantity').fill(movement.quantity);
     await disposition
       .getByLabel('Disposition reason')

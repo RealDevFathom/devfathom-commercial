@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('./patient-prescriptions', () => ({ auditPatientRead: vi.fn() }));
-vi.mock('./consent-writer', () => ({ writePatientConsent: vi.fn() }));
+// The real channel-agnostic reader runs against the fake rows; only the writer is mocked.
+vi.mock('./consent-writer', async (actual) => ({
+  ...(await actual<typeof import('./consent-writer')>()),
+  writePatientConsent: vi.fn(),
+}));
 vi.mock('./customer-loyalty', () => ({ linkCustomerToSale: vi.fn() }));
 
 import { writePatientConsent } from './consent-writer';
@@ -27,7 +31,15 @@ function fakeDb(
         .fn()
         .mockResolvedValue({ id: 'patient_new', displayName: 'Ayesha', phone: '03001234567' }),
     },
-    patientConsent: { findFirst: vi.fn().mockResolvedValue(overrides.consent ?? null) },
+    patientConsent: {
+      findMany: vi
+        .fn()
+        .mockResolvedValue(
+          overrides.consent
+            ? [{ ...overrides.consent, recordedAt: new Date('2025-12-01T00:00:00.000Z') }]
+            : []
+        ),
+    },
     pharmacyFamilyAccount: {
       findFirst: vi.fn().mockResolvedValue(overrides.existingAccount ?? null),
       create: vi.fn().mockResolvedValue({ id: 'family_new' }),

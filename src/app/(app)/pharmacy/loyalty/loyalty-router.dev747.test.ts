@@ -34,8 +34,9 @@ vi.mock('@/lib/pharmacy/loyalty-card', () => ({
   readActiveLoyaltyCard: vi.fn(),
 }));
 vi.mock('@/lib/pharmacy/loyalty-wallet-pass', () => ({
-  issuePharmacyWalletTestPasses: mocks.wallet,
+  issuePharmacyWalletCardPreview: mocks.wallet,
 }));
+import { reachFakes } from '../../../../../tests/helpers/branch-reach-fakes';
 import type { TRPCContext } from '@/server/trpc';
 import { PharmacyLoyaltyError } from '@/lib/pharmacy/customer-loyalty';
 import { pharmacyLoyaltyRouter } from './loyalty-router';
@@ -46,6 +47,10 @@ const PASSES = { mode: 'TEST', balancePoints: 900, pointValueMinor: 100 };
 
 function caller(role = 'ADMIN') {
   const db = {
+    ...reachFakes(role === 'ADMIN' ? 'owner' : 'staff', {
+      branches: ['branch-a'],
+      assigned: ['branch-a'],
+    }),
     $transaction: async (run: (tx: unknown) => unknown) => {
       mocks.inTransaction.current = true;
       try {

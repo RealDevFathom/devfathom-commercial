@@ -263,10 +263,16 @@ export async function loadSignalFacts(
     observedAt: row.observedAt,
   }));
 
+  const organization = await db.organization.findUnique({
+    where: { id: scope.organizationId },
+    select: { timezone: true },
+  });
+
   return {
     organizationId: scope.organizationId,
     branchId: scope.branchId,
     at,
+    timeZone: organization?.timezone ?? null,
     sourceObservedAt: observed._max.occurredAt ?? at,
     lots: lots.map((row) => ({
       ...row,

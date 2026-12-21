@@ -1,5 +1,6 @@
 /** @vitest-environment node */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { __setRouterDependenciesForTests } from '@/lib/ai/router';
 import { tool, type ToolSet } from 'ai';
 import { MockLanguageModelV3, convertArrayToReadableStream } from 'ai/test';
 import type { LanguageModelV3StreamPart } from '@ai-sdk/provider';
@@ -122,6 +123,8 @@ async function streamedText(response: Response) {
 }
 
 beforeEach(async () => {
+  // No platform Force: the legacy provider's availability reads the shared policy.
+  __setRouterDependenciesForTests({ storedSettings: async () => null });
   vi.stubEnv('AI_PROVIDER', 'google');
   vi.stubEnv('AI_MODEL', 'inert-model');
   vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', 'inert-test-key');
@@ -140,6 +143,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  __setRouterDependenciesForTests(null);
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });

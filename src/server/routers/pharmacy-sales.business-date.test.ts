@@ -46,6 +46,7 @@ import {
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
+import { withReachUser } from '../../../tests/helpers/sales-reach';
 
 const app = router({ pharmacySales: pharmacySalesRouter });
 // The QA run: 2026-11-03 00:40 PKT, which is still 2026-11-02 in UTC.
@@ -59,7 +60,7 @@ function fixture(options: { recordedResult?: object } = {}) {
   let commandType = '';
   let payloadHash = '';
   const db = {
-    user: {
+    user: withReachUser({
       findUnique: vi.fn().mockResolvedValue({
         status: 'ACTIVE',
         organizationId: 'org-1',
@@ -71,7 +72,7 @@ function fixture(options: { recordedResult?: object } = {}) {
         },
         permissionOverrides: [],
       }),
-    },
+    }),
     organization: {
       findUnique: vi.fn().mockResolvedValue({ timezone: 'Asia/Karachi', status: 'ACTIVE' }),
     },

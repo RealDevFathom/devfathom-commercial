@@ -1,4 +1,5 @@
 'use client';
+import { usePlaybackBranches, WatchRecording } from '@/components/camera/watch-recording';
 import { ReceiptPaperPreview } from '../receipt-paper-preview';
 import { receiptTierLines } from '@/lib/pharmacy/counter-receipt';
 
@@ -9,6 +10,7 @@ import type { CounterEvidenceView } from '@/lib/pharmacy/counter-evidence';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
+import { tenderTypeLabel } from '@/lib/pharmacy/finance-labels';
 import { StatusPill } from '@/components/ui/status-pill';
 import {
   buildCounterBrowserReceipt,
@@ -263,6 +265,10 @@ export function CounterReceiptView({
   onSettlementPresented,
   onSendWhatsApp,
 }: CounterReceiptViewProps) {
+  const playback = usePlaybackBranches(
+    'sale',
+    !!branchId && state === 'ready' && !!receipt?.completedAt
+  );
   const [labelError, setLabelError] = useState<{ saleId: string; message: string } | null>(null);
   const receiptRegion = useRef<HTMLElement>(null);
   const presentedReceipts = useRef(new Set<string>());
@@ -609,38 +615,42 @@ export function CounterReceiptView({
                     {allocation}
                   </p>
                 ))}
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="h-auto min-h-11 max-w-full whitespace-normal py-2"
-                  disabled={printing || document === null || labelUnavailable !== null}
-                  aria-describedby={`rx-label-${line.saleLineId}`}
-                  onClick={async () => {
-                    setLabelError(null);
-                    try {
-                      await printCounterBrowserReceipt(
-                        receipt,
-                        locale,
-                        'LABEL_50x30',
-                        reprint,
-                        undefined,
-                        lineSources
-                      );
-                    } catch (error) {
-                      setLabelError({
-                        saleId: receipt.saleId,
-                        message:
-                          error instanceof Error ? error.message : 'Rx label printing failed.',
-                      });
-                    }
-                  }}
-                >
-                  Print Rx labels · 50 × 30 mm
-                </Button>
-                <p id={`rx-label-${line.saleLineId}`} className="text-text-muted">
-                  {labelUnavailable ??
-                    'English / Urdu · 50 × 30 mm, 100% scale, no browser headers or footers.'}
-                </p>
+                {lineSources.length > 0 ? (
+                  <>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="h-auto min-h-11 max-w-full whitespace-normal py-2"
+                      disabled={printing || document === null || labelUnavailable !== null}
+                      aria-describedby={`rx-label-${line.saleLineId}`}
+                      onClick={async () => {
+                        setLabelError(null);
+                        try {
+                          await printCounterBrowserReceipt(
+                            receipt,
+                            locale,
+                            'LABEL_50x30',
+                            reprint,
+                            undefined,
+                            lineSources
+                          );
+                        } catch (error) {
+                          setLabelError({
+                            saleId: receipt.saleId,
+                            message:
+                              error instanceof Error ? error.message : 'Rx label printing failed.',
+                          });
+                        }
+                      }}
+                    >
+                      Print Rx labels · 50 × 30 mm
+                    </Button>
+                    <p id={`rx-label-${line.saleLineId}`} className="text-text-muted">
+                      {labelUnavailable ??
+                        'English / Urdu · 50 × 30 mm, 100% scale, no browser headers or footers.'}
+                    </p>
+                  </>
+                ) : null}
               </li>
             );
           })}
@@ -676,7 +686,11 @@ export function CounterReceiptView({
             <p className="text-text-muted">{strings.tenders}</p>
             {receipt.tenders.map((tender) => (
               <div key={tender.tenderId} className="flex justify-between gap-3">
-                <span className="text-text-strong">{tender.type}</span>
+                <span className="text-text-strong">
+                  {Object.hasOwn(strings.tenderName, tender.type)
+                    ? strings.tenderName[tender.type]
+                    : tenderTypeLabel(tender.type)}
+                </span>
                 <span className="tabular-nums text-text-strong">
                   {formatMinor(tender.amountMinor, locale)}
                 </span>
@@ -694,7 +708,7 @@ export function CounterReceiptView({
       {document ? (
         <details className="rounded-md border border-border-subtle p-3">
           <summary className="cursor-pointer text-sm font-semibold text-text-strong">
-            Shared browser receipt preview (not queued)
+            Preview of the printed receipt
           </summary>
           {designedPaper ? (
             <ReceiptPaperPreview
@@ -709,6 +723,9 @@ export function CounterReceiptView({
           )}
         </details>
       ) : null}
+      {settled && branchId && playback.includes(branchId) && (
+        <WatchRecording source="sale" id={receipt.saleId} key={receipt.saleId} />
+      )}
       {evidenceError || (evidence && evidence.length > 0) ? (
         <CounterReceiptEvidence
           evidence={evidenceError ? [] : (evidence ?? [])}

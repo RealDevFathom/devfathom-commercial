@@ -10,7 +10,10 @@ vi.mock('./loyalty-program', async () => ({
   ...(await vi.importActual<typeof import('./loyalty-program')>('./loyalty-program')),
   hasLoyaltyEarningConsent: consent.granted,
 }));
-vi.mock('./consent-writer', () => ({ lockCustomerConsent: consent.lock }));
+vi.mock('./consent-writer', async (actual) => ({
+  ...(await actual<typeof import('./consent-writer')>()),
+  lockCustomerConsent: consent.lock,
+}));
 
 import { PharmacyLoyaltyError } from './customer-loyalty';
 import {
@@ -174,7 +177,7 @@ describe('DEV-748 issuing and replacing a card', () => {
 });
 
 type ScannedCard = ReturnType<typeof customerCard>;
-type Consent = { granted: boolean; revokedAt: Date | null };
+type Consent = { granted: boolean; revokedAt: Date | null; recordedAt: Date };
 type RawQuery = { sql: string; values: unknown[] };
 
 function scanDb(card: ScannedCard | null) {
@@ -183,9 +186,11 @@ function scanDb(card: ScannedCard | null) {
       findFirst: vi.fn<(args: unknown) => Promise<ScannedCard | null>>().mockResolvedValue(card),
     },
     patientConsent: {
-      findFirst: vi
-        .fn<(args: unknown) => Promise<Consent | null>>()
-        .mockResolvedValue({ granted: true, revokedAt: null }),
+      findMany: vi
+        .fn<(args: unknown) => Promise<Consent[]>>()
+        .mockResolvedValue([
+          { granted: true, revokedAt: null, recordedAt: new Date('2026-01-01T00:00:00.000Z') },
+        ]),
     },
     // The sale lock returns its row; the card re-read under lock finds the card still working.
     $queryRaw: vi.fn(async (query: RawQuery) =>
@@ -238,7 +243,7 @@ describe('DEV-748 scanning a card at the counter', () => {
         where: { organizationId: 'org-a', codeHash: hashLoyaltyCardCode(CODE), revokedAt: null },
       })
     );
-    expect(db.patientConsent.findFirst).toHaveBeenCalledWith(
+    expect(db.patientConsent.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ patientId: 'patient-a', purpose: 'LOYALTY' }),
       })
@@ -304,7 +309,9 @@ describe('DEV-748 scanning a card at the counter', () => {
 
   it('still requires current loyalty consent for the card holder', async () => {
     const db = scanDb(customerCard());
-    db.patientConsent.findFirst.mockResolvedValue({ granted: true, revokedAt: new Date() });
+    db.patientConsent.findMany.mockResolvedValue([
+      { granted: true, revokedAt: new Date(), recordedAt: new Date('2026-01-01T00:00:00.000Z') },
+    ]);
     await expect(
       linkLoyaltyCardToSale(db as never, scope, { saleId: 'sale-a', code: CODE })
     ).rejects.toEqual(new PharmacyLoyaltyError('LOYALTY_CONSENT_REQUIRED'));

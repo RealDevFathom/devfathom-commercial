@@ -1,3 +1,4 @@
+import { OWN_APPROVAL_INPUT, type OwnApprovalKind } from '@/lib/approval-secret-input';
 import Link from 'next/link';
 import { Input } from '@/components/ui/input';
 import { SectionCard } from '@/components/ui/section-card';
@@ -13,17 +14,21 @@ import { workspaceTimezone } from '@/lib/timezone';
 import { MarketingActionForm } from './action-form';
 
 export function BasketPanel({
+  approvalKind,
   branchId,
   history,
   unavailable,
   timeZone,
 }: {
+  approvalKind: OwnApprovalKind;
   branchId: string;
   history: Awaited<ReturnType<typeof listBasketInsights>> | null;
   unavailable: boolean;
   /** Workspace zone: periods and schedules are entered as local days and times. */
   timeZone?: string;
 }) {
+  const approval = OWN_APPROVAL_INPUT[approvalKind];
+  const secret = approvalKind === 'CODE' ? approval.secret : 'PIN';
   const zone = workspaceTimezone(timeZone);
   const zoneLabel = timeZoneLabel(zone);
   const recent = recentCompletedDays(zone, 7);
@@ -33,7 +38,7 @@ export function BasketPanel({
         <p className="text-sm text-text-body">
           Find OTC and front-shop pairs in completed receipts. Rx, restricted and controlled
           products are excluded. Evidence describes co-purchases; it does not establish sales
-          uplift. Owner approval with your own PIN creates a generic campaign draft for further
+          uplift. Owner approval with your own {secret} creates a generic campaign draft for further
           review.
         </p>
         {unavailable && (
@@ -205,6 +210,7 @@ export function BasketPanel({
                       <MarketingActionForm
                         branchId={branchId}
                         operation="basket-review"
+                        approvalKind={approvalKind}
                         label="Approve bundle and create draft"
                         disabled={unavailable}
                         timeZone={zone}
@@ -222,14 +228,15 @@ export function BasketPanel({
                           />
                         </label>
                         <label className="block text-sm">
-                          Your owner PIN
+                          Your owner {secret}
                           <Input
                             name="pin"
                             type="password"
                             inputMode="numeric"
-                            pattern="[0-9]{4,8}"
-                            minLength={4}
-                            maxLength={8}
+                            pattern={approval.pattern}
+                            minLength={approvalKind === 'CODE' ? 6 : 4}
+                            maxLength={approval.maxLength}
+                            title={approval.description}
                             autoComplete="off"
                             required
                             className="mt-1 min-h-11"

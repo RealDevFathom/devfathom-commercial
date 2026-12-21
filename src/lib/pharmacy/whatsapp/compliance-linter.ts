@@ -14,8 +14,9 @@
  */
 
 import { normalizeNameText } from '../medicine-names';
+import prohibitedDrugs from './prohibited-drugs.json';
 
-export const WHATSAPP_LINTER_VERSION = 'wa-compliance-lint-v1';
+export const WHATSAPP_LINTER_VERSION = 'wa-compliance-lint-v2';
 
 export type WhatsAppMessagePurpose = 'UTILITY' | 'MARKETING';
 export type WhatsAppLintOutcome = 'BLOCK' | 'WARN' | 'PASS';
@@ -69,7 +70,7 @@ export const DEFAULT_WHATSAPP_LINT_OPTIONS: Required<WhatsAppLintOptions> = {
  * Static drug, salt and medicine-category terms (English, Roman Urdu, Urdu script). The
  * tenant catalogue adds its own brands, aliases and ingredients on top of these.
  */
-export const STATIC_MEDICINE_TERMS: readonly string[] = [
+const baseMedicineTerms = [
   // Generic medicine words and categories
   'medicine',
   'medicines',
@@ -146,6 +147,25 @@ export const STATIC_MEDICINE_TERMS: readonly string[] = [
   'انسولین',
 ];
 
+// #474: keep the archived aliases and generic terms available even with an
+// empty tenant catalogue. Use exact and disguised forms for the extra terms:
+// fuzzy expansion of short brand aliases can block unrelated words like “lyrical”.
+const additionalTerms = [
+  ...prohibitedDrugs.names,
+  'rx',
+  'prescription',
+  'nuskha',
+  'tablets',
+  'pills',
+  'syrup',
+  'نسخہ',
+  'ask your doctor',
+  'ڈاکٹر سے پوچھیں',
+];
+export const STATIC_MEDICINE_TERMS: readonly string[] = [
+  ...new Set([...baseMedicineTerms, ...additionalTerms]),
+];
+
 const PROMOTIONAL_TERMS: readonly string[] = [
   'offer',
   'offers',
@@ -217,6 +237,38 @@ function foldedText(value: string): string {
 
 /** Repeated letters collapsed ("panaadool" → "panadol"). */
 const collapse = (value: string) => value.replace(/(.)\1+/gu, '$1');
+
+// Visual substitutions from the archived regression corpus. Confine this
+// folding to the copy guard, never catalogue search, identity or displayed text.
+const LOOKALIKES: Record<string, string> = {
+  ...LEET,
+  ı: 'i',
+  ł: 'l',
+  ᴀ: 'a',
+  Ꮯ: 'c',
+  а: 'a',
+  ο: 'o',
+  օ: 'o',
+  о: 'o',
+  '€': 'e',
+  '|': 'i',
+  ي: 'ی',
+  ى: 'ی',
+  ك: 'ک',
+  ه: 'ہ',
+  ة: 'ہ',
+};
+
+function copyWords(value: string): string[] {
+  const folded = value
+    .normalize('NFKD')
+    .replace(/[\p{M}\p{Cf}\u0640]/gu, '')
+    .replace(/℞/gu, ' rx ')
+    .replace(/[٠-٩۰-۹]/g, (digit) => String(digit.charCodeAt(0) % 16))
+    .replace(/[\p{L}\d@$€|]/gu, (ch) => LOOKALIKES[ch] ?? ch.toLowerCase())
+    .replace(/l/g, 'i');
+  return folded.match(/[\p{L}\p{N}]+/gu) ?? [];
+}
 
 const URDU_CONSONANTS: Record<string, string> = {
   ب: 'b',
@@ -299,17 +351,33 @@ function withinDistance(a: string, b: string, max: number): boolean {
 
 type TermIndex = {
   phrases: Set<string>;
+  compact: Map<string, string>;
+  longest: number;
   /** Single-word Latin terms bucketed by every message length within their allowed edits. */
   fuzzy: Map<number, string[]>;
   /** Latin-term consonant skeletons for Urdu-script transliterations. */
   skeletons: Map<string, string>;
 };
 
+function addCompactTerm(index: TermIndex, raw: string, term: string) {
+  const key = collapse(copyWords(raw).join(''));
+  if (key.length < 3 && key !== 'rx') return;
+  index.compact.set(key, term);
+  index.longest = Math.max(index.longest, key.length);
+}
+
 function buildIndex(terms: Iterable<string>, options: Required<WhatsAppLintOptions>): TermIndex {
-  const index: TermIndex = { phrases: new Set(), fuzzy: new Map(), skeletons: new Map() };
+  const index: TermIndex = {
+    phrases: new Set(),
+    compact: new Map(),
+    longest: 0,
+    fuzzy: new Map(),
+    skeletons: new Map(),
+  };
   for (const raw of terms) {
     const term = normalizeNameText(raw);
     if ([...term].length < 3) continue;
+    addCompactTerm(index, raw, term);
     // Keep the literal name ("coq10") and its de-leeted form, as messages are checked both ways.
     for (const variant of new Set([term, foldedText(raw)])) {
       index.phrases.add(variant);
@@ -341,7 +409,7 @@ function findTerm(
   options: Required<WhatsAppLintOptions>
 ): TermMatch | null {
   const folded = foldedText(text);
-  if (!folded) return null;
+  if (!folded && !text.includes('℞')) return null;
   const literal = normalizeNameText(text);
   const haystacks = [...new Set([folded, collapse(folded), literal, collapse(literal)])].map(
     (value) => ` ${value} `
@@ -349,6 +417,21 @@ function findTerm(
   for (const phrase of index.phrases)
     if (haystacks.some((haystack) => haystack.includes(` ${phrase} `)))
       return { term: phrase, match: 'EXACT' };
+  // Join adjacent whole words only up to the longest indexed name. Preserve
+  // boundaries for short names and return the catalogue term, never raw copy.
+  const words = copyWords(text)
+    .map(collapse)
+    .filter((word, i, all) => word.length > 1 || word !== all[i - 1]);
+  for (let start = 0; start < words.length; start++) {
+    let key = '';
+    for (let end = start; end < words.length; end++) {
+      const word = words[end];
+      key += key.endsWith(word[0]) ? word.slice(1) : word;
+      if (key.length > index.longest) break;
+      const term = index.compact.get(key);
+      if (term) return { term, match: 'EXACT' };
+    }
+  }
   for (const word of folded.split(' ')) {
     if (isUrduScript(word)) {
       const skeleton = urduSkeleton(word);
@@ -382,16 +465,41 @@ const containsPhrase = (text: string, phrases: readonly string[]) => {
 const isPromotional = (text: string) =>
   /\d+\s*%\s*off/i.test(text) || containsPhrase(text, PROMOTIONAL_TERMS);
 
+// Long archived aliases also match deliberate prefixes and suffixes. The
+// ordinary adjective “lyrical” was explicitly reviewed in the archive. This
+// exception never overrides an actual tenant catalogue name.
+const lyrical = collapse(copyWords('lyrical').join(''));
+const affixTerms = prohibitedDrugs.names
+  .map((term) => ({ term, key: collapse(copyWords(term).join('')) }))
+  .filter(({ key }) => key.length >= 5);
+
+function findAffixedAlias(text: string): TermMatch | null {
+  for (const word of copyWords(text).map(collapse)) {
+    if (word === lyrical) continue;
+    const hit = affixTerms.find(({ key }) => word.includes(key));
+    if (hit) return { term: hit.term, match: 'EXACT' };
+  }
+  return null;
+}
+
 const STATIC_INDEX_CACHE = new Map<string, TermIndex>();
 
 function staticIndex(options: Required<WhatsAppLintOptions>): TermIndex {
   const key = JSON.stringify(options);
   let index = STATIC_INDEX_CACHE.get(key);
   if (!index) {
-    index = buildIndex(STATIC_MEDICINE_TERMS, options);
+    index = buildIndex(baseMedicineTerms, options);
+    for (const term of additionalTerms) addCompactTerm(index, term, term);
     STATIC_INDEX_CACHE.set(key, index);
   }
   return index;
+}
+
+// For read-only template selection, index a tenant's current names once per
+// request. Never share a catalogue index with another tenant or request.
+export function whatsappCatalogueMatcher(names: Iterable<string>) {
+  const index = buildIndex(names, DEFAULT_WHATSAPP_LINT_OPTIONS);
+  return (text: string) => findTerm(text, index, DEFAULT_WHATSAPP_LINT_OPTIONS) !== null;
 }
 
 /**
@@ -417,7 +525,9 @@ export function lintWhatsAppMessage(input: {
   for (const part of parts) {
     const where = part.source === 'VARIABLE' ? { index: part.index } : {};
     const catalogHit = findTerm(part.text, catalog, options);
-    const staticHit = catalogHit ? null : findTerm(part.text, statics, options);
+    const staticHit = catalogHit
+      ? null
+      : (findTerm(part.text, statics, options) ?? findAffixedAlias(part.text));
     if (catalogHit)
       reasons.push({
         code: 'CATALOG_MEDICINE_NAME',

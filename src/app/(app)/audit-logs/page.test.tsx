@@ -32,6 +32,13 @@ describe('audit drill-down destination', () => {
     listQuery.mockClear();
   });
 
+  it('exposes named category, operation, source and outcome filters', async () => {
+    render(await AuditLogPage({ searchParams: Promise.resolve({}) }));
+    for (const name of ['Category', 'Operation', 'Source', 'Outcome']) {
+      expect(screen.getByRole('combobox', { name })).toBeVisible();
+    }
+  });
+
   it('sends the URL staff identifier as the exact actor filter and allows clearing it', async () => {
     render(await AuditLogPage({ searchParams: Promise.resolve({ actorId: 'cashier_1' }) }));
     expect(listQuery).toHaveBeenLastCalledWith(
@@ -152,6 +159,21 @@ describe('audit drill-down destination', () => {
       expect(listQuery).not.toHaveBeenCalled();
     }
   );
+});
+
+it('tells a pharmacy member who is not the owner, in plain words, and does not redirect', async () => {
+  resolveActor.mockResolvedValue({
+    session: { user: { role: 'MANAGER' } },
+    organization: { vertical: 'PHARMACY' },
+  });
+  listQuery.mockClear();
+  render(await AuditLogPage({ searchParams: Promise.resolve({}) }));
+  expect(
+    screen.getByText(
+      'Only the owner can see the audit log. Ask your owner if you need something from it.'
+    )
+  ).toBeVisible();
+  expect(listQuery).not.toHaveBeenCalled();
 });
 
 it('includes an event at 00:30 Karachi throughout the selected day', async () => {

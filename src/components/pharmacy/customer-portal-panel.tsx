@@ -6,6 +6,13 @@ import { useState } from 'react';
 import type { inferRouterOutputs } from '@trpc/server';
 
 import { Button, buttonVariants } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
@@ -29,6 +36,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   REQUEST_NOT_FOUND: 'This request was already decided. Refresh the queue.',
   DAY_CLOSED: 'Open the business day before recording a payment.',
   BUSINESS_DATE_NOT_CURRENT: 'Payments use today’s business date only. Refresh and try again.',
+  REFERENCE_ALREADY_RECORDED:
+    'A khata payment with this transfer reference is already recorded. Reject this duplicate request.',
 };
 
 function money(minor: number, currency: string) {
@@ -56,6 +65,7 @@ export function CustomerPortalPanel() {
   const confirm = trpc.pharmacyOrdering.portalConfirmPayment.useMutation();
   const [customerId, setCustomerId] = useState('');
   const [link, setLink] = useState('');
+  const [rejecting, setRejecting] = useState<PortalRequest | null>(null);
   const [notice, setNotice] = useState<{ tone: 'success' | 'danger'; message: string } | null>(
     null
   );
@@ -246,22 +256,22 @@ export function CustomerPortalPanel() {
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {clinical && queue.canVerifyPrescriptions ? (
-                      <Button size="sm" disabled={busy} onClick={() => act(request, 'VERIFY')}>
+                      <Button size="touch" disabled={busy} onClick={() => act(request, 'VERIFY')}>
                         Verify
                       </Button>
                     ) : null}
                     {!clinical && queue.canConfirmPayments ? (
-                      <Button size="sm" disabled={busy} onClick={() => act(request, 'CONFIRM')}>
+                      <Button size="touch" disabled={busy} onClick={() => act(request, 'CONFIRM')}>
                         Confirm payment
                       </Button>
                     ) : null}
                     {(clinical && queue.canVerifyPrescriptions) ||
                     (!clinical && queue.canConfirmPayments) ? (
                       <Button
-                        size="sm"
+                        size="touch"
                         variant="destructive"
                         disabled={busy}
-                        onClick={() => act(request, 'REJECT')}
+                        onClick={() => setRejecting(request)}
                       >
                         Reject
                       </Button>
@@ -277,6 +287,39 @@ export function CustomerPortalPanel() {
           </ul>
         )}
       </div>
+      {rejecting ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setRejecting(null);
+          }}
+        >
+          <DialogContent className="sm:max-w-md">
+            <DialogTitle>Reject this request?</DialogTitle>
+            <DialogDescription>
+              {rejecting.customer.displayName} will be told the request was not accepted. This
+              cannot be undone.
+            </DialogDescription>
+            <DialogFooter>
+              <Button variant="outline" className="h-11" onClick={() => setRejecting(null)}>
+                Keep request
+              </Button>
+              <Button
+                variant="destructive"
+                className="h-11"
+                disabled={busy}
+                onClick={() => {
+                  const target = rejecting;
+                  setRejecting(null);
+                  void act(target, 'REJECT');
+                }}
+              >
+                Reject request
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      ) : null}
     </SectionCard>
   );
 }

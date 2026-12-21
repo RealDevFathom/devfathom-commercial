@@ -1,20 +1,15 @@
 'use client';
 
+import { csvCell } from '@/lib/csv';
 import { Button } from '@/components/ui/button';
 
 export type ReportCsvRow = { label: string; figure: string };
 
-function cell(value: string) {
-  // Neutralise spreadsheet formula triggers, then quote.
-  const safe = /^[=+@\t\r]/.test(value) ? `'${value}` : value;
-  return `"${safe.replaceAll('"', '""')}"`;
-}
-
 export function buildReportCsv(rows: ReportCsvRow[], context: Record<string, string>) {
   const lines = [
-    ...Object.entries(context).map(([key, value]) => `${cell(key)},${cell(value)}`),
-    `${cell('Metric')},${cell('Value')}`,
-    ...rows.map((row) => `${cell(row.label)},${cell(row.figure)}`),
+    ...Object.entries(context).map(([key, value]) => `${csvCell(key)},${csvCell(value)}`),
+    `${csvCell('Metric')},${csvCell('Value')}`,
+    ...rows.map((row) => `${csvCell(row.label)},${csvCell(row.figure)}`),
   ];
   return `${lines.join('\r\n')}\r\n`;
 }

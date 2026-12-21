@@ -7,7 +7,7 @@ import {
 } from '@/lib/pharmacy/counter-messages';
 import type { ComponentProps } from 'react';
 import { installFakePrintWindows } from '@/lib/testing/print-window';
-import { COUNTER_SETUP_GUIDANCE } from '@/lib/pharmacy/counter-setup';
+import { COUNTER_SETUP_GUIDANCE, PROFILE_WAITS_FOR_DEVFATHOM } from '@/lib/pharmacy/counter-setup';
 import {
   clearCounterReadinessOkay,
   counterReadinessOkayKey,
@@ -456,6 +456,17 @@ function openTheDrawer() {
   mocks.queries.drawerStatus = query({ openDrawer: { id: 'drawer-default' } });
 }
 
+function expectBillNavigation() {
+  expect(screen.getByRole('region', { name: 'Cart' })).toBeInTheDocument();
+  const total = screen.getByRole('complementary', { name: 'Bill total' });
+  expect(screen.getByRole('link', { name: 'Skip to bill total' })).toHaveAttribute(
+    'href',
+    `#${total.id}`
+  );
+  const phone = within(screen.getByLabelText('Phone payment'));
+  expect(phone.getByRole('button', { name: 'Bill' })).toBeEnabled();
+}
+
 function query(data?: unknown): Query {
   return {
     data,
@@ -499,6 +510,12 @@ const TENDER_LABELS: Record<string, string> = {
   EASYPAISA: 'Easypaisa',
   RAAST: 'Raast',
 };
+
+function startNextBillFromRail() {
+  fireEvent.click(
+    within(screen.getByLabelText('Bill total')).getByRole('button', { name: 'Start next bill' })
+  );
+}
 
 function tenderButton(type: string) {
   const methods = screen.getByRole('group', { name: 'Payment method', hidden: true });
@@ -727,7 +744,9 @@ describe('DEV-498 counter workspace', () => {
     fireEvent.change(screen.getByLabelText('Opening cash', { exact: true }), {
       target: { value: '0' },
     });
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open drawer' })));
+    await act(async () =>
+      fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }))
+    );
     const toast = screen
       .getByText('Cash drawer opened for this counter.')
       .closest('[role="status"]');
@@ -737,6 +756,13 @@ describe('DEV-498 counter workspace', () => {
     await act(async () => vi.advanceTimersByTime(5000));
     expect(screen.queryByText('Cash drawer opened for this counter.')).not.toBeInTheDocument();
     expect(within(document.querySelector('header')!).getByText('Drawer open')).toBeInTheDocument();
+    const bill = screen.getByRole('region', { name: 'Counter bill' });
+    expect(within(bill).getByRole('heading', { name: 'Scan or search' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Skip to scan or search' })).toHaveAttribute(
+      'href',
+      `#${bill.id}`
+    );
+    expectBillNavigation();
   });
 });
 
@@ -878,8 +904,8 @@ describe('PharmacyCounterConsole authoritative bill state', () => {
     });
     renderPayment(<PharmacyCounterConsole />);
     fireEvent.click(screen.getByRole('button', { name: '35 loyalty points', hidden: true }));
-    const ledger = screen.getByRole('list', { name: 'Points ledger', hidden: true });
-    expect(ledger).toHaveTextContent(`EARN · Receipt 7 · ${day}`);
+    const ledger = screen.getByRole('list', { name: 'Points history', hidden: true });
+    expect(ledger).toHaveTextContent(`Points earned · Receipt 7 · ${day}`);
   });
 
   it('does not settle an idle counter', () => {
@@ -1301,12 +1327,7 @@ describe('PharmacyCounterConsole tender recovery', () => {
       expect(screen.getByLabelText('Amount')).toHaveValue('');
       expect(screen.getByLabelText('Cash received')).toHaveValue('');
       expect(screen.getByText('Settled')).toBeInTheDocument();
-      // DEV-977: the phone bar's "Take payment" also reads so; the payment panel's is the other.
-      const [panelSubmit, ...others] = screen
-        .getAllByText('Take payment')
-        .filter((text) => !text.closest('[aria-label="Phone payment"]'));
-      expect(others).toHaveLength(0);
-      expect(panelSubmit!.closest('button')).toBeDisabled();
+      expect(screen.getByText('Take payment').closest('button')).toBeDisabled();
       const receiptDrawer = screen.getByRole('dialog', { name: 'Receipt preview' });
       expect(within(receiptDrawer).getByRole('region', { name: 'Change due' })).toHaveTextContent(
         '50.00'
@@ -1399,7 +1420,7 @@ describe('PharmacyCounterConsole tender recovery', () => {
         // Model the new query key: no error, no successful authorized read, and
         // the organization branch list still contains this operator's branch.
         mocks.queries.counterReceipt = { ...query(), refetch: mocks.receiptRefetch };
-        fireEvent.click(screen.getByRole('button', { name: 'Start next bill' }));
+        startNextBillFromRail();
         expect(screen.queryByRole('button', { name: /Last receipt/ })).not.toBeInTheDocument();
         fireEvent.keyDown(window, { key: 'r', altKey: true });
         expect(screen.queryByRole('dialog', { name: 'Receipt preview' })).not.toBeInTheDocument();
@@ -1419,8 +1440,7 @@ describe('PharmacyCounterConsole tender recovery', () => {
         fireEvent.click(within(receiptDrawer).getByRole('button', { name: 'Close' }));
         await waitFor(() => expect(receiptDrawer).not.toBeVisible());
       }
-      if (scenario === 'next-bill')
-        fireEvent.click(screen.getByRole('button', { name: 'Start next bill' }));
+      if (scenario === 'next-bill') startNextBillFromRail();
       if (scenario === 'branch') {
         fireEvent.change(screen.getByLabelText('Branch'), { target: { value: 'branch-b' } });
       }
@@ -1509,7 +1529,7 @@ describe('PharmacyCounterConsole tender recovery', () => {
       );
       fireEvent.click(within(receiptDrawer).getByRole('button', { name: 'Close' }));
       await waitFor(() => expect(receiptDrawer).not.toBeVisible());
-      fireEvent.click(screen.getByRole('button', { name: 'Start next bill' }));
+      startNextBillFromRail();
 
       // Scan into a new open bill. The receipt query is disabled here and the
       // branch list still includes this operator's branch after access changes.
@@ -2196,6 +2216,9 @@ describe('PharmacyCounterConsole Khata wiring', () => {
     expect(body.textContent).toContain('<script>family</script>');
     expect(body.querySelector('script')).toBeNull();
     expect(body.textContent).not.toContain('private note');
+    // QA 07.03: shop words and shop time, not the raw kind or an ISO stamp.
+    expect(body.textContent).toContain('Khata sale');
+    expect(body.textContent).not.toMatch(/CHARGE|T\d\d:\d\d:\d\d/);
     expect(mocks.khataStatement).toHaveBeenCalledWith({
       branchId: 'branch-a',
       saleId: 'sale-a',
@@ -2260,7 +2283,7 @@ it('DEV-961: asks for an approval code while the authenticator setting is on (th
   await screen.findByText(/Ledger balance/);
   fireEvent.click(screen.getByLabelText('Owner or manager: authorize limit increase'));
   await screen.findByRole('option', { name: 'Manager Sana' });
-  const field = screen.getByLabelText('Approval code');
+  const field = screen.getByLabelText('Authenticator code');
   expect(field).toHaveAccessibleDescription(/6-digit code from their authenticator app/);
   expect(screen.queryByLabelText('Approver PIN')).not.toBeInTheDocument();
 });
@@ -2318,6 +2341,20 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
   beforeEach(() => {
     mocks.queries.drawerStatus = query({ openDrawer: null });
   });
+
+  function expectTillSetup(name: string) {
+    expect(screen.queryByRole('heading', { name: 'Start a bill' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Cart' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Phone payment')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Scan or search')).not.toBeInTheDocument();
+    const step = screen.getByRole('region', { name });
+    expect(within(step).getByRole('heading', { name, level: 2 })).toBeInTheDocument();
+    const shortcuts = screen.getByRole('navigation', { name: 'Counter shortcuts' });
+    const link = within(shortcuts).getByRole('link');
+    expect(link).toHaveAccessibleName(`Skip to ${name.toLowerCase()}`);
+    expect(link).toHaveAttribute('href', `#${step.id}`);
+  }
 
   it('DEV-714: a closed drawer flags only Cash and still takes a bank transfer', async () => {
     const message = COUNTER_CASH_DRAWER_CLOSED_MESSAGE;
@@ -2382,10 +2419,10 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     openingFloatMinor: 0,
   };
 
-  it('never offers "Open drawer" while this device already has one open', () => {
+  it('never offers "Open cash drawer" while this device already has one open', () => {
     mocks.queries.drawerStatus = query({ openDrawer });
     render(<PharmacyCounterConsole initialBranchId="branch-a" />);
-    expect(screen.queryByRole('button', { name: 'Open drawer' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Open cash drawer' })).not.toBeInTheDocument();
     expect(screen.getByText('Drawer open')).toBeInTheDocument();
   });
 
@@ -2397,8 +2434,8 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
       /New bills, payments and drawer changes are blocked\. The owner or a manager can reopen today for trading on Day close/
     );
     expect(screen.getByText('Day closed')).toBeInTheDocument();
-    expect(screen.queryByLabelText('Scan or search')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Open drawer' })).not.toBeInTheDocument();
+    expectTillSetup('Business day closed');
+    expect(screen.queryByRole('button', { name: 'Open cash drawer' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
     expect(drawerStatus.refetch).toHaveBeenCalledTimes(1);
   });
@@ -2413,7 +2450,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
   it('withholds the button until the drawer status is known', () => {
     mocks.queries.drawerStatus = { ...query(), isSuccess: false, isLoading: true };
     render(<PharmacyCounterConsole initialBranchId="branch-a" />);
-    expect(screen.getByRole('button', { name: 'Open drawer' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Open cash drawer' })).toBeDisabled();
     // DEV-725: an unknown drawer never lets a bill be started either.
     expect(screen.queryByLabelText('Scan or search')).not.toBeInTheDocument();
   });
@@ -2422,7 +2459,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     closeDrawer();
     mocks.mutations.openDrawer!.mockResolvedValue(openDrawer);
     render(<PharmacyCounterConsole initialBranchId="branch-a" />);
-    const button = screen.getByRole('button', { name: 'Open drawer' });
+    const button = screen.getByRole('button', { name: 'Open cash drawer' });
     expect(button).toBeEnabled();
     fireEvent.change(screen.getByLabelText('Opening cash'), { target: { value: '0' } });
     fireEvent.click(button);
@@ -2443,9 +2480,18 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
       screen.getByRole('form', { name: 'Open the cash drawer to start the shift' })
     ).toBeInTheDocument();
     expect(screen.getByLabelText('Bill status')).toHaveTextContent('Drawer closed');
-    // No scan field, so no bill can be built that payment would then refuse.
-    expect(screen.queryByLabelText('Scan or search')).not.toBeInTheDocument();
+    expectTillSetup('Cash drawer');
     expect(mocks.mutations.create).not.toHaveBeenCalled();
+  });
+
+  it('offers the next cash shift before starting a bill on an open drawer', () => {
+    mocks.queries.drawerStatus = query({
+      openDrawer,
+      cashShift: { openShift: null, lastClosedShift: null, currency: 'PKR' },
+    });
+    render(<PharmacyCounterConsole initialBranchId="branch-a" />);
+    expect(screen.getByRole('form', { name: 'Open the next shift' })).toBeInTheDocument();
+    expectTillSetup('Cash shift');
   });
 
   it('records the opening cash the manager counted, in minor units (DEV-725)', async () => {
@@ -2454,7 +2500,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     mocks.mutations.openDrawer!.mockResolvedValue(openDrawer);
     render(<PharmacyCounterConsole initialBranchId="branch-a" />);
     fireEvent.change(screen.getByLabelText('Opening cash'), { target: { value: '5000.50' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
     await screen.findByText('Cash drawer opened for this counter.');
     expect(mocks.mutations.openDrawer).toHaveBeenCalledWith(
       expect.objectContaining({ branchId: 'branch-a', openingFloatMinor: 500050 })
@@ -2482,7 +2528,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     // Choosing an amount is not the confirmation: nothing is written yet.
     expect(mocks.mutations.openDrawer).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
     await screen.findByText('Cash drawer opened for this counter.');
     expect(mocks.mutations.openDrawer).toHaveBeenCalledWith(
       expect.objectContaining({ branchId: 'branch-a', openingFloatMinor: 200000 })
@@ -2497,7 +2543,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
       render(<PharmacyCounterConsole initialBranchId="branch-a" />);
       const field = screen.getByLabelText('Opening cash');
       fireEvent.change(field, { target: { value } });
-      fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
       expect(screen.getByRole('alert')).toHaveTextContent('Enter the opening cash');
       expect(field).toHaveAttribute('aria-invalid', 'true');
       expect(mocks.mutations.openDrawer).not.toHaveBeenCalled();
@@ -2522,11 +2568,11 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
       expect(
         screen.getByText(/Ask a manager or owner to declare any opening float/)
       ).toBeInTheDocument();
-      fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
       expect(screen.getByRole('alert')).toHaveTextContent('Enter the opening cash');
       expect(mocks.mutations.openDrawer).not.toHaveBeenCalled();
       fireEvent.change(field, { target: { value: '0' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
       await screen.findByText('Cash drawer opened for this counter.');
       expect(mocks.mutations.openDrawer).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ openingFloatMinor: 0 })
@@ -2541,7 +2587,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     const field = screen.getByLabelText('Opening cash');
     expect(field).toHaveValue('');
     expect(field).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Open drawer' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Open cash drawer' })).toBeDisabled();
     expect(screen.getByText('Checking your access…')).toBeInTheDocument();
     expect(mocks.mutations.openDrawer).not.toHaveBeenCalled();
   });
@@ -2557,7 +2603,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     );
     render(<PharmacyCounterConsole initialBranchId="branch-a" />);
     fireEvent.change(screen.getByLabelText('Opening cash'), { target: { value: '5000' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Only a manager or owner can open with a float. Open with 0 if the drawer is empty, or ask a manager.'
     );
@@ -2577,7 +2623,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     render(<PharmacyCounterConsole initialBranchId="branch-a" />);
     const field = screen.getByLabelText('Opening cash');
     fireEvent.change(field, { target: { value: '5000' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Only a manager or owner can open with a float. Open with 0 if the drawer is empty, or ask a manager.'
     );
@@ -2605,6 +2651,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
       branchId: 'branch-a',
       quotation: false,
       deviceId,
+      clientRequestKey: expect.any(String),
     });
   });
 
@@ -2664,7 +2711,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
       try {
         render(<PharmacyCounterConsole initialBranchId="branch-a" />);
         fireEvent.change(screen.getByLabelText('Opening cash'), { target: { value: '0' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
         await screen.findByText('Cash drawer opened for this counter.');
         expect(mocks.mutations.openDrawer).toHaveBeenCalledWith(
           expect.objectContaining({ businessDate: new Date(`${day}T00:00:00.000Z`) })
@@ -2695,13 +2742,13 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     await waitFor(() => expect(payment).not.toBeVisible());
   }
 
-  it('#1254: a refused cash payment keeps "Open drawer" usable and re-reads the drawer', async () => {
+  it('#1254: a refused cash payment keeps "Open cash drawer" usable and re-reads the drawer', async () => {
     await refuseCashForClosedDrawer();
     // The bill itself still needs a re-read before it changes or takes money.
     expect(screen.getByRole('button', { name: /^Hold/ })).toBeDisabled();
     const step = screen.getByRole('form', { name: 'Open the cash drawer to start the shift' });
     expect(within(step).getByLabelText('Opening cash')).toBeEnabled();
-    expect(within(step).getByRole('button', { name: 'Open drawer' })).toBeEnabled();
+    expect(within(step).getByRole('button', { name: 'Open cash drawer' })).toBeEnabled();
     expect(within(step).queryByText(/Refresh this bill/)).not.toBeInTheDocument();
   });
 
@@ -2712,7 +2759,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     await refuseCashForClosedDrawer();
     expect(mocks.refetch).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText('Opening cash'), { target: { value: '5000' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
     await screen.findByText('Cash drawer opened for this counter.');
     expect(mocks.mutations.openDrawer).toHaveBeenCalledWith(
       expect.objectContaining({ openingFloatMinor: 500000 })
@@ -2735,7 +2782,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     mocks.mutations.openDrawer!.mockResolvedValue(openDrawer);
     render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
     fireEvent.change(screen.getByLabelText('Opening cash'), { target: { value: '0' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
     await screen.findByText('Cash drawer opened for this counter.');
     await waitFor(() => expect(mocks.drawerStatusInvalidate).toHaveBeenCalled());
     expect(mocks.refetch).not.toHaveBeenCalled();
@@ -2749,7 +2796,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('could not check its cash drawer');
     fireEvent.click(screen.getByRole('button', { name: 'Check drawer again' }));
     expect(refetch).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('button', { name: 'Open drawer' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Open cash drawer' })).toBeEnabled();
   });
 
   it('treats a failed status refresh as an unknown drawer, even over older open data (DEV-725)', () => {
@@ -2803,7 +2850,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
       const message = await scanRefusedBill();
       const notice = message.closest('[role="alert"]') as HTMLElement;
       expect(notice).not.toHaveTextContent(COUNTER_UNKNOWN_ERROR_MESSAGE);
-      expect(notice).toHaveTextContent('Ask your owner or manager to set this up.');
+      expect(notice).toHaveTextContent('Ask the owner to set this up.');
       expect(within(notice).queryByRole('link')).not.toBeInTheDocument();
       expect(mocks.mutations.addLine).not.toHaveBeenCalled();
     });
@@ -2848,7 +2895,55 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
       fireEvent.change(search, { target: { value: '123456' } });
       fireEvent.keyDown(search, { key: 'Enter' });
       const message = await screen.findByText(COUNTER_SETUP_GUIDANCE[reason].message);
-      expect(message.closest('[role="alert"]')).toHaveTextContent('Ask your owner or manager');
+      // Workspace and branch status are not licence gaps: they keep the general line.
+      expect(message.closest('[role="alert"]')).toHaveTextContent(
+        reason === 'ORGANIZATION_NOT_ACTIVE' || reason === 'BRANCH_INACTIVE'
+          ? 'Ask your owner or manager'
+          : 'Ask the owner to set this up.'
+      );
+    });
+
+    it('says DevFathom must confirm first when the province rules are provisional (QA 11.08)', () => {
+      mocks.queries.saleReadiness = query({
+        ready: false,
+        blockers: ['PROFILE_MISSING'],
+        warnings: [],
+        canFixSetup: true,
+        ruleSetProvisional: true,
+      });
+      render(<PharmacyCounterConsole initialBranchId="branch-a" />);
+      const panel = screen.getByRole('region', { name: 'This counter cannot sell yet' });
+      expect(within(panel).getByText(PROFILE_WAITS_FOR_DEVFATHOM)).toBeVisible();
+      expect(within(panel).queryByRole('link')).not.toBeInTheDocument();
+    });
+
+    it('keeps the existing wording and link when the province rules are confirmed (QA 11.08)', () => {
+      mocks.queries.saleReadiness = query({
+        ready: false,
+        blockers: ['PROFILE_MISSING'],
+        warnings: [],
+        canFixSetup: true,
+      });
+      render(<PharmacyCounterConsole initialBranchId="branch-a" />);
+      const panel = screen.getByRole('region', { name: 'This counter cannot sell yet' });
+      expect(within(panel).queryByText(PROFILE_WAITS_FOR_DEVFATHOM)).not.toBeInTheDocument();
+      expect(
+        within(panel).getByRole('link', { name: 'Add the branch regulatory profile' })
+      ).toBeVisible();
+    });
+
+    it('says DevFathom must confirm first in a refusal notice too (QA 11.08)', async () => {
+      mocks.queries.saleReadiness = query({
+        ready: true,
+        blockers: [],
+        warnings: [],
+        canFixSetup: true,
+        ruleSetProvisional: true,
+      });
+      const message = await scanRefusedBill();
+      const notice = message.closest('[role="alert"]') as HTMLElement;
+      expect(notice).toHaveTextContent(PROFILE_WAITS_FOR_DEVFATHOM);
+      expect(within(notice).queryByRole('link')).not.toBeInTheDocument();
     });
 
     it('links an owner or administrator to the setup step', async () => {
@@ -2903,7 +2998,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
       render(<PharmacyCounterConsole initialBranchId="branch-a" />);
       const panel = screen.getByRole('region', { name: 'This counter cannot sell yet' });
       expect(panel).toHaveTextContent('This branch has no valid licence on file');
-      expect(panel).toHaveTextContent('Ask your owner or manager to set this up.');
+      expect(panel).toHaveTextContent('Ask the owner to set this up.');
       expect(mocks.queryInputs).toHaveBeenCalledWith(
         'saleReadiness',
         expect.objectContaining({ branchId: 'branch-a' }),
@@ -2943,6 +3038,11 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
         canFixSetup: false,
       });
       render(<PharmacyCounterConsole />);
+      expect(mocks.queryInputs).toHaveBeenCalledWith(
+        'billDiscountSetting',
+        { branchId: '' },
+        expect.objectContaining({ enabled: false })
+      );
       const alert = screen.getByRole('alert');
       expect(alert).toHaveTextContent(
         'You are not assigned to an active branch, so this counter cannot sell.'
@@ -3102,7 +3202,8 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
       mocks.queries.drawerStatus = { ...query(), isSuccess: false };
       render(<PharmacyCounterConsole initialBranchId="branch-a" />);
       expect(screen.getByText(/blocking site storage/)).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Open drawer' })).toBeDisabled();
+      expectBillNavigation();
+      expect(screen.getByRole('button', { name: 'Open cash drawer' })).toBeDisabled();
       expect(screen.queryByLabelText('Scan or search')).not.toBeInTheDocument();
     } finally {
       blocked.mockRestore();
@@ -3114,7 +3215,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     mocks.mutations.openDrawer!.mockRejectedValue(refused('CONFLICT', 'OPEN_DRAWER'));
     render(<PharmacyCounterConsole initialBranchId="branch-a" />);
     fireEvent.change(screen.getByLabelText('Opening cash'), { target: { value: '0' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
     expect(
       await screen.findByText(
         'A drawer is already open on this counter. Close it before opening another.'
@@ -3246,7 +3347,7 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
       view.rerender(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
       mocks.mutations.openDrawer!.mockImplementationOnce(() => new Promise(() => {}));
       fireEvent.change(screen.getByLabelText('Opening cash'), { target: { value: '0' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
       await waitFor(() => expect(mocks.mutations.openDrawer).toHaveBeenCalled());
       await act(async () => resolveSearch!({ rows: [row] }));
     }
@@ -3317,12 +3418,15 @@ describe('PharmacyCounterConsole cash drawer (POS-07)', () => {
     expect(document.activeElement).toBe(amount);
   });
 
-  it('announces a held bill as "Bill held." (CRT-003)', async () => {
-    openTheDrawer();
+  it('announces a held bill as "Bill held." and keeps Resume with a closed drawer (CRT-003)', async () => {
+    closeDrawer();
     mocks.mutations.transition!.mockResolvedValue({});
     render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    expectBillNavigation();
     fireEvent.click(screen.getByRole('button', { name: /^Hold/ }));
     expect(await screen.findByText('Bill held.')).toBeInTheDocument();
+    expectBillNavigation();
+    expect(screen.getByRole('button', { name: /^Resume/ })).toBeEnabled();
   });
 
   it('runs F9 and Shift+F4 from the scan field, where focus rests for the whole bill (POS-01)', async () => {
@@ -3567,6 +3671,8 @@ describe('PharmacyCounterConsole barcode safety', () => {
       ]);
       render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
       fireEvent.click(screen.getByRole('button', { name: 'Discount' }));
+      // QA 07.11: a bill with lines opens on its line; these tests give the next item's.
+      fireEvent.click(screen.getByRole('button', { name: 'Next item' }));
       const sheet = screen.getByRole('dialog', { name: 'Discount on the next item' });
       // The supervisor block names who can approve, from the same approvers read.
       const block = within(sheet).getByRole('region', { name: 'Supervisor approval' });
@@ -3611,6 +3717,8 @@ describe('PharmacyCounterConsole barcode safety', () => {
       });
       render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
       fireEvent.click(screen.getByRole('button', { name: 'Discount' }));
+      // QA 07.11: a bill with lines opens on its line; these tests give the next item's.
+      fireEvent.click(screen.getByRole('button', { name: 'Next item' }));
       const sheet = screen.getByRole('dialog', { name: 'Discount on the next item' });
       fireEvent.click(within(sheet).getByRole('button', { name: 'Whole bill' }));
       fireEvent.change(within(sheet).getByLabelText('Discount (%)'), { target: { value: '10' } });
@@ -3667,8 +3775,11 @@ describe('PharmacyCounterConsole barcode safety', () => {
   describe('DEV-929 manual discount at the counter', () => {
     // DEV-972: the discount panel opens from the bill side's "Discount" button.
     function openDiscount() {
-      if (!screen.queryByRole('button', { name: 'Apply to next item' }))
+      if (!screen.queryByRole('button', { name: 'Apply to next item' })) {
         fireEvent.click(screen.getByRole('button', { name: 'Discount' }));
+        // QA 07.11: a bill with lines opens on its line; these tests give the next item's.
+        fireEvent.click(screen.getByRole('button', { name: 'Next item' }));
+      }
     }
 
     function giveDiscount(
@@ -3960,6 +4071,7 @@ describe('PharmacyCounterConsole barcode safety', () => {
     it('shows a held discount as one short line with its remove action on the bill side', async () => {
       render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
       fireEvent.click(within(nextItemControls()).getByRole('button', { name: 'Discount' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Next item' }));
       fireEvent.change(screen.getByLabelText('Discount (%)'), { target: { value: '10' } });
       fireEvent.click(screen.getByRole('button', { name: 'Apply to next item' }));
       const line = await within(nextItemControls()).findByRole('status');
@@ -4006,7 +4118,7 @@ describe('PharmacyCounterConsole barcode safety', () => {
     it('is not offered while the drawer still has to be opened', () => {
       closeDrawer();
       render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
-      expect(screen.getByRole('button', { name: 'Open drawer' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Open cash drawer' })).toBeInTheDocument();
       expect(
         screen.queryByRole('group', { name: 'Voucher and discount for the next item' })
       ).not.toBeInTheDocument();
@@ -4252,6 +4364,116 @@ describe('PharmacyCounterConsole barcode safety', () => {
     });
     expect(mocks.mutations.addLine).not.toHaveBeenCalled();
     expect(mocks.searchSetData).not.toHaveBeenCalled();
+  });
+
+  function typeScannerKeys(input: HTMLInputElement, keys: string) {
+    // A keyboard wedge replaces the selected code, then inserts at the caret.
+    for (const key of keys) {
+      expect(input).toBeEnabled();
+      expect(input).toHaveFocus();
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? start;
+      const value = input.value.slice(0, start) + key + input.value.slice(end);
+      fireEvent.keyDown(input, { key });
+      fireEvent.input(input, { target: { value }, inputType: 'insertText', data: key });
+      fireEvent.keyUp(input, { key });
+    }
+  }
+
+  it.each(['verification', 'lookup'])(
+    'keeps keyboard wedge scans in order during GS1 %s',
+    async (phase) => {
+      const check = Promise.withResolvers<unknown>();
+      const lookup = Promise.withResolvers<unknown>();
+      mocks.mutations.authenticatePack!.mockReturnValueOnce(check.promise);
+      mocks.searchQuery.mockReturnValueOnce(lookup.promise).mockResolvedValue({
+        rows: [barcodeRow({ medicineId: 'next' })],
+        truncated: false,
+      });
+      render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+      const payload = `${gs1}(21)SERIAL-1`;
+      const input = scan(payload) as HTMLInputElement;
+      const verified = {
+        status: 'VERIFIED',
+        explanation: 'Pack verified.',
+        parsed: { gtin: '01234567890128', serial: 'SERIAL-1' },
+      };
+      if (phase === 'lookup') await act(async () => check.resolve(verified));
+      expect(input.selectionStart).toBe(0);
+      expect(input.selectionEnd).toBe(payload.length);
+      typeScannerKeys(input, '654321');
+      expect(input).toHaveValue('654321');
+      fireEvent.keyDown(input, { key: 'Enter' });
+      if (phase === 'verification') await act(async () => check.resolve(verified));
+      expect(mocks.searchQuery).toHaveBeenCalledTimes(1);
+      expect(mocks.mutations.addLine).not.toHaveBeenCalled();
+      const row = barcodeRow();
+      await act(async () =>
+        lookup.resolve({
+          rows: [{ ...row, saleUnits: [{ ...row.saleUnits[0]!, kind: 'PACK' }] }],
+          truncated: false,
+        })
+      );
+      await waitFor(() => expect(mocks.mutations.addLine).toHaveBeenCalledTimes(2));
+      expect(mocks.searchQuery.mock.calls.map(([input]) => input.query)).toEqual([
+        '01234567890128',
+        '654321',
+      ]);
+      const [first, second] = mocks.mutations.addLine!.mock.calls.map(([input]) => input);
+      expect(first).toMatchObject({
+        medicineId: row.medicineId,
+        saleUnit: 'PACK',
+        scannedPack: { payload },
+      });
+      expect(second).toMatchObject({ medicineId: 'next' });
+      expect(second).not.toHaveProperty('scannedPack');
+      expect(input).toHaveValue('');
+    }
+  );
+
+  it.each(['edit', 'branch change'])(
+    'cancels a GS1 lookup after an intentional %s',
+    async (action) => {
+      const lookup = Promise.withResolvers<unknown>();
+      mocks.searchQuery.mockReturnValueOnce(lookup.promise);
+      mocks.queries.counterBranches = query({
+        branches: [
+          { id: 'branch-a', name: 'A' },
+          { id: 'branch-b', name: 'B' },
+        ],
+      });
+      render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+      const input = scan(gs1) as HTMLInputElement;
+      await waitFor(() => expect(mocks.searchQuery).toHaveBeenCalledOnce());
+      if (action === 'edit') {
+        fireEvent.change(input, { target: { value: 'another medicine' } });
+      } else {
+        typeScannerKeys(input, '654321');
+        fireEvent.keyDown(input, { key: 'Enter' });
+        fireEvent.change(screen.getByLabelText('Branch'), { target: { value: 'branch-b' } });
+      }
+      await act(async () => lookup.resolve({ rows: [barcodeRow()], truncated: false }));
+      expect(mocks.mutations.addLine).not.toHaveBeenCalled();
+      expect(mocks.searchQuery).toHaveBeenCalledOnce();
+      if (action === 'edit') expect(input).toHaveValue('another medicine');
+    }
+  );
+
+  it('discards the scan queued behind a recalled GS1 pack', async () => {
+    const check = Promise.withResolvers<unknown>();
+    mocks.mutations.authenticatePack!.mockReturnValueOnce(check.promise);
+    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    const input = scan(gs1) as HTMLInputElement;
+    typeScannerKeys(input, '654321');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await act(async () =>
+      check.resolve({ status: 'BLOCKED_RECALL', explanation: 'This batch is under recall.' })
+    );
+    await screen.findByText(
+      'This batch is under recall. 1 later scan was not added. Scan it again.'
+    );
+    expect(mocks.searchQuery).not.toHaveBeenCalled();
+    expect(mocks.mutations.addLine).not.toHaveBeenCalled();
   });
 
   it('keeps a single scan in flight until its add finishes', async () => {
@@ -5059,6 +5281,31 @@ describe('DEV-712 the counter advances to a new bill after payment', () => {
     mocks.mutations.addLine!.mockResolvedValue({});
   });
 
+  it('shows the paid bill on the phone and waits for a pack check before starting the next bill', async () => {
+    const check = Promise.withResolvers<unknown>();
+    mocks.mutations.authenticatePack!.mockReturnValueOnce(check.promise);
+    mocks.queries.counterCart!.data = settled();
+    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    const phone = within(screen.getByLabelText('Phone payment'));
+    expect(phone.getByText('Paid · receipt 42')).toBeInTheDocument();
+    expect(phone.getByText('250.00')).toBeInTheDocument();
+    expect(phone.queryByRole('button', { name: /^Take payment/ })).not.toBeInTheDocument();
+    const next = phone.getByRole('button', { name: 'Start next bill' });
+    expect(next).toBeEnabled();
+
+    scan('(01)01234567890128(10)B-1');
+    expect(next).toBeDisabled();
+    await act(async () =>
+      check.resolve({ status: 'BLOCKED_RECALL', explanation: 'This batch is under recall.' })
+    );
+    expect(next).toBeEnabled();
+    next.focus();
+    fireEvent.click(next);
+    expect(screen.getByLabelText('Scan or search')).toHaveFocus();
+    expect(screen.queryByRole('button', { name: 'Start next bill' })).not.toBeInTheDocument();
+    expect(mocks.mutations.tender).not.toHaveBeenCalled();
+  });
+
   it('pays, then puts the very next scan on a new bill without a refresh', async () => {
     mocks.mutations.tender!.mockResolvedValue(accepted(0));
     mocks.refetch.mockImplementation(async () => {
@@ -5082,6 +5329,7 @@ describe('DEV-712 the counter advances to a new bill after payment', () => {
       branchId: 'branch-a',
       quotation: false,
       deviceId: expect.any(String),
+      clientRequestKey: expect.any(String),
     });
     expect(mocks.mutations.addLine).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ saleId: 'sale-b', medicineId: 'med-barcode' })
@@ -5730,7 +5978,10 @@ describe('PharmacyCounterConsole search latency (DEV-575)', () => {
 
   afterEach(() => vi.useRealTimers());
 
-  it('adds 50 consecutive digit bursts as distinct operations with one warm catalogue lookup', async () => {
+  it('adds 50 consecutive digit bursts as distinct operations with one warm catalog lookup', async () => {
+    // Keep the catalogue warm regardless of runner speed, without faking timers or performance.now.
+    vi.setSystemTime(new Date());
+
     const row = barcodeRow({ onHandUnits: 100 });
     mocks.searchQuery.mockResolvedValue({ rows: [row], truncated: false });
     const keys = new Set<string>();
@@ -5789,7 +6040,7 @@ describe('PharmacyCounterConsole search latency (DEV-575)', () => {
     expect(keys[2]).not.toBe(keys[1]);
   });
 
-  it('drops warm catalogue hints after a refused write and reads current restrictions on retry', async () => {
+  it('drops warm catalog hints after a refused write and reads current restrictions on retry', async () => {
     mocks.searchQuery.mockResolvedValue({ rows: [barcodeRow()], truncated: false });
     mocks.mutations
       .addLine!.mockResolvedValueOnce({})
@@ -5958,7 +6209,7 @@ describe('PharmacyCounterConsole search latency (DEV-575)', () => {
     // Focused on load: no error state, and a neutral focus ring instead of the coral one.
     expect(search).toHaveFocus();
     expect(search).not.toHaveAttribute('aria-invalid');
-    expect(search).toHaveClass('[--ring:var(--text-muted)]');
+    expect(search).toHaveClass('border-input', '[--ring:var(--text-muted)]');
     expect(search).not.toHaveClass('[--ring:var(--destructive)]');
 
     mocks.queries.counterSearch = {
@@ -5972,7 +6223,11 @@ describe('PharmacyCounterConsole search latency (DEV-575)', () => {
     view.rerender(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
     expect(mocks.searchProps.mock.lastCall![0]).toMatchObject({ state: 'error' });
     expect(search).toHaveAttribute('aria-invalid', 'true');
-    expect(search).toHaveClass('[--ring:var(--destructive)]');
+    expect(search).toHaveClass(
+      'border-input',
+      'aria-invalid:border-destructive',
+      '[--ring:var(--destructive)]'
+    );
     expect(search).not.toHaveClass('[--ring:var(--text-muted)]');
   });
 
@@ -6248,6 +6503,16 @@ describe('DEV-618 counter composition', () => {
     const input = screen.getByLabelText('Quantity');
     fireEvent.change(input, { target: { value: '8' } });
     expect(input).toHaveAccessibleDescription(/Only 5 units on hand/);
+    expect(mocks.queryInputs).toHaveBeenCalledWith(
+      'substituteProposals',
+      {
+        branchId: 'branch-a',
+        medicineId: row.medicineId,
+        presentationId: row.presentationId,
+        quantityCanonicalUnits: 8,
+      },
+      { enabled: true }
+    );
     fireEvent.keyDown(screen.getByLabelText('Scan or search'), { key: 'F6' });
     expect(mocks.mutations.addLine).not.toHaveBeenCalled();
   });
@@ -6758,6 +7023,92 @@ describe('DEV-618 counter composition', () => {
     expect(screen.getByLabelText('Bill status')).toHaveTextContent('No open bill');
   });
 
+  it('alerts on the soonest sellable expiry across mixed-order lots on the workspace calendar', () => {
+    const now = '2026-09-01T19:00:00.000Z';
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(now) });
+    mocks.queries.counterBranches = query({
+      branches: [{ id: 'branch-a', name: 'Synthetic branch', code: 'MT1' }],
+      timezone: 'Asia/Karachi',
+    });
+    const allocations = [
+      '2026-10-02T19:00:00.000Z',
+      null,
+      now, // The exclusive boundary has already been reached.
+      '2026-09-02T19:00:00.000Z', // Last sellable day is today in Karachi.
+      '2026-09-20T19:00:00.000Z',
+    ].map((expiresAt, index) => ({
+      inventoryLotId: `lot-${index}`,
+      batchNumber: `batch-${index}`,
+      expiresAt,
+      canonicalUnits: 1,
+      stockLocationCode: null,
+      overridden: false,
+    }));
+    mocks.queries.counterCart!.data = cart({
+      lines: [{ ...cart().lines[0]!, canonicalUnits: allocations.length, allocations }],
+    });
+    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    const bill = screen.getByRole('region', { name: 'Cart' });
+    const note = within(bill).getByText(/Synthetic item dispenses from a batch/);
+    expect(note).toBeVisible();
+    expect(note).toHaveTextContent('Synthetic item dispenses from a batch expiring in 0 day(s).');
+  });
+
+  it('counts a pack mismatch once and shows the same remedy on the bill and in Checks', () => {
+    const line = cart().lines[0]!;
+    mocks.queries.counterCart!.data = cart({
+      lines: [line, { ...line, saleLineId: 'line-b', packCheckBlocked: true }],
+    });
+    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    const safety = screen.getByRole('button', { name: '1 safety block · payment locked' });
+    expect(within(safety).getByText('1 safety block')).toBeInTheDocument();
+    const bill = screen.getByRole('region', { name: 'Cart' });
+    const message = 'The scanned pack does not match Synthetic item on bill line 2.';
+    const remedy =
+      'Set the pack aside and tell the pharmacist. Open More, then Pack check to scan a matching pack.';
+    expect(within(bill).getByText(message)).toBeInTheDocument();
+    expect(within(bill).getByText(remedy)).toBeInTheDocument();
+    const pay = within(screen.getByLabelText('Bill total')).getByRole('button', {
+      name: /^Take payment/,
+    });
+    expect(pay).toBeDisabled();
+    expect(pay).toHaveAccessibleDescription(/Open More, then Pack check/);
+    fireEvent.click(safety);
+    expect(mocks.rxPanelProps.mock.lastCall![0].alerts).toEqual([
+      expect.objectContaining({
+        severity: 'SAFETY_BLOCK',
+        code: 'PACK_MISMATCH',
+        saleLineRef: 'line-b',
+        message,
+        remedy,
+      }),
+    ]);
+    expect(mocks.mutations.tender).not.toHaveBeenCalled();
+  });
+
+  it('counts each mismatched pack separately alongside one shared prescription block', () => {
+    const line = cart().lines[0]!;
+    mocks.queries.counterCart!.data = cart({
+      lines: ['line-a', 'line-b'].map((saleLineId) => ({
+        ...line,
+        saleLineId,
+        rx: true,
+        packCheckBlocked: true,
+      })),
+    });
+    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    const safety = screen.getByRole('button', { name: '3 safety blocks · payment locked' });
+    const bill = screen.getByRole('region', { name: 'Cart' });
+    expect(within(bill).getAllByText(/scanned pack does not match/)).toHaveLength(2);
+    fireEvent.click(safety);
+    const alerts = mocks.rxPanelProps.mock.lastCall![0].alerts;
+    expect(
+      alerts.filter((alert) => alert.code === 'PACK_MISMATCH').map((alert) => alert.saleLineRef)
+    ).toEqual(['line-a', 'line-b']);
+    expect(alerts.filter((alert) => alert.code === 'RX_WITHOUT_PRESCRIPTION')).toHaveLength(1);
+    expect(mocks.mutations.tender).not.toHaveBeenCalled();
+  });
+
   it('opens checks from context and Shift+F2 and keeps phone clearance', async () => {
     render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
     const search = screen.getByLabelText('Scan or search');
@@ -6926,7 +7277,7 @@ it.each(['stale cart', 'fetching cart', 'fetching receipt', 'failed receipt'])(
     expect(mocks.mutations.tender).not.toHaveBeenCalled();
     changedQuery[flag] = false;
     rerender(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
-    fireEvent.click(screen.getByRole('button', { name: 'Start next bill' }));
+    startNextBillFromRail();
     expect(screen.queryByRole('region', { name: 'Change due' })).not.toBeInTheDocument();
   }
 );
@@ -7099,7 +7450,7 @@ describe('DEV-97 counter payment controls follow the settlement grant', () => {
     expect(
       screen.queryByRole('form', { name: 'Open the cash drawer to start the shift' })
     ).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Open drawer' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Open cash drawer' })).not.toBeInTheDocument();
     expect(screen.getByLabelText('Bill status')).not.toHaveTextContent('Drawer');
     expect(mocks.queryOptions).toHaveBeenCalledWith(
       'drawerStatus',
@@ -7135,7 +7486,7 @@ describe('DEV-97 counter payment controls follow the settlement grant', () => {
     expect(
       screen.getByRole('form', { name: 'Open the cash drawer to start the shift' })
     ).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Open drawer' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Open cash drawer' })).toBeDisabled();
     expect(screen.queryByLabelText('Scan or search')).not.toBeInTheDocument();
     expect(screen.getByText('Checking payment access…')).toBeInTheDocument();
     expectNoPaymentControls();
@@ -7183,7 +7534,7 @@ describe('DEV-97 counter payment controls follow the settlement grant', () => {
     render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
     expect(screen.getByRole('button', { name: 'Khata payment' })).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Opening cash'), { target: { value: '0' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open cash drawer' }));
     await screen.findByText('Cash drawer opened for this counter.');
     openTheDrawer();
     fireEvent.keyDown(window, { key: 'F9' });
@@ -7277,8 +7628,10 @@ describe('PharmacyCounterConsole open bills (DEV-623)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open bills (1)' }));
     const list = await screen.findByRole('list', { name: 'Open and held bills' });
     expect(within(list).getByText(/20 units held/)).toBeInTheDocument();
-    await waitFor(() => expect(within(list).getByRole('button', { name: 'Resume' })).toBeEnabled());
-    fireEvent.click(within(list).getByRole('button', { name: 'Resume' }));
+    await waitFor(() =>
+      expect(within(list).getByRole('button', { name: /^Resume/ })).toBeEnabled()
+    );
+    fireEvent.click(within(list).getByRole('button', { name: /^Resume/ }));
 
     await waitFor(() =>
       expect(mocks.mutations.transition).toHaveBeenCalledWith({
@@ -7297,7 +7650,7 @@ describe('PharmacyCounterConsole open bills (DEV-623)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open bills (1)' }));
     const list = await screen.findByRole('list', { name: 'Open and held bills' });
 
-    const voidButton = within(list).getByRole('button', { name: 'Void' });
+    const voidButton = within(list).getByRole('button', { name: /^Void bill/ });
     expect(voidButton).toBeDisabled();
     expect(voidButton).toHaveAccessibleDescription(
       'Payment was taken on this bill. A manager or owner must refund it before the bill can be voided.'
@@ -7314,8 +7667,10 @@ describe('PharmacyCounterConsole open bills (DEV-623)', () => {
     render(<PharmacyCounterConsole initialBranchId="branch-a" />);
     fireEvent.click(screen.getByRole('button', { name: 'Open bills (1)' }));
     const list = await screen.findByRole('list', { name: 'Open and held bills' });
-    await waitFor(() => expect(within(list).getByRole('button', { name: 'Void' })).toBeEnabled());
-    fireEvent.click(within(list).getByRole('button', { name: 'Void' }));
+    await waitFor(() =>
+      expect(within(list).getByRole('button', { name: /^Void bill/ })).toBeEnabled()
+    );
+    fireEvent.click(within(list).getByRole('button', { name: /^Void bill/ }));
     expect(mocks.mutations.transition).not.toHaveBeenCalled();
     // DEV-508: the void needs a reason and an explicit confirm here too.
     const voidDialog = await screen.findByRole('dialog', { name: 'Void this bill?' });
@@ -7461,6 +7816,10 @@ describe('DEV-41 cashier actions', () => {
     render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
     fireEvent.click(screen.getByRole('button', { name: 'Loyalty and khata · not linked' }));
     expect(screen.getByRole('dialog', { name: 'Customer loyalty and khata' })).toBeVisible();
+    // QA 07.07: the overlay title is the only heading with that text.
+    expect(
+      screen.getAllByRole('heading', { name: 'Customer loyalty and khata', hidden: true })
+    ).toHaveLength(1);
     expect(document.body).not.toHaveTextContent(/\b(?:AI|RX|CRM|POS)-[A-Z]?\d{2}(?!\d)/);
   });
 });
@@ -7815,13 +8174,18 @@ describe('DEV-41 remaining disabled explanations', () => {
           isError: state === 'access-error',
         };
       render(<PharmacyCounterConsole initialBranchId="branch-a" />);
+      if (state !== 'loading') expectBillNavigation();
+      if (state === 'access-error') {
+        fireEvent.click(screen.getByRole('button', { name: 'Retry payment access' }));
+        expect(mocks.queries.settlementAccess!.refetch).toHaveBeenCalledOnce();
+      }
       const reason =
         state === 'loading'
           ? 'Checking the cash drawer. Please wait.'
           : state === 'access-error'
             ? "Couldn't check payment access. Retry payment access before opening the drawer."
             : 'Checking payment access before opening the drawer.';
-      const button = screen.getByRole('button', { name: 'Open drawer' });
+      const button = screen.getByRole('button', { name: 'Open cash drawer' });
       expect(button).toBeDisabled();
       expect(button).toHaveAccessibleDescription(reason);
       expect(screen.getByLabelText('Opening cash')).toHaveAccessibleDescription(reason);
@@ -7879,9 +8243,17 @@ describe('DEV-41 post-merge branch reasons and composed explanations', () => {
     ({ state, result }) => {
       enableBranchChildren();
       mocks.queries.counterBranches = result;
+      // A previously enabled setting cannot authorize a branch read while access is unresolved.
+      mocks.queries.billDiscountSetting = query({ enabled: true, canChange: false });
       const view = render(
         <PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />
       );
+      for (const name of ['billDiscountSetting', 'discountMaximum']) {
+        expect(mocks.queryOptions).toHaveBeenCalledWith(
+          name,
+          expect.objectContaining({ enabled: false })
+        );
+      }
       if (state === 'loading') {
         expect(screen.getByRole('status', { name: 'Loading pharmacy counter' })).toBeVisible();
       } else if (state.startsWith('failed')) {
@@ -7895,7 +8267,7 @@ describe('DEV-41 post-merge branch reasons and composed explanations', () => {
       } else {
         expect(screen.getByRole('heading', { name: 'Before this counter can sell' })).toBeVisible();
       }
-      for (const name of [/^Hold/, /^Resume/, /^Void$/, /^Open drawer$/, /^Find item$/]) {
+      for (const name of [/^Hold/, /^Resume/, /^Void$/, /^Open cash drawer$/, /^Find item$/]) {
         expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
       }
       expect(screen.queryByLabelText('Branch')).not.toBeInTheDocument();
@@ -7913,6 +8285,13 @@ describe('DEV-41 post-merge branch reasons and composed explanations', () => {
         branches: [{ id: 'branch-a', name: 'Synthetic branch', code: 'MT1' }],
       });
       view.rerender(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+      for (const name of ['billDiscountSetting', 'discountMaximum']) {
+        expect(mocks.queryInputs).toHaveBeenCalledWith(
+          name,
+          { branchId: 'branch-a' },
+          expect.objectContaining({ enabled: true })
+        );
+      }
       expect(screen.getByLabelText('Branch')).toBeEnabled();
       expect(screen.getByLabelText('Branch')).not.toHaveAccessibleDescription();
       expect(screen.getByRole('button', { name: /^Hold/ })).toBeEnabled();
@@ -8232,6 +8611,49 @@ describe('DEV-633 keyboard-only counter', () => {
     fireEvent.keyDown(search, { key: 'ArrowUp' });
     expect(active()).toBe(rows[0]!.medicineId);
     expect(document.activeElement).toBe(search);
+    expect(mocks.mutations.addLine).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['ArrowDown', rows[0]!.medicineId],
+    ['ArrowUp', rows[1]!.medicineId],
+  ])('reopens dismissed results with %s highlighting %s', async (key, medicineId) => {
+    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    const search = screen.getByLabelText('Scan or search');
+    fireEvent.change(search, { target: { value: 'para' } });
+    const close = await screen.findByRole('button', { name: 'Close search results' });
+    fireEvent.keyDown(search, { key: 'ArrowUp' });
+    fireEvent.click(close);
+    fireEvent.keyDown(search, { key });
+    expect(document.querySelector('[data-counter-results]')).not.toHaveClass('hidden');
+    expect(mocks.searchProps.mock.lastCall![0].activeMedicineId).toBe(medicineId);
+    expect(search).toHaveFocus();
+    expect(screen.queryByLabelText('Quantity')).not.toBeInTheDocument();
+    expect(mocks.mutations.addLine).not.toHaveBeenCalled();
+  });
+
+  it('returns Escape from a result to search and never stages or adds a hidden row', async () => {
+    mocks.renderSearchResults = true;
+    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    const search = screen.getByLabelText('Scan or search');
+    fireEvent.change(search, { target: { value: 'para' } });
+    const list = await screen.findByRole('list', { name: 'Search results' });
+    fireEvent.keyDown(search, { key: 'ArrowUp' });
+    const result = within(list).getByRole('button', { pressed: true });
+    result.focus();
+    expect(result).toHaveFocus();
+    fireEvent.keyDown(result, { key: 'Escape' });
+    const results = document.querySelector('[data-counter-results]');
+    expect(results).toHaveClass('hidden');
+    expect(search).toHaveValue('para');
+    expect(search).toHaveFocus();
+
+    fireEvent.keyDown(search, { key: 'Enter', shiftKey: true });
+    expect(results).toHaveClass('hidden');
+    expect(screen.queryByLabelText('Quantity')).not.toBeInTheDocument();
+    fireEvent.keyDown(search, { key: 'Enter' });
+    await waitFor(() => expect(results).not.toHaveClass('hidden'));
+    expect(screen.queryByLabelText('Quantity')).not.toBeInTheDocument();
     expect(mocks.mutations.addLine).not.toHaveBeenCalled();
   });
 
@@ -8561,6 +8983,64 @@ describe('DEV-977 Counter v2 sale screen (phase 1: frame, search, bill, totals)'
     expect(more).toHaveAttribute('aria-expanded', 'false');
   });
 
+  it('QA 07.05: Escape closes More from anywhere and focus leaving closes it', () => {
+    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    const more = screen.getByRole('button', { name: 'More' });
+    const search = screen.getByLabelText('Scan or search');
+    fireEvent.click(more);
+    // Focus moves to the page, outside the menu: that closes it.
+    act(() => more.focus());
+    act(() => search.focus());
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    // Escape closes it even with focus outside the menu, and focus returns to its button.
+    fireEvent.click(more);
+    act(() => more.focus());
+    act(() => search.focus());
+    fireEvent.click(more);
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    expect(more).toHaveFocus();
+    // Tabbing away from the menu closes it and leaves focus where it went.
+    fireEvent.click(more);
+    expect(more).toHaveAttribute('aria-expanded', 'true');
+    act(() => more.focus());
+    act(() => search.focus());
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    expect(search).toHaveFocus();
+  });
+
+  it('QA 07.05: opening More by keyboard puts focus in the menu; Tab keeps it open; Escape returns to More', () => {
+    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    const more = screen.getByRole('button', { name: 'More' });
+    const panel = document.getElementById('counter-actions')!;
+    act(() => more.focus());
+    // Enter on a button is a click.
+    fireEvent.click(more);
+    expect(more).toHaveAttribute('aria-expanded', 'true');
+    expect(panel.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(more);
+    // Tabbing to the next control inside the menu keeps it open.
+    const controls = Array.from(
+      panel.querySelectorAll<HTMLElement>('button:not([disabled]), a[href]')
+    );
+    expect(controls.length).toBeGreaterThan(1);
+    act(() => controls[1]!.focus());
+    expect(panel.contains(document.activeElement)).toBe(true);
+    expect(more).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    expect(more).toHaveFocus();
+  });
+
+  it('QA 07.06: More is the last control in the bar and is not pushed there with order-last', () => {
+    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    const more = screen.getByRole('button', { name: 'More' });
+    const panel = document.getElementById('counter-actions')!;
+    expect(more).not.toHaveClass('order-last');
+    expect(panel.compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(more.parentElement!.lastElementChild).toBe(more);
+  });
+
   it('keeps every counter action reachable from the bar', () => {
     mocks.session.data.user.role = 'ADMIN';
     render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
@@ -8745,6 +9225,52 @@ describe('DEV-977B Counter v2 phase 2A: one-step add, quantity and unit on the b
     );
   });
 
+  it.each([
+    ['Quantity or batch first', 'Strip', STRIP, /Strip of 10.*PKR 100\.00/, '200.00'],
+    ['Shift+Enter', 'Strip', STRIP, /Strip of 10.*PKR 100\.00/, '200.00'],
+    // This medicine has no pack option. Its usual sale unit is a loose tablet.
+    ['Quantity or batch first', 'Pack', LOOSE, /Tablet.*PKR 10\.00/, '20.00'],
+  ] as const)(
+    '%s reviews the Adds as choice of %s before F6 adds the edited quantity',
+    async (action, choice, expected, price, total) => {
+      mocks.renderSearchResults = true;
+      mocks.queries.counterSearch = query({ rows: [twoUnitRow()], truncated: false });
+      mocks.mutations.addLine!.mockResolvedValue({});
+      render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+      const addsAs = within(screen.getByRole('radiogroup', { name: 'Adds as' }));
+      fireEvent.click(addsAs.getByRole('radio', { name: new RegExp(choice) }));
+      const search = screen.getByLabelText('Scan or search');
+      fireEvent.change(search, { target: { value: 'para' } });
+      const results = await screen.findByRole('list', { name: 'Search results' });
+      if (action === 'Shift+Enter') {
+        fireEvent.keyDown(search, { key: 'Enter', shiftKey: true });
+      } else {
+        fireEvent.click(
+          within(results).getByRole('button', { name: 'Quantity or batch first: Paracetamol' })
+        );
+      }
+
+      const review = within(screen.getByRole('region', { name: 'Next line' }));
+      expect(review.getByRole('radio', { checked: true })).toHaveAccessibleName(price);
+      const quantity = review.getByLabelText('Quantity');
+      expect(quantity).toHaveFocus();
+      fireEvent.change(quantity, { target: { value: '2' } });
+      expect(review.getByText('Line total').nextElementSibling).toHaveTextContent(total);
+      expect(mocks.mutations.addLine).not.toHaveBeenCalled();
+      fireEvent.keyDown(quantity, { key: 'F6' });
+      await waitFor(() =>
+        expect(mocks.mutations.addLine).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            medicineId: 'med-barcode',
+            quantity: 2,
+            saleUnit: expected.kind,
+            canonicalUnitsPerSaleUnit: expected.canonicalUnitsPerSaleUnit,
+          })
+        )
+      );
+    }
+  );
+
   it('opens the line form instead of adding when the stock cannot cover one', () => {
     render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
     act(() =>
@@ -8884,6 +9410,7 @@ describe('DEV-977B Counter v2 phase 2A: one-step add, quantity and unit on the b
       cashShift: { openShift: null, lastClosedShift: null, currency: 'PKR' },
     });
     render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    expectBillNavigation();
     const cartRegion = screen.getByRole('region', { name: 'Cart' });
     for (const name of ['+ Synthetic item', '− Synthetic item', 'Remove Synthetic item']) {
       const button = within(cartRegion).getByRole('button', { name });
@@ -8894,6 +9421,31 @@ describe('DEV-977B Counter v2 phase 2A: one-step add, quantity and unit on the b
     expect(mocks.mutations.changeLine).not.toHaveBeenCalled();
     expect(mocks.mutations.removeLine).not.toHaveBeenCalled();
   });
+
+  it.each(['ready', 'loading', 'empty', 'error'])(
+    'closes %s results and reopens them by clicking the unchanged query',
+    async (state) => {
+      mocks.queries.counterSearch = {
+        ...query({ rows: state === 'ready' ? [barcodeRow()] : [], truncated: false }),
+        isFetching: state === 'loading',
+        isError: state === 'error',
+      };
+      render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+      const search = screen.getByLabelText('Scan or search');
+      fireEvent.change(search, { target: { value: 'para' } });
+      const close = await screen.findByRole('button', { name: 'Close search results' });
+      const results = document.querySelector('[data-counter-results]');
+      close.focus();
+      fireEvent.click(close);
+      expect(results).toHaveClass('hidden');
+      expect(search).toHaveValue('para');
+      expect(search).toHaveFocus();
+      fireEvent.click(search);
+      expect(results).not.toHaveClass('hidden');
+      expect(screen.getByRole('button', { name: 'Close search results' })).toBeInTheDocument();
+      expect(mocks.mutations.addLine).not.toHaveBeenCalled();
+    }
+  );
 
   it('closes the results with Escape and keeps what was typed', async () => {
     mocks.queries.counterSearch = query({ rows: [barcodeRow()], truncated: false });
@@ -8996,7 +9548,7 @@ describe('DEV-977 phase 2B: the counter panels in the Counter v2 sheets', () => 
     expect(within(receipt).getByText('Receipt 42')).toHaveAttribute('data-slot', 'eyebrow');
     expect(within(receipt).getByRole('region', { name: 'Change due' })).toHaveTextContent('50.00');
     // The paid bill is marked by a check as well as its words.
-    const paid = screen.getByText('Paid · receipt 42');
+    const paid = within(screen.getByLabelText('Bill total')).getByText('Paid · receipt 42');
     expect(paid.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
   });
 });
@@ -9026,5 +9578,120 @@ describe('DEV-977 phase 3: the Counter status strip', () => {
     expect(strip).toHaveAttribute('tabindex', '0');
     strip.focus();
     expect(strip).toHaveFocus();
+  });
+});
+
+/**
+ * DEV-503: the counter opens on what the search box and the bill need (the branch list, who
+ * takes payment, the drawer and the bill itself). Every other panel loads on its own, shows its
+ * own loading or error state in place, and never holds the search box or a payment.
+ */
+describe('PharmacyCounterConsole secondary panels (DEV-503)', () => {
+  const pending = (): Query => ({
+    ...query(),
+    data: undefined,
+    isSuccess: false,
+    isLoading: true,
+    isFetching: true,
+  });
+  const failed = (message: string): Query => ({
+    ...query(),
+    data: undefined,
+    isSuccess: false,
+    isError: true,
+    error: new Error(message),
+  });
+  const SECONDARY = [
+    'openBills',
+    'manualPaymentSettings',
+    'counterReceiptFormat',
+    'controlledPharmacists',
+    'customerSnapshot',
+    'counterPatients',
+    'substituteProposals',
+  ] as const;
+  const takePaymentButtons = () => screen.getAllByRole('button', { name: /^Take payment ?·/ });
+
+  it('lets the search box take typing while every secondary panel is still loading', () => {
+    for (const name of SECONDARY) mocks.queries[name] = pending();
+    mocks.queries.upsellSuggestions = pending();
+    render(<PharmacyCounterConsole initialBranchId="branch-a" />);
+
+    const search = screen.getByLabelText('Scan or search');
+    expect(search).toBeEnabled();
+    expect(search).toHaveFocus();
+    fireEvent.change(search, { target: { value: 'para' } });
+    expect(search).toHaveValue('para');
+
+    // The open-bills panel says it is loading, in its own place, once asked.
+    fireEvent.click(screen.getByRole('button', { name: /^Open bills/ }));
+    expect(screen.getByRole('status', { name: '' })).toHaveTextContent('Loading open bills…');
+    // No branch-wide wait screen stands in for the counter.
+    expect(screen.queryByRole('status', { name: 'Loading pharmacy counter' })).toBeNull();
+  });
+
+  it('shows a failed secondary panel its own error and still takes search and a bill', () => {
+    mocks.queries.openBills = failed('Open bills could not be loaded. Try again.');
+    mocks.queries.manualPaymentSettings = failed('Merchant details could not be loaded.');
+    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+
+    const search = screen.getByLabelText('Scan or search');
+    expect(search).toBeEnabled();
+    fireEvent.change(search, { target: { value: 'para' } });
+    expect(search).toHaveValue('para');
+
+    fireEvent.click(screen.getByRole('button', { name: /^Open bills/ }));
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('Open bills could not be loaded. Try again.');
+    expect(within(alert.parentElement!).getByRole('button', { name: 'Retry' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    // Cash needs no merchant details, so the failed panel does not stop the sale.
+    for (const button of takePaymentButtons()) expect(button).toBeEnabled();
+  });
+
+  describe('payment waits for every check that gates it', () => {
+    it('stays disabled while payment access is unknown, and says so', () => {
+      mocks.queries.settlementAccess = pending();
+      render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+      for (const button of takePaymentButtons()) expect(button).toBeDisabled();
+      expect(screen.getByText('Checking payment access…')).toBeInTheDocument();
+    });
+
+    it('stays disabled while the bill itself is still loading, and says so', () => {
+      mocks.queries.counterCart = { ...pending(), refetch: mocks.refetch };
+      render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+      for (const button of takePaymentButtons()) expect(button).toBeDisabled();
+      expect(
+        screen.getAllByText('Checking the bill. Please wait before taking payment.').length
+      ).toBeGreaterThan(0);
+    });
+
+    it('stays disabled while the drawer answer is missing, then opens once every check passes', () => {
+      mocks.queries.drawerStatus = pending();
+      mocks.queries.settlementAccess = pending();
+      mocks.queries.counterCart = { ...pending(), refetch: mocks.refetch };
+      const { rerender } = render(
+        <PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />
+      );
+      // No search box without a drawer answer, and nothing to pay with.
+      expect(screen.queryByLabelText('Scan or search')).not.toBeInTheDocument();
+      for (const button of takePaymentButtons()) expect(button).toBeDisabled();
+
+      // Each answer arrives on its own; payment opens only after the last one.
+      Object.assign(mocks.queries.drawerStatus!, query({ openDrawer: { id: 'drawer-a' } }));
+      rerender(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+      for (const button of takePaymentButtons()) expect(button).toBeDisabled();
+
+      Object.assign(
+        mocks.queries.settlementAccess!,
+        query({ authorized: true, userId: 'account-a', organizationId: 'org-a' })
+      );
+      rerender(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+      for (const button of takePaymentButtons()) expect(button).toBeDisabled();
+
+      Object.assign(mocks.queries.counterCart!, query(cart()));
+      rerender(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+      for (const button of takePaymentButtons()) expect(button).toBeEnabled();
+    });
   });
 });

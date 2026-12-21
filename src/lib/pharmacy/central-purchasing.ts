@@ -36,7 +36,7 @@ export async function purchasingAccess(db: ScopedDb, scope: Scope, branchId?: st
   return { organizationWide: false, branchIds };
 }
 
-async function requireOrganizationPurchaser(db: ScopedDb, scope: Scope) {
+export async function requireOrganizationPurchaser(db: ScopedDb, scope: Scope) {
   const access = await purchasingAccess(db, scope);
   if (!access.organizationWide) throw new CentralPurchasingError('FORBIDDEN');
 }
@@ -266,9 +266,8 @@ export async function allocateCentralReceipt(
 }
 
 /**
- * Materialise a planning suggestion as an INV-07 draft. This path
- * deliberately stops at ALLOCATED; the existing approval/PIN workflow remains
- * the only path that can approve or dispatch it.
+ * Materialise a planning suggestion as a request only. The source must allocate
+ * it before the existing approval/PIN workflow can even consider it.
  */
 export async function createSuggestedTransferDraft(
   db: ScopedDb,
@@ -314,6 +313,7 @@ export async function createSuggestedTransferDraft(
     db,
     { ...scope, branchId: suggestion.fromBranchId },
     {
+      requestOnly: true,
       toBranchId: suggestion.toBranchId,
       lines: suggestion.lines.map((line) => ({
         sourceLotId: line.sourceLotId,
@@ -323,7 +323,7 @@ export async function createSuggestedTransferDraft(
       })),
     }
   );
-  if (transfer.status !== 'ALLOCATED' || transfer.approvedById !== null)
+  if (transfer.status !== 'DRAFT' || transfer.approvedById !== null)
     throw new Error('SUGGESTED_TRANSFER_MUST_BE_DRAFT');
   return transfer;
 }

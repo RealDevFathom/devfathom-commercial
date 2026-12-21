@@ -24,7 +24,11 @@ export type PharmacyApprovalStatus =
 export const PHARMACY_AWAITING_APPROVAL_MESSAGE =
   'Onboarding is complete. This pharmacy is waiting for DevFathom approval before it can sell.';
 
-export const PHARMACY_APPROVED_MESSAGE = 'DevFathom has approved this pharmacy. It can sell now.';
+export const PHARMACY_APPROVED_MESSAGE =
+  'DevFathom has approved this pharmacy. Each branch can sell once its own licence record is in force.';
+
+/** The one sentence a branch-picking screen shows when that branch is not cleared to trade. */
+export const BRANCH_CANNOT_SELL_MESSAGE = 'This branch cannot sell or send stock yet.';
 
 /** The onboarding page an owner or administrator finishes the open steps on. */
 export const PHARMACY_ONBOARDING_HREF = '/pharmacy';

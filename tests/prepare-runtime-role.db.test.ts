@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import pg from 'pg';
 import { expect, it } from 'vitest';
+import { prepareRuntimeRole } from '../prisma/prepare-runtime-role';
 
 // An administrator URL for a DISPOSABLE local cluster. The script creates or alters the
 // cluster-wide `devfathom_app` role and this test sets its password. The test snapshots the role
@@ -22,6 +23,10 @@ it.skipIf(!adminUrl)(
     const databaseName = `runtime " staging ${randomBytes(6).toString('hex')}`;
     const databaseIdentifier = pg.escapeIdentifier(databaseName);
     const password = randomBytes(24).toString('hex');
+    const migratorIdentifier = pg.escapeIdentifier(
+      'runtime_probe_' + randomBytes(6).toString('hex')
+    );
+    let migratorCreated = false;
     let databaseCreated = false;
     let owner: pg.Client | undefined;
     let runtime: pg.Client | undefined;
@@ -113,6 +118,62 @@ it.skipIf(!adminUrl)(
           rolinherit: false,
         },
       ]);
+
+      // #383: a migrator can own the database and tables without owning
+      // extension functions. GRANT then resolves with a warning and no ACL change.
+      await owner.query(`CREATE ROLE ${migratorIdentifier} NOLOGIN`);
+      migratorCreated = true;
+      await owner.query(`ALTER DATABASE ${databaseIdentifier} OWNER TO ${migratorIdentifier}`);
+      for (const table of ['runtime_role_probe', 'runtime_role_future_probe']) {
+        await owner.query(`ALTER TABLE ${table} OWNER TO ${migratorIdentifier}`);
+      }
+      const target = 'public.similarity_op(text,text)';
+      await owner.query(`REVOKE EXECUTE ON FUNCTION ${target} FROM devfathom_app`);
+      await owner.query(`GRANT EXECUTE ON FUNCTION ${target} TO ${migratorIdentifier}`);
+      const migrator = new pg.Client({ connectionString: connection.toString() });
+      const warnings: string[] = [];
+      const logs: string[] = [];
+      const logger = { log: (message: string) => logs.push(message), warn: () => {} };
+      await migrator.connect();
+      try {
+        await migrator.query(`SET ROLE ${migratorIdentifier}`);
+        migrator.on('notice', (notice) => {
+          if (notice.code === '01007' && notice.message?.includes('similarity_op'))
+            warnings.push(notice.code);
+        });
+        const verify = "SELECT public.similarity_op('medicine', 'medicine') AS matches";
+        await expect(prepareRuntimeRole(migrator, undefined, databaseName, logger)).rejects.toThrow(
+          'devfathom_app cannot execute'
+        );
+        expect(warnings).toHaveLength(1);
+        await expect(runtime.query(verify)).rejects.toMatchObject({ code: '42501' });
+
+        // Calling the function via PUBLIC is insufficient. Hardening revokes it.
+        await owner.query(`GRANT EXECUTE ON FUNCTION ${target} TO PUBLIC`);
+        expect((await runtime.query(verify)).rows).toEqual([{ matches: true }]);
+        await expect(prepareRuntimeRole(migrator, undefined, databaseName, logger)).rejects.toThrow(
+          'devfathom_app relies on PUBLIC EXECUTE'
+        );
+        expect(logs.some((line) => line.startsWith('medicine search similarity operator:'))).toBe(
+          false
+        );
+
+        const extensionOwner = owner;
+        await prepareRuntimeRole(
+          migrator,
+          undefined,
+          databaseName,
+          logger,
+          async () => extensionOwner
+        );
+        expect(logs).toContain(
+          'medicine search similarity operator: verified non-PUBLIC access after owner fallback'
+        );
+        await owner.query(`REVOKE EXECUTE ON FUNCTION ${target} FROM PUBLIC`);
+        expect((await runtime.query(verify)).rows).toEqual([{ matches: true }]);
+      } finally {
+        await migrator.end();
+      }
     } finally {
       await runtime?.end();
       await owner?.end();
@@ -120,6 +181,7 @@ it.skipIf(!adminUrl)(
         if (databaseCreated) await admin.query(`DROP DATABASE ${databaseIdentifier}`);
       } finally {
         // Leave the server as found: restore the previous role state, or remove a role we created.
+        if (migratorCreated) await admin.query(`DROP ROLE ${migratorIdentifier}`);
         if (roleSnapshot) {
           const flag = (on: boolean, name: string) => (on ? name : `NO${name}`);
           const password =

@@ -1,5 +1,10 @@
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { canRetryOfflineReceipt } from '@/lib/pharmacy/counter-replay-transport';
+import {
+  CounterTransportError,
+  establishToken,
+  issueApprovalDeviceProof,
+  verifyToken,
+} from '@/lib/pharmacy/counter-terminal-session';
 import { isAccountingPeriodClosedError } from '@/server/trpc-period-errors';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -8,11 +13,12 @@ import { can, subjectFromSession } from '@/lib/abac';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import { withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
-import { clientIp, rateLimit } from '@/lib/rate-limit';
+import { clientIp, rateLimit, refundRateLimit, reserveRateLimit } from '@/lib/rate-limit';
 import { hashDeviceSecret } from '@/lib/retail-terminal/device-secret';
 import {
-  enrollPharmacyCounter,
+  confirmPharmacyCounterEnrollment,
   PharmacyDeviceError,
+  preparePharmacyCounterEnrollment,
   rotatePharmacyCounterSecret,
   revokePharmacyCounter,
   resolvePharmacyCounterBySecret,
@@ -36,12 +42,15 @@ import {
   MAX_RECEIPT_LEASE_SIZE,
 } from '@/lib/pharmacy/offline-receipt-leases';
 import {
+  PharmacyQuotaError,
   grantDeviceLotQuota,
   consumeDeviceLotQuota,
   openDeviceLotQuota,
   releaseDeviceLotQuota,
 } from '@/lib/pharmacy/offline-quotas';
 import {
+  PharmacyOfflineCommandError,
+  commandPayloadHash,
   recordOfflineCommand,
   authorizeReplayedCommand,
   settleOfflineCommand,
@@ -56,6 +65,7 @@ import {
   PharmacySaleError,
 } from '@/lib/pharmacy/sales';
 import { BranchOperationDeniedError } from '@/lib/pharmacy/regulatory';
+import { PharmacyInventoryError } from '@/lib/pharmacy/inventory';
 import {
   PharmacySettlementError,
   applyPharmacyTender,
@@ -75,7 +85,11 @@ import {
   counterBranchAssignmentDenial,
   counterOperatorDenial,
 } from '@/lib/pharmacy/counter-capability';
-import { lockSaleCandidates, type LedgerScope } from '@/lib/pharmacy/stock-ledger';
+import {
+  assertLotServesSaleLine,
+  lockSaleCandidates,
+  type LedgerScope,
+} from '@/lib/pharmacy/stock-ledger';
 import { lockStockRowsFrom } from '@/lib/pharmacy/stock-lock-order';
 import { pharmacyBusinessDate } from '@/lib/pharmacy/business-day';
 import { isPharmacistCheckPolicyOwner } from '@/lib/pharmacy/pharmacist-check-policy';
@@ -116,21 +130,22 @@ import {
 } from '@/lib/pharmacy/offline-cash-resolution';
 import { authenticateRefundPin } from '@/lib/pharmacy/refund-authorization';
 import { adminProcedure, router } from '../trpc';
-import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
+import { isSupportSessionActor, refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 
 const id = z.string().min(1).max(160);
 const branchInput = z.object({ branchId: id }).strict();
+/** One message for a branch that is absent and one the administrator is not assigned to. */
+const BRANCH_REFUSED = 'branch_unavailable';
 async function activeBranch(db: ScopedDb, organizationId: string, branchId: string) {
   const branch = await db.pharmacyBranch.findFirst({
     where: { id: branchId, organizationId, active: true },
     select: { id: true },
   });
-  if (!branch) throw new TRPCError({ code: 'FORBIDDEN', message: 'branch_unavailable' });
+  if (!branch) throw new TRPCError({ code: 'FORBIDDEN', message: BRANCH_REFUSED });
 }
 /**
- * DEV-957: enrolment acts on one branch's counters, so the administrator must
- * also be assigned to that branch (an organization ADMIN spans the
- * organization), exactly as the counter route's manager operations (DEV-850).
+ * Counter controls and receipt reviews require an active branch assignment,
+ * ownership or the personal all-branches grant, just like the counter routes.
  */
 async function managedBranch(
   db: ScopedDb,
@@ -140,7 +155,7 @@ async function managedBranch(
 ) {
   await activeBranch(db, organizationId, branchId);
   const denial = await counterBranchAssignmentDenial(db, user, organizationId, branchId);
-  if (denial) throw new TRPCError({ code: 'FORBIDDEN', message: denial });
+  if (denial) throw new TRPCError({ code: 'FORBIDDEN', message: BRANCH_REFUSED });
 }
 
 /** The device service's refusals as tRPC answers, never a 500. */
@@ -150,9 +165,11 @@ function deviceRefusal(error: unknown): never {
       code:
         error.reason === 'NOT_FOUND'
           ? 'NOT_FOUND'
-          : error.reason === 'INVALID_NAME'
+          : error.reason === 'INVALID_NAME' || error.reason === 'INVALID_ENROLLMENT'
             ? 'BAD_REQUEST'
-            : 'CONFLICT',
+            : error.reason === 'ENROLLMENT_UNAVAILABLE'
+              ? 'SERVICE_UNAVAILABLE'
+              : 'CONFLICT',
       message: error.reason,
     });
   }
@@ -167,10 +184,6 @@ const UNSENT_SALE_OUTCOME_LABELS = {
 } as const;
 
 export const pharmacyOfflineRouter = router({
-  /**
-   * DEV-957: the branch's counters for the enrolment screen. Only identifiers,
-   * status and runway counts: never a secret hash, a snapshot or a payload.
-   */
   reconnectLimit: adminProcedure.input(branchInput).query(({ ctx, input }) =>
     ctx.db.$transaction(async (tx) => {
       const db = tx as ScopedDb;
@@ -194,7 +207,11 @@ export const pharmacyOfflineRouter = router({
         const db = tx as ScopedDb;
         const organizationId = ctx.entitlements.organizationId;
         await managedBranch(db, ctx.session.user, organizationId, input.branchId);
-        if (!(await isPharmacistCheckPolicyOwner(db, organizationId, ctx.session.user.id)))
+        if (
+          !(await isPharmacistCheckPolicyOwner(db, organizationId, ctx.session.user.id, {
+            lock: true,
+          }))
+        )
           throw new TRPCError({ code: 'FORBIDDEN' });
         await db.pharmacyBranch.update({
           where: { organizationId_id: { organizationId, id: input.branchId } },
@@ -267,6 +284,7 @@ export const pharmacyOfflineRouter = router({
       })
     ),
   matchingUnpaidSales: adminProcedure
+    .meta(refuseSupportSession)
     .input(
       branchInput.extend({ eventId: id, after: z.object({ at: z.iso.datetime(), id }).optional() })
     )
@@ -279,111 +297,10 @@ export const pharmacyOfflineRouter = router({
         return matchingUnpaidSales(db, organizationId, input);
       })
     ),
-  refusedReceipts: adminProcedure
-    .input(branchInput.extend({ after: z.object({ at: z.iso.datetime(), id }).optional() }))
-    .query(({ ctx, input }) =>
-      ctx.db.$transaction(async (tx) => {
-        const db = tx as ScopedDb;
-        const organizationId = ctx.entitlements.organizationId;
-        await managedBranch(db, ctx.session.user, organizationId, input.branchId);
-        await scopeReceiptHistory(db, input.branchId);
-        const pageSize = 25;
-        const after = input.after;
-        const found = await db.pharmacyOfflineReceiptEvent.findMany({
-          where: {
-            organizationId,
-            branchId: input.branchId,
-            ...(after
-              ? {
-                  OR: [
-                    { createdAt: { lt: new Date(after.at) } },
-                    { createdAt: new Date(after.at), id: { lt: after.id } },
-                  ],
-                }
-              : {}),
-          },
-          take: pageSize + 1,
-          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-          select: {
-            id: true,
-            receiptNumber: true,
-            kind: true,
-            reason: true,
-            createdAt: true,
-            deviceId: true,
-            commandKey: true,
-            device: { select: { name: true } },
-          },
-        });
-        const rows = found.slice(0, pageSize);
-        const last = rows.at(-1);
-        const nextCursor =
-          found.length > pageSize && last
-            ? { at: last.createdAt.toISOString(), id: last.id }
-            : null;
-        const closed = rows.filter((row) => row.kind === 'REJECTED' || row.kind === 'QUARANTINED');
-        const resolved = closed.length
-          ? await db.auditLog.findMany({
-              where: {
-                organizationId,
-                id: {
-                  in: closed.map((row) =>
-                    resolutionAuditId(organizationId, row.deviceId, row.commandKey)
-                  ),
-                },
-              },
-              select: { id: true },
-            })
-          : [];
-        const done = new Set(resolved.map((row) => row.id));
-        const heldCommands = closed.length
-          ? await db.pharmacyOfflineCommand.findMany({
-              where: {
-                organizationId,
-                branchId: input.branchId,
-                action: 'CASH_OTC_SALE',
-                OR: closed.map((row) => ({
-                  deviceId: row.deviceId,
-                  idempotencyKey: row.commandKey,
-                })),
-              },
-              select: { deviceId: true, idempotencyKey: true, id: true },
-            })
-          : [];
-        const entries = heldCommands.length
-          ? await db.financeJournalEntry.findMany({
-              where: {
-                organizationId,
-                branchId: input.branchId,
-                sourceKind: 'PHARMACY_REJECTED_OFFLINE_CASH',
-                sourceId: { in: heldCommands.map((row) => row.id) },
-              },
-              select: { sourceId: true },
-            })
-          : [];
-        const held = new Set(entries.map((row) => row.sourceId));
-        const cash = new Set(
-          heldCommands
-            .filter((row) => held.has(row.id))
-            .map((row) => resolutionAuditId(organizationId, row.deviceId, row.idempotencyKey))
-        );
-        const page = rows.map(({ deviceId, commandKey, ...row }) => {
-          const auditId = resolutionAuditId(organizationId, deviceId, commandKey);
-          return {
-            ...row,
-            cashState:
-              row.kind === 'REJECTED' || row.kind === 'QUARANTINED'
-                ? done.has(auditId)
-                  ? 'resolved'
-                  : cash.has(auditId)
-                    ? 'held'
-                    : null
-                : null,
-          };
-        });
-        return { rows: page, nextCursor };
-      })
-    ),
+  /**
+   * DEV-957: the branch's counters for the enrolment screen. Only identifiers,
+   * status and runway counts: never a secret hash, a snapshot or a payload.
+   */
   counters: adminProcedure.input(branchInput).query(({ ctx, input }) =>
     ctx.db.$transaction(async (tx) => {
       const db = tx as ScopedDb;
@@ -497,6 +414,108 @@ export const pharmacyOfflineRouter = router({
       return receiptNumberGaps(db, { organizationId, branchId: input.branchId }, new Date());
     })
   ),
+  refusedReceipts: adminProcedure
+    .meta(refuseSupportSession)
+    .input(branchInput.extend({ after: z.object({ at: z.iso.datetime(), id }).optional() }))
+    .query(({ ctx, input }) =>
+      ctx.db.$transaction(async (tx) => {
+        const db = tx as ScopedDb;
+        const organizationId = ctx.entitlements.organizationId;
+        await managedBranch(db, ctx.session.user, organizationId, input.branchId);
+        await scopeReceiptHistory(db, input.branchId);
+        const pageSize = 25;
+        const after = input.after;
+        const found = await db.pharmacyOfflineReceiptEvent.findMany({
+          where: {
+            organizationId,
+            branchId: input.branchId,
+            ...(after
+              ? {
+                  OR: [
+                    { createdAt: { lt: new Date(after.at) } },
+                    { createdAt: new Date(after.at), id: { lt: after.id } },
+                  ],
+                }
+              : {}),
+          },
+          take: pageSize + 1,
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          select: {
+            id: true,
+            receiptNumber: true,
+            kind: true,
+            reason: true,
+            createdAt: true,
+            deviceId: true,
+            commandKey: true,
+            device: { select: { name: true } },
+          },
+        });
+        const rows = found.slice(0, pageSize);
+        const last = rows.at(-1);
+        const nextCursor =
+          found.length > pageSize && last
+            ? { at: last.createdAt.toISOString(), id: last.id }
+            : null;
+        const closed = rows.filter((row) => row.kind === 'REJECTED' || row.kind === 'QUARANTINED');
+        const resolved = closed.length
+          ? await db.auditLog.findMany({
+              where: {
+                organizationId,
+                action: 'pharmacyOffline.resolveCash',
+                id: {
+                  in: closed.map((row) =>
+                    resolutionAuditId(organizationId, row.deviceId, row.commandKey)
+                  ),
+                },
+              },
+              select: { id: true },
+            })
+          : [];
+        const done = new Set(resolved.map((row) => row.id));
+        const heldCommands = closed.length
+          ? await db.pharmacyOfflineCommand.findMany({
+              where: {
+                organizationId,
+                branchId: input.branchId,
+                action: 'CASH_OTC_SALE',
+                status: { in: ['REJECTED', 'DEAD'] },
+                OR: closed.map((row) => ({
+                  deviceId: row.deviceId,
+                  idempotencyKey: row.commandKey,
+                })),
+              },
+              select: { deviceId: true, idempotencyKey: true, id: true },
+            })
+          : [];
+        const entries = heldCommands.length
+          ? await db.financeJournalEntry.findMany({
+              where: {
+                organizationId,
+                branchId: input.branchId,
+                sourceKind: 'PHARMACY_REJECTED_OFFLINE_CASH',
+                sourceId: { in: heldCommands.map((row) => row.id) },
+              },
+              select: { sourceId: true },
+            })
+          : [];
+        const held = new Set(entries.map((row) => row.sourceId));
+        const cash = new Set(
+          heldCommands
+            .filter((row) => held.has(row.id))
+            .map((row) => resolutionAuditId(organizationId, row.deviceId, row.idempotencyKey))
+        );
+        const page = rows.map(({ commandKey, ...row }) => {
+          let cashState: 'held' | 'resolved' | null = null;
+          if (row.kind === 'REJECTED' || row.kind === 'QUARANTINED') {
+            const auditId = resolutionAuditId(organizationId, row.deviceId, commandKey);
+            if (cash.has(auditId)) cashState = done.has(auditId) ? 'resolved' : 'held';
+          }
+          return { ...row, cashState };
+        });
+        return { rows: page, nextCursor };
+      })
+    ),
   /**
    * DEV-957 phase 2 (review B1): the owner's offline cash selling switch, as it is in
    * force. Off, and not available to switch on until sending offline sales is ready.
@@ -658,7 +677,12 @@ export const pharmacyOfflineRouter = router({
     ),
   enroll: adminProcedure
     .meta(refuseSupportSession)
-    .input(branchInput.extend({ name: z.string().trim().min(1).max(100) }))
+    .input(
+      branchInput.extend({
+        name: z.string().trim().min(1).max(100),
+        enrollmentToken: z.string().max(180).optional(),
+      })
+    )
     .mutation(({ ctx, input }) =>
       ctx.db.$transaction(async (tx) => {
         const db = tx as ScopedDb;
@@ -668,10 +692,21 @@ export const pharmacyOfflineRouter = router({
           actorId: ctx.session.user.id,
         };
         await managedBranch(db, ctx.session.user, scope.organizationId, scope.branchId);
-        const { device, secret } = await enrollPharmacyCounter(db, scope, input).catch(
-          deviceRefusal
-        );
-        return { device: { id: device.id, name: device.name, branchId: device.branchId }, secret };
+        try {
+          if (input.enrollmentToken === undefined) {
+            return {
+              stage: 'prepared' as const,
+              ...preparePharmacyCounterEnrollment(scope, input.name),
+            };
+          }
+          const device = await confirmPharmacyCounterEnrollment(db, scope, {
+            name: input.name,
+            enrollmentToken: input.enrollmentToken,
+          });
+          return { stage: 'enrolled' as const, device };
+        } catch (error) {
+          return deviceRefusal(error);
+        }
       })
     ),
   rotate: adminProcedure
@@ -856,14 +891,6 @@ export async function receiptNumberGaps(
     });
 }
 
-class CounterTransportError extends Error {
-  constructor(
-    readonly code: string,
-    readonly status = 400
-  ) {
-    super(code);
-  }
-}
 const safety = z
   .object({
     issuedAt: z.iso.datetime(),
@@ -1019,24 +1046,25 @@ function verifiedRulesPayload(
   return ok ? rules.payload : null;
 }
 
-/**
- * DEV-957 phase 2 (hardening 4): a sale whose seal does not check out, or that does not
- * follow on from the sale the server last recorded for this counter. Refused, and the
- * route records why in its own transaction (the refused one rolls back).
- */
-class CounterChainError extends CounterTransportError {
+// A failed integrity check is separate from a verified business refusal.
+// The hash links a supervisor's signed quarantine to the exact failed receipt.
+class CounterIntegrityError extends CounterTransportError {
+  readonly report: ReceiptMetadata;
+
   constructor(
-    readonly reason: ChainRefusal | 'bad_seal',
-    readonly report: {
-      organizationId: string;
-      branchId: string;
-      actorId: string;
-      deviceId: string;
-      sequence: number;
-      receiptNumber: number;
-    }
+    ctx: PharmacyCounterContext,
+    command: CounterReplay,
+    readonly reason: ChainRefusal | 'bad_seal' | 'invalid_snapshot' | 'INVALID_COMMAND_SIGNATURE'
   ) {
-    super('offline_chain_broken', 409);
+    const code =
+      reason === 'invalid_snapshot' || reason === 'INVALID_COMMAND_SIGNATURE'
+        ? reason
+        : 'offline_chain_broken';
+    super(
+      code,
+      code === 'invalid_snapshot' ? 403 : code === 'INVALID_COMMAND_SIGNATURE' ? 401 : 409
+    );
+    this.report = receiptMetadata(ctx, command, commandPayloadHash(command));
   }
 }
 
@@ -1051,19 +1079,11 @@ export async function verifyOfflineSaleChain(
 ): Promise<void> {
   const { db, scope, deviceId, deviceSecret } = ctx;
   const sealScope = { organizationId: scope.organizationId, branchId: scope.branchId, deviceId };
-  const report = {
-    organizationId: scope.organizationId,
-    branchId: scope.branchId,
-    actorId: scope.actorId,
-    deviceId,
-    sequence: command.sequence,
-    receiptNumber: command.leasedReceipt.receiptNumber,
-  };
   if (
     !sealLineTotalsValid(command, command.seal.lineTotalsMinor) ||
     !offlineSaleSealValid(sealScope, command, command.seal, deviceSecret)
   )
-    throw new CounterChainError('bad_seal', report);
+    throw new CounterIntegrityError(ctx, command, 'bad_seal');
   const previous = await db.pharmacyOfflineCommand.findFirst({
     where: {
       organizationId: scope.organizationId,
@@ -1095,11 +1115,11 @@ export async function verifyOfflineSaleChain(
     { sequence: command.sequence, previousHash: command.seal.previousHash },
     previous ? { sequence: previous.sequence, hash: previousHash } : null
   );
-  if (refusal) throw new CounterChainError(refusal, report);
+  if (refusal) throw new CounterIntegrityError(ctx, command, refusal);
 }
 
 // Called after all carried snapshots and the device seal have been verified.
-function reviewedOfflinePrice(command: CounterReplay, index: number) {
+function reviewedOfflinePrice(ctx: PharmacyCounterContext, command: CounterReplay, index: number) {
   const line = command.lines[index]!;
   const prices = command.snapshots.find((row) => row.envelope.kind === 'PRICES')?.payload;
   const price = Array.isArray(prices)
@@ -1113,7 +1133,7 @@ function reviewedOfflinePrice(command: CounterReplay, index: number) {
       roundingIncrementMinor: z.number().int().positive(),
     })
     .safeParse(price);
-  if (!lot.success) throw new CounterTransportError('invalid_snapshot', 403);
+  if (!lot.success) throw new CounterIntegrityError(ctx, command, 'invalid_snapshot');
   return { ...lot.data, lineTotalMinor: command.seal.lineTotalsMinor[index]! };
 }
 
@@ -1124,6 +1144,7 @@ export async function replayCounterCommand(
   command: CounterReplay,
   signature: string,
   receiptSignature: string,
+  onVerifiedPending?: (receipt: ReceiptMetadata) => void,
   reviewed = false
 ) {
   const { db, scope, deviceId, deviceSecret } = ctx;
@@ -1132,11 +1153,29 @@ export async function replayCounterCommand(
   await db.$queryRaw(
     Prisma.sql`SELECT id FROM pharmacy_registered_devices WHERE id=${deviceId} AND "organizationId"=${scope.organizationId} AND "branchId"=${scope.branchId} FOR UPDATE`
   );
-  await authenticatePharmacyCommand(db, scope, deviceId, command, { deviceSecret, signature });
-  await authenticatePharmacyCommand(db, scope, deviceId, command.leasedReceipt, {
-    deviceSecret,
-    signature: receiptSignature,
-  });
+  try {
+    await authenticatePharmacyCommand(db, scope, deviceId, command, { deviceSecret, signature });
+    await authenticatePharmacyCommand(db, scope, deviceId, command.leasedReceipt, {
+      deviceSecret,
+      signature: receiptSignature,
+    });
+  } catch (error) {
+    // A bad transport signature cannot supply review evidence on its own.
+    if (
+      error instanceof PharmacySaleError &&
+      error.reason === 'INVALID_COMMAND_SIGNATURE' &&
+      signature &&
+      receiptSignature &&
+      offlineSaleSealValid(
+        { organizationId: scope.organizationId, branchId: scope.branchId, deviceId },
+        command,
+        command.seal,
+        deviceSecret
+      )
+    )
+      throw new CounterIntegrityError(ctx, command, error.reason);
+    throw error;
+  }
   try {
     validateLeasedReceiptReplay(scope, deviceId, command.leasedReceipt);
   } catch (error) {
@@ -1145,7 +1184,7 @@ export async function replayCounterCommand(
       error.reason === 'INVALID_SAFETY_LEASE' &&
       !verifySnapshotSignature(command.leasedReceipt.envelope, command.leasedReceipt.signature)
     )
-      throw new CounterTransportError('invalid_snapshot', 403);
+      throw new CounterIntegrityError(ctx, command, 'invalid_snapshot');
     throw error;
   }
   const originalMs = Date.parse(command.leasedReceipt.originalSaleAt);
@@ -1168,7 +1207,7 @@ export async function replayCounterCommand(
         originalMs
       ).ok
     )
-      throw new CounterTransportError('invalid_snapshot', 403);
+      throw new CounterIntegrityError(ctx, command, 'invalid_snapshot');
     return {
       kind: snapshot.envelope.kind,
       verified: true,
@@ -1223,6 +1262,7 @@ export async function replayCounterCommand(
   // (a skipped sequence is SEQUENCE_OUT_OF_ORDER); the seal proves this is the sale the
   // counter signed when it was taken, following on from the sale recorded before it.
   await verifyOfflineSaleChain(ctx, command);
+  onVerifiedPending?.(receiptMetadata(ctx, command, recorded.command.payloadHash));
   // Review round 2: the switch is enforced here, not only at the counter. A sale is
   // accepted only when the RULES it carries (verified above) say offline cash selling
   // was on when the counter was handed them.
@@ -1379,6 +1419,10 @@ export async function replayCounterCommand(
       if (error instanceof PharmacySaleError) throw new CounterTransportError('invalid_pack', 403);
       throw error;
     }
+    // T3e review 3: a sale sealed before the mis-sized lot check (loose units from a lot
+    // received at the wrong pack size) is refused as MIS_SIZED_LOT before any quota or
+    // stock is consumed; the counter sets it aside for a manager (counter-replay-transport).
+    await assertLotServesSaleLine(db, scope, line, new Date());
     const units = line.quantity * line.canonicalUnitsPerSaleUnit;
     const quota = await openDeviceLotQuota(db, scope, { ...line, deviceId });
     if (!quota || quota.quotaUnits - quota.consumedUnits < units)
@@ -1390,7 +1434,7 @@ export async function replayCounterCommand(
       { ...line, saleId: sale.id, idempotencyKey: `${command.idempotencyKey}:${index}` },
       {
         saleUnitAt,
-        ...(reviewed ? { reviewedPrice: reviewedOfflinePrice(command, index) } : {}),
+        ...(reviewed ? { reviewedPrice: reviewedOfflinePrice(ctx, command, index) } : {}),
       }
     );
     if (created.line.grossMinor !== command.seal.lineTotalsMinor[index])
@@ -1486,65 +1530,9 @@ export async function replayCounterCommand(
   };
 }
 
-const sessionSchema = z
-  .object({
-    actorId: id,
-    organizationId: id,
-    branchId: id,
-    deviceId: id,
-    credentialHash: z.string(),
-    expiresAt: z.number(),
-    nonce: z.string(),
-  })
-  .strict();
-function sessionMac(payload: string) {
-  const key = process.env.PLATFORM_ENCRYPTION_KEY;
-  if (!key) throw new CounterTransportError('session_unavailable', 503);
-  return createHmac('sha256', key)
-    .update('pharmacy-counter-session:v1\n')
-    .update(payload)
-    .digest('hex');
-}
-function establishToken(ctx: PharmacyCounterContext) {
-  const payload = Buffer.from(
-    JSON.stringify({
-      ...ctx.scope,
-      actorId: ctx.scope.actorId,
-      deviceId: ctx.deviceId,
-      credentialHash: hashDeviceSecret(ctx.deviceSecret),
-      expiresAt: Date.now() + 8 * 60 * 60 * 1000,
-      nonce: randomUUID(),
-    })
-  ).toString('base64url');
-  return payload + '.' + sessionMac(payload);
-}
-function verifyToken(
-  token: string,
-  ctx: Pick<PharmacyCounterContext, 'scope' | 'deviceId'> & { credentialHash: string }
-) {
-  const [payload, signature, ...extra] = token.split('.');
-  if (
-    !payload ||
-    !signature ||
-    extra.length ||
-    !/^[a-f0-9]{64}$/.test(signature) ||
-    !timingSafeEqual(Buffer.from(signature, 'hex'), Buffer.from(sessionMac(payload), 'hex'))
-  )
-    throw new CounterTransportError('invalid_terminal_session', 401);
-  const parsed = sessionSchema.safeParse(JSON.parse(Buffer.from(payload, 'base64url').toString()));
-  if (
-    !parsed.success ||
-    parsed.data.expiresAt <= Date.now() ||
-    parsed.data.actorId !== ctx.scope.actorId ||
-    parsed.data.organizationId !== ctx.scope.organizationId ||
-    parsed.data.branchId !== ctx.scope.branchId ||
-    parsed.data.deviceId !== ctx.deviceId ||
-    parsed.data.credentialHash !== ctx.credentialHash
-  )
-    throw new CounterTransportError('invalid_terminal_session', 401);
-}
 export type CounterOperation =
   | 'establish'
+  | 'approval-proof'
   | 'snapshot'
   | 'quarantine'
   | 'retry'
@@ -1557,6 +1545,7 @@ export type CounterOperation =
 /** DEV-957 phase 2: what an expired device secret may no longer be used for. */
 const EXTENDS_OFFLINE_SELLING: ReadonlySet<CounterOperation> = new Set([
   'snapshot',
+  'approval-proof',
   'lease',
   'quota',
 ]);
@@ -1619,6 +1608,14 @@ export function counterAuditEntry(
   outcome: unknown
 ): CounterAuditEntry | null {
   switch (operation) {
+    case 'approval-proof':
+      return {
+        action: 'issueCounterApprovalProof',
+        operation: 'EXECUTE',
+        targetType: 'PharmacyRegisteredDevice',
+        targetId: text(field(outcome, 'deviceId')),
+        metadata: {},
+      };
     case 'establish':
       return {
         action: 'openCounterSession',
@@ -1701,7 +1698,7 @@ export function counterAuditEntry(
  * DEV-913: every counter operation that changes money, stock or the receipt
  * runway leaves an entry naming the person, branch and terminal, written in the
  * same transaction as the change so neither commits without the other.
- * Recovery (`reject`) writes its own entry inside the work.
+ * Rejection and quarantine write their own entries inside the transaction.
  */
 function withCounterAudit<T>(
   operation: CounterOperation,
@@ -1748,11 +1745,10 @@ function withCounterAudit<T>(
 }
 
 /**
- * DEV-957 phase 2 (hardening 4): a broken chain is refused AND recorded. The refused
- * transaction rolled back, so the record is written in a transaction of its own. Only
- * identifiers: never the sale, its seal or any credential.
+ * Keep a hash and identifiers after the failed transaction rolls back.
+ * The supervisor's review can match them without logging payloads or credentials.
  */
-async function reportChainBreak(operation: CounterOperation, error: CounterChainError) {
+async function reportIntegrityFailure(operation: CounterOperation, error: CounterIntegrityError) {
   const { report } = error;
   try {
     await withTenantDb(report.organizationId, (db) =>
@@ -1763,7 +1759,10 @@ async function reportChainBreak(operation: CounterOperation, error: CounterChain
           source: 'REST_API',
           category: 'PHARMACY',
           operation: 'EXECUTE',
-          action: 'pharmacyOffline.offlineSaleChainBroken',
+          action:
+            error.code === 'offline_chain_broken'
+              ? 'pharmacyOffline.offlineSaleChainBroken'
+              : 'pharmacyOffline.offlineReceiptVerificationFailed',
           targetType: 'PharmacyRegisteredDevice',
           targetId: report.deviceId,
           metadata: {
@@ -1773,12 +1772,15 @@ async function reportChainBreak(operation: CounterOperation, error: CounterChain
             receiptNumber: report.receiptNumber,
             reason: error.reason,
             commandOperation: operation,
+            commandHash: report.commandHash,
           },
         },
       })
     );
+    return true;
   } catch {
-    // The refusal stands even when the record cannot be written.
+    // A review cannot proceed without a durable record of this exact failure.
+    return false;
   }
 }
 
@@ -1811,8 +1813,8 @@ async function quarantineReceipt(
   const { db, scope, deviceId } = ctx;
   const { command, reason, originalHash } = review;
   await db.$queryRaw`SELECT id FROM pharmacy_registered_devices WHERE id=${deviceId} AND "organizationId"=${scope.organizationId} AND "branchId"=${scope.branchId} FOR UPDATE`;
-  // Authenticate a separate review, including the independently retained chain fingerprint.
-  // The failed receipt and its original signatures remain evidence and never authorize a sale.
+  // The supervisor signs the review and its independently retained chain fingerprint.
+  // The failed receipt never authorizes a sale.
   await authenticatePharmacyCommand(db, scope, deviceId, review, {
     deviceSecret: ctx.deviceSecret,
     signature: request.headers.get('x-command-signature') ?? '',
@@ -1823,14 +1825,27 @@ async function quarantineReceipt(
     branchId: scope.branchId,
     deviceId,
     commandKey: command.idempotencyKey,
-    commandHash: snapshotPayloadHash(command),
+    commandHash: commandPayloadHash(command),
   };
-  const refusal = await db.pharmacyOfflineReceiptEvent.findFirst({
+  const refusal = await db.auditLog.findFirst({
     where: {
-      ...identity,
-      kind: 'REFUSED',
-      reason: { in: ['offline_chain_broken', 'INVALID_COMMAND_SIGNATURE', 'invalid_snapshot'] },
+      organizationId: scope.organizationId,
+      source: 'REST_API',
+      category: 'PHARMACY',
+      action: {
+        in: [
+          'pharmacyOffline.offlineSaleChainBroken',
+          'pharmacyOffline.offlineReceiptVerificationFailed',
+        ],
+      },
+      targetType: 'PharmacyRegisteredDevice',
+      targetId: deviceId,
+      AND: [
+        { metadata: { path: ['branchId'], equals: scope.branchId } },
+        { metadata: { path: ['commandHash'], equals: identity.commandHash } },
+      ],
     },
+    select: { id: true },
   });
   if (!refusal) throw new CounterTransportError('quarantine_requires_refused_receipt', 409);
   const { command: stored } = await recordOfflineCommand(db, scope, {
@@ -1846,10 +1861,25 @@ async function quarantineReceipt(
     const prior = await db.pharmacyOfflineReceiptEvent.findFirst({
       where: { ...identity, kind: 'QUARANTINED' },
     });
-    if (prior && prior.reason === reason && field(prior.evidence, 'originalHash') === originalHash)
+    if (
+      prior &&
+      stored.rejectionReason === reason &&
+      field(prior.evidence, 'originalHash') === originalHash
+    )
       return { commandId: stored.id, status: 'QUARANTINED', replayed: true };
   }
   if (stored.status !== 'PENDING') throw new CounterTransportError('command_already_settled', 409);
+  if (!signedRulesAllowOfflineSelling(verifiedRulesPayload(command, scope, deviceId)))
+    throw new CounterTransportError('offline_selling_off', 409);
+  // Never take an altered amount into suspense or advance the chain on a different fingerprint.
+  if (
+    !sealLineTotalsValid(command, command.seal.lineTotalsMinor) ||
+    recordedSaleSealHash(
+      { organizationId: scope.organizationId, branchId: scope.branchId, deviceId },
+      command
+    ) !== originalHash
+  )
+    throw new CounterTransportError('quarantine_receipt_mismatch', 409);
   await retireReviewedReceipt(ctx, command);
   await db.pharmacyOfflineCommand.update({
     where: { organizationId_id: { organizationId: scope.organizationId, id: stored.id } },
@@ -1890,92 +1920,112 @@ async function quarantineReceipt(
   }
   await appendReceiptEvent(
     db,
-    { ...receiptEvidence(ctx, command, request), originalHash },
+    receiptMetadata(ctx, command, stored.payloadHash),
     'QUARANTINED',
-    reason
+    'MANAGER_QUARANTINED',
+    originalHash
   );
   return { commandId: stored.id, status: 'QUARANTINED', replayed: false };
+}
+
+const PROOFS_PER_MINUTE = 30;
+const PROOF_WINDOW_MS = 60_000;
+
+/** Rows read per query when the counter's price list is built. */
+const SNAPSHOT_PAGE_SIZE = 500;
+/**
+ * Hard ceiling on the medicines and on the lots signed into one snapshot. A branch past it is
+ * told so (`catalogComplete: false`), never silently cut short.
+ */
+const SNAPSHOT_MAX_ROWS = 50_000;
+
+/**
+ * Reads rows in bounded batches inside the caller's one transaction: first the rows named in
+ * `firstIds` (the stocked ones), then the rest paged by id. `complete` is false only when the
+ * ceiling stopped the read.
+ */
+async function readSnapshotRows<T extends { id: string }>(
+  firstIds: readonly string[],
+  readByIds: (ids: string[]) => Promise<T[]>,
+  readPage: (afterId: string | null, take: number) => Promise<T[]>
+): Promise<{ rows: T[]; complete: boolean }> {
+  const rows: T[] = [];
+  const cut = () => ({ rows: rows.slice(0, SNAPSHOT_MAX_ROWS), complete: false });
+  const sorted = [...firstIds].sort();
+  for (let at = 0; at < sorted.length; at += SNAPSHOT_PAGE_SIZE) {
+    rows.push(...(await readByIds(sorted.slice(at, at + SNAPSHOT_PAGE_SIZE))));
+    if (rows.length > SNAPSHOT_MAX_ROWS) return cut();
+  }
+  const done = new Set(firstIds);
+  let afterId: string | null = null;
+  for (;;) {
+    const page = await readPage(afterId, SNAPSHOT_PAGE_SIZE);
+    rows.push(...page.filter((row) => !done.has(row.id)));
+    if (rows.length > SNAPSHOT_MAX_ROWS) return cut();
+    if (page.length < SNAPSHOT_PAGE_SIZE) break;
+    afterId = page[page.length - 1]!.id;
+  }
+  return { rows, complete: true };
 }
 
 async function scopeReceiptHistory(db: ScopedDb, branchId: string) {
   await db.$queryRaw`SELECT set_config('app.current_branch_id', ${branchId}, true)`;
 }
 
-type ReceiptEvidence = {
-  scope: LedgerScope;
-  deviceId: string;
-  command: CounterReplay;
-  commandSignature: string;
-  receiptSignature: string;
-  originalHash?: string;
-};
-
-function receiptEvidence(
-  ctx: PharmacyCounterContext,
-  command: CounterReplay,
-  request: Request
-): ReceiptEvidence {
+function receiptMetadata(ctx: PharmacyCounterContext, command: CounterReplay, commandHash: string) {
   return {
-    scope: ctx.scope,
+    organizationId: ctx.scope.organizationId,
+    branchId: ctx.scope.branchId,
+    actorId: ctx.scope.actorId,
     deviceId: ctx.deviceId,
-    command,
-    commandSignature: request.headers.get('x-command-signature') ?? '',
-    receiptSignature: request.headers.get('x-receipt-signature') ?? '',
+    commandKey: command.idempotencyKey,
+    sequence: command.sequence,
+    receiptNumber: command.leasedReceipt.receiptNumber,
+    commandHash,
   };
 }
+
+type ReceiptMetadata = ReturnType<typeof receiptMetadata>;
 
 async function appendReceiptEvent(
   db: ScopedDb,
-  receipt: ReceiptEvidence,
+  receipt: ReceiptMetadata,
   kind: 'REFUSED' | 'REJECTED' | 'RETRIED' | 'QUARANTINED',
-  reason: string
+  reason: string,
+  originalHash?: string
 ) {
-  const { scope, deviceId, command, commandSignature, receiptSignature } = receipt;
-  await scopeReceiptHistory(db, scope.branchId);
-  const evidence = {
-    command,
-    commandSignature,
-    receiptSignature,
-    ...(receipt.originalHash ? { originalHash: receipt.originalHash } : {}),
-  };
-  const id = snapshotPayloadHash([
-    scope.organizationId,
-    scope.branchId,
-    deviceId,
-    kind,
-    reason,
-    evidence,
-  ]);
-  await db.pharmacyOfflineReceiptEvent.createMany({
-    data: [
-      {
-        id,
-        ...scope,
-        deviceId,
-        commandKey: command.idempotencyKey,
-        sequence: command.sequence,
-        receiptNumber: command.leasedReceipt.receiptNumber,
-        kind,
-        reason,
-        commandHash: snapshotPayloadHash(command),
-        evidence: evidence as Prisma.InputJsonValue,
-      },
-    ],
-    skipDuplicates: true,
-  });
+  const { organizationId, branchId, deviceId, commandHash } = receipt;
+  // Keep distinct refusal codes but deduplicate the same result across operators.
+  const id = snapshotPayloadHash([organizationId, branchId, deviceId, kind, reason, commandHash]);
+  // Only a quarantined position needs its original fingerprint to resume the chain.
+  const evidence: Prisma.InputJsonObject = originalHash ? { originalHash } : {};
+  try {
+    await scopeReceiptHistory(db, branchId);
+    await db.pharmacyOfflineReceiptEvent.createMany({
+      data: [{ id, ...receipt, kind, reason, evidence }],
+      skipDuplicates: true,
+    });
+  } catch {
+    throw new CounterTransportError('receipt_history_unavailable', 503);
+  }
 }
 
+// Only server-defined business codes belong in history. Never copy exception text.
 function receiptRefusal(error: unknown): string | null {
-  if (error instanceof CounterTransportError && error.code === 'review_requires_fixable_refusal')
-    return null;
+  if (error instanceof CounterIntegrityError) return null;
+  if (isAccountingPeriodClosedError(error)) return 'PERIOD_CLOSED';
   if (error instanceof CounterTransportError)
     return error.status === 409 || error.status === 403 ? error.code : null;
-  if (isAccountingPeriodClosedError(error)) return 'PERIOD_CLOSED';
+  if (error instanceof PharmacyOfflineCommandError)
+    return error.reason === 'ACTION_DENIED' ? error.reason : null;
+  if (error instanceof PharmacySaleError && error.reason === 'INVALID_COMMAND_SIGNATURE')
+    return null;
   if (
-    error instanceof Error &&
-    'reason' in error &&
-    typeof error.reason === 'string' &&
-    /^[A-Z_]+$/.test(error.reason)
+    error instanceof PharmacySaleError ||
+    error instanceof PharmacyInventoryError ||
+    error instanceof PharmacyQuotaError ||
+    error instanceof PharmacySettlementError ||
+    error instanceof BranchOperationDeniedError
   )
     return error.reason;
   return null;
@@ -1983,7 +2033,7 @@ function receiptRefusal(error: unknown): string | null {
 
 export function pharmacyCounterRoute(operation: CounterOperation) {
   return async (request: Request): Promise<Response> => {
-    let attempted: ReceiptEvidence | undefined;
+    const replayAttempt: { receipt?: ReceiptMetadata } = {};
     try {
       if (!(await rateLimit(`pharmacy-counter:${clientIp(request)}`, 120, 60_000)).ok)
         throw new CounterTransportError('rate_limited', 429);
@@ -1994,7 +2044,8 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
       if (origin && origin !== new URL(request.url).origin && !exactSameOrigin(request))
         throw new CounterTransportError('origin_denied', 403);
       const actor = await resolveTenantActor({ request });
-      if (!actor || actor.support) throw new CounterTransportError('unauthorized', 401);
+      if (!actor || isSupportSessionActor(actor))
+        throw new CounterTransportError('unauthorized', 401);
       // DEV-957: an enrolled browser sends its credential in the httpOnly cookie;
       // tools and tests keep the bearer header. Never both, and the cookie only
       // with this site's exact Origin, so another site cannot ride on it.
@@ -2072,8 +2123,7 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
           );
           if (denial) throw new CounterTransportError(denial, 403);
         } else {
-          // DEV-850: lease, quota and reject act on this terminal's branch, so a
-          // manager must also be assigned to it (admins span the organization).
+          // A manager's counter permissions also require access to this branch.
           const denial = await counterBranchAssignmentDenial(
             db,
             actor.session.user,
@@ -2099,10 +2149,31 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
             },
           };
         }
-        verifyToken(request.headers.get('x-terminal-session') ?? '', {
+        const sessionToken = request.headers.get('x-terminal-session') ?? '';
+        const sessionNonce = verifyToken(sessionToken, {
           ...ctx,
           credentialHash: hashDeviceSecret(ctx.deviceSecret),
         });
+        if (operation === 'approval-proof') {
+          z.object({}).strict().parse(body);
+          const sessionKey = `pharmacy-approval-proof:${sessionNonce}`;
+          const sessionSlot = await reserveRateLimit(
+            sessionKey,
+            PROOFS_PER_MINUTE,
+            PROOF_WINDOW_MS
+          );
+          if (!sessionSlot.ok) throw new CounterTransportError('rate_limited', 429);
+          const deviceKey = JSON.stringify([
+            'pharmacy-approval-proof-device',
+            ctx.scope.organizationId,
+            device.id,
+          ]);
+          if (!(await reserveRateLimit(deviceKey, PROOFS_PER_MINUTE, PROOF_WINDOW_MS)).ok) {
+            await refundRateLimit(sessionKey, PROOF_WINDOW_MS, sessionSlot);
+            throw new CounterTransportError('rate_limited', 429);
+          }
+          return { deviceId: device.id, proof: issueApprovalDeviceProof(sessionToken) };
+        }
         if (operation === 'renew') {
           // DEV-957 phase 2: the counter rotates its own secret while it is still valid.
           // The new secret goes back once, for this browser's non-extractable signing key
@@ -2165,20 +2236,53 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
           await db.$queryRaw(
             Prisma.sql`SELECT id FROM pharmacy_registered_devices WHERE id=${device.id} AND "organizationId"=${ctx.scope.organizationId} FOR UPDATE`
           );
-          const lots = await db.pharmacyInventoryLot.findMany({
-            where: { organizationId: ctx.scope.organizationId, branchId: device.branchId },
-            select: {
-              id: true,
-              manufacturingBatchId: true,
-              packLevelId: true,
-              unitsPerPack: true,
-              printedMrpMinor: true,
-              receivedExpiresAt: true,
-              batch: { select: { batchNumber: true } },
-            },
-            take: 1000,
-            orderBy: { id: 'asc' },
-          });
+          // Lots and medicines with stock on hand here come first, then the rest, so a ceiling
+          // (if ever reached) never drops anything that can be sold. All reads are bounded
+          // batches inside this one transaction.
+          const stocked = await db.$queryRaw<{ lotId: string; medicineId: string }[]>(
+            Prisma.sql`SELECT DISTINCT sb."inventoryLotId" AS "lotId", b."medicineId" AS "medicineId"
+              FROM pharmacy_stock_balances sb
+              JOIN pharmacy_inventory_lots l
+                ON l."organizationId" = sb."organizationId" AND l.id = sb."inventoryLotId"
+              JOIN pharmacy_manufacturing_batches b
+                ON b."organizationId" = l."organizationId" AND b.id = l."manufacturingBatchId"
+              WHERE sb."organizationId" = ${ctx.scope.organizationId}
+                AND sb."branchId" = ${device.branchId}
+                AND sb.disposition = 'AVAILABLE'::"PharmacyStockDisposition"
+                AND sb."onHandUnits" > 0`
+          );
+          const stockedLotIds = [...new Set(stocked.map((row) => row.lotId))];
+          const stockedMedicineIds = [...new Set(stocked.map((row) => row.medicineId))];
+          const lotWhere = {
+            organizationId: ctx.scope.organizationId,
+            branchId: device.branchId,
+          };
+          const lotSelect = {
+            id: true,
+            manufacturingBatchId: true,
+            packLevelId: true,
+            unitsPerPack: true,
+            printedMrpMinor: true,
+            receivedExpiresAt: true,
+            batch: { select: { batchNumber: true } },
+          } as const;
+          const lotRead = await readSnapshotRows(
+            stockedLotIds,
+            (ids) =>
+              db.pharmacyInventoryLot.findMany({
+                where: { ...lotWhere, id: { in: ids } },
+                select: lotSelect,
+                orderBy: { id: 'asc' },
+              }),
+            (afterId, take) =>
+              db.pharmacyInventoryLot.findMany({
+                where: { ...lotWhere, ...(afterId ? { id: { gt: afterId } } : {}) },
+                select: lotSelect,
+                take,
+                orderBy: { id: 'asc' },
+              })
+          );
+          const lots = lotRead.rows;
           // DEV-957 phase 2: the counter prices an offline line exactly as addSaleLine does
           // (priceFromLot with the lot's own MED-08 rounding increment), so each signed lot
           // carries that increment.
@@ -2215,29 +2319,50 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
             select: { id: true },
             orderBy: { id: 'asc' },
           });
-          const catalog = await db.medicine.findMany({
-            where: {
-              organizationId: ctx.scope.organizationId,
-              saleable: true,
-              rx: false,
-              controlled: false,
-              restricted: false,
-              // DEV-957: as the online barcode cache (counter-catalogue-cache.ts),
-              // high-alert and look-alike sound-alike medicines need the online
-              // counter's checks, so they are never signed for offline selling.
-              highAlert: false,
-              lasa: false,
-            },
-            select: {
-              id: true,
-              productName: true,
-              presentations: {
-                select: { id: true, presentation: true, dosageForm: true, packLevels: true },
+          const signable = {
+            organizationId: ctx.scope.organizationId,
+            saleable: true,
+            rx: false,
+            controlled: false,
+            restricted: false,
+            // DEV-957: as the online barcode cache (counter-catalogue-cache.ts),
+            // high-alert and look-alike sound-alike medicines need the online
+            // counter's checks, so they are never signed for offline selling.
+            highAlert: false,
+            lasa: false,
+          };
+          const medicineSelect = {
+            id: true,
+            productName: true,
+            presentations: {
+              where: { organizationId: ctx.scope.organizationId },
+              select: {
+                id: true,
+                presentation: true,
+                dosageForm: true,
+                packLevels: { where: { organizationId: ctx.scope.organizationId } },
               },
             },
-            take: 1000,
-            orderBy: { id: 'asc' },
-          });
+          } as const;
+          const catalogRead = await readSnapshotRows(
+            stockedMedicineIds,
+            (ids) =>
+              db.medicine.findMany({
+                where: { ...signable, id: { in: ids } },
+                select: medicineSelect,
+                orderBy: { id: 'asc' },
+              }),
+            (afterId, take) =>
+              db.medicine.findMany({
+                where: { ...signable, ...(afterId ? { id: { gt: afterId } } : {}) },
+                select: medicineSelect,
+                take,
+                orderBy: { id: 'asc' },
+              })
+          );
+          const catalog = catalogRead.rows;
+          // False when a ceiling cut either list: the counter says so in plain words.
+          const catalogComplete = catalogRead.complete && lotRead.complete;
           const quotas = await db.pharmacyDeviceLotQuota.findMany({
             where: {
               organizationId: ctx.scope.organizationId,
@@ -2304,6 +2429,8 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
               // (Never a key named like a credential: the counter's local store refuses those.)
               deviceAccessUntil: device.secretExpiresAt.toISOString(),
               offlineCashSelling: cashSelling.enabled,
+              // False when the medicine or lot list was cut at the server's ceiling.
+              catalogComplete,
             },
             LOT_BALANCES: quotas,
           };
@@ -2319,7 +2446,12 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
                 safetyLease,
               })
             );
-          return { snapshots, publicKey: snapshotPublicKey(), catalogLimit: 1000 };
+          return {
+            snapshots,
+            publicKey: snapshotPublicKey(),
+            catalogComplete,
+            catalogLimit: SNAPSHOT_MAX_ROWS,
+          };
         }
         const rejection = operation === 'reject' ? counterRejectSchema.parse(body) : null;
         const quarantine = operation === 'quarantine' ? quarantineSchema.parse(body) : null;
@@ -2409,24 +2541,29 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
           });
           await appendReceiptEvent(
             db,
-            receiptEvidence(ctx, command, request),
+            receiptMetadata(ctx, command, recorded.command.payloadHash),
             'REJECTED',
-            rejection.reason
+            'MANAGER_REJECTED'
           );
           return { commandId: recorded.command.id, status: 'REJECTED', replayed: false };
         }
-        const receipt = receiptEvidence(ctx, command, request);
-        attempted = receipt;
-        const result = await replayCounterCommand(
+        const replay = await replayCounterCommand(
           ctx,
           command,
           request.headers.get('x-command-signature') ?? '',
           request.headers.get('x-receipt-signature') ?? '',
+          (receipt) => {
+            replayAttempt.receipt = receipt;
+          },
           retry !== null
         );
-        if (retry && !result.replayed)
-          await appendReceiptEvent(db, receipt, 'RETRIED', retry.reason);
-        return result;
+        const { receipt } = replayAttempt;
+        delete replayAttempt.receipt;
+        if (retry && !replay.replayed) {
+          if (!receipt) throw new CounterTransportError('receipt_history_unavailable', 503);
+          await appendReceiptEvent(db, receipt, 'RETRIED', 'MANAGER_RETRIED');
+        }
+        return replay;
       };
       const result = await withTenantDb(
         actor.organization.id,
@@ -2451,16 +2588,20 @@ export function pharmacyCounterRoute(operation: CounterOperation) {
         headers: { 'Cache-Control': 'no-store' },
       });
     } catch (error) {
-      if (error instanceof CounterChainError) await reportChainBreak(operation, error);
-      const receipt = attempted;
-      const refusal = receiptRefusal(error);
+      if (
+        error instanceof CounterIntegrityError &&
+        !(await reportIntegrityFailure(operation, error))
+      )
+        return Response.json({ error: 'receipt_history_unavailable' }, { status: 503 });
+      // The replay transaction has rolled back. Only its verified receipt identifiers survive.
+      const { receipt } = replayAttempt;
+      const refusal = receipt && receiptRefusal(error);
       if (receipt && refusal) {
         try {
-          await withTenantDb(receipt.scope.organizationId, (db) =>
+          await withTenantDb(receipt.organizationId, (db) =>
             appendReceiptEvent(db, receipt, 'REFUSED', refusal)
           );
         } catch {
-          // An unrecorded refusal must be retried, never acknowledged locally.
           return Response.json({ error: 'receipt_history_unavailable' }, { status: 503 });
         }
       }

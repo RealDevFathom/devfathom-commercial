@@ -7,6 +7,7 @@ import { RefillProgramConsole } from './refill-program-console';
 type Query = { data?: unknown; isLoading?: boolean; isSuccess?: boolean; error?: unknown };
 
 const mocks = vi.hoisted(() => ({
+  required: false,
   program: {} as Query,
   prescriptions: {} as Query,
   approvers: {} as Query,
@@ -26,6 +27,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    approvalAuthenticator: { mode: { useQuery: () => ({ data: { required: mocks.required } }) } },
     pharmacyOrdering: {
       branches: {
         useQuery: () => ({
@@ -78,6 +80,7 @@ function subscription(overrides: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
+  mocks.required = false;
   vi.clearAllMocks();
   mocks.program = { data: [subscription()], isLoading: false };
   mocks.catalog = {
@@ -135,40 +138,48 @@ describe('DEV-73 refill program screen', () => {
     expect(screen.queryByRole('button', { name: 'Send to counter' })).not.toBeInTheDocument();
   });
 
-  it('signs a cycle only with a covering prescription, a pharmacist and their PIN', async () => {
-    render(<RefillProgramConsole />);
-    fireEvent.click(screen.getByRole('button', { name: 'Pharmacist sign-off' }));
-    const sign = screen.getByRole('button', { name: 'Sign and release cycle' });
-    expect(screen.getByText(/no\s+emergency exception/i)).toBeInTheDocument();
-    expect(sign).toBeDisabled();
+  it.each([false, true])(
+    'signs a cycle only with a covering prescription, a pharmacist and their credential (codes: %s)',
+    async (required) => {
+      mocks.required = required;
+      render(<RefillProgramConsole />);
+      fireEvent.click(screen.getByRole('button', { name: 'Pharmacist sign-off' }));
+      const sign = screen.getByRole('button', { name: 'Sign and release cycle' });
+      expect(screen.getByText(/no\s+emergency exception/i)).toBeInTheDocument();
+      expect(sign).toBeDisabled();
 
-    fireEvent.click(screen.getByRole('radio'));
-    fireEvent.change(
-      selectFieldControl(
-        screen.getByLabelText('Signing pharmacist', {
-          selector: ':not([data-select-field-native][aria-hidden="true"])',
+      fireEvent.click(screen.getByRole('radio'));
+      fireEvent.change(
+        selectFieldControl(
+          screen.getByLabelText('Signing pharmacist', {
+            selector: ':not([data-select-field-native][aria-hidden="true"])',
+          })
+        ),
+        {
+          target: { value: 'staff-1' },
+        }
+      );
+      expect(sign).toBeDisabled();
+      const pin = screen.getByLabelText(
+        required ? 'Pharmacist authenticator code' : 'Pharmacist PIN'
+      );
+      expect(pin).toHaveAttribute('maxlength', required ? '6' : '8');
+      const entered = required ? '013579' : '7391';
+      expect(pin).toHaveAttribute('type', 'password');
+      fireEvent.change(pin, { target: { value: entered } });
+      expect(sign).toBeEnabled();
+      fireEvent.click(sign);
+
+      await waitFor(() =>
+        expect(mocks.approve).toHaveBeenCalledWith({
+          branchId: 'branch-a',
+          cycleId: 'cycle-1',
+          prescriptionLineId: 'rx-line-1',
+          pharmacistPin: { staffProfileId: 'staff-1', pin: entered },
         })
-      ),
-      {
-        target: { value: 'staff-1' },
-      }
-    );
-    expect(sign).toBeDisabled();
-    const pin = screen.getByLabelText('Pharmacist PIN');
-    expect(pin).toHaveAttribute('type', 'password');
-    fireEvent.change(pin, { target: { value: '7391' } });
-    expect(sign).toBeEnabled();
-    fireEvent.click(sign);
-
-    await waitFor(() =>
-      expect(mocks.approve).toHaveBeenCalledWith({
-        branchId: 'branch-a',
-        cycleId: 'cycle-1',
-        prescriptionLineId: 'rx-line-1',
-        pharmacistPin: { staffProfileId: 'staff-1', pin: '7391' },
-      })
-    );
-  });
+      );
+    }
+  );
 
   it('tells a non-pharmacist they cannot read or sign the prescription', () => {
     mocks.prescriptions = { error: { data: { code: 'FORBIDDEN' } }, isLoading: false };

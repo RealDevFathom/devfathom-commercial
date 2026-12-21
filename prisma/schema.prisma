@@ -193,6 +193,8 @@ model BranchRegulatoryProfile {
 /// `organizationId` remains the tenant boundary under FORCE row-level security;
 /// the branch is a scope *inside* that boundary, never a substitute for it.
 model PharmacyBranch {
+  walletLinks WalletEnrollmentLink[]
+  walletAttempts WalletEnrollmentAttempt[]
   printBridges PharmacyPrintBridge[]
   printJobs PharmacyPrintJob[]
   customerPortalLinks    PharmacyCustomerPortalLink[]
@@ -523,6 +525,19 @@ enum PharmacyOnboardingGateStatus {
   IN_PROGRESS
   PASSED
   FAILED
+}
+
+/// DEV-1061 — a stable, initially dormant shop identity. The public key
+/// locates the shop and confers no access to the tenant or its customers.
+model PharmacyShop {
+  organizationId String   @id @default(dbgenerated("current_setting('app.current_organization_id', true)"))
+  shopKey        String   @unique @default(dbgenerated("gen_random_uuid()::text"))
+  enabled        Boolean  @default(false)
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@map("pharmacy_shops")
 }
 
 /// PLAT-03 — one onboarding record per organization. The row itself carries no
@@ -1382,6 +1397,9 @@ model PharmacySale {
   offlineReceiptReference   Int?
   businessDate              DateTime?                    @db.Date
   customerId                String?
+  /// X11b: client request key and payload fingerprint of the request that opened this bill.
+  clientRequestKey          String?
+  clientRequestHash         String?
   createdAt                 DateTime                     @default(now())
   updatedAt                 DateTime                     @updatedAt
   originalSale              PharmacySale?                @relation("PharmacySaleOriginal", fields: [organizationId, branchId, originalSaleId], references: [organizationId, branchId, id], onDelete: Restrict)
@@ -1402,6 +1420,7 @@ model PharmacySale {
 
   @@unique([organizationId, id])
   @@unique([organizationId, branchId, id])
+  @@unique([organizationId, branchId, createdByUserId, clientRequestKey], map: "pharmacy_sales_client_request_key")
   @@index([organizationId, branchId, status, createdAt])
   @@map("pharmacy_sales")
 }
@@ -1527,6 +1546,7 @@ model PharmacyKhataEvent {
 
   @@unique([organizationId, branchId, id])
   @@index([organizationId, branchId, familyAccountId, occurredAt])
+  @@index([organizationId, branchId, occurredAt], map: "pharmacy_visual_credit_idx")
   @@map("pharmacy_khata_events")
 }
 
@@ -1601,6 +1621,7 @@ model PharmacyLoyaltyCard {
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
+  walletPasses WalletPass[]
   customer PharmacyCustomer @relation(fields: [organizationId, customerId], references: [organizationId, id], onDelete: Restrict)
 
   @@unique([organizationId, id])
@@ -1755,6 +1776,8 @@ enum PharmacyCardTerminalAttemptStatus {
   ABANDONED
   /// Needs a person: recovery gave up, or an approval could not become a tender.
   MANUAL_REVIEW
+  /// Charge evidence awaiting a reviewer independently of the active payment.
+  LATE_APPROVAL_REVIEW
   /// A reviewed charge that was reversed outside DevFathom.
   REVERSED
 }
@@ -1835,6 +1858,24 @@ model PharmacyTerminalRefundEvent {
   @@map("pharmacy_terminal_refund_events")
 }
 
+/// P29: one slip reference backs one terminal charge. The review resolution and the refund-owed
+/// correction claim their slip here in the transaction that books the liability.
+model PharmacyTerminalSlipClaim {
+  organizationId String
+  branchId       String
+  provider       String
+  slipRef        String
+  attemptId      String
+  createdAt      DateTime @default(now())
+
+  position Int @default(0)
+  correctionId String? @unique
+
+  @@id([organizationId, provider, slipRef, position])
+  @@index([organizationId, branchId, attemptId], map: "terminal_slip_claims_attempt")
+  @@map("pharmacy_terminal_slip_claims")
+}
+
 model PharmacyRefund {
   id               String                       @id @default(cuid())
   organizationId   String                       @default(dbgenerated("current_setting('app.current_organization_id', true)"))
@@ -1863,6 +1904,62 @@ model PharmacyRefund {
   @@index([organizationId, branchId, businessDate])
   @@index([organizationId, shiftId])
   @@map("pharmacy_refunds")
+}
+
+enum PharmacyProviderRefundAttemptStatus {
+  PENDING
+  APPROVED
+  DECLINED
+  UNKNOWN
+  NEEDS_REVIEW
+}
+
+/// DEV-1073: one provider refund, committed PENDING before the provider is called. Foreign keys
+/// to the sale, tender and refund are in the migration; there are no Prisma relations.
+model PharmacyProviderRefundAttempt {
+  id               String                               @id @default(cuid())
+  organizationId   String                               @default(dbgenerated("current_setting('app.current_organization_id', true)"))
+  branchId         String
+  saleId           String
+  originalTenderId String
+  /// The idempotent operation reference, also sent to the provider.
+  operationRef     String
+  deviceId         String
+  businessDate     DateTime                             @db.Date
+  amountMinor      Int
+  reason           String
+  provider         String
+  priorProviderRef String
+  actorId          String
+  postingAt        DateTime
+  status           PharmacyProviderRefundAttemptStatus  @default(PENDING)
+  providerRef      String?
+  refundId         String?
+  sentAt           DateTime?
+  statusChecks     Int                                  @default(0)
+  reviewReason     String?
+  resolvedAt       DateTime?
+  /// Hash of the refund command (tender, amount, reason, counter, day): the same operation
+  /// reference with a different command is refused.
+  payloadHash      String?
+  /// Failed tries to book an approval the provider already gave. Too many sends it to review.
+  bookAttempts     Int                                  @default(0)
+  /// A manager's decision on a refund under review: BOOKED or RELEASED, who, why, and the
+  /// provider reference they saw.
+  resolution            String?
+  resolvedById          String?
+  resolutionNote        String?
+  resolutionProviderRef String?
+  recheckedById    String?
+  recheckedAt      DateTime?
+  createdAt        DateTime                             @default(now())
+  updatedAt        DateTime                             @updatedAt
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, operationRef])
+  @@index([organizationId, branchId, status, updatedAt])
+  @@index([organizationId, originalTenderId])
+  @@map("pharmacy_provider_refund_attempts")
 }
 
 model PharmacyDrawerSession {
@@ -1927,12 +2024,16 @@ model PharmacyDrawerMovement {
   /// the drawer's closing count).
   shiftId            String?
   lateArrivalShiftId String?
+  /// X1: the client's key for a paid-in or paid-out, unique within its drawer (so within its
+  /// organisation, branch and shift). Null on movements the system wrote itself.
+  idempotencyKey     String?
   createdAt       DateTime                   @default(now())
   drawerSession   PharmacyDrawerSession      @relation(fields: [organizationId, drawerSessionId], references: [organizationId, id], onDelete: Restrict)
   shift              PharmacyCashShift?         @relation("PharmacyDrawerMovementShift", fields: [organizationId, shiftId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "pharmacy_drawer_movements_shift_fkey")
   lateArrivalShift   PharmacyCashShift?         @relation("PharmacyDrawerMovementLateShift", fields: [organizationId, lateArrivalShiftId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "pharmacy_drawer_movements_late_shift_fkey")
 
   @@unique([organizationId, id])
+  @@unique([organizationId, drawerSessionId, idempotencyKey], map: "pharmacy_drawer_movements_idempotency_key")
   @@index([organizationId, drawerSessionId, createdAt])
   @@index([organizationId, shiftId])
   @@map("pharmacy_drawer_movements")
@@ -2249,6 +2350,7 @@ model PharmacySaleLine {
   allocations               PharmacySaleLineAllocation[]
   returnLines               PharmacySaleReturnLine[]
   unidentifiedReturnHolds   PharmacyUnidentifiedReturnHold[]
+  prescriptionFill          PrescriptionFill?
 
   @@unique([organizationId, id])
   @@unique([organizationId, branchId, id])
@@ -2311,6 +2413,7 @@ model PharmacySaleReturn {
   @@unique([organizationId, id])
   @@unique([organizationId, branchId, id])
   @@index([organizationId, branchId, originalSaleId])
+  @@index([organizationId, branchId, createdAt], map: "pharmacy_visual_return_dates_idx")
   @@map("pharmacy_sale_returns")
 }
 
@@ -2336,6 +2439,7 @@ model PharmacySaleReturnLine {
   @@unique([organizationId, id])
   @@unique([organizationId, stockMovementId])
   @@index([organizationId, saleLineId])
+  @@index([organizationId, branchId, returnId], map: "pharmacy_visual_return_lines_idx")
   @@map("pharmacy_sale_return_lines")
 }
 
@@ -2620,6 +2724,10 @@ model PharmacyCustomerOrder {
   completedAt            DateTime?
   cancelledAt            DateTime?
   expiredAt              DateTime?
+  /// X11a: client-generated key making a retried placement return the first order.
+  clientRequestKey       String?
+  /// X11a: SHA-256 of the canonical placement payload, to refuse a reused key with other content.
+  requestFingerprint     String?
   createdAt              DateTime                         @default(now())
   updatedAt              DateTime                         @updatedAt
 
@@ -2636,6 +2744,7 @@ model PharmacyCustomerOrder {
   @@unique([organizationId, id])
   @@unique([organizationId, branchId, id])
   @@unique([organizationId, branchId, counterSaleId])
+  @@unique([organizationId, customerId, clientRequestKey], map: "pharmacy_customer_orders_org_customer_request_key")
   @@index([organizationId, customerId, createdAt])
   @@index([organizationId, branchId, status, createdAt])
   @@index([organizationId, reservationExpiresAt, status])
@@ -2884,6 +2993,10 @@ model PharmacyManufacturingBatch {
   state           PharmacyBatchState      @default(ACTIVE)
   stateReason     String?
   stateChangedAt  DateTime?
+  /// Snapshot of the last explicit release. A later block or a member rename does not erase it.
+  releasedById    String?
+  releasedByName  String?
+  releasedAt      DateTime?
   createdAt       DateTime                @default(now())
   updatedAt       DateTime                @updatedAt
 
@@ -2917,6 +3030,9 @@ model PharmacyInventoryLot {
   receivedExpiresAt       DateTime?
   receivedExpiryPrecision PharmacyExpiryPrecision?
   receivedAt              DateTime?
+  /// UR1: received below box level with no batch or expiry by design (never to be recorded
+  /// later), as opposed to DEV-853 stock whose batch and expiry are simply not yet recorded.
+  untracked               Boolean                 @default(false)
   /// DEV-90: immutable numeric alias encoded in the internal shelf-label Code128.
   shelfLabelNumber        Int                     @unique @default(autoincrement())
   createdAt               DateTime                @default(now())
@@ -3741,6 +3857,7 @@ enum PharmacyBookkeepingStatus {
   PENDING
   POSTED
   REVERSED
+  CANCELLED
 }
 
 enum PharmacyAllocationSourceKind {
@@ -4228,10 +4345,9 @@ model User {
 
 // A self-service "quit the company" request. An employee submits one (reason +
 // proposed last working day); it sits PENDING until an HR or ADMIN reviewer
-// approves/declines it. Approval records the confirmed lastWorkingDay but does
-// NOT itself deactivate the account — offboarding happens on/after that day
-// (e.g. via the Lay-off action), so access is not pulled out from under someone
-// who is still working their notice period.
+// approves/declines it. Approval records the confirmed lastWorkingDay; the
+// scheduled offboarding worker deactivates the account on/after that day, so
+// access is not pulled out from under someone still working their notice period.
 model Resignation {
   id              String            @id @default(cuid())
   organizationId  String            @default(dbgenerated("current_setting('app.current_organization_id', true)"))
@@ -4243,6 +4359,8 @@ model Resignation {
   reviewedAt      DateTime?
   reviewNote      String?
   lastWorkingDay  DateTime?
+  offboardingDueAt DateTime?
+  offboardedAt    DateTime?
   createdAt       DateTime          @default(now())
   updatedAt       DateTime          @updatedAt
 
@@ -4481,7 +4599,8 @@ model Board {
   name           String
   description    String?
   projectId      String
-  trelloBoardId  String?  @unique
+  // P42: a Trello export's key is unique within one business, not across businesses.
+  trelloBoardId  String?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
@@ -4490,6 +4609,7 @@ model Board {
   columns Column[]
   labels  Label[]
 
+  @@unique([organizationId, trelloBoardId])
   @@index([organizationId])
   @@map("boards")
 }
@@ -4789,11 +4909,14 @@ model Payment {
   note           String?
   paidAt         DateTime @default(now())
   createdAt      DateTime @default(now())
+  // A retried addPayment with the same key returns this row instead of recording twice.
+  idempotencyKey String?
 
   invoice     Invoice      @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   // DEV-166: the INCOME ledger entry this payment posted, so revenue reports see it.
   transaction Transaction?
 
+  @@unique([organizationId, idempotencyKey])
   @@index([invoiceId])
   @@index([organizationId])
   @@map("payments")
@@ -4953,6 +5076,8 @@ model PharmacyBookkeepingTransaction {
   chequeStatus     PharmacyChequeStatus      @default(NONE)
   bankReference    String?
   idempotencyKey   String
+  supplierDraftFunding String?
+  outflowSupplierId    String?
   createdByUserId  String
   postedAt         DateTime?
   reversedAt       DateTime?
@@ -4970,6 +5095,7 @@ model PharmacyBookkeepingTransaction {
   @@unique([organizationId, idempotencyKey])
   @@index([organizationId, branchId, occurredAt])
   @@index([organizationId, status, kind])
+  @@index([organizationId, postedAt], map: "pharmacy_outflow_posted_at_idx")
   @@map("pharmacy_bookkeeping_transactions")
 }
 
@@ -6096,6 +6222,8 @@ model ApprovalAuthenticator {
   encryptedSecret String
   enabledAt       DateTime?
   lastUsedStep    Int?
+  failedAttempts  Int       @default(0)
+  lockedUntil     DateTime?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
@@ -6308,10 +6436,13 @@ enum RestaurantActivationAcknowledgementKind {
 }
 
 model Organization {
+  restaurantRetiredWebhookSources String[] @default([])
+  pharmacyWahaConnected Boolean @default(false)
   pharmacyChurnScoringRuns      PharmacyChurnScoringRun[]
   pharmacyDrapRecallFeedRuns    PharmacyDrapRecallFeedRun[]
   pharmacyMigrationSources      PharmacyMigrationSource[]
   pharmacyMessageLogs           PharmacyMessageLog[]
+  pharmacyWahaSession           PharmacyWahaSession?
   pharmacyHostedReceipts        PharmacyHostedReceipt[]
   pharmacyWhatsAppAccountEvents PharmacyWhatsAppAccountEvent[]
   id                            String                         @id @default(cuid())
@@ -6329,6 +6460,8 @@ model Organization {
   isDemo                        Boolean                        @default(false)
   askFathomEnabled              Boolean                        @default(true)
   aiDeepStrategyEnabled         Boolean                        @default(false)
+  supplierPaymentApprovalLimitMinor Int?
+  pettyCashAllowanceMinor           Int                            @default(500000)
   /// DEV-879: when true, no member's fixed PIN is accepted for an approval; every approver
   /// must enter a code from their enrolled approval authenticator.
   /// DEV-961: on by default for every organization. While on, a member who can approve
@@ -6377,6 +6510,7 @@ model Organization {
   users                                     User[]
   roles                                     OrganizationRole[]
   departments                               OrganizationDepartment[]
+  pharmacyShop                              PharmacyShop?
   pharmacyOnboarding                        PharmacyOnboardingState?
   permissionOverrides                       UserPermissionOverride[]
   modules                                   OrganizationModule[]
@@ -6761,15 +6895,20 @@ model RestaurantTaxRefundAllocation {
 }
 
 model RestaurantTerminalProviderConfig {
-  id                 String                         @id @default(cuid())
-  organizationId     String                         @default(dbgenerated("current_setting('app.current_organization_id', true)"))
-  branchId           String
-  source             String
-  externalTerminalId String
-  deviceId           String
-  mode               RestaurantTerminalProviderMode @default(DISABLED)
-  createdAt          DateTime                       @default(now())
-  updatedAt          DateTime                       @updatedAt
+  id                             String                         @id @default(cuid())
+  organizationId                 String                         @default(dbgenerated("current_setting('app.current_organization_id', true)"))
+  branchId                       String
+  source                         String
+  externalTerminalId             String
+  deviceId                       String
+  mode                           RestaurantTerminalProviderMode @default(DISABLED)
+  encryptedSigningSecret         String?
+  previousEncryptedSigningSecret String?
+  previousSigningSecretExpiresAt DateTime?                      @db.Timestamptz(3)
+  /// Deployment anchor for the default shared-key changeover window.
+  webhookKeysDeployedAt            DateTime                       @default(dbgenerated()) @db.Timestamptz(3)
+  createdAt                      DateTime                       @default(now())
+  updatedAt                      DateTime                       @updatedAt
 
   branch          RestaurantBranch                   @relation(fields: [organizationId, branchId], references: [organizationId, id], onDelete: Cascade)
   device          RestaurantRegisteredDevice         @relation(fields: [organizationId, deviceId], references: [organizationId, id], onDelete: Restrict)
@@ -6979,6 +7118,7 @@ model RestaurantOperatorCredential {
   deviceId       String?
   type           RestaurantOperatorCredentialType
   credentialHash String
+  approvalPinMustChange Boolean @default(false)
   failedAttempts Int                              @default(0)
   lockedUntil    DateTime?
   revokedAt      DateTime?
@@ -12349,7 +12489,9 @@ model AIProviderUsage {
   organizationId String?
   inputTokens    Int
   outputTokens   Int
-  costUsd        Decimal  @db.Decimal(18, 8)
+  costUsd        Decimal  @db.Decimal(24, 12)
+  /// False while the row is a reservation: the estimated cost of a call in flight.
+  settled        Boolean  @default(true)
   createdAt      DateTime @default(now())
 
   @@index([provider, createdAt])
@@ -13977,6 +14119,9 @@ model PharmacyPharmacovigilanceReport {
   externalFailureReason   String?
   createdByUserId         String
   reviewedByUserId        String?
+  /// X11b: client request key and payload fingerprint of the filing request.
+  clientRequestKey        String?
+  clientRequestHash       String?
   createdAt               DateTime                        @default(now())
   updatedAt               DateTime                        @updatedAt
 
@@ -13987,6 +14132,7 @@ model PharmacyPharmacovigilanceReport {
   prescriber PharmacyPrescriber?   @relation(fields: [organizationId, prescriberId], references: [organizationId, id], onDelete: Restrict)
 
   @@unique([organizationId, branchId, id])
+  @@unique([organizationId, branchId, createdByUserId, clientRequestKey], map: "pharmacy_pv_client_request_key")
   @@index([organizationId, branchId, occurredAt])
   @@map("pharmacy_pharmacovigilance_reports")
 }
@@ -14049,12 +14195,21 @@ model PrescriptionFill {
   /// DEV-962: the branch that dispensed this fill; only that branch records its refill reminder
   /// (an organisation admin excepted). NULL for an older fill whose branch could not be proven.
   branchId               String?
+  /// The sale line that dispensed this fill. NULL for a fill recorded before this link existed or
+  /// by hand: such a fill stays valid and is never guessed into a sale line.
+  saleLineId             String?
+  /// Set once, inside the void of the sale that dispensed it. A reversed fill stays as the audit
+  /// record but no longer uses up the prescription's quantity or repeats.
+  reversedAt             DateTime?
+  reversedByUserId       String?
   line                   PrescriptionLine               @relation(fields: [organizationId, prescriptionLineId], references: [organizationId, id], onDelete: Restrict)
   branch                 PharmacyBranch?                @relation(fields: [organizationId, branchId], references: [organizationId, id], onDelete: Restrict)
+  saleLine               PharmacySaleLine?              @relation(fields: [organizationId, saleLineId], references: [organizationId, id], onDelete: Restrict)
   reminderCapture        PharmacyRefillReminderCapture?
 
   @@unique([organizationId, id])
   @@unique([organizationId, prescriptionLineId, fillSequence])
+  @@unique([organizationId, saleLineId])
   @@unique([organizationId, idempotencyKey])
   @@index([organizationId, branchId])
   @@map("pharmacy_prescription_fills")
@@ -14131,7 +14286,7 @@ model PharmacyPharmacistReviewItem {
   @@map("pharmacy_pharmacist_review_items")
 }
 
-/// RX-03: append-only clinical decisions. SIGN is the sole sale-release event.
+/// RX-03: append-only decisions. A signed override can overturn an explicit refusal.
 model PharmacyPharmacistReviewDecision {
   id               String                          @id @default(cuid())
   organizationId   String                          @default(dbgenerated("current_setting('app.current_organization_id', true)"))
@@ -14143,6 +14298,11 @@ model PharmacyPharmacistReviewDecision {
   /// DEV-950: the audit entry of a solo self-signature (the requester signs with a fresh own
   /// PIN). The database admits a requester's SIGN only with this marker (20261118124600).
   selfApprovalAuditId String?
+  /// Present only on an independent pharmacist’s signed override of the latest refusal.
+  overrideSignedAt DateTime?
+  /// DEV-1071: on an OVERRIDE, the refusal the server approved overturning (null when none was in
+  /// force). The database refuses an OVERRIDE whose named refusal is not the one in force.
+  overturnedRefusalId String?
   createdAt        DateTime                        @default(now())
   reviewItem       PharmacyPharmacistReviewItem    @relation(fields: [organizationId, reviewItemId], references: [organizationId, id], onDelete: Restrict)
   reminderCaptures PharmacyRefillReminderCapture[]
@@ -14376,9 +14536,15 @@ model PharmacyGoodsReceiptLine {
   purchaseOrderLineId       String?
   medicineId                String
   packLevelId               String
-  batchNumber               String
-  printedExpiry             DateTime
-  expiryPrecision           PharmacyExpiryPrecision
+  /// UR1: null only on an `untracked` line (stock received below box level with no batch and
+  /// no expiry recorded). A tracked line keeps all three, enforced by pharmacy_grl_batch_check.
+  batchNumber               String?
+  printedExpiry             DateTime?
+  expiryPrecision           PharmacyExpiryPrecision?
+  /// UR1: an explicit, acknowledged choice, never inferred from a blank batch.
+  untracked                 Boolean                 @default(false)
+  untrackedAcknowledgedById String?
+  untrackedAcknowledgedAt   DateTime?
   printedMrpMinor           Int
   canonicalUnitsPerPack     Int
   receivedPacks             Int
@@ -14610,6 +14776,7 @@ model PharmacyPurchaseReturn {
   @@unique([organizationId, reference], map: "pharmacy_purchase_returns_org_reference_key")
   @@index([organizationId, branchId, status], map: "pharmacy_purchase_returns_org_branch_status_idx")
   @@index([organizationId, supplierId, status], map: "pharmacy_purchase_returns_org_supplier_status_idx")
+  @@index([organizationId, branchId, dispatchedAt], map: "pharmacy_visual_returns_idx")
   @@map("pharmacy_purchase_returns")
 }
 
@@ -15518,6 +15685,7 @@ model PharmacyOfflineReceiptEvent {
   createdAt DateTime @default(now())
   device PharmacyRegisteredDevice @relation(fields: [organizationId, branchId, deviceId], references: [organizationId, branchId, id], onDelete: NoAction, onUpdate: NoAction)
   @@index([organizationId,branchId,deviceId,commandKey,createdAt],map:"offline_receipt_history")
+  @@index([organizationId, branchId, createdAt, id], map: "offline_receipt_branch_history")
   @@map("pharmacy_offline_receipt_events")
 }
 
@@ -16509,7 +16677,74 @@ model PharmacyCampaignDispatchAttempt {
   @@map("pharmacy_campaign_dispatch_attempts")
 }
 
+// The WAHA migrations own forced RLS, check constraints, and partial indexes.
+model PharmacyWahaSession {
+  organizationId         String    @id
+  sessionName            String    @unique
+  selector               String    @unique
+  encryptedApiKey        String
+  encryptedWebhookSecret String
+  status                 String    @default("DISCONNECTED")
+  connectedNumber        String?
+  statusAt               DateTime? @db.Timestamptz(6)
+  restrictionCode        Int?
+  perMinute              Int       @default(1)
+  perDay                 Int       @default(0)
+  portalCodes            Boolean   @default(false)
+  operationToken         String?   @db.Uuid
+  operationUntil         DateTime? @db.Timestamptz(6)
+
+  organization Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  attempts     PharmacyWahaAttempt[]
+  events       PharmacyWahaEvent[]
+
+  @@map("pharmacy_waha_sessions")
+}
+
+model PharmacyWahaAttempt {
+  id                String   @id @db.Uuid
+  organizationId    String
+  createdAt         DateTime @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(6)
+  cold              Boolean
+  purpose           String
+  outcome           String   @default("PENDING")
+  providerMessageId        String?
+  deferredLogId            String?  @unique(map: "waha_deferred_log_key")
+  encryptedDeferredPayload String?
+  deferredLease            String?   @db.Uuid
+  deferredLeaseUntil       DateTime? @db.Timestamptz(6)
+
+  deferredLog PharmacyMessageLog? @relation(fields: [deferredLogId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  session PharmacyWahaSession @relation(fields: [organizationId], references: [organizationId], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([organizationId, createdAt], map: "waha_attempt_window")
+  @@map("pharmacy_waha_attempts")
+}
+
+model PharmacyWahaEvent {
+  organizationId    String
+  eventKey          String
+  requestKey        String
+  semanticKey       String
+  providerMessageId String?
+  ack               Int?      @db.SmallInt
+  hiddenContactKey  String?
+  hiddenStopAt      DateTime? @db.Timestamptz(6)
+  hiddenStopApplied Boolean   @default(false)
+
+  session PharmacyWahaSession @relation(fields: [organizationId], references: [organizationId], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([organizationId, eventKey])
+  @@unique([organizationId, semanticKey])
+  @@unique([organizationId, requestKey])
+  @@map("pharmacy_waha_events")
+}
+
 model PharmacyMessageLog {
+  ownerRequestedKhata Boolean @default(false)
+  wahaAck           Int?     @db.SmallInt
+  earliestSendAt    DateTime? @db.Timestamptz(6)
+  wahaDeferred      PharmacyWahaAttempt?
   id                String   @id @default(cuid())
   organizationId    String   @default(dbgenerated("current_setting('app.current_organization_id', true)"))
   branchId          String?
@@ -17359,8 +17594,10 @@ enum WalletPassUpdateStatus {
 model WalletPass {
   id                 String             @id @default(cuid())
   organizationId     String             @default(dbgenerated("current_setting('app.current_organization_id', true)"))
-  customerId         String
-  loyaltyAccountId   String
+  customerId         String?
+  loyaltyAccountId   String?
+  issuerMode         String?
+  pharmacyCardId     String?
   platform           WalletPassPlatform
   serialNumber       String             @unique
   status             WalletPassStatus   @default(ACTIVE)
@@ -17373,12 +17610,14 @@ model WalletPass {
   createdAt          DateTime           @default(now())
   updatedAt          DateTime           @updatedAt
 
-  customer       RestaurantCustomer       @relation(fields: [organizationId, customerId], references: [organizationId, id], onDelete: Restrict)
-  loyaltyAccount LoyaltyAccount           @relation(fields: [organizationId, loyaltyAccountId], references: [organizationId, id], onDelete: Restrict)
+  customer       RestaurantCustomer?      @relation(fields: [organizationId, customerId], references: [organizationId, id], onDelete: Restrict)
+  loyaltyAccount LoyaltyAccount?          @relation(fields: [organizationId, loyaltyAccountId], references: [organizationId, id], onDelete: Restrict)
+  pharmacyCard   PharmacyLoyaltyCard? @relation(fields: [organizationId, pharmacyCardId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "wallet_pass_pharmacy_card_fk")
   registrations  WalletPassRegistration[]
   updates        WalletPassUpdate[]
 
   @@unique([organizationId, id])
+  @@unique([pharmacyCardId, platform], map: "wallet_pass_pharmacy_platform")
   @@index([organizationId])
   @@index([customerId])
   @@index([loyaltyAccountId])
@@ -17428,10 +17667,13 @@ model WalletTenantConfig {
   id                 String   @id @default(cuid())
   organizationId     String   @unique @default(dbgenerated("current_setting('app.current_organization_id', true)"))
   programDisplayName String
+  enabled            Boolean  @default(false)
+  logoPng            Bytes?
   logoFileId         String?
   backgroundColor    String?
   foregroundColor    String?
   googleClassSuffix  String   @unique
+  lastUnlicensedAt   DateTime?
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
@@ -17442,13 +17684,16 @@ model WalletTenantConfig {
 model WalletEnrollmentLink {
   id             String    @id @default(cuid())
   organizationId String    @default(dbgenerated("current_setting('app.current_organization_id', true)"))
-  branchId       String
+  branchId       String?
+  pharmacyBranchId String?
   tokenHash      String    @unique
   active         Boolean   @default(true)
   createdAt      DateTime  @default(now())
   revokedAt      DateTime?
-
-  branch RestaurantBranch @relation(fields: [organizationId, branchId], references: [organizationId, id], onDelete: Restrict)
+  branch RestaurantBranch? @relation(fields: [organizationId, branchId], references: [organizationId, id], onDelete: Restrict)
+  pharmacyBranch PharmacyBranch? @relation(fields: [organizationId, pharmacyBranchId], references: [organizationId, id], onDelete: NoAction, onUpdate: NoAction, map: "wallet_link_pharmacy_branch_fk")
+  phoneJoin Boolean @default(false)
+  attempts WalletEnrollmentAttempt[]
 
   @@unique([organizationId, id])
   @@index([organizationId])
@@ -17459,7 +17704,8 @@ model WalletEnrollmentLink {
 model WalletEnrollmentAttempt {
   id              String                 @id @default(cuid())
   organizationId  String                 @default(dbgenerated("current_setting('app.current_organization_id', true)"))
-  branchId        String
+  branchId        String?
+  pharmacyBranchId String?
   identifierKind  CustomerIdentifierKind
   normalizedValue String
   otpHash         String
@@ -17467,8 +17713,10 @@ model WalletEnrollmentAttempt {
   consumedAt      DateTime?
   failedAttempts  Int                    @default(0)
   createdAt       DateTime               @default(now())
-
-  branch RestaurantBranch @relation(fields: [organizationId, branchId], references: [organizationId, id], onDelete: Restrict)
+  branch RestaurantBranch? @relation(fields: [organizationId, branchId], references: [organizationId, id], onDelete: Restrict)
+  pharmacyBranch PharmacyBranch? @relation(fields: [organizationId, pharmacyBranchId], references: [organizationId, id], onDelete: NoAction, onUpdate: NoAction, map: "wallet_attempt_pharmacy_branch_fk")
+  linkId String?
+  link WalletEnrollmentLink? @relation(fields: [organizationId,linkId], references:[organizationId,id], onDelete:NoAction, onUpdate:NoAction, map:"wallet_attempt_link_fk")
 
   @@unique([organizationId, id])
   @@index([organizationId])
@@ -17683,6 +17931,8 @@ model PharmacyPrepaidAccount {
   spendPinHash String?
   pinFailedAttempts Int @default(0)
   pinLockedUntil DateTime?
+  /// P26 / R3.9: bumped on every PIN set; a reset names the version it was opened on.
+  pinVersion Int @default(0)
   customer PharmacyCustomer @relation(fields: [organizationId, customerId], references: [organizationId, id], onDelete: Restrict)
   entries PharmacyPrepaidEntry[]
 

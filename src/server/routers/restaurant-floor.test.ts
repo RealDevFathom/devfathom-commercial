@@ -111,6 +111,12 @@ import type { TRPCContext } from '../trpc';
 function caller() {
   return restaurantFloorRouter.createCaller({
     db: {
+      restaurantBranchAssignment: { findFirst: vi.fn(async () => ({ id: 'assignment' })) },
+      restaurantStaffProfile: { findFirst: vi.fn(async () => null) },
+      restaurantFloor: { findUnique: vi.fn(async () => ({ branchId: 'branch_1' })) },
+      restaurantTable: { findUnique: vi.fn(async () => ({ floor: { branchId: 'branch_1' } })) },
+      restaurantServerSection: { findUnique: vi.fn(async () => ({ branchId: 'branch_1' })) },
+      restaurantKitchenStation: { findUnique: vi.fn(async () => ({ branchId: 'branch_1' })) },
       restaurantBranch: {
         findMany: vi.fn(async ({ where }: { where?: { id?: { in?: string[] } } }) =>
           (where?.id?.in ?? []).map((id) => ({ id }))
@@ -250,7 +256,9 @@ describe('business date conversion', () => {
 describe('domain-error → tRPC status mapping', () => {
   it('maps a NOT_FOUND reason to NOT_FOUND', async () => {
     mocks.updateFloor.mockRejectedValue(new FloorError('gone', 'FLOOR_NOT_FOUND'));
-    await expect(caller().updateFloor({ id: 'gone', name: 'x' })).rejects.toMatchObject({
+    await expect(
+      caller().updateFloor({ id: 'gone', expectedUpdatedAt: new Date(), name: 'x' })
+    ).rejects.toMatchObject({
       code: 'NOT_FOUND',
     });
   });
@@ -264,20 +272,24 @@ describe('domain-error → tRPC status mapping', () => {
 
   it('maps a referenced table to CONFLICT', async () => {
     mocks.deleteTable.mockRejectedValue(new FloorError('referenced', 'REFERENCED'));
-    await expect(caller().deleteTable({ id: 'table_1' })).rejects.toMatchObject({
+    await expect(
+      caller().deleteTable({ id: 'table_1', expectedUpdatedAt: new Date() })
+    ).rejects.toMatchObject({
       code: 'CONFLICT',
     });
   });
 
-  it('maps an inactive staff assignment to BAD_REQUEST', async () => {
-    mocks.assignServer.mockRejectedValue(new SectionError('inactive', 'STAFF_INACTIVE'));
+  it('conceals an unavailable staff assignment', async () => {
+    mocks.assignServer.mockRejectedValue(
+      new SectionError('Staff profile not found.', 'STAFF_NOT_FOUND')
+    );
     await expect(
       caller().assignServer({
         sectionId: 'section_1',
         staffProfileId: 'staff_1',
         businessDate: '2026-08-19',
       })
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
   it('maps a default-station race to CONFLICT', async () => {

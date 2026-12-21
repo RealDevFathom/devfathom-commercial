@@ -3,15 +3,18 @@ import Link from 'next/link';
 import { revalidatePath } from 'next/cache';
 import { unstable_rethrow } from 'next/navigation';
 import { TRPCError } from '@trpc/server';
+import { NoAccessCard } from '@/components/pharmacy/no-access-card';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { Button } from '@/components/ui/button';
 import { Stat } from '@/components/ui/stat';
 import { StatusPill } from '@/components/ui/status-pill';
 import { createTRPCContext } from '@/server/trpc';
+import { hasModule } from '@/lib/entitlements';
 import { pharmacyLoyaltyRouter } from './loyalty-router';
-import { formatWorkspaceDate, formatWorkspaceDateTime } from '@/lib/timezone';
+import { formatWorkspaceDate, formatWorkspaceDateTime, pharmacyShopTimezone } from '@/lib/timezone';
 import { LoyaltyCustomerSearch } from './customer-search';
+import { savedEarnChoice } from './earn-rate-choice';
 import { EarnRateForm } from './earn-rate-form';
 import { AdjustPointsForm } from './adjust-points-form';
 import { LoyaltyCardPanel } from './loyalty-card-panel';
@@ -52,9 +55,40 @@ async function loadLoyalty(text: (key: string) => string) {
   try {
     const ctx = await createTRPCContext();
     const caller = pharmacyLoyaltyRouter.createCaller(ctx);
-    // Times show on the organisation's clock (UTC when it has no zone).
-    const timeZone = ctx.organization?.timezone ?? null;
-    const branches = await caller.branches();
+    // Times show on the organisation's clock (Asia/Karachi when it has no zone).
+    const timeZone = pharmacyShopTimezone(ctx.organization?.timezone);
+    const user = ctx.session?.user;
+    const branches = await caller.branches().catch(async (error: unknown) => {
+      // Keep the router's refusal authoritative and do not load any ledger data.
+      if (
+        error instanceof TRPCError &&
+        error.code === 'FORBIDDEN' &&
+        user?.organizationId &&
+        user.role !== 'ADMIN' &&
+        user.organizationId === ctx.entitlements.organizationId &&
+        (!ctx.organization || ctx.organization.id === user.organizationId) &&
+        hasModule(ctx.entitlements, 'pharmacy-crm')
+      ) {
+        const organizationId = user.organizationId;
+        const managerAssignment = await ctx.db.pharmacyBranchAssignment.findFirst({
+          where: {
+            organizationId,
+            userId: user.id,
+            active: true,
+            branch: { organizationId, active: true },
+            user: {
+              organizationId,
+              status: { in: ['ACTIVE', 'ON_LEAVE'] },
+              organizationRole: { organizationId, isSystem: true, key: 'manager' },
+            },
+          },
+          select: { id: true },
+        });
+        return { state: 'settings-denied' as const, isBranchManager: !!managerAssignment };
+      }
+      throw error;
+    });
+    if ('state' in branches) return branches;
     if (!branches.length) return { state: 'empty' as const };
     const branchId = text('branchId') || branches[0]!.id;
     if (!branches.some((branch) => branch.id === branchId))
@@ -120,24 +154,32 @@ export default async function LoyaltyPage({
     />
   );
   const data = await loadLoyalty(text);
+  if (data.state === 'settings-denied') {
+    return (
+      <div className="min-w-0 space-y-6">
+        {header}
+        <NoAccessCard what="Loyalty settings" />
+      </div>
+    );
+  }
   if (data.state === 'error') {
     const { denied } = data;
     return (
       <div className="min-w-0 space-y-6">
         {header}
-        <SectionCard
-          title={denied ? 'Loyalty access required' : 'Ledger unavailable'}
-          titleLevel={2}
-        >
-          <p role="alert">
-            {denied
-              ? 'An authorized owner and Pharmacy CRM package are required.'
-              : 'The ledger could not be loaded. Check the branch, customer and page selection, then retry.'}
-          </p>
-          <Link className={linkClass} href="/pharmacy/loyalty">
-            Reset selection and retry
-          </Link>
-        </SectionCard>
+        {denied ? (
+          <NoAccessCard what="Loyalty points" />
+        ) : (
+          <SectionCard title="Ledger unavailable" titleLevel={2}>
+            <p role="alert">
+              The ledger could not be loaded. Check the branch, customer and page selection, then
+              retry.
+            </p>
+            <Link className={linkClass} href="/pharmacy/loyalty">
+              Reset selection and retry
+            </Link>
+          </SectionCard>
+        )}
       </div>
     );
   }
@@ -227,11 +269,13 @@ export default async function LoyaltyPage({
             khataEarns: current?.khataEarns ?? true,
             managerAdjustLimitPoints:
               current?.managerAdjustLimitPoints ?? DEFAULT_MANAGER_ADJUST_LIMIT_POINTS,
+            // P35: start from the rate in force, so saving another setting keeps it.
+            earn: savedEarnChoice(current, LOYALTY_EARN_PRESETS),
           }}
         />
         {earnRate.versions.length > 1 && (
           <div
-            className="mt-5 overflow-x-auto"
+            className="mt-5 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
             role="region"
             aria-label="Earning rate history"
             tabIndex={0}
@@ -289,7 +333,7 @@ export default async function LoyaltyPage({
         </p>
         {liability.branches.length > 0 && (
           <div
-            className="mt-4 overflow-x-auto"
+            className="mt-4 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
             role="region"
             aria-label="Points liability by branch"
             tabIndex={0}
@@ -336,7 +380,7 @@ export default async function LoyaltyPage({
         </p>
         {customers.length > 0 && (
           <div
-            className="mt-4 overflow-x-auto"
+            className="mt-4 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
             role="region"
             aria-label="Loyalty customers"
             tabIndex={0}
@@ -347,7 +391,7 @@ export default async function LoyaltyPage({
               </caption>
               <thead className="font-mono text-xs uppercase">
                 <tr>
-                  {['Customer', 'Phone', 'Loyalty no.', 'Membership', 'Points'].map((t) => (
+                  {['Customer', 'Phone', 'Membership', 'Points'].map((t) => (
                     <th
                       key={t}
                       scope="col"
@@ -377,7 +421,6 @@ export default async function LoyaltyPage({
                     <td className="whitespace-nowrap p-3">
                       {c.phoneLast4 ? `ending ${c.phoneLast4}` : 'Not recorded'}
                     </td>
-                    <td className="break-all p-3 font-mono text-xs">{c.id}</td>
                     <td className="p-3">
                       <MembershipPill active={c.loyaltyActive !== false} />
                     </td>
@@ -390,14 +433,13 @@ export default async function LoyaltyPage({
         )}
         {hasMore && (
           <p role="status" className="mt-3 text-sm">
-            Showing the first 50 matches. Refine the name, phone or loyalty number to find another
-            account.
+            Showing the first 50 matches. Refine the name or phone number to find another account.
           </p>
         )}
         {!customers.length && (
           <p role="status" className="mt-3 text-sm">
-            No matching customers. Try another name, phone or loyalty number, or link a consenting
-            customer at the counter.
+            No matching customers. Try another name or phone number, or link a consenting customer
+            at the counter.
           </p>
         )}
       </SectionCard>
@@ -465,7 +507,7 @@ export default async function LoyaltyPage({
                 ; together they make the balance above. Nothing was added or removed.
               </p>
               <div
-                className="overflow-x-auto"
+                className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                 role="region"
                 aria-label="Branch balances merged"
                 tabIndex={0}
@@ -527,12 +569,13 @@ export default async function LoyaltyPage({
               branchId={branchId}
               customerId={customerId}
               activeCard={card ? { issuedAt: card.issuedAt.toISOString() } : null}
+              loyaltyActive={history.customer.loyaltyActive !== false}
               timeZone={timeZone}
             />
           </div>
           {history.entries.length ? (
             <div
-              className="mt-4 overflow-x-auto"
+              className="mt-4 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
               role="region"
               aria-label="Loyalty history"
               tabIndex={0}
@@ -661,7 +704,7 @@ export default async function LoyaltyPage({
         </p>
         {redemptions.redemptions.length ? (
           <div
-            className="mt-4 overflow-x-auto"
+            className="mt-4 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
             role="region"
             aria-label="Redemption history"
             tabIndex={0}

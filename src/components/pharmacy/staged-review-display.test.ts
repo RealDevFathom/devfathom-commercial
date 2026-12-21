@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   STAGED_COLUMN_HEADINGS,
   stagedListIntro,
+  STAGED_STOCK_STEP,
   plainExceptionStatus,
   plainReviewFlag,
   plainSeverity,
@@ -12,6 +13,18 @@ import {
   plainBatchStatus,
   plainExceptionLabel,
 } from './staged-review-display';
+
+describe('staged list intro after creation', () => {
+  it('says the medicines were created and stock is not added yet', () => {
+    expect(stagedListIntro(true, 12)).toBe('12 medicines created; stock not added yet.');
+    expect(stagedListIntro(true, 1)).toBe('1 medicine created; stock not added yet.');
+    expect(stagedListIntro(true, 12)).not.toMatch(/cannot be sold|waiting for review/);
+    expect(STAGED_STOCK_STEP).toEqual({
+      href: '/pharmacy/inventory/import',
+      label: 'Import opening stock',
+    });
+  });
+});
 
 describe('staged review display helpers', () => {
   it('shows prices to two decimals', () => {
@@ -37,7 +50,7 @@ describe('staged review display helpers', () => {
     expect(stagedListIntro(true)).toMatch(/Create medicines/);
     expect(stagedListIntro(true)).not.toMatch(/not available on this screen/);
     expect(stagedListIntro(false)).not.toMatch(/Create medicines/);
-    expect(stagedListIntro(false)).toMatch(/catalogue editor or reviewer/);
+    expect(stagedListIntro(false)).toMatch(/catalog editor or reviewer/);
     expect(plainSeverity('BLOCKING')).toBe('Needs your attention');
     expect(plainSeverity('WARNING')).toBe('Information only');
     expect(plainExceptionStatus('SIGNED_OFF')).toBe('Signed off');

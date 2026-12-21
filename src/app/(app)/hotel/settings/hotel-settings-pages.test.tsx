@@ -1,5 +1,5 @@
 import { selectFieldControl } from '@/lib/testing/select-field';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
 import PropertyPage from './property/page';
@@ -130,6 +130,13 @@ beforeEach(() => {
   });
 });
 afterEach(cleanup);
+// AppShell owns the main landmark and the skip-link target in every page state.
+function renderInAppCanvas(content: React.ReactNode) {
+  render(<main id="main-content">{content}</main>);
+  const main = screen.getByRole('main');
+  expect(within(main).getByRole('heading', { level: 1 })).toBeVisible();
+}
+
 const pages = [
   { name: 'property', page: PropertyPage, reads: ['get'], capability: 'hotel:property-admin' },
   { name: 'extras', page: ExtrasPage, reads: ['list'], capability: 'hotel:property-admin' },
@@ -148,7 +155,7 @@ const pages = [
 ];
 describe('Explicit Hotel settings property selection', () => {
   it.each(pages)('$name never selects a default', async ({ page }) => {
-    render(await page({}));
+    renderInAppCanvas(await page({}));
     expect(selectFieldControl(screen.getByRole('combobox', { name: 'Property' }))).toHaveValue('');
     expect(h.select).not.toHaveBeenCalled();
     for (const read of reads) expect(read).not.toHaveBeenCalled();
@@ -156,7 +163,7 @@ describe('Explicit Hotel settings property selection', () => {
   it.each(pages)(
     '$name rechecks selected access before reading',
     async ({ page, reads: expected, capability }) => {
-      render(await page({ searchParams: Promise.resolve({ branchId: 'two' }) }));
+      renderInAppCanvas(await page({ searchParams: Promise.resolve({ branchId: 'two' }) }));
       expect(h.order).toEqual(['select', ...expected]);
       expect(h.select).toHaveBeenCalledWith({ branchId: 'two', capability });
       for (const read of reads)
@@ -165,7 +172,7 @@ describe('Explicit Hotel settings property selection', () => {
   );
   it.each(pages)('$name offers reselection after missing branch', async ({ page, name }) => {
     h.select.mockRejectedValueOnce(new TRPCError({ code: 'NOT_FOUND' }));
-    render(await page({ searchParams: Promise.resolve({ branchId: 'gone' }) }));
+    renderInAppCanvas(await page({ searchParams: Promise.resolve({ branchId: 'gone' }) }));
     expect(screen.getByRole('link', { name: 'Choose another property' })).toHaveAttribute(
       'href',
       `/hotel/settings/${name}`

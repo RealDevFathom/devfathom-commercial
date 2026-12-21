@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { Button } from '@/components/ui/button';
 import { SectionCard } from '@/components/ui/section-card';
 import {
@@ -44,8 +45,12 @@ export function MedicineImportTemplate() {
   return (
     <SectionCard title="Medicine import template" titleLevel={2}>
       <p className="text-sm text-text-muted">
-        Fill in one row per medicine, with prices, pack size and opening stock, then upload it
-        below. {MEDICINE_IMPORT_TEMPLATE_NOTE}
+        Fill in one row per medicine, with prices and pack size, then upload it below.{' '}
+        {MEDICINE_IMPORT_TEMPLATE_NOTE}{' '}
+        <Link href="/pharmacy/inventory/import" className="underline">
+          Import opening stock
+        </Link>
+        .
       </p>
       <div className="mt-4 flex flex-wrap gap-2">
         <Button

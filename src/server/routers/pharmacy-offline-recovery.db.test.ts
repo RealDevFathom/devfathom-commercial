@@ -1,7 +1,10 @@
 // @vitest-environment node
 import { randomBytes } from 'node:crypto';
 
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createTRPCUntypedClient, httpBatchLink } from '@trpc/client';
+import type { AnyTRPCRouter } from '@trpc/server';
+import superjson from 'superjson';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
@@ -32,6 +35,7 @@ const ORG_A = `offline_recovery_${suffix}`;
 
 const ACTOR = `user_pharmacist_${suffix}`;
 let webUser = { id: ACTOR, role: 'ADMIN' };
+
 /** Branches whose sale-gate regulatory profile is seeded, mapped to the rule-set id. */
 const regulatedBranches = new Map<string, string>();
 
@@ -73,6 +77,7 @@ async function ensureBranch(db: ScopedDb, organizationId: string, branchId: stri
 }
 
 type Scenario = {
+  deviceName: string;
   deviceSecret: string;
   organizationId: string;
   branchId: string;
@@ -179,6 +184,7 @@ async function scenario(
       organizationId,
       branchId,
       deviceId: device.id,
+      deviceName: device.name,
       deviceSecret: secret,
       locationId: location.id,
       lotId: lot.id,
@@ -452,7 +458,45 @@ async function setup(openDrawer = true, openingFloatMinor = 0, registeredName?: 
       ).nextNumber,
     }));
   }
-  return { fixture, command, call, replay, counts, lease, chain, establish };
+
+  const sealed = chain.seal(command);
+  async function reject(reason: string) {
+    return call(
+      'reject',
+      { command: sealed, reason },
+      {
+        'idempotency-key': sealed.idempotencyKey,
+        'x-command-signature': signPharmacyCommand(
+          scopeOf(fixture),
+          fixture.deviceId,
+          sealed,
+          fixture.deviceSecret
+        ),
+      }
+    );
+  }
+  function events() {
+    return inOrg(ORG_A, async (db) => {
+      await db.$queryRaw`SELECT set_config('app.current_branch_id',${fixture.branchId},true)`;
+      return db.pharmacyOfflineReceiptEvent.findMany({
+        where: { deviceId: fixture.deviceId },
+        orderBy: { kind: 'asc' },
+      });
+    });
+  }
+  return {
+    fixture,
+    command,
+    sealed,
+    call,
+    replay,
+    reject,
+    counts,
+    events,
+    lease,
+    chain,
+    establish,
+  };
 }
 
 async function supervisor<T>(
@@ -460,7 +504,8 @@ async function supervisor<T>(
     api: ReturnType<(typeof import('./pharmacy-offline'))['pharmacyOfflineRouter']['createCaller']>
   ) => Promise<T>,
   userId = ACTOR,
-  role = 'ADMIN'
+  role = 'ADMIN',
+  support: 'none' | 'support' | 'session-flag' = 'none'
 ) {
   const { router } = await import('../trpc');
   const { pharmacyOfflineRouter } = await import('./pharmacy-offline');
@@ -479,6 +524,7 @@ async function supervisor<T>(
           expires: 'later',
           user: {
             id: userId,
+            isSupportSession: support === 'session-flag',
             role,
             status: 'ACTIVE',
             department: 'PHARMACY',
@@ -486,7 +532,10 @@ async function supervisor<T>(
           },
         },
         organization: { id: ORG_A, vertical: 'PHARMACY' },
-        support: null,
+        support:
+          support === 'support'
+            ? { supportSessionId: 'support_session_1', platformUserId: 'platform_operator_1' }
+            : null,
         requestMeta: { ip: null, userAgent: null },
         audit: { detail: {}, db },
       } as unknown as import('../trpc').TRPCContext).pharmacyOffline
@@ -495,6 +544,141 @@ async function supervisor<T>(
 }
 
 describeIfDatabase('Offline receipt recovery through the counter routes', () => {
+  it('ignores unauthenticated replay and a broken sale seal', async () => {
+    const counter = await setup(false);
+    const before = await counter.counts();
+    for (const header of ['x-terminal-session', 'x-command-signature', 'x-receipt-signature']) {
+      expect((await counter.replay(counter.sealed, { [header]: '' })).status).toBe(401);
+    }
+    const broken = await counter.replay({
+      ...counter.sealed,
+      seal: { ...counter.sealed.seal, signature: '0'.repeat(64) },
+    });
+    expect(broken.status).toBe(409);
+    expect(await broken.json()).toEqual({ error: 'offline_chain_broken' });
+    expect(await counter.events()).toEqual([]);
+    expect(await counter.counts()).toEqual(before);
+  });
+
+  it('deduplicates simultaneous refusals and links one manager rejection to the original hash', async () => {
+    const counter = await setup(false);
+    const { fixture, sealed } = counter;
+    const before = await counter.counts();
+    const { commandPayloadHash } = await import('@/lib/pharmacy/offline-command-log');
+    const receipt = {
+      ...scopeOf(fixture),
+      deviceId: fixture.deviceId,
+      receiptNumber: sealed.leasedReceipt.receiptNumber,
+      sequence: sealed.sequence,
+      commandKey: sealed.idempotencyKey,
+      commandHash: commandPayloadHash(sealed),
+      evidence: {},
+      createdAt: expect.any(Date),
+      id: expect.any(String),
+    };
+    const refused = { ...receipt, kind: 'REFUSED', reason: 'DRAWER_NOT_OPEN' };
+    for (const response of await Promise.all([counter.replay(sealed), counter.replay(sealed)])) {
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ error: 'DRAWER_NOT_OPEN' });
+    }
+    expect(await counter.counts()).toEqual(before);
+    const events = await counter.events();
+    expect(events).toStrictEqual([refused]);
+
+    const reason = 'Private review note for cashier@example.test';
+    const rejected = await counter.reject(reason);
+    expect(rejected.status).toBe(200);
+    const result = await rejected.json();
+    expect(result).toMatchObject({ status: 'REJECTED', replayed: false });
+    const { commandId } = result;
+    expect(await (await counter.reject(reason)).json()).toEqual({
+      commandId,
+      status: 'REJECTED',
+      replayed: true,
+    });
+    expect(await counter.events()).toStrictEqual([
+      events[0],
+      { ...receipt, kind: 'REJECTED', reason: 'MANAGER_REJECTED' },
+    ]);
+    expect(await counter.counts()).toEqual({
+      ...before,
+      commands: 1,
+      nextNumber: before.nextNumber + 1,
+    });
+    await inOrg(ORG_A, async (db) => {
+      const command = await db.pharmacyOfflineCommand.findFirstOrThrow({
+        where: { id: commandId },
+      });
+      expect(command).toMatchObject({ status: 'REJECTED', payloadHash: receipt.commandHash });
+      const audit = await db.auditLog.findMany({
+        where: { targetId: commandId },
+        select: { action: true, actorId: true, metadata: true },
+      });
+      expect(audit).toEqual([
+        {
+          action: 'pharmacyOffline.rejectCommand',
+          actorId: ACTOR,
+          metadata: {
+            branchId: fixture.branchId,
+            deviceId: fixture.deviceId,
+            sequence: sealed.sequence,
+            reason,
+          },
+        },
+      ]);
+    });
+  });
+
+  it('fails closed and rolls back rejection and audit when receipt history is unavailable', async () => {
+    const counter = await setup(false);
+    const before = await counter.counts();
+    const ownerUrl = process.env.PHARMACY_TEST_OWNER_DATABASE_URL;
+    if (!ownerUrl) throw new Error('PHARMACY_TEST_OWNER_DATABASE_URL is required');
+    const { default: pg } = await import('pg');
+    const owner = new pg.Client({ connectionString: ownerUrl });
+    await owner.connect();
+    const guard = `fail_receipt_history_${suffix}`;
+    try {
+      await owner.query(`
+        CREATE FUNCTION ${guard}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+          IF NEW."actorId" = '${ACTOR}' THEN
+            RAISE EXCEPTION 'history cannot be written';
+          END IF;
+          RETURN NEW;
+        END $$;
+        CREATE TRIGGER ${guard} BEFORE INSERT ON pharmacy_offline_receipt_events
+          FOR EACH ROW EXECUTE FUNCTION ${guard}();
+      `);
+      for (const response of [
+        await counter.replay(counter.sealed),
+        await counter.reject('Confirmed printed receipt'),
+      ]) {
+        expect(response.status).toBe(503);
+        expect(await response.json()).toEqual({ error: 'receipt_history_unavailable' });
+      }
+    } finally {
+      try {
+        await owner.query(`DROP TRIGGER IF EXISTS ${guard} ON pharmacy_offline_receipt_events;
+          DROP FUNCTION IF EXISTS ${guard}()`);
+      } finally {
+        await owner.end();
+      }
+    }
+    expect(await counter.counts()).toEqual(before);
+    expect(await counter.events()).toEqual([]);
+    const audits = await inOrg(ORG_A, (db) =>
+      db.auditLog.count({
+        where: {
+          action: 'pharmacyOffline.rejectCommand',
+          metadata: { path: ['deviceId'], equals: counter.fixture.deviceId },
+        },
+      })
+    );
+    expect(audits).toBe(0);
+    expect((await counter.reject('Confirmed printed receipt')).status).toBe(200);
+    expect(await counter.events()).toMatchObject([{ kind: 'REJECTED' }]);
+  });
+
   it('requires real branch approval rights for retry, quarantine, listing and cash resolution', async () => {
     const counter = await setup(false);
     const scope = scopeOf(counter.fixture);
@@ -517,7 +701,7 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
               create: (isManager
                 ? ['admin:access', 'pharmacy:orders', 'pharmacy:counter']
                 : ['pharmacy:orders', 'pharmacy:counter']
-              ).map((capability) => ({ capability, effect: 'ALLOW' })),
+              ).map((capability) => ({ capability, effect: 'ALLOW' as const })),
             },
           },
         });
@@ -536,14 +720,54 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
         await db.pharmacyBranchAssignment.create({ data: { userId, branchId } });
       }
     });
-    const sealed = counter.chain.seal(counter.command);
-    expect(await (await counter.replay(sealed)).json()).toEqual({ error: 'DRAWER_NOT_OPEN' });
+    expect(await (await counter.replay(counter.sealed)).json()).toEqual({
+      error: 'DRAWER_NOT_OPEN',
+    });
     const assigned = await supervisor(
       (api) => api.refusedReceipts({ branchId: scope.branchId }),
       manager,
       'EMPLOYEE'
     );
-    expect(assigned.rows.map((row) => row.reason)).toEqual(['DRAWER_NOT_OPEN']);
+    const [event] = await counter.events();
+    expect(assigned).toStrictEqual({
+      rows: [
+        {
+          id: event!.id,
+          deviceId: counter.fixture.deviceId,
+          device: { name: counter.fixture.deviceName },
+          receiptNumber: counter.sealed.leasedReceipt.receiptNumber,
+          kind: 'REFUSED',
+          reason: 'DRAWER_NOT_OPEN',
+          cashState: null,
+          createdAt: event!.createdAt,
+        },
+      ],
+      nextCursor: null,
+    });
+    for (const user of [cashier, outsider]) {
+      await expect(
+        supervisor((api) => api.refusedReceipts({ branchId: scope.branchId }), user, 'EMPLOYEE')
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    }
+    expect(
+      (await supervisor((api) => api.refusedReceipts({ branchId: other }), outsider, 'EMPLOYEE'))
+        .rows
+    ).toEqual([]);
+    const { SUPPORT_SESSION_REFUSED_MESSAGE } = await import('@/lib/tenancy/support-session-rule');
+    for (const mode of ['support', 'session-flag'] as const) {
+      await expect(
+        supervisor((api) => api.refusedReceipts({ branchId: scope.branchId }), ACTOR, 'ADMIN', mode)
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: SUPPORT_SESSION_REFUSED_MESSAGE });
+
+      await expect(
+        supervisor(
+          (api) => api.matchingUnpaidSales({ branchId: scope.branchId, eventId: event!.id }),
+          ACTOR,
+          'ADMIN',
+          mode
+        )
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: SUPPORT_SESSION_REFUSED_MESSAGE });
+    }
     await expect(
       supervisor(
         (api) =>
@@ -552,13 +776,6 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
         'EMPLOYEE'
       )
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    await expect(
-      supervisor((api) => api.refusedReceipts({ branchId: scope.branchId }), outsider, 'EMPLOYEE')
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    expect(
-      (await supervisor((api) => api.refusedReceipts({ branchId: other }), outsider, 'EMPLOYEE'))
-        .rows
-    ).toEqual([]);
     const resolution = {
       eventId: assigned.rows[0]!.id,
       branchId: scope.branchId,
@@ -586,8 +803,8 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
         for (const action of ['retry', 'quarantine'] as const) {
           const response = await counter.call(
             action,
-            { command: sealed, reason: 'Review fixture' },
-            { 'idempotency-key': sealed.idempotencyKey }
+            { command: counter.sealed, reason: 'Review fixture' },
+            { 'idempotency-key': counter.sealed.idempotencyKey }
           );
           expect(response.status).toBe(403);
           expect(await response.json()).toEqual({
@@ -600,22 +817,9 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
     }
     expect(await counter.counts()).toMatchObject({ sales: 0, commands: 0, consumed: 0 });
     await counter.establish();
-    const { signPharmacyCommand } = await import('@/lib/pharmacy/sales');
     const { openPharmacyDrawer } = await import('@/lib/pharmacy/settlement');
     const { saveOwnPin } = await import('@/lib/pharmacy/own-pin');
-    const rejected = await counter.call(
-      'reject',
-      { command: sealed, reason: 'Receipt cash held' },
-      {
-        'idempotency-key': sealed.idempotencyKey,
-        'x-command-signature': signPharmacyCommand(
-          scope,
-          counter.fixture.deviceId,
-          sealed,
-          counter.fixture.deviceSecret
-        ),
-      }
-    );
+    const rejected = await counter.reject('Receipt cash held');
     expect(rejected.status).toBe(200);
     const { rows } = await supervisor(
       (api) => api.refusedReceipts({ branchId: scope.branchId }),
@@ -664,7 +868,7 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
     const counter = await setup();
     const scope = scopeOf(counter.fixture);
     const { signPharmacyCommand } = await import('@/lib/pharmacy/sales');
-    const command = counter.chain.seal(counter.command);
+    const command = counter.sealed;
     const sign = (value: unknown) =>
       signPharmacyCommand(scope, counter.fixture.deviceId, value, counter.fixture.deviceSecret);
     const review = {
@@ -699,8 +903,79 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
     expect(await counter.counts()).toMatchObject({ sales: 0, commands: 0, consumed: 0 });
   });
 
+  it('keeps each branch’s refused receipts separate in one authenticated HTTP GET batch', async () => {
+    const counters = [await setup(false), await setup(false)];
+    const expected = [];
+    for (const counter of counters) {
+      const refused = await counter.replay(counter.sealed);
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toEqual({ error: 'DRAWER_NOT_OPEN' });
+      const [event] = await counter.events();
+      expected.push({
+        rows: [
+          {
+            id: event!.id,
+            deviceId: counter.fixture.deviceId,
+            device: { name: counter.fixture.deviceName },
+            receiptNumber: counter.sealed.leasedReceipt.receiptNumber,
+            kind: 'REFUSED',
+            reason: 'DRAWER_NOT_OPEN',
+            cashState: null,
+            createdAt: event!.createdAt,
+          },
+        ],
+        nextCursor: null,
+      });
+    }
+
+    // The adapter shares one tenant transaction across both procedures. Each query
+    // must keep its own branch setting until PostgreSQL has returned its rows.
+    onTestFinished(() => {
+      vi.doUnmock('@/server/routers/_app');
+    });
+    vi.doMock('@/server/routers/_app', async () => {
+      const { router } = await import('@/server/trpc');
+      const { pharmacyOfflineRouter } = await import('./pharmacy-offline');
+      return { appRouter: router({ pharmacyOffline: pharmacyOfflineRouter }) };
+    });
+    const { GET } = await import('@/app/api/trpc/[trpc]/route');
+    const { resolveOrganizationEntitlements } = await import('@/lib/entitlements');
+    vi.mocked(resolveOrganizationEntitlements).mockResolvedValueOnce({
+      organizationId: ORG_A,
+      vertical: 'PHARMACY',
+      enabledModules: ['pharmacy-core', 'pharmacy-counter'],
+      modules: [],
+      limits: {},
+      seatLimit: 10,
+      activeSeats: 1,
+    });
+    const routeFetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      expect(request.method).toBe('GET');
+      expect(new URL(request.url).searchParams.get('batch')).toBe('1');
+      return GET(request);
+    });
+    const client = createTRPCUntypedClient<AnyTRPCRouter>({
+      links: [
+        httpBatchLink({
+          url: 'http://app.localhost/api/trpc',
+          headers: { host: 'app.localhost' },
+          transformer: superjson,
+          fetch: routeFetch,
+        }),
+      ],
+    });
+    const results = await Promise.all(
+      counters.map(({ fixture }) =>
+        client.query('pharmacyOffline.refusedReceipts', { branchId: fixture.branchId })
+      )
+    );
+    expect(routeFetch).toHaveBeenCalledOnce();
+    expect(results).toStrictEqual(expected);
+  });
+
   it('pages equal-time supervisor receipts without repeating or losing a receipt', async () => {
-    const counter = await setup();
+    const counter = await setup(false);
     const scope = scopeOf(counter.fixture),
       at = new Date();
     await inOrg(ORG_A, async (db) => {
@@ -716,7 +991,7 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
           receiptNumber: i + 1,
           kind: 'REFUSED',
           reason: 'DRAWER_NOT_OPEN',
-          commandHash: 'fixture',
+          commandHash: (i + 1).toString(16).padStart(64, '0'),
           evidence: {},
           createdAt: at,
         })),
@@ -724,7 +999,7 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
     });
     const first = await supervisor((api) => api.refusedReceipts({ branchId: scope.branchId }));
     expect(first.rows).toHaveLength(25);
-    expect(first.nextCursor).toBeTruthy();
+    expect(first.nextCursor).toEqual({ at: at.toISOString(), id: first.rows[24]!.id });
     const second = await supervisor((api) =>
       api.refusedReceipts({ branchId: scope.branchId, after: first.nextCursor! })
     );
@@ -732,6 +1007,7 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
     expect(second.nextCursor).toBeNull();
     expect(new Set([...first.rows, ...second.rows].map((row) => row.id)).size).toBe(28);
   });
+
   it('signs each price list for the branch reconnect limit, including the 72 hour default', async () => {
     const counter = await setup();
     for (const hours of [72, 24]) {
@@ -753,7 +1029,7 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
   });
   it('retains a refusal for branch review, then books a reviewed drawer receipt once', async () => {
     const counter = await setup(false);
-    const sealed = counter.chain.seal(counter.command);
+    const sealed = counter.sealed;
     const scope = scopeOf(counter.fixture);
     const { signPharmacyCommand } = await import('@/lib/pharmacy/sales');
     const sign = (o: unknown) =>
@@ -797,12 +1073,15 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
     ).toEqual([200, 200]);
     expect(bodies[0].saleId).toBe(bodies[1].saleId);
     expect(await counter.counts()).toMatchObject({ commands: 1, sales: 1, consumed: 1 });
-    expect(await list()).toMatchObject([{ kind: 'REFUSED' }, { kind: 'RETRIED', actorId: ACTOR }]);
+    expect(await list()).toMatchObject([
+      { kind: 'REFUSED' },
+      { kind: 'RETRIED', reason: 'MANAGER_RETRIED', actorId: ACTOR, evidence: {} },
+    ]);
   });
   it('books a reviewed price refusal at the signed printed price', async () => {
     const counter = await setup();
     const scope = scopeOf(counter.fixture),
-      sealed = counter.chain.seal(counter.command);
+      sealed = counter.sealed;
     await inOrg(ORG_A, (db) =>
       db.pharmacyInventoryLot.update({
         where: { id: counter.fixture.lotId },
@@ -835,21 +1114,9 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
     async (outcome) => {
       const counter = await setup();
       const scope = scopeOf(counter.fixture);
-      const { createSale, addSaleLine, signPharmacyCommand } = await import('@/lib/pharmacy/sales');
-      const command = counter.chain.seal(counter.command);
-      const rejected = await counter.call(
-        'reject',
-        { command, reason: 'Confirmed receipt refused' },
-        {
-          'idempotency-key': command.idempotencyKey,
-          'x-command-signature': signPharmacyCommand(
-            scope,
-            counter.fixture.deviceId,
-            command,
-            counter.fixture.deviceSecret
-          ),
-        }
-      );
+      const { createSale, addSaleLine } = await import('@/lib/pharmacy/sales');
+      const command = counter.sealed;
+      const rejected = await counter.reject('Confirmed receipt refused');
       const body = await rejected.json();
       expect(rejected.status, JSON.stringify(body)).toBe(200);
       let saleId: string | undefined;
@@ -906,6 +1173,8 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
       ]);
       expect(results.map((result) => result.replayed).sort()).toEqual([false, true]);
       expect((await candidates()).rows).toEqual([]);
+      const resolved = await supervisor((api) => api.refusedReceipts({ branchId: scope.branchId }));
+      expect(resolved.rows).toMatchObject([{ id: event!.id, cashState: 'resolved' }]);
       await expect(
         supervisor((api) => api.resolveCash({ ...input, reason: 'Changed disposition' }))
       ).rejects.toMatchObject({ code: 'CONFLICT' });
@@ -936,25 +1205,11 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
   it('requires the signed-in supervisor’s authenticator when the branch owner uses code approvals', async () => {
     const counter = await setup();
     const scope = scopeOf(counter.fixture);
-    const command = counter.chain.seal(counter.command);
-    const { signPharmacyCommand } = await import('@/lib/pharmacy/sales');
     const { encryptSecret } = await import('@/lib/secret-crypto');
     const { generateTotpSecret } = await import('@/lib/totp');
     const { fixtureTotp } = await import('../../../tests/fixtures/restaurant-totp');
     const secret = generateTotpSecret();
-    const response = await counter.call(
-      'reject',
-      { command, reason: 'Cash held for review' },
-      {
-        'idempotency-key': command.idempotencyKey,
-        'x-command-signature': signPharmacyCommand(
-          scope,
-          counter.fixture.deviceId,
-          command,
-          counter.fixture.deviceSecret
-        ),
-      }
-    );
+    const response = await counter.reject('Cash held for review');
     expect(response.status).toBe(200);
     const {
       rows: [receipt],
@@ -994,7 +1249,7 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
     const float = 200;
     const counter = await setup(true, float, 'Synthetic Registered Pharmacy');
     const scope = scopeOf(counter.fixture),
-      command = counter.chain.seal(counter.command);
+      command = counter.sealed;
     const { closePharmacyCashShift } = await import('@/lib/pharmacy/cash-shifts');
     const { readPharmacyClose, closePharmacyDay } = await import('@/lib/pharmacy/day-close');
     const { openPharmacyDrawer } = await import('@/lib/pharmacy/settlement');
@@ -1130,8 +1385,7 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
       const { closePharmacyCashShift, readPharmacyCashShiftReport } =
         await import('@/lib/pharmacy/cash-shifts');
       const { readPharmacyClose, closePharmacyDay } = await import('@/lib/pharmacy/day-close');
-      const { signPharmacyCommand } = await import('@/lib/pharmacy/sales');
-      const command = counter.chain.seal(counter.command);
+      const command = counter.sealed;
       const shift = await inOrg(ORG_A, (db) =>
         db.pharmacyCashShift.findFirstOrThrow({ where: { deviceId: counter.fixture.deviceId } })
       );
@@ -1165,19 +1419,7 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
       vi.setSystemTime(new Date(Date.now() + daysLater * 86_400_000));
       try {
         await counter.establish();
-        const response = await counter.call(
-          'reject',
-          { command, reason: 'Late cash after close' },
-          {
-            'idempotency-key': command.idempotencyKey,
-            'x-command-signature': signPharmacyCommand(
-              scope,
-              counter.fixture.deviceId,
-              command,
-              counter.fixture.deviceSecret
-            ),
-          }
-        );
+        const response = await counter.reject('Late cash after close');
         expect(response.status, JSON.stringify(await response.json())).toBe(200);
         await inOrg(ORG_A, async (db) => {
           const report = await readPharmacyCashShiftReport(db, scope, shift.id, {
@@ -1216,7 +1458,7 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
   );
   it('audits a synthetic failed seal, quarantines only its position, and books its signed successor', async () => {
     const counter = await setup();
-    const sealed = counter.chain.seal(counter.command);
+    const sealed = counter.sealed;
     const failed = { ...sealed, seal: { ...sealed.seal, signature: '0'.repeat(64) } };
     const scope = scopeOf(counter.fixture);
     const next = counter.chain.seal({
@@ -1229,6 +1471,30 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
       },
     });
     expect(await (await counter.replay(failed)).json()).toEqual({ error: 'offline_chain_broken' });
+    expect(await counter.events()).toEqual([]);
+    const { commandPayloadHash } = await import('@/lib/pharmacy/offline-command-log');
+    const integrity = await inOrg(ORG_A, (db) =>
+      db.auditLog.findMany({
+        where: {
+          action: 'pharmacyOffline.offlineSaleChainBroken',
+          targetId: counter.fixture.deviceId,
+        },
+        select: { metadata: true },
+      })
+    );
+    expect(integrity).toStrictEqual([
+      {
+        metadata: {
+          branchId: scope.branchId,
+          deviceId: counter.fixture.deviceId,
+          sequence: failed.sequence,
+          receiptNumber: failed.leasedReceipt.receiptNumber,
+          reason: 'bad_seal',
+          commandOperation: 'replay',
+          commandHash: commandPayloadHash(failed),
+        },
+      },
+    ]);
     const review = {
       action: 'quarantine',
       command: failed,
@@ -1236,18 +1502,40 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
       originalHash: counter.chain.hashOf(1),
     };
     const { signPharmacyCommand } = await import('@/lib/pharmacy/sales');
-    const headers = {
-      'idempotency-key': failed.idempotencyKey,
-      'x-command-signature': signPharmacyCommand(
-        scope,
-        counter.fixture.deviceId,
-        review,
-        counter.fixture.deviceSecret
-      ),
-    };
-    const q = await counter.call('quarantine', review, headers);
+    const quarantine = (input: typeof review) =>
+      counter.call('quarantine', input, {
+        'idempotency-key': failed.idempotencyKey,
+        'x-command-signature': signPharmacyCommand(
+          scope,
+          counter.fixture.deviceId,
+          input,
+          counter.fixture.deviceSecret
+        ),
+      });
+    const before = await counter.counts();
+    const mismatch = await quarantine({ ...review, originalHash: 'f'.repeat(64) });
+    expect(mismatch.status).toBe(409);
+    expect(await mismatch.json()).toEqual({ error: 'quarantine_receipt_mismatch' });
+    expect(await counter.counts()).toEqual(before);
+    expect(await counter.events()).toEqual([]);
+    await inOrg(ORG_A, async (db) => {
+      expect(
+        await db.pharmacyDrawerMovement.count({
+          where: {
+            kind: 'REJECTED_OFFLINE_CASH',
+            drawerSession: { deviceId: counter.fixture.deviceId },
+          },
+        })
+      ).toBe(0);
+      expect(
+        await db.financeJournalEntry.count({
+          where: { branchId: scope.branchId, sourceKind: 'PHARMACY_REJECTED_OFFLINE_CASH' },
+        })
+      ).toBe(0);
+    });
+    const q = await quarantine(review);
     expect(await q.json()).toMatchObject({ status: 'QUARANTINED', replayed: false });
-    expect(await (await counter.call('quarantine', review, headers)).json()).toMatchObject({
+    expect(await (await quarantine(review)).json()).toMatchObject({
       status: 'QUARANTINED',
       replayed: true,
     });
@@ -1299,9 +1587,9 @@ describeIfDatabase('Offline receipt recovery through the counter routes', () => 
         },
       ]);
       expect(rows).toMatchObject([
-        { kind: 'REFUSED', evidence: { command: failed } },
-        { kind: 'QUARANTINED', reason: review.reason, actorId: ACTOR },
+        { kind: 'QUARANTINED', reason: 'MANAGER_QUARANTINED', actorId: ACTOR },
       ]);
+      expect(rows[0]!.evidence).toStrictEqual({ originalHash: review.originalHash });
     });
   });
 });

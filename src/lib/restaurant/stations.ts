@@ -87,7 +87,7 @@ async function requireStation(
 
 async function branchHasDefault(db: ScopedDb, branchId: string): Promise<boolean> {
   const existing = await db.restaurantKitchenStation.findFirst({
-    where: { branchId, isDefault: true },
+    where: { branchId, isDefault: true, active: true },
     select: { id: true },
   });
   return existing !== null;
@@ -98,17 +98,14 @@ async function branchHasDefault(db: ScopedDb, branchId: string): Promise<boolean
 export type CreateStationInput = {
   branchId: string;
   name: string;
-  /** Force this station to be the branch default. When omitted, a branch's first
-   * station becomes the default automatically and later ones do not. */
+  /** Force promotion. A branch without an active default always gets one. */
   isDefault?: boolean;
 };
 
 export async function createStation(db: ScopedDb, input: CreateStationInput) {
   const name = requireName(input.name, 'station name');
   await assertBranchInScope(db, input.branchId);
-  const makeDefault =
-    input.isDefault === true ||
-    (input.isDefault === undefined && !(await branchHasDefault(db, input.branchId)));
+  const makeDefault = input.isDefault === true || !(await branchHasDefault(db, input.branchId));
 
   if (!makeDefault) {
     return db.restaurantKitchenStation.create({
@@ -228,7 +225,13 @@ export async function setDefaultStation(db: ScopedDb, id: string) {
  * is `Restrict`); deactivate it instead. Routing rules cascade away.
  */
 export async function deleteStation(db: ScopedDb, id: string) {
-  await requireStation(db, id);
+  const station = await requireStation(db, id);
+  if (station.isDefault) {
+    throw new StationError(
+      'Reassign the branch default before deleting this station.',
+      'DEFAULT_CONFLICT'
+    );
+  }
   const tickets = await db.restaurantKitchenTicket.count({ where: { stationId: id } });
   if (tickets > 0) {
     throw new StationError(
@@ -236,7 +239,17 @@ export async function deleteStation(db: ScopedDb, id: string) {
       'STATION_REFERENCED'
     );
   }
-  return db.restaurantKitchenStation.delete({ where: { id } });
+  try {
+    return await db.restaurantKitchenStation.delete({ where: { id, isDefault: false } });
+  } catch (error) {
+    if (isRecordNotFound(error)) {
+      throw new StationError(
+        'Reassign the branch default before deleting this station.',
+        'DEFAULT_CONFLICT'
+      );
+    }
+    throw error;
+  }
 }
 
 // ── Routing rules ────────────────────────────────────────────────────────────

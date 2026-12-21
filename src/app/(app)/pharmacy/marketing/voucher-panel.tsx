@@ -1,3 +1,4 @@
+import { OWN_APPROVAL_INPUT, type OwnApprovalKind } from '@/lib/approval-secret-input';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { Input } from '@/components/ui/input';
 import { SectionCard } from '@/components/ui/section-card';
@@ -60,18 +61,22 @@ function lastDayLabel(validUntil: Date | string, timeZone: string) {
  * the server when the voucher is issued and again when a cashier redeems it.
  */
 export function VoucherPanel({
+  approvalKind,
   branchId,
   vouchers,
   approvers,
   unavailable,
   timeZone,
 }: {
+  approvalKind: OwnApprovalKind;
   branchId: string;
   vouchers: VoucherPanelVoucher[] | null;
   approvers: VoucherApprover[];
   unavailable: boolean;
   timeZone?: string;
 }) {
+  const approval = OWN_APPROVAL_INPUT[approvalKind];
+  const secret = approvalKind === 'CODE' ? approval.secret : 'PIN';
   const zone = workspaceTimezone(timeZone);
   const today = pharmacyCalendarDay(zone);
   const lastAllowedDay = shiftDay(today, VOUCHER_MAX_VALIDITY_DAYS - 1);
@@ -92,6 +97,7 @@ export function VoucherPanel({
         <MarketingActionForm
           branchId={branchId}
           operation="voucher-issue"
+          approvalKind={approvalKind}
           label="Issue voucher"
           timeZone={zone}
           disabled={unavailable}
@@ -115,7 +121,7 @@ export function VoucherPanel({
               <Input className="mt-1 min-h-11" name="name" required maxLength={100} />
             </label>
             <label className="block text-sm">
-              Value per use (Rs)
+              Value per use (PKR)
               <Input
                 className="mt-1 min-h-11"
                 name="discountRupees"
@@ -179,11 +185,12 @@ export function VoucherPanel({
           <fieldset className="space-y-3 rounded-md border border-border-subtle p-4">
             <legend className="px-1 text-sm font-medium">Approval above the value cap</legend>
             <p className="text-sm text-text-muted">
-              Needed when one use is worth more than Rs {formatMinor(VOUCHER_VALUE_CAP_MINOR)} or
-              all uses together are worth more than Rs {formatMinor(VOUCHER_TOTAL_VALUE_CAP_MINOR)}.{' '}
+              Needed when one use is worth more than PKR {formatMinor(VOUCHER_VALUE_CAP_MINOR)} or
+              all uses together are worth more than PKR {formatMinor(VOUCHER_TOTAL_VALUE_CAP_MINOR)}
+              .{' '}
               {selfOnly
-                ? 'You are the only approver, so re-enter your own PIN; the approval is recorded.'
-                : 'A different manager or owner approves with their own PIN.'}
+                ? `You are the only approver, so re-enter your own ${secret}; the approval is recorded.`
+                : `A different manager or owner approves with their own ${secret}.`}
             </p>
             {approvers.length ? (
               <div className="grid gap-4 sm:grid-cols-2">
@@ -203,15 +210,20 @@ export function VoucherPanel({
                   </StudioSelect>
                 </label>
                 <label className="block text-sm">
-                  Approver PIN
+                  Approver {secret}
                   <Input
                     className="mt-1 min-h-11"
                     name="approverPin"
                     type="password"
                     inputMode="numeric"
                     autoComplete="off"
-                    pattern="\d{4,8}"
-                    maxLength={8}
+                    pattern={approval.pattern}
+                    maxLength={approval.maxLength}
+                    title={
+                      approvalKind === 'CODE'
+                        ? 'Enter the approver’s current 6-digit code from their authenticator app.'
+                        : approval.description
+                    }
                   />
                 </label>
               </div>
@@ -244,7 +256,7 @@ export function VoucherPanel({
                 <tr>
                   <th className="p-3">Code</th>
                   <th className="p-3">Name</th>
-                  <th className="p-3 text-right">Value (Rs)</th>
+                  <th className="p-3 text-right">Value (PKR)</th>
                   <th className="p-3 text-right">Uses</th>
                   <th className="p-3">Last day</th>
                   <th className="p-3">Status</th>

@@ -3,6 +3,8 @@ import 'server-only';
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
+import { counterStockReservationReader } from './counter-stock-holds';
+
 /**
  * DEV-957 phase 1: what "Prepare this counter for offline" proposes to grant one
  * enrolled counter. Read only. The grant itself is the counter route's
@@ -76,7 +78,8 @@ export async function offlinePreparationPlan(
   scope: { organizationId: string; branchId: string },
   input: { deviceId: string; now: Date }
 ): Promise<OfflinePreparationLot[]> {
-  const rows = await db.$queryRaw<Row[]>(Prisma.sql`
+  const readReservations = await counterStockReservationReader(db, scope.branchId);
+  const rows = await readReservations<Row>(Prisma.sql`
     SELECT balance."inventoryLotId", balance."stockLocationId", location.name AS "locationName",
            medicine.id AS "medicineId", medicine."productName" AS "medicineName",
            batch."batchNumber", batch."expiresAt", lot."unitsPerPack", lot."printedMrpMinor",

@@ -4,7 +4,7 @@ import { InvoiceAdjustments } from '@/components/finance/invoice-adjustments';
 import { invoiceTotals, invoiceTotalsError } from '@/lib/finance/invoice-totals';
 import { MAX_MONEY, multiplyMoney } from '@/lib/finance/money';
 
-import { memo, useCallback, useMemo, useState } from 'react';
+import { memo, useCallback, useId, useMemo, useState } from 'react';
 import {
   Pencil,
   Plus,
@@ -122,6 +122,7 @@ const InvoiceManageRow = memo(function InvoiceManageRow({ inv }: { inv: ManageIn
       <div className="flex items-center gap-3 px-6 py-3.5">
         <button
           onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
           className="flex min-w-0 flex-1 items-center gap-3 text-left"
         >
           <ChevronDown
@@ -141,7 +142,7 @@ const InvoiceManageRow = memo(function InvoiceManageRow({ inv }: { inv: ManageIn
         <span
           className={cn(
             'hidden shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium sm:inline-flex',
-            isDraft ? 'bg-muted text-muted-foreground' : 'bg-blue-500/10 text-blue-500'
+            isDraft ? 'bg-muted text-muted-foreground' : 'bg-muted text-foreground'
           )}
         >
           {isDraft ? 'Draft' : 'Sent'}
@@ -178,7 +179,7 @@ const InvoiceManageRow = memo(function InvoiceManageRow({ inv }: { inv: ManageIn
         <p
           className={cn(
             'flex items-center gap-1.5 px-6 pb-2.5 text-xs',
-            emailMsg.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-500'
+            emailMsg.ok ? 'text-success' : 'text-destructive'
           )}
         >
           {emailMsg.ok && <CheckCircle2 className="h-3.5 w-3.5" />}
@@ -200,6 +201,7 @@ const InvoiceManageRow = memo(function InvoiceManageRow({ inv }: { inv: ManageIn
 });
 
 function InvoiceEditForm({ inv, onSaved }: { inv: ManageInvoice; onSaved: () => void }) {
+  const fieldId = useId();
   const initialItems = useMemo<{ description: string; quantity: number; rate: number }[]>(() => {
     const raw = (Array.isArray(inv.items) ? inv.items : []) as unknown as LineItem[];
     return raw.length
@@ -297,7 +299,7 @@ function InvoiceEditForm({ inv, onSaved }: { inv: ManageInvoice; onSaved: () => 
               <button
                 onClick={() => removeItem(i)}
                 disabled={items.length === 1}
-                className="col-span-2 sm:col-span-1 flex justify-center text-muted-foreground transition-colors hover:text-red-500 disabled:opacity-30"
+                className="col-span-2 sm:col-span-1 flex justify-center text-muted-foreground transition-colors hover:text-destructive disabled:opacity-30"
                 title="Remove line"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -323,8 +325,14 @@ function InvoiceEditForm({ inv, onSaved }: { inv: ManageInvoice; onSaved: () => 
       />
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
-          <label className="mb-1 block text-xs font-medium text-foreground">Due date *</label>
+          <label
+            htmlFor={`${fieldId}-due-date`}
+            className="mb-1 block text-xs font-medium text-foreground"
+          >
+            Due date *
+          </label>
           <input
+            id={`${fieldId}-due-date`}
             type="date"
             value={dueDate}
             onChange={(e) => setDueDate(e.target.value)}
@@ -335,8 +343,14 @@ function InvoiceEditForm({ inv, onSaved }: { inv: ManageInvoice; onSaved: () => 
 
       {/* Notes */}
       <div>
-        <label className="mb-1 block text-xs font-medium text-foreground">Notes</label>
+        <label
+          htmlFor={`${fieldId}-notes`}
+          className="mb-1 block text-xs font-medium text-foreground"
+        >
+          Notes
+        </label>
         <input
+          id={`${fieldId}-notes`}
           value={notes}
           onChange={(e) => setNotes(e.target.value)}
           placeholder="Payment terms, notes..."
@@ -366,7 +380,9 @@ function InvoiceEditForm({ inv, onSaved }: { inv: ManageInvoice; onSaved: () => 
         </div>
       </div>
 
-      {updateInvoice.error && <p className="text-xs text-red-500">{updateInvoice.error.message}</p>}
+      {updateInvoice.error && (
+        <p className="text-xs text-destructive">{updateInvoice.error.message}</p>
+      )}
 
       <div className="flex justify-end gap-2">
         <button

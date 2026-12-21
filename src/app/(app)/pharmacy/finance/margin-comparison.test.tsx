@@ -3,7 +3,56 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { explainGrossMargin, marginComparisonPeriods } from '@/lib/pharmacy/finance-reports';
 import { MarginComparisonLedger, MarginComparisonSection } from './margin-comparison';
 
+const reportFor = (side?: object) => ({
+  branchId: 'branch_1',
+  timezone: 'UTC' as const,
+  periods: marginComparisonPeriods(new Date('2026-09-01Z'), new Date('2026-09-03Z')),
+  ...explainGrossMargin(side as never, side as never),
+});
+
 describe('gross-margin comparison UI', () => {
+  it('writes money with commas, two decimals and PKR, and never "currency not confirmed" in brackets', () => {
+    const side = {
+      key: 'branch_1',
+      revenueMinor: 123456750,
+      discountMinor: 0,
+      cogsMinor: 100000000,
+      grossMarginMinor: 23456750,
+    };
+    const html = renderToStaticMarkup(<MarginComparisonLedger report={reportFor(side)} />);
+    expect(html).toContain('PKR 1,234,567.50');
+    expect(html).not.toContain('(currency not confirmed)');
+  });
+  it('never writes a negative zero', () => {
+    const side = {
+      key: 'branch_1',
+      revenueMinor: 100,
+      discountMinor: 0,
+      cogsMinor: 0,
+      grossMarginMinor: 100,
+    };
+    const html = renderToStaticMarkup(<MarginComparisonLedger report={reportFor(side)} />);
+    expect(html).not.toContain('-0.00');
+    expect(html).toContain('PKR 0.00');
+  });
+  it('says "No sales in either period" once, instead of a table of zeros', () => {
+    const html = renderToStaticMarkup(<MarginComparisonLedger report={reportFor(undefined)} />);
+    expect(html).toContain('No sales in either period');
+    expect(html).not.toContain('<table');
+    expect(html).not.toContain('PKR 0.00');
+  });
+  it('shows phone cards below sm and the table from sm up', () => {
+    const side = {
+      key: 'branch_1',
+      revenueMinor: 12000,
+      discountMinor: 1500,
+      cogsMinor: 8000,
+      grossMarginMinor: 2500,
+    };
+    const html = renderToStaticMarkup(<MarginComparisonLedger report={reportFor(side)} />);
+    expect(html).toContain('divide-y divide-border-subtle sm:hidden');
+    expect(html).toContain('hidden sm:block');
+  });
   it('renders reconciled money, UTC boundaries and evidence limits', () => {
     const report = {
       branchId: 'branch_1',
@@ -19,7 +68,7 @@ describe('gross-margin comparison UI', () => {
     };
     const html = renderToStaticMarkup(<MarginComparisonLedger report={report} />);
     for (const text of [
-      '25.00 (currency not confirmed)',
+      'PKR 25.00',
       '30 Aug 2026, 12:00 AM UTC',
       'start inclusive, end exclusive',
       'the previous period',
@@ -95,12 +144,13 @@ describe('gross-margin comparison UI', () => {
       vi.setSystemTime(new Date('2026-11-17T19:30:00Z'));
       const marginComparison = vi.fn().mockRejectedValue({ code: 'FORBIDDEN' });
       const html = renderToStaticMarkup(await section(marginComparison));
-      expect(html).toContain('value="2026-11-18"');
+      // The period ends at the end of today, so today's sales are in it.
+      expect(html).toContain('value="2026-11-19"');
       expect(html).toContain('value="2026-10-19"');
       expect(marginComparison).toHaveBeenCalledWith({
         branchId: 'branch_1',
         from: '2026-10-18T19:00:00Z',
-        to: '2026-11-17T19:00:00Z',
+        to: '2026-11-18T19:00:00Z',
       });
     });
 

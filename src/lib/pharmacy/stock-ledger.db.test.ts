@@ -28,6 +28,7 @@
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
+import { hashSync } from 'bcryptjs';
 import { Client } from 'pg';
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -58,6 +59,8 @@ const BRANCH_A_TWO = `branch_a_two_${suffix}`;
 const BRANCH_A_THREE = `branch_a_three_${suffix}`;
 const BRANCH_GUC = `branch_guc_${suffix}`;
 const ACTOR = 'user_pharmacist';
+// Explicit reactivation must resolve an actual member for persisted attribution.
+const RELEASER = `user_releaser_${suffix}`;
 // A write-off witness must be an ACTIVE member of the organization holding an
 // active assignment to the branch (`writeOff`). A user id is a global primary
 // key, so the witness is suffixed per run like the branches above.
@@ -390,6 +393,17 @@ beforeAll(async () => {
         organizationId: ORG_A,
         name: 'Write-off witness',
         email: `${WITNESS}@example.invalid`,
+        department: 'PHARMACY',
+        title: 'Pharmacist',
+        status: 'ACTIVE',
+      },
+    });
+    await db.user.create({
+      data: {
+        id: RELEASER,
+        organizationId: ORG_A,
+        name: 'Stock ledger release pharmacist',
+        email: `${RELEASER}@example.invalid`,
         department: 'PHARMACY',
         title: 'Pharmacist',
         status: 'ACTIVE',
@@ -1174,6 +1188,34 @@ describeIfDatabase('PH-INV operations — INV-06/07/08/09', () => {
       )
     );
     expect(received.status).toBe('EXCEPTION');
+    const receiptBalances = await inOrg(ORG_A, (db) =>
+      db.pharmacyStockBalance.findMany({
+        where: {
+          OR: [
+            { inventoryLotId: setup.lotId, disposition: 'IN_TRANSIT' },
+            { branchId: destinationBranch, disposition: 'AVAILABLE' },
+          ],
+        },
+      })
+    );
+    expect(receiptBalances).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          inventoryLotId: setup.lotId,
+          disposition: 'IN_TRANSIT',
+          onHandUnits: 10,
+          sealedPacks: 1,
+          looseUnits: 0,
+        }),
+        expect.objectContaining({
+          branchId: destinationBranch,
+          disposition: 'AVAILABLE',
+          onHandUnits: 20,
+          sealedPacks: 2,
+          looseUnits: 0,
+        }),
+      ])
+    );
     await expect(
       inOrg(ORG_A, (db) =>
         deps.operations.receiveTransferLine(
@@ -1190,14 +1232,830 @@ describeIfDatabase('PH-INV operations — INV-06/07/08/09', () => {
     ).rejects.toMatchObject({ reason: 'CROSS_BRANCH_REFERENCE' });
   });
 
-  it('serializes competing dispatches so the same units cannot leave twice', async () => {
-    const fixture = await scenario(ORG_A, BRANCH_A, 'transfer-race');
-    const ids = await inOrg(ORG_A, async (db) => {
-      await ensureBranch(db, ORG_A, `branch_race_destination_${suffix}`);
+  it('dispatches and receives from a shelf holding more loose units than one pack', async () => {
+    const fixture = await scenario(ORG_A, BRANCH_A, 'transfer-loose-shelf');
+    const destinationBranch = `branch_loose_destination_${suffix}`;
+    const setup = await inOrg(ORG_A, async (db) => {
+      await ensureBranch(db, ORG_A, destinationBranch);
       const destination = await db.pharmacyStockLocation.create({
         data: {
           organizationId: ORG_A,
-          branchId: `branch_race_destination_${suffix}`,
+          branchId: destinationBranch,
+          code: `LOOSE-${tag('destination')}`,
+          name: 'Loose destination',
+          kind: 'STORE',
+        },
+      });
+      const { lot } = await stockLot(db, fixture, {
+        expiresAt: LATER,
+        units: 40,
+        label: 'transfer-loose-shelf',
+      });
+      // 4 sealed packs of 10; opening three leaves 1 sealed pack and 30 loose units.
+      await deps.ledger.breakPack(db, scopeOf(fixture), {
+        inventoryLotId: lot.id,
+        stockLocationId: fixture.locationId,
+        requiredLooseUnits: 30,
+        idempotencyKey: tag('loose-break'),
+        at: new Date(),
+      });
+      const transfer = await deps.operations.allocateTransfer(db, scopeOf(fixture), {
+        toBranchId: destinationBranch,
+        lines: [
+          {
+            sourceLotId: lot.id,
+            sourceStockLocationId: fixture.locationId,
+            destinationStockLocationId: destination.id,
+            quantityUnits: 30,
+          },
+        ],
+      });
+      await deps.operations.approveTransfer(
+        db,
+        { ...scopeOf(fixture), actorId: 'transfer_approver' },
+        transfer.id
+      );
+      // 30 units is three whole packs by arithmetic, but the shelf has one: the loose units go.
+      await deps.operations.dispatchTransfer(db, scopeOf(fixture), transfer.id, tag('dispatch'));
+      return { transferId: transfer.id, lineId: transfer.lines[0]!.id, lotId: lot.id };
+    });
+    const afterDispatch = await inOrg(ORG_A, (db) =>
+      db.pharmacyStockBalance.findMany({ where: { inventoryLotId: setup.lotId } })
+    );
+    expect(afterDispatch).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          disposition: 'AVAILABLE',
+          onHandUnits: 10,
+          sealedPacks: 1,
+          looseUnits: 0,
+        }),
+        expect.objectContaining({
+          disposition: 'IN_TRANSIT',
+          onHandUnits: 30,
+          sealedPacks: 0,
+          looseUnits: 30,
+        }),
+      ])
+    );
+    const movements = await inOrg(ORG_A, (db) =>
+      db.pharmacyStockMovement.findMany({
+        where: { inventoryLotId: setup.lotId, kind: { in: ['TRANSFER_OUT', 'TRANSFER_IN'] } },
+      })
+    );
+    expect(movements.length).toBeGreaterThan(0);
+    // Each leg reconciles to its own unit total, so no sealed or loose delta is invented.
+    for (const movement of movements) {
+      expect(movement.sealedPackDelta * 10 + movement.looseUnitDelta).toBe(movement.quantityUnits);
+    }
+    // A part receipt takes its units from the loose units the transit bucket really holds.
+    await inOrg(ORG_A, (db) =>
+      deps.operations.receiveTransferLine(
+        db,
+        { organizationId: ORG_A, branchId: destinationBranch, actorId: 'receiver' },
+        {
+          transferId: setup.transferId,
+          lineId: setup.lineId,
+          receivedUnits: 12,
+          idempotencyKeyPrefix: tag('loose-receive'),
+        }
+      )
+    );
+    const afterReceipt = await inOrg(ORG_A, (db) =>
+      db.pharmacyStockBalance.findMany({
+        where: { inventoryLotId: setup.lotId, disposition: 'IN_TRANSIT' },
+      })
+    );
+    expect(afterReceipt).toEqual([
+      expect.objectContaining({ onHandUnits: 18, sealedPacks: 0, looseUnits: 18 }),
+    ]);
+  });
+
+  it.each([
+    { label: 'sealed', quantityUnits: 1, breakPackFirst: false },
+    { label: 'loose', quantityUnits: 10, breakPackFirst: true },
+  ])(
+    'dispatches $quantityUnits units from the real $label source arrangement',
+    async ({ label, quantityUnits, breakPackFirst }) => {
+      const fixture = await scenario(ORG_A, BRANCH_A, `transfer-${label}-arrangement`);
+      const destinationBranch = `${BRANCH_A}_${label}_destination`;
+      const dispatchKey = tag(`${label}-dispatch`);
+      const result = await inOrg(ORG_A, async (db) => {
+        await ensureBranch(db, ORG_A, destinationBranch);
+        const destination = await db.pharmacyStockLocation.create({
+          data: {
+            organizationId: ORG_A,
+            branchId: destinationBranch,
+            code: `DEST-${tag(label)}`,
+            name: `${label} destination`,
+            kind: 'STORE',
+          },
+        });
+        const { lot } = await stockLot(db, fixture, {
+          expiresAt: LATER,
+          units: 10,
+          label: `transfer-${label}-arrangement`,
+        });
+        if (breakPackFirst) {
+          await deps.ledger.breakPack(db, scopeOf(fixture), {
+            inventoryLotId: lot.id,
+            stockLocationId: fixture.locationId,
+            requiredLooseUnits: 10,
+            idempotencyKey: tag(`${label}-break`),
+            at: NOW,
+          });
+        }
+        const transfer = await deps.operations.allocateTransfer(db, scopeOf(fixture), {
+          toBranchId: destinationBranch,
+          lines: [
+            {
+              sourceLotId: lot.id,
+              sourceStockLocationId: fixture.locationId,
+              destinationStockLocationId: destination.id,
+              quantityUnits,
+            },
+          ],
+        });
+        await deps.operations.approveTransfer(
+          db,
+          { ...scopeOf(fixture), actorId: `${label}_approver` },
+          transfer.id
+        );
+        await deps.operations.dispatchTransfer(db, scopeOf(fixture), transfer.id, dispatchKey);
+        return {
+          balances: await db.pharmacyStockBalance.findMany({ where: { inventoryLotId: lot.id } }),
+          dispatchMovements: await db.pharmacyStockMovement.findMany({
+            where: { inventoryLotId: lot.id, idempotencyKey: { startsWith: dispatchKey } },
+            orderBy: { idempotencyKey: 'asc' },
+          }),
+        };
+      });
+
+      expect(result.balances.find((row) => row.disposition === 'IN_TRANSIT')).toMatchObject({
+        onHandUnits: quantityUnits,
+        sealedPacks: 0,
+        looseUnits: quantityUnits,
+      });
+      expect(result.balances.find((row) => row.disposition === 'AVAILABLE')).toMatchObject({
+        onHandUnits: 10 - quantityUnits,
+        sealedPacks: 0,
+        looseUnits: 10 - quantityUnits,
+      });
+      expect(result.dispatchMovements.map((movement) => movement.kind)).toEqual(
+        label === 'sealed'
+          ? ['BREAK_PACK', 'TRANSFER_OUT', 'TRANSFER_IN']
+          : ['TRANSFER_OUT', 'TRANSFER_IN']
+      );
+      expect(result.dispatchMovements.slice(-2)).toEqual([
+        expect.objectContaining({
+          kind: 'TRANSFER_OUT',
+          sealedPackDelta: 0,
+          looseUnitDelta: -quantityUnits,
+        }),
+        expect.objectContaining({
+          kind: 'TRANSFER_IN',
+          sealedPackDelta: 0,
+          looseUnitDelta: quantityUnits,
+        }),
+      ]);
+      const receipt = await inOrg(ORG_A, async (db) => {
+        const transfer = await db.pharmacyInterbranchTransfer.findFirstOrThrow({
+          where: { toBranchId: destinationBranch },
+          include: { lines: true },
+        });
+        const received = await deps.operations.receiveTransferLine(
+          db,
+          { ...scopeOf(fixture), branchId: destinationBranch },
+          {
+            transferId: transfer.id,
+            lineId: transfer.lines[0]!.id,
+            receivedUnits: quantityUnits,
+            idempotencyKeyPrefix: tag(`${label}-receipt`),
+          }
+        );
+        return {
+          status: received.status,
+          balances: await db.pharmacyStockBalance.findMany({
+            where: { branchId: destinationBranch },
+          }),
+        };
+      });
+      expect(receipt.status).toBe('RECEIVED');
+      expect(receipt.balances).toEqual([
+        expect.objectContaining({
+          disposition: 'AVAILABLE',
+          onHandUnits: quantityUnits,
+          sealedPacks: 0,
+          looseUnits: quantityUnits,
+        }),
+      ]);
+    }
+  );
+
+  it.each([
+    {
+      label: 'loose',
+      stock: 20,
+      breakUnits: 10,
+      quantity: 10,
+      receipts: [
+        [3, 0, 3],
+        [7, 0, 7],
+      ],
+    },
+    {
+      label: 'legacy loose',
+      stock: 20,
+      breakUnits: 10,
+      quantity: 10,
+      receipts: [
+        [3, 0, 3],
+        [7, 0, 7],
+      ],
+    },
+    {
+      label: 'sealed',
+      stock: 30,
+      breakUnits: 0,
+      quantity: 30,
+      receipts: [
+        [3, 0, 3],
+        [17, 1, 7],
+        [10, 1, 0],
+      ],
+    },
+    {
+      label: 'mixed',
+      stock: 30,
+      breakUnits: 10,
+      quantity: 20,
+      receipts: [
+        [3, 0, 3],
+        [7, 0, 7],
+        [10, 1, 0],
+      ],
+    },
+    {
+      label: 'mixed full',
+      stock: 30,
+      breakUnits: 10,
+      quantity: 20,
+      receipts: [[20, 1, 10]],
+    },
+  ])('preserves $label packaging through partial and closing receipts', async (testCase) => {
+    const fixture = await scenario(ORG_A, BRANCH_A, `partial-${testCase.label}`);
+    const setup = await inOrg(ORG_A, async (db) => {
+      const destinationBranchId = tag('partial-destination');
+      await ensureBranch(db, ORG_A, destinationBranchId);
+      const destination = await db.pharmacyStockLocation.create({
+        data: {
+          organizationId: ORG_A,
+          branchId: destinationBranchId,
+          code: tag('partial-destination'),
+          name: 'Partial receipt destination',
+          kind: 'STORE',
+        },
+      });
+      const { lot } = await stockLot(db, fixture, {
+        expiresAt: LATER,
+        units: testCase.stock,
+        label: testCase.label,
+      });
+      if (testCase.breakUnits) {
+        await deps.ledger.breakPack(db, scopeOf(fixture), {
+          inventoryLotId: lot.id,
+          stockLocationId: fixture.locationId,
+          requiredLooseUnits: testCase.breakUnits,
+          idempotencyKey: tag('partial-break'),
+          at: NOW,
+        });
+      }
+      const transfer = await deps.operations.allocateTransfer(db, scopeOf(fixture), {
+        toBranchId: destinationBranchId,
+        lines: [
+          {
+            sourceLotId: lot.id,
+            sourceStockLocationId: fixture.locationId,
+            destinationStockLocationId: destination.id,
+            quantityUnits: testCase.quantity,
+          },
+        ],
+      });
+      await deps.operations.approveTransfer(
+        db,
+        { ...scopeOf(fixture), actorId: 'partial_approver' },
+        transfer.id
+      );
+      if (testCase.label === 'legacy loose') {
+        // Reproduce dispatch evidence written before line attribution existed.
+        await db.pharmacyStockMovement.createMany({
+          data: [
+            { kind: 'TRANSFER_OUT' as const, disposition: 'AVAILABLE' as const, sign: -1 },
+            { kind: 'TRANSFER_IN' as const, disposition: 'IN_TRANSIT' as const, sign: 1 },
+          ].map(({ kind, disposition, sign }) => ({
+            ...scopeOf(fixture),
+            inventoryLotId: lot.id,
+            stockLocationId: fixture.locationId,
+            kind,
+            disposition,
+            quantityUnits: sign * 10,
+            sealedPackDelta: 0,
+            looseUnitDelta: sign * 10,
+            idempotencyKey: tag('legacy-dispatch'),
+          })),
+        });
+        await db.pharmacyInterbranchTransfer.update({
+          where: { id: transfer.id },
+          data: { status: 'DISPATCHED', dispatchedById: ACTOR, dispatchedAt: NOW },
+        });
+      } else {
+        await deps.operations.dispatchTransfer(
+          db,
+          scopeOf(fixture),
+          transfer.id,
+          tag('partial-dispatch')
+        );
+      }
+      return { transfer, lot, destinationBranchId };
+    });
+    if (testCase.label === 'sealed') {
+      const rollbackKey = tag('receipt-rollback');
+      await expect(
+        inOrg(ORG_A, async (db) => {
+          await deps.operations.receiveTransferLine(
+            db,
+            { ...scopeOf(fixture), branchId: setup.destinationBranchId },
+            {
+              transferId: setup.transfer.id,
+              lineId: setup.transfer.lines[0]!.id,
+              receivedUnits: 3,
+              idempotencyKeyPrefix: rollbackKey,
+            }
+          );
+          throw new Error('Roll back receipt after pack breaking');
+        })
+      ).rejects.toThrow('Roll back receipt after pack breaking');
+      const rolledBack = await inOrg(ORG_A, async (db) => ({
+        movements: await db.pharmacyStockMovement.count({
+          where: { idempotencyKey: { startsWith: rollbackKey } },
+        }),
+        line: await db.pharmacyInterbranchTransferLine.findUniqueOrThrow({
+          where: { id: setup.transfer.lines[0]!.id },
+        }),
+        transit: await db.pharmacyStockBalance.findMany({
+          where: { inventoryLotId: setup.lot.id, disposition: 'IN_TRANSIT' },
+        }),
+      }));
+      expect(rolledBack.movements).toBe(0);
+      expect(rolledBack.line.receivedUnits).toBe(0);
+      expect(rolledBack.transit).toEqual([
+        expect.objectContaining({ onHandUnits: 30, sealedPacks: 3, looseUnits: 0 }),
+      ]);
+    }
+    for (const [index, [units, sealedPacks, looseUnits]] of testCase.receipts.entries()) {
+      const receiptKey = tag('partial-receipt');
+      const result = await inOrg(ORG_A, async (db) => {
+        const received = await deps.operations.receiveTransferLine(
+          db,
+          { ...scopeOf(fixture), branchId: setup.destinationBranchId },
+          {
+            transferId: setup.transfer.id,
+            lineId: setup.transfer.lines[0]!.id,
+            receivedUnits: units!,
+            idempotencyKeyPrefix: receiptKey,
+          }
+        );
+        return {
+          received,
+          movements: await db.pharmacyStockMovement.findMany({
+            where: { idempotencyKey: { startsWith: receiptKey } },
+          }),
+        };
+      });
+      expect(result.received.status).toBe(
+        index === testCase.receipts.length - 1 ? 'RECEIVED' : 'EXCEPTION'
+      );
+      expect(result.movements.find((row) => row.disposition === 'AVAILABLE')).toMatchObject({
+        kind: 'TRANSFER_IN',
+        quantityUnits: units,
+        sealedPackDelta: sealedPacks,
+        looseUnitDelta: looseUnits,
+      });
+      expect(result.movements.find((row) => row.kind === 'BREAK_PACK')).toEqual(
+        testCase.label === 'sealed' && index === 0
+          ? expect.objectContaining({
+              disposition: 'IN_TRANSIT',
+              quantityUnits: 0,
+              sealedPackDelta: -1,
+              looseUnitDelta: 10,
+            })
+          : undefined
+      );
+    }
+    const transit = await inOrg(ORG_A, (db) =>
+      db.pharmacyStockBalance.findMany({
+        where: { inventoryLotId: setup.lot.id, disposition: 'IN_TRANSIT' },
+      })
+    );
+    expect(transit).toEqual([
+      expect.objectContaining({ onHandUnits: 0, sealedPacks: 0, looseUnits: 0 }),
+    ]);
+  });
+
+  it.each([
+    { sealedFirst: false, legacySealed: false },
+    { sealedFirst: true, legacySealed: false },
+    { sealedFirst: false, legacySealed: true },
+    { sealedFirst: true, legacySealed: true },
+  ])(
+    'keeps shared transit shipments separate (sealed first: $sealedFirst, legacy: $legacySealed)',
+    async ({ sealedFirst, legacySealed }) => {
+      const fixture = await scenario(ORG_A, BRANCH_A, 'shared-transit');
+      const setup = await inOrg(ORG_A, async (db) => {
+        const destinationBranchId = tag('shared-destination');
+        await ensureBranch(db, ORG_A, destinationBranchId);
+        const destination = await db.pharmacyStockLocation.create({
+          data: {
+            organizationId: ORG_A,
+            branchId: destinationBranchId,
+            code: tag('shared-destination'),
+            name: 'Shared transit destination',
+            kind: 'STORE',
+          },
+        });
+        const { lot } = await stockLot(db, fixture, {
+          expiresAt: LATER,
+          units: 20,
+          label: 'shared',
+        });
+        await deps.ledger.breakPack(db, scopeOf(fixture), {
+          inventoryLotId: lot.id,
+          stockLocationId: fixture.locationId,
+          requiredLooseUnits: 10,
+          idempotencyKey: tag('shared-break'),
+          at: NOW,
+        });
+        const transfers = [];
+        for (let i = 0; i < 2; i++) {
+          const transfer = await deps.operations.allocateTransfer(db, scopeOf(fixture), {
+            toBranchId: destinationBranchId,
+            lines: [
+              {
+                sourceLotId: lot.id,
+                sourceStockLocationId: fixture.locationId,
+                destinationStockLocationId: destination.id,
+                quantityUnits: 10,
+              },
+            ],
+          });
+          await deps.operations.approveTransfer(
+            db,
+            { ...scopeOf(fixture), actorId: 'shared_approver' },
+            transfer.id
+          );
+          if (legacySealed && i === 1) {
+            // Legacy dispatches have no line attribution and must leave the
+            // newer shipment's loose units available for its own receiver.
+            await db.pharmacyStockMovement.createMany({
+              data: [
+                { kind: 'TRANSFER_OUT' as const, disposition: 'AVAILABLE' as const, sign: -1 },
+                { kind: 'TRANSFER_IN' as const, disposition: 'IN_TRANSIT' as const, sign: 1 },
+              ].map(({ kind, disposition, sign }) => ({
+                ...scopeOf(fixture),
+                inventoryLotId: lot.id,
+                stockLocationId: fixture.locationId,
+                kind,
+                disposition,
+                quantityUnits: sign * 10,
+                sealedPackDelta: sign,
+                looseUnitDelta: 0,
+                idempotencyKey: tag('shared-legacy-dispatch'),
+              })),
+            });
+            await db.pharmacyInterbranchTransfer.update({
+              where: { id: transfer.id },
+              data: { status: 'DISPATCHED', dispatchedById: ACTOR, dispatchedAt: NOW },
+            });
+          } else {
+            await deps.operations.dispatchTransfer(
+              db,
+              scopeOf(fixture),
+              transfer.id,
+              tag('shared-dispatch')
+            );
+          }
+          transfers.push(transfer);
+        }
+        return { transfers, lot, destinationBranchId };
+      });
+      for (const index of sealedFirst ? [1, 0] : [0, 1]) {
+        const transfer = setup.transfers[index]!;
+        const receive = async (units: number) => {
+          const key = tag('shared-receipt');
+          return inOrg(ORG_A, async (db) => {
+            await deps.operations.receiveTransferLine(
+              db,
+              { ...scopeOf(fixture), branchId: setup.destinationBranchId },
+              {
+                transferId: transfer.id,
+                lineId: transfer.lines[0]!.id,
+                receivedUnits: units,
+                idempotencyKeyPrefix: key,
+              }
+            );
+            return db.pharmacyStockMovement.findFirstOrThrow({
+              where: { idempotencyKey: `${key}:received` },
+            });
+          });
+        };
+        if (sealedFirst && index === 1) {
+          const results = await Promise.allSettled([receive(10), receive(10)]);
+          expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+          expect(results.find((result) => result.status === 'rejected')).toMatchObject({
+            reason: { reason: 'CROSS_BRANCH_REFERENCE' },
+          });
+          expect(results.find((result) => result.status === 'fulfilled')).toMatchObject({
+            value: { sealedPackDelta: 1, looseUnitDelta: 0 },
+          });
+          continue;
+        }
+        for (const units of index === 0 && sealedFirst ? [3, 7] : [10]) {
+          const movement = await receive(units);
+          expect(movement).toMatchObject({
+            sealedPackDelta: index === 0 ? 0 : 1,
+            looseUnitDelta: index === 0 ? units : 0,
+          });
+        }
+      }
+      const transit = await inOrg(ORG_A, (db) =>
+        db.pharmacyStockBalance.findMany({
+          where: { inventoryLotId: setup.lot.id, disposition: 'IN_TRANSIT' },
+        })
+      );
+      expect(transit).toEqual([
+        expect.objectContaining({ onHandUnits: 0, sealedPacks: 0, looseUnits: 0 }),
+      ]);
+    }
+  );
+
+  describe('closing receipts attribute transit packaging to their own shipment', () => {
+    const witnessPin = '4826';
+    beforeAll(async () => {
+      await inOrg(ORG_A, async (db) => {
+        await db.organization.update({
+          where: { id: ORG_A },
+          data: { requireApprovalAuthenticator: false },
+        });
+        const profile = await db.restaurantStaffProfile.create({
+          data: { organizationId: ORG_A, userId: WITNESS, displayName: 'Transfer witness' },
+        });
+        await db.restaurantOperatorCredential.create({
+          data: {
+            organizationId: ORG_A,
+            staffProfileId: profile.id,
+            type: 'PIN',
+            credentialHash: hashSync(witnessPin, 4),
+            approvalPinMustChange: false,
+          },
+        });
+      });
+    });
+
+    /**
+     * Two 10-unit shipments of one lot share a transit bucket. The source holds
+     * one sealed pack and ten loose units, so the first dispatch ships the loose
+     * units and the second ships the sealed pack (or is written as a legacy,
+     * unattributed sealed dispatch).
+     */
+    async function sharedShipments(label: string, legacySealed: boolean) {
+      const fixture = await scenario(ORG_A, BRANCH_A, label);
+      const setup = await inOrg(ORG_A, async (db) => {
+        const destinationBranchId = tag(`${label}-destination`);
+        await ensureBranch(db, ORG_A, destinationBranchId);
+        await db.pharmacyBranchAssignment.create({
+          data: {
+            organizationId: ORG_A,
+            branchId: destinationBranchId,
+            userId: WITNESS,
+            active: true,
+          },
+        });
+        const destination = await db.pharmacyStockLocation.create({
+          data: {
+            organizationId: ORG_A,
+            branchId: destinationBranchId,
+            code: tag(`${label}-destination`),
+            name: `${label} destination`,
+            kind: 'STORE',
+          },
+        });
+        const { lot } = await stockLot(db, fixture, { expiresAt: LATER, units: 20, label });
+        await deps.ledger.breakPack(db, scopeOf(fixture), {
+          inventoryLotId: lot.id,
+          stockLocationId: fixture.locationId,
+          requiredLooseUnits: 10,
+          idempotencyKey: tag(`${label}-break`),
+          at: NOW,
+        });
+        const transfers = [];
+        for (let i = 0; i < 2; i++) {
+          const transfer = await deps.operations.allocateTransfer(db, scopeOf(fixture), {
+            toBranchId: destinationBranchId,
+            lines: [
+              {
+                sourceLotId: lot.id,
+                sourceStockLocationId: fixture.locationId,
+                destinationStockLocationId: destination.id,
+                quantityUnits: 10,
+              },
+            ],
+          });
+          await deps.operations.approveTransfer(
+            db,
+            { ...scopeOf(fixture), actorId: `${label}_approver` },
+            transfer.id
+          );
+          if (legacySealed && i === 1) {
+            await db.pharmacyStockMovement.createMany({
+              data: [
+                { kind: 'TRANSFER_OUT' as const, disposition: 'AVAILABLE' as const, sign: -1 },
+                { kind: 'TRANSFER_IN' as const, disposition: 'IN_TRANSIT' as const, sign: 1 },
+              ].map(({ kind, disposition, sign }) => ({
+                ...scopeOf(fixture),
+                inventoryLotId: lot.id,
+                stockLocationId: fixture.locationId,
+                kind,
+                disposition,
+                quantityUnits: sign * 10,
+                sealedPackDelta: sign,
+                looseUnitDelta: 0,
+                idempotencyKey: tag(`${label}-legacy-dispatch`),
+              })),
+            });
+            await db.pharmacyInterbranchTransfer.update({
+              where: { id: transfer.id },
+              data: { status: 'DISPATCHED', dispatchedById: ACTOR, dispatchedAt: NOW },
+            });
+          } else {
+            await deps.operations.dispatchTransfer(
+              db,
+              scopeOf(fixture),
+              transfer.id,
+              tag(`${label}-dispatch`)
+            );
+          }
+          transfers.push(transfer);
+        }
+        return { transfers, lot, destinationBranchId };
+      });
+      const destinationScope = {
+        ...scopeOf(fixture),
+        branchId: setup.destinationBranchId,
+        actorId: RELEASER,
+      };
+      const closingReceipt = (index: number, receivedUnits: number) =>
+        inOrg(ORG_A, (db) =>
+          deps.operations.receiveTransferWithVariance(db, destinationScope, {
+            transferId: setup.transfers[index]!.id,
+            lines: [{ lineId: setup.transfers[index]!.lines[0]!.id, receivedUnits }],
+            variance:
+              receivedUnits < 10
+                ? {
+                    reason: 'Damaged in transit',
+                    witnessId: WITNESS,
+                    witnessPin,
+                    evidenceRef: 'photo-1',
+                  }
+                : undefined,
+            idempotencyKeyPrefix: tag(`${label}-closing`),
+          })
+        );
+      const lineReceipt = (index: number, receivedUnits: number) => {
+        const key = tag(`${label}-line-receipt`);
+        return inOrg(ORG_A, async (db) => {
+          await deps.operations.receiveTransferLine(db, destinationScope, {
+            transferId: setup.transfers[index]!.id,
+            lineId: setup.transfers[index]!.lines[0]!.id,
+            receivedUnits,
+            idempotencyKeyPrefix: key,
+          });
+          return db.pharmacyStockMovement.findFirstOrThrow({
+            where: { idempotencyKey: `${key}:received` },
+          });
+        });
+      };
+      const transit = () =>
+        inOrg(ORG_A, (db) =>
+          db.pharmacyStockBalance.findMany({
+            where: { inventoryLotId: setup.lot.id, disposition: 'IN_TRANSIT' },
+          })
+        );
+      return { setup, closingReceipt, lineReceipt, transit };
+    }
+
+    it('receives a loose shipment in full through the closing receipt', async () => {
+      const { closingReceipt, lineReceipt, transit } = await sharedShipments(
+        'closing-loose',
+        false
+      );
+      const result = await closingReceipt(0, 10);
+      expect(result.transfer.status).toBe('RECEIVED');
+      expect(result.variances).toEqual([]);
+      expect(await lineReceipt(1, 10)).toMatchObject({ sealedPackDelta: 1, looseUnitDelta: 0 });
+      expect(await transit()).toEqual([
+        expect.objectContaining({ onHandUnits: 0, sealedPacks: 0, looseUnits: 0 }),
+      ]);
+    });
+
+    it.each([0, 3])(
+      'writes off only the sealed shipment packaging after receiving %i units',
+      async (receivedUnits) => {
+        const { closingReceipt, lineReceipt, transit } = await sharedShipments(
+          `variance-sealed-${receivedUnits}`,
+          false
+        );
+        const result = await closingReceipt(1, receivedUnits);
+        expect(result.variances).toEqual([
+          expect.objectContaining({
+            units: 10 - receivedUnits,
+            movement: expect.objectContaining({
+              kind: 'WRITE_OFF',
+              quantityUnits: receivedUnits - 10,
+              sealedPackDelta: receivedUnits === 0 ? -1 : 0,
+              looseUnitDelta: receivedUnits === 0 ? 0 : receivedUnits - 10,
+            }),
+          }),
+        ]);
+        // The loose shipment still owns its ten loose units.
+        expect(await lineReceipt(0, 10)).toMatchObject({ sealedPackDelta: 0, looseUnitDelta: 10 });
+        expect(await transit()).toEqual([
+          expect.objectContaining({ onHandUnits: 0, sealedPacks: 0, looseUnits: 0 }),
+        ]);
+      }
+    );
+
+    it('breaks only its own pack for a partial receipt with a loose variance', async () => {
+      const { setup, closingReceipt, lineReceipt, transit } = await sharedShipments(
+        'variance-sealed-break',
+        false
+      );
+      // Seven of the sealed shipment's ten units arrive and three are lost. Its
+      // own pack is broken; neither leg takes the loose shipment's units.
+      const result = await closingReceipt(1, 7);
+      expect(result.variances[0]?.movement).toMatchObject({
+        quantityUnits: -3,
+        sealedPackDelta: 0,
+        looseUnitDelta: -3,
+      });
+      const breaks = await inOrg(ORG_A, (db) =>
+        db.pharmacyStockMovement.findMany({
+          where: {
+            inventoryLotId: setup.lot.id,
+            disposition: 'IN_TRANSIT',
+            kind: 'BREAK_PACK',
+          },
+        })
+      );
+      expect(breaks).toEqual([
+        expect.objectContaining({
+          reason: `Interbranch transfer line ${setup.transfers[1]!.lines[0]!.id}`,
+          sealedPackDelta: -1,
+          looseUnitDelta: 10,
+        }),
+      ]);
+      expect(await lineReceipt(0, 10)).toMatchObject({ sealedPackDelta: 0, looseUnitDelta: 10 });
+      expect(await transit()).toEqual([
+        expect.objectContaining({ onHandUnits: 0, sealedPacks: 0, looseUnits: 0 }),
+      ]);
+    });
+
+    it('releases written-off packaging so a legacy shipment can still be received', async () => {
+      const { closingReceipt, lineReceipt, transit } = await sharedShipments(
+        'variance-legacy',
+        true
+      );
+      const result = await closingReceipt(0, 0);
+      expect(result.variances[0]?.movement).toMatchObject({
+        quantityUnits: -10,
+        sealedPackDelta: 0,
+        looseUnitDelta: -10,
+      });
+      expect(await lineReceipt(1, 10)).toMatchObject({ sealedPackDelta: 1, looseUnitDelta: 0 });
+      expect(await transit()).toEqual([
+        expect.objectContaining({ onHandUnits: 0, sealedPacks: 0, looseUnits: 0 }),
+      ]);
+    });
+  });
+
+  it('serializes competing dispatches so the same units cannot leave twice', async () => {
+    const fixture = await scenario(ORG_A, BRANCH_A, 'transfer-race');
+    const ids = await inOrg(ORG_A, async (db) => {
+      const destinationBranchId = `branch_race_destination_${suffix}`;
+      await ensureBranch(db, ORG_A, destinationBranchId);
+      const destination = await db.pharmacyStockLocation.create({
+        data: {
+          organizationId: ORG_A,
+          branchId: destinationBranchId,
           code: `RACE-${tag('destination')}`,
           name: 'Race destination',
           kind: 'STORE',
@@ -1243,6 +2101,68 @@ describeIfDatabase('PH-INV operations — INV-06/07/08/09', () => {
     );
     expect(balances.reduce((sum, row) => sum + row.onHandUnits, 0)).toBe(40);
     expect(balances.find((row) => row.disposition === 'AVAILABLE')?.onHandUnits).toBe(10);
+  });
+
+  it('serializes concurrent replays of the same transfer', async () => {
+    const fixture = await scenario(ORG_A, BRANCH_A, 'transfer-replay-race');
+    const ids = await inOrg(ORG_A, async (db) => {
+      const destinationBranchId = `branch_replay_destination_${suffix}`;
+      await ensureBranch(db, ORG_A, destinationBranchId);
+      const destination = await db.pharmacyStockLocation.create({
+        data: {
+          organizationId: ORG_A,
+          branchId: destinationBranchId,
+          code: `REPLAY-${tag('destination')}`,
+          name: 'Replay destination',
+          kind: 'STORE',
+        },
+      });
+      const { lot } = await stockLot(db, fixture, {
+        expiresAt: LATER,
+        units: 40,
+        label: 'transfer-replay-race',
+      });
+      const transfer = await deps.operations.allocateTransfer(db, scopeOf(fixture), {
+        toBranchId: destination.branchId,
+        lines: [
+          {
+            sourceLotId: lot.id,
+            sourceStockLocationId: fixture.locationId,
+            destinationStockLocationId: destination.id,
+            quantityUnits: 10,
+          },
+        ],
+      });
+      await deps.operations.approveTransfer(
+        db,
+        { ...scopeOf(fixture), actorId: 'replay_approver' },
+        transfer.id
+      );
+      return { lotId: lot.id, transferId: transfer.id };
+    });
+    const results = await Promise.allSettled(
+      ['replay-a', 'replay-b'].map((label) =>
+        inOrg(ORG_A, (db) =>
+          deps.operations.dispatchTransfer(db, scopeOf(fixture), ids.transferId, tag(label))
+        )
+      )
+    );
+    expect(results.filter((one) => one.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((one) => one.status === 'rejected')).toEqual([
+      expect.objectContaining({
+        reason: expect.objectContaining({ reason: 'INVALID_STATE' }),
+      }),
+    ]);
+    const state = await inOrg(ORG_A, async (db) => ({
+      balances: await db.pharmacyStockBalance.findMany({ where: { inventoryLotId: ids.lotId } }),
+      movements: await db.pharmacyStockMovement.findMany({
+        where: { inventoryLotId: ids.lotId, kind: { in: ['TRANSFER_OUT', 'TRANSFER_IN'] } },
+      }),
+    }));
+    expect(state.movements).toHaveLength(2);
+    expect(state.balances.reduce((sum, row) => sum + row.onHandUnits, 0)).toBe(40);
+    expect(state.balances.find((row) => row.disposition === 'AVAILABLE')?.onHandUnits).toBe(30);
+    expect(state.balances.find((row) => row.disposition === 'IN_TRANSIT')?.onHandUnits).toBe(10);
   });
 
   it('globally recalls a batch, traces branch holdings, acknowledges, and reconciles closure', async () => {
@@ -1331,7 +2251,7 @@ describeIfDatabase('PH-INV operations — INV-06/07/08/09', () => {
         where: { id: setup.secondLotId },
         include: { batch: true },
       });
-      expect(lot.batch.state).toBe('ACTIVE');
+      expect(lot.batch.state).toBe('RECALLED');
     });
   });
 
@@ -1445,7 +2365,7 @@ describeIfDatabase('PH-INV operations — INV-06/07/08/09', () => {
         ).resolves.toMatchObject({ status: 'CLOSED', closedById: ACTOR });
         expect(
           await db.pharmacyManufacturingBatch.findFirstOrThrow({ where: { id: batch.id } })
-        ).toMatchObject({ state: 'ACTIVE' });
+        ).toMatchObject({ state: 'RECALLED', releasedAt: null });
         expect(
           await db.pharmacyRecallAcknowledgement.count({ where: { recallNoticeId: notice.id } })
         ).toBe(0);
@@ -1646,7 +2566,7 @@ describeIfDatabase('PH-INV operations — INV-06/07/08/09', () => {
   );
 
   it.each(['medicine', 'batch'] as const)(
-    'releases only batches without open recalls when the %s recall closes first',
+    'leaves both batches blocked when the %s recall closes first',
     async (first) => {
       const fixture = await scenario(ORG_A, BRANCH_A, 'overlapping-recalls');
       const { a, b, medicineNotice, batchNotice } = await inOrg(ORG_A, async (db) => {
@@ -1678,10 +2598,18 @@ describeIfDatabase('PH-INV operations — INV-06/07/08/09', () => {
       const notices =
         first === 'medicine' ? [medicineNotice, batchNotice] : [batchNotice, medicineNotice];
       await inOrg(ORG_A, (db) => deps.operations.closeRecall(db, scopeOf(fixture), notices[0].id));
-      expect(await states()).toEqual(
-        first === 'medicine' ? ['RECALLED', 'ACTIVE'] : ['RECALLED', 'RECALLED']
-      );
+      expect(await states()).toEqual(['RECALLED', 'RECALLED']);
       await inOrg(ORG_A, (db) => deps.operations.closeRecall(db, scopeOf(fixture), notices[1].id));
+      expect(await states()).toEqual(['RECALLED', 'RECALLED']);
+      await inOrg(ORG_A, async (db) => {
+        for (const { batch } of [a, b])
+          await deps.operations.setManufacturingBatchState(
+            db,
+            ORG_A,
+            { manufacturingBatchId: batch.id, state: 'ACTIVE' },
+            RELEASER
+          );
+      });
       expect(await states()).toEqual(['ACTIVE', 'ACTIVE']);
     }
   );
@@ -1762,7 +2690,7 @@ describeIfDatabase('PH-INV operations — INV-06/07/08/09', () => {
         where: { id: { in: [batch.id, insertedBatchId] } },
       })
     );
-    expect(batches.find(({ id }) => id === batch.id)?.state).toBe('ACTIVE');
+    expect(batches.find(({ id }) => id === batch.id)?.state).toBe('RECALLED');
     expect(batches.find(({ id }) => id === insertedBatchId)?.state).toBe('RECALLED');
     expect(
       await inOrg(ORG_A, (db) =>
@@ -2047,10 +2975,12 @@ describeIfDatabase('PH-INV operations — INV-06/07/08/09', () => {
     });
     const outcomes = await Promise.allSettled([
       inOrg(ORG_A, (db) =>
-        deps.operations.setManufacturingBatchState(db, ORG_A, {
-          manufacturingBatchId: raceBatch.id,
-          state: 'ACTIVE',
-        })
+        deps.operations.setManufacturingBatchState(
+          db,
+          ORG_A,
+          { manufacturingBatchId: raceBatch.id, state: 'ACTIVE' },
+          RELEASER
+        )
       ),
       inOrg(ORG_A, (db) =>
         deps.operations.createRecall(db, scopeOf(race), {
@@ -2159,7 +3089,11 @@ describeIfDatabase('PH-INV operations — INV-06/07/08/09', () => {
       });
       return lot.id;
     });
-    let releaseSale: () => void = () => {};
+    let signalAllocated!: () => void;
+    let releaseSale!: () => void;
+    const allocated = new Promise<void>((resolve) => {
+      signalAllocated = resolve;
+    });
     const held = new Promise<void>((resolve) => {
       releaseSale = resolve;
     });
@@ -2170,21 +3104,43 @@ describeIfDatabase('PH-INV operations — INV-06/07/08/09', () => {
         at: NOW,
         idempotencyKeyPrefix: `claim-race-${suffix}-sale`,
       });
+      signalAllocated();
       await held;
       return result;
     });
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await Promise.race([allocated, sale]);
     const startedClaim = Date.now();
-    const claim = inOrg(ORG_A, (db) =>
-      deps.operations.reserveSupplierClaim(db, scopeOf(fixture), {
+    let claimPid = 0;
+    const claim = inOrg(ORG_A, async (db) => {
+      const [backend] = await db.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+      claimPid = backend.pid;
+      return deps.operations.reserveSupplierClaim(db, scopeOf(fixture), {
         inventoryLotId: lotId,
         reservedUnits: 10,
         returnBy: LATER,
-      })
-    );
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    releaseSale();
-    const [saleOutcome, claimOutcome] = await Promise.allSettled([sale, claim]);
+      });
+    });
+    const outcomes = Promise.allSettled([sale, claim]);
+    try {
+      await vi.waitFor(
+        async () => {
+          expect(claimPid).not.toBe(0);
+          const [backend] = await inOrg(
+            ORG_A,
+            (db) =>
+              db.$queryRaw<Array<{ waiting: boolean }>>`
+              SELECT cardinality(pg_blocking_pids(${claimPid})) > 0 AS waiting
+            `
+          );
+          expect(backend.waiting).toBe(true);
+        },
+        { timeout: 3000 }
+      );
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    } finally {
+      releaseSale();
+    }
+    const [saleOutcome, claimOutcome] = await outcomes;
     const waitedMs = Date.now() - startedClaim;
     expect(saleOutcome.status).toBe('fulfilled');
     expect(claimOutcome.status).toBe('rejected');
@@ -3119,6 +4075,33 @@ async function closeAcknowledgedRecall(db: ScopedDb, fixture: RecallFixture, not
   return deps.operations.closeRecall(db, scopeOf(fixture), noticeId);
 }
 
+/** Only a separate explicit release makes each covered batch active. */
+async function expectSafetyReactivation(
+  fixture: RecallFixture,
+  firstScope: 'batch' | 'medicine',
+  lastScope: 'batch' | 'medicine'
+) {
+  expect(await recallStates(fixture)).toEqual([
+    'RECALLED',
+    firstScope === 'medicine' || lastScope === 'medicine' ? 'RECALLED' : 'ACTIVE',
+  ]);
+  await inOrg(ORG_A, async (db) => {
+    for (const { batch } of [fixture.first, fixture.second]) {
+      const { state } = await db.pharmacyManufacturingBatch.findFirstOrThrow({
+        where: { id: batch.id },
+      });
+      if (state === 'RECALLED')
+        await deps.operations.setManufacturingBatchState(
+          db,
+          ORG_A,
+          { manufacturingBatchId: batch.id, state: 'ACTIVE' },
+          RELEASER
+        );
+    }
+  });
+  expect(await recallStates(fixture)).toEqual(['ACTIVE', 'ACTIVE']);
+}
+
 async function recallStates(fixture: RecallFixture) {
   return inOrg(ORG_A, async (db) => {
     const first = await db.pharmacyManufacturingBatch.findFirstOrThrow({
@@ -3217,7 +4200,7 @@ describeIfDatabase('PH-INV recall authority across manual and DRAP workflows', (
       await inOrg(ORG_A, (db) => closeAcknowledgedRecall(db, fixture, closing!.id));
       expect(await recallStates(fixture)).toEqual([
         'RECALLED',
-        remainingScope === 'medicine' ? 'RECALLED' : 'ACTIVE',
+        closingScope === 'medicine' || remainingScope === 'medicine' ? 'RECALLED' : 'ACTIVE',
       ]);
       const holdings = await inOrg(ORG_A, (db) =>
         deps.ledger.onHand(db, scopeOf(fixture), fixture.medicineId, NOW)
@@ -3226,7 +4209,7 @@ describeIfDatabase('PH-INV recall authority across manual and DRAP workflows', (
         'RECALLED'
       );
       await inOrg(ORG_A, (db) => closeAcknowledgedRecall(db, fixture, remaining!.id));
-      expect(await recallStates(fixture)).toEqual(['ACTIVE', 'ACTIVE']);
+      await expectSafetyReactivation(fixture, closingScope, remainingScope);
     }
   );
 
@@ -3255,7 +4238,7 @@ describeIfDatabase('PH-INV recall authority across manual and DRAP workflows', (
       expect(closed.status).toBe('CLOSED');
       expect(await recallStates(fixture)).toEqual([
         'RECALLED',
-        remainingScope === 'medicine' ? 'RECALLED' : 'ACTIVE',
+        drapScope === 'medicine' || remainingScope === 'medicine' ? 'RECALLED' : 'ACTIVE',
       ]);
       const restored = await inOrg(ORG_A, async (db) => ({
         available: await db.pharmacyStockBalance.findMany({
@@ -3277,7 +4260,7 @@ describeIfDatabase('PH-INV recall authority across manual and DRAP workflows', (
       expect(restored.reversals).toBe(2);
       expect(restored.remaining.status).toBe('OPEN');
       await inOrg(ORG_A, (db) => closeAcknowledgedRecall(db, fixture, remaining.id));
-      expect(await recallStates(fixture)).toEqual(['ACTIVE', 'ACTIVE']);
+      await expectSafetyReactivation(fixture, drapScope, remainingScope);
     }
   );
 
@@ -3285,6 +4268,15 @@ describeIfDatabase('PH-INV recall authority across manual and DRAP workflows', (
     'serializes DRAP ingestion behind %s until commit',
     async (operation) => {
       const fixture = await recallFixture();
+      // A release only runs on a blocked batch (a repeat release is refused), so block it first.
+      if (operation === 'activate')
+        await inOrg(ORG_A, (db) =>
+          deps.operations.setManufacturingBatchState(db, ORG_A, {
+            manufacturingBatchId: fixture.first.batch.id,
+            state: 'RECALLED',
+            reason: 'Synthetic block before release',
+          })
+        );
       const existing =
         operation === 'activate'
           ? null
@@ -3292,10 +4284,15 @@ describeIfDatabase('PH-INV recall authority across manual and DRAP workflows', (
       await expectRecallLockWait(
         async (db) => {
           if (operation === 'activate')
-            return deps.operations.setManufacturingBatchState(db, ORG_A, {
-              manufacturingBatchId: fixture.first.batch.id,
-              state: 'ACTIVE',
-            });
+            return deps.operations.setManufacturingBatchState(
+              db,
+              ORG_A,
+              {
+                manufacturingBatchId: fixture.first.batch.id,
+                state: 'ACTIVE',
+              },
+              RELEASER
+            );
           if (operation === 'close')
             return closeAcknowledgedRecall(db, fixture, existing!.recallNoticeId!);
           return deps.drap.reverseRecallQuarantine(
@@ -3496,5 +4493,335 @@ describeIfDatabase('DEV-608 — stranded same-branch transfer repair (docs/opera
       await client.query('ROLLBACK');
       await client.end();
     }
+  });
+});
+
+describeIfDatabase('DEV-1070 all-batches DRAP recall', () => {
+  async function singleBatchDraft() {
+    const f = await scenario(ORG_A, BRANCH_A, 'all-batches');
+    const scope = scopeOf(f);
+    const receive = (db: ScopedDb) =>
+      stockLot(db, f, { expiresAt: LATER, units: 10, label: 'all-batches' });
+    const draft = await inOrg(ORG_A, async (db) => {
+      const registration = tag('all-batches');
+      await db.medicine.update({
+        where: { id: f.medicineId },
+        data: { drapRegistrationNumber: registration, saleable: true, otc: true },
+      });
+      await receive(db);
+      return deps.drap.ingestDrapNotice(db, scope, 'MANUAL', {
+        kind: 'RECALL',
+        sourceReference: tag('recall'),
+        drapRegistrationNumber: registration,
+        reason: 'Synthetic quality investigation',
+      });
+    });
+    return {
+      f,
+      draft,
+      receive,
+      confirm: (db: ScopedDb) => deps.drap.confirmDrapRecall(db, scope, draft.id),
+    };
+  }
+
+  async function assertQuarantined(f: Scenario) {
+    const stock = await inOrg(ORG_A, (db) =>
+      db.pharmacyStockBalance.findMany({
+        where: { lot: { batch: { medicineId: f.medicineId } }, onHandUnits: { gt: 0 } },
+        select: { disposition: true, onHandUnits: true },
+      })
+    );
+    expect(stock).toEqual(Array(2).fill({ disposition: 'QUARANTINE', onHandUnits: 10 }));
+    await expect(
+      inOrg(ORG_A, (db) =>
+        deps.ledger.allocateForSale(db, scopeOf(f), {
+          medicineId: f.medicineId,
+          requiredUnits: 1,
+          at: NOW,
+          idempotencyKeyPrefix: tag('sale'),
+        })
+      )
+    ).rejects.toMatchObject({ reason: 'BLOCKED_STOCK' });
+  }
+
+  const report = async (organizationId: string) => {
+    const session = new Client({ connectionString: TEST_DATABASE_URL });
+    await session.connect();
+    try {
+      await session.query("SELECT set_config('app.current_organization_id', $1, false)", [
+        organizationId,
+      ]);
+      const script = readFileSync('docs/operations/dev-1070-recall-gap.sql', 'utf8');
+      const results = (await session.query(script)) as unknown as Array<{ rows: unknown[] }>;
+      return results.find((result) => result.rows.length)?.rows[0];
+    } finally {
+      await session.end();
+    }
+  };
+
+  it.each([false, true])(
+    'detects a historical one-batch root in read-only mode and protects subsequent receipts (legacy=%s)',
+    async (legacyDraft) => {
+      const { f, draft, receive } = await singleBatchDraft();
+      const gap = await inOrg(ORG_A, receive);
+      // Reconstruct the old decision on synthetic stock: the notice owns only the draft's batch.
+      const first = await inOrg(ORG_A, (db) =>
+        db.pharmacyManufacturingBatch.findFirstOrThrow({
+          where: { medicineId: f.medicineId, id: { not: gap.batch.id } },
+        })
+      );
+      const legacy = await inOrg(ORG_A, async (db) => {
+        const recall = await deps.operations.createRecall(db, scopeOf(f), {
+          batchId: first.id,
+          reference: draft.sourceReference,
+          reason: 'Synthetic historical decision',
+        });
+        await db.pharmacyDrapIngest.update({
+          where: { id: draft.id },
+          data: {
+            recallNoticeId: recall.id,
+            reviewStatus: 'CONFIRMED',
+            reviewedById: ACTOR,
+            reviewedAt: new Date(),
+          },
+        });
+        if (legacyDraft)
+          await db.$executeRaw`UPDATE pharmacy_drap_ingests SET "matchDetails" = "matchDetails" - 'batchesNamed' WHERE id = ${draft.id}`;
+        // The missed batch has an unknown expiry, which the sale allocator accepts.
+        await db.pharmacyManufacturingBatch.update({
+          where: { id: gap.batch.id },
+          data: { expiresAt: null },
+        });
+        return recall;
+      });
+      expect(await report(ORG_A)).toMatchObject({
+        affected_open_recalls: 1,
+        sellable_gap_batches: 1,
+      });
+      expect(await report(ORG_B)).toMatchObject({
+        affected_open_recalls: 0,
+        sellable_gap_batches: 0,
+      });
+      const later = await inOrg(ORG_A, receive);
+      const held = await inOrg(ORG_A, (db) =>
+        db.pharmacyRecallQuarantineAction.findFirst({
+          where: { recallNoticeId: legacy.id, inventoryLotId: later.lot.id },
+        })
+      );
+      expect(held).toMatchObject({ quantityUnits: 10 });
+      expect(await report(ORG_A)).toMatchObject({
+        affected_open_recalls: 1,
+        sellable_gap_batches: 1,
+      });
+      // The detection and the new receipt left the historic balance for the owner's decision.
+      expect(
+        await inOrg(ORG_A, (db) =>
+          db.pharmacyStockBalance.findFirst({
+            where: { inventoryLotId: gap.lot.id, disposition: 'AVAILABLE' },
+          })
+        )
+      ).toMatchObject({ onHandUnits: 10 });
+      await inOrg(ORG_A, (db) =>
+        db.medicine.update({ where: { id: f.medicineId }, data: { saleable: false } })
+      );
+      expect(await report(ORG_A)).toMatchObject({
+        affected_open_recalls: 0,
+        sellable_gap_batches: 0,
+      });
+    }
+  );
+
+  it.each([
+    ['RECEIPT', false],
+    ['OPENING', false],
+    ['OPENING', true],
+  ] as const)(
+    'lists the sellable batch C first posted by %s a week after confirmation of A and B (legacy=%s)',
+    async (kind, legacy) => {
+      const f = await scenario(ORG_A, BRANCH_A, 'report-late');
+      const scope = scopeOf(f);
+      const late = await inOrg(ORG_A, async (db) => {
+        const registration = tag('historical');
+        await db.medicine.update({
+          where: { id: f.medicineId },
+          data: { drapRegistrationNumber: registration, saleable: true },
+        });
+        for (const label of ['A', 'B'])
+          await stockLot(db, f, { expiresAt: LATER, units: 10, label });
+        const draft = await deps.drap.ingestDrapNotice(db, scope, 'MANUAL', {
+          kind: 'RECALL',
+          sourceReference: tag('historical'),
+          drapRegistrationNumber: registration,
+          reason: 'Synthetic historical decision',
+        });
+        await deps.drap.confirmDrapRecall(db, scope, draft.id);
+        if (legacy)
+          await db.$executeRaw`UPDATE pharmacy_drap_ingests SET "matchDetails" = "matchDetails" - 'batchesNamed' WHERE id = ${draft.id}`;
+        const confirmed = await db.pharmacyDrapIngest.findUniqueOrThrow({
+          where: { id: draft.id },
+        });
+        const { batch, lot } = await stockLot(db, f, {
+          expiresAt: LATER,
+          units: 10,
+          label: 'C',
+          received: false,
+        });
+        // Reconstruct the posting made by the historical writer, using its immutable posting timestamp.
+        const postedAt = new Date(confirmed.reviewedAt!.getTime() + 7 * 86400000);
+        await db.pharmacyInventoryLot.update({ where: { id: lot.id }, data: { receivedAt: NOW } });
+        await db.pharmacyStockMovement.create({
+          data: {
+            ...scope,
+            inventoryLotId: lot.id,
+            stockLocationId: f.locationId,
+            kind,
+            disposition: 'AVAILABLE',
+            quantityUnits: 10,
+            sealedPackDelta: 1,
+            looseUnitDelta: 0,
+            occurredAt: NOW,
+            createdAt: postedAt,
+            idempotencyKey: tag('historical'),
+          },
+        });
+        return batch;
+      });
+      expect(await report(ORG_A)).toMatchObject({
+        affected_open_recalls: 1,
+        sellable_gap_batch_ids: [late.id],
+      });
+      await inOrg(ORG_A, (db) =>
+        db.medicine.update({ where: { id: f.medicineId }, data: { saleable: false } })
+      );
+    }
+  );
+
+  it('previews the current batch set and its units against the immutable draft', async () => {
+    const { f, draft, receive } = await singleBatchDraft();
+    const preview = async () =>
+      (await inOrg(ORG_A, (db) => deps.drap.drapRecallReviewQueue(db, scopeOf(f)))).pending.find(
+        (row) => row.id === draft.id
+      );
+    expect(await preview()).toMatchObject({ recallScope: 'MEDICINE', batchesChanged: false });
+    const late = await inOrg(ORG_A, receive);
+    const current = await preview();
+    expect(current?.batchesChanged).toBe(true);
+    expect(current?.batches).toHaveLength(2);
+    expect(current?.batches).toContainEqual({
+      id: late.batch.id,
+      batchNumber: late.batch.batchNumber,
+      availableUnits: 10,
+    });
+  });
+
+  it('confirms a legacy unnamed draft against current stock and holds later receipts', async () => {
+    const { f, draft, receive, confirm } = await singleBatchDraft();
+    await inOrg(
+      ORG_A,
+      (db) =>
+        db.$executeRaw`UPDATE pharmacy_drap_ingests SET "matchDetails" = "matchDetails" - 'batchesNamed' WHERE id = ${draft.id}`
+    );
+    await inOrg(ORG_A, receive);
+    const preview = await inOrg(ORG_A, (db) => deps.drap.drapRecallReviewQueue(db, scopeOf(f)));
+    expect(preview.pending.find((row) => row.id === draft.id)).toMatchObject({
+      batchesChanged: true,
+      recallScope: 'MEDICINE',
+    });
+    await inOrg(ORG_A, confirm);
+    await assertQuarantined(f);
+    const late = await inOrg(ORG_A, receive);
+    expect(
+      await inOrg(ORG_A, (db) =>
+        db.pharmacyRecallQuarantineAction.count({
+          where: { ingestId: draft.id, inventoryLotId: late.lot.id },
+        })
+      )
+    ).toBe(1);
+  });
+
+  it('quarantines a batch received between draft and confirmation', async () => {
+    const { f, receive, confirm } = await singleBatchDraft();
+    await inOrg(ORG_A, receive);
+    await inOrg(ORG_A, confirm);
+    await assertQuarantined(f);
+  });
+
+  it('quarantines a batch received during an open recall and records its reversible hold', async () => {
+    const { f, receive, confirm } = await singleBatchDraft();
+    const confirmed = await inOrg(ORG_A, confirm);
+    const received = await inOrg(ORG_A, receive);
+    await assertQuarantined(f);
+    const action = await inOrg(ORG_A, (db) =>
+      db.pharmacyRecallQuarantineAction.findFirst({
+        where: { inventoryLotId: received.lot.id, recallNoticeId: confirmed.recallNoticeId! },
+      })
+    );
+    expect(action).toMatchObject({ quantityUnits: 10, reversedAt: null });
+    await inOrg(ORG_A, (db) =>
+      deps.drap.reverseRecallQuarantine(
+        db,
+        scopeOf(f),
+        confirmed.recallNoticeId!,
+        'Synthetic clearance'
+      )
+    );
+    await expect(
+      inOrg(ORG_A, (db) =>
+        deps.ledger.allocateForSale(db, scopeOf(f), {
+          medicineId: f.medicineId,
+          requiredUnits: 1,
+          at: NOW,
+          idempotencyKeyPrefix: tag('still-recalled'),
+        })
+      )
+    ).rejects.toMatchObject({ reason: 'BLOCKED_STOCK' });
+    await inOrg(ORG_A, async (db) => {
+      const batches = await db.pharmacyManufacturingBatch.findMany({
+        where: { organizationId: ORG_A, medicineId: f.medicineId },
+      });
+      expect(batches).toHaveLength(2);
+      for (const batch of batches)
+        await deps.operations.setManufacturingBatchState(
+          db,
+          ORG_A,
+          { manufacturingBatchId: batch.id, state: 'ACTIVE' },
+          RELEASER
+        );
+    });
+    const sale = await inOrg(ORG_A, (db) =>
+      deps.ledger.allocateForSale(db, scopeOf(f), {
+        medicineId: f.medicineId,
+        requiredUnits: 20,
+        at: NOW,
+        idempotencyKeyPrefix: tag('released'),
+      })
+    );
+    expect(sale.allocations).toHaveLength(2);
+  });
+
+  it.each(['receipt', 'confirmation'] as const)(
+    'serializes a racing %s before the other transaction',
+    async (first) => {
+      const { f, receive, confirm } = await singleBatchDraft();
+      await expectRecallLockWait(
+        first === 'receipt' ? receive : confirm,
+        first === 'receipt' ? confirm : receive
+      );
+      await assertQuarantined(f);
+    }
+  );
+
+  it('commits one confirmation and one set of holds for simultaneous confirmations', async () => {
+    const { f, draft, receive, confirm } = await singleBatchDraft();
+    await inOrg(ORG_A, receive);
+    await expectRecallLockWait(confirm, (db) =>
+      expect(confirm(db)).rejects.toMatchObject({ reason: 'INVALID_STATE' })
+    );
+    expect(
+      await inOrg(ORG_A, (db) =>
+        db.pharmacyRecallQuarantineAction.count({ where: { ingestId: draft.id } })
+      )
+    ).toBe(2);
+    await assertQuarantined(f);
   });
 });

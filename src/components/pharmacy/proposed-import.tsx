@@ -18,7 +18,7 @@ export function ProposedImport({ editId }: { editId: string }) {
     return (
       <p role="alert" className="text-destructive">
         {proposal.error.message === 'You do not have permission for this action.'
-          ? 'Only a catalogue reviewer can inspect the proposed medicines. Ask the pharmacy owner to assign a reviewer.'
+          ? 'Only a catalog reviewer can inspect the proposed medicines. Ask the pharmacy owner to assign a reviewer.'
           : proposal.error.message}
       </p>
     );

@@ -31,12 +31,31 @@ export type CounterSearchResultsProps = {
    * the unit chosen under "Adds as". Without it a press stages the row (the line form).
    */
   onAdd?: (row: CounterSearchRow) => void;
+  /** The quantity or batch action on a main result. Alternatives still use onSelect. */
+  onStageWithOptions?: (row: CounterSearchRow) => void;
   /** DEV-977B: the search has been waiting long enough to say so. */
   slow?: boolean;
   onCaptureDemand: () => void;
   onRetry: () => void;
   listLabel?: string;
+  /** The error's tRPC code; FORBIDDEN is the permission refusal. */
+  errorCode?: string | null;
 };
+
+/**
+ * A permission refusal is told by its error code (the server's FORBIDDEN), never by its words:
+ * any other error keeps its own message.
+ */
+export function plainSearchError(
+  error: string | null | undefined,
+  errorCode?: string | null
+): string {
+  const text = error?.trim();
+  if (errorCode === 'FORBIDDEN') {
+    return 'You cannot search from this screen. Ask the owner for the Take payment right.';
+  }
+  return text || 'Search failed.';
+}
 
 const LOCATION_LABEL: Record<string, string> = {
   STORE: 'Store',
@@ -96,10 +115,12 @@ export function CounterSearchResults({
   disabledReasonId,
   onSelect,
   onAdd,
+  onStageWithOptions = onSelect,
   slow = false,
   onCaptureDemand,
   onRetry,
   listLabel = 'Search results',
+  errorCode,
 }: CounterSearchResultsProps) {
   const localReasonId = useId();
   const reasonId = disabledReasonId ?? localReasonId;
@@ -149,7 +170,7 @@ export function CounterSearchResults({
     return (
       <div className="space-y-3" role="alert">
         {reasonText}
-        <p className="text-sm text-destructive">{error ?? 'Search failed.'}</p>
+        <p className="text-sm text-destructive">{plainSearchError(error, errorCode)}</p>
         <div className="flex flex-wrap gap-2">
           <Button
             type="button"
@@ -170,7 +191,7 @@ export function CounterSearchResults({
             onClick={onCaptureDemand}
             className="h-auto min-h-11 whitespace-normal"
           >
-            Capture as unfulfilled demand
+            Note a missed sale
           </Button>
         </div>
       </div>
@@ -190,7 +211,7 @@ export function CounterSearchResults({
           onClick={onCaptureDemand}
           className="h-auto min-h-11 whitespace-normal"
         >
-          Capture as unfulfilled demand
+          Note a missed sale
         </Button>
       </div>
     );
@@ -255,34 +276,49 @@ export function CounterSearchResults({
                   aria-pressed={active}
                   onClick={() => (onAdd ?? onSelect)(row)}
                   // DEV-977B (Counter v2): a result row is at least 64px, as drawn.
-                  className={`grid min-h-16 w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-0.5 border-s-[3px] px-4 py-3 text-start focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 ${
+                  className={`grid min-h-16 w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-0.5 border-s-[3px] px-4 py-3 max-sm:py-2 text-start focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 ${
                     // DEV-977 (Counter v2): the chosen result also carries a mark, not only a tint.
                     active
                       ? 'border-s-accent-brand bg-surface-sunken'
                       : 'border-s-transparent hover:bg-surface-sunken'
                   }`}
                 >
-                  <span
-                    dir="auto"
-                    className="min-w-0 break-words text-sm font-semibold text-text-strong"
-                  >
-                    {counterMedicineDisplayName(row)}
-                    {row.composition ? (
-                      <span dir="auto" className="block text-xs font-normal text-text-body">
-                        {row.composition}
-                      </span>
-                    ) : null}
-                    {counterMedicineGenericName(row) ? (
-                      <span dir="auto" className="block text-xs font-normal text-text-muted">
-                        {counterMedicineGenericName(row)}
+                  <span className="contents min-w-0 lg:flex lg:flex-wrap lg:items-center lg:gap-x-2 lg:gap-y-1">
+                    <span
+                      dir="auto"
+                      className="min-w-0 break-words text-sm font-semibold text-text-strong"
+                    >
+                      {counterMedicineDisplayName(row)}
+                      {row.composition ? (
+                        <span dir="auto" className="block text-xs font-normal text-text-body">
+                          {row.composition}
+                        </span>
+                      ) : null}
+                      {counterMedicineGenericName(row) ? (
+                        <span dir="auto" className="block text-xs font-normal text-text-muted">
+                          {counterMedicineGenericName(row)}
+                        </span>
+                      ) : null}
+                    </span>
+                    {safety.length > 0 ? (
+                      <span className="col-span-2 row-start-3 flex flex-wrap gap-1">
+                        {safety.map((flag) => (
+                          <StatusPill
+                            key={flag.status}
+                            status={flag.status}
+                            tone={flag.tone}
+                            label={flag.label}
+                            className="shrink-0"
+                          />
+                        ))}
                       </span>
                     ) : null}
                   </span>
-                  <span className="w-full text-end font-mono text-sm tabular-nums text-text-strong">
-                    <span className="sr-only">Pack MRP </span>
+                  <span className="col-start-2 row-start-1 w-full text-end font-mono text-sm tabular-nums text-text-strong">
+                    <span className="me-1.5 font-sans text-xs text-text-muted">Pack MRP </span>
                     {row.printedMrpMinor === null ? '—' : formatMinor(row.printedMrpMinor)}
                   </span>
-                  <span className="col-span-2 flex min-w-0 flex-wrap gap-x-3 break-words text-xs text-text-muted">
+                  <span className="col-span-2 row-start-2 flex min-w-0 flex-wrap gap-x-3 break-words text-xs text-text-muted">
                     {/* DEV-977 phase 3 (owner, 21 Nov 2026): imported medicines carry their strength
                         in the name, so a missing one shows nothing here, not a placeholder. */}
                     {row.strength ? (
@@ -318,19 +354,6 @@ export function CounterSearchResults({
                     {notes.length ? ` · ${notes.join(' · ')}` : ''}
                     {` · ${MATCH_LABEL[row.matchedOn]}`}
                   </span>
-                  {safety.length > 0 ? (
-                    <span className="col-span-2 flex flex-wrap gap-1">
-                      {safety.map((flag) => (
-                        <StatusPill
-                          key={flag.status}
-                          status={flag.status}
-                          tone={flag.tone}
-                          label={flag.label}
-                          className="shrink-0"
-                        />
-                      ))}
-                    </span>
-                  ) : null}
                   {row.blocked.length > 0 ? (
                     <span className="col-span-2 text-xs text-warning">
                       Blocked stock present: {row.blocked.join(', ').toLowerCase()}.
@@ -345,7 +368,7 @@ export function CounterSearchResults({
                     disabled={disabled}
                     aria-describedby={reason ? reasonId : undefined}
                     aria-label={`Quantity or batch first: ${counterMedicineDisplayName(row)}`}
-                    onClick={() => onSelect(row)}
+                    onClick={() => onStageWithOptions(row)}
                     className="grid w-12 shrink-0 place-items-center border-s border-border-subtle text-text-muted hover:bg-surface-sunken hover:text-text-strong focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <SlidersHorizontal aria-hidden="true" className="size-[18px]" />

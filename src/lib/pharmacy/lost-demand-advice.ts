@@ -425,7 +425,7 @@ export function buildLostDemandAdvice(input: LostDemandAdviceInput): LostDemandA
         )
     : [];
   if (!input.medicineId)
-    limitations.push('The request does not match a catalogue item, so no order can be drafted.');
+    limitations.push('The request does not match a catalog item, so no order can be drafted.');
   else if (!distributors.length)
     limitations.push('No distributor has supplied this item yet, so no order can be drafted.');
   if (distributors.some((row) => row.leadTimeSource === 'CONFIGURED_DEFAULT'))

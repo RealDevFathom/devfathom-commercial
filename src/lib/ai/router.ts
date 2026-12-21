@@ -18,6 +18,7 @@ import {
   envMonthlyCapUsd,
   envProviderOrder,
   getDefaultModelId,
+  listPriceFor,
   type TieredAIProviderName,
 } from './model-defaults';
 import {
@@ -37,12 +38,19 @@ import {
 import type { RoutedCallContext } from './routed-model';
 import { loadProviderAPIKey } from './secrets';
 import {
+  computeAIUsageCost,
   readProviderSpend,
   readStoredAISettings,
   recordAIUsage,
   recordProviderUsage,
+  releaseProviderSpend,
+  reserveProviderSpend,
+  settleProviderSpend,
   type AIRoutingMode,
   type ProviderUsageWrite,
+  type SpendReservation,
+  type SpendReservationRequest,
+  type SpendSettlement,
   type StoredAISettings,
 } from './spend';
 import type { AITier } from './tiers';
@@ -95,12 +103,16 @@ const FORCED_PROVIDER: Record<AIRoutingMode, Provider | null> = {
 };
 
 /**
- * The providers to try, in order. A SuperAdmin-forced provider goes first, else an
- * explicit AI_PROVIDER=<routed provider>, then the configured order. With fallback
- * off only the first is tried. Only routed providers can appear.
+ * The providers to try, in order. A SuperAdmin-forced provider is an exclusive lock:
+ * the list is exactly that provider, whatever the order or the fallback switch say,
+ * and no other provider is ever called. Otherwise an explicit AI_PROVIDER=<routed
+ * provider> (a preference, not a lock) goes first, then the configured order. With
+ * fallback off only the first is tried. Only routed providers can appear.
  */
 export function candidateChain(settings: RoutingSettings, env: Env = process.env): Provider[] {
   if (settings.mode === 'Disabled') return [];
+  const forced = FORCED_PROVIDER[settings.mode];
+  if (forced) return [forced];
   const selector = readAISelector(env);
   const first =
     FORCED_PROVIDER[settings.mode] ?? (selector.kind === 'routed' ? selector.preferred : null);
@@ -113,7 +125,8 @@ export function candidateChain(settings: RoutingSettings, env: Env = process.env
 /**
  * The chain for one call's workload: a workload pinned to providers (the weekly owner
  * summary: Anthropic only) ignores the order and fallback settings, and a workload
- * without failover tries only its first provider. Disabled is always empty.
+ * without failover tries only its first provider. A forced provider overrides both:
+ * it is the only candidate for every workload. Disabled is always empty.
  */
 export function workloadChain(
   settings: RoutingSettings,
@@ -121,6 +134,8 @@ export function workloadChain(
   env: Env = process.env
 ): Provider[] {
   if (settings.mode === 'Disabled') return [];
+  const forced = FORCED_PROVIDER[settings.mode];
+  if (forced) return [forced];
   const chain = workload.providers ? [...workload.providers] : candidateChain(settings, env);
   return workload.failover ? chain : chain.slice(0, 1);
 }
@@ -148,6 +163,17 @@ export type RouterDependencies = {
     env: Env;
   }) => LanguageModelV3;
   record: (usage: ProviderUsageWrite) => Promise<unknown>;
+  /** Appends one platform audit row for a failed forced-provider call. Best-effort. */
+  recordForcedFailure: (failure: ForcedFailureWrite) => Promise<unknown>;
+  /**
+   * Check the cap and reserve the call's estimated cost in one step, so concurrent
+   * calls cannot pass the cap together. A refusal skips the provider as CAPPED.
+   */
+  reserve: (request: SpendReservationRequest) => Promise<SpendReservation>;
+  /** Replace a reservation with the billed usage. */
+  settle: (id: string, usage: SpendSettlement) => Promise<unknown>;
+  /** Give back a reservation whose call was never billed. */
+  release: (id: string) => Promise<unknown>;
   /** Best-effort cap alert after a recorded attempt. */
   alert?: (provider: Provider, now: Date) => Promise<unknown>;
   /** Best-effort SuperAdmin notification after a 401; the router dedupes per hour first. */
@@ -163,6 +189,11 @@ export type RouterDependencies = {
    * tests so a stalled provider can be timed out without waiting.
    */
   attemptTimer: (ms: number, onTimeout: () => void) => () => void;
+  /**
+   * Starts the time limit on one policy read and returns its cancel function. Injected
+   * in tests so a stuck read can be timed out without waiting.
+   */
+  settingsTimer: (ms: number, onTimeout: () => void) => () => void;
 };
 
 /**
@@ -186,6 +217,51 @@ function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+/** Why a forced call ended without an answer. No prompt, no upstream body, no secrets. */
+export type ForcedFailureKind = 'UPSTREAM_ERROR' | 'CIRCUIT_OPEN' | 'CAPPED' | 'MISCONFIGURED';
+
+export type ForcedFailureWrite = {
+  provider: Provider;
+  mode: AIRoutingMode;
+  feature: string;
+  tier: AITier;
+  organizationId?: string | null;
+  kind: ForcedFailureKind;
+  createdAt: Date;
+};
+
+/**
+ * The usage ledger has no failure column, so a failed forced call goes to the platform
+ * audit log (success=false). Tokens and cost are zero by construction: nothing was billed.
+ */
+async function recordForcedFailureRow(failure: ForcedFailureWrite) {
+  const { withPlatformDb } = await import('@/lib/tenancy/scoped-db');
+  await withPlatformDb((db) =>
+    db.platformAuditLog.create({
+      data: {
+        organizationId: failure.organizationId ?? null,
+        action: 'ai.forced.attempt.failed',
+        targetType: 'AIProvider',
+        targetId: failure.provider,
+        success: false,
+        error: failure.kind,
+        metadata: {
+          provider: failure.provider,
+          mode: failure.mode,
+          forced: true,
+          workload: failure.feature,
+          tier: failure.tier,
+          kind: failure.kind,
+          inputTokens: 0,
+          outputTokens: 0,
+          costUsd: 0,
+        },
+        createdAt: failure.createdAt,
+      },
+    })
+  );
+}
+
 const defaultDependencies: RouterDependencies = {
   now: () => new Date(),
   storedSettings: readStoredAISettings,
@@ -193,6 +269,10 @@ const defaultDependencies: RouterDependencies = {
   apiKey: (provider, env) => loadProviderAPIKey(provider, env),
   model: (input) => createTieredModel(input) as LanguageModelV3,
   record: recordProviderUsage,
+  recordForcedFailure: recordForcedFailureRow,
+  reserve: reserveProviderSpend,
+  settle: settleProviderSpend,
+  release: releaseProviderSpend,
   alert: async (provider, now) => (await import('./usage')).maybeCreateAIBudgetAlert(provider, now),
   authAlert: async (provider, now) =>
     (await import('./usage')).maybeCreateAIAuthFailureAlert(provider, now),
@@ -204,28 +284,156 @@ const defaultDependencies: RouterDependencies = {
     const timer = setTimeout(onTimeout, ms);
     return () => clearTimeout(timer);
   },
+  settingsTimer: (ms, onTimeout) => {
+    const timer = setTimeout(onTimeout, ms);
+    timer.unref?.();
+    return () => clearTimeout(timer);
+  },
 };
 
 let dependencies = defaultDependencies;
-let settingsCache: { expiresAt: number; value: StoredAISettings | null } | undefined;
+let settingsCache:
+  { expiresAt: number; readAt: number; value: StoredAISettings | null } | undefined;
+let settingsFailureLoggedAt: number | undefined;
 const SETTINGS_CACHE_MS = 30_000;
+/**
+ * How long the last successfully read policy may stand in for an unreadable one. Past
+ * this the platform policy is treated as unknown (fail closed) rather than trusted
+ * forever: a Force may have been changed or lifted while the database was out.
+ */
+const SETTINGS_MAX_STALE_MS = 5 * 60_000;
+/** The unreadable-policy failure is logged at most once per interval. */
+const SETTINGS_FAILURE_LOG_MS = 60_000;
 const DEEP_STRATEGY_CACHE_MS = 30_000;
 const deepStrategyCache = new Map<string, { expiresAt: number; value: boolean }>();
 
-async function storedSettingsCached(now: Date): Promise<StoredAISettings | null> {
-  if (settingsCache && settingsCache.expiresAt > now.getTime()) return settingsCache.value;
-  let value: StoredAISettings | null;
-  try {
-    value = await dependencies.storedSettings();
-  } catch (error) {
-    // Settings are optional overrides: without them the environment policy applies.
-    console.error('[ai-router] could not read SuperAdmin AI settings; using environment defaults', {
-      error: errorName(error),
-    });
-    value = null;
+/**
+ * After a failed policy read, no further read is attempted for this long: callers in
+ * the interval get the outcome the failed read produced, so an outage is not hammered
+ * by one fresh failing query per AI request.
+ */
+const SETTINGS_FAILURE_RETRY_MS = 3_000;
+/**
+ * How long one policy read may take. Past this it is treated exactly like a failed read
+ * and abandoned: its late result is ignored, so it can neither hang callers nor change
+ * the cache out of order.
+ */
+const SETTINGS_READ_TIMEOUT_MS = 5_000;
+let settingsInFlight: Promise<SettingsReadOutcome> | undefined;
+let settingsFailure: { until: number; error: unknown } | undefined;
+
+/**
+ * The outcome of a failed read: the last known policy while it is within
+ * SETTINGS_MAX_STALE_MS of its real read time, otherwise a fail-closed error. A failed
+ * read never refreshes `readAt`, so the last known policy is never extended.
+ */
+function settingsAfterFailure(nowMs: number, error: unknown): StoredAISettings | null {
+  if (settingsCache && nowMs - settingsCache.readAt <= SETTINGS_MAX_STALE_MS) {
+    return settingsCache.value;
   }
-  settingsCache = { value, expiresAt: now.getTime() + SETTINGS_CACHE_MS };
-  return value;
+  throw new AIUnavailableError(
+    'SETTINGS_UNAVAILABLE',
+    'The AI routing policy could not be read, so AI is unavailable. Please retry shortly.',
+    { cause: error }
+  );
+}
+
+/** One policy read bounded by SETTINGS_READ_TIMEOUT_MS; a late settle is ignored. */
+function readStoredSettingsBounded(): Promise<StoredAISettings | null> {
+  return new Promise((resolve, reject) => {
+    let abandoned = false;
+    let read: Promise<StoredAISettings | null>;
+    try {
+      read = Promise.resolve(dependencies.storedSettings());
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    const cancel = dependencies.settingsTimer(SETTINGS_READ_TIMEOUT_MS, () => {
+      abandoned = true;
+      reject(new Error('AI routing policy read timed out'));
+    });
+    read.then(
+      (value) => {
+        if (abandoned) return;
+        cancel();
+        resolve(value);
+      },
+      (error: unknown) => {
+        if (abandoned) return;
+        cancel();
+        reject(error);
+      }
+    );
+  });
+}
+
+type SettingsReadOutcome =
+  { ok: true; value: StoredAISettings | null } | { ok: false; error: unknown; failedAt: number };
+
+/** Never earlier than `floorMs`, so a clock that steps back cannot shorten a window. */
+function freshNowMs(floorMs: number): number {
+  return Math.max(dependencies.now().getTime(), floorMs);
+}
+
+async function readStoredSettings(now: Date): Promise<SettingsReadOutcome> {
+  const startMs = now.getTime();
+  try {
+    const value = await readStoredSettingsBounded();
+    settingsCache = { value, readAt: startMs, expiresAt: startMs + SETTINGS_CACHE_MS };
+    settingsFailure = undefined;
+    return { ok: true, value };
+  } catch (error) {
+    // The failure is timed from the moment the read failed (a timeout is ~5 s after it
+    // began), not from when it started, or its window would already be over.
+    const failedAt = freshNowMs(startMs);
+    settingsFailure = { until: failedAt + SETTINGS_FAILURE_RETRY_MS, error };
+    if (
+      settingsFailureLoggedAt === undefined ||
+      failedAt - settingsFailureLoggedAt >= SETTINGS_FAILURE_LOG_MS
+    ) {
+      settingsFailureLoggedAt = failedAt;
+      console.error('[ai-router] could not read SuperAdmin AI settings', {
+        error: errorName(error),
+        hadPrevious: settingsCache !== undefined,
+        usingLastKnown:
+          settingsCache !== undefined && failedAt - settingsCache.readAt <= SETTINGS_MAX_STALE_MS,
+      });
+    }
+    return { ok: false, error, failedAt };
+  }
+}
+
+/**
+ * A failed read keeps the last known policy for at most SETTINGS_MAX_STALE_MS, so a
+ * short outage never turns a forced provider back into Auto. With no policy ever read,
+ * or one too old, the platform policy is unknown and could be a Force: fail closed.
+ * Every caller, including those that joined the in-flight read, is judged at its own
+ * current time.
+ */
+function settleOutcome(outcome: SettingsReadOutcome): StoredAISettings | null {
+  if (outcome.ok) return outcome.value;
+  return settingsAfterFailure(freshNowMs(outcome.failedAt), outcome.error);
+}
+
+async function storedSettingsCached(now: Date): Promise<StoredAISettings | null> {
+  const nowMs = now.getTime();
+  if (settingsCache && settingsCache.expiresAt > nowMs) return settingsCache.value;
+  // One read at a time: concurrent callers share its outcome.
+  if (settingsInFlight) return settleOutcome(await settingsInFlight);
+  if (settingsFailure) {
+    const current = freshNowMs(nowMs);
+    if (current < settingsFailure.until) {
+      return settingsAfterFailure(current, settingsFailure.error);
+    }
+  }
+  const read = readStoredSettings(now);
+  settingsInFlight = read;
+  try {
+    return settleOutcome(await read);
+  } finally {
+    if (settingsInFlight === read) settingsInFlight = undefined;
+  }
 }
 
 async function deepStrategyEnabledCached(organizationId: string, now: Date): Promise<boolean> {
@@ -246,6 +454,16 @@ async function deepStrategyEnabledCached(organizationId: string, now: Date): Pro
     });
     return false;
   }
+}
+
+/**
+ * The provider a platform Force pins, or null when a successful read says nothing is
+ * forced. Rejects with AIUnavailableError('SETTINGS_UNAVAILABLE') when the policy is
+ * unknown (never read, or the last read is too stale): callers must not treat that as
+ * "nothing forced".
+ */
+export async function readForcedProvider(env: Env = process.env): Promise<Provider | null> {
+  return FORCED_PROVIDER[(await readRoutingSettings(env)).mode];
 }
 
 export async function readRoutingSettings(env: Env = process.env, now = dependencies.now()) {
@@ -366,9 +584,17 @@ type SkipReason =
   | 'CIRCUIT_OPEN'
   /** Bedrock only receives masked prompts, and files or images cannot be masked. */
   | 'MASKING_UNSUPPORTED';
-type Attempt = { provider: Provider; modelId: string; model: LanguageModelV3 };
+type Attempt = {
+  provider: Provider;
+  modelId: string;
+  model: LanguageModelV3;
+  /** The ledger row holding this call's reserved cost, settled or released once. */
+  reservationId: string;
+  callOptions: LanguageModelV3CallOptions;
+};
 
 type Planned = {
+  context: RoutedCallContext;
   env: Env;
   now: Date;
   settings: RoutingSettings;
@@ -389,32 +615,129 @@ async function prepareAttempt(
     return { skip: 'MASKING_UNSUPPORTED' };
   }
   if (!circuitWouldAdmit(provider, dependencies.now().getTime())) return { skip: 'CIRCUIT_OPEN' };
+  const apiKey = provider === 'bedrock' ? null : await dependencies.apiKey(provider, env);
+  if (provider !== 'bedrock' && !apiKey) return { skip: 'NOT_CONFIGURED' };
+  const modelId = settings.models[provider][workload.tier];
   const bounds = karachiMonthBounds(now);
-  let spent: number;
+  const estimate = estimateCallTokens(options);
+  let reservation: SpendReservation;
   try {
-    spent = await dependencies.spend(provider, bounds.from, bounds.to);
+    reservation = await dependencies.reserve({
+      provider,
+      tier: workload.tier,
+      model: modelId,
+      feature: planned.context.feature,
+      organizationId: planned.context.organizationId,
+      capUsd: settings.capsUsd[provider],
+      from: bounds.from,
+      to: bounds.to,
+      createdAt: now,
+      estimatedInputTokens: estimate.inputTokens,
+      estimatedOutputTokens: estimate.outputTokens,
+    });
   } catch (error) {
     // A cap that cannot be checked is not enforced by guessing: skip the provider.
-    console.error('[ai-router] could not read provider spend; skipping provider', {
+    console.error('[ai-router] could not reserve provider spend; skipping provider', {
       provider,
       error: errorName(error),
     });
     return { skip: 'SPEND_UNKNOWN' };
   }
-  if (spent >= settings.capsUsd[provider]) return { skip: 'CAPPED' };
-  const apiKey = provider === 'bedrock' ? null : await dependencies.apiKey(provider, env);
-  if (provider !== 'bedrock' && !apiKey) return { skip: 'NOT_CONFIGURED' };
+  if (!reservation.reserved) return { skip: 'CAPPED' };
   // Claimed last, so a skipped provider never holds the half-open probe.
-  if (!circuitAdmits(provider, dependencies.now().getTime())) return { skip: 'CIRCUIT_OPEN' };
-  const modelId = settings.models[provider][workload.tier];
-  return { provider, modelId, model: dependencies.model({ provider, modelId, apiKey, env }) };
+  if (!circuitAdmits(provider, dependencies.now().getTime())) {
+    await releaseReservation(provider, reservation.id);
+    return { skip: 'CIRCUIT_OPEN' };
+  }
+  try {
+    return {
+      provider,
+      modelId,
+      model: dependencies.model({ provider, modelId, apiKey, env }),
+      reservationId: reservation.id,
+      callOptions: callOptionsFor(provider, options),
+    };
+  } catch (error) {
+    // A local configuration or masking error never reached the provider.
+    recordCircuit(provider, 'release', dependencies.now().getTime());
+    await releaseReservation(provider, reservation.id);
+    throw error;
+  }
 }
 
-/** OpenAI must not retain prompts or responses; Bedrock never receives personal data. */
+/** Output tokens reserved for a call that sets no limit of its own. */
+export const RESERVED_OUTPUT_TOKENS = 8_192;
+/** Input tokens reserved for each image or file in the prompt. */
+export const RESERVED_FILE_TOKENS = 4_096;
+
+/**
+ * An upper bound on one call's tokens, for its reservation.
+ *
+ * Input: the UTF-8 bytes of the serialized prompt and tools (byte-level tokenizers
+ * never produce more tokens than bytes, whatever the script), plus a fixed allowance
+ * per file. Output: the call's own limit, else RESERVED_OUTPUT_TOKENS, which the
+ * router then also applies to the provider call (`callOptionsFor`), so the answer can
+ * never cost more output than was reserved. The reservation is replaced by the billed
+ * usage once the call ends.
+ */
+export function estimateCallTokens(options: LanguageModelV3CallOptions): {
+  inputTokens: number;
+  outputTokens: number;
+} {
+  let bytes = options.tools ? utf8Bytes(JSON.stringify(options.tools)) : 0;
+  let files = 0;
+  for (const message of options.prompt) {
+    if (typeof message.content === 'string') {
+      bytes += utf8Bytes(message.content);
+      continue;
+    }
+    for (const part of message.content) {
+      if (part.type === 'file') files += 1;
+      else bytes += utf8Bytes(JSON.stringify(part));
+    }
+  }
+  return {
+    inputTokens: bytes + files * RESERVED_FILE_TOKENS,
+    outputTokens: reservedOutputTokens(options),
+  };
+}
+
+const utf8 = new TextEncoder();
+const utf8Bytes = (text: string) => utf8.encode(text).length;
+
+/** The caller's output limit, else RESERVED_OUTPUT_TOKENS. */
+function reservedOutputTokens(options: LanguageModelV3CallOptions): number {
+  const limit = options.maxOutputTokens;
+  return typeof limit === 'number' && Number.isFinite(limit) && limit > 0
+    ? Math.ceil(limit)
+    : RESERVED_OUTPUT_TOKENS;
+}
+
+/**
+ * Best effort: a reservation that cannot be released stays counted at its estimate,
+ * which only errs toward the cap. Never throws.
+ */
+async function releaseReservation(provider: Provider, id: string) {
+  try {
+    await dependencies.release(id);
+  } catch (error) {
+    console.error('[ai-router] could not release a spend reservation', {
+      provider,
+      error: errorName(error),
+    });
+  }
+}
+
+/**
+ * OpenAI must not retain prompts or responses; Bedrock never receives personal data.
+ * Every provider gets the output limit its reservation was priced at.
+ */
 function callOptionsFor(
   provider: Provider,
-  options: LanguageModelV3CallOptions
+  requested: LanguageModelV3CallOptions
 ): LanguageModelV3CallOptions {
+  // The output limit the reservation was priced at, so the call cannot exceed it.
+  const options = { ...requested, maxOutputTokens: reservedOutputTokens(requested) };
   if (provider === 'openai') {
     return {
       ...options,
@@ -436,25 +759,13 @@ function tokenCounts(usage: LanguageModelV3Usage | undefined) {
   };
 }
 
-async function recordAttempt(
-  attempt: Attempt,
-  context: RoutedCallContext,
-  tier: AITier,
-  usage: LanguageModelV3Usage | undefined,
-  now: Date
-) {
+/** Settle the attempt's reservation to the billed usage. */
+async function recordAttempt(attempt: Attempt, usage: LanguageModelV3Usage | undefined, now: Date) {
   try {
-    await dependencies.record({
-      provider: attempt.provider,
-      tier,
-      model: attempt.modelId,
-      feature: context.feature,
-      organizationId: context.organizationId,
-      ...tokenCounts(usage),
-      createdAt: now,
-    });
+    await dependencies.settle(attempt.reservationId, tokenCounts(usage));
   } catch (error) {
     // Fail-open: paid output is never discarded because the ledger is unavailable.
+    // The reservation stays counted at its estimate.
     console.error('[ai-router] could not record provider usage', {
       provider: attempt.provider,
       error: errorName(error),
@@ -466,15 +777,20 @@ async function recordAttempt(
 
 type Failure = { provider: Provider; error: unknown };
 
-function exhausted(skipped: SkipReason[], failures: Failure[]): AIUnavailableError {
+const FORCED_UNAVAILABLE_MESSAGE =
+  'The AI provider required by the platform policy is unavailable. No other provider was used.';
+
+function exhausted(skipped: SkipReason[], failures: Failure[], forced = false): AIUnavailableError {
   let reason: AIUnavailableReason;
   if (failures.length) reason = 'PROVIDERS_FAILED';
   else if (skipped.includes('CIRCUIT_OPEN')) reason = 'CIRCUIT_OPEN';
   else if (skipped.includes('CAPPED') || skipped.includes('SPEND_UNKNOWN')) reason = 'CAPPED';
   else reason = 'NOT_CONFIGURED';
-  return new AIUnavailableError(reason, 'AI is currently unavailable.', {
-    cause: failures.at(-1)?.error,
-  });
+  return new AIUnavailableError(
+    reason,
+    forced ? FORCED_UNAVAILABLE_MESSAGE : 'AI is currently unavailable.',
+    { cause: failures.at(-1)?.error }
+  );
 }
 
 function logFailure(provider: Provider, failure: ProviderFailure, next: 'retry' | 'next' | 'stop') {
@@ -506,7 +822,14 @@ async function plan(context: RoutedCallContext): Promise<Planned> {
     deepStrategyEnabled,
     env,
   });
-  return { env, now, settings, workload, chain: workloadChain(settings, workload, env) };
+  return {
+    context,
+    env,
+    now,
+    settings,
+    workload,
+    chain: workloadChain(settings, workload, env),
+  };
 }
 
 function callerAborted(context: RoutedCallContext, options: LanguageModelV3CallOptions) {
@@ -544,20 +867,23 @@ function attemptTimeoutError() {
 
 function guardAttempt(
   context: RoutedCallContext,
-  options: LanguageModelV3CallOptions
+  options: LanguageModelV3CallOptions,
+  streaming: boolean
 ): AttemptGuard {
   const controller = new AbortController();
   const remaining = context.turn ? remainingMs(context.turn) : Number.POSITIVE_INFINITY;
-  const cappedByTurn = remaining <= ATTEMPT_FIRST_OUTPUT_TIMEOUT_MS;
+  // A non-streaming call has no early first output: its deadline is the caller's own
+  // signal (already joined below), bounded by the turn when there is one.
+  const limit = streaming ? Math.min(ATTEMPT_FIRST_OUTPUT_TIMEOUT_MS, remaining) : remaining;
+  const cappedByTurn = remaining <= limit;
   let state: 'running' | 'timeout' | 'deadline' = 'running';
-  const cancel = dependencies.attemptTimer(
-    Math.min(ATTEMPT_FIRST_OUTPUT_TIMEOUT_MS, remaining),
-    () => {
-      if (state !== 'running') return;
-      state = cappedByTurn ? 'deadline' : 'timeout';
-      controller.abort(attemptTimeoutError());
-    }
-  );
+  const cancel = Number.isFinite(limit)
+    ? dependencies.attemptTimer(limit, () => {
+        if (state !== 'running') return;
+        state = cappedByTurn ? 'deadline' : 'timeout';
+        controller.abort(attemptTimeoutError());
+      })
+    : () => undefined;
   const signal = options.abortSignal
     ? AbortSignal.any([options.abortSignal, controller.signal])
     : controller.signal;
@@ -595,7 +921,8 @@ async function runChain<T>(
   planned: Planned,
   context: RoutedCallContext,
   options: LanguageModelV3CallOptions,
-  run: (attempt: Attempt, options: LanguageModelV3CallOptions, guard: AttemptGuard) => Promise<T>
+  run: (attempt: Attempt, options: LanguageModelV3CallOptions, guard: AttemptGuard) => Promise<T>,
+  streaming: boolean
 ): Promise<{ attempt: Attempt; value: T }> {
   const skipped: SkipReason[] = [];
   const failures: Failure[] = [];
@@ -605,20 +932,27 @@ async function runChain<T>(
       skipped.push(attempt.skip);
       continue;
     }
-    const callOptions = callOptionsFor(provider, options);
+    const { callOptions } = attempt;
     for (let retry = 0; ; retry++) {
       if (context.turn && !claimModelCall(context.turn)) {
         // The probe (if this was one) never reached the provider.
         recordCircuit(provider, 'release', dependencies.now().getTime());
+        await releaseReservation(provider, attempt.reservationId);
         throw turnLimit(failures.at(-1)?.error);
       }
-      const guard = guardAttempt(context, options);
+      const guard = guardAttempt(context, options, streaming);
       try {
         const value = await run(attempt, { ...callOptions, abortSignal: guard.signal }, guard);
         recordCircuit(provider, 'success', dependencies.now().getTime());
         return { attempt, value };
       } catch (error) {
         const now = dependencies.now();
+        // A failed or aborted attempt reports no usage, so it cannot be metered; log it.
+        console.warn('[ai-router] attempt.unmetered', {
+          provider,
+          feature: context.feature,
+          error: errorName(error),
+        });
         const timer = guard.state();
         const aborted = callerAborted(context, options);
         // The router's own timer is a transient timeout; the caller's signal and the
@@ -632,6 +966,7 @@ async function runChain<T>(
         const policy = FAILURE_POLICY[failure.kind];
         if (failure.kind === 'abort') {
           recordCircuit(provider, 'release', now.getTime());
+          await releaseReservation(provider, attempt.reservationId);
           if (timer === 'deadline' && !aborted) throw turnLimit(error);
           throw error;
         }
@@ -641,7 +976,10 @@ async function runChain<T>(
           policy.circuit === 'none' ? 'success' : policy.circuit,
           now.getTime()
         );
-        if (!policy.failover) throw error;
+        if (!policy.failover) {
+          await releaseReservation(provider, attempt.reservationId);
+          throw error;
+        }
         if (policy.alert === 'notify') alertAuthFailure(provider, now);
 
         const delay = retry === 0 ? retryDelayMs(failure, dependencies.random) : null;
@@ -652,18 +990,57 @@ async function runChain<T>(
         if (fits) {
           logFailure(provider, failure, 'retry');
           await dependencies.sleep(delay, options.abortSignal);
-          if (callerAborted(context, options)) throw error;
+          if (callerAborted(context, options)) {
+            await releaseReservation(provider, attempt.reservationId);
+            throw error;
+          }
           continue;
         }
         logFailure(provider, failure, planned.chain.at(-1) === provider ? 'stop' : 'next');
         failures.push({ provider, error });
+        await releaseReservation(provider, attempt.reservationId);
         break;
       } finally {
         guard.clear();
       }
     }
   }
-  throw exhausted(skipped, failures);
+  const forced = FORCED_PROVIDER[planned.settings.mode];
+  const error = exhausted(skipped, failures, forced !== null);
+  if (forced) await recordForcedFailure(forced, planned, context, error);
+  throw error;
+}
+
+const FORCED_FAILURE_KIND: Partial<Record<AIUnavailableReason, ForcedFailureKind>> = {
+  PROVIDERS_FAILED: 'UPSTREAM_ERROR',
+  CIRCUIT_OPEN: 'CIRCUIT_OPEN',
+  CAPPED: 'CAPPED',
+  NOT_CONFIGURED: 'MISCONFIGURED',
+};
+
+/** One audit row per forced call that ended without an answer. Never blocks the error. */
+async function recordForcedFailure(
+  provider: Provider,
+  planned: Planned,
+  context: RoutedCallContext,
+  error: AIUnavailableError
+) {
+  try {
+    await dependencies.recordForcedFailure({
+      provider,
+      mode: planned.settings.mode,
+      feature: context.feature,
+      tier: planned.workload.tier,
+      organizationId: context.organizationId,
+      kind: FORCED_FAILURE_KIND[error.reason] ?? 'UPSTREAM_ERROR',
+      createdAt: planned.now,
+    });
+  } catch (writeError) {
+    console.error('[ai-router] could not record the forced-provider failure', {
+      provider,
+      error: errorName(writeError),
+    });
+  }
 }
 
 const routingMetadata = (attempt: Attempt) => ({
@@ -712,14 +1089,15 @@ export async function routedGenerate(
   options: LanguageModelV3CallOptions
 ): Promise<LanguageModelV3GenerateResult> {
   const planned = await plan(context);
-  // The first-output timer covers the whole generate call.
+  // No first-output timer: the caller's signal (and the turn) bound the whole call.
   const { attempt, value: result } = await runChain(
     planned,
     context,
     options,
-    (chosen, call, guard) => guard.race(chosen.model.doGenerate(call))
+    (chosen, call, guard) => guard.race(chosen.model.doGenerate(call)),
+    false
   );
-  await recordAttempt(attempt, context, planned.workload.tier, result.usage, planned.now);
+  await recordAttempt(attempt, result.usage, planned.now);
   const answer: LanguageModelV3GenerateResult = {
     ...result,
     providerMetadata: { ...result.providerMetadata, ...routingMetadata(attempt) },
@@ -741,7 +1119,6 @@ export async function routedGenerate(
 function meter(
   stream: ReadableStream<LanguageModelV3StreamPart>,
   attempt: Attempt,
-  context: RoutedCallContext,
   planned: Planned,
   alreadyRecorded = false
 ) {
@@ -750,7 +1127,7 @@ function meter(
       async transform(part, controller) {
         if (part.type === 'finish') {
           if (!alreadyRecorded) {
-            await recordAttempt(attempt, context, planned.workload.tier, part.usage, planned.now);
+            await recordAttempt(attempt, part.usage, planned.now);
           }
           controller.enqueue({
             ...part,
@@ -959,13 +1336,14 @@ export async function routedStream(
         )
       );
       return { ...opened, stream: await untilFirstOutput(opened.stream, guard, keepRaw) };
-    }
+    },
+    true
   );
   const mayEscalate =
     planned.workload.escalateToStandard &&
     planned.workload.tier === 'cheap' &&
     attempt.modelId !== planned.settings.models[attempt.provider].standard;
-  if (!mayEscalate) return { ...result, stream: meter(result.stream, attempt, context, planned) };
+  if (!mayEscalate) return { ...result, stream: meter(result.stream, attempt, planned) };
 
   const parts = await bufferStream(result.stream);
   const finish = parts.find((part) => part.type === 'finish');
@@ -976,14 +1354,14 @@ export async function routedStream(
     finish: finish?.finishReason ?? { unified: 'other', raw: undefined },
   };
   if (failed || !finish || !shouldEscalate(planned, attempt, shape)) {
-    return { ...result, stream: meter(replay(parts), attempt, context, planned) };
+    return { ...result, stream: meter(replay(parts), attempt, planned) };
   }
-  await recordAttempt(attempt, context, planned.workload.tier, finish.usage, planned.now);
+  await recordAttempt(attempt, finish.usage, planned.now);
   try {
     return await routedStream(escalationContext(context), options);
   } catch (error) {
     keepCheapAnswer(error, context, options);
-    return { ...result, stream: meter(replay(parts), attempt, context, planned, true) };
+    return { ...result, stream: meter(replay(parts), attempt, planned, true) };
   }
 }
 
@@ -997,7 +1375,13 @@ export async function readRoutedAvailability(
   env: Env = process.env
 ): Promise<{ available: true } | { available: false; reason: AIUnavailableReason }> {
   const now = dependencies.now();
-  const settings = await readRoutingSettings(env, now);
+  let settings: RoutingSettings;
+  try {
+    settings = await readRoutingSettings(env, now);
+  } catch (error) {
+    if (error instanceof AIUnavailableError) return { available: false, reason: error.reason };
+    throw error;
+  }
   if (settings.mode === 'Disabled') return { available: false, reason: 'DISABLED' };
   const bounds = karachiMonthBounds(now);
   let sawCap = false;
@@ -1081,9 +1465,68 @@ export async function routeAI(input: RoutedAIInput) {
   return result;
 }
 
+/**
+ * In-memory reservations over a test's `spend` and `record` doubles, for tests that
+ * replace those two but not the reservation functions: the cap is checked against
+ * `spend` plus the reservations still open, and a settled call is passed to `record`.
+ */
+function reservationsOver(deps: RouterDependencies): RouterDependencies {
+  const open = new Map<string, { request: SpendReservationRequest; estimateUsd: number }>();
+  let next = 0;
+  const pendingUsd = (provider: Provider) =>
+    [...open.values()]
+      .filter((entry) => entry.request.provider === provider)
+      .reduce((sum, entry) => sum + entry.estimateUsd, 0);
+  return {
+    ...deps,
+    reserve: async (request) => {
+      const spentUsd =
+        (await deps.spend(request.provider, request.from, request.to)) +
+        pendingUsd(request.provider);
+      const price = listPriceFor(request.provider, request.model);
+      const estimateUsd = computeAIUsageCost(
+        request.estimatedInputTokens,
+        request.estimatedOutputTokens,
+        price.input,
+        price.output
+      );
+      if (spentUsd >= request.capUsd || spentUsd + estimateUsd > request.capUsd) {
+        return { reserved: false, spentUsd };
+      }
+      const id = `test-reservation-${++next}`;
+      open.set(id, { request, estimateUsd });
+      return { reserved: true, id, estimateUsd, spentUsd };
+    },
+    settle: async (id, usage) => {
+      const entry = open.get(id);
+      if (!entry) return 0;
+      open.delete(id);
+      const { request } = entry;
+      return deps.record({
+        provider: request.provider,
+        tier: request.tier,
+        model: request.model,
+        feature: request.feature,
+        organizationId: request.organizationId,
+        ...usage,
+        createdAt: request.createdAt,
+      });
+    },
+    release: async (id) => open.delete(id),
+  };
+}
+
 export function __setRouterDependenciesForTests(overrides: Partial<RouterDependencies> | null) {
-  dependencies = overrides ? { ...defaultDependencies, ...overrides } : defaultDependencies;
+  const merged = overrides ? { ...defaultDependencies, ...overrides } : defaultDependencies;
+  const replacesLedger = Boolean(overrides && (overrides.spend || overrides.record));
+  const replacesReservations = Boolean(
+    overrides && (overrides.reserve || overrides.settle || overrides.release)
+  );
+  dependencies = replacesLedger && !replacesReservations ? reservationsOver(merged) : merged;
   settingsCache = undefined;
+  settingsFailureLoggedAt = undefined;
+  settingsInFlight = undefined;
+  settingsFailure = undefined;
   deepStrategyCache.clear();
   circuits.clear();
   authAlertHours.clear();

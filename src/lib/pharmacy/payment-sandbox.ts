@@ -5,7 +5,8 @@ import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import type { LedgerScope } from './stock-ledger';
 import { paymentSandboxAdmitted } from './payment-sandbox-admission';
-import { applyPharmacyTender, refundPharmacyTender } from './settlement';
+import { refundPharmacyTenderRouted } from './refund-entry';
+import { applyPharmacyTender } from './settlement';
 
 export class PharmacyPaymentSandboxError extends Error {}
 
@@ -196,16 +197,23 @@ export async function executeSandboxPayment(
         adapter,
       });
     else
-      await refundPharmacyTender(db, scope, {
-        originalTenderId: input.originalTenderId!,
-        deviceId: input.deviceId,
-        businessDate: input.businessDate,
-        amountMinor: input.amountMinor,
-        reason: `Local sandbox refund: ${input.reason}`,
-        requireReturnedValue: true,
-        idempotencyKey: `${token}:refund`,
-        adapter,
-      });
+      await refundPharmacyTenderRouted(
+        db,
+        scope,
+        {
+          originalTenderId: input.originalTenderId!,
+          deviceId: input.deviceId,
+          businessDate: input.businessDate,
+          amountMinor: input.amountMinor,
+          reason: `Local sandbox refund: ${input.reason}`,
+          requireReturnedValue: true,
+          idempotencyKey: `${token}:refund`,
+          adapter,
+        },
+        {},
+        // The local simulator moves no money: it refunds in this transaction by design.
+        null
+      );
   }
   const result = {
     target,

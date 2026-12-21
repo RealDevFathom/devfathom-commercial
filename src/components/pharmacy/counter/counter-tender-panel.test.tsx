@@ -179,7 +179,8 @@ describe('DEV-714 tender buttons', () => {
 
   it('flags only the Cash button when the drawer is closed and keeps other tenders usable', async () => {
     const { props } = setup({ drawerOpen: false });
-    const message = 'Open the cash drawer to take cash. Other tenders do not need the drawer.';
+    const message =
+      'Open the cash drawer to take cash. Other payment methods do not need the drawer.';
     expect(tenderButton('CASH')).toHaveAccessibleDescription(message);
     for (const type of ['CARD', 'BANK_TRANSFER', 'KHATA'])
       expect(tenderButton(type)).not.toHaveAccessibleDescription();
@@ -257,6 +258,15 @@ describe('#710 Raast / wallet counter controls', () => {
       );
     }
   );
+  it('QA 07.12: explains the missing payer details in shop words', () => {
+    setup({
+      manualSettings: { RAAST: { destination: 'Till 123', allowReferenceSkip: false } },
+    });
+    chooseTender('RAAST');
+    const button = screen.getByRole('button', { name: 'Take payment' });
+    expect(button).toHaveAccessibleDescription(/4–6 digits of the transaction number/);
+    expect(button).not.toHaveAccessibleDescription(/reference skip|transaction ID digits/);
+  });
   it('shows an explicit skip only when branch policy allows it', async () => {
     const { props } = setup({
       manualSettings: { RAAST: { destination: 'Till 123', allowReferenceSkip: true } },
@@ -659,6 +669,60 @@ describe('family Khata tender', () => {
     balanceMinor: 500,
     creditLimitMinor: 1000,
   };
+  it.each([{ code: 'FORBIDDEN' }, { httpStatus: 403 }])(
+    'explains a denied Khata lookup (%j) without offering signup or payment',
+    async (data) => {
+      const { props } = setup({
+        loadKhataAccounts: vi.fn().mockRejectedValue({ data }),
+        signUpKhata: vi.fn(),
+      });
+      chooseTender('KHATA');
+      const message =
+        "You don't have access to Khata accounts. Ask a manager or owner to check your access.";
+      expect(await screen.findByRole('alert')).toHaveTextContent(message);
+      expect(screen.queryByText(/Refresh the bill and retry/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Choose a family Khata account before/)).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Open Khata account' })).not.toBeInTheDocument();
+      const take = screen.getByRole('button', { name: 'Take payment' });
+      expect(take).toBeDisabled();
+      expect(take).toHaveAccessibleDescription(expect.stringContaining(message));
+      expect(props.onTender).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps the Khata retry message for a network failure, regardless of error text', async () => {
+    setup({
+      loadKhataAccounts: vi.fn().mockRejectedValue(new Error('Network error (403 FORBIDDEN)')),
+    });
+    chooseTender('KHATA');
+    const message = 'Khata accounts could not be loaded. Refresh the bill and retry.';
+    expect(await screen.findByRole('alert')).toHaveTextContent(message);
+    const take = screen.getByRole('button', { name: 'Take payment' });
+    expect(take).toBeDisabled();
+    expect(take).toHaveAccessibleDescription(expect.stringContaining(message));
+  });
+
+  it('ignores a late Khata denial after a newer lookup succeeds', async () => {
+    let refuse!: (error: unknown) => void;
+    const pending = new Promise<never>((_, reject) => {
+      refuse = reject;
+    });
+    const { props, rerender } = setup({
+      balanceMinor: 250,
+      loadKhataAccounts: () => pending,
+    });
+    chooseTender('KHATA');
+    expect(screen.getByText('Loading Khata ledger…')).toBeVisible();
+    rerender(<CounterTenderPanel {...props} loadKhataAccounts={async () => [account]} />);
+    await screen.findByText(/Ledger balance/);
+    await act(async () => {
+      refuse({ data: { code: 'FORBIDDEN' } });
+      await pending.catch(() => undefined);
+    });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Take payment' })).toBeEnabled();
+  });
+
   it('blocks over-limit payment until an owner or manager gives a reason and re-enters their password', async () => {
     const reauthenticateOwner = vi.fn().mockResolvedValue(undefined);
     const { props } = setup({
@@ -735,25 +799,25 @@ describe('family Khata tender', () => {
     const take = screen.getByRole('button', { name: 'Take payment' });
     fireEvent.click(screen.getByLabelText('Owner or manager: authorize limit increase'));
     // The till's PIN approval is the default method.
-    expect(screen.getByLabelText('Manager or owner PIN at this till')).toBeChecked();
+    expect(screen.getByLabelText('Manager or owner authenticator code at this till')).toBeChecked();
     expect(screen.queryByLabelText('Your password (current account)')).not.toBeInTheDocument();
     await screen.findByRole('option', { name: 'Manager Sana' });
     expect(loadKhataApprovers).toHaveBeenCalledOnce();
     fireEvent.change(screen.getByLabelText('Reason for exceeding the limit'), {
       target: { value: 'Paying on Friday' },
     });
-    expect(screen.getByLabelText('Approval code')).toBeDisabled();
-    expect(screen.getByLabelText('Approval code')).toHaveAccessibleDescription(
+    expect(screen.getByLabelText('Authenticator code')).toBeDisabled();
+    expect(screen.getByLabelText('Authenticator code')).toHaveAccessibleDescription(
       // DEV-961: on by default, the approver enters the current code from their app.
       /6-digit code from their authenticator app/
     );
     fireEvent.change(screen.getByLabelText('Approving manager or owner'), {
       target: { value: 'staff-manager' },
     });
-    fireEvent.change(screen.getByLabelText('Approval code'), { target: { value: '12a' } });
-    expect(screen.getByLabelText('Approval code')).toHaveValue('12');
+    fireEvent.change(screen.getByLabelText('Authenticator code'), { target: { value: '12a' } });
+    expect(screen.getByLabelText('Authenticator code')).toHaveValue('12');
     expect(take).toBeDisabled();
-    fireEvent.change(screen.getByLabelText('Approval code'), { target: { value: '246813' } });
+    fireEvent.change(screen.getByLabelText('Authenticator code'), { target: { value: '246813' } });
     expect(take).toBeEnabled();
     fireEvent.click(take);
     await screen.findByText('Payment recorded.');
@@ -769,7 +833,7 @@ describe('family Khata tender', () => {
       },
       { amount: '', cashReceived: '' }
     );
-    expect(screen.getByLabelText('Approval code')).toHaveValue('');
+    expect(screen.getByLabelText('Authenticator code')).toHaveValue('');
   });
   it('DEV-290: offers a solo owner their own profile and explains a missing approver', async () => {
     const loadKhataApprovers = vi
@@ -791,11 +855,10 @@ describe('family Khata tender', () => {
     ).not.toBeInTheDocument();
     fireEvent.click(override);
     fireEvent.click(override);
-    await screen.findByText(/No manager or owner has an active staff PIN/);
-    // DEV-931: the notice says where a manager or owner creates their own PIN.
-    expect(screen.getByRole('link', { name: 'Set up your PIN' })).toHaveAttribute(
+    await screen.findByText(/No manager or owner is available/);
+    expect(screen.getByRole('link', { name: 'Set up your authenticator app' })).toHaveAttribute(
       'href',
-      '/pharmacy/settings/pin'
+      '/approval-authenticator-setup'
     );
     expect(screen.getByRole('button', { name: 'Take payment' })).toBeDisabled();
   });
@@ -1166,6 +1229,67 @@ describe('DEV-499 tender speed', () => {
       expect(props.onTender).toHaveBeenCalledExactlyOnceWith(
         { type: 'CASH', amountMinor: 25000 },
         { amount: '', cashReceived: '' }
+      )
+    );
+  });
+
+  it('requires a cash figure after the cashier clears the prefill', async () => {
+    const { props } = setup();
+    const cash = screen.getByLabelText('Cash received');
+    const take = screen.getByRole('button', { name: 'Take payment' });
+    fireEvent.change(cash, { target: { value: '' } });
+    expect(cash).toHaveAttribute('aria-invalid', 'true');
+    expect(cash).toHaveAccessibleDescription(/Enter the cash received or choose Exact/);
+    expect(screen.getByText('Enter the cash received or choose Exact.')).toBeVisible();
+    expect(take).toBeDisabled();
+    expect(take).toHaveAccessibleDescription(/Enter the cash received or choose Exact/);
+    fireEvent.keyDown(cash, { key: 'Enter' });
+    fireEvent.keyDown(cash.closest('[tabindex="-1"]')!, { key: 'Enter' });
+    fireEvent.click(take);
+    expect(props.onTender).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Exact' }));
+    expect(cash).toHaveValue('250.00');
+    expect(take).toBeEnabled();
+    fireEvent.click(take);
+    await waitFor(() =>
+      expect(props.onTender).toHaveBeenCalledExactlyOnceWith(
+        { type: 'CASH', amountMinor: 25000, cashReceivedMinor: 25000 },
+        { amount: '', cashReceived: '250.00' }
+      )
+    );
+  });
+
+  it('keeps a cleared cash figure specific to an editable, valid cash split', async () => {
+    const { props, rerender } = setup();
+    const amount = screen.getByLabelText('Amount');
+    const take = screen.getByRole('button', { name: 'Take payment' });
+    const reminder = 'Enter the cash received or choose Exact.';
+    fireEvent.change(amount, { target: { value: '125.50' } });
+    fireEvent.change(screen.getByLabelText('Cash received'), { target: { value: '   ' } });
+    expect(screen.getByText(reminder)).toBeVisible();
+    expect(take).toBeDisabled();
+    fireEvent.change(amount, { target: { value: '0' } });
+    expect(screen.queryByText(reminder)).not.toBeInTheDocument();
+    fireEvent.change(amount, { target: { value: '125.50' } });
+    rerender(<CounterTenderPanel {...props} disabled />);
+    expect(screen.queryByText(reminder)).not.toBeInTheDocument();
+    rerender(<CounterTenderPanel {...props} />);
+    chooseTender('BANK_TRANSFER');
+    expect(screen.queryByText(reminder)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Transfer reference'), {
+      target: { value: 'BANK-001' },
+    });
+    expect(take).toBeEnabled();
+    chooseTender('CASH');
+    expect(take).toBeDisabled();
+    const cash = screen.getByLabelText('Cash received');
+    fireEvent.change(cash, { target: { value: '150.00' } });
+    expect(screen.queryByText(reminder)).not.toBeInTheDocument();
+    fireEvent.keyDown(cash, { key: 'Enter' });
+    await waitFor(() =>
+      expect(props.onTender).toHaveBeenCalledExactlyOnceWith(
+        { type: 'CASH', amountMinor: 12550, cashReceivedMinor: 15000 },
+        { amount: '125.50', cashReceived: '150.00' }
       )
     );
   });

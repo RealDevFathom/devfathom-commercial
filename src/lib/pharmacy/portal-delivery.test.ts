@@ -2,6 +2,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { portalSyntheticSender, portalWhatsAppReady } from './portal-delivery';
 import { readWhatsAppConfig } from './whatsapp/provider';
 
+const session = vi.hoisted(() => vi.fn());
+vi.mock('./whatsapp/waha-session', () => ({ readWahaSession: session }));
+vi.mock('@/lib/secret-crypto', () => ({ decryptSecret: () => 'synthetic-issued-key' }));
+vi.mock('@/lib/tenancy/scoped-db', () => ({
+  withTenantDb: (_id: string, run: (db: object) => unknown) => run({}),
+}));
+
 const config = readWhatsAppConfig({});
 const tenant = { isDemo: true };
 const local = 'pharmacy.localhost';
@@ -65,4 +72,26 @@ it('requires tenant-owned approved WhatsApp credentials and a sign-in template',
   ]) {
     expect(portalWhatsAppReady('tenant', invalid)).toBe(false);
   }
+});
+
+it('exposes portal delivery only for a connected tenant with owner opt-in', async () => {
+  const { readPortalWhatsAppConfig } = await import('./portal-delivery');
+  vi.stubEnv('PHARMACY_WHATSAPP_PROVIDER', 'waha');
+  vi.stubEnv('PHARMACY_WAHA_PORTAL_CODE_EN', 'Your sign-in code is {{1}}.');
+  session.mockResolvedValueOnce(null);
+  expect(portalWhatsAppReady('tenant', await readPortalWhatsAppConfig('tenant'))).toBe(false);
+  session.mockResolvedValueOnce({
+    status: 'WORKING',
+    encryptedApiKey: 'fixture',
+    portalCodes: false,
+  });
+  expect(portalWhatsAppReady('tenant', await readPortalWhatsAppConfig('tenant'))).toBe(false);
+  session.mockResolvedValueOnce({
+    status: 'WORKING',
+    encryptedApiKey: 'fixture',
+    portalCodes: true,
+  });
+  const bound = await readPortalWhatsAppConfig('tenant');
+  expect(portalWhatsAppReady('tenant', bound)).toBe(true);
+  expect(portalWhatsAppReady('other', bound)).toBe(false);
 });

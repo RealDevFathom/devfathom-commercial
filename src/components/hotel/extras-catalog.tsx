@@ -128,6 +128,7 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
   const [view, setView] = useState<CatalogView>(initial);
   const [includeInactive, setIncludeInactive] = useState(false);
   const [editing, setEditing] = useState<CatalogItem | null>(null);
+  const [recurring, setRecurring] = useState('NONE');
   const [upsellable, setUpsellable] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saved, setSaved] = useState<string | null>(null);
@@ -196,6 +197,7 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
   const startEditing = (extra: CatalogItem | null) => {
     setFormVersion((version) => version + 1);
     setEditing(extra);
+    setRecurring(extra?.recurring ?? 'NONE');
     setUpsellable(extra?.upsellable ?? false);
     setErrors({});
     setSaved(null);
@@ -517,17 +519,14 @@ function SelectedCatalog({ initial, branchId }: { initial: CatalogView; branchId
             htmlFor="recurring"
             label="How often it is charged"
             error={errors.recurring}
-            hint={
-              view.recurrenceOptions.find(
-                (option) => option.value === (editing?.recurring ?? 'NONE')
-              )?.description
-            }
+            hint={view.recurrenceOptions.find((option) => option.value === recurring)?.description}
           >
             <StudioSelect
               id="recurring"
               name="recurring"
               {...fieldProps('recurring')}
-              defaultValue={editing?.recurring ?? 'NONE'}
+              value={recurring}
+              onChange={(event) => setRecurring(event.currentTarget.value)}
               className="mt-1 min-h-11 w-full rounded-md border border-border-strong bg-surface px-3 py-2 text-sm focus-visible:outline-ring disabled:opacity-50 aria-invalid:border-destructive"
             >
               {view.recurrenceOptions.map((option) => (

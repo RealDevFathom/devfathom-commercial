@@ -90,8 +90,76 @@ describe('finance.getFinancialSummary', () => {
     expect(await assistant.listRecurringExpenses.execute({})).toContainEqual(unsupported);
     const summary = await router.getFinancialSummary();
     expect(summary.unsupported).toEqual([weekly]);
-    expect(summary.monthlyExpense).toEqual([{ currency: 'USD', amount: 12 }]);
-    expect(summary.yearlyExpense).toEqual([{ currency: 'USD', amount: 144 }]);
+    // Neither the unsupported expense nor the pending monthly one has posted.
+    expect(summary.monthlyExpense).toEqual([]);
+    expect(summary.yearlyExpense).toEqual([]);
+  });
+
+  it('counts a posted recurring expense once and keeps other currencies separate', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-10-26T12:34:56Z'));
+      const recurring = {
+        id: 'recurring-1',
+        name: 'Hosting',
+        amount: 100,
+        currency: 'USD',
+        interval: 'monthly',
+        billingDay: 1,
+        category: 'HOSTING',
+        nextDueDate: new Date('2026-10-01'),
+      };
+      const ctx = context('Asia/Karachi');
+      const createMany = vi.fn();
+      const update = vi.fn();
+      const tx = {
+        $queryRaw: async () => [recurring],
+        transaction: { createMany },
+        recurringExpense: { update },
+        recurringExpensePosting: {
+          createManyAndReturn: ({ data }: { data: { dueDate: Date }[] }) => data,
+        },
+      };
+      const finance = financeRouter.createCaller({
+        ...ctx,
+        db: { ...ctx.db, $transaction: (run: (client: typeof tx) => Promise<unknown>) => run(tx) },
+      } as unknown as TRPCContext);
+      mocks.recurringFindMany.mockResolvedValue([recurring]);
+      await expect(finance.postDueRecurringExpenses()).resolves.toMatchObject({ posted: 1 });
+      const posted = createMany.mock.calls[0]![0].data;
+      expect(posted).toEqual([
+        expect.objectContaining({
+          type: 'EXPENSE',
+          amount: 100,
+          currency: 'USD',
+          date: new Date('2026-09-30T19:00Z'),
+        }),
+      ]);
+      expect(update).toHaveBeenCalledOnce();
+      const income = [{ currency: 'USD', _sum: { amount: 300 } }];
+      const expense = posted.map(({ amount, currency }: { amount: number; currency: string }) => ({
+        currency,
+        _sum: { amount },
+      }));
+      mocks.transactionGroupBy
+        .mockResolvedValueOnce(income)
+        .mockResolvedValueOnce(expense)
+        .mockResolvedValueOnce(income)
+        .mockResolvedValueOnce([...expense, { currency: 'PKR', _sum: { amount: 400 } }]);
+      const summary = await finance.getFinancialSummary();
+      expect(summary.monthlyExpense).toEqual([{ currency: 'USD', amount: 100 }]);
+      expect(summary.monthlyProfit).toEqual([{ currency: 'USD', amount: 200 }]);
+      expect(summary.yearlyExpense).toEqual([
+        { currency: 'USD', amount: 100 },
+        { currency: 'PKR', amount: 400 },
+      ]);
+      expect(summary.yearlyProfit).toEqual([
+        { currency: 'USD', amount: 200 },
+        { currency: 'PKR', amount: -400 },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each(['router', 'assistant'])(

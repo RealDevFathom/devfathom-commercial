@@ -1,10 +1,12 @@
+import { canOpenPharmacyFinance } from '@/lib/pharmacy/finance-access';
+import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
 import type { Metadata } from 'next';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import { pharmacyFinanceRouter } from '@/server/routers/pharmacy-finance';
 import { createTRPCContext } from '@/server/trpc';
-import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
+import { pharmacyCalendarDayOffset } from '@/lib/pharmacy/business-day';
 import { BalanceSheetReport } from './balance-sheet-report';
 
 export const metadata: Metadata = { title: 'Pharmacy balance sheet' };
@@ -26,7 +28,7 @@ export default async function PharmacyBalanceSheetPage({
 }) {
   const query = await searchParams;
   const ctx = await tenantContext();
-  if (!ctx?.session?.user || ctx.session.user.role !== 'ADMIN') {
+  if (!ctx?.session?.user || !(await canOpenPharmacyFinance(ctx))) {
     return (
       <div className="min-w-0 space-y-6">
         <PageHeader
@@ -36,24 +38,28 @@ export default async function PharmacyBalanceSheetPage({
         />
         <SectionCard title="Permission required">
           <p className="text-sm text-text-muted">
-            Administrator financial-report access is required.
+            Finance and financial-report access are required.
           </p>
         </SectionCard>
       </div>
     );
   }
 
-  const branches = await ctx.db.pharmacyBranch.findMany({
+  const reaches = await reachedBranchFilter(ctx.db, {
+    organizationId: ctx.entitlements.organizationId,
+    actorId: ctx.session!.user.id,
+  });
+  const activeBranches = await ctx.db.pharmacyBranch.findMany({
     where: { organizationId: ctx.entitlements.organizationId, active: true },
     orderBy: { name: 'asc' },
-    select: { id: true },
+    select: { id: true, name: true },
   });
+  const branches = activeBranches.filter((branch) => reaches(branch.id));
+  const unassigned = activeBranches.length > 0 && branches.length === 0;
   // Only an omitted branch may use the default. An explicit invalid scope must
   // never return another branch's financial balances.
   const branch =
-    query.branch === undefined
-      ? branches[0]
-      : branches.find(({ id }) => id === query.branch);
+    query.branch === undefined ? branches[0] : branches.find(({ id }) => id === query.branch);
   if (!branch) {
     return (
       <div className="min-w-0 space-y-6">
@@ -62,11 +68,21 @@ export default async function PharmacyBalanceSheetPage({
           heading="Balance sheet"
           description="Classified posted balances and explicit accounting-equation gaps."
         />
-        <SectionCard title={query.branch === undefined ? 'No active branch' : 'Branch unavailable'}>
+        <SectionCard
+          title={
+            unassigned
+              ? 'No branch assigned to you'
+              : query.branch === undefined
+                ? 'No active branch'
+                : 'Branch unavailable'
+          }
+        >
           <p role="alert" className="text-sm text-text-muted">
-            {query.branch === undefined
-              ? 'An active in-tenant pharmacy branch is required.'
-              : 'The requested branch is not an active branch in your tenant. No financial rows are shown.'}
+            {unassigned
+              ? 'You are not assigned to any branch yet. Ask the owner to assign you to one in Settings > Branches.'
+              : query.branch === undefined
+                ? 'An active in-tenant pharmacy branch is required.'
+                : 'The requested branch is not an active branch in your tenant. No financial rows are shown.'}
           </p>
         </SectionCard>
       </div>
@@ -74,7 +90,9 @@ export default async function PharmacyBalanceSheetPage({
   }
 
   const timeZone = ctx.organization?.timezone;
-  const today = pharmacyCalendarDay(timeZone);
+  // The report reads balances before the start of the picked day, so the default is tomorrow:
+  // that is the end of today on the shop's clock and keeps today's postings in.
+  const defaultCutoff = pharmacyCalendarDayOffset(timeZone, 1);
   const requestedCutoff = typeof query.cutoff === 'string' ? query.cutoff : '';
   const parsedCutoff = new Date(`${requestedCutoff}T00:00:00.000Z`);
   const cutoff =
@@ -82,17 +100,18 @@ export default async function PharmacyBalanceSheetPage({
     !Number.isNaN(parsedCutoff.getTime()) &&
     parsedCutoff.toISOString().slice(0, 10) === requestedCutoff
       ? requestedCutoff
-      : today;
+      : defaultCutoff;
   return (
     <div className="min-w-0 space-y-6">
       <PageHeader
         eyebrow="Pharmacy accounts"
         heading="Balance sheet"
-        description="Classified posted balances and explicit accounting-equation gaps."
+        description={`${branch.name}. Classified posted balances and explicit accounting-equation gaps.`}
       />
       <BalanceSheetReport
         caller={pharmacyFinanceRouter.createCaller(ctx)}
         branchId={branch.id}
+        branches={branches.map(({ id, name }) => ({ id, name }))}
         cutoff={cutoff}
         timeZone={timeZone}
       />

@@ -83,20 +83,44 @@ function canEditNote(
   return false;
 }
 
-export function buildNotesTools(h: AssistantHelpers): ToolSet {
-  const tools: ToolSet = {};
-
-  /**
-   * The notes a user is allowed to see — mirrors `visibilityWhere` in notes.ts:
-   * their own notes, TEAM-wide notes, or SHARED notes shared with them.
-   */
-  const visibilityWhere: Prisma.NoteWhereInput = {
+// Notes and mixed-domain insights are both registered for Agency only.
+export function agencyNoteVisibility(userId: string): Prisma.NoteWhereInput {
+  return {
     OR: [
-      { authorId: h.ctx.userId },
+      { authorId: userId },
       { visibility: 'TEAM' },
-      { visibility: 'SHARED', shares: { some: { userId: h.ctx.userId } } },
+      { visibility: 'SHARED', shares: { some: { userId } } },
     ],
   };
+}
+
+// The version used to authorize the edit must still be current when the row
+// is locked. Like notes.setShares, advance even within the same millisecond.
+async function updateCurrentNote(
+  tx: Prisma.TransactionClient,
+  organizationId: string,
+  note: { id: string; authorId: string; updatedAt: Date },
+  data: Prisma.NoteUpdateInput
+) {
+  const { id, authorId, updatedAt } = note;
+  try {
+    return await tx.note.update({
+      where: { id, organizationId, authorId, updatedAt },
+      data: { ...data, updatedAt: new Date(Math.max(Date.now(), updatedAt.getTime() + 1)) },
+      select: { id: true, title: true, visibility: true },
+    });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025')
+      return null;
+    throw error;
+  }
+}
+
+const changedNote = 'This note changed. Review the latest version and try again.';
+
+export function buildNotesTools(h: AssistantHelpers): ToolSet {
+  const tools: ToolSet = {};
+  const visibilityWhere = agencyNoteVisibility(h.ctx.userId);
 
   // ───────────────────────────────── READS ─────────────────────────────────
   tools.searchNotes = tool({
@@ -291,7 +315,7 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
       if (visibility !== 'PRIVATE') {
         h.activity({
           type: 'note_created',
-          message: `created note "${note.title}"`,
+          message: 'created a note',
           entityType: 'Note',
           entityId: note.id,
         });
@@ -412,7 +436,8 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
 
       // Apply update + resync backlinks atomically — mirrors notes.update.
       const updated = await h.db.$transaction(async (tx) => {
-        const note = await tx.note.update({ where: { id: existing.id }, data });
+        const note = await updateCurrentNote(tx, h.ctx.organizationId, existing, data);
+        if (!note) return null;
         if (linkedIds !== null) {
           await tx.noteLink.deleteMany({ where: { fromNoteId: note.id } });
           if (linkedIds.length > 0) {
@@ -431,6 +456,7 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
         return note;
       });
 
+      if (!updated) return { error: changedNote };
       h.audit({
         category: 'NOTE',
         action: 'note.update',
@@ -536,7 +562,7 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
 
       const note = await h.db.note.findUnique({
         where: { id: r.value.id },
-        select: { id: true, title: true, authorId: true, visibility: true },
+        select: { id: true, title: true, authorId: true, visibility: true, updatedAt: true },
       });
       if (!note) return { error: 'That note was not found.' };
       // Only the author can change shares — mirrors notes.setShares.
@@ -562,34 +588,36 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
       }
       const shareData = [...resolved.values()];
 
-      const prevShares = await h.db.noteShare.findMany({
-        where: { noteId: note.id },
-        select: { userId: true },
+      const prevUserIds = await h.db.$transaction(async (tx) => {
+        if (!(await updateCurrentNote(tx, h.ctx.organizationId, note, {}))) return null;
+        const noteId = note.id;
+        const previous = await tx.noteShare.findMany({
+          where: { noteId },
+          select: { userId: true },
+        });
+        await tx.noteShare.deleteMany({ where: { noteId } });
+        if (shareData.length) {
+          await tx.noteShare.createMany({
+            data: shareData.map(({ userId, permission }) => ({ noteId, userId, permission })),
+          });
+        }
+        if (note.visibility !== 'TEAM') {
+          await tx.noteMention.deleteMany({
+            where: {
+              noteId,
+              ...(note.visibility === 'SHARED' ? { userId: { notIn: [...resolved.keys()] } } : {}),
+            },
+          });
+        }
+        return new Set(previous.map((share) => share.userId));
       });
-      const prevShareCount = prevShares.length;
-      const prevUserIds = new Set(prevShares.map((s) => s.userId));
-
-      await h.db.$transaction([
-        h.db.noteShare.deleteMany({ where: { noteId: note.id } }),
-        ...(shareData.length > 0
-          ? [
-              h.db.noteShare.createMany({
-                data: shareData.map((s) => ({
-                  noteId: note.id,
-                  userId: s.userId,
-                  permission: s.permission,
-                })),
-                skipDuplicates: true,
-              }),
-            ]
-          : []),
-      ]);
+      if (!prevUserIds) return { error: changedNote };
 
       // Only log on net new shares (0→N) — mirror notes.setShares (no feed spam).
-      if (prevShareCount === 0 && shareData.length > 0) {
+      if (note.visibility !== 'PRIVATE' && prevUserIds.size === 0 && shareData.length > 0) {
         h.activity({
           type: 'note_shared',
-          message: `shared note "${note.title}" with ${shareData.length} member${shareData.length === 1 ? '' : 's'}`,
+          message: 'shared a note',
           entityType: 'Note',
           entityId: note.id,
         });
@@ -599,11 +627,11 @@ export function buildNotesTools(h: AssistantHelpers): ToolSet {
       const newlyAdded = shareData
         .filter((s) => !prevUserIds.has(s.userId) && s.userId !== h.ctx.userId)
         .map((s) => s.userId);
-      if (newlyAdded.length > 0) {
+      if (note.visibility !== 'PRIVATE' && newlyAdded.length > 0) {
         h.notifyUsers(newlyAdded, {
           type: 'note_shared',
           title: 'A note was shared with you',
-          message: `${h.ctx.name ?? 'Someone'} shared the note "${note.title}" with you.`,
+          message: `${h.ctx.name ?? 'Someone'} shared a note with you.`,
           entityType: 'Note',
           entityId: note.id,
         });

@@ -7,6 +7,9 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useSession } from 'next-auth/react';
 import { useEntitlements } from '@/components/entitlements-provider';
 import { evaluateSessionUser } from '@/lib/auth/session-state';
+import { acceptsApprovalInput } from '@/lib/approval-secret-input';
+import { ApprovalCredentialMessage } from '@/components/pharmacy/pin-aware-message';
+import { useOwnApprovalInput } from '@/components/pharmacy/own-approval-copy';
 import { isModuleGranted } from '@/lib/module-catalog';
 import { usePharmacyNavigationAccess } from '@/components/pharmacy/use-navigation-access';
 import { trpc } from '@/lib/trpc';
@@ -15,6 +18,7 @@ import { Input } from '@/components/ui/input';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
+import { SelectField } from '@/components/ui/select-field';
 import { CashCloseCheckPanel } from './cash-close-check-panel';
 import { ShiftHandoverPanel } from './shift-handover-panel';
 import { CashShiftReportView, shiftVarianceLabel } from './cash-shift-report-view';
@@ -22,6 +26,7 @@ import { tenderTypeLabel } from '@/lib/pharmacy/finance-labels';
 import { formatMinor, type CounterReceiptLocale } from '@/lib/pharmacy/counter-receipt';
 import { printCounterBrowserZReport } from '@/lib/pharmacy/counter-browser-print';
 import { counterErrorMessage } from '@/lib/pharmacy/counter-messages';
+import { CloseRefusalMessage } from './provider-refund-open-notice';
 import { amountInputError, amountInputToMinor } from '@/lib/money-input';
 import {
   pharmacyBusinessDay,
@@ -102,12 +107,15 @@ export function cashCountError(value: string): string | null {
  * DEV-623: unpaid bills keep their stock off the shelf. The close does not void
  * them; it says how many are left so they are resumed or voided on the counter.
  */
-export function openBillsWarning(bills: { open: number; held: number }): string {
+export function openBillsWarning(bills: { open: number; held: number }, isToday = true): string {
   const parts = [
     bills.open ? `${bills.open} open` : '',
     bills.held ? `${bills.held} held` : '',
   ].filter(Boolean);
   const total = bills.open + bills.held;
+  // A past day's close is not about these bills: they were opened after it. Say so.
+  if (!isToday)
+    return `${total} ${total === 1 ? 'bill' : 'bills'} opened later ${total === 1 ? 'is' : 'are'} still unpaid and holding stock. This does not change this day's close.`;
   return `${parts.join(' and ')} ${total === 1 ? 'bill is' : 'bills are'} still unpaid and holding stock. Resume or void ${total === 1 ? 'it' : 'them'} from Open bills on the counter.`;
 }
 
@@ -121,7 +129,7 @@ const serverReady = () => false;
 export type DayCloseInitial = { branch?: string; date?: string };
 
 const DAY_CLOSE_PERMISSION_DETAIL =
-  'This day-close screen requires day-close permission. Ask your workspace administrator to review your day-close permission.';
+  'This day-close screen requires day-close permission. Ask the owner to give you day-close access.';
 
 export function PharmacyDayCloseConsole({ initial }: { initial?: DayCloseInitial } = {}) {
   const { data: session, status } = useSession();
@@ -228,6 +236,26 @@ function DayCloseBranches({
     () => (timeZone ? pharmacyBusinessDay({ timeZone, dayEnd }) : ''),
     [timeZone, dayEnd]
   );
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    // Align to minute boundaries so the maximum advances at the branch’s day boundary.
+    // Focus/visibility also catch up immediately after a suspended browser tab.
+    const refresh = () => {
+      setNow(new Date());
+      clearTimeout(timer);
+      timer = setTimeout(refresh, 60_000 - (Date.now() % 60_000));
+    };
+    timer = setTimeout(refresh, 60_000 - (Date.now() % 60_000));
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, []);
+  const maximumDate = timeZone ? pharmacyBusinessDay({ timeZone, dayEnd }, now) : undefined;
   const date = picked ?? today;
   const currency = branches.data?.currency;
   if (branches.error?.data?.code === 'FORBIDDEN') {
@@ -248,7 +276,7 @@ function DayCloseBranches({
         <div className="flex flex-wrap gap-4">
           <label className="grid gap-2">
             Branch
-            <select
+            <SelectField
               className="min-h-11 rounded-sm border border-border-default bg-surface-card px-3 focus-visible:outline-2 focus-visible:outline-ring"
               value={branchId}
               onChange={(e) => setSelected(e.target.value)}
@@ -259,13 +287,14 @@ function DayCloseBranches({
                   {b.name}
                 </option>
               ))}
-            </select>
+            </SelectField>
           </label>
           <label className="grid gap-2">
             Business date
             <Input
               className="min-h-11"
               type="date"
+              max={maximumDate}
               value={date}
               onChange={(e) => setPicked(e.target.value)}
             />
@@ -336,6 +365,7 @@ function DayCloseForm({
     setDraftWarning(saveDayCloseDraft(draftKey, next));
   }
   const reopen = trpc.pharmacySales.reopenDay.useMutation();
+  const approval = useOwnApprovalInput();
   // DEV-631: the owner or a manager may reopen; the server re-checks branch and PIN.
   const reopenAccess = trpc.pharmacySales.dayReopenAccess.useQuery(
     { branchId },
@@ -371,7 +401,13 @@ function DayCloseForm({
   // Only today's business day can be reopened. Read from the clock on every render, not
   // memoized, so a page left open past the day's end never offers yesterday's reopen.
   const isToday = date === pharmacyBusinessDay({ timeZone: data.timezone, dayEnd: data.dayEnd });
-  const reopenPinValid = /^\d{4,8}$/.test(reopenPin);
+  const reopenPinValid = acceptsApprovalInput(reopenPin, approval.pattern);
+  const reopenError = reopen.error ? counterErrorMessage(reopen.error) : null;
+  const reopenHint =
+    approval.secret === 'authenticator code'
+      ? approval.description
+      : 'Re-enter your 4 to 8 digit staff PIN to confirm this reopen.';
+  const secret = approval.secret === 'staff PIN' ? 'PIN' : approval.secret;
   // A close cut after a reopen records the variance note, not a re-cut reason.
   const followsReopen = close.data ? Boolean(data.close?.reopen) : Boolean(data.closeFollowsReopen);
   const tenderTotals = tenderTotalsSchema.parse(
@@ -401,10 +437,11 @@ function DayCloseForm({
       0
     );
   const variance = counted - expected;
-  const hasVariance = data.drawers.some(
-    (d) =>
-      (d.status === 'OPEN' ? cashMinor(countsFor[d.id] ?? '') : d.countedMinor) !== d.expectedMinor
-  );
+  const hasVariance = data.drawers.some((d) => {
+    if (d.status !== 'OPEN') return d.countedMinor !== d.expectedMinor;
+    const count = cashMinor(countsFor[d.id] ?? '');
+    return count !== null && count !== d.expectedMinor;
+  });
   const busy = close.isPending || reopen.isPending || preview.isFetching;
   // The counted total runs live from whatever has been entered so far, so a
   // partly counted day shows its running sum rather than nothing; the variance
@@ -481,14 +518,14 @@ function DayCloseForm({
           {tenderTotals.map((row) => (
             <div key={row.type} className="space-y-1">
               <p className="text-sm text-text-body">
-                <span className="font-medium">{row.type}</span> · Received{' '}
+                <span className="font-medium">{tenderTypeLabel(row.type)}</span> · Received{' '}
                 {formatMinor(row.amountMinor)} · Refunds {formatMinor(row.refundMinor)} · Net{' '}
                 {formatMinor(row.netMinor)} {currency}
               </p>
               {row.confirmers?.length ? (
                 <ul
                   className="ps-4 text-sm text-text-muted"
-                  aria-label={`${row.type} confirmed by`}
+                  aria-label={`${tenderTypeLabel(row.type)} confirmed by`}
                 >
                   {row.confirmers.map((confirmer, index) => (
                     <li key={confirmer.id ?? `${confirmer.name}-${index}`}>
@@ -509,7 +546,7 @@ function DayCloseForm({
             </p>
             <p>
               {isToday
-                ? 'The owner or a manager can reopen today for trading with a reason and their PIN; the next close then supersedes this report.'
+                ? `The owner or a manager can reopen today for trading with a reason and their ${secret}; the next close then supersedes this report.`
                 : "Only today's business day can be reopened for trading. Record anything late on an open business day."}{' '}
               Someone with day-close permission can re-record this close report with a reason, but
               that alone never reopens the day.
@@ -523,21 +560,31 @@ function DayCloseForm({
             {!report.isFinal && <p>Provisional report: migration reconciliation is pending.</p>}
             <label className="grid gap-2">
               Report language
-              <select
+              <SelectField
                 className="min-h-11 rounded-sm border border-border-default bg-surface-card px-3"
                 value={locale}
                 onChange={(e) => setLocale(e.target.value as CounterReceiptLocale)}
               >
                 <option value="en">English</option>
                 <option value="ur">اردو</option>
-              </select>
+              </SelectField>
             </label>
             <Button
               variant="outline"
               onClick={async () => {
                 try {
                   await printCounterBrowserZReport(
-                    { ...report, branchName: data.branchName, businessDate: date, currency },
+                    {
+                      ...report,
+                      branchName: data.branchName,
+                      businessDate: date,
+                      currency,
+                      drawers: data.drawers.map((d) => ({
+                        cashier: d.operatingCashier ?? d.openedBy,
+                        expectedMinor: d.expectedMinor,
+                        countedMinor: d.countedMinor,
+                      })),
+                    },
                     locale
                   );
                   setPrintMessage(
@@ -563,7 +610,7 @@ function DayCloseForm({
                   reopen.mutate(
                     { ...input, closeId: report.id, reason: reopenReason, ownerPin: reopenPin },
                     {
-                      // The PIN is never kept after an attempt, accepted or refused.
+                      // The credential is never kept after an attempt, accepted or refused.
                       onSettled: () => setReopenPin(''),
                       onSuccess: () => {
                         refreshTradingDay();
@@ -594,13 +641,14 @@ function DayCloseForm({
                   />
                 </label>
                 <label className="grid gap-2">
-                  Your staff PIN
+                  {approval.label}
                   <Input
                     className="min-h-11"
                     type="password"
                     inputMode="numeric"
                     autoComplete="off"
-                    maxLength={8}
+                    maxLength={approval.maxLength}
+                    pattern={approval.pattern}
                     value={reopenPin}
                     disabled={busy}
                     aria-invalid={reopenPin !== '' && !reopenPinValid}
@@ -609,9 +657,13 @@ function DayCloseForm({
                   />
                 </label>
                 <p id="day-reopen-pin-help" className="-mt-1 text-sm text-text-muted">
-                  Re-enter your 4 to 8 digit staff PIN to confirm this reopen.
+                  {reopenHint}
                 </p>
-                {reopen.error && <p role="alert">{counterErrorMessage(reopen.error)}</p>}
+                {reopenError && (
+                  <p role="alert" dir="auto">
+                    <ApprovalCredentialMessage message={reopenError} />
+                  </p>
+                )}
                 <div>
                   <Button
                     className="min-h-11"
@@ -644,7 +696,7 @@ function DayCloseForm({
           >
             {data.openBills && data.openBills.open + data.openBills.held > 0 ? (
               <p className="text-sm text-warning" role="alert">
-                {openBillsWarning(data.openBills)}
+                {openBillsWarning(data.openBills, isToday)}
               </p>
             ) : null}
             {reopened && (
@@ -756,9 +808,9 @@ function DayCloseForm({
               <p>
                 Once locked, counters cannot take new payments, refunds or drawer changes for {date}
                 . Only the owner or a manager can reopen today&apos;s business day for trading, with
-                a reason and their PIN; earlier days stay locked. Someone with day-close permission
-                can later re-record the close report with a reason, but that alone never reopens the
-                day.
+                a reason and their {secret}; earlier days stay locked. Someone with day-close
+                permission can later re-record the close report with a reason, but that alone never
+                reopens the day.
               </p>
             </div>
             <label className="flex items-start gap-3">
@@ -771,7 +823,7 @@ function DayCloseForm({
               />
               I have counted every drawer and understand that locking this day stops trading on it.
             </label>
-            {close.error && <p role="alert">{counterErrorMessage(close.error)}</p>}
+            {close.error && <CloseRefusalMessage error={close.error} branchId={branchId} />}
             {draftWarning && (
               <p role="alert" className="text-sm text-destructive">
                 {draftWarning}

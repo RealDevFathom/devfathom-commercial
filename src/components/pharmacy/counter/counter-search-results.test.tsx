@@ -366,6 +366,44 @@ describe('CounterSearchResults safety flags', () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
+  it('QA 07.01 maps a permission refusal to plain words', () => {
+    render(
+      <CounterSearchResults
+        rows={[]}
+        state="error"
+        query="para"
+        activeMedicineId={null}
+        error="DANGER: You do not have permission for this action."
+        errorCode="FORBIDDEN"
+        onSelect={vi.fn()}
+        onCaptureDemand={vi.fn()}
+        onRetry={vi.fn()}
+      />
+    );
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('Ask the owner for the Take payment right');
+    expect(alert).not.toHaveTextContent('DANGER');
+  });
+
+  it('keeps another "not allowed" error in its own words', () => {
+    render(
+      <CounterSearchResults
+        rows={[]}
+        state="error"
+        query="para"
+        activeMedicineId={null}
+        error="Search text is not allowed to start with a space."
+        errorCode="BAD_REQUEST"
+        onSelect={vi.fn()}
+        onCaptureDemand={vi.fn()}
+        onRetry={vi.fn()}
+      />
+    );
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('Search text is not allowed to start with a space.');
+    expect(alert).not.toHaveTextContent('Ask the owner');
+  });
+
   it.each([null, undefined])('uses the search error fallback for %j', (error) => {
     render(
       <CounterSearchResults
@@ -400,12 +438,12 @@ describe('CounterSearchResults safety flags', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Search unavailable');
     fireEvent.click(screen.getByRole('button', { name: 'Retry search' }));
     expect(onRetry).toHaveBeenCalledOnce();
-    fireEvent.click(screen.getByRole('button', { name: 'Capture as unfulfilled demand' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Note a missed sale' }));
     expect(onCaptureDemand).toHaveBeenCalledOnce();
 
     rerender(<CounterSearchResults {...props} state="ready" />);
     expect(screen.getByText(/Nothing in this catalog matches/)).toHaveTextContent('missing');
-    fireEvent.click(screen.getByRole('button', { name: 'Capture as unfulfilled demand' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Note a missed sale' }));
     expect(onCaptureDemand).toHaveBeenCalledTimes(2);
   });
 });
@@ -624,6 +662,44 @@ describe('DEV-878 stock alternatives in search results', () => {
     expect(callbacks.onSelect).not.toHaveBeenCalled();
     fireEvent.click(within(exact).getByRole('button'));
     expect(callbacks.onSelect).toHaveBeenCalledExactlyOnceWith(alternative);
+  });
+  it('keeps the top-level quantity callback separate from add and both alternatives', () => {
+    const callbacks = props();
+    const onAdd = vi.fn();
+    const onStageWithOptions = vi.fn();
+    const stocked = { ...alternative, medicineId: 'stocked', brandName: 'Stocked brand' };
+    const other = { ...alternative, medicineId: 'other', dosageForm: 'Injection' };
+    const unavailable = {
+      ...row,
+      onHandUnits: 0,
+      stockAlternatives: {
+        ingredientRecorded: true,
+        exact: [alternative],
+        other: [other],
+        truncated: false,
+      },
+    };
+    render(
+      <CounterSearchResults
+        {...callbacks}
+        rows={[stocked, unavailable]}
+        onAdd={onAdd}
+        onStageWithOptions={onStageWithOptions}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Quantity or batch first: Stocked brand' }));
+    expect(onStageWithOptions).toHaveBeenCalledExactlyOnceWith(stocked);
+    expect(onAdd).not.toHaveBeenCalled();
+    expect(callbacks.onSelect).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Stocked brand/ }));
+    for (const name of ['Same ingredient, strength and form', 'Other strengths or forms']) {
+      fireEvent.click(within(screen.getByRole('list', { name })).getByRole('button'));
+    }
+    expect(onAdd).toHaveBeenCalledExactlyOnceWith(stocked);
+    expect(callbacks.onSelect.mock.calls).toEqual([[alternative], [other]]);
+    expect(onStageWithOptions).toHaveBeenCalledOnce();
   });
   it('displays the missing-ingredient gap and never offers a choice', () => {
     render(

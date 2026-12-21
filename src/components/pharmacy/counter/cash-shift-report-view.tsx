@@ -35,7 +35,12 @@ function TypeTable({
   empty: string;
 }) {
   return (
-    <div className="min-w-0 overflow-x-auto">
+    <div
+      role="region"
+      aria-label="Cash shift totals"
+      tabIndex={0}
+      className="min-w-0 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+    >
       <table className="w-full text-sm">
         <caption className="pb-1 text-left font-mono text-xs uppercase tracking-[0.08em] text-text-muted">
           {caption}

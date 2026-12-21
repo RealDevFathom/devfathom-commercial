@@ -407,7 +407,10 @@ describe('owner command centre (reports.ts readPharmacyOwnerCommandCentre)', () 
     expect(closeSql).toContain('newer."sequence">c."sequence"');
     expect(closeSql).not.toContain('newer."isFinal"');
     // DEV-733: no final close in the period means "not computed" (null), never a coalesced 0.
-    expect(closeSql).toContain('"sequence">c."sequence"))::int AS "cashVarianceMinor"');
+    // A reopened close is no longer final; a 32-bit cast would overflow on a big pharmacy.
+    expect(closeSql).toContain(
+      'NOT EXISTS (SELECT 1 FROM "pharmacy_day_reopens" reopen WHERE reopen."organizationId"=c."organizationId" AND reopen."closeId"=c."id"))::bigint AS "cashVarianceMinor"'
+    );
     expect(sql).not.toContain('COALESCE((SELECT SUM(c."cashVarianceMinor")');
     expect(values.slice(-3)).toEqual([
       BRANCH,

@@ -198,7 +198,15 @@ function LedgerTable({
       </p>
     );
   return (
-    <Table>
+    <Table
+      containerProps={{
+        role: 'region',
+        'aria-label': 'Posted ledger rows',
+        tabIndex: 0,
+        className:
+          'overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+      }}
+    >
       <caption className="py-2 text-left text-sm text-text-muted">
         {caption} · all returned groups shown
       </caption>
@@ -435,7 +443,7 @@ export function LedgerReportsLoading() {
       <p role="status" className="text-sm text-text-muted">
         Loading valuation, margin and recorded leakage… No financial data is being changed.
       </p>
-      <Button variant="secondary" disabled className="mt-4">
+      <Button variant="secondary" size="touch" disabled className="mt-4">
         Loading ledger reports
       </Button>
     </SectionCard>
@@ -467,6 +475,7 @@ export async function LedgerReportsSection({
   from,
   to,
   at,
+  valuationInstant,
   by,
   marginFrom,
   marginTo,
@@ -478,6 +487,7 @@ export async function LedgerReportsSection({
   from?: string;
   to?: string;
   at?: string;
+  valuationInstant?: string;
   by?: string;
   marginFrom?: string;
   marginTo?: string;
@@ -505,7 +515,19 @@ export async function LedgerReportsSection({
     withinReaderLimit(start, end, timeZone, dayEnd);
   // The cutoff is the start of the picked day on the organisation's clock; it cannot be later
   // than now, so today is the latest day that can be picked.
-  const atValid = !!atDate && Date.parse(ledgerDayStart(cutoff, timeZone, dayEnd)) <= now.getTime();
+  const exactAt =
+    typeof valuationInstant === 'string' &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(valuationInstant)
+      ? Date.parse(valuationInstant)
+      : NaN;
+  const validExactAt =
+    Number.isFinite(exactAt) &&
+    exactAt <= now.getTime() &&
+    new Date(exactAt).toISOString() === valuationInstant;
+  const atValid =
+    !!atDate &&
+    Date.parse(ledgerDayStart(cutoff, timeZone, dayEnd)) <= now.getTime() &&
+    (valuationInstant === undefined || validExactAt);
   const groupValid = groups.includes(group as Group);
   let results:
     | [PromiseSettledResult<Valuation>, PromiseSettledResult<Margin>, PromiseSettledResult<Leakage>]
@@ -519,7 +541,9 @@ export async function LedgerReportsSection({
     results = await Promise.allSettled([
       caller.perpetualValuation({
         branchId: branch.id,
-        at: ledgerDayStart(cutoff, timeZone, dayEnd),
+        at: validExactAt
+          ? new Date(exactAt).toISOString()
+          : ledgerDayStart(cutoff, timeZone, dayEnd),
       }),
       caller.grossMargin({ ...period, by: group as Group }),
       caller.leakageReport(period),
@@ -609,7 +633,13 @@ export async function LedgerReportsSection({
       </SectionCard>
       {results && (
         <>
-          <SectionCard title="Perpetual valuation" titleLevel={2}>
+          <SectionCard title="Perpetual valuation" titleLevel={2} id="stock-valuation">
+            {validExactAt && (
+              <p className="mb-4 text-sm text-text-body">
+                Stock value from Inventory at {formatWorkspaceDateTime(new Date(exactAt), timeZone)}
+                . Apply the filters above to return to the start of a selected day.
+              </p>
+            )}
             {results[0].status === 'fulfilled' ? (
               <ValuationLedger
                 timeZone={timeZone}
@@ -652,7 +682,7 @@ function profitKey(row: TrueProfit['rows'][number], by: ProfitGroup) {
   if (row.key === null) return unknown;
   if (by === 'category')
     return row.key.charAt(0) + row.key.slice(1).toLowerCase().replace(/_/g, ' ');
-  return row.label ? `${row.label} (${row.key})` : row.key;
+  return row.label ?? row.key;
 }
 
 export function TrueProfitLedger({

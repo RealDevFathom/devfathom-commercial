@@ -4,7 +4,14 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { hashInviteToken } from '@/lib/invite-token';
+
 const mocks = vi.hoisted(() => ({
+  lockedAccount: vi.fn(async ({ where }: { where: { email: string } }): Promise<unknown> => ({
+    email: where.email,
+    invitation: null,
+  })),
+  refresh: vi.fn().mockResolvedValue({ count: 1 }),
   findFirst: vi.fn(),
   findUnique: vi.fn(),
   // DEV-974: live hierarchy reads (their select carries permissionOverrides).
@@ -13,9 +20,10 @@ const mocks = vi.hoisted(() => ({
   update: vi.fn(),
   count: vi.fn(),
   queryRaw: vi.fn(),
-  invitationUpsert: vi.fn(),
+  invitationCreate: vi.fn(),
   departmentFindFirst: vi.fn(),
   roleFindFirst: vi.fn(),
+  permissionFindMany: vi.fn(),
   sendEmail: vi.fn(),
   can: vi.fn<(...args: unknown[]) => Promise<boolean>>(async () => true),
 }));
@@ -69,10 +77,18 @@ function party(id: string, role = 'EMPLOYEE', organizationRole: unknown = null) 
 function partiesWithOwnerActor({ where }: { where: { id: string } }) {
   return where.id === 'user_admin' ? party(where.id, 'ADMIN', OWNER_ROLE) : party(where.id);
 }
+import { templates } from '@/lib/email';
 import { INVITE_ROLE_MISMATCH, INVITE_ROLE_NOT_OFFERED } from '@/lib/vertical-catalog';
 import { router, type TRPCContext } from '../trpc';
 
 const db = {
+  organization: {
+    findUnique: vi.fn().mockResolvedValue({
+      slug: 'studio',
+      deploymentMode: 'SHARED',
+      domains: [{ host: 'team.studio.test' }],
+    }),
+  },
   user: {
     findFirst: mocks.findFirst,
     create: mocks.create,
@@ -81,21 +97,34 @@ const db = {
   },
   organizationDepartment: { findFirst: mocks.departmentFindFirst },
   organizationRole: { findFirst: mocks.roleFindFirst },
-  invitation: { upsert: mocks.invitationUpsert },
+  organizationRolePermission: { findMany: mocks.permissionFindMany },
+  invitation: { create: mocks.invitationCreate, updateMany: mocks.refresh },
   $transaction: async (run: (tx: unknown) => Promise<unknown>) =>
     run({
       user: {
         findFirst: mocks.findFirst,
-        findUnique: (args: { select?: Record<string, unknown> }) =>
-          args.select && 'permissionOverrides' in args.select
+        findUnique: (args: { where: { email: string }; select?: Record<string, unknown> }) => {
+          if (args.select?.invitation) return mocks.lockedAccount(args);
+          return args.select &&
+            'permissionOverrides' in args.select &&
+            !('organizationRoleId' in args.select)
             ? mocks.partyFindUnique(args)
-            : mocks.findUnique(args),
+            : Promise.resolve(mocks.findUnique(args)).then((value: object | null | undefined) => ({
+                organizationRole: null,
+                organizationRoleId: null,
+                permissionOverrides: [],
+                role: 'EMPLOYEE',
+                ...value,
+              }));
+        },
         create: mocks.create,
         update: mocks.update,
         count: mocks.count,
       },
+      organizationRole: { findUnique: async () => ({ permissions: [] }) },
       invitation: {
-        upsert: mocks.invitationUpsert,
+        create: mocks.invitationCreate,
+        updateMany: mocks.refresh,
         // DEV-959B: a pharmacy invite reads back when this issue of the invitation was made.
         findUnique: async () => ({ updatedAt: new Date('2026-11-20T00:00:00.000Z') }),
       },
@@ -132,6 +161,92 @@ describe('team.inviteMember duplicate guard', () => {
     mocks.can.mockResolvedValue(true);
     mocks.departmentFindFirst.mockResolvedValue({ id: 'dept_engineering' });
     mocks.count.mockResolvedValue(1);
+    mocks.permissionFindMany.mockResolvedValue([]);
+  });
+
+  const expired = {
+    email: 'Alex@Company.COM',
+    acceptedAt: null,
+    organizationId: 'org_test',
+    tokenHash: hashInviteToken('expired'),
+    expiresAt: new Date(0),
+  };
+
+  it('binds a reissued expired mixed-case invitation to the saved email and new link', async () => {
+    mocks.findFirst.mockResolvedValue({ id: 'user_invited', status: 'INVITED' });
+    mocks.lockedAccount.mockResolvedValueOnce({ email: 'alex@company.com', invitation: expired });
+    mocks.update.mockResolvedValue({ id: 'user_invited', name: 'Alex Carter' });
+
+    await caller().inviteMember({ ...invite, email: 'ALEX@Company.com' });
+
+    const url = vi.mocked(templates.inviteMember).mock.calls[0]![0].acceptUrl;
+    const tokenHash = hashInviteToken(url.split('/').at(-1)!);
+    expect(tokenHash).not.toBe(expired.tokenHash);
+    const { where, data: update } = mocks.refresh.mock.calls[0]![0];
+    expect(update).toMatchObject({ email: 'alex@company.com', tokenHash });
+    expect(update.expiresAt.getTime()).toBeGreaterThan(Date.now());
+    expect(where).toMatchObject({
+      userId: 'user_invited',
+      tokenHash: expired.tokenHash,
+      acceptedAt: null,
+    });
+    expect(mocks.sendEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ to: expect.objectContaining({ email: 'alex@company.com' }) })
+    );
+    expect(mocks.queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.lockedAccount.mock.invocationCallOrder[0]!
+    );
+    expect(mocks.lockedAccount).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: 'user_invited',
+          organizationId: 'org_test',
+          status: 'INVITED',
+          email: 'alex@company.com',
+        },
+      })
+    );
+  });
+
+  it.each([
+    ['address rotation', null],
+    [
+      'different recipient',
+      { email: 'alex@company.com', invitation: { ...expired, email: 'other@company.com' } },
+    ],
+    [
+      'accepted invitation',
+      { email: 'alex@company.com', invitation: { ...expired, acceptedAt: new Date() } },
+    ],
+    [
+      'different workspace',
+      { email: 'alex@company.com', invitation: { ...expired, organizationId: 'org_other' } },
+    ],
+  ] as const)('refuses reissue after %s', async (_case, account) => {
+    mocks.findFirst.mockResolvedValue({ id: 'user_invited', status: 'INVITED' });
+    mocks.lockedAccount.mockResolvedValueOnce(account);
+    mocks.update.mockResolvedValue({ id: 'user_invited', name: 'Alex Carter' });
+
+    await expect(
+      caller().inviteMember({ ...invite, email: 'ALEX@Company.com' })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.invitationCreate).not.toHaveBeenCalled();
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    expect(mocks.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('does not replace a superseded token with a new invitation', async () => {
+    mocks.findFirst.mockResolvedValue({ id: 'user_invited', status: 'INVITED' });
+    mocks.lockedAccount.mockResolvedValueOnce({ email: 'alex@company.com', invitation: expired });
+    mocks.update.mockResolvedValue({ id: 'user_invited', name: 'Alex Carter' });
+    mocks.refresh.mockResolvedValueOnce({ count: 0 });
+    await expect(
+      caller().inviteMember({ ...invite, email: 'alex@company.com' })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.invitationCreate).not.toHaveBeenCalled();
+    expect(mocks.sendEmail).not.toHaveBeenCalled();
   });
 
   it.each([['ALEX@COMPANY.COM'], ['Alex@Company.com'], ['  alex@company.com  ']])(
@@ -154,7 +269,7 @@ describe('team.inviteMember duplicate guard', () => {
   it('stores the canonical form for a genuinely new member', async () => {
     mocks.findFirst.mockResolvedValue(null);
     mocks.create.mockResolvedValue({ id: 'user_2', name: 'Alex Carter' });
-    mocks.invitationUpsert.mockResolvedValue({});
+    mocks.invitationCreate.mockResolvedValue({});
 
     await caller().inviteMember({ ...invite, email: 'New.Person@Company.COM' });
 
@@ -165,15 +280,29 @@ describe('team.inviteMember duplicate guard', () => {
     );
   });
 
+  it('leaves invitations untouched when the workspace cannot be resolved', async () => {
+    db.organization.findUnique.mockImplementationOnce(async () => null);
+    await expect(
+      caller().inviteMember({ ...invite, email: 'alex@company.com' })
+    ).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.invitationCreate).not.toHaveBeenCalled();
+    expect(mocks.sendEmail).not.toHaveBeenCalled();
+  });
+
   it.each(['SENT', 'FAILED'] as const)(
     'reports %s while retaining a usable invitation',
     async (delivery) => {
       mocks.findFirst.mockResolvedValue(null);
       mocks.create.mockResolvedValue({ id: 'user_invited', name: 'Alex Carter' });
-      mocks.invitationUpsert.mockResolvedValue({});
+      mocks.invitationCreate.mockResolvedValue({});
       mocks.sendEmail.mockResolvedValue({ messageId: 'provider-id' });
       if (delivery === 'FAILED')
-        mocks.sendEmail.mockRejectedValueOnce(new Error('Provider unavailable'));
+        mocks.sendEmail.mockImplementationOnce(async () => {
+          throw new Error(vi.mocked(templates.inviteMember).mock.calls[0]![0].acceptUrl);
+        });
       const log = vi.spyOn(console, 'error').mockImplementation(() => {});
       try {
         const result = await caller().inviteMember({ ...invite, email: 'alex@company.com' });
@@ -182,9 +311,18 @@ describe('team.inviteMember duplicate guard', () => {
           inviteUrl: expect.stringMatching(/\/invite\/.+/),
           emailDelivery: delivery,
         });
-        expect(mocks.invitationUpsert).toHaveBeenCalledOnce();
+        expect(result.inviteUrl).toMatch(/^https:\/\/team\.studio\.test\/invite\/.+/);
+        expect(templates.inviteMember).toHaveBeenCalledWith(
+          expect.objectContaining({ acceptUrl: result.inviteUrl })
+        );
+        expect(db.organization.findUnique).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { id: 'org_test' } })
+        );
+        if (delivery === 'FAILED')
+          expect(log.mock.calls).toEqual([['[inviteMember] invite email failed.']]);
+        expect(mocks.invitationCreate).toHaveBeenCalledOnce();
         expect(mocks.sendEmail).toHaveBeenCalledOnce();
-        expect(mocks.invitationUpsert.mock.invocationCallOrder[0]).toBeLessThan(
+        expect(mocks.invitationCreate.mock.invocationCallOrder[0]).toBeLessThan(
           mocks.sendEmail.mock.invocationCallOrder[0]!
         );
       } finally {
@@ -197,7 +335,7 @@ describe('team.inviteMember duplicate guard', () => {
     mocks.findFirst.mockResolvedValue(null);
     mocks.roleFindFirst.mockResolvedValue({ id: 'role_gm', name: 'General Manager' });
     mocks.create.mockResolvedValue({ id: 'user_2', name: 'Alex Carter' });
-    mocks.invitationUpsert.mockResolvedValue({});
+    mocks.invitationCreate.mockResolvedValue({});
 
     await caller().inviteMember({
       ...invite,
@@ -212,18 +350,53 @@ describe('team.inviteMember duplicate guard', () => {
     );
   });
 
+  it.each(['finance:read', '*', 'finance:*'])(
+    'refuses a custom role granting %s to an inviter who does not hold it, and creates nothing',
+    async (capability) => {
+      mocks.findFirst.mockResolvedValue(null);
+      mocks.roleFindFirst.mockResolvedValue({ id: 'role_fin', name: 'Finance', key: 'fin' });
+      mocks.permissionFindMany.mockResolvedValue([{ capability, effect: 'ALLOW' }]);
+      mocks.can.mockImplementation(
+        async (_s, action) => action === 'team:setRole' || action === 'admin:access'
+      );
+      await expect(
+        caller().inviteMember({
+          ...invite,
+          email: 'fin@company.com',
+          organizationRoleId: 'role_fin',
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(mocks.create).not.toHaveBeenCalled();
+      expect(mocks.invitationCreate).not.toHaveBeenCalled();
+    }
+  );
+
+  it('invites into a custom role whose capabilities the inviter holds', async () => {
+    mocks.findFirst.mockResolvedValue(null);
+    mocks.roleFindFirst.mockResolvedValue({ id: 'role_fin', name: 'Finance', key: 'fin' });
+    mocks.permissionFindMany.mockResolvedValue([{ capability: 'finance:*', effect: 'ALLOW' }]);
+    mocks.create.mockResolvedValue({ id: 'user_2', name: 'Alex Carter' });
+    mocks.invitationCreate.mockResolvedValue({});
+    await caller().inviteMember({
+      ...invite,
+      email: 'fin@company.com',
+      organizationRoleId: 'role_fin',
+    });
+    expect(mocks.create).toHaveBeenCalledOnce();
+  });
+
   it.each([undefined, null])(
     'preserves the pending role when no template is selected (%s)',
     async (organizationRoleId) => {
       mocks.findFirst.mockResolvedValue({ id: 'user_invited', status: 'INVITED' });
       mocks.update.mockResolvedValue({ id: 'user_invited', name: 'Alex Carter' });
-      mocks.invitationUpsert.mockResolvedValue({});
+      mocks.invitationCreate.mockResolvedValue({});
 
       await caller().inviteMember({ ...invite, email: 'manager@company.com', organizationRoleId });
 
       const data = mocks.update.mock.calls[0]![0].data;
       expect(data).not.toHaveProperty('organizationRoleId');
-      expect(mocks.invitationUpsert).toHaveBeenCalledOnce();
+      expect(mocks.invitationCreate).toHaveBeenCalledOnce();
     }
   );
 
@@ -282,7 +455,7 @@ describe('team.inviteMember duplicate guard', () => {
     mocks.findFirst.mockResolvedValue(null);
     mocks.count.mockResolvedValue(49);
     mocks.create.mockResolvedValue({ id: 'user_2', name: 'Alex Carter' });
-    mocks.invitationUpsert.mockResolvedValue({});
+    mocks.invitationCreate.mockResolvedValue({});
 
     await caller().inviteMember({ ...invite, email: 'cashier@example.com' });
 
@@ -322,7 +495,7 @@ describe('team.inviteMember team:setRole gate', () => {
     mocks.findFirst.mockResolvedValue(null);
     mocks.count.mockResolvedValue(1);
     mocks.create.mockResolvedValue({ id: 'user_2', name: 'Alex Carter' });
-    mocks.invitationUpsert.mockResolvedValue({});
+    mocks.invitationCreate.mockResolvedValue({});
   });
 
   it.each([
@@ -340,7 +513,7 @@ describe('team.inviteMember team:setRole gate', () => {
       expect.anything()
     );
     expect(mocks.create).not.toHaveBeenCalled();
-    expect(mocks.invitationUpsert).not.toHaveBeenCalled();
+    expect(mocks.invitationCreate).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -361,7 +534,7 @@ describe('team.inviteMember team:setRole gate', () => {
       expect.anything()
     );
     expect(mocks.update).not.toHaveBeenCalled();
-    expect(mocks.invitationUpsert).not.toHaveBeenCalled();
+    expect(mocks.invitationCreate).not.toHaveBeenCalled();
   });
 
   it('still re-invites a pending baseline employee', async () => {
@@ -399,7 +572,7 @@ describe('team.inviteMember pharmacy role labels', () => {
     mocks.findFirst.mockResolvedValue(null);
     mocks.count.mockResolvedValue(1);
     mocks.create.mockResolvedValue({ id: 'user_2', name: 'Alex Carter' });
-    mocks.invitationUpsert.mockResolvedValue({});
+    mocks.invitationCreate.mockResolvedValue({});
   });
 
   const template = (key: string) =>
@@ -420,7 +593,7 @@ describe('team.inviteMember pharmacy role labels', () => {
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: INVITE_ROLE_NOT_OFFERED });
     expect(mocks.create).not.toHaveBeenCalled();
-    expect(mocks.invitationUpsert).not.toHaveBeenCalled();
+    expect(mocks.invitationCreate).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -496,7 +669,7 @@ describe('DEV-974: re-sending a pending invitation follows the identity-change h
       caller().inviteMember({ ...invite, role: 'ADMIN', email: 'pending@company.com' })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(mocks.update).not.toHaveBeenCalled();
-    expect(mocks.invitationUpsert).not.toHaveBeenCalled();
+    expect(mocks.invitationCreate).not.toHaveBeenCalled();
   });
 
   it('lets a non-owner administrator refresh a pending member below them', async () => {

@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import type { Prisma } from '@/generated/prisma/client';
+import { normalizeEmail } from '@/lib/email-address';
 import { generateInviteToken } from '@/lib/invite-token';
 import { emailChangeDenial } from '@/lib/auth/member-email-change';
 
@@ -46,6 +47,92 @@ async function serializeInvite<T>(tx: Prisma.TransactionClient, run: () => Promi
   }
 }
 
+export class InvitationReissueError extends TRPCError {}
+
+function staleInvitation() {
+  return new InvitationReissueError({
+    code: 'CONFLICT',
+    message: 'This invitation has changed. Refresh the team and try again.',
+  });
+}
+
+/** Called under the organization lock. Re-read both identity and authority in
+ * the issuing transaction, even if the caller already found a pending user. */
+export async function reissueMemberInvitation(
+  tx: Prisma.TransactionClient,
+  input: {
+    organizationId: string;
+    actorId: string;
+    targetId: string;
+    email: string;
+    tokenHash: string;
+    expiresAt: Date;
+    authorize?: (existing: { id: string }) => Promise<void>;
+  }
+) {
+  // DEV-974: a pending account can be a member confirming a changed email.
+  // Apply the same live hierarchy as an email change before replacing the link.
+  if (await emailChangeDenial(tx, input)) {
+    throw new InvitationReissueError({
+      code: 'FORBIDDEN',
+      message: 'Only the owner can re-send this invitation.',
+    });
+  }
+  await input.authorize?.({ id: input.targetId });
+  const account = await tx.user.findUnique({
+    where: {
+      id: input.targetId,
+      organizationId: input.organizationId,
+      status: 'INVITED',
+      email: input.email,
+    },
+    select: {
+      email: true,
+      invitation: {
+        select: { organizationId: true, email: true, acceptedAt: true, tokenHash: true },
+      },
+    },
+  });
+  const prior = account?.invitation;
+  // A legacy invitation may differ in spelling only. Never transfer an old
+  // link to a different identity, even when it has already expired.
+  if (
+    !account ||
+    account.email !== input.email ||
+    normalizeEmail(account.email) !== account.email ||
+    (prior &&
+      (prior.organizationId !== input.organizationId ||
+        prior.acceptedAt !== null ||
+        normalizeEmail(prior.email) !== account.email))
+  ) {
+    throw staleInvitation();
+  }
+  const data = {
+    email: account.email,
+    tokenHash: input.tokenHash,
+    expiresAt: input.expiresAt,
+    invitedById: input.actorId,
+  };
+  const userId = input.targetId;
+  if (!prior) {
+    await tx.invitation.create({ data: { userId, ...data } });
+    return;
+  }
+  // Replace only the pending token we read. Refuse a lost race before
+  // editing the profile, even inside an outer request transaction.
+  const result = await tx.invitation.updateMany({
+    where: {
+      userId,
+      organizationId: input.organizationId,
+      email: prior.email,
+      tokenHash: prior.tokenHash,
+      acceptedAt: null,
+    },
+    data,
+  });
+  if (result.count !== 1) throw staleInvitation();
+}
+
 /**
  * Create (or refresh a still-pending) INVITED member with no password and
  * replace any prior invitation with a fresh token. Only a still-pending invite
@@ -65,8 +152,8 @@ export async function createMemberInvitation(
     invitedById: string;
     profile: MemberInviteProfile;
     refreshPendingInvite?: boolean;
-    /** Runs under the lock before a pending invite is refreshed; throw to refuse. */
-    onRefresh?: (existing: { id: string }) => Promise<void>;
+    /** Runs under the lock before the invitation is issued or refreshed. */
+    authorize?: (existing: { id: string } | null) => Promise<void>;
   }
 ) {
   const { token, tokenHash } = generateInviteToken();
@@ -96,57 +183,37 @@ export async function createMemberInvitation(
       });
     }
     if (existing) {
-      // DEV-974: refreshing re-issues the pending account's sign-in link, and the
-      // caller receives it. A pending account can be an existing member waiting to
-      // confirm a changed email, so the refresh follows the same hierarchy as an
-      // email change: never the owner, and an administrator only for members below them.
-      const denial = await emailChangeDenial(tx, {
+      await reissueMemberInvitation(tx, {
+        organizationId: input.organizationId,
         actorId: input.invitedById,
         targetId: existing.id,
-      });
-      if (denial) {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'Only the owner can re-send this invitation.',
-        });
-      }
-    }
-    if (existing && input.onRefresh) await input.onRefresh(existing);
-    if (!existing) {
-      const occupiedSeats = await tx.user.count({
-        where: { status: { in: [...OCCUPIED_SEAT_STATUSES] } },
-      });
-      if (occupiedSeats >= input.seatLimit) {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: `Seat limit reached (${occupiedSeats}/${input.seatLimit}). Increase the organization license before inviting another member.`,
-        });
-      }
-    }
-
-    // Upsert the user (re-invite refreshes the seeded details), then replace
-    // any prior invitation with a fresh single-use token.
-    const u = existing
-      ? await tx.user.update({
-          where: { id: existing.id },
-          data: { ...profile, password: null, status: 'INVITED' },
-        })
-      : await tx.user.create({
-          data: { ...profile, email, password: null, status: 'INVITED' },
-        });
-
-    await tx.invitation.upsert({
-      where: { userId: u.id },
-      create: {
-        userId: u.id,
         email,
         tokenHash,
-        invitedById: input.invitedById,
         expiresAt,
-      },
-      update: { tokenHash, expiresAt, acceptedAt: null, invitedById: input.invitedById },
+        authorize: input.authorize,
+      });
+      return tx.user.update({
+        where: { id: existing.id, status: 'INVITED', email },
+        data: { ...profile, password: null, status: 'INVITED' },
+      });
+    }
+    await input.authorize?.(null);
+    const occupiedSeats = await tx.user.count({
+      where: { status: { in: [...OCCUPIED_SEAT_STATUSES] } },
     });
+    if (occupiedSeats >= input.seatLimit) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: `Seat limit reached (${occupiedSeats}/${input.seatLimit}). Increase the organization license before inviting another member.`,
+      });
+    }
 
+    const u = await tx.user.create({
+      data: { ...profile, email, password: null, status: 'INVITED' },
+    });
+    await tx.invitation.create({
+      data: { userId: u.id, email, tokenHash, invitedById: input.invitedById, expiresAt },
+    });
     return u;
   });
 

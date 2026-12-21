@@ -25,12 +25,16 @@ export const REST_TENANT_ACTOR: Readonly<Record<string, string>> = {
   'pharmacy/prescription-files':
     'Runs a pharmacyPrescriptions procedure with the support identity in the context.',
   'pharmacy/sop/evidence': 'Runs a pharmacySop procedure with the support identity in the context.',
+  'restaurant/menu-import/upload':
+    'Queues a menu import for the member after checking the branch and capability, and audits the support identity.',
   'restaurant/sop/evidence':
     'Runs a restaurantSopExecution procedure with the support identity in the context.',
   'pharmacy/supplier-documents/[id]':
     'Resolves the tenant actor, returns one supplier document the member’s branches may procure for, and audits the read.',
   'pharmacy/supplier-documents/upload':
     'Runs a pharmacySupplierLinks procedure with the support identity in the context.',
+  'pharmacy/reports/export':
+    'Runs the audited pharmacyReports export with the support identity in the tRPC context.',
   'pharmacy/print':
     'Builds the tRPC context from the request and runs pharmacyPrinting procedures.',
   'restaurant/print-bridge':
@@ -53,6 +57,9 @@ export const REST_REFUSES_SUPPORT: Readonly<Record<string, { why: string; via?: 
     why: 'Device enrolment. Refused with the shared message and audited.',
   },
   'pharmacy/data-export': { why: 'The whole-business export is the owner’s own.' },
+  'cameras/playback': {
+    why: 'Support sessions cannot see playback branches or request a recording.',
+  },
   'pharmacy/cameras/[cameraId]/stream': { why: 'Live video is not part of support access.' },
   'restaurant/cameras/[cameraId]/stream': { why: 'Live video is not part of support access.' },
   'pharmacy/counter/bind': {
@@ -61,6 +68,7 @@ export const REST_REFUSES_SUPPORT: Readonly<Record<string, { why: string; via?: 
   },
   ...Object.fromEntries(
     [
+      'approval-proof',
       'establish',
       'lease',
       'quota',
@@ -211,6 +219,7 @@ export const REST_NOT_A_MEMBER_SESSION: Readonly<Record<string, readonly string[
     'wallet/apple/v1/devices/[deviceLibraryIdentifier]/registrations/[passTypeIdentifier]/[serialNumber]',
     'wallet/apple/v1/log',
     'wallet/apple/v1/passes/[passTypeIdentifier]/[serialNumber]',
+    'wallet/logo/[suffix]',
     'wallet/enroll/start',
     'wallet/enroll/verify',
     'workspace-requests',

@@ -86,6 +86,12 @@ describe('supplier draft packet evidence', () => {
     // Header, two claim rows and one candidate; same rectangular export contract.
     const lines = csv.split('\r\n');
     expect(lines).toHaveLength(4);
+    expect(lines[0]).toContain('"pack_status","branch","from"');
+    expect(lines[0]).not.toContain('"branch_id"');
+    for (const line of lines.slice(1)) {
+      expect(line).toContain('"DRAFT","Main","2026-09-01"');
+      expect(line).not.toContain('"branch-1"');
+    }
     expect(new Set(lines.map((line) => line.split('","').length)).size).toBe(1);
   });
 

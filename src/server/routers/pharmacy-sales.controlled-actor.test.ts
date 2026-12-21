@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { reachUserRow } from '../../../tests/helpers/branch-reach-fakes';
 
 // DEV-879: these fixtures model an approver with no approval authenticator, so the PIN is
 // checked exactly as before. approval-authenticator.test.ts covers the authenticator path.
 vi.mock('@/lib/approval-authenticator', async () => {
   const { verifyOperatorCredential } = await import('@/lib/restaurant/operator-credentials');
   return {
+    approvalSecretKindFor: vi.fn(async () => 'PIN'),
     verifyApprovalSecret: async (
       _db: unknown,
       input: { secret: string; credentialHash: string }
@@ -44,11 +46,13 @@ vi.mock('@/lib/restaurant/operator-credentials', async (importOriginal) => ({
   verifyOperatorCredential: vi.fn(),
 }));
 
+import { approvalSecretKindFor } from '@/lib/approval-authenticator';
 import { addSaleLine } from '@/lib/pharmacy/sales';
 import { verifyOperatorCredential } from '@/lib/restaurant/operator-credentials';
 import { annotateAudit, recordAudit } from '@/server/audit';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
+import { COUNTER_CONTROLLED_REFUSALS } from '@/lib/pharmacy/counter-messages';
 
 const app = router({ pharmacySales: pharmacySalesRouter });
 
@@ -134,6 +138,8 @@ function callerFor(
       findFirst: async () => ({ id: 'medicine-1', controlled: true, manufacturer: 'Maker' }),
     },
     user: {
+      // OW3: the live row `branchReach` reads; the actor is assigned staff, never an owner.
+      findFirst: async () => reachUserRow('staff'),
       findUnique: async () => ({
         status: 'ACTIVE',
         organizationId: 'org-1',
@@ -187,7 +193,7 @@ function emergencyCallerFor(
   const profile = vi.fn().mockResolvedValue({ provinceCode: 'PB', jurisdictionRuleSet });
   const recentSupplies = vi.fn().mockResolvedValue(0);
   const openFollowUp = vi.fn().mockResolvedValue(null);
-  const consent = vi.fn().mockResolvedValue(null);
+  const consent = vi.fn().mockResolvedValue([]);
   Object.assign(fixture.db.restaurantOperatorCredential, { update: vi.fn() });
   Object.assign(fixture.db.branchRegulatoryProfile, { findFirst: profile });
   Object.assign(fixture.db.pharmacyControlledRegisterEntry, { count: recentSupplies });
@@ -196,7 +202,7 @@ function emergencyCallerFor(
       findFirst: async () => ({ id: 'patient-1', cnic: '35202-1234567-1' }),
     },
     pharmacyEmergencyRxFollowUp: { findFirst: openFollowUp },
-    patientConsent: { findFirst: consent },
+    patientConsent: { findMany: consent },
   });
   return { ...fixture, profile, recentSupplies, openFollowUp, consent };
 }
@@ -314,6 +320,19 @@ describe('pharmacySales.addLine controlled actor', () => {
     });
     expect(credential).not.toHaveBeenCalled();
     expect(addSaleLine).not.toHaveBeenCalled();
+    expect(register).not.toHaveBeenCalled();
+  });
+
+  it('asks for the independent pharmacist’s authenticator code when the organization requires it', async () => {
+    vi.mocked(approvalSecretKindFor).mockResolvedValueOnce('CODE');
+    const { caller, credential, register } = callerFor([
+      { capability: 'pharmacy:dispense', effect: 'ALLOW' },
+    ]);
+    await expect(caller.addLine({ ...line, controlledAuthorization: undefined })).resolves.toEqual({
+      blocked:
+        'Controlled medicine requires the patient address, an independent pharmacist authenticator code, and either a valid prescription or an emergency supply with the prescriber name.',
+    });
+    expect(credential).not.toHaveBeenCalled();
     expect(register).not.toHaveBeenCalled();
   });
 
@@ -488,7 +507,9 @@ describe('pharmacySales.addLine controlled actor', () => {
 
   it('requires a usable saved address for a witnessed emergency supply', async () => {
     const { caller, db, register, consent } = emergencyCallerFor(null);
-    consent.mockResolvedValue({ granted: true, revokedAt: null });
+    consent.mockResolvedValue([
+      { granted: true, revokedAt: null, recordedAt: new Date('2026-01-01T00:00:00.000Z') },
+    ]);
     const findPatient = vi
       .fn()
       .mockResolvedValueOnce({ cnic: '00000-0000000-0' })
@@ -524,7 +545,9 @@ describe('pharmacySales.addLine controlled actor', () => {
 
   it('locks the sale row before the register lock, then dispenses (DEV-825)', async () => {
     const { caller, lock, consent } = emergencyCallerFor(null);
-    consent.mockResolvedValue({ granted: true, revokedAt: null });
+    consent.mockResolvedValue([
+      { granted: true, revokedAt: null, recordedAt: new Date('2026-01-01T00:00:00.000Z') },
+    ]);
     vi.mocked(addSaleLine).mockRejectedValue(new Error('stop after the lock order'));
 
     await expect(caller.addLine(line)).rejects.toBeDefined();
@@ -858,5 +881,85 @@ describe('[DEF-10] counter add-line replay (DEV-874)', () => {
     const f = callerFor([{ capability: 'pharmacy:counter', effect: 'ALLOW' }]);
     await expect(f.caller.addLine(line)).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(f.db.pharmacySaleLine.findFirst).not.toHaveBeenCalled();
+  });
+});
+
+describe('controlled refusals name their own reason once the PIN passed (QA pack 05)', () => {
+  const rxLine = {
+    ...line,
+    controlledAuthorization: {
+      patientId: 'patient-1',
+      patientAddress: '12 Mall Road, Gulberg',
+      staffProfileId: 'witness-staff',
+      pin: '1234',
+      rxSerialWritten: true,
+      emergency: false,
+      prescriptionLineId: 'rx-line-1',
+    },
+  };
+
+  function rxCaller(prescriptionLine: unknown, options: { cnic?: string | null } = {}) {
+    const fixture = emergencyCallerFor(null);
+    Object.assign(fixture.db, {
+      pharmacyPatient: {
+        findFirst: async () => ({ id: 'patient-1', cnic: options.cnic ?? '35202-1234567-1' }),
+      },
+      prescriptionLine: { findFirst: vi.fn(async () => prescriptionLine) },
+    });
+    return fixture;
+  }
+
+  const currentRx = (change: Record<string, unknown> = {}) => ({
+    id: 'rx-line-1',
+    authorizedCanonicalUnits: 10,
+    fills: [],
+    prescription: {
+      patientId: 'patient-1',
+      validFrom: new Date('2020-01-01T00:00:00.000Z'),
+      validUntil: new Date('2100-01-01T00:00:00.000Z'),
+      authorizedRepeats: 0,
+      patient: { cnic: '35202-1234567-1' },
+      prescriber: { registrationNumber: 'PMDC-1' },
+      ...change,
+    },
+  });
+
+  it('says the patient has no CNIC on an emergency supply', async () => {
+    const f = emergencyCallerFor(null);
+    Object.assign(f.db, { pharmacyPatient: { findFirst: async () => ({ cnic: ' ' }) } });
+    await expect(f.caller.addLine(line)).resolves.toEqual({
+      blocked: COUNTER_CONTROLLED_REFUSALS.NO_CNIC,
+      reason: 'NO_CNIC',
+    });
+  });
+
+  it.each([
+    ['a line for another medicine or pack', null, 'RX_OTHER_MEDICINE'],
+    ["another patient's prescription", currentRx({ patientId: 'patient-2' }), 'RX_OTHER_PATIENT'],
+    ['a patient with no CNIC', currentRx({ patient: { cnic: '' } }), 'NO_CNIC'],
+    [
+      'a prescriber with no registration number',
+      currentRx({ prescriber: { registrationNumber: ' ' } }),
+      'NO_PRESCRIBER_REG',
+    ],
+    [
+      'an expired prescription',
+      currentRx({ validUntil: new Date('2021-01-01T00:00:00.000Z') }),
+      'RX_EXPIRED',
+    ],
+  ] as const)('refuses %s with %s', async (_name, prescriptionLine, reason) => {
+    const f = rxCaller(prescriptionLine);
+    await expect(f.caller.addLine(rxLine)).resolves.toEqual({
+      blocked: COUNTER_CONTROLLED_REFUSALS[reason],
+      reason,
+    });
+  });
+
+  it('keeps one catch-all sentence, with no reason code, when the PIN is not accepted', async () => {
+    const f = emergencyCallerFor(null);
+    f.credential.mockResolvedValue(null);
+    const answer = await f.caller.addLine(line);
+    expect(answer).toHaveProperty('blocked');
+    expect(answer).not.toHaveProperty('reason');
   });
 });

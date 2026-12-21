@@ -281,6 +281,11 @@ describe.skipIf(!owner || !runtime)('card terminal refund accounting', () => {
         )
       );
     expect(await book()).toMatchObject({ providerRefundOwed: true, replayed: false });
+    expect(
+      await run((db) =>
+        db.pharmacyTerminalSlipClaim.count({ where: { branchId, attemptId, slipRef: tenderId } })
+      )
+    ).toBe(1);
     expect(await book()).toMatchObject({ providerRefundOwed: true, replayed: true });
     await expect(book(701, 'over-refund')).rejects.toMatchObject({
       reason: 'REFUND_EXCEEDS_TENDER',
@@ -383,7 +388,8 @@ describe.skipIf(!owner || !runtime)('card terminal refund accounting', () => {
           kind: 'SETTLED',
           commandKey: 'pay-partial',
           reason: 'Confirmed on statement',
-          slipRef: 'REF-' + suffix,
+          // P29: a second settlement carries its own provider reference.
+          slipRef: 'REF2-' + suffix,
         },
         { pinVerified: true }
       )

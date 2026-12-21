@@ -1,8 +1,15 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { TRPCError } from '@trpc/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+// OW4: these pages offer the branches the person reaches. The reach rule has its own tests; here
+// the person reaches every branch the page lists.
+vi.mock('@/lib/pharmacy/finance-branch-reach', async (original) => ({
+  ...(await original<typeof import('@/lib/pharmacy/finance-branch-reach')>()),
+  reachedBranchFilter: async () => () => true,
+}));
 
 const mocks = vi.hoisted(() => ({
+  approvalRequired: false,
   resolveTenantActor: vi.fn(),
   createTRPCContext: vi.fn(),
   aging: vi.fn(),
@@ -12,6 +19,13 @@ const mocks = vi.hoisted(() => ({
   reversalAccess: vi.fn(),
 }));
 
+vi.mock('@/lib/trpc', () => ({
+  trpc: {
+    approvalAuthenticator: {
+      mode: { useQuery: () => ({ data: { required: mocks.approvalRequired } }) },
+    },
+  },
+}));
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: mocks.resolveTenantActor }));
 vi.mock('@/server/trpc', () => ({ createTRPCContext: mocks.createTRPCContext }));
 vi.mock('@/server/routers/pharmacy-ap-invoices', () => ({
@@ -721,6 +735,19 @@ describe('ApAgingPage', () => {
       expect(output).toContain('Reverse its payment first to reverse this invoice.');
       expect(output).not.toContain('Reverse invoice');
       expect(output).toContain('Your manager or owner PIN');
+    });
+
+    it('names the authenticator in the reversal explanation and form when required', async () => {
+      mocks.approvalRequired = true;
+      try {
+        mocks.reversalSearch.mockResolvedValue({ scope, invoices: [posted()], retrievedAt: NOW });
+        const output = await html({ branch: 'branch_1', asOf: '2026-11-15' });
+        expect(output).toContain('needs a manager or owner authenticator code and a reason');
+        expect(output).toContain('Your manager or owner authenticator code');
+        expect(output).not.toContain('needs a manager or owner PIN');
+      } finally {
+        mocks.approvalRequired = false;
+      }
     });
 
     it('offers the invoice once nothing settles it', async () => {

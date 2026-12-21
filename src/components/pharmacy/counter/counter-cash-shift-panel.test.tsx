@@ -40,6 +40,10 @@ const report: CashShiftReport = {
 
 const mocks = vi.hoisted(() => ({
   closeMutate: vi.fn(),
+  closeError: null as Error | null,
+  refundReviewAccess: { isPending: false, error: null } as unknown,
+  invalidateReport: vi.fn(),
+  reportStatus: 'OPEN' as 'OPEN' | 'CLOSED',
   openMutate: vi.fn(),
   requireCode: false,
   approvers: [{ id: 'manager-b', name: 'Bilal', isYou: false }],
@@ -47,16 +51,24 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    pharmacyProviderRefunds: { open: { useQuery: () => mocks.refundReviewAccess } },
     approvalAuthenticator: {
       mode: { useQuery: () => ({ data: { required: mocks.requireCode } }) },
     },
+    useUtils: () => ({
+      pharmacySales: { shiftReport: { invalidate: mocks.invalidateReport } },
+    }),
     pharmacySales: {
       shiftReport: {
         useQuery: (_input: unknown, options: { enabled?: boolean }) => ({
           data:
             options.enabled === false
               ? undefined
-              : { report: { ...report, status: 'OPEN' }, toleranceMinor: 500, currency: 'PKR' },
+              : {
+                  report: { ...report, status: mocks.reportStatus },
+                  toleranceMinor: 500,
+                  currency: 'PKR',
+                },
           isLoading: false,
           error: null,
           refetch: vi.fn(),
@@ -66,7 +78,11 @@ vi.mock('@/lib/trpc', () => ({
         useQuery: () => ({ data: mocks.approvers, isLoading: false }),
       },
       closeShift: {
-        useMutation: () => ({ mutate: mocks.closeMutate, isPending: false, error: null }),
+        useMutation: () => ({
+          mutate: mocks.closeMutate,
+          isPending: false,
+          error: mocks.closeError,
+        }),
       },
       openShift: {
         useMutation: () => ({ mutate: mocks.openMutate, isPending: false, error: null }),
@@ -104,7 +120,10 @@ function panel(status: Parameters<typeof CounterCashShiftPanel>[0]['status']) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.reportStatus = 'OPEN';
   mocks.requireCode = false;
+  mocks.closeError = null;
+  mocks.refundReviewAccess = { isPending: false, error: null };
 });
 afterEach(cleanup);
 
@@ -121,6 +140,71 @@ describe('DEV-958B counter cash shift panel', () => {
       { branchId: 'branch-a', shiftId: 'shift-1', countedCashMinor: 11_500 },
       expect.anything()
     );
+  });
+
+  it('DEV-1073: a shift close refused for an unsettled refund links a manager to the refunds screen', () => {
+    mocks.closeError = new Error('PROVIDER_REFUND_OPEN');
+    panel({ openShift, lastClosedShift: null, currency: 'PKR' });
+    fireEvent.click(screen.getByRole('button', { name: 'Close shift' }));
+    expect(screen.getByText(/A card or wallet refund is not settled yet/)).toBeVisible();
+    expect(screen.queryByText(/PROVIDER_REFUND_OPEN/)).toBeNull();
+    expect(
+      screen.getByRole('link', { name: 'Review refunds waiting for a person' })
+    ).toHaveAttribute('href', '/pharmacy/accounts/refund-reviews?branch=branch-a');
+  });
+
+  it('DEV-1073: the same refusal tells a person without access to ask a manager, with no link', () => {
+    mocks.closeError = new Error('PROVIDER_REFUND_OPEN');
+    mocks.refundReviewAccess = { isPending: false, error: { data: { code: 'FORBIDDEN' } } };
+    panel({ openShift, lastClosedShift: null, currency: 'PKR' });
+    fireEvent.click(screen.getByRole('button', { name: 'Close shift' }));
+    expect(screen.getByText('Ask a manager or owner to review it, then try again.')).toBeVisible();
+    expect(screen.queryByRole('link', { name: /Review refunds/ })).toBeNull();
+  });
+
+  it('drops the cached open report of the shift once it closes, short or not', async () => {
+    const onChanged = vi.fn();
+    render(
+      <CounterCashShiftPanel
+        branchId="branch-a"
+        drawerSessionId="drawer-1"
+        status={{ openShift, lastClosedShift: null, currency: 'PKR' }}
+        currency="PKR"
+        timeZone="Asia/Karachi"
+        actorIsManager={false}
+        currentUserId="cashier-a"
+        onChanged={onChanged}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Close shift' }));
+    fireEvent.change(screen.getByLabelText('Cash counted (PKR)'), { target: { value: '114' } });
+    fireEvent.change(screen.getByLabelText('Why the count differs'), {
+      target: { value: 'Short change' },
+    });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close shift' }).at(-1)!);
+    const options = mocks.closeMutate.mock.calls[0]![1] as { onSuccess: () => Promise<void> };
+    let finishRefetch!: () => void;
+    mocks.invalidateReport.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          finishRefetch = () => {
+            mocks.reportStatus = 'CLOSED';
+            resolve();
+          };
+        })
+    );
+    const done = options.onSuccess();
+    expect(mocks.invalidateReport).toHaveBeenCalledWith({
+      branchId: 'branch-a',
+      shiftId: 'shift-1',
+    });
+    // The close is not announced while the cached OPEN report is still the one on hand.
+    await Promise.resolve();
+    expect(onChanged).not.toHaveBeenCalled();
+    finishRefetch();
+    await done;
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(mocks.reportStatus).toBe('CLOSED');
   });
 
   it('asks for a note within the tolerance, and a manager and PIN above it', () => {
@@ -176,6 +260,27 @@ describe('DEV-958B counter cash shift panel', () => {
     expect(
       screen.getByText(/Only Bilal or a manager or owner can close this shift/)
     ).toBeInTheDocument();
+  });
+
+  it('DEV-958: turns Close shift off, with the reason in words, without the permission', () => {
+    render(
+      <CounterCashShiftPanel
+        branchId="branch-a"
+        drawerSessionId="drawer-1"
+        status={{ openShift, lastClosedShift: null, currency: 'PKR' }}
+        currency="PKR"
+        timeZone="Asia/Karachi"
+        actorIsManager={false}
+        canCloseShift={false}
+        currentUserId="cashier-a"
+        onChanged={vi.fn()}
+      />
+    );
+    const button = screen.getByRole('button', { name: 'Close shift' });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription(/You do not have permission to close a shift/);
+    fireEvent.click(button);
+    expect(screen.queryByRole('form', { name: /Close shift/ })).not.toBeInTheDocument();
   });
 
   it('opens the next shift, with a note when the count differs from what was left', () => {

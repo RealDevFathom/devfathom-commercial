@@ -4,6 +4,7 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import {
   approveCount,
+  COUNT_RECALLED_GAIN_REFUSED,
   CYCLE_COUNT_MAX_SIZE,
   CYCLE_COUNT_REASON_MAX,
   dailyCycleCountList,
@@ -302,6 +303,27 @@ describe('DEV-682 approveCount variance reason', () => {
       )
     ).rejects.toMatchObject({ reason: 'VARIANCE_REASON_REQUIRED' });
     expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
+  });
+
+  it('DEV-1070: refuses to add counted units to a recalled batch and writes nothing', async () => {
+    const db = {
+      ...countDb(100),
+      pharmacyInventoryLot: { findFirst: vi.fn().mockResolvedValue({ id: 'lot_1' }) },
+    };
+    await expect(
+      approveCount(db as unknown as ScopedDb, scope, 'count_1', 'approve', 'Found on the shelf')
+    ).rejects.toMatchObject({ reason: 'BLOCKED_STOCK', userMessage: COUNT_RECALLED_GAIN_REFUSED });
+    expect(db.pharmacyInventoryLot.findFirst).toHaveBeenCalledWith({
+      where: {
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+        id: { in: ['lot_1'] },
+        batch: { state: 'RECALLED' },
+      },
+      select: { id: true },
+    });
+    expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
+    expect(db.pharmacyInventoryCount.update).not.toHaveBeenCalled();
   });
 
   it('approves a count that matches the book without a reason', async () => {

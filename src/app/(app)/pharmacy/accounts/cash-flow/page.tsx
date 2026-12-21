@@ -1,3 +1,4 @@
+import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { PHARMACY_COPY, SHOP_SCREEN_COPY as screenCopy } from '@/lib/pharmacy/plain-language';
 import { ReportDetails } from '@/components/pharmacy/report-details';
@@ -12,6 +13,7 @@ import { Input } from '@/components/ui/input';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { loadCashFlowProjection } from '@/lib/pharmacy/accounts/cash-flow';
+import { financeAccountLabel } from '@/lib/finance/account-labels';
 import { financeEntryDescription } from '@/lib/finance/source-labels';
 import { pharmacyFinanceRouter } from '@/server/routers/pharmacy-finance';
 import { createTRPCContext } from '@/server/trpc';
@@ -39,15 +41,13 @@ export default async function CashFlowPage({
   let timeZone: string | null | undefined;
   const defaults = () => ({
     from: query.from ?? pharmacyCalendarDayOffset(timeZone, -30, now),
-    // Exclusive upper bound defaults to tomorrow so today's postings are included.
-    to: query.to ?? pharmacyCalendarDayOffset(timeZone, 1, now),
+    to: query.to ?? pharmacyCalendarDayOffset(timeZone, 0, now),
   });
   const requestedPage = Number.parseInt(query.page ?? '1', 10);
   let branches: Array<{ id: string; name: string }> = [];
   let projection: Awaited<ReturnType<typeof loadCashFlowProjection>> | null = null;
-  let message = query.branch
-    ? 'The cash-flow projection could not be read.'
-    : 'Choose an active branch to authorize and read its projection.';
+  let branchId = query.branch || undefined;
+  let message = 'Choose an active branch to authorize and read its projection.';
   try {
     const actor = await resolveTenantActor();
     if (!actor) throw new TRPCError({ code: 'UNAUTHORIZED' });
@@ -57,27 +57,34 @@ export default async function CashFlowPage({
       organization: actor.organization,
       support: actor.support,
     });
-    branches = await ctx.db.pharmacyBranch.findMany({
-      where: { organizationId: ctx.entitlements.organizationId, active: true },
-      orderBy: { name: 'asc' },
-      select: { id: true, name: true },
+    const reaches = await reachedBranchFilter(ctx.db, {
+      organizationId: ctx.entitlements.organizationId,
+      actorId: ctx.session!.user.id,
     });
-    if (query.branch) {
+    branches = (
+      await ctx.db.pharmacyBranch.findMany({
+        where: { organizationId: ctx.entitlements.organizationId, active: true },
+        orderBy: { name: 'asc' },
+        select: { id: true, name: true },
+      })
+    ).filter((branch) => reaches(branch.id));
+    branchId ??= branches[0]?.id;
+    const selectedBranchId = branchId;
+    if (selectedBranchId) {
       const { from, to } = defaults();
       if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) {
         throw new TRPCError({ code: 'BAD_REQUEST' });
       }
-      if (
-        !Number.isFinite(Date.parse(`${from}T00:00:00Z`)) ||
-        !Number.isFinite(Date.parse(`${to}T00:00:00Z`))
-      ) {
+      const realDay = (day: string) => {
+        const parsed = new Date(`${day}T00:00:00.000Z`);
+        return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === day;
+      };
+      if (!realDay(from) || !realDay(to)) {
         throw new TRPCError({ code: 'BAD_REQUEST' });
       }
-      // The picked days are read on the organization's clock: the window starts at the
-      // start of `from` and ends at the start of `to` (exclusive), both in that zone.
-      const start = pharmacyCalendarDayRange(from, from, timeZone).from;
-      const end = pharmacyCalendarDayRange(to, to, timeZone).from;
-      const branchId = query.branch;
+      // Include both picked days on the organization clock. The readers take a
+      // half-open interval ending at local midnight after the last picked day.
+      const { from: start, to: end } = pharmacyCalendarDayRange(from, to, timeZone);
       // One repeatable-read transaction: authorization, canonical controls and the projection
       // share a snapshot, so a concurrent posting cannot surface as a false discrepancy.
       projection = await ctx.db.$transaction(
@@ -89,7 +96,7 @@ export default async function CashFlowPage({
           const authorized = await pharmacyFinanceRouter
             .createCaller({ ...ctx, db: tx })
             .financialStatements({
-              branchId,
+              branchId: selectedBranchId,
               from: start.toISOString(),
               to: end.toISOString(),
               page: 1,
@@ -128,7 +135,7 @@ export default async function CashFlowPage({
     last: (page - 1) * EVIDENCE_PAGE_SIZE + evidencePage.length,
   };
   const pageHref = (target: number) =>
-    `?${new URLSearchParams({ branch: query.branch ?? '', from, to, page: String(target) })}`;
+    `?${new URLSearchParams({ branch: branchId ?? '', from, to, page: String(target) })}`;
   return (
     <div className="space-y-6">
       <PageHeader
@@ -143,7 +150,7 @@ export default async function CashFlowPage({
             <StudioSelect
               className="min-h-11 w-full rounded-[var(--radius-sm)] border border-border-default bg-surface-raised px-3 text-sm text-text-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               name="branch"
-              defaultValue={query.branch ?? branches[0]?.id ?? ''}
+              defaultValue={branchId ?? ''}
               required
             >
               {!branches.length ? (
@@ -158,16 +165,17 @@ export default async function CashFlowPage({
           </label>
           <label className="grid gap-2 text-sm">
             {screenCopy.dateWindow.from} ({zone})
-            <Input type="date" name="from" defaultValue={from} required />
+            <Input type="date" name="from" defaultValue={from} className="min-h-11" required />
           </label>
           <label className="grid gap-2 text-sm">
-            {screenCopy.dateWindow.toExclusive} ({zone})
-            <Input type="date" name="to" defaultValue={to} required />
+            To (included)
+            <Input type="date" name="to" defaultValue={to} className="min-h-11" required />
           </label>
           <Button type="submit" className="min-h-11">
             {screenCopy.cashFlow.showCashFlow}
           </Button>
         </form>
+        <p className="mt-3 text-sm text-text-muted">Up to 92 days.</p>
       </SectionCard>
       {!projection ? (
         <SectionCard title={screenCopy.cashFlow.projectionUnavailable}>
@@ -187,7 +195,12 @@ export default async function CashFlowPage({
                 {screenCopy.cashFlow.discrepancyIsCanonicalCashPlusBankAccountClosing}
               </p>
             </ReportDetails>
-            <div className="overflow-x-auto">
+            <div
+              role="region"
+              aria-label="Opening and closing cash"
+              tabIndex={0}
+              className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            >
               <table className="mt-4 w-full text-sm">
                 <thead className="font-mono text-xs uppercase">
                   <tr>
@@ -277,7 +290,8 @@ export default async function CashFlowPage({
                 >
                   {entry.lines.map((line, index) => (
                     <li key={`${line.accountCode}:${line.side}:${index}`} className="font-mono">
-                      {line.accountCode} · {line.side} · {entry.currency} {money(line.amountMinor)}
+                      {financeAccountLabel(line.accountCode)} · {line.side} · {entry.currency}{' '}
+                      {money(line.amountMinor)}
                     </li>
                   ))}
                 </ul>

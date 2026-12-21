@@ -26,19 +26,13 @@ import {
   sumByCurrency,
   currenciesPresent,
   moneyLabel,
-  type CurrencyAmount,
 } from '@/lib/finance/currency';
+import { positiveMoney, nonNegativeMoney, storedMoney } from '@/lib/finance/money-input';
 import { invoiceTotals, invoiceTotalsError } from '@/lib/finance/invoice-totals';
 import { createWithNextInvoiceNumber } from '@/lib/finance/invoice-number';
 import { invoiceStatusTransitionError, invoiceStatusUpdate } from '@/lib/finance/invoice-status';
 import { paymentLedgerDeleteError, paymentLedgerUpdateError } from '@/lib/finance/payment-ledger';
-import {
-  isPersistableMoney,
-  MAX_MONEY,
-  multiplyMoney,
-  roundMoney,
-  sumMoney,
-} from '@/lib/finance/money';
+import { isPersistableMoney, multiplyMoney, roundMoney, sumMoney } from '@/lib/finance/money';
 
 type OutstandingInvoiceGroup = {
   currency: string;
@@ -62,21 +56,6 @@ export function getOutstandingInvoiceGroups(db: { $queryRaw<T>(query: Prisma.Sql
      ORDER BY i.currency
   `);
 }
-
-// Monthly-equivalent multiplier for a recurring expense's billing interval, so an
-// ongoing subscription's run-rate can be folded into burn/profit (FIN-05).
-const RECURRING_MONTHLY_FACTOR: Record<string, number> = {
-  monthly: 1,
-  quarterly: 1 / 3,
-  yearly: 1 / 12,
-};
-
-// Money columns (transaction.amount, invoice totals, etc.) are Decimal(12,2), so the
-// largest value Postgres will accept is 9,999,999,999.99. Bound amounts here so an
-// oversized input fails as a clean validation error instead of a raw DB 500.
-const MONEY_MAX_MESSAGE = 'Amount must be 9,999,999,999.99 or less';
-const positiveMoney = () => z.number().positive().max(MAX_MONEY, MONEY_MAX_MESSAGE);
-const nonNegativeMoney = () => z.number().nonnegative().max(MAX_MONEY, MONEY_MAX_MESSAGE);
 
 function assertDerivedInvoiceMoney(
   items: Array<{ amount: number }>,
@@ -128,6 +107,13 @@ const round2 = roundMoney;
 // never leaves a fully-paid invoice a hair short of PAID.
 const PAYMENT_EPSILON = 0.005;
 
+function idempotencyConflict() {
+  return new TRPCError({
+    code: 'CONFLICT',
+    message: 'This payment key was already used for a different payment. Reload and try again.',
+  });
+}
+
 export const financeRouter = router({
   getTransactions: adminProcedure
     .input(
@@ -167,7 +153,7 @@ export const financeRouter = router({
     .input(
       z.object({
         type: z.enum(['INCOME', 'EXPENSE']),
-        amount: positiveMoney(),
+        amount: storedMoney(),
         currency: z.enum(['USD', 'PKR']).default('USD'),
         category: z
           .enum([
@@ -208,7 +194,7 @@ export const financeRouter = router({
       z.object({
         id: z.string(),
         type: z.enum(['INCOME', 'EXPENSE']).optional(),
-        amount: positiveMoney().optional(),
+        amount: storedMoney().optional(),
         description: z.string().min(1).optional(),
         category: z
           .enum([
@@ -381,7 +367,7 @@ export const financeRouter = router({
 
     logActivity(ctx.db, ctx.session.user.id, {
       type: 'invoice_created',
-      message: `created invoice ${invoice.invoiceNumber} for ${invoice.client.name} ($${Number(invoice.total).toLocaleString()})`,
+      message: `created invoice ${invoice.invoiceNumber} for ${invoice.client.name} (${moneyLabel(Number(invoice.total), invoice.currency)})`,
       entityType: 'Invoice',
       entityId: invoice.id,
     });
@@ -426,7 +412,7 @@ export const financeRouter = router({
       const subtotal = sumMoney(lineItems.map((it) => it.amount));
       assertDerivedInvoiceMoney(lineItems, subtotal, subtotal);
 
-      const invoice = await ctx.db.$transaction(async (tx) => {
+      return ctx.db.$transaction(async (tx) => {
         // Serialize edits with payment settlement. Without this lock, a payment can
         // mark the invoice PAID after the status check but before figures are saved.
         await tx.$queryRaw`SELECT id FROM invoices WHERE id = ${input.id} FOR UPDATE`;
@@ -450,6 +436,21 @@ export const financeRouter = router({
         );
         const totalsError = invoiceTotalsError(totals);
         if (totalsError) throw new TRPCError({ code: 'BAD_REQUEST', message: totalsError });
+
+        // A partial payment leaves the invoice editable. Read its sum after the
+        // shared row lock so a payment committed while we waited is included.
+        const payments = await tx.payment.aggregate({
+          where: { invoiceId: input.id },
+          _sum: { amount: true },
+        });
+        const amountPaid = round2(Number(payments._sum.amount ?? 0));
+        if (totals.total < amountPaid) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: `Invoice total cannot be less than the recorded payments of ${amountPaid.toFixed(2)}.`,
+          });
+        }
+
         const data: Record<string, unknown> = { items: lineItems, ...totals };
         if (input.dueDate) data.dueDate = input.dueDate;
         if (input.notes !== undefined) data.notes = input.notes.trim() || null;
@@ -460,7 +461,7 @@ export const financeRouter = router({
           if (input.status === 'DRAFT') data.sentAt = null;
         }
 
-        return tx.invoice.update({
+        const invoice = await tx.invoice.update({
           where: { id: input.id },
           data,
           include: {
@@ -469,10 +470,8 @@ export const financeRouter = router({
             payments: { orderBy: { paidAt: 'desc' } },
           },
         });
+        return { ...invoice, amountPaid, balance: round2(Number(invoice.total) - amountPaid) };
       });
-
-      const amountPaid = round2(invoice.payments.reduce((s, p) => s + Number(p.amount), 0));
-      return { ...invoice, amountPaid, balance: round2(Number(invoice.total) - amountPaid) };
     }),
 
   // IMP-FIN-01: email the invoice to the client's primary contact (falling back to
@@ -620,18 +619,17 @@ export const financeRouter = router({
     .input(
       z.object({
         invoiceId: z.string(),
-        amount: positiveMoney(),
+        amount: storedMoney(),
         method: z.string().max(100).optional(),
         note: z.string().max(1000).optional(),
         paidAt: z.date().optional(),
+        // N9.1: generated once per payment attempt by the client and resent on retry,
+        // so a lost response or double submit records the payment once.
+        idempotencyKey: z.string().uuid(),
       })
     )
     .mutation(async ({ ctx, input }) => {
-      // Settlement must use the same cent value as the Decimal(12,2) payment row.
       const amount = round2(input.amount);
-      if (amount <= 0) {
-        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Payment must be at least 0.01.' });
-      }
 
       // IMP-REST-03: return the event from the tx, fire it only AFTER commit.
       const { result, paidEvent } = await ctx.db.$transaction(async (tx) => {
@@ -651,6 +649,43 @@ export const financeRouter = router({
           },
         });
         if (!invoice) throw new TRPCError({ code: 'NOT_FOUND', message: 'Invoice not found' });
+
+        // A retry of a payment already recorded replays it. Checked before the status
+        // guards so retrying the payment that settled the invoice is not refused.
+        // Same-invoice retries serialize on the row lock above; a key reused on
+        // another invoice meets the unique index and is refused below.
+        const replay = await tx.payment.findFirst({
+          where: {
+            organizationId: ctx.entitlements.organizationId,
+            idempotencyKey: input.idempotencyKey,
+          },
+        });
+        if (replay) {
+          if (
+            replay.invoiceId !== invoice.id ||
+            round2(Number(replay.amount)) !== amount ||
+            replay.method !== (input.method?.trim() || null) ||
+            replay.note !== (input.note?.trim() || null) ||
+            (input.paidAt && replay.paidAt.getTime() !== input.paidAt.getTime())
+          ) {
+            throw idempotencyConflict();
+          }
+          const paid = await tx.payment.aggregate({
+            where: { invoiceId: invoice.id },
+            _sum: { amount: true },
+          });
+          const replayTotal = round2(Number(invoice.total));
+          const replayPaid = round2(Number(paid._sum.amount ?? 0));
+          return {
+            result: {
+              payment: replay,
+              amountPaid: replayPaid,
+              balance: round2(replayTotal - replayPaid),
+              status: invoice.status,
+            },
+            paidEvent: null,
+          };
+        }
 
         // A DRAFT isn't owed yet, and a PAID/CANCELLED invoice shouldn't accrue more
         // payments — reject each as a clean validation error rather than a DB write.
@@ -690,16 +725,24 @@ export const financeRouter = router({
           });
         }
 
-        const payment = await tx.payment.create({
-          data: {
-            invoiceId: invoice.id,
-            amount,
-            currency: invoice.currency,
-            method: input.method?.trim() || null,
-            note: input.note?.trim() || null,
-            ...(input.paidAt && { paidAt: input.paidAt }),
-          },
-        });
+        const payment = await tx.payment
+          .create({
+            data: {
+              invoiceId: invoice.id,
+              amount,
+              currency: invoice.currency,
+              method: input.method?.trim() || null,
+              note: input.note?.trim() || null,
+              idempotencyKey: input.idempotencyKey,
+              ...(input.paidAt && { paidAt: input.paidAt }),
+            },
+          })
+          .catch((error: unknown) => {
+            if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+              throw idempotencyConflict();
+            }
+            throw error;
+          });
 
         // DEV-166: money received is revenue. Finance KPIs, P&L and the dashboard
         // read income from the transactions ledger, so post the payment there in
@@ -841,7 +884,7 @@ export const financeRouter = router({
     .input(
       z.object({
         name: z.string().min(1),
-        amount: positiveMoney(),
+        amount: storedMoney(),
         currency: z.enum(['USD', 'PKR']).default('USD'),
         category: z.enum([
           'SALARIES',
@@ -885,8 +928,10 @@ export const financeRouter = router({
   ),
 
   // IMP-FIN-03: spend-against-budget rollup. For each project carrying a budget,
-  // total its posted EXPENSE transactions (kept per-currency, since budgets are a
-  // single Decimal and projects may transact in more than one currency).
+  // total its posted EXPENSE transactions per currency. A budget is a single
+  // Decimal with no currency, so each currency's spend is compared with it on its
+  // own; different currencies are never added together (N9.4). A cross-currency
+  // total and percentage exist only when the project spent in one currency.
   getBudgetVsActuals: adminProcedure.query(async ({ ctx }) => {
     const projects = await ctx.db.project.findMany({
       where: { budget: { not: null } },
@@ -901,19 +946,29 @@ export const financeRouter = router({
     });
 
     return projects.map((p) => {
+      const budget = round2(Number(p.budget));
+      const percent = (amount: number) => (budget > 0 ? Math.round((amount / budget) * 100) : 0);
       const spent = grouped
         .filter((g) => g.projectId === p.id)
-        .map((g) => ({ currency: g.currency, amount: round2(Number(g._sum.amount ?? 0)) }));
-      const budget = round2(Number(p.budget));
-      const totalSpent = round2(spent.reduce((s, g) => s + g.amount, 0));
+        .map((g) => {
+          const amount = round2(Number(g._sum.amount ?? 0));
+          return {
+            currency: g.currency,
+            amount,
+            pct: percent(amount),
+            overBudget: amount > budget,
+          };
+        })
+        .sort((a, b) => a.currency.localeCompare(b.currency));
+      const single = spent.length <= 1 ? (spent[0]?.amount ?? 0) : null;
       return {
         projectId: p.id,
         name: p.name,
         budget,
         spent,
-        totalSpent,
-        pct: budget > 0 ? Math.round((totalSpent / budget) * 100) : 0,
-        overBudget: totalSpent > budget,
+        totalSpent: single,
+        pct: single === null ? null : percent(single),
+        overBudget: spent.some((s) => s.overBudget),
       };
     });
   }),
@@ -958,50 +1013,20 @@ export const financeRouter = router({
       getOutstandingInvoiceGroups(ctx.db),
       ctx.db.recurringExpense.findMany({
         where: { active: true },
-        select: { id: true, name: true, amount: true, currency: true, interval: true },
+        select: { id: true, name: true, interval: true },
       }),
     ]);
 
     const monthlyIncome = fromCurrencyGroups(monthlyIncomeG, 'amount');
     const yearlyIncome = fromCurrencyGroups(yearlyIncomeG, 'amount');
 
-    // FIN-05: recurring expenses are never posted as transactions, so burn and
-    // profit silently omitted them. Fold each active subscription's monthly-
-    // equivalent run-rate (currency-aware) into the monthly/yearly expense.
-    const recurringMonthlyMap = new Map<string, number>();
-    const unsupported: Array<{ id: string; name: string; interval: string }> = [];
-    for (const e of recurring) {
-      const interval = recurringInterval.safeParse(e.interval.toLowerCase());
-      if (!interval.success) {
-        unsupported.push({ id: e.id, name: e.name, interval: e.interval });
-        continue;
-      }
-      const factor = RECURRING_MONTHLY_FACTOR[interval.data]!;
-      recurringMonthlyMap.set(
-        e.currency,
-        (recurringMonthlyMap.get(e.currency) ?? 0) + Number(e.amount) * factor
-      );
-    }
-    const recurringMonthly: CurrencyAmount[] = Array.from(
-      recurringMonthlyMap,
-      ([currency, amount]) => ({
-        currency,
-        amount: Math.round(amount * 100) / 100,
-      })
-    );
-    const recurringYearly: CurrencyAmount[] = recurringMonthly.map((r) => ({
-      currency: r.currency,
-      amount: Math.round(r.amount * 12 * 100) / 100,
-    }));
-
-    const monthlyExpense = sumByCurrency(
-      fromCurrencyGroups(monthlyExpenseG, 'amount'),
-      recurringMonthly
-    );
-    const yearlyExpense = sumByCurrency(
-      fromCurrencyGroups(yearlyExpenseG, 'amount'),
-      recurringYearly
-    );
+    // postDueRecurringExpenses records each cycle in the ledger. Adding a
+    // projection here counts posted cycles twice and includes unposted charges.
+    const monthlyExpense = fromCurrencyGroups(monthlyExpenseG, 'amount');
+    const yearlyExpense = fromCurrencyGroups(yearlyExpenseG, 'amount');
+    const unsupported = recurring
+      .filter((expense) => !recurringInterval.safeParse(expense.interval.toLowerCase()).success)
+      .map(({ id, name, interval }) => ({ id, name, interval }));
 
     // Postgres subtracts all partial payments per invoice and clamps anomalous
     // legacy overpayments before summing, so one overpayment cannot hide another

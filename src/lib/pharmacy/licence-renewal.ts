@@ -1,3 +1,4 @@
+import { regulatoryCalendarDate } from './regulatory-start';
 import { normalizeRegulatoryProvince, provinceName } from './regulatory-profile-form';
 
 /**
@@ -36,7 +37,7 @@ export type RenewalChecklist = {
 };
 
 export type RenewalReminder = RenewalSubject & {
-  /** Whole days left; 0 or less means it has expired. */
+  /** Calendar days to the last valid date for branch credentials; suppliers use whole days to expiry. */
   daysLeft: number;
   /** The reminder window it sits in: 90, 60, 30, 7, or 0 once expired. */
   stage: RenewalReminderStage;
@@ -111,8 +112,8 @@ function wholeDaysLeft(validTo: Date, at: Date): number {
   return Math.ceil((validTo.getTime() - at.getTime()) / DAY_MS);
 }
 
-function stageFor(daysLeft: number): RenewalReminderStage | null {
-  if (daysLeft <= 0) return 0;
+function stageFor(daysLeft: number, expired: boolean): RenewalReminderStage | null {
+  if (expired) return 0;
   let stage: RenewalReminderStage | null = null;
   for (const days of RENEWAL_REMINDER_DAYS) if (daysLeft <= days) stage = days;
   return stage;
@@ -124,27 +125,33 @@ function stageFor(daysLeft: number): RenewalReminderStage | null {
  */
 export function licenceRenewalReminders(
   subjects: readonly RenewalSubject[],
-  at: Date
+  at: Date,
+  timeZone?: string | null
 ): RenewalReminder[] {
   const reminders: RenewalReminder[] = [];
+  const today = regulatoryCalendarDate(at, timeZone);
   for (const subject of subjects) {
-    const daysLeft = wholeDaysLeft(subject.validTo, at);
-    const stage = stageFor(daysLeft);
+    const supplier = subject.kind === 'SUPPLIER_LICENCE';
+    const daysLeft = supplier
+      ? wholeDaysLeft(subject.validTo, at)
+      : Math.floor((subject.validTo.getTime() - today.getTime()) / DAY_MS);
+    const stage = stageFor(daysLeft, supplier ? daysLeft <= 0 : daysLeft < 0);
     if (stage === null) continue;
     reminders.push({ ...subject, daysLeft, stage, checklist: renewalChecklist(subject) });
   }
-  return reminders.sort((a, b) => a.validTo.getTime() - b.validTo.getTime());
+  return reminders.sort((a, b) => a.stage - b.stage || a.validTo.getTime() - b.validTo.getTime());
 }
 
-function dueText(daysLeft: number): string {
-  if (daysLeft <= 0) return 'has expired';
+function dueText({ daysLeft, stage }: RenewalReminder): string {
+  if (stage === 0) return 'has expired';
+  if (daysLeft === 0) return 'is valid through today';
   return daysLeft === 1 ? 'expires in 1 day' : `expires in ${daysLeft} days`;
 }
 
 /** One in-app line per reminder (dashboard banner and owner digest). */
 export function renderRenewalReminderLine(reminder: RenewalReminder): string {
   const fee = reminder.checklist.fee ? ` Fee: ${reminder.checklist.fee}.` : '';
-  return `Renewal: ${KIND_LABEL[reminder.kind]} (${reminder.holder}, ${reminder.reference}) ${dueText(reminder.daysLeft)}.${fee}`;
+  return `Renewal: ${KIND_LABEL[reminder.kind]} (${reminder.holder}, ${reminder.reference}) ${dueText(reminder)}.${fee}`;
 }
 
 /**
@@ -155,7 +162,7 @@ export function renderRenewalWhatsApp(reminders: readonly RenewalReminder[]): st
   if (reminders.length === 0) return null;
   return [
     'Licence renewal reminder',
-    ...reminders.map((reminder) => `${KIND_LABEL[reminder.kind]} ${dueText(reminder.daysLeft)}.`),
+    ...reminders.map((reminder) => `${KIND_LABEL[reminder.kind]} ${dueText(reminder)}.`),
     'Open DevFathom for the renewal checklist.',
   ].join('\n');
 }

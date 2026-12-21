@@ -1,11 +1,13 @@
 import { lateOfflineCash } from './late-offline-cash';
 import 'server-only';
 
+import { mayReachAllBranchesWhere } from '@/lib/pharmacy/branch-admission';
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { actorManagesBranchDrawers } from './counter-capability';
 import { countOpenCardTerminalAttempts } from './card-terminal/open-attempts';
+import { countOpenProviderRefundAttempts } from './provider-refund-open';
 import {
   cashShiftNeedsApproval,
   computeCashShiftFigures,
@@ -375,7 +377,7 @@ async function branchApprovers(
       organizationId: scope.organizationId,
       status: 'ACTIVE',
       OR: [
-        { role: 'ADMIN' },
+        mayReachAllBranchesWhere(scope.organizationId),
         {
           pharmacyBranchAssignments: {
             some: { organizationId: scope.organizationId, branchId: scope.branchId, active: true },
@@ -614,7 +616,13 @@ async function verifyOtherApproverPin(
       const credential = await db.restaurantOperatorCredential.findFirst({
         where: approverPinWhere(organizationId, approverId),
         orderBy: { id: 'asc' },
-        select: { credentialHash: true, failedAttempts: true, lockedUntil: true },
+        select: {
+          deviceId: true,
+          approvalPinMustChange: true,
+          credentialHash: true,
+          failedAttempts: true,
+          lockedUntil: true,
+        },
       });
       if (!credential) return refuse('NOT_ELIGIBLE');
       const now = new Date();
@@ -626,6 +634,8 @@ async function verifyOtherApproverPin(
         organizationId,
         approverUserId: approverId,
         credentialHash: credential.credentialHash,
+        approvalPinMustChange: credential.approvalPinMustChange,
+        deviceBound: credential.deviceId != null,
         secret: pin,
         action: 'pharmacy.shiftVarianceApproval',
         requestedById: scope.actorId,
@@ -727,6 +737,20 @@ export async function closePharmacyCashShift(
   // A terminal payment still open may already have charged the customer; the shift would miss it.
   if ((await countOpenCardTerminalAttempts(db, scope, shift.businessDate)) > 0)
     throw new PharmacySettlementError('CARD_TERMINAL_PAYMENT_OPEN');
+  // DEV-1073: a refund to the payment company not yet settled is booked into this counter's open
+  // shift, so the shift cannot close until it is settled.
+  const drawer = await db.pharmacyDrawerSession.findFirst({
+    where: { id: shift.drawerSessionId, organizationId: scope.organizationId },
+    select: { deviceId: true },
+  });
+  if (
+    drawer &&
+    (await countOpenProviderRefundAttempts(db, scope, {
+      businessDate: shift.businessDate,
+      deviceId: drawer.deviceId,
+    })) > 0
+  )
+    throw new PharmacySettlementError('PROVIDER_REFUND_OPEN');
   const policy = await readPharmacyCashShiftPolicy(db, scope);
   const figures = await readShiftFigures(db, scope, shift);
   const varianceMinor = input.countedCashMinor - figures.cash.expectedMinor;

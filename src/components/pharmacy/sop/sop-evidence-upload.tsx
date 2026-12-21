@@ -218,7 +218,9 @@ export function SopEvidenceUpload({
       <div>
         <p className="text-sm font-medium text-text-strong">
           {purpose === 'photo' ? 'Photo' : 'Signature'}
-          {evidenceCount > 0 ? ' · added' : required ? ' · required' : ' · optional'}
+          {evidenceCount > 0 ? ' · added' : required ? ' · required' : ''}
+          {!required && purpose === 'signature' ? ' · Optional' : null}
+          {!required && purpose === 'photo' && evidenceCount === 0 ? ' · optional' : null}
         </p>
         <p className="mt-1 text-xs text-text-muted">
           {purpose === 'photo'

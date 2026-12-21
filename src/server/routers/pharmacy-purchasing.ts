@@ -1,9 +1,10 @@
+import { currentPasswordInput } from '@/lib/password-reauthentication';
+import { requireOwnPinPassword } from '@/lib/pharmacy/own-pin';
 import {
-  currentPasswordInput,
-  requirePasswordReauthentication,
-} from '@/lib/password-reauthentication';
-import { ownPinProblem } from '@/lib/pharmacy/own-pin-policy';
-import { findDuplicateSupplierInvoice } from '@/lib/pharmacy/supplier-invoice-duplicate';
+  assertSupplierInvoiceUnfiled,
+  DuplicateSupplierInvoiceError,
+  isSupplierInvoiceUniqueViolation,
+} from '@/lib/pharmacy/supplier-invoice-duplicate';
 import { Prisma } from '@/generated/prisma/client';
 import {
   SOLO_OWNER_POLICY,
@@ -14,6 +15,7 @@ import {
   verifyPurchaseApprover,
 } from '@/lib/pharmacy/purchase-approval';
 import { TRPCError } from '@trpc/server';
+import { absentWhenOutOfScope, recordNotFound } from '@/server/record-refusal';
 import {
   ControlledRestorationDenied,
   isSolePharmacist,
@@ -46,6 +48,10 @@ import {
   CentralPurchasingError,
   createCentralPurchaseOrder,
 } from '@/lib/pharmacy/central-purchasing';
+import {
+  draftCentralTransfer,
+  suggestCentralTransfer,
+} from '@/lib/pharmacy/central-transfer-planning';
 import {
   listGoodsReceipts,
   listPurchaseOrders,
@@ -93,6 +99,7 @@ import {
   resolveReceiptBatchIdentity,
   resolveReceiptRetailPrice,
 } from '@/lib/pharmacy/product-class';
+import { assertUntrackedLineAllowed } from '@/lib/pharmacy/untracked-receipt';
 import { assertProcurement } from '../pharmacy-procurement-access';
 import {
   assertDirectPurchaseAuthorized,
@@ -165,6 +172,26 @@ import {
 
 const bps = z.number().int().min(0).max(10_000);
 const branchId = z.string().trim().min(1).max(128);
+const coverDays = z.number().finite().nonnegative().max(3650);
+const centralTransferInput = z
+  .object({
+    fromBranchId: branchId,
+    toBranchId: branchId,
+    medicineId: z.string().trim().min(1).max(200),
+    destinationStockLocationId: z.string().trim().min(1).max(200),
+    windowDays: z.number().int().min(1).max(90),
+    policy: z
+      .object({
+        shortageCoverDays: coverDays,
+        targetCoverDays: coverDays,
+        surplusReserveDays: coverDays,
+        minimumShelfLifeDays: coverDays,
+      })
+      .strict()
+      .refine((p) => p.targetCoverDays >= p.shortageCoverDays),
+  })
+  .strict();
+
 // DEV-145: hard ceilings checked before any DB work, each sized so the server's own
 // drafting and receiving flows can never exceed it.
 // A requisition, quote (lines of one requisition) or return is a hand-entered document.
@@ -180,6 +207,9 @@ const MAX_RECEIPT_LINES = 20_000;
 const MAX_RECEIPT_ALLOCATIONS = MAX_RECEIPT_LINES * 4;
 
 function domainError(error: unknown): never {
+  if (error instanceof DuplicateSupplierInvoiceError) {
+    throw new TRPCError({ code: 'CONFLICT', message: error.message, cause: error });
+  }
   if (error instanceof ControlledRestorationDenied) {
     throw new TRPCError({ code: 'FORBIDDEN', message: error.message, cause: error });
   }
@@ -222,7 +252,9 @@ function domainError(error: unknown): never {
             ? 'FORBIDDEN'
             : 'BAD_REQUEST',
       message:
-        error.reason === 'REVERSAL_STOCK_MOVED' || error.reason === 'REVERSAL_PACKS_OPENED'
+        error.reason === 'REVERSAL_RECALL_HOLD' ||
+        error.reason === 'REVERSAL_STOCK_MOVED' ||
+        error.reason === 'REVERSAL_PACKS_OPENED'
           ? receiptReversalRefusals[error.reason]
           : error.reason,
       cause: error,
@@ -290,6 +322,8 @@ type ReceiptIdentityInput = {
   gs1Warnings?: readonly Gs1WarningCode[];
   gs1Payload?: string;
   invoiceCorrection?: boolean;
+  /** UR1: an acknowledged untracked line carries no batch and no expiry. */
+  untracked?: boolean;
   acceptedCanonicalUnits: number;
   receivedAt: Date;
 };
@@ -310,6 +344,39 @@ async function resolveReceiptLineIdentity(
   let serialNumber = line.serialNumber ?? null;
   let cartonCount: number | null = null;
   let warnings: Gs1WarningCode[] = [...(line.gs1Warnings ?? [])];
+
+  if (line.untracked) {
+    // UR1: the server already refused a serial or a scan on an untracked line. A plain GTIN is
+    // still checked against the medicine; no batch or expiry is resolved, expired or warned on.
+    if (gtin && gtinCheckDigit(gtin.slice(0, 13)) !== Number(gtin[13])) {
+      throw new PharmacyReceivingError('GS1_INVALID');
+    }
+    if (gtin) {
+      const codes = [gtin, gtin.startsWith('0') ? gtin.slice(1) : null].filter(
+        (code): code is string => Boolean(code)
+      );
+      const barcode = await db.medicineBarcode.findFirst({
+        where: {
+          organizationId,
+          normalizedCode: { in: codes.map((code) => normalizeMedicineText(code)) },
+        },
+        select: { presentation: { select: { medicineId: true } } },
+      });
+      if (!barcode || barcode.presentation.medicineId !== line.medicineId) {
+        throw new PharmacyReceivingError('GTIN_MEDICINE_MISMATCH');
+      }
+    }
+    return {
+      batchNumber: null,
+      printedExpiry: null,
+      expiryPrecision: null,
+      gtin,
+      serialNumber: null,
+      serialKey: null,
+      cartonCount: null,
+      gs1Warnings: warnings.filter((code) => code !== 'NEAR_EXPIRY'),
+    };
+  }
 
   if (line.gs1Payload) {
     const parsed = parseGs1DataMatrix(line.gs1Payload, line.receivedAt);
@@ -445,6 +512,15 @@ async function purchasingRecordScope(ctx: TRPCContext, branch: string | null | u
 }
 
 /**
+ * Branch scope of a record that was just looked up by id. An out-of-branch record is
+ * refused exactly as an absent one is, so the refusal cannot be used to probe ids.
+ */
+const recordScope = (ctx: TRPCContext, branch: string | null | undefined) =>
+  absentWhenOutOfScope(() => purchasingRecordScope(ctx, branch));
+const orderBranches = (...args: Parameters<typeof assertOrderBranches>) =>
+  absentWhenOutOfScope(() => assertOrderBranches(...args));
+
+/**
  * PUR-01: refuse a supplier that may not be ordered from right now. `supplier`
  * is whatever the tenant-scoped client returned, so a row belonging to another
  * tenant arrives here as `null` and is refused on tenancy rather than licensing.
@@ -567,6 +643,20 @@ export const SOLO_OWNER_APPROVAL_POLICY = SOLO_OWNER_POLICY;
 
 const selfVerification = () => new TRPCError({ code: 'FORBIDDEN', message: 'SELF_VERIFICATION' });
 
+// Serialize a retry with the original filing or authorization before comparing state.
+async function lockSupplier(db: ScopedDb, organizationId: string, id: string) {
+  await db.$queryRaw`SELECT id FROM pharmacy_suppliers WHERE "organizationId"=${organizationId} AND id=${id} FOR NO KEY UPDATE`;
+  const supplier = await db.pharmacySupplier.findFirst({ where: { organizationId, id } });
+  if (!supplier)
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Supplier is outside this workspace.' });
+  return supplier;
+}
+
+// Use the same branch lock as advice drafts. It also protects the first settings insert.
+async function lockAdviceBranch(db: ScopedDb, scope: ReceivingScope) {
+  await db.$queryRaw`SELECT id FROM pharmacy_branches WHERE "organizationId"=${scope.organizationId} AND id=${scope.branchId} FOR NO KEY UPDATE`;
+}
+
 const purchasingRouter = router({
   /** Pharmacy-only tenants can establish their own approval PIN without restaurant modules. */
   provisionMyPurchasePin: purchasing
@@ -593,17 +683,12 @@ const purchasingRouter = router({
           code: 'FORBIDDEN',
           message: 'A support session cannot set or reset a PIN.',
         });
-      const person = await ctx.db.user.findFirst({
-        where: { id: userId, organizationId },
-        select: { phone: true },
-      });
-      const problem = ownPinProblem(input.pin, input.pin, { phone: person?.phone });
-      if (problem) throw new TRPCError({ code: 'BAD_REQUEST', message: problem });
-      await requirePasswordReauthentication(ctx.db, {
+      await requireOwnPinPassword(ctx.db, {
         organizationId,
         userId,
-        password: input.currentPassword,
-        purpose: 'pharmacy-pin',
+        currentPassword: input.currentPassword,
+        pin: input.pin,
+        confirmPin: input.pin,
       });
       return ctx.db.$transaction(async (tx) => {
         // Serialize initial profile/credential creation for this person.
@@ -647,6 +732,7 @@ const purchasingRouter = router({
           const credential = await issueOperatorCredential(txDb(tx), {
             staffProfileId: profile.id,
             type: 'PIN',
+            memberSelectedApprovalPin: true,
             secret: input.pin,
           });
           return { id: credential.id, staffProfileId: profile.id };
@@ -703,20 +789,36 @@ const purchasingRouter = router({
         })
     )
     .mutation(async ({ ctx, input }) => {
-      if (!(await ctx.db.pharmacySupplier.findFirst({ where: { id: input.supplierId } })))
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'Supplier is outside this workspace.' });
-      const { verified, ...licence } = input;
-      // PUR-01 (#979, PR J): whoever files a licence cannot also verify it. A
-      // colleague verifies it with `verifySupplierLicence`; only the solo owner,
-      // who has no colleague, may file it already verified.
-      if (verified && !(await isSoloOwner(ctx))) throw selfVerification();
-      return ctx.db.pharmacySupplierLicence.create({
-        data: {
+      const { organizationId, actorId } = procurementActor(ctx);
+      return ctx.db.$transaction(async (tx) => {
+        const db = txDb(tx);
+        await lockSupplier(db, organizationId, input.supplierId);
+        const { verified, ...licence } = input;
+        // PUR-01 (#979, PR J): whoever files a licence cannot also verify it. A
+        // colleague verifies it with `verifySupplierLicence`; only the solo owner,
+        // who has no colleague, may file it already verified.
+        if (verified && !(await isSoloOwner(ctx, db))) throw selfVerification();
+        // An identical, current filing by this person already represents the evidence.
+        // A correction, different filer or different verification is a separate filing.
+        const filing = {
           ...licence,
-          recordedByUserId: ctx.session.user.id,
-          verifiedAt: verified ? new Date() : null,
-          verifiedByUserId: verified ? ctx.session.user.id : null,
-        },
+          recordedByUserId: actorId,
+          evidenceUri: licence.evidenceUri ?? null,
+          supersedesId: licence.supersedesId ?? null,
+          verifiedByUserId: verified ? actorId : null,
+        };
+        const prior = await db.pharmacySupplierLicence.findFirst({
+          where: {
+            organizationId,
+            ...filing,
+            verifiedAt: verified ? { not: null } : null,
+            supersededBy: { none: {} },
+          },
+        });
+        if (prior) return prior;
+        return db.pharmacySupplierLicence.create({
+          data: { ...filing, verifiedAt: verified ? new Date() : null },
+        });
       });
     }),
 
@@ -781,11 +883,15 @@ const purchasingRouter = router({
     .meta(PROCUREMENT_AND_APPROVAL)
     .input(z.object({ supplierId: z.string().min(1).max(200), authorized: z.boolean() }).strict())
     .mutation(async ({ ctx, input }) => {
-      if (!(await ctx.db.pharmacySupplier.findFirst({ where: { id: input.supplierId } })))
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'Supplier is outside this workspace.' });
-      return ctx.db.pharmacySupplier.update({
-        where: { id: input.supplierId },
-        data: { authorized: input.authorized },
+      const { organizationId } = procurementActor(ctx);
+      return ctx.db.$transaction(async (tx) => {
+        const db = txDb(tx);
+        const supplier = await lockSupplier(db, organizationId, input.supplierId);
+        if (supplier.authorized === input.authorized) return supplier;
+        return db.pharmacySupplier.update({
+          where: { id: input.supplierId },
+          data: { authorized: input.authorized },
+        });
       });
     }),
 
@@ -858,7 +964,7 @@ const purchasingRouter = router({
         });
         if (!requisition) throw new PharmacyPurchasingError('NOT_FOUND');
         annotateAuditBranch(ctx, requisition.branchId);
-        await purchasingRecordScope(ctx, requisition.branchId);
+        await recordScope(ctx, requisition.branchId);
         assertRequisitionTransition(requisition.status, 'SUBMITTED');
         return await ctx.db.pharmacyRequisition.update({
           where: { id: requisition.id },
@@ -920,9 +1026,9 @@ const purchasingRouter = router({
           where: { id: input.requisitionId },
           include: { lines: true },
         });
-        if (!requisition) throw new PharmacyPurchasingError('CROSS_TENANT_REFERENCE');
+        if (!requisition) throw new PharmacyPurchasingError('NOT_FOUND');
         annotateAuditBranch(ctx, requisition.branchId);
-        await purchasingRecordScope(ctx, requisition.branchId);
+        await recordScope(ctx, requisition.branchId);
         const ownLines = new Set(requisition.lines.map((line) => line.id));
         for (const line of input.lines) {
           if (!ownLines.has(line.requisitionLineId))
@@ -955,7 +1061,7 @@ const purchasingRouter = router({
           include: { requisition: { select: { branchId: true } } },
         });
         if (!requisitionLine) throw new PharmacyPurchasingError('NOT_FOUND');
-        await purchasingRecordScope(ctx, requisitionLine.requisition?.branchId);
+        await recordScope(ctx, requisitionLine.requisition?.branchId);
         const quoteLines = await ctx.db.pharmacyQuoteLine.findMany({
           where: { requisitionLineId: requisitionLine.id },
           include: { quote: { include: { supplier: { include: { licences: true } } } } },
@@ -978,7 +1084,11 @@ const purchasingRouter = router({
           supplierId: line.quote.supplierId,
           supplierName: line.quote.supplier.name,
           supplierAuthorized: line.quote.supplier.authorized,
-          supplierLicences: licenceEvidence(line.quote.supplier.licences, superseded),
+          supplierLicences: licenceEvidence(
+            line.quote.supplier.licences,
+            superseded,
+            organization?.timezone ?? null
+          ),
           validUntil: line.quote.validUntil,
           pricePerPackMinor: line.pricePerPackMinor,
           canonicalUnitsPerPack: line.canonicalUnitsPerPack,
@@ -1077,17 +1187,16 @@ const purchasingRouter = router({
         const requisition = input.requisitionId
           ? await ctx.db.pharmacyRequisition.findFirst({ where: { id: input.requisitionId } })
           : null;
-        if (input.requisitionId && !requisition)
-          throw new PharmacyPurchasingError('CROSS_TENANT_REFERENCE');
+        if (input.requisitionId && !requisition) throw new PharmacyPurchasingError('NOT_FOUND');
         const quote = input.quoteId
           ? await ctx.db.pharmacyQuote.findFirst({
               where: { id: input.quoteId, supplierId: input.supplierId },
               include: { requisition: { select: { branchId: true } } },
             })
           : null;
-        if (input.quoteId && !quote) throw new PharmacyPurchasingError('CROSS_TENANT_REFERENCE');
-        if (requisition) await purchasingRecordScope(ctx, requisition.branchId);
-        if (quote) await purchasingRecordScope(ctx, quote.requisition?.branchId);
+        if (input.quoteId && !quote) throw new PharmacyPurchasingError('NOT_FOUND');
+        if (requisition) await recordScope(ctx, requisition.branchId);
+        if (quote) await recordScope(ctx, quote.requisition?.branchId);
         // The order's own branch, its requisition's and its quote's: the caller
         // must be assigned to every one of them.
         await assertOrderBranches(ctx, {
@@ -1263,11 +1372,11 @@ const purchasingRouter = router({
         });
         if (!order) throw new PharmacyPurchasingError('NOT_FOUND');
         annotateAuditBranch(ctx, order.branchId);
-        await assertOrderBranches(ctx, {
+        await orderBranches(ctx, {
           branchId: order.branchId,
           requisitionBranchId: order.requisition?.branchId ?? null,
         });
-        await purchasingRecordScope(ctx, order.branchId);
+        await recordScope(ctx, order.branchId);
         assertPurchaseOrderTransition(order.status, 'SUBMITTED');
         return await ctx.db.pharmacyPurchaseOrder.update({
           where: { id: order.id },
@@ -1309,7 +1418,7 @@ const purchasingRouter = router({
           annotateAuditBranch(ctx, order.branchId);
           // #683 rule, implemented here: the approver must be assigned to the
           // order's branch (and its requisition's), not merely hold the capability.
-          await assertOrderBranches(
+          await orderBranches(
             ctx,
             {
               branchId: order.branchId,
@@ -1318,7 +1427,7 @@ const purchasingRouter = router({
             txDb(tx)
           );
 
-          await purchasingRecordScope(ctx, order.branchId);
+          await recordScope(ctx, order.branchId);
 
           const toStatus = input.decision === 'APPROVED' ? 'APPROVED' : 'DRAFT';
           assertPurchaseOrderTransition(order.status, toStatus);
@@ -1445,11 +1554,11 @@ const purchasingRouter = router({
         });
         if (!order) throw new PharmacyPurchasingError('NOT_FOUND');
         annotateAuditBranch(ctx, order.branchId);
-        await assertOrderBranches(ctx, {
+        await orderBranches(ctx, {
           branchId: order.branchId,
           requisitionBranchId: order.requisition?.branchId ?? null,
         });
-        await purchasingRecordScope(ctx, order.branchId);
+        await recordScope(ctx, order.branchId);
         assertPurchaseOrderTransition(order.status, 'SENT');
         // PUR-01 again: the supplier must still be orderable at the moment it is sent.
         // One transaction (DEV-753): the owner policy is share-locked for the send, and
@@ -1491,11 +1600,11 @@ const purchasingRouter = router({
         });
         if (!order) throw new PharmacyPurchasingError('NOT_FOUND');
         annotateAuditBranch(ctx, order.branchId);
-        await assertOrderBranches(ctx, {
+        await orderBranches(ctx, {
           branchId: order.branchId,
           requisitionBranchId: order.requisition?.branchId ?? null,
         });
-        await purchasingRecordScope(ctx, order.branchId);
+        await recordScope(ctx, order.branchId);
         const costed = landedCost({
           lines: order.lines.map((line) => ({
             orderedPacks: line.orderedPacks,
@@ -1583,7 +1692,21 @@ const purchasingRouter = router({
                   batchNumber: z.string().trim().min(1).max(120).optional(),
                   printedExpiry: z.date().optional(),
                   expiryPrecision: z.enum(['DAY', 'MONTH']),
+                  /**
+                   * UR1: an explicit choice to receive below box level with no batch and no
+                   * expiry. The server decides eligibility from the pack hierarchy; the
+                   * disclaimer must be acknowledged. Never inferred from a blank batch.
+                   */
+                  untracked: z.object({ acknowledged: z.boolean() }).strict().optional(),
                   printedMrpMinor: z.number().int().positive().optional(),
+                  confirmedPackMrp: z
+                    .object({
+                      scannedMinor: z.number().int().positive(),
+                      currentMinor: z.number().int().nonnegative().nullable(),
+                      confirmedMinor: z.number().int().positive(),
+                    })
+                    .strict()
+                    .optional(),
                   canonicalUnitsPerPack: z.number().int().positive(),
                   receivedPacks: z.number().int().nonnegative(),
                   bonusPacks: z.number().int().nonnegative().default(0),
@@ -1648,15 +1771,14 @@ const purchasingRouter = router({
           const db = txDb(tx);
           // DEV-679: one supplier bill, one receipt. Checked before any PIN is
           // spent, and case-insensitively, so a re-typed or photo-read invoice
-          // number cannot file the same bill twice.
-          const duplicate = await findDuplicateSupplierInvoice(db, {
+          // number cannot file the same bill twice. P31a: the check holds a
+          // lock on the bill's number until this transaction ends, so a second
+          // receipt drafted at the same moment waits and is then refused.
+          await assertSupplierInvoiceUnfiled(db, {
             organizationId: scope.organizationId,
             supplierId: input.supplierId,
             supplierInvoiceRef: input.supplierInvoiceRef,
           });
-          if (duplicate) {
-            throw new TRPCError({ code: 'CONFLICT', message: 'DUPLICATE_SUPPLIER_INVOICE' });
-          }
           let costedOrder: { id: string; freightMinor: number; otherChargesMinor: number } | null =
             null;
           if (input.purchaseOrderId) {
@@ -1670,13 +1792,12 @@ const purchasingRouter = router({
               where: { id: input.purchaseOrderId, organizationId: scope.organizationId },
               select: { branchId: true, requisitionId: true },
             });
-            if (target) {
-              await assertOrderBranches(
-                ctx,
-                { branchId: target.branchId, requisitionId: target.requisitionId },
-                db
-              );
-            }
+            if (!target) throw recordNotFound();
+            await orderBranches(
+              ctx,
+              { branchId: target.branchId, requisitionId: target.requisitionId },
+              db
+            );
             // Lock the referenced order before validating any mutable data so
             // cancellation cannot commit while the receipt is being checked.
             const order = await lockReceivablePurchaseOrder(db, scope, {
@@ -1763,7 +1884,28 @@ const purchasingRouter = router({
             // #718: a medicine keeps PUR-02 exactly (typed printed batch, expiry and DRAP MRP). A
             // non-drug item may arrive without a batch or expiry and is priced at the shop-set
             // retail price, so the counter never has to ask for a batch.
-            if (!isNonDrugRetail(item.productFamily)) {
+            if (line.untracked) {
+              if (!line.untracked.acknowledged) {
+                throw new PharmacyReceivingError('UNTRACKED_ACKNOWLEDGEMENT_REQUIRED');
+              }
+              // UR1: eligibility at draft; posting checks it again. A tracked line below is
+              // untouched, so a blank batch is never read as an untracked request.
+              await assertUntrackedLineAllowed(
+                db,
+                scope.organizationId,
+                {
+                  medicineId: line.medicineId,
+                  packLevelId: line.packLevelId,
+                  batchNumber: line.batchNumber,
+                  printedExpiry: line.printedExpiry,
+                  serialNumber: line.serialNumber,
+                  gs1Payload: line.gs1Payload,
+                  acknowledgedById: scope.actorId,
+                  acknowledgedAt: new Date(),
+                },
+                new Date()
+              );
+            } else if (!isNonDrugRetail(item.productFamily)) {
               const typed = resolveReceiptBatchIdentity({
                 productFamily: item.productFamily,
                 batchNumber: line.batchNumber,
@@ -1821,6 +1963,7 @@ const purchasingRouter = router({
                 parentPackLevelId: true,
                 effectiveFrom: true,
                 effectiveTo: true,
+                versionGroupId: true,
               },
             });
             const selected = levels.find((level) => level.id === pack.id);
@@ -1867,6 +2010,7 @@ const purchasingRouter = router({
               gs1Warnings: line.gs1Warnings,
               gs1Payload: line.gs1Payload,
               invoiceCorrection: line.invoiceCorrection,
+              untracked: Boolean(line.untracked),
               acceptedCanonicalUnits: quantities.acceptedCanonicalUnits,
               receivedAt: input.receivedAt,
             });
@@ -1919,6 +2063,9 @@ const purchasingRouter = router({
               batchNumber: identity.batchNumber,
               printedExpiry: identity.printedExpiry,
               expiryPrecision: identity.expiryPrecision,
+              untracked: Boolean(line.untracked),
+              untrackedAcknowledgedById: line.untracked ? scope.actorId : null,
+              untrackedAcknowledgedAt: line.untracked ? new Date() : null,
               printedMrpMinor,
               canonicalUnitsPerPack: line.canonicalUnitsPerPack,
               receivedPacks: line.receivedPacks,
@@ -2020,9 +2167,43 @@ const purchasingRouter = router({
               }
             );
           }
+          for (const [index, line] of input.lines.entries()) {
+            const evidence = line.confirmedPackMrp;
+            const saved = receipt.lines[index];
+            if (
+              !line.purchaseOrderLineId ||
+              !evidence ||
+              saved?.printedMrpMinor !== evidence.confirmedMinor
+            )
+              continue;
+            const choice =
+              evidence.confirmedMinor === evidence.scannedMinor
+                ? 'SCANNED'
+                : evidence.confirmedMinor === evidence.currentMinor
+                  ? 'CURRENT'
+                  : 'MANUAL';
+            await db.auditLog.create({
+              data: {
+                organizationId: scope.organizationId,
+                actorId: scope.actorId,
+                actorType: 'USER',
+                source: 'TRPC',
+                category: 'pharmacy.receiving',
+                operation: 'OTHER',
+                action: 'pack_label.mrp_confirmed',
+                targetType: 'PharmacyGoodsReceiptLine',
+                targetId: saved.id,
+                metadata: { ...evidence, choice, branchId: scope.branchId, receiptId: receipt.id },
+              },
+            });
+          }
           return receipt;
         });
       } catch (error) {
+        // P31a: the case-insensitive key refused a bill another writer filed past the check.
+        if (isSupplierInvoiceUniqueViolation(error)) {
+          domainError(new DuplicateSupplierInvoiceError(input.supplierInvoiceRef.trim(), null));
+        }
         domainError(error);
       }
     }),
@@ -2082,7 +2263,7 @@ const purchasingRouter = router({
       // The links from receipt to order and from order to requisition do not
       // change once the receipt exists.
       if (receipt?.purchaseOrder) {
-        await assertOrderBranches(ctx, {
+        await orderBranches(ctx, {
           branchId: receipt.purchaseOrder.branchId,
           requisitionBranchId: receipt.purchaseOrder.requisition?.branchId ?? null,
         });
@@ -2640,7 +2821,20 @@ const purchasingRouter = router({
       ctx,
       workspace.branches.map((branch) => branch.id)
     );
-    return { ...workspace, reachableBranchIds };
+    const reachable = new Set(reachableBranchIds);
+    return {
+      ...workspace,
+      reachableBranchIds,
+      branches: workspace.branches.filter(({ id }) => reachable.has(id)),
+      stockLocations: workspace.stockLocations.filter(({ branchId }) => reachable.has(branchId)),
+      procurementApprovers: workspace.procurementApprovers.map((person) => ({
+        ...person,
+        branchIds: person.branchIds.filter((id) => reachable.has(id)),
+        ...(person.soloBranchIds && {
+          soloBranchIds: person.soloBranchIds.filter((id) => reachable.has(id)),
+        }),
+      })),
+    };
   }),
 
   /** PUR-01 — suppliers with licence evidence and the current trade decision. */
@@ -2704,13 +2898,10 @@ const purchasingRouter = router({
         select: { branchId: true, requisition: { select: { branchId: true } } },
       });
       if (!order) {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'Order is outside your pharmacy scope.',
-        });
+        throw recordNotFound();
       }
-      await purchasingRecordScope(ctx, order.branchId);
-      await assertOrderBranches(ctx, {
+      await recordScope(ctx, order.branchId);
+      await orderBranches(ctx, {
         branchId: order.branchId,
         requisitionBranchId: order.requisition?.branchId ?? null,
       });
@@ -2783,16 +2974,27 @@ const purchasingRouter = router({
   /** SAFE-05: audited, advisory pack authentication at the goods-in bench. */
   authenticatePack: purchasing
     .meta(PROCUREMENT)
-    .input(z.object({ branchId, payload: z.string().max(512) }).strict())
+    .input(
+      z
+        .object({
+          branchId,
+          payload: z.string().max(512),
+          requestId: z.uuid().length(36).optional(),
+        })
+        .strict()
+    )
     .mutation(async ({ ctx, input }) => {
       const scope = await receivingScope(ctx, input.branchId);
       ctx.audit.detail = { category: 'PHARMACY_SAFETY', action: 'receiving_pack_scan' };
-      return authenticatePharmacyPack(ctx.db, {
-        ...scope,
-        actorId: ctx.session.user.id,
-        source: 'RECEIVING',
-        payload: input.payload,
-      });
+      const scan = (db: ScopedDb) =>
+        authenticatePharmacyPack(db, {
+          ...scope,
+          actorId: ctx.session.user.id,
+          source: 'RECEIVING',
+          payload: input.payload,
+          requestId: input.requestId,
+        });
+      return input.requestId ? ctx.db.$transaction((tx) => scan(txDb(tx))) : scan(ctx.db);
     }),
 
   /** PUR-06 — supplier credits recorded at this branch and what they cover. */
@@ -2845,6 +3047,37 @@ const purchasingRouter = router({
           },
           input.branchId
         );
+      } catch (error) {
+        domainError(error);
+      }
+    }),
+
+  /** #746 — forecast cover from completed sales and net stock at both premises. */
+  suggestCentralTransfer: purchasing
+    .meta(PROCUREMENT)
+    .input(centralTransferInput)
+    .query(async ({ ctx, input }) => {
+      try {
+        const scope = await assertProcurementBranch(ctx, input.fromBranchId);
+        await assertProcurementBranch(ctx, input.toBranchId);
+        return await suggestCentralTransfer(ctx.db, scope, input);
+      } catch (error) {
+        domainError(error);
+      }
+    }),
+
+  draftCentralTransfer: purchasing
+    .meta(PROCUREMENT)
+    .input(centralTransferInput.extend({ fingerprint: z.string().regex(/^[0-9a-f]{64}$/) }))
+    .mutation(async ({ ctx, input }) => {
+      try {
+        return await ctx.db.$transaction(async (tx) => {
+          const db = txDb(tx);
+          const scope = await assertProcurementBranch(ctx, input.fromBranchId, db);
+          await assertProcurementBranch(ctx, input.toBranchId, db);
+          annotateAuditBranch(ctx, input.fromBranchId);
+          return draftCentralTransfer(db, scope, input);
+        });
       } catch (error) {
         domainError(error);
       }
@@ -2937,7 +3170,9 @@ const purchasingRouter = router({
             where: { id: input.goodsReceiptId, organizationId },
             select: { branchId: true },
           });
-          if (source) await assertProcurementBranch(ctx, source.branchId, db);
+          if (source) {
+            await absentWhenOutOfScope(() => assertProcurementBranch(ctx, source.branchId, db));
+          }
           const destinations = new Set(input.allocations.map((a) => a.destinationBranchId));
           for (const destination of destinations) {
             await assertProcurementBranch(ctx, destination, db);
@@ -2990,20 +3225,32 @@ const purchasingRouter = router({
     .input(z.object({ branchId, settings: lostDemandTriggerConfigSchema }).strict())
     .mutation(async ({ ctx, input }) => {
       const scope = await receivingScope(ctx, input.branchId);
-      return ctx.db.pharmacyLostDemandTriggerSetting.upsert({
-        where: {
-          organizationId_branchId: {
+      return ctx.db.$transaction(async (tx) => {
+        const db = txDb(tx);
+        await lockAdviceBranch(db, scope);
+        const prior = await db.pharmacyLostDemandTriggerSetting.findFirst({
+          where: {
             organizationId: scope.organizationId,
             branchId: scope.branchId,
+            ...input.settings,
           },
-        },
-        create: {
-          organizationId: scope.organizationId,
-          branchId: scope.branchId,
-          ...input.settings,
-          updatedByUserId: ctx.session.user.id,
-        },
-        update: { ...input.settings, updatedByUserId: ctx.session.user.id },
+        });
+        if (prior) return prior;
+        return db.pharmacyLostDemandTriggerSetting.upsert({
+          where: {
+            organizationId_branchId: {
+              organizationId: scope.organizationId,
+              branchId: scope.branchId,
+            },
+          },
+          create: {
+            organizationId: scope.organizationId,
+            branchId: scope.branchId,
+            ...input.settings,
+            updatedByUserId: ctx.session.user.id,
+          },
+          update: { ...input.settings, updatedByUserId: ctx.session.user.id },
+        });
       });
     }),
 
@@ -3015,15 +3262,31 @@ const purchasingRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const scope = await receivingScope(ctx, input.branchId);
-      return ctx.db.pharmacyLostDemandAdviceDecision.create({
-        data: {
+      return ctx.db.$transaction(async (tx) => {
+        const db = txDb(tx);
+        await lockAdviceBranch(db, scope);
+        const card = {
           organizationId: scope.organizationId,
           branchId: scope.branchId,
           demandKey: input.demandKey,
-          decision: 'IGNORED',
-          reason: input.reason || null,
-          actorUserId: ctx.session.user.id,
-        },
+        };
+        const reason = input.reason || null;
+        const prior = await db.pharmacyLostDemandAdviceDecision.findFirst({
+          where: card,
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        });
+        if (
+          prior?.decision === 'IGNORED' &&
+          prior.actorUserId === scope.actorId &&
+          prior.reason === reason
+        ) {
+          // A newer lost request can make this same card actionable again.
+          const { advice } = await readLostDemandAdvice(db, scope);
+          if (!advice.some((row) => row.demandKey === input.demandKey)) return prior;
+        }
+        return db.pharmacyLostDemandAdviceDecision.create({
+          data: { ...card, decision: 'IGNORED', reason, actorUserId: scope.actorId },
+        });
       });
     }),
 

@@ -122,7 +122,7 @@ it('separates pack prices from other catalogue edits and excludes own and out-of
   ]);
   const rows = await readDashboardApprovals(ctx, ['admitted'], 'admitted');
   expect(rows.map((r) => [r.label, r.value])).toEqual([
-    ['Catalogue edits', 1],
+    ['Catalog edits', 1],
     ['Price-change proposals', 1],
   ]);
   expect(rows.every((r) => r.href.includes('branch=admitted'))).toBe(true);
@@ -137,7 +137,7 @@ it('counts imported catalogue edits only where their existing inventory review g
     }))
   );
   const read = async (ids: string[]) =>
-    (await readDashboardApprovals(ctx, ids)).find((r) => r.label === 'Catalogue edits')?.value;
+    (await readDashboardApprovals(ctx, ids)).find((r) => r.label === 'Catalog edits')?.value;
   expect(await read(['admitted', 'elsewhere'])).toBe(2);
   expect(await read(['elsewhere'])).toBe(0);
 });

@@ -4,9 +4,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { withTenantDb } from '@/lib/tenancy/scoped-db';
 import { GET as listClients } from './clients/route';
 import { GET as getClient } from './clients/[id]/route';
+import { POST as createInvoice } from './invoices/route';
 import { GET as getInvoice } from './invoices/[id]/route';
 import { GET as getProject } from './projects/[id]/route';
 import type { ApiContext } from '@/lib/api-auth';
+
+vi.mock('@/server/activity', () => ({ logActivity: vi.fn() }));
 
 // Inject an authenticated context while keeping the production scope and entitlement checks.
 const { current } = vi.hoisted(() => ({ current: {} as ApiContext }));
@@ -33,8 +36,18 @@ function fixture(scopes: string[], enabledModules: string[], userRole = 'ADMIN')
   const project = { findUnique: vi.fn().mockResolvedValue({ id: 'fixture' }) };
   const invoice = { findUnique: vi.fn().mockResolvedValue({ id: 'fixture' }) };
   const projectMember = { findUnique: vi.fn().mockResolvedValue({ role: 'MEMBER' }) };
-  const db = { client, project, invoice, projectMember };
+  const organization = {
+    findUnique: vi.fn().mockResolvedValue({
+      legalName: 'Northwind LLC',
+      displayName: 'Northwind',
+      invoiceAddress: '42 Market Street',
+      taxId: 'TIN-123',
+      notes: 'Private workspace notes',
+    }),
+  };
+  const db = { client, project, invoice, projectMember, organization };
   Object.assign(current, {
+    organizationId: 'agency-1',
     userId: 'member',
     userRole,
     scopes,
@@ -129,12 +142,56 @@ describe('API related-record projections', () => {
     'invoice client projection for $scopes with Clients enabled=$clients',
     async ({ scopes, clients, full }) => {
       const db = fixture(scopes, clients ? ['finance', 'clients'] : ['finance']);
-      expect((await getInvoice(request, params)).status).toBe(200);
+      const response = await getInvoice(request, params);
+      expect(response.status).toBe(200);
+      expect(db.invoice.findUnique.mock.calls[0][0].where).toEqual({
+        id: 'fixture',
+        organizationId: 'agency-1',
+      });
+      expect(db.organization.findUnique).toHaveBeenCalledWith({
+        where: { id: 'agency-1', vertical: 'AGENCY' },
+        select: { legalName: true, displayName: true, invoiceAddress: true, taxId: true },
+      });
+      expect((await response.json()).data.issuer).toEqual({
+        name: 'Northwind LLC',
+        address: '42 Market Street',
+        taxId: 'TIN-123',
+      });
       expect(db.invoice.findUnique.mock.calls[0][0].include.client).toEqual(
         full ? { include: { contacts: true } } : summary
       );
     }
   );
+
+  it('uses the display name for a blank legal name and returns null for blank issuer fields', async () => {
+    const db = fixture(['finance:read'], ['finance']);
+    db.organization.findUnique.mockResolvedValueOnce({
+      legalName: ' ',
+      displayName: 'Northwind',
+      invoiceAddress: ' ',
+      taxId: null,
+    });
+    const response = await getInvoice(request, params);
+    expect((await response.json()).data.issuer).toEqual({
+      name: 'Northwind',
+      address: null,
+      taxId: null,
+    });
+  });
+
+  it('does not expose an issuer outside an agency', async () => {
+    const db = fixture(['finance:read'], ['finance']);
+    db.organization.findUnique.mockResolvedValueOnce(null);
+    const response = await getInvoice(request, params);
+    expect((await response.json()).data.issuer).toBeNull();
+  });
+
+  it('does not read the issuer for an invoice outside the workspace', async () => {
+    const db = fixture(['finance:read'], ['finance']);
+    db.invoice.findUnique.mockResolvedValueOnce(null);
+    expect((await getInvoice(request, params)).status).toBe(404);
+    expect(db.organization.findUnique).not.toHaveBeenCalled();
+  });
 });
 
 const runtimeUrl = process.env.RUNTIME_DATABASE_URL;
@@ -177,6 +234,71 @@ it.runIf(runtimeUrl && runtimeUrl === process.env.DATABASE_URL)(
       expect((await list())[0]._count).toEqual({ projects: 1 });
 
       await db.project.delete({ where: { id: project.id } });
+      await db.client.delete({ where: { id: client.id } });
+      await db.organization.delete({ where: { id: organizationId } });
+    });
+  }
+);
+
+it.runIf(runtimeUrl && runtimeUrl === process.env.DATABASE_URL)(
+  'creates and reads an adjusted invoice only in the issuing agency (PostgreSQL)',
+  async () => {
+    const organizationId = `invoice_test_${randomUUID()}`;
+    await withTenantDb(organizationId, async (db) => {
+      await db.organization.create({
+        data: {
+          id: organizationId,
+          slug: organizationId,
+          legalName: 'Northwind LLC',
+          displayName: 'Northwind',
+          invoiceAddress: '42 Market Street',
+          taxId: 'TIN-123',
+        },
+      });
+      const client = await db.client.create({ data: { name: 'Fixture client' } });
+      Object.assign(current, {
+        db,
+        organizationId,
+        userRole: 'ADMIN',
+        scopes: ['finance:write'],
+        entitlements: { enabledModules: ['finance'] },
+      });
+      const create = () =>
+        createInvoice(
+          new Request('https://example.test/api/v1/invoices', {
+            method: 'POST',
+            body: JSON.stringify({
+              clientId: client.id,
+              items: [{ description: 'Work', quantity: 3, rate: 0.335 }],
+              discount: 0.505,
+              tax: 0.125,
+              currency: 'PKR',
+              dueDate: '2026-11-30T00:00:00.000Z',
+            }),
+          })
+        );
+      const response = await create();
+      expect(response.status).toBe(201);
+      const { id } = (await response.json()).data;
+      const args = { params: Promise.resolve({ id }) };
+      const detail = await getInvoice(request, args);
+      expect((await detail.json()).data).toMatchObject({
+        organizationId,
+        client: { id: client.id, name: 'Fixture client' },
+        subtotal: '1.01',
+        discount: '0.51',
+        tax: '0.13',
+        total: '0.63',
+        currency: 'PKR',
+        issuer: { name: 'Northwind LLC', address: '42 Market Street', taxId: 'TIN-123' },
+      });
+
+      // Keep the row visible to the DB so the token predicates are tested independently of RLS.
+      current.organizationId = `other_${randomUUID()}`;
+      expect((await getInvoice(request, args)).status).toBe(404);
+      expect((await create()).status).toBe(400);
+      expect(await db.invoice.count()).toBe(1);
+      await db.invoice.delete({ where: { id } });
       await db.client.delete({ where: { id: client.id } });
       await db.organization.delete({ where: { id: organizationId } });
     });
