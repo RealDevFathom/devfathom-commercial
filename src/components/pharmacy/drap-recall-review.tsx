@@ -23,10 +23,6 @@ const MATCH_LABEL = {
   NO_MATCH: { label: 'No catalog match', tone: 'neutral' },
 } as const;
 
-function matchingSkipped(item: QueueItem) {
-  return item.matchStatus === 'NO_MATCH' && !item.alert.registrationNumber.trim();
-}
-
 const day = (value: Date | string | null, timeZone: string) => {
   if (!value) return '—';
   const date = new Date(value);
@@ -37,6 +33,21 @@ function medicineLabel(medicine: { productName: string; brandName: string | null
   return medicine.brandName
     ? `${medicine.brandName} (${medicine.productName})`
     : medicine.productName;
+}
+
+function manualReviewGuidance(item: QueueItem) {
+  if (item.matchStatus !== 'NO_MATCH') return null;
+  if (!item.alert.registrationNumber.trim())
+    return {
+      label: 'Matching skipped',
+      reason: 'This alert has no DRAP registration number, so automatic matching was skipped.',
+    };
+  if (item.medicine)
+    return {
+      label: 'No matching batch',
+      reason: `The registration number matched ${medicineLabel(item.medicine)} when this alert was drafted, but no batch records matched the alert.`,
+    };
+  return null;
 }
 
 function AlertEvidence({ item }: { item: QueueItem }) {
@@ -105,13 +116,12 @@ function AlertEvidence({ item }: { item: QueueItem }) {
   );
 }
 
-function MatchSummary({ item }: { item: QueueItem }) {
-  if (matchingSkipped(item))
+function MatchSummary({ item, reason }: { item: QueueItem; reason?: string }) {
+  if (reason)
     return (
       <p className="text-sm text-text-muted">
-        This alert has no DRAP registration number, so automatic matching was skipped. Check the
-        product and batch manually against the DRAP notice and your stock. If you find affected
-        stock, issue a manual recall from Inventory.
+        {reason} Check the product and batch manually against the DRAP notice and your stock. If you
+        find affected stock, issue a manual recall from Inventory.
       </p>
     );
   if (item.matchStatus === 'MATCHED' && item.medicine) {
@@ -181,6 +191,7 @@ function PendingAlert({
   const [mode, setMode] = useState<'idle' | 'confirm' | 'dismiss'>('idle');
   const [text, setText] = useState('');
   const match = MATCH_LABEL[item.matchStatus];
+  const guidance = manualReviewGuidance(item);
   const inputId = `drap-${item.id}-${mode}`;
   return (
     <li className="space-y-4 py-5 first:pt-0 last:pb-0">
@@ -189,11 +200,11 @@ function PendingAlert({
         <StatusPill
           status={item.matchStatus}
           tone={match.tone}
-          label={matchingSkipped(item) ? 'Matching skipped' : match.label}
+          label={guidance?.label ?? match.label}
         />
       </div>
       <AlertEvidence item={item} />
-      <MatchSummary item={item} />
+      <MatchSummary item={item} reason={guidance?.reason} />
       <UntrackedStockNotice rows={item.untrackedStock} />
       {mode === 'idle' ? (
         <div className="flex flex-wrap gap-2">

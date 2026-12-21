@@ -203,6 +203,37 @@ describe('DRAP recall review screen', () => {
     expect(screen.queryByRole('button', { name: /quarantine/i })).not.toBeInTheDocument();
   });
 
+  it.each([
+    { batchNumbers: ['SYN-17', 'SYN-23'], evidence: 'SYN-17, SYN-23' },
+    { batchNumbers: [], evidence: 'None named' },
+  ])('shows the known medicine when no batch matches ($evidence)', ({ batchNumbers, evidence }) => {
+    const base = handlers();
+    const item = {
+      ...unmatched,
+      alert: { ...alert, batchNumbers },
+      medicine: matched.medicine,
+    };
+    render(<DrapRecallReviewView {...base} data={{ pending: [item], decided: [] }} />);
+
+    expect(screen.getByText('060235')).toBeVisible();
+    expect(screen.getByText(evidence)).toBeVisible();
+    expect(screen.getByText('No matching batch')).toBeVisible();
+    expect(
+      screen.getByText(/registration number matched Carapamin \(Dopamine 200mg\)/i)
+    ).toHaveTextContent(/when this alert was drafted, but no batch records matched/i);
+    expect(screen.getByText(/check the product and batch manually/i)).toBeVisible();
+    expect(screen.getByText(/manual recall from Inventory/i)).toBeVisible();
+    expect(
+      screen.queryByText(/no catalog|matching skipped|add its registration|out of stock/i)
+    ).toBeNull();
+    expect(screen.queryByRole('button', { name: /quarantine/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss alert' }));
+    expect(screen.getByRole('button', { name: 'Dismiss alert' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(base.onConfirm).not.toHaveBeenCalled();
+    expect(base.onDismiss).not.toHaveBeenCalled();
+  });
+
   it('offers no confirm for an unmatched alert and requires a dismissal reason', async () => {
     const base = handlers();
     render(<DrapRecallReviewView {...base} data={{ pending: [unmatched], decided: [] }} />);
