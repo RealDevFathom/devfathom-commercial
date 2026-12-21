@@ -31,7 +31,12 @@ describe.runIf(process.env.RUN_POSTGRES_RECOVERY === '1')('local PostgreSQL reco
   const tenants = ['fixture_a', 'fixture_b'];
   const images = new Map<string, Buffer>();
 
-  function run(command: string, args: string[], options: NodeJS.ProcessEnv = {}, input?: string) {
+  function run(
+    command: string,
+    args: string[],
+    options: Record<string, string> = {},
+    input?: string
+  ) {
     return execFileSync(command, args, {
       env: { ...env, ...options },
       input,
@@ -64,6 +69,7 @@ describe.runIf(process.env.RUN_POSTGRES_RECOVERY === '1')('local PostgreSQL reco
   beforeAll(async () => {
     root = mkdtempSync(join(tmpdir(), 'pg-recovery-'));
     env = {
+      NODE_ENV: 'test',
       PATH: `${root}:${process.env.PATH}`,
       HOME: root,
       TMPDIR: root,
