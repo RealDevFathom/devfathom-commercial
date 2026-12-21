@@ -2,7 +2,7 @@
 
 Plain-language meanings of words used in the [agency guide](agency-guide.md), including terms shared across DevFathom.
 
-> **Status: IMPLEMENTED (repository scope).** Checked against code at `6e425380`, the base of PR #58; see the guide's [repository evidence](agency-guide.md#repository-evidence). Availability depends on enabled modules and effective permissions. Items marked **TODO(confirm)** still need checking.
+> **Status: IMPLEMENTED (repository scope).** Checked against code at `6e425380` (see the guide's [repository evidence](agency-guide.md#repository-evidence)). Availability depends on enabled modules and effective permissions. Items marked **TODO(confirm)** still need checking.
 
 | Word | What it means |
 |---|---|

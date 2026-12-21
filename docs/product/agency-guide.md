@@ -1,7 +1,7 @@
 # DevFathom for agencies: a plain-language guide
 
 > **Who this is for:** agency owners, managers and staff.
-> **Status: IMPLEMENTED (repository scope).** Source-checked against code at `6e425380`, the base of PR #58; see [repository evidence](#repository-evidence). This is not a deployment or plan-availability claim. Anything marked **TODO(confirm)** still needs checking in the running app.
+> **Status: IMPLEMENTED (repository scope).** Source-checked against code at `6e425380` (see [repository evidence](#repository-evidence)). This is not a deployment or plan-availability claim. Anything marked **TODO(confirm)** still needs checking in the running app.
 > **TODO(confirm):** language. This guide is in English only. Do we also need Urdu or Roman Urdu? (Open question 6 in the docs survey.)
 
 Words in *italics* are explained in the [agency glossary](agency-glossary.md).
@@ -148,7 +148,7 @@ The table describes baseline access when the relevant modules are enabled. Custo
 
 **Support access.** DevFathom staff use separate platform accounts. An authorized support operator must give a reason before opening a *support session*. During the session, the operator can act as an administrator in your organization. Access lasts at most 60 minutes.
 
-Administrators who are active or on leave receive an in-app notification with the operator’s name, reason and expiry time. The notification informs them that access has started. It does not ask them to approve access. The platform audit log records the start, launch and end of the session.
+Administrators who are active or on leave receive an in-app notification with the operator’s name, reason and expiry time. The notification informs them that access has started. It does not ask them to approve access. The platform audit log records when a session starts, when it is launched and when it is explicitly ended or revoked.
 
 ---
 
