@@ -29,12 +29,18 @@ export function publicRequestUrl(request: Request): URL {
 
 /** A loopback, private-network or single-label host: an address only a proxy in front reaches. */
 function isInternalHost(host: string): boolean {
-  const name = host.replace(/:\d+$/, '').replace(/^\[(.*)\]$/, '$1').toLowerCase();
+  const name = host
+    .replace(/:\d+$/, '')
+    .replace(/^\[(.*)\]$/, '$1')
+    .toLowerCase();
   if (!name) return false;
-  if (name === 'localhost' || name === '::1' || !name.includes('.') && !name.includes(':'))
+  if (name === 'localhost' || name === '::1' || (!name.includes('.') && !name.includes(':')))
     return true;
   const octets = name.split('.').map(Number);
-  if (octets.length === 4 && octets.every((octet) => Number.isInteger(octet) && octet >= 0 && octet <= 255)) {
+  if (
+    octets.length === 4 &&
+    octets.every((octet) => Number.isInteger(octet) && octet >= 0 && octet <= 255)
+  ) {
     const [a, b] = octets as [number, number, number, number];
     return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
   }

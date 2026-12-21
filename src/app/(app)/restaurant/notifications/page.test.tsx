@@ -335,8 +335,6 @@ describe('RestaurantNotificationsPage tenancy resolution', () => {
     );
     expect(screen.getByRole('link', { name: 'Newest dead letters' })).toBeDefined();
     expect(screen.queryByText('No webhook deliveries have been queued.')).toBeNull();
-    expect(
-      screen.getByText('No recent deliveries outside the dead letters above.')
-    ).toBeDefined();
+    expect(screen.getByText('No recent deliveries outside the dead letters above.')).toBeDefined();
   });
 });

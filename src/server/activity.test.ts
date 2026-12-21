@@ -98,11 +98,7 @@ describe('logActivity', () => {
       await expect(scope.flush()).resolves.toBeUndefined();
     });
 
-    expect(consoleError).toHaveBeenCalledWith(
-      '[activity] failed to log',
-      'project_created',
-      error
-    );
+    expect(consoleError).toHaveBeenCalledWith('[activity] failed to log', 'project_created', error);
   });
 
   it('waits for every activity insert without scheduling an outbox drain', async () => {
