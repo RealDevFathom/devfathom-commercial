@@ -16,9 +16,10 @@ type Listing = Pick<
   readonly [Key in 'unitsPerPack' | 'unitPriceMinor' | 'availablePacks']: Pack[Key] | null;
 };
 
+// Keep the authenticated read scope with the result, even across a shop change.
 type Catalogue =
   | { state: 'loading' | 'error' }
-  | { state: 'ready'; items: readonly Listing[]; currency: string | null };
+  | { state: 'ready'; organizationId: string; items: readonly Listing[]; currency: string | null };
 
 type StorefrontProps = {
   shop: Pick<PharmacyShop, 'organizationId' | 'enabled'> | null;
@@ -29,7 +30,12 @@ type StorefrontProps = {
 // Only for results from the authenticated branch catalogue. Host resolution and
 // authorization must happen before a future caller reads any catalogue data.
 export function Storefront({ shop, organizationId, catalogue }: StorefrontProps) {
-  if (!organizationId || shop?.enabled !== true || shop.organizationId !== organizationId) {
+  if (
+    !organizationId ||
+    shop?.enabled !== true ||
+    shop.organizationId !== organizationId ||
+    (catalogue.state === 'ready' && catalogue.organizationId !== organizationId)
+  ) {
     return (
       <SectionCard>
         <p role="status">This shop is unavailable.</p>

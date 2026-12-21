@@ -1,3 +1,4 @@
+import { render, screen } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
@@ -14,10 +15,34 @@ const item = {
   availablePacks: 3,
   unitPriceMinor: 123456,
 };
-const catalogue = { state: 'ready', items: [item], currency: 'PKR' } as const;
+const catalogue = {
+  state: 'ready',
+  organizationId: shop.organizationId,
+  items: [item],
+  currency: 'PKR',
+} as const;
 const props = { shop, organizationId: shop.organizationId, catalogue };
 
 describe('Storefront direct entry', () => {
+  it('clears a stale catalogue and referral when switching shops or disabling access', () => {
+    const view = render(<Storefront {...props} />);
+    expect(screen.getByText(item.productName)).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Open My pharmacy' })).toBeVisible();
+
+    const other = { organizationId: 'fixture-b', enabled: true };
+    view.rerender(<Storefront {...props} shop={other} organizationId={other.organizationId} />);
+    expect(screen.queryByText(item.productName)).toBeNull();
+    expect(screen.queryByText('PKR 1,234.56')).toBeNull();
+    expect(screen.queryByRole('link')).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent('This shop is unavailable.');
+
+    // The domain preview in #2945 stops at HTTPS pending with public access off.
+    view.rerender(<Storefront {...props} shop={{ ...shop, enabled: false }} />);
+    expect(screen.getByRole('status')).toHaveTextContent('This shop is unavailable.');
+    expect(screen.queryByRole('link')).toBeNull();
+    expect(screen.queryByText(item.productName)).toBeNull();
+  });
+
   it.each([null, { ...shop, enabled: false }, { ...shop, organizationId: 'fixture-b' }])(
     'withholds even a preloaded catalogue and portal link for %j',
     (identity) => {
