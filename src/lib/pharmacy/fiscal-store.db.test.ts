@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import type { Prisma } from '@/generated/prisma/client';
 import { assertRlsEnforcingRole } from '@/lib/testing/rls-role-guard';
 
 import { SandboxIntegrator } from './fiscal';
@@ -362,6 +363,63 @@ describe.skipIf(!url)('fiscal store on migrated PostgreSQL', { timeout: 30_000 }
         { ...retry, fromStatus: 'QUEUED', toStatus: 'SUBMITTING', detail: null },
         { ...retry, fromStatus: 'SUBMITTING', toStatus: 'ACCEPTED', detail: null },
       ]);
+    });
+  });
+
+  it.each([
+    ['missed update', 'Fiscal settlement was not recorded.'],
+    ['event failure', 'Synthetic event write failed'],
+  ])('rolls back a sandbox acceptance on a local %s', async (failure, message) => {
+    const scope = await seed('SANDBOX', 1);
+    const id = await enqueue(invoice(scope, 'SYN-local-ack'));
+    const submit = vi.spyOn(SandboxIntegrator.prototype, 'submit');
+
+    await expect(
+      scoped.withTenantDb(scope.organizationId, (db) => {
+        // Keep the real tenant transaction and interrupt only the acceptance write.
+        const interrupted = new Proxy(db, {
+          get(target, key, receiver) {
+            if (key === '$transaction') {
+              return (work: (tx: typeof db) => Promise<boolean>) =>
+                target.$transaction(() => work(receiver));
+            }
+            if (key === '$executeRaw') {
+              return async (sql: Prisma.Sql) => {
+                if (sql.values.includes('ACCEPTED')) {
+                  if (failure === 'missed update' && sql.sql.includes('UPDATE')) return 0;
+                  if (failure === 'event failure' && sql.sql.includes('INSERT')) {
+                    throw new Error(message);
+                  }
+                }
+                return target.$executeRaw(sql);
+              };
+            }
+            return Reflect.get(target, key, receiver);
+          },
+        });
+        return processNextFiscalDocument(interrupted, { ...scope, now });
+      })
+    ).rejects.toThrow(message);
+
+    expect(submit).toHaveBeenCalledOnce();
+    expect(await readDocument(scope.organizationId, id)).toMatchObject({
+      status: 'QUEUED',
+      attempts: 0,
+      nextAttemptAt: now,
+      externalReference: null,
+      acceptedAt: null,
+      lastError: null,
+    });
+    const events = await scoped.withTenantDb(scope.organizationId, (db) =>
+      db.pharmacyFiscalDocumentEvent.findMany({ where: { documentId: id } })
+    );
+    expect(events).toMatchObject([{ fromStatus: null, toStatus: 'QUEUED', attempt: 0 }]);
+
+    await expect(processQueue(scope)).resolves.toBe('PROCESSED');
+    expect(await readDocument(scope.organizationId, id)).toMatchObject({
+      status: 'ACCEPTED',
+      attempts: 1,
+      externalReference: 'SANDBOX-SYN-local-ack',
     });
   });
 
