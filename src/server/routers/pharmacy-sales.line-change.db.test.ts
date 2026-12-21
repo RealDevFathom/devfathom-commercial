@@ -653,6 +653,66 @@ describeIfDatabase('DEV-1049 counter pack opening', () => {
       ]);
     }
   );
+  it('uses loose stock across shelves within FEFO and restores each shelf on removal', async () => {
+    const item = await stockedItem(
+      'Two shelves',
+      [
+        { expiresAt: '2031-01-01', units: 10, mrp: 2000 },
+        { expiresAt: '2032-01-01', units: 40, mrp: 2400 },
+      ],
+      { openedUnits: 0 }
+    );
+    const inventoryLotId = item.lots[1]!;
+    const scope = { organizationId: ids.org, branchId: ids.branch, actorId: ids.manager };
+    const [first, second] = await withTenantDb(ids.org, async (db) => {
+      const shelf = await db.pharmacyStockLocation.create({
+        data: { branchId: ids.branch, code: `OPEN-${suffix}`, name: 'Open stock', kind: 'STORE' },
+      });
+      await ledger.transferStock(db, scope, {
+        inventoryLotId,
+        fromStockLocationId: locationId,
+        toStockLocationId: shelf.id,
+        units: 20,
+        at: new Date(),
+        idempotencyKeyPrefix: key(),
+      });
+      const ordered = [locationId, shelf.id].sort((a, b) => a.localeCompare(b));
+      await ledger.breakPack(db, scope, {
+        inventoryLotId,
+        stockLocationId: ordered[1]!,
+        requiredLooseUnits: 10,
+        at: new Date(),
+        idempotencyKey: key(),
+      });
+      return ordered;
+    });
+    const { saleId, lineIds } = await bill(ids.cashier, [(id) => loose(item, id, 25)]);
+    expect((await cartOf(saleId)).lines[0]!.lineTotalMinor).toBe(5600);
+    const movements = await withTenantDb(ids.org, (db) =>
+      db.pharmacyStockMovement.findMany({ where: { inventoryLotId, counterSaleId: saleId } })
+    );
+    expect(movements).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'BREAK_PACK',
+          stockLocationId: first,
+          actorId: ids.cashier,
+          sealedPackDelta: -1,
+        }),
+        expect.objectContaining({ kind: 'SALE', stockLocationId: first, looseUnitDelta: -5 }),
+        expect.objectContaining({ kind: 'SALE', stockLocationId: second, looseUnitDelta: -10 }),
+      ])
+    );
+    expect(movements).toHaveLength(3);
+    await act(ids.cashier, (api) => api.removeLine(remove({ saleId, saleLineId: lineIds[0]! })));
+    const restored = await withTenantDb(ids.org, (db) =>
+      db.pharmacyStockBalance.findMany({ where: { inventoryLotId, disposition: 'AVAILABLE' } })
+    );
+    expect(restored).toHaveLength(2);
+    for (const shelf of restored)
+      expect(shelf).toMatchObject({ sealedPacks: 1, looseUnits: 10, onHandUnits: 20 });
+    expect(await balance(item)).toMatchObject({ sealedPacks: 0, looseUnits: 10, onHandUnits: 10 });
+  });
   it('opens for strips and a prepayment void leaves all opened units loose', async () => {
     const item = await stock(30);
     const { saleId } = await bill(ids.cashier, [(id) => strip(item, id, 2)]);

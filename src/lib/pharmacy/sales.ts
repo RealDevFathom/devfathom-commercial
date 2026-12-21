@@ -908,7 +908,8 @@ async function addSaleLineWithAllocation(
           id: input.saleId,
           unit: input.saleUnit,
           unitsPerSaleUnit: input.canonicalUnitsPerSaleUnit,
-          // Offline replay carries the signed sale time and must keep its original lot.
+          // Offline replay carries the signed sale time and must keep its original lot and shelf.
+          offlineReplay: saleUnitAt !== undefined,
           allowPackRebalance:
             saleUnitAt === undefined &&
             input.saleUnit === 'PACK' &&

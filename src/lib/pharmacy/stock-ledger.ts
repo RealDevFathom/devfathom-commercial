@@ -38,6 +38,7 @@ import {
 import type {
   Allocation,
   AllocationCandidate,
+  AllocationScope,
   BatchState,
   BlockReason,
   StockDisposition,
@@ -622,6 +623,7 @@ export type AllocateForSaleInput = {
     unit: 'UNIT' | 'STRIP' | 'PACK';
     unitsPerSaleUnit: number;
     allowPackRebalance?: boolean;
+    offlineReplay?: boolean;
   };
   medicineId: string;
   /** A shelf scan constrains the result; it never grants a FEFO override. */
@@ -961,7 +963,8 @@ export async function allocateForSale(
   )
     throw new PharmacyInventoryError('LABEL_LOT_MISMATCH');
 
-  const allocations =
+  let allocations: readonly Allocation[] = plan.allocations;
+  if (
     input.counterSale?.allowPackRebalance &&
     input.counterSale.unit === 'PACK' &&
     input.packLevelId &&
@@ -969,13 +972,20 @@ export async function allocateForSale(
     !input.expectedInventoryLotId &&
     !input.emergency &&
     sized.wholePacks.size === 0
-      ? fitCounterPackAllocation(
-          plan.allocations,
-          input.packLevelId,
-          input.counterSale.unitsPerSaleUnit,
-          (part) => byBucket.get(`${part.inventoryLotId}:${part.stockLocationId}`)
-        )
-      : plan.allocations;
+  ) {
+    allocations = fitCounterPackAllocation(
+      plan.allocations,
+      input.packLevelId,
+      input.counterSale.unitsPerSaleUnit,
+      (part) => byBucket.get(`${part.inventoryLotId}:${part.stockLocationId}`)
+    );
+  } else if (
+    input.counterSale &&
+    !input.counterSale.offlineReplay &&
+    input.counterSale.unit !== 'PACK'
+  ) {
+    allocations = prioritizeOpenUnits(plan.allocations, rows, allocationScope, sized.wholePacks);
+  }
 
   let overrideId: string | null = null;
   if (plan.override) {
@@ -1009,6 +1019,66 @@ export async function allocateForSale(
       sized.wholePacks
     ),
   };
+}
+
+function canOpenAtCounter(row: CandidateRow, wholePacks: ReadonlySet<string>) {
+  return (
+    countableDosageForm(row.packDosageForm) &&
+    !row.wholePackOnly &&
+    !wholePacks.has(row.inventoryLotId) &&
+    row.unitsPerPack > 1
+  );
+}
+
+/**
+ * FEFO exhausts every lot except the last. Within that lot, use the open
+ * units across all safe shelves before opening another pack. Keep one debit
+ * per location so the allocation and its reversal point to the same balance.
+ */
+function prioritizeOpenUnits(
+  allocations: readonly Allocation[],
+  rows: readonly CandidateRow[],
+  scope: AllocationScope,
+  wholePacks: ReadonlySet<string>
+): readonly Allocation[] {
+  const lot = allocations.at(-1)?.inventoryLotId;
+  if (!lot) return allocations;
+  const shelves = rows
+    .filter((row) => row.inventoryLotId === lot && blockReasonFor(toCandidate(row), scope) === null)
+    .sort((a, b) => a.stockLocationId.localeCompare(b.stockLocationId));
+  if (shelves.length < 2 || !canOpenAtCounter(shelves[0]!, wholePacks)) return allocations;
+
+  const start = allocations.findIndex((part) => part.inventoryLotId === lot);
+  let remaining = allocations.slice(start).reduce((sum, part) => sum + part.units, 0);
+  const take = (capacity: number) => {
+    const units = Math.min(remaining, capacity);
+    remaining -= units;
+    return units;
+  };
+  const parts = shelves.map((row) => {
+    const available = Number(row.availableUnits);
+    const loose = Math.min(row.looseUnits, available);
+    return { stockLocationId: row.stockLocationId, units: take(loose), sealed: available - loose };
+  });
+
+  // Holds can leave only part of a sealed pack available. Exhaust full
+  // packs first, then the largest free remainders, to open the fewest packs.
+  const size = shelves[0]!.unitsPerPack;
+  for (const part of parts) part.units += take(Math.floor(part.sealed / size) * size);
+  if (remaining) {
+    for (const part of [...parts].sort((a, b) => (b.sealed % size) - (a.sealed % size)))
+      part.units += take(part.sealed % size);
+  }
+  return [
+    ...allocations.slice(0, start),
+    ...parts
+      .filter((part) => part.units > 0)
+      .map(({ stockLocationId, units }) => ({
+        inventoryLotId: lot,
+        stockLocationId,
+        units,
+      })),
+  ];
 }
 
 /** The sale line an allocation input describes, for `saleLineLotFits`. */
@@ -1262,14 +1332,7 @@ async function postSaleMovements(
     }
     let availableLoose = row.looseUnits;
     let availableSealed = row.sealedPacks;
-    if (
-      sale &&
-      sale.unit !== 'PACK' &&
-      countableDosageForm(row.packDosageForm) &&
-      !row.wholePackOnly &&
-      !wholePacks.has(allocation.inventoryLotId) &&
-      row.unitsPerPack > 1
-    ) {
+    if (sale && sale.unit !== 'PACK' && canOpenAtCounter(row, wholePacks)) {
       const plan = planBreakPack({ ...row, requiredLooseUnits: allocation.units });
       for (let pack = 0; pack < plan.packsToBreak; pack++) {
         await postPackOpening(db, scope, {
