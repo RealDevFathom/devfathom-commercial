@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 21 December 2026, 19:55 PKT — Main’s 24-PR integration batch landed
+
+Main reports 24 PRs merged in its completed integration turn `01a298f7-9b22-72ec-b20b-01d79c2cad63`; GitHub confirms these 18 further merges since 19:45 PKT: #2983, #2943, #2944, #2982, #2979, #2956, #2939, #2950, #2949, #2948, #2985, #2967, #2968, #2960, #2962, #2963, #2964, #2961. Earlier merges in the same batch were already reported separately. [Tested develop tip](https://github.com/RealDevFathom/devfathom-commercial/commit/86c12aeebac0143db4caf2a00a9791117267cab3). Main reports successful production build with temporary 12 GB heap, 1,015 focused tests, 9,025 TypeScript files, 402 migrations, 339 routes and three health checks. Do not treat this as the default Docker or deployment gate: Dockerfile remains at 8 GB, production runtime package includes 2,468 test files, and the full test suite and Docker image build remain outstanding. No deployment or issue closures. GitHub shows 45 issues and 56 PRs open. Finance #1755 existing owner remains in progress with no new push verified. Other ownership holds remain.
+
 ## 21 December 2026, 19:45 PKT — Four coverage and formatting merges
 
 GitHub confirms four additional merges to develop: #2941 Khata reconnect coverage, #2940 branch province-move coverage, #2953 pharmacist reinvite fixture stability and #2965 loyalty/reporting test formatting. No issue closures. New non-draft [#2985](https://github.com/RealDevFathom/devfathom-commercial/pull/2985) at `4060726dedb8d97be4ac6ec058ad502978cf4851` includes the exact Urdu Khata test fixture in the Docker context. The PR reports 78 Khata tests and a narrow Docker context proof; the full combined production build is not verified. Finance #1755 and Main still running; no new #1755 push verified. 45 issues and 74 PRs open.
