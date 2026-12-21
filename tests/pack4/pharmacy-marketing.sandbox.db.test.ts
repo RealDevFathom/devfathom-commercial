@@ -132,7 +132,7 @@ async function campaign() {
   const dispatch = (requestKey = 'first', retry = false) =>
     api.sandbox({ ...input, requestKey, retry });
   const events = () => db.pharmacyCampaignDeliveryEvent.findMany({ where: { organizationId } });
-  return { api, input, dispatch, withdraw, events, db, organizationId, create };
+  return { api, input, dispatch, withdraw, events, db, organizationId, userId, create };
 }
 
 // Interpose only after the reservation is durable. Reading sandboxOutcome is
@@ -168,6 +168,80 @@ async function afterReservation(change: () => Promise<unknown>) {
 suite('sandbox delivery after a committed marketing reservation', () => {
   setupDatabase();
   afterEach(() => vi.restoreAllMocks());
+
+  it('distinguishes the committed retry from concurrent requests in the audit log', async () => {
+    const { api, input, dispatch, db, organizationId, userId } = await campaign();
+    await api.capture(input);
+    // The shared D11 fixture normally stubs request audits. Persist them too so
+    // two successful requests cannot be mistaken for two delivered attempts.
+    const audit = await import('@/server/audit');
+    const actual = await vi.importActual<typeof audit>('@/server/audit');
+    const recorder = vi.mocked(audit.recordTrpcAudit);
+    recorder.mockImplementation(actual.recordTrpcAudit);
+    try {
+      await api.sandbox({ ...input, requestKey: 'first', outcome: 'REJECTED' });
+      await Promise.all([dispatch('retry-key', true), dispatch('retry-key', true)]);
+      await actual.flushAuditWritesForTest();
+    } finally {
+      recorder.mockReset();
+    }
+
+    const requests = await db.auditLog.findMany({
+      where: { organizationId, action: 'pharmacy_marketing' },
+    });
+    expect(requests).toHaveLength(3);
+    for (const row of requests)
+      expect(row).toMatchObject({ actorId: userId, outcome: 'SUCCESS', input: '[skipped]' });
+
+    const attempts = await db.pharmacyCampaignDispatchAttempt.findMany({
+      where: { organizationId },
+      orderBy: { attemptNumber: 'asc' },
+      include: { events: true },
+    });
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1].events.map((e) => e.state).sort()).toEqual([
+      'DELIVERED',
+      'PROVIDER_ACCEPTED',
+    ]);
+    const records = await db.auditLog.findMany({
+      where: { organizationId, targetType: 'PharmacyCampaignDispatchAttempt' },
+      select: {
+        actorId: true,
+        action: true,
+        targetId: true,
+        metadata: true,
+        result: true,
+        input: true,
+      },
+    });
+    expect(records).toHaveLength(2);
+    for (const attempt of attempts) {
+      expect(records).toContainEqual({
+        actorId: userId,
+        action: 'pharmacyMarketing.recordSandboxResult',
+        targetId: attempt.id,
+        metadata: { ...input, attemptNumber: attempt.attemptNumber },
+        result: { state: attempt.attemptNumber === 1 ? 'FAILED' : 'DELIVERED' },
+        input: null,
+      });
+    }
+    expect(await db.pharmacyMessageLog.count()).toBe(0);
+  });
+
+  it('audits suppression at reservation once without copying consent details', async () => {
+    const { api, input, dispatch, db, withdraw } = await campaign();
+    await api.capture(input);
+    await withdraw();
+    const history = await dispatch();
+    await dispatch();
+    expect(history.suppressed).toBe(1);
+    expect(
+      await db.auditLog.findMany({
+        where: { targetId: history.attempts[0].id },
+        select: { result: true, metadata: true },
+      })
+    ).toEqual([{ result: { state: 'SUPPRESSED' }, metadata: { ...input, attemptNumber: 1 } }]);
+  });
 
   it('keeps preview read-only and excludes a subsequent purpose withdrawal from capture and delivery', async () => {
     const { api, input, db, withdraw, dispatch } = await campaign();
@@ -242,6 +316,12 @@ suite('sandbox delivery after a committed marketing reservation', () => {
         await expect(dispatch('retry', true)).rejects.toThrow('Marketing sends are paused');
       else expect(await dispatch('retry', true)).toMatchObject({ suppressed: 1 });
       expect(await events()).toEqual([expect.objectContaining({ state: 'SUPPRESSED', reason })]);
+      expect(
+        await db.auditLog.findMany({
+          where: { targetId: batch.results[0].result.attempts[0].id },
+          select: { result: true },
+        })
+      ).toEqual([{ result: { state: 'SUPPRESSED' } }]);
       expect(read).not.toHaveBeenCalled();
     }
   );

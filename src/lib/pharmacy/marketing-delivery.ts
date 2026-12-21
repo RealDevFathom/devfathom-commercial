@@ -3,6 +3,7 @@ import 'server-only';
 import { createHash } from 'node:crypto';
 import { Prisma, type PharmacyCampaignDeliveryEvent } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { recordAudit } from '@/server/audit';
 import { lockCustomerConsent } from './consent-writer';
 import { whatsappMarketingPause } from './whatsapp/account-quality';
 import {
@@ -122,6 +123,37 @@ export async function dispatchDueSandboxCampaigns(
 const eventKey = (...parts: string[]) =>
   createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 
+// Request audits include replays. Bind each committed result to its one-use
+// attempt instead, without copying request keys, recipients or consent details.
+async function auditSandboxResult(
+  db: ScopedDb,
+  scope: MarketingScope,
+  campaignId: string,
+  attempt: { id: string; attemptNumber: number },
+  state: 'DELIVERED' | 'FAILED' | 'UNKNOWN' | 'SUPPRESSED'
+) {
+  await recordAudit(
+    {
+      organizationId: scope.organizationId,
+      actorId: scope.actorId,
+      source: 'TRPC',
+      category: 'PHARMACY_MARKETING',
+      operation: 'CREATE',
+      action: 'pharmacyMarketing.recordSandboxResult',
+      targetType: 'PharmacyCampaignDispatchAttempt',
+      targetId: attempt.id,
+      metadata: {
+        branchId: scope.branchId,
+        campaignId,
+        attemptNumber: attempt.attemptNumber,
+        ...(scope.supportSessionId && { supportSessionId: scope.supportSessionId }),
+      },
+      result: { state },
+    },
+    db
+  );
+}
+
 /** Must commit before invoking any adapter. Replays never reacquire an execution lease. */
 export async function reserveSandboxAttempt(
   db: ScopedDb,
@@ -176,7 +208,7 @@ export async function reserveSandboxAttempt(
     },
     include: { events: true },
   });
-  if (reason)
+  if (reason) {
     await db.pharmacyCampaignDeliveryEvent.create({
       data: {
         organizationId: scope.organizationId,
@@ -189,6 +221,8 @@ export async function reserveSandboxAttempt(
         occurredAt: now,
       },
     });
+    await auditSandboxResult(db, scope, capture.campaignId, attempt, 'SUPPRESSED');
+  }
   // Captures are append-only. Only their identity carries over to the new transaction.
   return { attempt, execute: !reason, capture };
 }
@@ -356,6 +390,13 @@ export async function dispatchSandboxCampaign(
             occurredAt: now,
           },
         });
+      await auditSandboxResult(
+        db,
+        scope,
+        reservation.capture.campaignId,
+        attempt,
+        outcome.state === 'PROVIDER_ACCEPTED' ? 'DELIVERED' : outcome.state
+      );
     });
   }
   return transaction((db, scope) => campaignDeliveryHistory(db, scope, input.campaignId));
