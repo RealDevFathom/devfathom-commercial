@@ -238,9 +238,7 @@ describe('owner UI copy guard', () => {
   it('renders no raw permission key, table name or data source field as a label', () => {
     const found = analyzedFiles
       .filter(({ file }) => file.endsWith('.tsx'))
-      .flatMap(({ file, rawKeys }) =>
-        rawKeys.map((hit) => `${path.relative(ROOT, file)}:${hit}`)
-      );
+      .flatMap(({ file, rawKeys }) => rawKeys.map((hit) => `${path.relative(ROOT, file)}:${hit}`));
     expect(found).toEqual([]);
   });
 

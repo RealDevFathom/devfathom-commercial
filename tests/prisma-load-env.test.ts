@@ -23,7 +23,10 @@ describe('loadLocalEnv', () => {
   });
 
   it('gives .env.local precedence over .env and keeps .env-only keys', () => {
-    writeFileSync(path.join(dir, '.env'), 'DATABASE_URL=postgresql://env/db\nSEED_PASSWORD=from-env\n');
+    writeFileSync(
+      path.join(dir, '.env'),
+      'DATABASE_URL=postgresql://env/db\nSEED_PASSWORD=from-env\n'
+    );
     writeFileSync(path.join(dir, '.env.local'), 'DATABASE_URL=postgresql://local/db\n');
     const env: Record<string, string | undefined> = {};
     loadLocalEnv(dir, env);

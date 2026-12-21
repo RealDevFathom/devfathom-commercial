@@ -8,10 +8,12 @@ import { describe, expect, it } from 'vitest';
 const repositoryRoot = join(import.meta.dirname, '..');
 
 function listFiles(directory: string, relativeDirectory = ''): string[] {
-  return readdirSync(join(directory, relativeDirectory), { withFileTypes: true }).flatMap((entry) => {
-    const relativePath = join(relativeDirectory, entry.name);
-    return entry.isDirectory() ? listFiles(directory, relativePath) : [relativePath];
-  });
+  return readdirSync(join(directory, relativeDirectory), { withFileTypes: true }).flatMap(
+    (entry) => {
+      const relativePath = join(relativeDirectory, entry.name);
+      return entry.isDirectory() ? listFiles(directory, relativePath) : [relativePath];
+    }
+  );
 }
 
 describe('runtime image source', () => {
@@ -43,24 +45,24 @@ describe('runtime image source', () => {
       writeFileSync(join(source, 'feature', 'mocks', 'clock.ts'), 'test-only');
       writeFileSync(
         join(source, 'app', 'api', 'trpc', 'transaction-boundary.real-http.runner.py'),
-        'test-only',
+        'test-only'
       );
       writeFileSync(join(source, 'feature', '__snapshots__', 'view.test.tsx.snap'), 'test-only');
       writeFileSync(join(source, 'lib', 'testing', 'fixture.ts'), 'test-only');
       writeFileSync(join(source, 'lib', 'test-support', 'departments.ts'), 'test-only');
-      writeFileSync(
-        join(source, 'lib', 'pharmacy', 'repeat-purchasing.fixture.sql'),
-        'test-only',
-      );
+      writeFileSync(join(source, 'lib', 'pharmacy', 'repeat-purchasing.fixture.sql'), 'test-only');
       writeFileSync(
         join(source, 'lib', 'pharmacy', 'migration', 'fixtures', 'stock-export.csv'),
-        'test-only',
+        'test-only'
       );
 
-      execFileSync(join(repositoryRoot, 'scripts', 'prepare-runtime-src.sh'), [source, destination]);
+      execFileSync(join(repositoryRoot, 'scripts', 'prepare-runtime-src.sh'), [
+        source,
+        destination,
+      ]);
 
       expect(readFileSync(join(destination, 'feature.ts'), 'utf8')).toBe(
-        'export const feature = true;',
+        'export const feature = true;'
       );
       expect(() => readFileSync(join(destination, 'feature.test.ts'))).toThrow();
       expect(() => readFileSync(join(destination, 'feature', 'view.test.tsx'))).toThrow();
@@ -69,23 +71,23 @@ describe('runtime image source', () => {
       expect(() => readFileSync(join(destination, 'feature', 'mocks', 'clock.ts'))).toThrow();
       expect(() =>
         readFileSync(
-          join(destination, 'app', 'api', 'trpc', 'transaction-boundary.real-http.runner.py'),
-        ),
+          join(destination, 'app', 'api', 'trpc', 'transaction-boundary.real-http.runner.py')
+        )
       ).toThrow();
       expect(() =>
-        readFileSync(join(destination, 'feature', '__snapshots__', 'view.test.tsx.snap')),
+        readFileSync(join(destination, 'feature', '__snapshots__', 'view.test.tsx.snap'))
       ).toThrow();
       expect(() => readFileSync(join(destination, 'lib', 'testing', 'fixture.ts'))).toThrow();
       expect(() =>
-        readFileSync(join(destination, 'lib', 'test-support', 'departments.ts')),
+        readFileSync(join(destination, 'lib', 'test-support', 'departments.ts'))
       ).toThrow();
       expect(() =>
-        readFileSync(join(destination, 'lib', 'pharmacy', 'repeat-purchasing.fixture.sql')),
+        readFileSync(join(destination, 'lib', 'pharmacy', 'repeat-purchasing.fixture.sql'))
       ).toThrow();
       expect(() =>
         readFileSync(
-          join(destination, 'lib', 'pharmacy', 'migration', 'fixtures', 'stock-export.csv'),
-        ),
+          join(destination, 'lib', 'pharmacy', 'migration', 'fixtures', 'stock-export.csv')
+        )
       ).toThrow();
     } finally {
       rmSync(fixtureRoot, { recursive: true, force: true });
@@ -107,13 +109,11 @@ describe('runtime image source', () => {
       expect(
         artifactFiles.filter((file) =>
           /(^|\/)(?:testing|test-support|__tests__|__snapshots__|fixtures?|mocks?)(\/|\.|$)|\.(?:test|spec)\./i.test(
-            file,
-          ),
-        ),
+            file
+          )
+        )
       ).toEqual([]);
-      expect(artifactFiles).not.toContain(
-        'app/api/trpc/transaction-boundary.real-http.runner.py',
-      );
+      expect(artifactFiles).not.toContain('app/api/trpc/transaction-boundary.real-http.runner.py');
     } finally {
       rmSync(fixtureRoot, { recursive: true, force: true });
     }

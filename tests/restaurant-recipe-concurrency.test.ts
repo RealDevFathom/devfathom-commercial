@@ -44,8 +44,7 @@ function gate(): Gate {
 
 function pausedWriter(db: ScopedDb, ready: Gate, release: Gate): ScopedDb {
   let rawQueries = 0;
-  let proxy: ScopedDb;
-  proxy = new Proxy(db, {
+  const proxy: ScopedDb = new Proxy(db, {
     get(target, property, receiver) {
       if (property === '$transaction') {
         return async (run: (tx: ScopedDb) => Promise<unknown>) => run(proxy);
@@ -69,7 +68,6 @@ function pausedWriter(db: ScopedDb, ready: Gate, release: Gate): ScopedDb {
 }
 
 function pausedActivation(db: ScopedDb, updated: Gate, release: Gate): ScopedDb {
-  let proxy: ScopedDb;
   const versions = new Proxy(db.restaurantRecipeVersion, {
     get(target, property, receiver) {
       if (property !== 'update') return Reflect.get(target, property, receiver);
@@ -83,7 +81,7 @@ function pausedActivation(db: ScopedDb, updated: Gate, release: Gate): ScopedDb 
       };
     },
   });
-  proxy = new Proxy(db, {
+  const proxy: ScopedDb = new Proxy(db, {
     get(target, property, receiver) {
       if (property === '$transaction') {
         return async (run: (tx: ScopedDb) => Promise<unknown>) => run(proxy);
@@ -193,7 +191,10 @@ describeIfDatabase('recipe activation versus edits (real PostgreSQL)', () => {
           substituteIngredientId: alternateIngredientId,
         }),
     },
-    { name: 'substitute remove', write: (db, ids) => removeRecipeLineSubstitute(db, ids.substituteId) },
+    {
+      name: 'substitute remove',
+      write: (db, ids) => removeRecipeLineSubstitute(db, ids.substituteId),
+    },
   ];
 
   for (const testCase of cases) {
