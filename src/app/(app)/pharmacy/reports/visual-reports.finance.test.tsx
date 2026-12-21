@@ -38,6 +38,43 @@ it.each(['Returns', 'Cash and shifts'] as const)(
   }
 );
 
+it.each(['Returns', 'Cash and shifts'] as const)(
+  'compares monthly %s without an anchor',
+  (report) => {
+    const cash = report === 'Cash and shifts';
+    const chart = cash ? 'cashDay' : 'returnsDay';
+    const total = cash ? null : 3456;
+    read.mockClear().mockImplementation(({ previous }) => ({
+      data: {
+        period: previous
+          ? { from: '2026-11-28', to: '2026-11-30' }
+          : { from: '2026-12-01', to: period.to },
+        periodAnchor: '2026-12-03T12:00:00.000Z',
+        financeScope: 'scope-a',
+        financeTotalMinor: previous ? 0 : total,
+        rows: [],
+      },
+    }));
+    render(
+      <VisualReports
+        initialReport={report}
+        branches={[{ id: 'north', name: 'North' }]}
+        initialBranch="north"
+        currency="PKR"
+        today={period.to}
+        access={{ 'Cash and shifts': true }}
+      />
+    );
+    const requests = read.mock.calls.filter(([q, opts]) => q.previous && opts.enabled);
+    expect(requests.length).toBeGreaterThan(0);
+    for (const [input] of requests) {
+      expect(input).toStrictEqual({ chart, preset: 'month', previous: true, branchId: 'north' });
+    }
+    expect(screen.getByText(cash ? 'Comparison unavailable' : 'Up PKR 34.56')).toBeVisible();
+    if (cash) expect(screen.getByText(/No final close/i)).toBeVisible();
+  }
+);
+
 it.each(['scope-b', undefined])(
   'withholds a comparison with a different or unknown assignment (%s)',
   (scope) => {

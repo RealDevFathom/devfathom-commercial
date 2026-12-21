@@ -269,6 +269,42 @@ describe('Finance cash variance and refunds', () => {
     expect(changed.financeScope).not.toEqual(current.financeScope);
   });
 
+  it.each(['cashDay', 'returnsDay'] as const)(
+    'finance cutoff separates different business windows for %s',
+    async (chart) => {
+      const { api, db } = fixture();
+      db.pharmacyBranch.findMany = async () => [
+        { id: 'north', name: 'North', businessDayEndsAtHistory: 5 },
+      ];
+      const today = { chart, preset: 'today' } as const;
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        // Karachi closes at 05:00 local time, midnight UTC.
+        vi.setSystemTime(new Date('2026-12-04T23:59:58Z'));
+        const current = await api.visualChart(today);
+        const fixed = await api.visualChart({ chart, ...filters });
+        vi.setSystemTime(new Date('2026-12-04T23:59:59Z'));
+        const prior = await api.visualChart({ ...today, previous: true });
+        expect(current.period).toEqual({ from: '2026-12-04', to: '2026-12-04' });
+        expect(prior.period).toEqual({ from: '2026-12-03', to: '2026-12-03' });
+        expect(current.financeScope).toEqual(expect.any(String));
+        expect(prior.financeScope).toEqual(current.financeScope);
+
+        vi.setSystemTime(new Date('2026-12-05T00:00:00Z'));
+        const fixedPrior = await api.visualChart({ chart, ...filters, previous: true });
+        expect(fixed.financeScope).toEqual(expect.any(String));
+        expect(fixedPrior.financeScope).toEqual(fixed.financeScope);
+
+        const crossed = await api.visualChart({ ...today, previous: true });
+        expect(crossed.period).toEqual(current.period);
+        expect(crossed.financeScope).toEqual(expect.any(String));
+        expect(crossed.financeScope).not.toEqual(current.financeScope);
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
+
   it('refuses detailed cash and return charts, including previous-period and table reads', async () => {
     const { api, read } = fixture();
     for (const chart of [

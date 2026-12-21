@@ -148,9 +148,11 @@ export async function readVisualChart(
   const anchor = input.periodAnchor === undefined ? now : new Date(input.periodAnchor);
   if (input.periodAnchor !== undefined && (!drill || !Number.isFinite(+anchor) || anchor > now))
     throw new RangeError('Choose a valid report time for these details.');
+  const currentWindows: [string, string, string][] = [];
   const windows = branches.map((branch) => {
     const clock = { timeZone: zone, dayEnd: branch.businessDayEndsAtHistory };
     const current = reportPeriod(input.preset, pharmacyBusinessDay(clock, anchor), input.custom);
+    if (projection === 'total') currentWindows.push([branch.id, current.from, current.to]);
     const period = input.previous ? previousReportPeriod(current) : current;
     const range = pharmacyBusinessDayRange(period.from, period.to, clock);
     return {
@@ -174,11 +176,16 @@ export async function readVisualChart(
     if (drill || !['cashDay', 'returnsDay', 'importedRate'].includes(input.chart))
       throw new RangeError('Choose a cash or refund total.');
     const summary = {
-      // Independent current/prior reads may straddle a reassignment. Compare sets
-      // without putting a branch list in the restricted total.
+      // Independent reads can straddle a reassignment or a business-day cutoff.
+      // Both periods must refer to the same current dates for each participating branch.
       financeScope: createHash('sha256')
         .update(
-          JSON.stringify([organizationId, input.chart, branches.map((branch) => branch.id).sort()])
+          JSON.stringify([
+            organizationId,
+            input.chart,
+            branches.map((branch) => branch.id).sort(),
+            currentWindows.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+          ])
         )
         .digest('hex'),
       period,

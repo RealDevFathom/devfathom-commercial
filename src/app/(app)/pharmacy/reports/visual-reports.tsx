@@ -1,5 +1,6 @@
 'use client';
-import { useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   BusinessChart,
   reportMoney,
@@ -157,6 +158,7 @@ function total(rows: ChartRow[] | undefined, chart: ChartId) {
     rows.reduce((n, r) => n + r.base, 0)
   );
 }
+const TOTAL_REFRESH_MS = 30_000;
 const chartQueryOptions = { retry: false, trpc: { context: { independentSection: true } } };
 
 function useReportQuery(
@@ -170,11 +172,32 @@ function useReportQuery(
     enabled,
     ...(restricted && {
       ...financeQueryOptions,
+      // The assigned total and its comparison are revalidated together on resume.
+      refetchOnWindowFocus: (query) =>
+        query.state.data?.financeTotalMinor === undefined ? 'always' : false,
+      // Cancel pending totals when the last observer leaves, including on filter changes.
+      trpc: {
+        ...chartQueryOptions.trpc,
+        abortOnUnmount:
+          input.bucket === undefined &&
+          ['cashDay', 'returnsDay', 'importedRate'].includes(input.chart),
+      },
       // Non-ranked figures already observe the mounted chart's query.
       refetchOnMount: figures && !input.allRankedFigures ? false : ('always' as const),
     }),
   });
-  return restricted ? currentFinanceQuery(result) : result;
+  if (!restricted) return result;
+  // A failed refresh can retain the total. Use its shape for retry only, never its value.
+  const hasAssignedTotal =
+    enabled &&
+    !result.isPaused &&
+    !result.isPlaceholderData &&
+    result.data?.financeTotalMinor !== undefined;
+  return {
+    ...currentFinanceQuery(result),
+    assignedTotal: hasAssignedTotal && !result.isError,
+    failedAssignedTotal: hasAssignedTotal && result.isError,
+  };
 }
 
 function useChart(chart: ChartId, filters: Filters, previous = false, enabled = true) {
@@ -265,6 +288,78 @@ function ChartPanel({
   current: ReturnType<typeof useChart>;
 }) {
   const prior = useChart(chart, filters, true, compare && main);
+  const assignedTotal = 'assignedTotal' in current && current.assignedTotal;
+  const priorCode = 'error' in prior ? prior.error?.data?.code : undefined;
+  const refused = compare && main && (priorCode === 'FORBIDDEN' || priorCode === 'UNAUTHORIZED');
+  const [blocked, setBlocked] = useState<'denied' | 'hidden' | null>(null);
+  // Disabling comparison must not reveal a current response from before a refusal.
+  // A first response can also arrive while the document is already hidden.
+  if (!assignedTotal && blocked) setBlocked(null);
+  else if (assignedTotal && refused && blocked !== 'denied') setBlocked('denied');
+  else if (assignedTotal && !blocked && document.visibilityState !== 'visible')
+    setBlocked('hidden');
+  const active = assignedTotal && blocked !== 'denied';
+  // Read the latest comparison setting without postponing the current total's refresh.
+  const refreshTotals = useEffectEvent(() => {
+    if (!active || document.visibilityState !== 'visible') return;
+    const validation = current.refetch({ cancelRefetch: true });
+    if (compare && main) void prior.refetch({ cancelRefetch: true });
+    return validation;
+  });
+  useEffect(() => {
+    if (!active) return;
+    let generation = 0;
+    let hidden = document.visibilityState !== 'visible';
+    function conceal() {
+      hidden = true;
+      generation++;
+      // Remove the old amounts before the browser can snapshot the hidden page.
+      flushSync(() => setBlocked('hidden'));
+    }
+    function resume() {
+      if (!hidden || document.visibilityState !== 'visible') return;
+      hidden = false;
+      const ticket = ++generation;
+      void refreshTotals()?.then(() => {
+        if (ticket === generation) setBlocked(null);
+      });
+    }
+    function visibility() {
+      if (document.visibilityState === 'visible') resume();
+      else conceal();
+    }
+    const timer = window.setInterval(() => void refreshTotals(), TOTAL_REFRESH_MS);
+    document.addEventListener('visibilitychange', visibility);
+    window.addEventListener('pagehide', conceal);
+    window.addEventListener('pageshow', resume);
+    return () => {
+      generation++;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', visibility);
+      window.removeEventListener('pagehide', conceal);
+      window.removeEventListener('pageshow', resume);
+    };
+  }, [active]);
+  if (assignedTotal && blocked === 'denied') {
+    return (
+      <SectionCard title={CHARTS[chart]}>
+        <p role="alert">
+          This chart could not be loaded.{' '}
+          <Button
+            variant="outline"
+            onClick={() => {
+              void current.refetch().then(() => setBlocked(null));
+              if (compare && main) void prior.refetch();
+            }}
+          >
+            Try again
+          </Button>
+        </p>
+      </SectionCard>
+    );
+  }
+  if (assignedTotal && blocked === 'hidden')
+    return <p role="status">Loading {CHARTS[chart].toLowerCase()}…</p>;
   const currencies = current.data?.postedCurrencies ?? [];
   const priorData = prior.isError ? undefined : prior.data;
   const priorCurrencies = priorData?.postedCurrencies ?? [];
@@ -370,6 +465,12 @@ function ChartPanel({
   } else
     for (const row of rows)
       points.push({ key: row.key, label: row.label, value: row.value, secondary: row.base });
+  function retryChart() {
+    void current.refetch();
+    if (!main || !compare || !prior.isError) return;
+    if ('failedAssignedTotal' in current && current.failedAssignedTotal)
+      void prior.refetch({ cancelRefetch: false });
+  }
   const excluded = current.data?.excludedLines ?? 0;
   return (
     <SectionCard title={title} className={main ? 'min-w-0' : 'min-w-0 h-full'} compact={!main}>
@@ -379,7 +480,7 @@ function ChartPanel({
             {current.error?.data?.code === 'BAD_REQUEST'
               ? current.error.message
               : 'This chart could not be loaded.'}{' '}
-            <Button variant="outline" onClick={() => current.refetch()}>
+            <Button variant="outline" onClick={retryChart}>
               Try again
             </Button>
           </p>
