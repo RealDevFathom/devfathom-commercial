@@ -21,7 +21,7 @@
 | Database | RDS PostgreSQL 16 (`DbEngineVersion` default 16.12, `infra/aws/environment.yaml`), encrypted, not public, TLS enforced |
 | Infrastructure as code | CloudFormation in `infra/aws/` |
 | Build | CodeBuild project defined in `shared.yaml`, running `infra/aws/buildspec.yml` |
-| Image | ECR, tagged with the **full 40-character commit SHA** (`IMAGE_TAG`); tags are immutable |
+| Image | ECR tags are immutable. Set `IMAGE_TAG` to the **full 40-character commit SHA**. The pushed tag uses that SHA alone unless `IMAGE_TAG_SUFFIX` adds a hyphen and suffix. |
 | Secrets | AWS Secrets Manager, generated at stack creation (see [Security overview](security-overview.md#5-secrets-handling)) |
 | Outside this staging design | CDK, Azure and a database in docker-compose |
 
@@ -55,7 +55,7 @@ flowchart LR
 ```
 
 1. **Source.** A zip of the commit (`git archive`) is uploaded to the build-source bucket.
-2. **Build.** Someone **starts the CodeBuild project by hand**, with the zip as source override, `IMAGE_TAG` set to the full commit SHA, and `NEXT_PUBLIC_APP_URL` set to the target environment's public base URL. The latter is inlined into the client bundle by the Dockerfile; setting it only on the ECS task does not update that bundle. Nothing triggers CodeBuild automatically: no branch push, no schedule. `buildspec.yml` only builds and pushes; it does **not** migrate or deploy.
+2. **Build.** In this workflow, **start the CodeBuild project manually** with the zip as the source override, `IMAGE_TAG` set to the full commit SHA, and `NEXT_PUBLIC_APP_URL` set to the target environment's public base URL. The Dockerfile inlines this URL into the client bundle at build time. Setting it only on the ECS task leaves that bundle unchanged. This repository defines no branch push or schedule trigger for this CodeBuild project. `buildspec.yml` builds and pushes the image. Migration and deployment are separate steps.
 3. **Migrate.** A stack update sets `MigrateImageUri` to the new image, then the migration ECS task is run once and must exit 0. It runs `prepare-extensions` → `prisma migrate deploy` → `prepare-runtime-role` → `sync-catalog`, then whatever `MigrationMode` selects (staging: `seed`, which re-runs the seed and staging demo data on every release).
 4. **Roll.** A second stack update sets `ImageUri` to the new image (and clears `MigrateImageUri`). The ECS web service rolls. The deployment circuit breaker rolls back a task that will not start or fails `/api/live`.
 5. **Check.** `/api/ready` must return 200 with `{"status":"ok","schema":"current"}`.
