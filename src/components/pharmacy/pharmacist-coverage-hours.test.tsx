@@ -1,7 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { getMutationKey } from '@trpc/react-query';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { getUntypedClient } from '@trpc/client';
+import { getMutationKey, getQueryKey } from '@trpc/react-query';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { trpc } from '@/lib/trpc';
+import { PharmacistCoverageHoursPanel } from './pharmacist-coverage-hours';
 
 type Coverage = {
   branchId: string;
@@ -11,44 +15,44 @@ type Coverage = {
   liveSaleHoursCheck: boolean;
 };
 
-const mocks = vi.hoisted(() => ({
+const mocks = {
   data: undefined as Coverage | undefined,
-  isError: false,
   refetch: vi.fn(),
   mutateAsync: vi.fn(),
-}));
+};
 
-vi.mock('@/lib/trpc', async (importOriginal) => ({
-  trpc: {
-    pharmacyOnboarding: {
-      setBranchProvince: (await importOriginal<typeof import('@/lib/trpc')>()).trpc
-        .pharmacyOnboarding.setBranchProvince,
-      pharmacistCoverage: {
-        useQuery: () => ({
-          data: mocks.data,
-          isLoading: false,
-          isError: mocks.isError,
-          refetch: mocks.refetch,
-        }),
-      },
-      savePharmacistCoverage: {
-        useMutation: () => ({ mutateAsync: mocks.mutateAsync, isPending: false }),
-      },
-    },
-  },
-}));
-
-import { trpc } from '@/lib/trpc';
-import { PharmacistCoverageHoursPanel } from './pharmacist-coverage-hours';
+const coverageKey = (branchId: string) =>
+  getQueryKey(trpc.pharmacyOnboarding.pharmacistCoverage, { branchId }, 'query');
 
 function renderPanel() {
-  const client = new QueryClient();
-  render(
-    <QueryClientProvider client={client}>
-      <PharmacistCoverageHoursPanel branchId="branch-1" />
-    </QueryClientProvider>
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: 60_000, retry: false } },
+  });
+  const rpc = trpc.createClient({ links: [] });
+  const transport = getUntypedClient(rpc);
+  vi.spyOn(transport, 'query').mockImplementation((_path, input) => mocks.refetch(input));
+  vi.spyOn(transport, 'mutation').mockImplementation((_path, input) => mocks.mutateAsync(input));
+  if (mocks.data) client.setQueryData(coverageKey('branch-1'), mocks.data);
+  const panel = (branchId: string) => (
+    <trpc.Provider client={rpc} queryClient={client}>
+      <QueryClientProvider client={client}>
+        <PharmacistCoverageHoursPanel branchId={branchId} key={branchId} />
+      </QueryClientProvider>
+    </trpc.Provider>
   );
-  return client;
+  const view = render(panel('branch-1'));
+  const changeProvince = (branchId: string, pending?: Promise<void>) =>
+    client
+      .getMutationCache()
+      .build(client, {
+        mutationKey: getMutationKey(trpc.pharmacyOnboarding.setBranchProvince),
+        mutationFn: async (input: { branchId: string; provinceCode: string }) => {
+          await pending;
+          return { ...input, changed: true };
+        },
+      })
+      .execute({ branchId, provinceCode: 'PK-SD' });
+  return { client, changeProvince, switchTo: (branchId: string) => view.rerender(panel(branchId)) };
 }
 
 const recorded: Coverage = {
@@ -62,32 +66,90 @@ const recorded: Coverage = {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.data = recorded;
-  mocks.isError = false;
-  mocks.refetch.mockResolvedValue({ error: null });
+  mocks.refetch.mockResolvedValue(recorded);
   mocks.mutateAsync.mockResolvedValue({});
 });
 afterEach(cleanup);
 
 describe('PharmacistCoverageHoursPanel (DEV-846)', () => {
   it('refreshes only the changed branch’s rule status and preserves unsaved hours', async () => {
-    const client = renderPanel();
+    const { changeProvince } = renderPanel();
     const start = screen.getByLabelText('From (HH:MM)');
     fireEvent.change(start, { target: { value: '10:00' } });
-    const changeProvince = (branchId: string) =>
-      client
-        .getMutationCache()
-        .build(client, {
-          mutationKey: getMutationKey(trpc.pharmacyOnboarding.setBranchProvince),
-          mutationFn: async () => ({ branchId, provinceCode: 'PK-SD', changed: true }),
-        })
-        .execute(undefined);
-
     await changeProvince('other-branch');
     expect(mocks.refetch).not.toHaveBeenCalled();
-    await changeProvince('branch-1');
+    await act(() => changeProvince('branch-1'));
     expect(mocks.refetch).toHaveBeenCalledTimes(1);
     expect(start).toHaveValue('10:00');
     expect(mocks.mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('replaces a pending first read and ignores its late result after a province save', async () => {
+    const first = Promise.withResolvers<Coverage>();
+    mocks.data = undefined;
+    mocks.refetch.mockReturnValueOnce(first.promise);
+    const { client, changeProvince } = renderPanel();
+    expect(mocks.refetch).toHaveBeenCalledTimes(1);
+    await act(() => changeProvince('branch-1'));
+    expect(mocks.refetch).toHaveBeenCalledTimes(2);
+    expect(await screen.findByText('Hours check off')).toBeInTheDocument();
+    await act(async () => first.resolve({ ...recorded, liveSaleHoursCheck: true }));
+    expect(client.getQueryData(coverageKey('branch-1'))).toEqual(recorded);
+    expect(screen.queryByText('Hours check on')).not.toBeInTheDocument();
+  });
+
+  it('invalidates the saved branch even when another branch is open at completion', async () => {
+    mocks.data = { ...recorded, liveSaleHoursCheck: true };
+    const { client, changeProvince, switchTo } = renderPanel();
+    const other = { ...recorded, branchId: 'branch-2', liveSaleHoursCheck: true };
+    client.setQueryData(coverageKey(other.branchId), other);
+    const pending = Promise.withResolvers<void>();
+    const save = changeProvince('branch-1', pending.promise);
+    switchTo(other.branchId);
+    await act(async () => {
+      pending.resolve();
+      await save;
+    });
+    expect(client.getQueryState(coverageKey('branch-1'))?.isInvalidated).toBe(true);
+    expect(client.getQueryState(coverageKey(other.branchId))?.isInvalidated).toBe(false);
+    expect(mocks.refetch).not.toHaveBeenCalled();
+    switchTo('branch-1');
+    expect(await screen.findByText('Hours check off')).toBeInTheDocument();
+    expect(mocks.refetch).toHaveBeenCalledExactlyOnceWith({ branchId: 'branch-1' });
+  });
+
+  it('hides stale status on refresh failure and keeps the draft revision through retry', async () => {
+    mocks.data = { ...recorded, liveSaleHoursCheck: true };
+    mocks.refetch
+      .mockRejectedValueOnce(new Error('Unavailable'))
+      .mockResolvedValue({ ...recorded, revision: 5 });
+    const { changeProvince } = renderPanel();
+    const start = screen.getByLabelText('From (HH:MM)');
+    fireEvent.change(start, { target: { value: '10:00' } });
+    await act(() => changeProvince('branch-1'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The coverage hours are unavailable.'
+    );
+    expect(screen.queryByText(/Hours check (on|off)/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        /published rules set their own presence hours|hours check for live sales is off/
+      )
+    ).not.toBeInTheDocument();
+    expect(start).toHaveValue('10:00');
+    expect(start).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Hours check off')).toBeInTheDocument();
+    expect(start).toHaveValue('10:00');
+    fireEvent.click(screen.getByRole('button', { name: 'Save coverage hours' }));
+    await waitFor(() =>
+      expect(mocks.mutateAsync).toHaveBeenCalledWith(
+        expect.objectContaining({
+          revision: 4,
+          windows: [{ ...recorded.windows[0], start: '10:00' }],
+        })
+      )
+    );
   });
 
   it('says the live-sale hours check is off and the per-sale pharmacist check still applies', () => {
@@ -139,7 +201,7 @@ describe('PharmacistCoverageHoursPanel (DEV-846)', () => {
   });
 
   it('keeps the whole panel disabled from the save until the refresh finishes', async () => {
-    let finish!: (value: { error: null }) => void;
+    let finish!: (value: Coverage) => void;
     mocks.refetch.mockReturnValue(new Promise((resolve) => (finish = resolve)));
     renderPanel();
     fireEvent.change(screen.getByLabelText('From (HH:MM)'), { target: { value: '10:00' } });
@@ -149,7 +211,7 @@ describe('PharmacistCoverageHoursPanel (DEV-846)', () => {
     expect(screen.getByRole('button', { name: 'Add window' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Save coverage hours' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Reload coverage hours' })).toBeDisabled();
-    finish({ error: null });
+    finish(recorded);
     await waitFor(() => expect(screen.getByLabelText('From (HH:MM)')).toBeEnabled());
   });
 
@@ -191,11 +253,11 @@ describe('PharmacistCoverageHoursPanel (DEV-846)', () => {
     ).toBeInTheDocument();
   });
 
-  it('explains when the hours cannot be read, for example to a non-owner', () => {
+  it('explains when the hours cannot be read, for example to a non-owner', async () => {
     mocks.data = undefined;
-    mocks.isError = true;
+    mocks.refetch.mockRejectedValue(new Error('Unavailable'));
     renderPanel();
-    expect(screen.getByRole('alert')).toHaveTextContent(
+    expect(await screen.findByRole('alert')).toHaveTextContent(
       'The workspace owner records them for each branch.'
     );
     expect(screen.getByRole('button', { name: 'Save coverage hours' })).toBeDisabled();

@@ -1,7 +1,7 @@
 'use client';
 
-import { matchMutation, useQueryClient } from '@tanstack/react-query';
-import { getMutationKey } from '@trpc/react-query';
+import { matchMutation, type QueryClient, useQueryClient } from '@tanstack/react-query';
+import { getMutationKey, getQueryKey } from '@trpc/react-query';
 import { useEffect, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
@@ -31,6 +31,32 @@ function toDraft(windows: readonly PharmacistCoverageWindow[]): DraftWindow[] {
   }));
 }
 
+// A province save can finish after its branch panel unmounts. Listen once per
+// query client for its lifetime, without retaining a panel or a selected branch.
+const watchedClients = new WeakSet<QueryClient>();
+
+function watchProvinceSaves(client: QueryClient) {
+  if (watchedClients.has(client)) return;
+  watchedClients.add(client);
+  const mutationKey = getMutationKey(trpc.pharmacyOnboarding.setBranchProvince);
+  client.getMutationCache().subscribe((event) => {
+    if (
+      event.type !== 'updated' ||
+      event.action.type !== 'success' ||
+      !matchMutation({ mutationKey, exact: true }, event.mutation)
+    )
+      return;
+
+    const branchId = event.action.data?.branchId;
+    if (typeof branchId !== 'string') return;
+    const queryKey = getQueryKey(trpc.pharmacyOnboarding.pharmacistCoverage, { branchId }, 'query');
+    const filters = { queryKey, exact: true };
+    // Invalidation alone reuses a pending first read. Cancel it first, then
+    // refresh active observers and leave inactive entries stale for their next mount.
+    void client.cancelQueries(filters).then(() => client.invalidateQueries(filters));
+  });
+}
+
 /**
  * DEV-846 (DEV-86) — the owner records which hours a pharmacist covers one
  * branch. A record only: the live-sale hours check reads the branch's
@@ -40,22 +66,7 @@ function toDraft(windows: readonly PharmacistCoverageWindow[]): DraftWindow[] {
 export function PharmacistCoverageHoursPanel({ branchId }: { branchId: string }) {
   const query = trpc.pharmacyOnboarding.pharmacistCoverage.useQuery({ branchId });
   const client = useQueryClient();
-  const { refetch } = query;
-  // Saving a province leaves the branch id (and query key) unchanged. Refresh
-  // the rule status without remounting the panel or clearing an unsaved roster.
-  useEffect(() => {
-    const mutationKey = getMutationKey(trpc.pharmacyOnboarding.setBranchProvince);
-    return client.getMutationCache().subscribe((event) => {
-      if (
-        event.type === 'updated' &&
-        event.action.type === 'success' &&
-        matchMutation({ mutationKey, exact: true }, event.mutation) &&
-        event.action.data?.branchId === branchId
-      ) {
-        void refetch();
-      }
-    });
-  }, [branchId, client, refetch]);
+  useEffect(() => watchProvinceSaves(client), [client]);
 
   const save = trpc.pharmacyOnboarding.savePharmacistCoverage.useMutation();
   const [draft, setDraft] = useState<DraftWindow[] | null>(null);
@@ -66,7 +77,8 @@ export function PharmacistCoverageHoursPanel({ branchId }: { branchId: string })
   const loaded = query.data ? toDraft(query.data.windows) : null;
   const windows = draft ?? loaded;
   const disabled = query.isLoading || query.isError || save.isPending || refreshing || !windows;
-  const liveCheck = query.data?.liveSaleHoursCheck === true;
+  const liveCheck =
+    query.isSuccess && !query.isFetching ? query.data.liveSaleHoursCheck : undefined;
 
   function change(next: DraftWindow[]) {
     setNotice('');
@@ -129,7 +141,7 @@ export function PharmacistCoverageHoursPanel({ branchId }: { branchId: string })
       title="Pharmacist coverage hours"
       titleLevel={2}
       actions={
-        query.data ? (
+        liveCheck !== undefined ? (
           liveCheck ? (
             <StatusPill status="Hours check on" tone="success" />
           ) : (
@@ -143,9 +155,11 @@ export function PharmacistCoverageHoursPanel({ branchId }: { branchId: string })
         its end time on the days you tick; split a shift past midnight into two windows.
       </p>
       <p className="mt-3 rounded-md border border-border-subtle bg-surface-sunken px-3 py-2 text-sm text-text-body">
-        {liveCheck
-          ? "This branch's published rules set their own presence hours, and live sales are checked against those, not against the hours recorded here."
-          : "The hours check for live sales is off. It stays off until the pharmacist adviser's Punjab and Sindh rules are confirmed, because a roster alone cannot show who is present. These hours are kept as your record and refuse no sale."}{' '}
+        {liveCheck === undefined
+          ? null
+          : liveCheck
+            ? "This branch's published rules set their own presence hours, and live sales are checked against those, not against the hours recorded here."
+            : "The hours check for live sales is off. It stays off until the pharmacist adviser's Punjab and Sindh rules are confirmed, because a roster alone cannot show who is present. These hours are kept as your record and refuse no sale."}{' '}
         Every prescription, restricted and controlled sale still needs its pharmacist check at the
         counter.
       </p>
