@@ -82,10 +82,12 @@ describe('pharmacistCoverage', () => {
   it('reads the recorded hours and reports the live-sale hours check off', async () => {
     mocks.branchFindFirst.mockResolvedValue({
       id: 'branch-1',
+      provinceCode: 'PB',
       pharmacistCoverageHours: { timeZone: 'Asia/Karachi', windows: [weekdays] },
       pharmacistCoverageRevision: 3,
     });
     mocks.profileFindFirst.mockResolvedValue({
+      provinceCode: 'PK-PB',
       jurisdictionRuleSet: { pharmacistCoverageRule: { provisional: true, values: {} } },
     });
     const result = await pharmacyOnboardingRouter
@@ -108,10 +110,12 @@ describe('pharmacistCoverage', () => {
   it('reports the check on only when the branch rule set publishes presence hours', async () => {
     mocks.branchFindFirst.mockResolvedValue({
       id: 'branch-1',
+      provinceCode: 'PB',
       pharmacistCoverageHours: null,
       pharmacistCoverageRevision: 0,
     });
     mocks.profileFindFirst.mockResolvedValue({
+      provinceCode: 'PK-PB',
       jurisdictionRuleSet: {
         pharmacistCoverageRule: {
           provisional: false,
@@ -123,6 +127,42 @@ describe('pharmacistCoverage', () => {
       .createCaller(context())
       .pharmacistCoverage({ branchId: 'branch-1' });
     expect(result).toMatchObject({ windows: [], liveSaleHoursCheck: true });
+  });
+
+  it('stops reporting the former province’s hours check without changing the branch roster', async () => {
+    const branch = {
+      id: 'branch-1',
+      name: 'Test branch',
+      provinceCode: 'PB',
+      pharmacistCoverageHours: { timeZone: 'Asia/Karachi', windows: [weekdays] },
+      pharmacistCoverageRevision: 3,
+    };
+    mocks.branchFindFirst.mockImplementation(async () => ({ ...branch }));
+    mocks.updateMany.mockImplementationOnce(async ({ data }) => {
+      branch.provinceCode = data.provinceCode;
+      return { count: 1 };
+    });
+    mocks.profileFindFirst.mockResolvedValue({
+      provinceCode: 'PK-PB',
+      jurisdictionRuleSet: {
+        pharmacistCoverageRule: {
+          provisional: false,
+          values: { presenceHours: { windows: [weekdays] } },
+        },
+      },
+    });
+    const caller = pharmacyOnboardingRouter.createCaller(context());
+    const input = { branchId: branch.id };
+    const before = await caller.pharmacistCoverage(input);
+    expect(before.liveSaleHoursCheck).toBe(true);
+
+    await caller.setBranchProvince({ ...input, provinceCode: 'PK-SD' });
+    expect(branch.provinceCode).toBe('PK-SD');
+    expect(await caller.pharmacistCoverage(input)).toEqual({
+      ...before,
+      liveSaleHoursCheck: false,
+    });
+    expect(mocks.transaction).toHaveBeenCalledTimes(1);
   });
 
   it('refuses a branch outside this workspace', async () => {

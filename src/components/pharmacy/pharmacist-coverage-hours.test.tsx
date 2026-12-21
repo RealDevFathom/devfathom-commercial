@@ -1,3 +1,5 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { getMutationKey } from '@trpc/react-query';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -16,9 +18,11 @@ const mocks = vi.hoisted(() => ({
   mutateAsync: vi.fn(),
 }));
 
-vi.mock('@/lib/trpc', () => ({
+vi.mock('@/lib/trpc', async (importOriginal) => ({
   trpc: {
     pharmacyOnboarding: {
+      setBranchProvince: (await importOriginal<typeof import('@/lib/trpc')>()).trpc
+        .pharmacyOnboarding.setBranchProvince,
       pharmacistCoverage: {
         useQuery: () => ({
           data: mocks.data,
@@ -34,7 +38,18 @@ vi.mock('@/lib/trpc', () => ({
   },
 }));
 
+import { trpc } from '@/lib/trpc';
 import { PharmacistCoverageHoursPanel } from './pharmacist-coverage-hours';
+
+function renderPanel() {
+  const client = new QueryClient();
+  render(
+    <QueryClientProvider client={client}>
+      <PharmacistCoverageHoursPanel branchId="branch-1" />
+    </QueryClientProvider>
+  );
+  return client;
+}
 
 const recorded: Coverage = {
   branchId: 'branch-1',
@@ -54,8 +69,29 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('PharmacistCoverageHoursPanel (DEV-846)', () => {
+  it('refreshes only the changed branch’s rule status and preserves unsaved hours', async () => {
+    const client = renderPanel();
+    const start = screen.getByLabelText('From (HH:MM)');
+    fireEvent.change(start, { target: { value: '10:00' } });
+    const changeProvince = (branchId: string) =>
+      client
+        .getMutationCache()
+        .build(client, {
+          mutationKey: getMutationKey(trpc.pharmacyOnboarding.setBranchProvince),
+          mutationFn: async () => ({ branchId, provinceCode: 'PK-SD', changed: true }),
+        })
+        .execute(undefined);
+
+    await changeProvince('other-branch');
+    expect(mocks.refetch).not.toHaveBeenCalled();
+    await changeProvince('branch-1');
+    expect(mocks.refetch).toHaveBeenCalledTimes(1);
+    expect(start).toHaveValue('10:00');
+    expect(mocks.mutateAsync).not.toHaveBeenCalled();
+  });
+
   it('says the live-sale hours check is off and the per-sale pharmacist check still applies', () => {
-    render(<PharmacistCoverageHoursPanel branchId="branch-1" />);
+    renderPanel();
     expect(screen.getByText('Hours check off')).toBeInTheDocument();
     expect(screen.getByText(/The hours check for live sales is off\./).textContent).toMatch(
       /stays off until the pharmacist adviser's Punjab and Sindh rules are confirmed.*refuse no sale.*still needs its pharmacist check/
@@ -64,7 +100,7 @@ describe('PharmacistCoverageHoursPanel (DEV-846)', () => {
   });
 
   it('shows the recorded window and saves an added one at the loaded revision', async () => {
-    render(<PharmacistCoverageHoursPanel branchId="branch-1" />);
+    renderPanel();
     expect(screen.getByLabelText('From (HH:MM)')).toHaveValue('09:00');
     const save = screen.getByRole('button', { name: 'Save coverage hours' });
     expect(save).toBeDisabled();
@@ -92,7 +128,7 @@ describe('PharmacistCoverageHoursPanel (DEV-846)', () => {
 
   it('sends a non-default stored time zone with the save', async () => {
     mocks.data = { ...recorded, timeZone: 'Asia/Dubai' };
-    render(<PharmacistCoverageHoursPanel branchId="branch-1" />);
+    renderPanel();
     fireEvent.change(screen.getByLabelText('From (HH:MM)'), { target: { value: '10:00' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save coverage hours' }));
     await waitFor(() =>
@@ -105,7 +141,7 @@ describe('PharmacistCoverageHoursPanel (DEV-846)', () => {
   it('keeps the whole panel disabled from the save until the refresh finishes', async () => {
     let finish!: (value: { error: null }) => void;
     mocks.refetch.mockReturnValue(new Promise((resolve) => (finish = resolve)));
-    render(<PharmacistCoverageHoursPanel branchId="branch-1" />);
+    renderPanel();
     fireEvent.change(screen.getByLabelText('From (HH:MM)'), { target: { value: '10:00' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save coverage hours' }));
     await waitFor(() => expect(mocks.refetch).toHaveBeenCalled());
@@ -118,7 +154,7 @@ describe('PharmacistCoverageHoursPanel (DEV-846)', () => {
   });
 
   it('keeps an overnight window, marks its end invalid and does not save', async () => {
-    render(<PharmacistCoverageHoursPanel branchId="branch-1" />);
+    renderPanel();
     const end = screen.getByLabelText('Until (HH:MM, 24:00 for midnight)');
     fireEvent.change(end, { target: { value: '03:00' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save coverage hours' }));
@@ -131,7 +167,7 @@ describe('PharmacistCoverageHoursPanel (DEV-846)', () => {
   });
 
   it('clears the record when the last window is removed', async () => {
-    render(<PharmacistCoverageHoursPanel branchId="branch-1" />);
+    renderPanel();
     fireEvent.click(screen.getByRole('button', { name: 'Remove window 1' }));
     expect(screen.getByText(/No coverage hours are recorded/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Save coverage hours' }));
@@ -148,7 +184,7 @@ describe('PharmacistCoverageHoursPanel (DEV-846)', () => {
 
   it('says sales follow the published rules when the rule set sets presence hours', () => {
     mocks.data = { ...recorded, liveSaleHoursCheck: true };
-    render(<PharmacistCoverageHoursPanel branchId="branch-1" />);
+    renderPanel();
     expect(screen.getByText('Hours check on')).toBeInTheDocument();
     expect(
       screen.getByText(/checked against those, not against the hours recorded here/)
@@ -158,7 +194,7 @@ describe('PharmacistCoverageHoursPanel (DEV-846)', () => {
   it('explains when the hours cannot be read, for example to a non-owner', () => {
     mocks.data = undefined;
     mocks.isError = true;
-    render(<PharmacistCoverageHoursPanel branchId="branch-1" />);
+    renderPanel();
     expect(screen.getByRole('alert')).toHaveTextContent(
       'The workspace owner records them for each branch.'
     );

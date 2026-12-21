@@ -1,6 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { matchMutation, useQueryClient } from '@tanstack/react-query';
+import { getMutationKey } from '@trpc/react-query';
+import { useEffect, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -37,6 +39,24 @@ function toDraft(windows: readonly PharmacistCoverageWindow[]): DraftWindow[] {
  */
 export function PharmacistCoverageHoursPanel({ branchId }: { branchId: string }) {
   const query = trpc.pharmacyOnboarding.pharmacistCoverage.useQuery({ branchId });
+  const client = useQueryClient();
+  const { refetch } = query;
+  // Saving a province leaves the branch id (and query key) unchanged. Refresh
+  // the rule status without remounting the panel or clearing an unsaved roster.
+  useEffect(() => {
+    const mutationKey = getMutationKey(trpc.pharmacyOnboarding.setBranchProvince);
+    return client.getMutationCache().subscribe((event) => {
+      if (
+        event.type === 'updated' &&
+        event.action.type === 'success' &&
+        matchMutation({ mutationKey, exact: true }, event.mutation) &&
+        event.action.data?.branchId === branchId
+      ) {
+        void refetch();
+      }
+    });
+  }, [branchId, client, refetch]);
+
   const save = trpc.pharmacyOnboarding.savePharmacistCoverage.useMutation();
   const [draft, setDraft] = useState<DraftWindow[] | null>(null);
   const [draftRevision, setDraftRevision] = useState<number | null>(null);
