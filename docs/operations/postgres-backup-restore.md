@@ -6,15 +6,14 @@ external services. Track those recovery assets separately before accepting compl
 
 ## Recovery status
 
-The scripts have automated command-level coverage in `tests/postgres-backup.test.ts`, which runs them
-against fake `pg_dump`, `pg_restore`, `psql`, `createdb` and `aws` commands. This verifies command
-sequencing, encryption flags, integrity checks and refusals only; it is not a real database restore.
-No live EC2/S3 backup or restore has been executed. DEV-94 operational acceptance remains pending a
-real drill with the evidence listed below.
+The command tests use local fakes. A separate opt-in fixture exercises both scripts against
+disposable PostgreSQL with synthetic records and private images. It mocks S3 and recovers the
+images separately. DEV-94 remains open until an authorized operator records the nightly backup
+and live restore evidence below.
 
 ## Prerequisites and boundaries
 
-- Linux EC2 host with Bash, GNU coreutils (`sha256sum`), AWS CLI, and PostgreSQL client utilities
+- Linux EC2 host with Bash, awk, GNU coreutils (`sha256sum`), AWS CLI, and PostgreSQL client utilities
   (`pg_dump`, `pg_restore`, `psql`, `createdb`). Use the same PostgreSQL major version as the source
   server; validate version compatibility before the first drill. No application dependency changes.
 - Dedicated backup login with CONNECT, schema USAGE and SELECT on every required table/sequence,
@@ -189,14 +188,19 @@ backups remain current; agree an RTO and measure it during the drill.
    ```
 
 4. Require exit zero and the completion message. The script checks source identity, encryption on
-   both downloads, exact checksum basename/digest, and archive readability **before** database
-   creation. `createdb` must succeed; an existing target is refused atomically. No `--clean`,
+   both downloads, exact checksum basename/digest and archive readability **before** database
+   creation. The archive listing must contain exactly one `dbname` matching `PGDATABASE`, including
+   case. A missing or different name requires checking the selected archive and source. This check
+   cannot distinguish clusters with the same database name, so confirm the backup origin separately.
+   `createdb` must succeed. An existing target is refused atomically. No `--clean`,
    `--create`, database drop, or reuse path exists. Restore runs in one transaction, stops on SQL
    errors, omits original owners/grants, and verifies nonempty completed Prisma history with no
    unresolved migrations. Missing migration tables also fail the drill.
 5. Independently compare exact migration names to the recorded source expectation, verify critical
    pharmacy table counts and tenant coverage, and exercise an isolated application against the
-   disposable target if included in the acceptance plan. The script's archive listing and migration
+   disposable target if included in the acceptance plan. Verify ownership and approved grants before
+   testing under a restricted runtime login. Confirm that separately recovered private images load
+   for the correct tenant and patient and match the expected bytes. The archive listing and migration
    probe alone do not establish application recovery, roles/grants parity, or full tenant coverage.
 6. Record elapsed backup age, download/restore duration, bytes/checksum/encryption, target identity,
    script exit status, migration result, application/data evidence and operator. Store evidence in
@@ -222,6 +226,21 @@ backups as part of a drill; lifecycle retention is managed separately.
 
 `tests/postgres-backup.test.ts` exercises encrypted uploads, validated archives and sidecars,
 checksum/encryption failure before creation, strict names and allow flag, source/existing-target
-refusal, target-directed restoration, migration probes and failure preservation. PostgreSQL and AWS
-commands are mocked locally; even a future passing unit run will not substitute for a real EC2/S3
-restore. These tests use fake commands and do not replace a real restore drill.
+refusal, archive source matching, target-directed restoration, migration probes and failure
+preservation. It mocks PostgreSQL and AWS commands.
+
+For the disposable fixture, run as an ordinary user with matching PostgreSQL server and client
+binaries on `PATH` (including `initdb` and `pg_ctl`), plus the repository's test dependencies.
+
+```sh
+RUN_POSTGRES_RECOVERY=1 bunx vitest run tests/postgres-backup.test.ts tests/postgres-backup-recovery.test.ts
+```
+
+The fixture starts its own Unix-socket-only cluster in a private temporary directory. It creates
+a minimal migration table and two tenants' synthetic prescription records. It runs a real dump
+and restore through a local AWS stub and checks that a different source is refused before creation.
+The drill login owns the restored database and table. The fixture grants a restricted login only
+the table read access it needs and checks row isolation with and without a tenant selected.
+It separately copies the synthetic uploads and uses the application reader to reject missing,
+corrupted and wrong-tenant files and verify recovered bytes. The fixture stops and removes its
+own cluster on teardown. This covers a minimal schema and simulated object storage only.
