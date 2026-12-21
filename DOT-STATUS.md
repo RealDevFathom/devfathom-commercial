@@ -1,5 +1,15 @@
 # Dot · DevFathom work tracker
 
+## 21 December 2026, 19:17 PKT — Finance recovery received; three existing Cloud tasks resumed
+
+Saad supplied the private #1755 recovery archive and authorized verification and normal publication of eligible deltas. Three existing owners received new GPT-6.3 Astra turns; no duplicate work, no publication yet at dispatch:
+
+- #1755: [existing Cloud task](codex://threads/6b2497c8-b004-83ec-8baa-83e050fe5067?hostId=durable), `01a298f7-158f-7615-968e-47c7cdfc8dfa`, xhigh, started.
+- #2385: [existing Cloud task](codex://threads/6b2497c8-cec8-83e8-bde4-f7b6e390b042?hostId=durable), `01a298f7-338c-72d2-ad03-4aedfdf2ff41`, high, started.
+- #2065/#2366: [existing Cloud task](codex://threads/6b2497c8-f360-83e8-8ea4-afd76e71f07c?hostId=durable), `01a298f7-2268-74b6-b72d-9c842e5d848d`, high, started.
+
+Finance retains #1755 and #2952. Use the recovered candidate, verify its matching Reports base, and prove visible revalidation within 30 seconds, immediate clearing on denial and resume before displaying cached Finance figures. E03 stays held until an exact verified candidate and unclaimed cases are released. B07 and B08 reuse tested synthetic patches; #2065 and #2366 are one unit of work. Do not publish a duplicate or take over the #2388/#2411 branches or Main’s shared integration work. Keep real Abuzar inputs and package verification on the Mac. Main alone coordinates develop and merges; all operational holds remain.
+
 ## 21 December 2026, 19:04 PKT — Main handoff, published and verified
 
 Main's three scoped changes are separate from Dot's implementation counts. Current GitHub heads verified: [#2380](https://github.com/RealDevFathom/devfathom-commercial/pull/2380) `e54c8285ef581c515bc489f0df5f521102ee69f3`, [#2958](https://github.com/RealDevFathom/devfathom-commercial/pull/2958) `71b9c7db44705a9d728bca613265a5c003deedb5` and [#2955](https://github.com/RealDevFathom/devfathom-commercial/pull/2955) `09e007d3be8356ee8ad9a8f094624a537b56bf22`; all three are open, drafts and individually mergeable. None merged to develop or closes an issue. #2380 resolves 13 conflicts, preserves signed recovery, receipts and scoped cash protections, and leaves offline selling disabled. Main reports 317 focused and 25 restricted PostgreSQL checks (final DB timeout 60 s, repository default unchanged), 406 fresh disposable migrations, and 17/18 generic migration checks on both trees. Retained databases that tested prior `20261202060000`–`20261202060004` IDs need migration-history review before rerunning the respun sequence. Historical Restaurant wrapper failure remains.
