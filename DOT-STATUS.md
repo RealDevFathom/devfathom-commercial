@@ -2,6 +2,8 @@
 
 **21 Dec 2026, 09:25 PKT inventory reconciliation.** GitHub now has 75 open PRs and 45 open issues. The change from 65 is ten Dependabot dependency-update PRs (#2969–#2978), not DevFathom fix delivery or new Codex work. No new DevFathom fix PRs, merges to develop, or issue closures were verified. No existing assignment changes; do not dispatch dependency updates under the pharmacy release work. The pinned build remains blocked on worker storage and integration still requires independent approvals.
 
+**21 Dec 2026, 17:25 PKT — Main resumed.** Integration coordinator turn `01a2988e-da2b-7614-b3ce-801094695928` is running a read-only GitHub review and workflow status check. No implementation assignment changed; no new fix commits, review approvals, merges, or closures verified. Preserve existing ownership and do not duplicate this reconciliation.
+
 > **RESUMED on 19 December 2026 at Saad’s direction.** Prior handoff is retained below. Only existing ownership and separately recorded new claims authorize work.
 
 [Repository](https://github.com/RealDevFathom/devfathom-commercial) · [Live file after initialization](https://github.com/RealDevFathom/devfathom-commercial/blob/coordination/dot-status/DOT-STATUS.md) · [History](https://github.com/RealDevFathom/devfathom-commercial/commits/coordination/dot-status/DOT-STATUS.md) · [Claims](#claims-and-runs) · [Checks](#test-log) · [Changes](#change-ledger)
