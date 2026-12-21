@@ -91,21 +91,25 @@ async function medicine(
           expiryPrecision: 'DAY',
         },
       });
-      await ledger.receiveLot(db, { ...scope, branchId }, {
-        manufacturingBatchId: batch.id,
-        packLevelId: pack.id,
-        stockLocationId: locations[branchId]!,
-        unitsPerPack: 1,
-        supplierName: 'Test',
-        supplierInvoiceRef: randomUUID(),
-        unitCostMinor: 1,
-        printedMrpMinor: 45_000,
-        receivedExpiresAt: new Date('2031-01-01T00:00:00.000Z'),
-        receivedExpiryPrecision: 'DAY',
-        quantityUnits: 5,
-        idempotencyKey: randomUUID(),
-        receivedAt: new Date('2026-01-01'),
-      });
+      await ledger.receiveLot(
+        db,
+        { ...scope, branchId },
+        {
+          manufacturingBatchId: batch.id,
+          packLevelId: pack.id,
+          stockLocationId: locations[branchId]!,
+          unitsPerPack: 1,
+          supplierName: 'Test',
+          supplierInvoiceRef: randomUUID(),
+          unitCostMinor: 1,
+          printedMrpMinor: 45_000,
+          receivedExpiresAt: new Date('2031-01-01T00:00:00.000Z'),
+          receivedExpiryPrecision: 'DAY',
+          quantityUnits: 5,
+          idempotencyKey: randomUUID(),
+          receivedAt: new Date('2026-01-01'),
+        }
+      );
     }
     return created.id;
   });
