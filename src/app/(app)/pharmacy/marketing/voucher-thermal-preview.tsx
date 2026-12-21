@@ -22,6 +22,29 @@ export function VoucherThermalPreview({ slip, expiresAt }: { slip: string; expir
     return () => details.removeEventListener('toggle', handleToggle);
   }, [open, expiresAt]);
 
+  // A voucher can outlive the browser's signed 32-bit timeout. Recheck the
+  // absolute deadline after each interval and when a suspended tab resumes.
+  useEffect(() => {
+    if (!open) return;
+    let timer: number;
+    function checkExpiry() {
+      window.clearTimeout(timer);
+      const remaining = expiresAt - Date.now();
+      if (remaining <= 0) {
+        setOpen(false);
+        setExpired(true);
+        return;
+      }
+      timer = window.setTimeout(checkExpiry, Math.min(remaining, 2_147_483_647));
+    }
+    checkExpiry();
+    document.addEventListener('visibilitychange', checkExpiry);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', checkExpiry);
+    };
+  }, [open, expiresAt]);
+
   // The inline preview is the only output. No print job or redemption is submitted.
   return (
     <div

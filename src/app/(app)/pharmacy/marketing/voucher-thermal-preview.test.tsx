@@ -120,3 +120,47 @@ it('does not restore an open preview when Details reopens at expiry', async () =
     vi.useRealTimers();
   }
 });
+
+it('withdraws a visible slip at expiry even when Details stays open for a long-lived voucher', () => {
+  const expiry = Date.parse('2099-06-30T19:00:00Z');
+  const month = 30 * 86_400_000;
+  vi.useFakeTimers({ now: expiry - month });
+  try {
+    const voucher = details();
+    const button = screen.getByRole('button', { name: 'Thermal print preview' });
+    fireEvent.click(button);
+    act(() => {
+      vi.advanceTimersByTime(month - 1);
+    });
+    expect(screen.getByRole('group', { name: 'Thermal voucher' })).toBeVisible();
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(screen.queryByRole('group', { name: 'Thermal voucher' })).toBeNull();
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByText('Voucher expired. Refresh the list.')).toBeInTheDocument();
+    expect(voucher.usedCount).toBe(1);
+    expect(submit).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('rechecks the saved expiry when a suspended tab resumes before its timer runs', () => {
+  const expiry = Date.parse('2099-06-30T19:00:00Z');
+  vi.useFakeTimers({ now: expiry - 60_000 });
+  try {
+    details();
+    const button = screen.getByRole('button', { name: 'Thermal print preview' });
+    fireEvent.click(button);
+    expect(screen.getByRole('group', { name: 'Thermal voucher' })).toBeVisible();
+    vi.setSystemTime(expiry + 1);
+    fireEvent(document, new Event('visibilitychange'));
+    expect(screen.queryByRole('group', { name: 'Thermal voucher' })).toBeNull();
+    expect(button).toBeDisabled();
+    expect(submit).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
