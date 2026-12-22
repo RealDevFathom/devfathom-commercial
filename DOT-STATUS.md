@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 22 December 2026 · Finance #1755 review evidence
+
+**Merged, targeted regression tests present; release acceptance pending.** Verified in [Finance merge `c7d1e830`](https://github.com/RealDevFathom/devfathom-commercial/blob/c7d1e8304e1a5a08bd2718a7809ce95cc3c825dc/src/app/(app)/pharmacy/reports/visual-reports.refresh.test.tsx#L425-L452) from #2952 head `b26c03c8`: tests cover a late comparison denial after comparison is turned off and a retry whose current-period response succeeds before the comparison. Their presence does not establish a passing run. Reuse Main’s exact-head results if available. Keep #1755 open and preserve E03’s reserved signed-in cases, formal approval and deployment holds. No duplicate fix or test run.
+
 ## 22 December 2026 · 14:45 PKT — Offline recovery merged
 
 GitHub confirms five more develop merges (#2380, #58, #59, #2977, #2975), one issue closure (#2355), two new dependency PRs (#2988, #2989), and three dependency PRs closed without merging (#2970, #2972, #2973). Remaining: 36 issues and 34 PRs. Offline recovery #2380 merged from `9013822701b3f82bd8ab60bdbfd1069853317b88`; this does not authorize enabling offline selling. #58 and #59 are merged; separate CTO approval records were not checked in this run. Main is still running the same integration turn. No deployment or live messaging.
