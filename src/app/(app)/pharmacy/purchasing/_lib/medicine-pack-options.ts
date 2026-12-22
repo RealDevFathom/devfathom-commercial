@@ -5,6 +5,9 @@ import type { MedicineOption } from './types';
 export function packOptions(medicines: readonly MedicineOption[]) {
   return medicines.flatMap((medicine) =>
     medicine.packs.map((pack) => ({
+      brandName: medicine.brandName,
+      productName: medicine.productName,
+      packLabel: `${pack.level} (${pack.conversionLabel})`,
       value: `${medicine.id}|${pack.packLevelId}|${pack.canonicalUnitsPerPack}`,
       label: `${medicine.productName} — ${pack.level} (${pack.conversionLabel})`,
     }))

@@ -84,9 +84,16 @@ async function capture(form: Locator, bill: Bill, person: { name: string; email:
   await form.getByLabel('Freight on this supplier invoice (PKR)').fill('50.00');
   await form.getByLabel('Why was there no purchase order?').fill(bypassReason);
   await form.getByLabel('Approved by').selectOption({ label: approverLabel(person) });
-  await form.getByLabel('Line 1 — medicine and pack').selectOption({
-    label: `${FIXTURE.medicine.productName} — STRIP (1 STRIP = 10 units)`,
-  });
+  await form
+    .getByRole('combobox', { name: 'Line 1 — medicine and pack', exact: true })
+    .and(form.locator('input'))
+    .fill(FIXTURE.medicine.productName);
+  await form
+    .getByRole('option', {
+      name: `${FIXTURE.medicine.productName} — STRIP (1 STRIP = 10 units)`,
+      exact: true,
+    })
+    .click();
   const line = form.getByRole('group', { name: 'Line 1 capture' });
   await line.getByLabel('Batch number').fill(bill.batch);
   await line.getByLabel('Printed expiry').fill('2035-06-30');
