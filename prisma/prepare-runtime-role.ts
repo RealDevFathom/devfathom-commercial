@@ -115,18 +115,17 @@ async function grantSimilarity(
   logger: Logger
 ): Promise<void> {
   await similarityAccess(client);
-  let denied = false;
   try {
     await client.query(SIMILARITY_GRANT);
   } catch (error) {
     if (!isPermissionDenied(error)) throw error;
-    denied = true;
   }
 
-  // A non-owner's ineffective GRANT can resolve with only a PostgreSQL warning.
+  // A non-owner's GRANT can warn or fail even when an earlier grant still
+  // covers the runtime role. Only open the administrator if access is missing.
   let access = await similarityAccess(client);
   let usedOwner = false;
-  if (openExtensionAdmin && (denied || !access.executable || !access.nonpublic_execute)) {
+  if (openExtensionAdmin && (!access.executable || !access.nonpublic_execute)) {
     const admin = await openExtensionAdmin();
     await admin.query('BEGIN');
     try {
