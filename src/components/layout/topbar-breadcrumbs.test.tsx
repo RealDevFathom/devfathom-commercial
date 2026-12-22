@@ -90,9 +90,6 @@ describe('TopbarBreadcrumbs hydration', () => {
       'Function spaces',
       'Extras',
       'Guest messages',
-      'Guest journey',
-      'Campaigns',
-
       'Reservations',
       'Availability',
       'Front desk',
@@ -104,6 +101,8 @@ describe('TopbarBreadcrumbs hydration', () => {
       'Night audit',
       'Booking channels',
       'Travel agents',
+      'Guest journey',
+      'Campaigns',
       'Partner API and GL',
       'Central reservations',
       'Hotel reports',

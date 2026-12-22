@@ -6,18 +6,6 @@ export type HotelCapability = Extract<Action, `hotel:${string}`>;
 // between workspaces. The server rechecks the selected property on each read.
 export const hotelTasks = [
   {
-    label: 'Guest journey',
-    href: '/hotel/upsell',
-    module: 'hotel-upsell',
-    capability: 'hotel:marketing',
-  },
-  {
-    label: 'Campaigns',
-    href: '/hotel/marketing',
-    module: 'hotel-marketing',
-    capability: 'hotel:marketing',
-  },
-  {
     label: 'Reservations',
     href: '/hotel/reservations',
     module: 'hotel-reservations',
@@ -77,6 +65,18 @@ export const hotelTasks = [
     href: '/hotel/agents',
     module: 'hotel-agents',
     capability: 'hotel:agents',
+  },
+  {
+    label: 'Guest journey',
+    href: '/hotel/upsell',
+    module: 'hotel-upsell',
+    capability: 'hotel:marketing',
+  },
+  {
+    label: 'Campaigns',
+    href: '/hotel/marketing',
+    module: 'hotel-marketing',
+    capability: 'hotel:marketing',
   },
   {
     label: 'Partner API and GL',
