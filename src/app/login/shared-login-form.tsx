@@ -275,12 +275,17 @@ export function SharedLoginForm({
               aria-invalid={requiredErrors.email || Boolean(error)}
               aria-describedby={requiredErrors.email ? emailErrorId : error ? errorId : undefined}
               onInvalid={(event) => {
-                if (event.currentTarget.validity.valueMissing) setRequiredErrors((errors) => ({ ...errors, email: true }));
+                if (event.currentTarget.validity.valueMissing)
+                  setRequiredErrors((errors) => ({ ...errors, email: true }));
               }}
               onChange={() => setRequiredErrors((errors) => ({ ...errors, email: false }))}
               className={inputClass}
             />
-            {requiredErrors.email && <p id={emailErrorId} className="text-sm text-destructive">Email is required</p>}
+            {requiredErrors.email && (
+              <p id={emailErrorId} className="text-sm text-destructive">
+                Email is required
+              </p>
+            )}
           </div>
 
           <div className="space-y-2">
@@ -298,14 +303,21 @@ export function SharedLoginForm({
               name="password"
               required
               aria-invalid={requiredErrors.password || Boolean(error)}
-              aria-describedby={requiredErrors.password ? passwordErrorId : error ? errorId : undefined}
+              aria-describedby={
+                requiredErrors.password ? passwordErrorId : error ? errorId : undefined
+              }
               onInvalid={(event) => {
-                if (event.currentTarget.validity.valueMissing) setRequiredErrors((errors) => ({ ...errors, password: true }));
+                if (event.currentTarget.validity.valueMissing)
+                  setRequiredErrors((errors) => ({ ...errors, password: true }));
               }}
               onChange={() => setRequiredErrors((errors) => ({ ...errors, password: false }))}
               className={inputClass}
             />
-            {requiredErrors.password && <p id={passwordErrorId} className="text-sm text-destructive">Password is required</p>}
+            {requiredErrors.password && (
+              <p id={passwordErrorId} className="text-sm text-destructive">
+                Password is required
+              </p>
+            )}
             <div className="text-end">
               <a
                 href="/forgot-password"

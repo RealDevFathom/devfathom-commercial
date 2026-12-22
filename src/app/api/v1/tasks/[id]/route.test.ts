@@ -24,7 +24,11 @@ const mocks = vi.hoisted(() => {
         id: 'target-column',
         name: 'In Progress',
         board: { project: { id: 'destination-project', name: 'Destination' } },
-        defaultAssignees: [{ userId: 'stale-default' }, { userId: 'destination-member' }, { userId: 'admin' }],
+        defaultAssignees: [
+          { userId: 'stale-default' },
+          { userId: 'destination-member' },
+          { userId: 'admin' },
+        ],
       })),
     },
     taskAssignee,

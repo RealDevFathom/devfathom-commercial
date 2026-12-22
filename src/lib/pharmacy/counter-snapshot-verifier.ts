@@ -58,9 +58,7 @@ export async function browserSnapshotPayloadHash(
     'SHA-256',
     bytes(new TextEncoder().encode(canonicalJson(payload)))
   );
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join(
-    ''
-  );
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 /**

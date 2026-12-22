@@ -29,8 +29,9 @@ describe.skipIf(!url)('offline devices on PostgreSQL', () => {
     const scoped = await import('@/lib/tenancy/scoped-db');
     withTenantDb = scoped.withTenantDb;
     await assertRlsEnforcingRole(scoped.withPlatformDb);
-    await scoped.withPlatformDb((db) =>
-      db.$executeRaw`
+    await scoped.withPlatformDb(
+      (db) =>
+        db.$executeRaw`
         INSERT INTO organizations (id, slug, "legalName", "displayName", vertical, status, "deploymentMode", "createdAt", "updatedAt")
         SELECT id, id, id, id, 'PHARMACY', 'ACTIVE', 'SHARED', now(), now()
         FROM unnest(ARRAY[${org}, ${otherOrg}]::text[]) AS id`
@@ -59,10 +60,16 @@ describe.skipIf(!url)('offline devices on PostgreSQL', () => {
       const enrolled = await enrollPharmacyCounter(db, scope, { name: '  Test counter  ' });
       return { ...enrolled, transactionTime: clock!.transactionTime };
     });
-    expect(device).toMatchObject({ name: 'Test counter', organizationId: org, branchId: scope.branchId });
+    expect(device).toMatchObject({
+      name: 'Test counter',
+      organizationId: org,
+      branchId: scope.branchId,
+    });
     expect(device.secretExpiresAt.getTime() - transactionTime.getTime()).toBe(30 * 86_400_000);
 
-    expect(await withTenantDb(otherOrg, (db) => resolvePharmacyCounterBySecret(db, secret))).toBeNull();
+    expect(
+      await withTenantDb(otherOrg, (db) => resolvePharmacyCounterBySecret(db, secret))
+    ).toBeNull();
     for (const wrong of [sibling, other]) {
       await expect(
         withTenantDb(wrong.organizationId, (db) =>
@@ -75,7 +82,9 @@ describe.skipIf(!url)('offline devices on PostgreSQL', () => {
     }
 
     await withTenantDb(org, (db) => touchPharmacyCounter(db, scope, device.id, now));
-    expect(await withTenantDb(org, (db) => resolvePharmacyCounterBySecret(db, secret))).toMatchObject({
+    expect(
+      await withTenantDb(org, (db) => resolvePharmacyCounterBySecret(db, secret))
+    ).toMatchObject({
       id: device.id,
       lastSeenAt: now,
       status: 'ACTIVE',

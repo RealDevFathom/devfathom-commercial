@@ -66,13 +66,7 @@ export class DrawerSessionError extends Error {
 }
 
 export type DrawerMovementKind =
-  | 'OPENING_FLOAT'
-  | 'CASH_SALE'
-  | 'CASH_REFUND'
-  | 'PAID_IN'
-  | 'PAID_OUT'
-  | 'DROP'
-  | 'CLOSING_COUNT';
+  'OPENING_FLOAT' | 'CASH_SALE' | 'CASH_REFUND' | 'PAID_IN' | 'PAID_OUT' | 'DROP' | 'CLOSING_COUNT';
 
 /** The manual adjustment kinds a `cash:adjust` command may post (C8). Opening
  * float, sales, refunds and the closing count are written by their own commands /

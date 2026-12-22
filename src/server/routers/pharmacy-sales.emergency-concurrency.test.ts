@@ -9,7 +9,7 @@ describe('pharmacySales emergency controlled-supply concurrency', () => {
     const emergencyStart = source.indexOf('if (authorization.emergency)');
     const prescriptionStart = source.indexOf(
       'if (!authorization.prescriptionLineId)',
-      emergencyStart,
+      emergencyStart
     );
     const emergencyPath = source.slice(emergencyStart, prescriptionStart);
     const eligibilityLock = emergencyPath.indexOf("':controlled-emergency:'");
@@ -18,13 +18,13 @@ describe('pharmacySales emergency controlled-supply concurrency', () => {
     expect(prescriptionStart).toBeGreaterThan(emergencyStart);
     expect(eligibilityLock).toBeGreaterThan(-1);
     expect(emergencyPath).toContain(
-      "scope.organizationId + ':controlled-emergency:' + authorization.patientId + ':' + medicine.id",
+      "scope.organizationId + ':controlled-emergency:' + authorization.patientId + ':' + medicine.id"
     );
     expect(eligibilityLock).toBeLessThan(
-      emergencyPath.indexOf('pharmacyControlledRegisterEntry.count'),
+      emergencyPath.indexOf('pharmacyControlledRegisterEntry.count')
     );
     expect(eligibilityLock).toBeLessThan(
-      emergencyPath.indexOf('pharmacyEmergencyRxFollowUp.findFirst'),
+      emergencyPath.indexOf('pharmacyEmergencyRxFollowUp.findFirst')
     );
   });
 });
