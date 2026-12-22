@@ -23,6 +23,10 @@ type SelectFieldProps = React.ComponentPropsWithRef<'select'> & {
     onChange: (query: string) => void;
     placeholder: string;
     loading?: boolean;
+    /** Omit for an always-visible inline list. */
+    open?: boolean;
+    onSelect?: () => void;
+    onReset?: () => void;
   };
 };
 
@@ -283,6 +287,7 @@ export function SelectField(allProps: SelectFieldProps) {
         resetPending.current = false;
         if (event.defaultPrevented) return;
         updateValidation('');
+        currentProps.current.search?.onReset?.();
         resetSelection.current = { value: native.value, props: currentProps.current };
         sync();
       }, 0);
@@ -423,10 +428,14 @@ export function SelectField(allProps: SelectFieldProps) {
       {snapshot && search && (
         <Combobox.Root<Option>
           inline
-          open
-          autoHighlight
+          open={search.open ?? true}
+          autoHighlight={search.open === undefined}
           filter={null}
-          items={search.loading ? [] : options?.filter((option) => option.value && !option.hidden)}
+          items={
+            search.loading || search.open === false
+              ? []
+              : options?.filter((option) => option.value && !option.hidden)
+          }
           value={options?.find((option) => option.value === snapshot.value) ?? null}
           inputValue={search.value}
           itemToStringLabel={(option) => option.label}
@@ -437,7 +446,10 @@ export function SelectField(allProps: SelectFieldProps) {
               search.onChange(text);
           }}
           onValueChange={(option) => {
-            if (option) selectValue(option.value);
+            if (!option) return;
+            selectValue(option.value);
+            // Picking the current record also finishes an edit without a native change.
+            search.onSelect?.();
           }}
           disabled={snapshot.disabled}
         >
@@ -446,6 +458,8 @@ export function SelectField(allProps: SelectFieldProps) {
             ref={searchRef}
             autoFocus={autoFocus}
             aria-label={snapshot.label}
+            aria-invalid={snapshot.aria['aria-invalid'] as React.AriaAttributes['aria-invalid']}
+            {...(search.open !== undefined && { 'aria-expanded': search.open })}
             aria-describedby={describedBy}
             maxLength={120}
             placeholder={search.placeholder}
@@ -453,7 +467,12 @@ export function SelectField(allProps: SelectFieldProps) {
           <Combobox.List
             aria-label={snapshot.label}
             aria-busy={search.loading}
-            className="max-h-48 overflow-auto"
+            hidden={search.open === false}
+            className={cn(
+              'max-h-48 overflow-auto',
+              search.open &&
+                'mt-1 rounded-[var(--radius-sm)] border border-border-default bg-surface-raised [&_[role=option]]:wrap-anywhere'
+            )}
           >
             {(option: Option) => (
               <Combobox.Item

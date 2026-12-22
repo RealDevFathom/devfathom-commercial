@@ -794,8 +794,16 @@ export async function freshPharmacyFirstSale(
         .getByRole('link', { name: /^Requisitions & orders/ })
     );
     const order = formFor(page, 'Draft order');
-    // A line's packs and price appear once its medicine is chosen (progressive lines).
-    await choose(order.locator('[name="orderMedicineId-0"]'), medicineName);
+    await order
+      .getByRole('combobox', { name: 'Line 1 — medicine and pack', exact: true })
+      .and(order.locator('input'))
+      .fill(medicineName);
+    await order
+      .getByRole('option', {
+        name: `${medicineName} — BOX (1 BOX = 10 units)`,
+        exact: true,
+      })
+      .click();
     await fill(order, { reference: orderReference, 'orderedPacks-0': '2', 'listPrice-0': '20.00' });
     await choose(order.locator('[name="supplierId"]'), data.supplier.name);
     await choose(order.locator('[name="branchId"]'), branchName);
