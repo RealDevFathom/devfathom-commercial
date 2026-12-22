@@ -21,11 +21,11 @@ This is the starting point for all DevFathom documentation. Find the row that de
 - Compare the [business guide](features/devfathom-all-features-plain.md) with its [technical edition](features/devfathom-all-features.md), and the [SuperAdmin guide](features/devfathom-superadmin-features-plain.md) with its [technical edition](features/devfathom-superadmin-features.md). Check the snapshot date before relying on feature status.
 - The [CTO handover](handover/README.md) covers infrastructure, access, running costs and security.
 
-## Coming next
+## Guides awaiting review
 
-These guides are planned but not written yet:
+These drafts are for internal review. Each guide needs a recorded CTO decision on its exact text before publication.
 
-- **Agency guide**: for agency owners and staff.
+- [Agency guide](product/agency-guide.md) and [agency glossary](product/agency-glossary.md) for owners and staff.
 - **Operations and security guides** await CTO approval.
 
 The historical feature inventories include hotel work. Confirm product availability with the owner before making commitments.
