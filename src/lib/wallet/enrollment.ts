@@ -247,8 +247,19 @@ export async function verifyEnrollment(input: {
               normalizedValue: attempt.normalizedValue,
             },
           },
-          select: { customerId: true },
+          select: {
+            customerId: true,
+            customer: { select: { loyaltyAccount: { select: { id: true, active: true } } } },
+          },
         });
+        // Returning null commits the transaction. Check capacity under the organization
+        // lock before creating a customer or marking an existing contact as verified.
+        let account = existingIdentifier?.customer.loyaltyAccount;
+        if (!account?.active) {
+          const activeCount = await tx.loyaltyAccount.count({ where: { active: true } });
+          if (access.activeCustomersMax <= 0 || activeCount >= access.activeCustomersMax)
+            return null;
+        }
         const customerId = existingIdentifier
           ? existingIdentifier.customerId
           : (
@@ -271,12 +282,7 @@ export async function verifyEnrollment(input: {
             data: { verifiedAt: new Date() },
           });
         }
-        let account = await tx.loyaltyAccount.findUnique({ where: { customerId } });
         if (!account?.active) {
-          await tx.$queryRaw`SELECT id FROM organizations WHERE id = current_setting('app.current_organization_id', true) FOR UPDATE`;
-          const activeCount = await tx.loyaltyAccount.count({ where: { active: true } });
-          if (access.activeCustomersMax <= 0 || activeCount >= access.activeCustomersMax)
-            return null;
           account = account
             ? await tx.loyaltyAccount.update({
                 where: { id: account.id },
