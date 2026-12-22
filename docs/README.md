@@ -26,7 +26,7 @@ This is the starting point for all DevFathom documentation. Find the row that de
 These drafts are for internal review. Each guide needs a recorded CTO decision on its exact text before publication.
 
 - [Agency guide](product/agency-guide.md) and [agency glossary](product/agency-glossary.md) for owners and staff.
-- **Operations and security guides** await CTO approval.
+- [AWS staging](ops/aws-staging.md), [environment variables](ops/environment-variables.md), [staging triage](ops/runbook.md) and [security overview](ops/security-overview.md) for read-only review. The infrastructure hold remains in effect.
 
 The historical feature inventories include hotel work. Confirm product availability with the owner before making commitments.
 
