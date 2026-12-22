@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 23 December 2026 · 03:25 PKT — Orders, Goods in and Counter fix merged
+
+[PR #2997](https://github.com/RealDevFathom/devfathom-commercial/pull/2997) merged into `develop` at `cd8ed6917140c3b2b772d2bc54ae22ce971cd54c`, per GitHub and Main turn `01a29fd9-670a-732e-86ad-8db82da85d30`. Orders and Goods in now load a 24-medicine preview and search/page the rest; Counter uses distinct keys for the two panels. The PR reports 1,016 purchasing tests, 218 restricted PostgreSQL checks in the D23 suite, and 33 successful production-Chromium medicine lookups on synthetic data. It does not claim a full repository typecheck; the production build predates the final typed router export, and baseline Warehouse gate failures and the original Mac demo recheck remain. No deployment or issue closures. 36 issues and 37 PRs open; Main and the 31 currently listed child turns have finished.
+
 ## 22 December 2026 · 21:05 PKT — Published cross-vertical PR
 
 #2996 `a7e404e1` targets `develop` and changes shared grants, Finance invoices and two migrations; its description excludes University. Treat it as separately owned shared work, not as the merge of #2995 or a verified release. Main should reconcile overlapping grants, Finance and schema against the combined branch before any integration. PR reports synthetic database/browser coverage, but no live external-service verification. Demo #2994 advanced to `ce95da8f` and reports a full TypeScript failure in `tests/pack4/pharmacy-offline.d14.db.test.ts:57`; exact-develop baseline not independently checked. No duplicate implementation, merges, issue closures or deployments. 36 issues and 37 PRs open.
