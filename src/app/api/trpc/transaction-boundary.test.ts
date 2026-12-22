@@ -185,6 +185,7 @@ vi.mock('@/server/routers/_app', async () => {
         refusedReceipts: t.procedure.query(() => []),
       }),
       pharmacyReports: t.router({
+        visualChart: t.procedure.query(() => ({ chart: true })),
         winBackPreview: t.procedure.query(() => ({ preview: true })),
         winBackPreviewHistory: t.procedure.query(() => []),
       }),
@@ -542,6 +543,18 @@ describe('branch read serialization and preview snapshot', () => {
     expect(harness.serializeBranchReads).toBe(true);
     expect(harness.outcomes).toEqual(['COMMIT']);
   });
+
+  it.each(['pharmacyReports.visualChart', 'read%2CpharmacyReports%2EvisualChart?batch=1'])(
+    'opens a single repeatable-read snapshot for visual report GET %s',
+    async (path) => {
+      expect((await GET(new Request(url(path)))).status).toBe(200);
+      expect(harness.scopeTenants).toEqual([ORGANIZATION.id]);
+      expect(harness.scopeActors).toEqual([SESSION.user.id]);
+      expect(harness.isolationLevels).toEqual(['RepeatableRead']);
+      expect(harness.serializeBranchReads).toBe(false);
+      expect(harness.outcomes).toEqual(['COMMIT']);
+    }
+  );
 
   it('preserves the preview in a 207 response while rolling back a failed sibling write', async () => {
     const response = await GET(new Request(url(`${preview},readThenFail`, '?batch=1')));

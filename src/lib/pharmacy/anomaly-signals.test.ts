@@ -272,3 +272,70 @@ describe('AI-04 deterministic anomaly thresholds and explanations', () => {
     expect(signal.explanation).toMatch(/^Unusable until refreshed:/);
   });
 });
+
+describe('cash close explanations', () => {
+  const close = {
+    closeId: 'close_1',
+    branchId: 'branch_1',
+    userId: 'cashier_1',
+    businessDate: '2026-09-04',
+    occurredAt: NOW,
+    sourceObservedAt: NOW,
+  };
+
+  it('cash rate omits zero-base percentages at detection', () => {
+    const facts = empty();
+    const amounts = { expectedMinor: 0, countedMinor: 100_001, varianceMinor: 100_001 };
+    facts.cashVariance.push({ ...close, ...amounts });
+    const signals = detect(facts);
+    expect(signals).toHaveLength(1);
+    expect(signals[0]).toMatchObject({
+      kind: 'CASH_VARIANCE',
+      status: 'OPEN',
+      severity: 'REVIEW',
+      exactNumbers: { ...amounts, varianceRateBps: 0, materialityMinor: 100_000 },
+      explanation:
+        'The 2026-09-04 close counted PKR 1000.01 against PKR 0.00 expected, a PKR 1000.01 variance. Review the close evidence; no posting is created by this signal.',
+    });
+  });
+
+  it('cash rate retains signed bases and tender evidence', () => {
+    const facts = empty();
+    facts.cashVariance.push(
+      { ...close, expectedMinor: 1_000_000, countedMinor: 875_000, varianceMinor: -125_000 },
+      {
+        ...close,
+        closeId: 'close_2',
+        expectedMinor: -1_000_000,
+        countedMinor: 0,
+        varianceMinor: 1_000_000,
+      }
+    );
+    facts.tenderMismatch.push({
+      ...close,
+      tenderNetMinor: 125_000,
+      closeExpectedMinor: 0,
+      mismatchMinor: 125_000,
+    });
+    expect(detect(facts)).toMatchObject([
+      {
+        exactNumbers: { varianceRateBps: 1_250 },
+        explanation: expect.stringContaining(
+          'against PKR 10000.00 expected, a PKR -1250.00 variance (12.50%).'
+        ),
+      },
+      {
+        exactNumbers: { varianceRateBps: 10_000 },
+        explanation: expect.stringContaining(
+          'against PKR -10000.00 expected, a PKR 10000.00 variance (100.00%).'
+        ),
+      },
+      {
+        kind: 'TENDER_MISMATCH',
+        exactNumbers: { mismatchMinor: 125_000, closeExpectedMinor: 0, mismatchRateBps: 0 },
+        explanation:
+          'Net cash tender evidence for 2026-09-04 is PKR 1250.00, while the final close expects PKR 0.00 after removing opening floats and paid-in/out adjustments, a PKR 1250.00 mismatch. Review tender and close audit records; this signal does not change the close.',
+      },
+    ]);
+  });
+});

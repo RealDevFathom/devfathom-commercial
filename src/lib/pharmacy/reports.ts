@@ -443,6 +443,7 @@ export async function readExpiryBalances(
   branchIds: string[],
   dimensions = Prisma.empty
 ): Promise<ExpiryBalances[]> {
+  const currentUtc = Prisma.sql`date_trunc('milliseconds', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')`;
   // Sums are read as bigint: a large pharmacy's stock value in paisa passes 2,147,483,647.
   const rows = await db.$queryRaw<
     Array<{
@@ -453,7 +454,31 @@ export async function readExpiryBalances(
       quarantine: bigint | number;
     }>
   >(
-    Prisma.sql`SELECT COALESCE(SUM(CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE' AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+interval '30 days' THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d30", COALESCE(SUM(CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE' AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+interval '60 days' THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d60", COALESCE(SUM(CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE' AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+interval '90 days' THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d90", COALESCE(SUM(CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE' AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+interval '180 days' THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d180", COALESCE(SUM(CASE WHEN bal."disposition"='QUARANTINE' OR b."state"='QUARANTINED' THEN bal."onHandUnits"::bigint ELSE 0 END),0)::bigint AS "quarantine" FROM "pharmacy_stock_balances" bal JOIN "pharmacy_inventory_lots" lot ON lot."organizationId"=bal."organizationId" AND lot."branchId"=bal."branchId" AND lot."id"=bal."inventoryLotId" JOIN "pharmacy_manufacturing_batches" b ON b."organizationId"=lot."organizationId" AND b."id"=lot."manufacturingBatchId" WHERE bal."branchId" IN (${Prisma.join(branchIds)}) AND bal."onHandUnits">0 AND (bal."disposition"='AVAILABLE' OR bal."disposition"='QUARANTINE') ${dimensions}`
+    Prisma.sql`SELECT
+      COALESCE(SUM(CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE'
+        AND b."expiresAt" > ${currentUtc}
+        AND b."expiresAt" < ${currentUtc} + interval '30 days'
+        THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d30",
+      COALESCE(SUM(CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE'
+        AND b."expiresAt" > ${currentUtc}
+        AND b."expiresAt" < ${currentUtc} + interval '60 days'
+        THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d60",
+      COALESCE(SUM(CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE'
+        AND b."expiresAt" > ${currentUtc}
+        AND b."expiresAt" < ${currentUtc} + interval '90 days'
+        THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d90",
+      COALESCE(SUM(CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE'
+        AND b."expiresAt" > ${currentUtc}
+        AND b."expiresAt" < ${currentUtc} + interval '180 days'
+        THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d180",
+      COALESCE(SUM(CASE WHEN bal."disposition"='QUARANTINE' OR b."state"='QUARANTINED'
+        THEN bal."onHandUnits"::bigint ELSE 0 END),0)::bigint AS "quarantine"
+    FROM "pharmacy_stock_balances" bal
+    JOIN "pharmacy_inventory_lots" lot ON lot."organizationId"=bal."organizationId" AND lot."branchId"=bal."branchId"
+      AND lot."id"=bal."inventoryLotId"
+    JOIN "pharmacy_manufacturing_batches" b ON b."organizationId"=lot."organizationId" AND b."id"=lot."manufacturingBatchId"
+    WHERE bal."branchId" IN (${Prisma.join(branchIds)}) AND bal."onHandUnits">0
+      AND (bal."disposition"='AVAILABLE' OR bal."disposition"='QUARANTINE') ${dimensions}`
   );
   return rows.map((row) => ({
     d30: safeMinor(row.d30) ?? 0,

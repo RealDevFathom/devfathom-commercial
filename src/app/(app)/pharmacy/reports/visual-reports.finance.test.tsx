@@ -38,6 +38,33 @@ it.each(['Returns', 'Cash and shifts'] as const)(
   }
 );
 
+it('loads relative Finance comparisons without sending a restricted period anchor', () => {
+  read.mockClear().mockImplementation(({ previous }) => ({
+    data: {
+      period,
+      periodAnchor: '2026-12-03T10:00:00.000Z',
+      financeScope: 'scope-a',
+      financeTotalMinor: previous ? 200 : 300,
+      rows: [],
+    },
+  }));
+  render(
+    <VisualReports
+      initialReport="Returns"
+      branches={[{ id: 'north', name: 'North' }]}
+      initialBranch="north"
+      currency="PKR"
+      today={period.to}
+    />
+  );
+  expect(read).toHaveBeenCalledWith(
+    { chart: 'returnsDay', preset: 'month', branchId: 'north', previous: true },
+    expect.objectContaining({ enabled: true })
+  );
+  expect(screen.getByText('Up PKR 1.00')).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Export to Excel' })).toBeNull();
+});
+
 it.each(['Returns', 'Cash and shifts'] as const)(
   'compares monthly %s without an anchor',
   (report) => {
