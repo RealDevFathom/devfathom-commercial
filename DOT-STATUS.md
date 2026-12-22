@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 22 December 2026 · 16:35 PKT — New PRs outside pharmacy scope
+
+GitHub shows 36 issues and 33 PRs open. Two new PRs target `develop`: University #2991 `e3d91b93` (builds on #2364; do not duplicate or independently integrate either) and hospitality #2992 `0e58c060` (ports the foundation from draft #964). Both remain outside this pharmacy dispatch; leave them with their owners and Main. No new pharmacy fix, merge or issue closure verified. Main and 33 listed turns are complete; no running or queued turns found.
+
 ## 22 December 2026 · Acceptance items on two closed issues
 
 - [#2355](https://github.com/RealDevFathom/devfathom-commercial/issues/2355): offline recovery merged; offline selling remains disabled. The owner reserved treatment of unused invoice numbers from a revoked counter for the accountant. No determination was found in the checked history. Before activation, locate or obtain a determination for the applicable regime: whether the reserved number is statutory or internal, and how any never-issued range must be recorded, retired or reported. Do not infer that an audit trail alone is sufficient.
