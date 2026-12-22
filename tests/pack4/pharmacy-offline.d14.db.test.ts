@@ -27,6 +27,18 @@ let mounted: Awaited<ReturnType<typeof mount>>;
 type Caller = ReturnType<typeof mounted.createCaller>['pharmacyOffline'];
 
 const calls = {
+  reconnectLimit: (c, t) => c.reconnectLimit({ branchId: t.branchId }),
+  setReconnectLimit: (c, t) => c.setReconnectLimit({ branchId: t.branchId, hours: 24 }),
+  matchingUnpaidSales: (c, t) =>
+    c.matchingUnpaidSales({ branchId: t.branchId, eventId: prefix + '-event' }),
+  resolveCash: (c, t) =>
+    c.resolveCash({
+      branchId: t.branchId,
+      eventId: prefix + '-event',
+      outcome: 'REFUND',
+      reason: 'Fixture refund',
+      managerPin: '1234',
+    }),
   counters: (c, t) => c.counters({ branchId: t.branchId }),
   preparationPlan: (c, t) => c.preparationPlan(t),
   receiptNumberGaps: (c, t) => c.receiptNumberGaps({ branchId: t.branchId }),
