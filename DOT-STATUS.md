@@ -1,5 +1,11 @@
 # Dot · DevFathom work tracker
 
+## 22 December 2026 · 14:35 PKT — Integration checkpoint
+
+GitHub confirms 17 additional PRs merged into `develop` since 14:25 PKT: #2952, #2392, #2987, #2955, #2938, #2981, #2980, #2958, #2957, #2954, #2951, #2947, #2946, #2945, #2942, #2937 and #2936. Eight issues closed: #2400, #2396, #2397, #2387, #2389, #2409, #2295 and #1276. Remaining: 37 open issues and 40 open PRs. Main remains sole integration coordinator; turn `01a29d01-5bfb-72f5-8096-ed931a5e3959` is running, with none of the 34 other checked turns active or queued. No duplicate dispatch.
+
+Finance #2952 merged from head `b26c03c857680f3c4847e3b8b40717b68725e689` as `c7d1e8304e1a5a08bd2718a7809ce95cc3c825dc`; #1755 is still open. The review below applies to the earlier head; exact-head evidence for the two review scenarios is not yet reconciled here. Reports #2955 and Counter #2392 also merged. Existing deployment, live messaging, and catalogue/import ownership holds are unchanged. GitHub merge status does not establish release acceptance.
+
 ## 21 December 2026 — #1755 Finance recovery published
 
 **#1755 independent review: CHANGES.** On exact `117869e5afed30ddd93ab268e17d62c7b33daff6`, reviewer turn `01a29931-c213-779a-b2ff-7ee560752f06` found two blockers in `visual-reports.tsx`: a comparison denial does not always hide figures when comparison is switched off while its request is pending (lines 290–301); retry can remain denied if current totals succeed before the comparison refresh (lines 297–301 and 343–353). These are source-only findings; existing focused and signed-in acceptance receipts remain valid for the cases tested. Main owns the shared Reports comparison/retry reconciliation. Hold integration until the existing owner fixes both cases and the new head is re-reviewed. E03 retains its two separate combined-browser cases. Do not start a duplicate shared-path fix.
