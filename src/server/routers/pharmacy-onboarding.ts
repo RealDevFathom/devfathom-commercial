@@ -106,7 +106,13 @@ const gateInput = z.enum(
 );
 
 function badRequest(field: string, message: string): TRPCError {
-  return new TRPCError({ code: 'BAD_REQUEST', message, cause: fieldError(field, message) });
+  const cause = fieldError(field, message);
+  // tRPC wraps non-Error causes and loses the issues the form needs on provinceCode.
+  return new TRPCError({
+    code: 'BAD_REQUEST',
+    message,
+    cause: field === 'provinceCode' ? new z.ZodRealError(cause.issues) : cause,
+  });
 }
 
 const coverageBranchInput = z.object({ branchId: z.string().trim().min(1).max(128) }).strict();
@@ -665,7 +671,12 @@ export const pharmacyOnboardingRouter = router({
     await requireAdmittedBranch(ctx, input.branchId);
     const branch = await ctx.db.pharmacyBranch.findFirst({
       where: { organizationId, id: input.branchId, active: true },
-      select: { id: true, pharmacistCoverageHours: true, pharmacistCoverageRevision: true },
+      select: {
+        id: true,
+        provinceCode: true,
+        pharmacistCoverageHours: true,
+        pharmacistCoverageRevision: true,
+      },
     });
     if (!branch) {
       throw new TRPCError({ code: 'NOT_FOUND', message: 'Choose an active branch.' });
@@ -681,7 +692,10 @@ export const pharmacyOnboardingRouter = router({
         ...regulatoryProfileInForceWhere(now, organization?.timezone),
       },
       orderBy: { version: 'desc' },
-      select: { jurisdictionRuleSet: { select: { pharmacistCoverageRule: true } } },
+      select: {
+        provinceCode: true,
+        jurisdictionRuleSet: { select: { pharmacistCoverageRule: true } },
+      },
     });
     const stored = branch.pharmacistCoverageHours as { timeZone?: unknown } | null;
     return {
@@ -692,9 +706,11 @@ export const pharmacyOnboardingRouter = router({
           : coverageTimeZone(organization?.timezone),
       windows: storedCoverageWindows(branch.pharmacistCoverageHours),
       revision: branch.pharmacistCoverageRevision,
-      liveSaleHoursCheck: presenceHoursCheckEnabled(
-        profile?.jurisdictionRuleSet.pharmacistCoverageRule
-      ),
+      // A change of province keeps the dated profile as history, not as the new province's rules.
+      liveSaleHoursCheck:
+        profile !== null &&
+        sameProvince(profile.provinceCode, branch.provinceCode) &&
+        presenceHoursCheckEnabled(profile.jurisdictionRuleSet.pharmacistCoverageRule),
     };
   }),
 
