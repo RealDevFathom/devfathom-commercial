@@ -169,6 +169,8 @@ export function GrowthPanel({
   const zone = workspaceTimezone(timeZone);
   const zoneLabel = urdu && zone === 'Asia/Karachi' ? 'پاکستانی وقت (PKT)' : timeZoneLabel(zone);
   const recent = recentCompletedDays(zone, 30);
+  // The page skips the settings check when the scoped history read fails.
+  const canGenerate = !unavailable && history !== null && readiness == null;
   return (
     <SectionCard
       lang={locale}
@@ -182,14 +184,12 @@ export function GrowthPanel({
             'رسیدوں، اجازت دینے والے گاہکوں، مالی ریکارڈ اور اسٹاک کے تخمینوں کی بنیاد پر تجاویز دیکھیں۔ چھوٹے گروپوں کی معلومات پوشیدہ ہیں۔'
           ) : (
             <>
-              Review hypotheses grounded in aggregate receipt counts, consented loyalty cohorts,
-              posted Finance amounts and estimated stock valuation. Small cohorts are withheld.
-              Evidence is observational; message cost and causal uplift are unknown. Live Meta
-              outcomes exclude sandbox.
+              Suggestions use receipt totals, loyalty members who agreed to messages, posted amounts
+              and estimated stock values. We hide small groups for privacy.
             </>
           )}
         </p>
-        {unavailable && (
+        {unavailable || !history ? (
           <p role="alert" className="text-sm text-text-body">
             {urdu ? (
               'پچھلی تجاویز دستیاب نہیں۔ آپ نیچے مسودہ بنا سکتے ہیں۔'
@@ -200,104 +200,109 @@ export function GrowthPanel({
               </>
             )}
           </p>
-        )}
-        <p id="growth-ai-setup" className="text-sm text-text-body">
-          {readiness === 'AI_NOT_CONFIGURED' ? (
-            urdu ? (
-              'اے آئی سروس کی ترتیب نامکمل ہے۔ مدد کے لیے ڈیوفیتھم سے رابطہ کریں۔'
-            ) : (
-              'The AI service needs to be configured. Contact DevFathom support.'
-            )
-          ) : readiness === 'DEMO_WORKSPACE' ? (
-            urdu ? (
-              'ڈیمو میں تجاویز دستیاب نہیں۔'
-            ) : (
-              'AI suggestions are unavailable in demo workspaces.'
-            )
-          ) : readiness === 'AI_UNAVAILABLE' ? (
-            urdu ? (
-              'اے آئی سروس فی الحال دستیاب نہیں۔ بعد میں دوبارہ کوشش کریں۔'
-            ) : (
-              'The AI service is currently unavailable. Check again later.'
-            )
-          ) : readiness === 'UNKNOWN' ? (
-            urdu ? (
-              'سروس کی دستیابی کی تصدیق نہیں ہو سکی۔'
-            ) : (
-              'We could not check the current AI settings.'
-            )
-          ) : readiness === null ? (
-            urdu ? (
-              'موجودہ ترتیبات کے تحت آپ نئی تجاویز کی درخواست کر سکتے ہیں۔'
-            ) : (
-              'Current settings allow you to request new suggestions.'
-            )
-          ) : (
-            <>
-              {urdu
-                ? 'تجاویز کے لیے آسک فیتھم فعال کریں۔ '
-                : 'AI insights need Ask Fathom turned on for your company. '}
-              <Link
-                className="underline focus-visible:outline-2 focus-visible:outline-ring"
-                href="/organization"
-              >
-                {urdu ? 'تنظیم کی ترتیبات کھولیں' : 'Turn on AI in Organization settings'}
-              </Link>
-              {urdu
-                ? '۔ ضرورت پڑنے پر مدد کے لیے رابطہ کریں۔'
-                : '. If setup is incomplete, contact DevFathom support.'}
-            </>
-          )}{' '}
-          {urdu ? 'آپ نیچے خود بھی مسودہ بنا سکتے ہیں۔' : 'Manual campaigns below work without AI.'}
-        </p>
-        <MarketingActionForm
-          branchId={branchId}
-          operation="growth-generate"
-          label={urdu ? 'تجاویز حاصل کریں' : 'Generate insights'}
-          timeZone={zone}
-        >
-          <div className="grid gap-4 sm:grid-cols-2">
-            <label className="text-sm">
-              {urdu ? 'پہلا دن' : 'First day'}
-              <Input
-                name="from"
-                type="date"
-                required
-                defaultValue={recent.firstDay}
-                max={recent.lastDay}
-                aria-describedby="growth-period-help"
-                className="mt-1 min-h-11"
-              />
-            </label>
-            <label className="text-sm">
-              {urdu ? 'آخری دن' : 'Last day'}
-              <Input
-                name="lastDay"
-                type="date"
-                required
-                defaultValue={recent.lastDay}
-                max={recent.lastDay}
-                aria-describedby="growth-period-help"
-                className="mt-1 min-h-11"
-              />
-            </label>
-          </div>
-          <p id="growth-period-help" className="text-sm text-text-muted">
-            {urdu ? (
-              <>
-                پچھلے 30 مکمل دن دکھائے گئے ہیں۔ کل تک کے 1 سے 90 مکمل دن منتخب کریں۔ اسی دورانیے کی
-                پچھلی مدت سے موازنہ ہو گا۔ ({zoneLabel})
-              </>
+        ) : (
+          <p id="growth-ai-setup" className="text-sm text-text-body">
+            {readiness === 'AI_NOT_CONFIGURED' ? (
+              urdu ? (
+                'اے آئی سروس کی ترتیب نامکمل ہے۔ ڈیوفیتھم سے رابطہ کریں۔ ترتیب مکمل ہونے پر صفحہ دوبارہ کھولیں۔'
+              ) : (
+                'The AI service needs to be configured. Contact DevFathom support to finish setup, then reload this page.'
+              )
+            ) : readiness === 'DEMO_WORKSPACE' ? (
+              urdu ? (
+                'ڈیمو میں تجاویز دستیاب نہیں۔'
+              ) : (
+                'AI suggestions are unavailable in demo workspaces.'
+              )
+            ) : readiness === 'AI_UNAVAILABLE' ? (
+              urdu ? (
+                'اے آئی سروس فی الحال دستیاب نہیں۔ بعد میں دوبارہ کوشش کریں۔'
+              ) : (
+                'The AI service is currently unavailable. Check again later.'
+              )
+            ) : readiness === 'UNKNOWN' ? (
+              urdu ? (
+                'سروس کی دستیابی کی تصدیق نہیں ہو سکی۔ دوبارہ جانچ کے لیے صفحہ دوبارہ کھولیں۔'
+              ) : (
+                'We could not check the current AI settings. Reload this page to check again.'
+              )
+            ) : readiness === null ? (
+              urdu ? (
+                'موجودہ ترتیبات کے تحت آپ نئی تجاویز کی درخواست کر سکتے ہیں۔'
+              ) : (
+                'Current settings allow you to request new suggestions.'
+              )
             ) : (
               <>
-                Pre-filled with the last 30 full days. Choose 1 to 90 full days ending yesterday or
-                earlier, in {zoneLabel}. Results are compared with the same number of days just
-                before.
+                {urdu
+                  ? 'تجاویز کے لیے آسک فیتھم فعال کریں۔ '
+                  : 'AI insights need Ask Fathom turned on for your company. '}
+                <Link
+                  className="underline focus-visible:outline-2 focus-visible:outline-ring"
+                  href="/organization"
+                >
+                  {urdu ? 'تنظیم کی ترتیبات کھولیں' : 'Turn on AI in Organization settings'}
+                </Link>
+                {urdu
+                  ? '۔ ضرورت پڑنے پر مدد کے لیے رابطہ کریں۔'
+                  : '. If setup is incomplete, contact DevFathom support.'}
               </>
-            )}
+            )}{' '}
+            {urdu
+              ? 'آپ نیچے خود بھی مسودہ بنا سکتے ہیں۔'
+              : 'Manual campaigns below work without AI.'}
           </p>
-        </MarketingActionForm>
-        {history && !history.insights.length && (
+        )}
+        {canGenerate && (
+          <MarketingActionForm
+            branchId={branchId}
+            operation="growth-generate"
+            label={urdu ? 'تجاویز حاصل کریں' : 'Generate insights'}
+            timeZone={zone}
+          >
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="text-sm">
+                {urdu ? 'پہلا دن' : 'First day'}
+                <Input
+                  name="from"
+                  type="date"
+                  required
+                  defaultValue={recent.firstDay}
+                  max={recent.lastDay}
+                  aria-describedby="growth-period-help"
+                  className="mt-1 min-h-11"
+                />
+              </label>
+              <label className="text-sm">
+                {urdu ? 'آخری دن' : 'Last day'}
+                <Input
+                  name="lastDay"
+                  type="date"
+                  required
+                  defaultValue={recent.lastDay}
+                  max={recent.lastDay}
+                  aria-describedby="growth-period-help"
+                  className="mt-1 min-h-11"
+                />
+              </label>
+            </div>
+            <p id="growth-period-help" className="text-sm text-text-muted">
+              {urdu ? (
+                <>
+                  پچھلے 30 مکمل دن دکھائے گئے ہیں۔ کل تک کے 1 سے 90 مکمل دن منتخب کریں۔ اسی دورانیے
+                  کی پچھلی مدت سے موازنہ ہو گا۔ ({zoneLabel})
+                </>
+              ) : (
+                <>
+                  Pre-filled with the last 30 full days. Choose 1 to 90 full days ending yesterday
+                  or earlier, in {zoneLabel}. Results are compared with the same number of days just
+                  before.
+                </>
+              )}
+            </p>
+          </MarketingActionForm>
+        )}
+        {canGenerate && history && !history.insights.length && (
           <p className="text-sm text-text-body">
             {urdu
               ? 'کوئی تجویز محفوظ نہیں۔ مکمل مدت کا انتخاب کریں۔'
@@ -351,8 +356,8 @@ export function GrowthPanel({
                     'دکھانے کے لیے کافی معلومات نہیں۔ آپ نیچے خود مسودہ بنا سکتے ہیں۔'
                   ) : (
                     <>
-                      No publishable facts in this snapshot. Small cohorts are withheld; unavailable
-                      evidence cannot support a recommendation. Use a manual generic draft below.
+                      No publishable facts for these days. We hide small groups for privacy. You can
+                      still draft a campaign manually below.
                     </>
                   )}
                 </p>
@@ -376,8 +381,8 @@ export function GrowthPanel({
                   'یہ صرف مشاہدہ ہے۔ پیغامات کی لاگت اور اضافی فروخت معلوم نہیں۔ آزمائشی پیغامات حقیقی ترسیل یا فروخت کا ثبوت نہیں۔'
                 ) : (
                   <>
-                    Observational evidence only. Message cost and causal uplift are unknown. Sandbox
-                    outcomes never establish live Meta delivery or attributed sales.
+                    These figures cannot tell you what messages cost or whether they caused more
+                    sales. Test messages do not count as deliveries or sales.
                   </>
                 )}
               </p>
@@ -387,7 +392,7 @@ export function GrowthPanel({
                 {insight.status === 'INSUFFICIENT_DATA'
                   ? urdu
                     ? 'رازداری کے لیے چھوٹے گروپ نکالنے کے بعد معلومات ناکافی ہیں۔'
-                    : 'Insufficient aggregate evidence after privacy suppression. No recommendation generated.'
+                    : 'After hiding small groups, we had too little information to suggest a campaign.'
                   : insight.failureCode === 'CONFIGURATION'
                     ? urdu
                       ? 'یہ نتیجہ محفوظ کرتے وقت سروس کی ترتیب مکمل نہیں تھی۔'
@@ -401,7 +406,8 @@ export function GrowthPanel({
                         : 'No suggestion could be generated from this evidence. Manual drafts remain available.'}
               </p>
             )}
-            {insight.status === 'UNAVAILABLE' &&
+            {canGenerate &&
+              insight.status === 'UNAVAILABLE' &&
               RETRYABLE_FAILURES.has(insight.failureCode ?? '') &&
               (() => {
                 const days = localDays(insight.snapshot.current, zone, urdu);

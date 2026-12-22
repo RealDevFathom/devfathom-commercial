@@ -10,9 +10,8 @@
  *    rule's meta, a "may" mutation does not, and every procedure runs the rule.
  * 3. Calling a "may not" mutation as a support session is refused with the plain message
  *    before anything else runs, and the refusal is audited with the operator's identity.
- * 4. Queries are open to a support session except the ones listed as refused (a member's
- *    mailbox). A query under the rule that is not listed, or listed and not under the rule,
- *    fails here, and each listed query is called and refused like a mutation.
+ * 4. The refused queries must match SUPPORT_MAY_NOT_QUERIES exactly. Each listed query
+ *    is called and refused like a mutation.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';

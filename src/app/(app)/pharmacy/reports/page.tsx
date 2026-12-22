@@ -12,6 +12,7 @@ import { TRPCError } from '@trpc/server';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { Suspense } from 'react';
+import { z } from 'zod';
 
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -30,7 +31,12 @@ import {
   pharmacyBusinessDayRange,
   sharedPharmacyDayEnd,
 } from '@/lib/pharmacy/business-day';
-import { workspaceTimezone, workspaceZoneLabel } from '@/lib/timezone';
+import {
+  workspaceInstantFromInput,
+  workspaceMinuteInput,
+  workspaceTimezone,
+  workspaceZoneLabel,
+} from '@/lib/timezone';
 import {
   pharmacyReportAccessDetail,
   pharmacyReportsRouter,
@@ -38,6 +44,7 @@ import {
 import { NoAccessCard } from '@/components/pharmacy/no-access-card';
 import { pharmacySalesRouter } from '@/server/routers/pharmacy-sales';
 import { createTRPCContext } from '@/server/trpc';
+import { anomalyRateDisplay, formatAnomalyFact } from './anomaly-fact';
 import { DailyWorkPack, DailyWorkPackLoading } from './daily-work-pack';
 import { ReportDetails } from '@/components/pharmacy/report-details';
 import { LostSalesRecovery } from './lost-sales-recovery';
@@ -106,6 +113,34 @@ function scopedDrillThrough(path: string, branch: string | undefined) {
   url.searchParams.set('branch', branch);
   return `${url.pathname}${url.search}`;
 }
+
+const anomalyScopeLabels: Readonly<Record<string, string>> = {
+  userId: 'Staff ID',
+  medicineId: 'Medicine ID',
+  batchId: 'Batch ID',
+  supplierId: 'Supplier ID',
+  packLevelId: 'Pack level ID',
+};
+
+function formatAnomalyScope(
+  scope: Record<string, string>,
+  branchId: string,
+  branchNames: ReadonlyMap<string, string>
+) {
+  // Only name a branch when the recorded scope agrees with the signal and the reader can see it.
+  const branchName = scope.branchId === branchId ? branchNames.get(branchId)?.trim() : undefined;
+  const rawUserId = scope.userId;
+  const userId = typeof rawUserId === 'string' && rawUserId.trim() ? rawUserId : undefined;
+  const parts = [branchName ? `Branch: ${branchName}` : 'Branch unavailable'];
+  for (const [key, item] of Object.entries(scope)) {
+    if (key === 'branchId') continue;
+    if (key === 'userId' && !userId) continue;
+    const label = Object.hasOwn(anomalyScopeLabels, key) ? anomalyScopeLabels[key] : key;
+    parts.push(`${label}: ${item}`);
+  }
+  return { text: parts.join(' · '), userId };
+}
+
 function ReportNotice({ title, detail }: { title: string; detail: string }) {
   return (
     <SectionCard title={title}>
@@ -350,7 +385,10 @@ export default async function PharmacyReportsPage({
       selected && !invalidProjection
         ? await caller.winBackPreview({
             branchId: selected.id,
-            page: Number.isInteger(pageNumber) && pageNumber >= 1 ? pageNumber : 1,
+            page:
+              Number.isInteger(pageNumber) && pageNumber >= 1 && pageNumber <= 100_000
+                ? pageNumber
+                : 1,
             ...(projectionMonths !== undefined ? { projectionMonths } : {}),
           })
         : null;
@@ -514,6 +552,7 @@ export default async function PharmacyReportsPage({
       staffingError = true;
     }
   }
+  const branchNames = new Map(branchResult.branches.map(({ id, name }) => [id, name]));
   const digestMessage = value(query.digest);
   const anomalyMessage = value(query.anomaly);
   const advisorMessage = value(query.advisor);
@@ -592,12 +631,23 @@ export default async function PharmacyReportsPage({
     let failed = false;
     try {
       const actionCtx = await createTRPCContext();
-      const parsedUntil = new Date(String(data.get('snoozedUntil') ?? ''));
+      const rawUntil = String(data.get('snoozedUntil') ?? '');
+      const zone = actionCtx.organization?.timezone;
+      const snoozedUntil = z.iso
+        .datetime({ offset: true })
+        .parse(workspaceInstantFromInput(rawUntil, zone));
+      // Explicit instants pass through unchanged. A local minute skipped by the clock cannot round-trip.
+      if (
+        snoozedUntil !== rawUntil &&
+        workspaceMinuteInput(snoozedUntil, zone) !== rawUntil.slice(0, 16)
+      ) {
+        throw new Error('Invalid local snooze time.');
+      }
       await pharmacyReportsRouter.createCaller(actionCtx).snoozeAnomaly({
         branchId: String(data.get('branchId') ?? ''),
         signalId: String(data.get('signalId') ?? ''),
         reason: String(data.get('reason') ?? ''),
-        snoozedUntil: parsedUntil.toISOString(),
+        snoozedUntil,
       });
     } catch {
       failed = true;
@@ -627,14 +677,19 @@ export default async function PharmacyReportsPage({
   const metrics = result?.metrics;
   // DEV-733: abnormal refund ratio / cash variance get an amber review flag (label + text, not
   // colour alone); a variance with no final close is shown as unavailable, never as 0.00.
-  const kpiFlags = metrics ? pharmacyReportKpiFlags(metrics) : {};
+  const cashRefunds = result?.metricScopes?.cashRefunds;
+  const kpiFlags = cashRefunds?.flags ?? (metrics ? pharmacyReportKpiFlags(metrics) : {});
   const varianceNotComputed =
-    metrics != null && metrics.salesMinor != null && metrics.cashVarianceMinor == null;
+    cashRefunds?.available !== false &&
+    metrics != null &&
+    metrics.salesMinor != null &&
+    metrics.cashVarianceMinor == null;
   const cards: Array<{
     label: string;
     figure: string | number;
     flag?: { detail: string };
     note?: string;
+    coverage?: string;
     short?: boolean;
   }> = metrics
     ? [
@@ -646,12 +701,14 @@ export default async function PharmacyReportsPage({
           figure: cashVarianceLabel(metrics.cashVarianceMinor, currency),
           short: metrics.cashVarianceMinor != null && metrics.cashVarianceMinor < 0,
           flag: kpiFlags.cashVarianceMinor,
+          coverage: cashRefunds?.coverage,
           note: varianceNotComputed ? copy.owner.noClose : undefined,
         },
         {
           label: screenCopy.reports.refunds,
           figure: money(metrics.refundsMinor),
           flag: kpiFlags.refundsMinor,
+          coverage: cashRefunds?.coverage,
         },
         // DEV-729: null means stock signals were never worked out for this scope, not zero.
         {
@@ -830,7 +887,10 @@ export default async function PharmacyReportsPage({
               />
             ) : (
               <ReportCsvButton
-                rows={cards.map((card) => ({ label: card.label, figure: String(card.figure) }))}
+                rows={cards.map((card) => ({
+                  label: card.coverage ? `${card.label} · ${card.coverage}` : card.label,
+                  figure: String(card.figure),
+                }))}
                 context={{
                   Branch: branch
                     ? (branchResult.branches.find((item) => item.id === branch)?.name ?? branch)
@@ -862,7 +922,7 @@ export default async function PharmacyReportsPage({
           </p>
           <p className="mb-4 text-sm text-text-muted">{copy.owner.currentStock}</p>
           <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
-            {cards.map(({ label, figure, flag, note, short }) => (
+            {cards.map(({ label, figure, flag, note, coverage, short }) => (
               <Stat
                 key={label}
                 label={label}
@@ -878,6 +938,7 @@ export default async function PharmacyReportsPage({
                 data-flagged={flag ? 'true' : undefined}
                 sub={
                   <span className="flex flex-col gap-1">
+                    {coverage ? <span>{coverage}</span> : null}
                     {flag ? (
                       <>
                         <StatusPill status="Review" tone="warning" />
@@ -1184,6 +1245,7 @@ export default async function PharmacyReportsPage({
           )}
           {anomalies ? (
             <SectionCard
+              className="print:[&>:has(~ol)]:break-after-avoid print:[&>:has(~ol)]:break-inside-avoid"
               eyebrow={screenCopy.reports.reviewOnly}
               title={screenCopy.reports.anomalyReviewSignals}
               titleLevel={2}
@@ -1210,22 +1272,31 @@ export default async function PharmacyReportsPage({
               {anomalies.length ? (
                 <ol className="mt-5 divide-y divide-border-subtle border-y border-border-subtle">
                   {anomalies.map((signal) => {
-                    const scope = signal.scope as Record<string, string>;
+                    const scope = formatAnomalyScope(
+                      signal.scope as Record<string, string>,
+                      signal.branchId,
+                      branchNames
+                    );
                     const exactNumbers = signal.exactNumbers as Record<string, number>;
+                    const { unavailableRate, explanation } = anomalyRateDisplay(
+                      signal.kind,
+                      exactNumbers,
+                      signal.explanation
+                    );
                     const unusable = signal.status === 'STALE';
                     return (
-                      <li className="py-5" key={signal.id}>
+                      <li
+                        className="py-5 print:first:break-before-avoid print:first:break-inside-avoid"
+                        key={signal.id}
+                      >
                         <article>
                           <div className="flex flex-wrap items-start justify-between gap-3">
-                            <div>
+                            <div className="min-w-0">
                               <h3 className="font-semibold text-text-strong">
                                 {signal.kind.replaceAll('_', ' ').toLowerCase()}
                               </h3>
-                              <p className="mt-1 font-mono text-xs text-text-muted">
-                                {screenCopy.reports.scope}{' '}
-                                {Object.entries(scope)
-                                  .map(([key, item]) => `${key}: ${item}`)
-                                  .join(' · ')}
+                              <p className="mt-1 wrap-anywhere font-mono text-xs text-text-muted">
+                                {screenCopy.reports.scope} {scope.text}
                               </p>
                             </div>
                             <div className="flex flex-wrap gap-2">
@@ -1240,15 +1311,20 @@ export default async function PharmacyReportsPage({
                             </div>
                           </div>
                           <p className="mt-3 max-w-4xl text-sm leading-6 text-text-body">
-                            {signal.explanation}
+                            {explanation}
                           </p>
                           <dl className="mt-3 flex flex-wrap gap-x-5 gap-y-2 font-mono text-xs text-text-muted tabular-nums">
-                            {Object.entries(exactNumbers).map(([key, item]) => (
-                              <div key={key}>
-                                <dt className="inline font-semibold text-text-body">{key}: </dt>
-                                <dd className="inline">{item}</dd>
-                              </div>
-                            ))}
+                            {Object.entries(exactNumbers).map(([key, item]) => {
+                              const fact = formatAnomalyFact(key, item, money, unavailableRate);
+                              return (
+                                <div key={key} className="min-w-0 break-inside-avoid wrap-anywhere">
+                                  <dt className="inline font-semibold text-text-body">
+                                    {fact.label}:{' '}
+                                  </dt>
+                                  <dd className="inline">{fact.value}</dd>
+                                </div>
+                              );
+                            })}
                           </dl>
                           <ReportDetails>
                             <p className="text-xs leading-5 text-text-muted">
@@ -1260,7 +1336,7 @@ export default async function PharmacyReportsPage({
                               {screenCopy.reports.policy} {signal.policyVersion}
                             </p>
                           </ReportDetails>
-                          <div className="mt-3 flex flex-wrap gap-3 text-xs">
+                          <div className="mt-3 flex flex-wrap gap-3 wrap-anywhere text-xs">
                             {scope.userId ? (
                               <span className="font-mono text-text-body">
                                 {screenCopy.reports.staffDrillDown}
@@ -1335,7 +1411,7 @@ export default async function PharmacyReportsPage({
                                 <input name="branchId" type="hidden" value={signal.branchId} />
                                 <input name="signalId" type="hidden" value={signal.id} />
                                 <label className="text-xs text-text-body">
-                                  {screenCopy.reports.snoozeUntil}
+                                  {screenCopy.reports.snoozeUntil} ({workspaceZoneLabel(timeZone)})
                                   <Input
                                     className="mt-1 min-h-11"
                                     name="snoozedUntil"

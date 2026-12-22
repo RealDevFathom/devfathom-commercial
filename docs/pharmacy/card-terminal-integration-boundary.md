@@ -10,14 +10,32 @@ The production admission list is empty, so every integrated terminal path refuse
 
 |                           | Integrated terminal (this seam)            | Manual Card / Wallet (DEV-713, PR 1451)                |
 | ------------------------- | ------------------------------------------ | ------------------------------------------------------ |
-| Who talks to the terminal | DevFathom, through a `CardTerminalAdapter` | Nobody: the cashier types the slip details             |
+| Who talks to the terminal | DevFathom, through a `CardTerminalAdapter` | The cashier confirms the payment outside DevFathom     |
 | Provider on the tender    | The admitted adapter name                  | `MANUAL_TERMINAL` / `MANUAL_MERCHANT`                  |
 | Durable attempt record    | `pharmacy_card_terminal_attempts`          | None (unchanged)                                       |
 | Code                      | `src/lib/pharmacy/card-terminal/`          | `src/lib/pharmacy/manual-payments.ts`, `settlement.ts` |
 
-The manual Card and Wallet tenders are unchanged and never touch the attempt table. The
-attempt table's provider check refuses the manual, sandbox, prepaid and mock provider names, so
-a terminal tender can always be told apart from a manual one.
+Manual cards, bank transfers and merchant wallets never create terminal attempts. The attempt
+table rejects manual, sandbox, prepaid and mock provider names. The cashier checks the approval
+on the standalone terminal or confirms receipt in the shop’s account before recording payment.
+
+- **Require payment details** is off by default at each branch. For a manual card, enter the last
+  four card digits or terminal reference together with the approval code, or leave both fields
+  blank. A bank transfer reference is optional. Turning the setting on requires both card fields
+  for a manual card payment or the reference for a bank transfer. Supplied details must be valid.
+- **Raast, JazzCash and Easypaisa** each have their own branch settings. An enabled wallet
+  requires the payer’s name and the last 4–6 transaction ID digits. The cashier can explicitly
+  skip the digits only if that wallet’s branch setting allows it. The name is always required.
+- **Payment photos** are optional for manual cards and bank transfers. Staff with permission can
+  attach, replace or remove one after payment while the business day is open. A photo cannot
+  replace required details.
+
+New staff payment summaries quote bank references. `Reference "Photo attached"` shows the reference
+text. A separate **Photo attached** label confirms an attachment. With neither details nor a
+photo, staff see **No slip details** for a manual card or **No transfer details** for a transfer.
+
+**Older saved day-close reports** may show a bank reference without quotes. Someone could have
+typed **Photo attached** as the reference. Check the payment itself before relying on that label.
 
 ## One durable payment-attempt record
 

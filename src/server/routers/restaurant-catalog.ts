@@ -101,28 +101,30 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 const readProcedure = capabilityProcedure('menu:read');
 
 function decimalString(domain: 'positive' | 'nonnegative', precision: number, scale: number) {
-  return z
-    .string()
-    // Leading zeroes do not consume NUMERIC precision, so the transport-level
-    // safety limit must not be derived from the database precision.
-    .max(256)
-    .regex(/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/, 'Must be a decimal without exponent notation.')
-    .refine(
-      (value) => {
-        try {
-          const decimal = new Prisma.Decimal(value);
-          return (
-            decimal.isFinite() &&
-            decimal.decimalPlaces() <= scale &&
-            decimal.abs().lessThan(new Prisma.Decimal(10).pow(precision - scale)) &&
-            (domain === 'positive' ? decimal.greaterThan(0) : decimal.greaterThanOrEqualTo(0))
-          );
-        } catch {
-          return false;
-        }
-      },
-      { message: `Must be a ${domain} decimal.` }
-    );
+  return (
+    z
+      .string()
+      // Leading zeroes do not consume NUMERIC precision, so the transport-level
+      // safety limit must not be derived from the database precision.
+      .max(256)
+      .regex(/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/, 'Must be a decimal without exponent notation.')
+      .refine(
+        (value) => {
+          try {
+            const decimal = new Prisma.Decimal(value);
+            return (
+              decimal.isFinite() &&
+              decimal.decimalPlaces() <= scale &&
+              decimal.abs().lessThan(new Prisma.Decimal(10).pow(precision - scale)) &&
+              (domain === 'positive' ? decimal.greaterThan(0) : decimal.greaterThanOrEqualTo(0))
+            );
+          } catch {
+            return false;
+          }
+        },
+        { message: `Must be a ${domain} decimal.` }
+      )
+  );
 }
 
 const POSITIVE_CONVERSION_FACTOR = decimalString('positive', 18, 6);

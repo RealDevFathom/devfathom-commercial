@@ -123,7 +123,8 @@ export const FBR_TIER1_CRITERIA: readonly FbrTier1Criterion[] = [
   },
   {
     key: 'bankCardPos',
-    question: 'Have you acquired a bank or SBP-authorized provider’s POS for debit or credit card payments?',
+    question:
+      'Have you acquired a bank or SBP-authorized provider’s POS for debit or credit card payments?',
     help: 'Includes a POS from a bank or another State Bank of Pakistan-authorized digital payment provider (§2(43A)(f)).',
     confirmed: true,
     source: FBR_POS_BOOKLET,
@@ -235,9 +236,7 @@ export function fbrTier1RecheckDueAt(assessedAt: Date): Date {
   due.setUTCDate(1);
   due.setUTCMonth(due.getUTCMonth() + FBR_TIER1_RECHECK_MONTHS);
   // Clamp 29 Feb (and similar) to the last day of the target month.
-  const lastDay = new Date(
-    Date.UTC(due.getUTCFullYear(), due.getUTCMonth() + 1, 0)
-  ).getUTCDate();
+  const lastDay = new Date(Date.UTC(due.getUTCFullYear(), due.getUTCMonth() + 1, 0)).getUTCDate();
   due.setUTCDate(Math.min(day, lastDay));
   return due;
 }

@@ -1,5 +1,6 @@
 'use client';
-import { useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   BusinessChart,
   reportMoney,
@@ -11,9 +12,11 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { SelectField } from '@/components/ui/select-field';
+import { currentFinanceQuery, financeQueryOptions } from '@/lib/pharmacy/reports/finance-query';
 import { trpc } from '@/lib/trpc';
 import {
   CHARTS,
+  cashOrRefundChart,
   REPORT_CHARTS,
   isRankedChart,
   chartValue,
@@ -77,7 +80,7 @@ const caption: Record<ChartId, string> = {
   stockCategory:
     'Posted stock value by product category at period end or now, whichever is earlier',
   stockExpiry: 'Available stock at frozen unit cost. Each window includes the shorter windows',
-  stockout: 'Units needed on current out-of-stock alerts',
+  stockout: 'Out-of-stock alerts',
   slowUnits: 'Fewest units sold among medicines with completed sales',
   cashDay: 'Net variance on closed shifts. Positive is over, negative is short',
   cashCashier: 'Net over or short by cashier on closed shifts',
@@ -109,7 +112,8 @@ const caption: Record<ChartId, string> = {
 const rangeLabel = (p: ReportPeriod) => (p.from === p.to ? p.from : p.from + ' to ' + p.to);
 const snapshot = (chart: ChartId) => ['creditAge', 'stockExpiry', 'stockout'].includes(chart);
 const hasGaps = (chart: ChartId) =>
-  isProfit(chart) || ['importedDay', 'stockDay', 'cashDay'].includes(chart);
+  isProfit(chart) ||
+  ['importedDay', 'importedRate', 'returnRate', 'stockDay', 'cashDay'].includes(chart);
 const secondary: Partial<Record<ChartId, string>> = {
   purchaseDay: 'Completed sales',
   creditDay: 'Collected',
@@ -138,11 +142,23 @@ function baseTotal(chart: ChartId, rows?: ChartRow[]) {
   if (!rows.length && chart !== 'creditDay' && chart !== 'purchaseDay') return null;
   return rows.reduce((sum, row) => sum + row.base, 0);
 }
-const scopeLabel = (chart: ChartId, period: ReportPeriod, coverage?: ReportPeriod | null) =>
-  snapshot(chart)
-    ? 'Current position'
-    : (coverage ? 'Imported from Abuzar · ' + rangeLabel(coverage) + ' · Selected dates · ' : '') +
-      rangeLabel(period);
+function scopeLabel(chart: ChartId, period: ReportPeriod, coverage?: ReportPeriod | null) {
+  if (chart === 'stockout')
+    return 'Units needed when each alert was calculated · Check Inventory for later changes';
+  if (snapshot(chart)) return 'Current position';
+  return (
+    (coverage ? 'Imported from Abuzar · ' + rangeLabel(coverage) + ' · Selected dates · ' : '') +
+    rangeLabel(period)
+  );
+}
+
+function emptyChartMessage(chart: ChartId) {
+  if (chart === 'stockout') return 'No recent stockout alerts for the selected branches.';
+  if (snapshot(chart)) return 'No current records for the selected branches.';
+  if (REPORT_CHARTS['Imported history'].some((id) => id === chart))
+    return 'No imported activity for these dates and branches. Check the import range or select another branch.';
+  return 'No matching activity. Try a different branch or a wider period.';
+}
 
 function total(rows: ChartRow[] | undefined, chart: ChartId) {
   if (!rows) return null;
@@ -155,14 +171,92 @@ function total(rows: ChartRow[] | undefined, chart: ChartId) {
     rows.reduce((n, r) => n + r.base, 0)
   );
 }
+const TOTAL_REFRESH_MS = 30_000;
 const chartQueryOptions = { retry: false, trpc: { context: { independentSection: true } } };
 
-function useChart(chart: ChartId, filters: Filters, previous = false, enabled = true) {
-  return trpc.pharmacyReports.visualChart.useQuery(
-    { ...filters, chart, previous },
-    { ...chartQueryOptions, enabled }
-  );
+function useReportQuery(
+  input: Exclude<Parameters<typeof trpc.pharmacyReports.visualChart.useQuery>[0], symbol>,
+  enabled = true,
+  figures = false
+) {
+  const restricted = cashOrRefundChart(input.chart);
+  const result = trpc.pharmacyReports.visualChart.useQuery(input, {
+    ...chartQueryOptions,
+    enabled,
+    ...(restricted && {
+      ...financeQueryOptions,
+      // The assigned total and its comparison are revalidated together on resume.
+      refetchOnWindowFocus: (query) =>
+        query.state.data?.financeTotalMinor === undefined ? 'always' : false,
+      // Cancel pending totals when the last observer leaves, including on filter changes.
+      trpc: {
+        ...chartQueryOptions.trpc,
+        abortOnUnmount:
+          input.bucket === undefined &&
+          ['cashDay', 'returnsDay', 'importedRate'].includes(input.chart),
+      },
+      // Non-ranked figures already observe the mounted chart's query.
+      refetchOnMount: figures && !input.allRankedFigures ? false : ('always' as const),
+    }),
+  });
+  if (!restricted) return result;
+  // A failed refresh can retain the total. Use its shape for retry only, never its value.
+  const hasAssignedTotal =
+    enabled &&
+    !result.isPaused &&
+    !result.isPlaceholderData &&
+    result.data?.financeTotalMinor !== undefined;
+  return {
+    ...currentFinanceQuery(result),
+    assignedTotal: hasAssignedTotal && !result.isError,
+    failedAssignedTotal: hasAssignedTotal && result.isError,
+  };
 }
+
+function useChart(chart: ChartId, filters: Filters, previous = false, enabled = true) {
+  return useReportQuery({ ...filters, chart, previous }, enabled);
+}
+type ChartQuery = ReturnType<typeof useChart>;
+type ChartData = NonNullable<ChartQuery['data']>;
+
+// Single-branch purchases, supplier totals and dispatched returns share one read.
+function chartResult(chart: ChartId, data: ChartQuery['data']) {
+  return data?.purchasingCharts && (chart === 'purchaseSupplier' || chart === 'supplierReturn')
+    ? data.purchasingCharts[chart]
+    : data;
+}
+
+function purchasingSummary(data: ChartData, currency: string | null) {
+  if (!data.purchasingCharts) return null;
+  const comparison = data.purchasingComparison;
+  const verified = comparison?.currency === currency ? comparison : null;
+  const net = verified?.netPurchasesMinor ?? null;
+  const sales = verified?.completedSalesMinor ?? null;
+  const credit = verified?.expectedReturnCreditMinor ?? null;
+  const relation = verified?.purchasesComparedWithSales;
+  const note = relation
+    ? `Net purchases were ${relation === 'equal' ? 'equal to' : relation} completed sales.`
+    : 'Purchases and sales could not be compared for this period.';
+  const format = (value: number | null) =>
+    value === null ? 'Unavailable' : reportMoney(value, currency);
+  const explanation =
+    'Expected credit for dispatched returns is separate from purchases and cash payments.';
+  return {
+    net,
+    sales,
+    credit: format(credit),
+    note: note + ' ' + explanation,
+    scope: [
+      'Whole period',
+      'Net purchases ' + format(net),
+      'Completed sales ' + format(sales),
+      'Expected return credit ' + format(credit),
+      note,
+      explanation,
+    ].join(' · '),
+  };
+}
+
 function ChangeStat({
   label,
   value,
@@ -201,6 +295,49 @@ function ChangeStat({
     />
   );
 }
+function usePreviousChart(
+  chart: ChartId,
+  filters: Filters,
+  current: ReturnType<typeof useChart>,
+  enabled: boolean
+) {
+  // Finance totals accept only a preset or explicit dates. Detail-capable
+  // relative reports still pair their previous period at the current cutoff.
+  // Keep the previous-period observer enabled while a refresh temporarily conceals
+  // the assigned total. Re-enabling a stale observer would trigger a second request.
+  const unanchored =
+    filters.preset === 'custom' ||
+    ('assignedTotal' in current && (current.assignedTotal || current.failedAssignedTotal));
+  const periodAnchor =
+    unanchored || current.isPlaceholderData || current.isError
+      ? undefined
+      : current.data?.periodAnchor;
+  const priorFilters = periodAnchor ? { ...filters, periodAnchor } : filters;
+  const prior = useChart(chart, priorFilters, true, enabled && (unanchored || !!periodAnchor));
+  // A disabled observer can still return a cached result from an unanchored query.
+  return prior.isEnabled === false || prior.isPlaceholderData
+    ? { ...prior, data: undefined, isError: false as const }
+    : prior;
+}
+function RetryNotice({
+  message,
+  label,
+  onRetry,
+}: {
+  message: string;
+  label: string;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <p role="alert">{message}</p>
+      <Button variant="outline" size="touch" onClick={onRetry}>
+        {label}
+      </Button>
+    </div>
+  );
+}
+
 function PaymentStat({
   filters,
   compare,
@@ -211,11 +348,20 @@ function PaymentStat({
   currency: string | null;
 }) {
   const current = useChart('salesPayment', filters),
-    prior = useChart('salesPayment', filters, true, compare);
+    prior = usePreviousChart('salesPayment', filters, current, compare);
+  if (current.isError && !current.isFetching && !current.isPaused)
+    return (
+      <RetryNotice
+        message="Payments could not be loaded."
+        label="Retry payments"
+        onRetry={() => current.refetch()}
+      />
+    );
+  if (!current.data || current.isError) return <p role="status">Loading payments…</p>;
   return (
     <ChangeStat
       label="Payments received"
-      value={total(current.data?.rows, 'salesPayment')}
+      value={total(current.data.rows, 'salesPayment')}
       prior={prior.isError ? null : total(prior.data?.rows, 'salesPayment')}
       compare={compare}
       format={formatter('salesPayment', currency)}
@@ -234,21 +380,121 @@ function SecondaryChart(props: PanelProps) {
   return <ChartPanel {...props} current={current} main={false} compare={false} />;
 }
 
-function ChartPanel({
-  chart,
-  filters,
-  compare,
-  currency,
-  main,
-  select,
-  current,
-}: PanelProps & {
+type ChartPanelProps = PanelProps & {
   compare: boolean;
   main: boolean;
   current: ReturnType<typeof useChart>;
-}) {
-  const prior = useChart(chart, filters, true, compare && main);
-  const currencies = current.data?.postedCurrencies ?? [];
+};
+
+function ChartPanel(props: ChartPanelProps) {
+  const { chart, filters, current, compare, main, currency } = props;
+  const prior = usePreviousChart(chart, filters, current, compare && main);
+  const assignedTotal = 'assignedTotal' in current && current.assignedTotal;
+  const hasAssignedQuery =
+    assignedTotal || ('failedAssignedTotal' in current && current.failedAssignedTotal);
+  // Disabling the observer does not cancel an in-flight comparison. Honour a
+  // late denial until a deliberate retry validates the current assignment.
+  const [clearedDenial, setClearedDenial] = useState<typeof prior.error>(null);
+  const priorCode = prior.error?.data?.code;
+  const refused =
+    main &&
+    prior.error !== clearedDenial &&
+    (priorCode === 'FORBIDDEN' || priorCode === 'UNAUTHORIZED');
+  const [blocked, setBlocked] = useState<'denied' | 'hidden' | null>(null);
+  // Disabling comparison must not reveal a current response from before a refusal.
+  // A first response can also arrive while the document is already hidden.
+  if ((!hasAssignedQuery && blocked) || (!assignedTotal && blocked === 'hidden')) setBlocked(null);
+  else if (hasAssignedQuery && refused && blocked !== 'denied') setBlocked('denied');
+  else if (assignedTotal && !blocked && document.visibilityState !== 'visible')
+    setBlocked('hidden');
+  // Polling stops after a refusal, but a manual retry can still straddle
+  // a hidden page. Keep it denied until a visible retry finishes end to end.
+  const retryVersion = useRef(0);
+  useEffect(() => {
+    if (blocked !== 'denied') return;
+    function invalidate() {
+      retryVersion.current++;
+    }
+    document.addEventListener('visibilitychange', invalidate);
+    window.addEventListener('pagehide', invalidate);
+    return () => {
+      invalidate();
+      document.removeEventListener('visibilitychange', invalidate);
+      window.removeEventListener('pagehide', invalidate);
+    };
+  }, [blocked]);
+  const active = assignedTotal && blocked !== 'denied';
+  // Read the latest comparison setting without postponing the current total's refresh.
+  const refreshTotals = useEffectEvent(() => {
+    if (!active || document.visibilityState !== 'visible') return;
+    const validation = current.refetch({ cancelRefetch: true });
+    if (compare && main) void prior.refetch({ cancelRefetch: true });
+    return validation;
+  });
+  useEffect(() => {
+    if (!active) return;
+    let generation = 0;
+    let hidden = document.visibilityState !== 'visible';
+    function conceal() {
+      hidden = true;
+      generation++;
+      // Remove the old amounts before the browser can snapshot the hidden page.
+      flushSync(() => setBlocked('hidden'));
+    }
+    function resume() {
+      if (!hidden || document.visibilityState !== 'visible') return;
+      hidden = false;
+      const ticket = ++generation;
+      void refreshTotals()?.then(() => {
+        if (ticket === generation) setBlocked(null);
+      });
+    }
+    function visibility() {
+      if (document.visibilityState === 'visible') resume();
+      else conceal();
+    }
+    const timer = window.setInterval(() => void refreshTotals(), TOTAL_REFRESH_MS);
+    document.addEventListener('visibilitychange', visibility);
+    window.addEventListener('pagehide', conceal);
+    window.addEventListener('pageshow', resume);
+    return () => {
+      generation++;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', visibility);
+      window.removeEventListener('pagehide', conceal);
+      window.removeEventListener('pageshow', resume);
+    };
+  }, [active]);
+  if (hasAssignedQuery && blocked === 'denied') {
+    return (
+      <SectionCard title={CHARTS[chart]}>
+        <p role="alert">
+          This chart could not be loaded.{' '}
+          <Button
+            variant="outline"
+            onClick={async () => {
+              const version = ++retryVersion.current;
+              const [latest, previous] = await Promise.all([
+                current.refetch(),
+                compare && main ? prior.refetch() : undefined,
+              ]);
+              if (version !== retryVersion.current || document.visibilityState !== 'visible')
+                return;
+              if (!latest.isSuccess || (previous && !previous.isSuccess)) return;
+              // With comparison off, only the denial observed at click time was cleared.
+              setClearedDenial(prior.error);
+              setBlocked(null);
+            }}
+          >
+            Try again
+          </Button>
+        </p>
+      </SectionCard>
+    );
+  }
+  if (assignedTotal && blocked === 'hidden')
+    return <p role="status">Loading {CHARTS[chart].toLowerCase()}…</p>;
+  const currencies = chartResult(chart, current.data)?.postedCurrencies ?? [];
   const priorData = prior.isError ? undefined : prior.data;
   const priorCurrencies = priorData?.postedCurrencies ?? [];
   const differentCurrency =
@@ -257,10 +503,47 @@ function ChartPanel({
     (currencies.length === 1 &&
       priorCurrencies.length === 1 &&
       currencies[0] !== priorCurrencies[0]);
-  const comparisonData = !compare || differentCurrency ? undefined : priorData;
+  if (current.data?.financeTotalMinor !== undefined) {
+    const sameScope =
+      current.data.financeScope && current.data.financeScope === priorData?.financeScope;
+    const cash = chart === 'cashDay';
+    const imported = chart === 'importedRate';
+    return (
+      <SectionCard title={cash ? 'Cash variance' : imported ? 'Imported refunds' : 'Refunds'}>
+        <p className="mb-4 text-sm text-text-muted">
+          {cash
+            ? 'Counted cash less expected cash on final daily closes'
+            : imported
+              ? 'Imported daily summaries'
+              : 'Refunds paid'}{' '}
+          · Assigned branches only · {rangeLabel(current.data.period)}
+        </p>
+        <ChangeStat
+          label={cash ? 'Total cash variance' : 'Total refunds'}
+          value={current.data.financeTotalMinor}
+          prior={sameScope && !differentCurrency ? (priorData?.financeTotalMinor ?? null) : null}
+          compare={compare}
+          format={formatter(imported ? 'returnsDay' : chart, currency)}
+        />
+        {cash && current.data.financeTotalMinor === null && (
+          <p className="text-sm text-text-muted">No final close for this period.</p>
+        )}
+        {compare && prior.isError && (
+          <Button variant="ghost" onClick={() => prior.refetch()}>
+            Retry comparison
+          </Button>
+        )}
+      </SectionCard>
+    );
+  }
+  const comparisonData =
+    !compare || differentCurrency || priorData?.financeTotalMinor !== undefined
+      ? undefined
+      : priorData;
   if (
-    currencies.length > 1 ||
-    (chart === 'purchaseDay' && currencies.length === 1 && currencies[0] !== currency)
+    !current.isError &&
+    (currencies.length > 1 ||
+      (chart === 'purchaseDay' && currencies.length === 1 && currencies[0] !== currency))
   )
     return (
       <SectionCard title={CHARTS[chart]}>
@@ -270,20 +553,92 @@ function ChartPanel({
         </p>
       </SectionCard>
     );
-  const format = formatter(chart, currencies[0] ?? currency),
-    rows = current.data?.rows ?? [],
-    before = comparisonData?.rows ?? [];
-  const chartData = current.data;
+  return (
+    <ChartContent
+      {...props}
+      prior={prior}
+      periodComparison={comparisonData}
+      differentCurrency={differentCurrency}
+    />
+  );
+}
+
+function ChartContent({
+  chart,
+  filters,
+  compare,
+  currency,
+  main,
+  select,
+  current,
+  prior,
+  periodComparison,
+  differentCurrency,
+}: ChartPanelProps & {
+  prior: ReturnType<typeof usePreviousChart>;
+  periodComparison: ReturnType<typeof useChart>['data'];
+  differentCurrency: boolean;
+}) {
+  const chartData = current.isPlaceholderData ? undefined : chartResult(chart, current.data);
+  const currencies = chartData?.postedCurrencies ?? [];
+  // A failed refresh can retain the last result. Payments have their own query.
+  if (current.isError && current.data)
+    return (
+      <SectionCard
+        title={CHARTS[chart]}
+        className={main ? 'min-w-0' : 'min-w-0 h-full'}
+        compact={!main}
+      >
+        {current.isFetching || current.isPaused ? (
+          <p role="status">Loading {CHARTS[chart].toLowerCase()}…</p>
+        ) : (
+          <RetryNotice
+            message="This chart could not be loaded."
+            label="Retry report"
+            onRetry={() => current.refetch()}
+          />
+        )}
+        {main && chart === 'salesDay' && (
+          <div className="mt-4 mb-6 grid gap-4 sm:grid-cols-2">
+            <PaymentStat key="payments" filters={filters} compare={compare} currency={currency} />
+          </div>
+        )}
+      </SectionCard>
+    );
+  const rows = chartData?.rows ?? [];
+  const before = periodComparison?.rows ?? [];
+  const purchasing =
+    chart === 'purchaseDay' && current.data ? purchasingSummary(current.data, currency) : null;
+  const salesOnly = chartData?.financeSalesOnly;
+  const title = salesOnly
+    ? chart === 'importedWeekday'
+      ? 'Imported sales by weekday'
+      : 'Imported sales by day'
+    : CHARTS[chart];
   const period = chartData?.period;
+  // Each prior period ends the day before its branch's current start. If even the latest
+  // prior end precedes the earliest current start, distinct prior spans share an end but
+  // have different lengths. The same current day then maps to different prior days.
+  const branchDatesOverlap =
+    main &&
+    period &&
+    isDaily(chart) &&
+    chart !== 'stockDay' &&
+    periodComparison?.comparisonDates &&
+    (periodComparison.period.to < period.from ||
+      periodComparison.comparisonDates.length !==
+        (Date.parse(period.to) - Date.parse(period.from)) / 86400000 + 1);
+  const comparisonData = branchDatesOverlap ? undefined : periodComparison;
   const previousRows = new Map(before.map((row) => [row.key, row]));
   const points: BusinessChartPoint[] = [];
-  if (main && period && isDaily(chart) && (rows.length || before.length)) {
+  // Keep daily rates on the same calendar as totals, with gaps for unavailable rates.
+  if (period && isDaily(chart) && (rows.length || before.length)) {
     const currentRows = new Map(rows.map((r) => [r.key, r]));
     for (let date = period.from, i = 0; date <= period.to; date = shiftPharmacyDay(date, 1), i++) {
       const row = currentRows.get(date);
       // Branches can be in different months. Their previous windows need not be adjacent.
       let previousKey: string | undefined;
-      if (comparisonData) {
+      if (main && comparisonData) {
         const { comparisonDates, period: priorPeriod } = comparisonData;
         // Stock snapshots are aligned by days back from the last close on the server.
         const candidate =
@@ -311,20 +666,32 @@ function ChartPanel({
   } else
     for (const row of rows)
       points.push({ key: row.key, label: row.label, value: row.value, secondary: row.base });
-  const excluded = current.data?.excludedLines ?? 0;
+  const priorCurrency =
+    chart === 'profitDay' && points.some((point) => point.previous != null)
+      ? comparisonData?.postedCurrencies?.[0]
+      : undefined;
+  const format = formatter(
+    chart,
+    chart === 'supplierReturn'
+      ? (chartData?.supplierCreditCurrency ?? null)
+      : (currencies[0] ?? priorCurrency ?? currency)
+  );
+  function retryChart() {
+    void current.refetch();
+    if (!main || !compare || !prior.isError) return;
+    if ('failedAssignedTotal' in current && current.failedAssignedTotal)
+      void prior.refetch({ cancelRefetch: false });
+  }
+  const excluded = chartData?.excludedLines ?? 0;
   return (
-    <SectionCard
-      title={CHARTS[chart]}
-      className={main ? 'min-w-0' : 'min-w-0 h-full'}
-      compact={!main}
-    >
+    <SectionCard title={title} className={main ? 'min-w-0' : 'min-w-0 h-full'} compact={!main}>
       {!chartData ? (
         current.isError ? (
           <p role="alert">
             {current.error?.data?.code === 'BAD_REQUEST'
               ? current.error.message
               : 'This chart could not be loaded.'}{' '}
-            <Button variant="outline" onClick={() => current.refetch()}>
+            <Button variant="outline" onClick={retryChart}>
               Try again
             </Button>
           </p>
@@ -339,38 +706,60 @@ function ChartPanel({
             {caption[chart]} · {scopeLabel(chart, chartData.period, chartData.coverage)}.
           </p>
           {main && (
-            <div className="mb-6 grid gap-4 sm:grid-cols-2">
+            <div
+              className={
+                purchasing ? 'mb-3 grid gap-4 md:grid-cols-3' : 'mb-6 grid gap-4 sm:grid-cols-2'
+              }
+            >
               <ChangeStat
                 label={headline[chart] ?? CHARTS[chart]}
-                value={total(rows, chart)}
-                prior={total(comparisonData?.rows, chart)}
+                value={purchasing ? purchasing.net : total(rows, chart)}
+                prior={total(periodComparison?.rows, chart)}
                 compare={compare}
                 format={format}
               />
               {chart === 'salesDay' ? (
-                <PaymentStat filters={filters} compare={compare} currency={currency} />
+                <PaymentStat
+                  key="payments"
+                  filters={filters}
+                  compare={compare}
+                  currency={currency}
+                />
               ) : chart === 'profitDay' || chart === 'returnsDay' ? (
                 <ChangeStat
                   percentage
                   label={chart === 'returnsDay' ? 'Return rate' : 'Gross margin'}
                   value={total(rows, chart === 'returnsDay' ? 'returnRate' : 'marginDay')}
                   prior={total(
-                    comparisonData?.rows,
+                    periodComparison?.rows,
                     chart === 'returnsDay' ? 'returnRate' : 'marginDay'
                   )}
                   compare={compare}
                   format={formatter('returnRate', currency)}
                 />
-              ) : secondary[chart] ? (
+              ) : secondary[chart] && !salesOnly ? (
                 <ChangeStat
                   label={secondary[chart]!}
-                  value={baseTotal(chart, chartData.rows)}
-                  prior={baseTotal(chart, comparisonData?.rows)}
+                  value={purchasing ? purchasing.sales : baseTotal(chart, chartData.rows)}
+                  prior={baseTotal(chart, periodComparison?.rows)}
                   compare={compare}
                   format={format}
                 />
               ) : null}
+              {purchasing && (
+                <Stat
+                  label="Expected return credit"
+                  value={purchasing.credit}
+                  valueClassName="break-words text-2xl"
+                />
+              )}
             </div>
+          )}
+          {chart === 'purchaseDay' && (
+            <p role="note" className="mb-4 text-sm text-text-muted">
+              {purchasing?.note ??
+                'Choose one branch to compare net purchases with completed sales.'}
+            </p>
           )}
           {isProfit(chart) && (
             <p role="note" className="mb-3 text-sm text-text-muted">
@@ -384,6 +773,11 @@ function ChartPanel({
               unavailable.
             </p>
           )}
+          {branchDatesOverlap && (
+            <p role="note" className="mb-3 text-sm text-text-muted">
+              Branch dates overlap. Choose one branch to compare individual days.
+            </p>
+          )}
           {compare && main && prior.isError && (
             <p role="status">
               The previous period could not be loaded.{' '}
@@ -393,24 +787,18 @@ function ChartPanel({
             </p>
           )}
           <BusinessChart
-            title={CHARTS[chart]}
+            title={title}
             points={points}
-            empty={
-              snapshot(chart)
-                ? 'No current records for the selected branches.'
-                : REPORT_CHARTS['Imported history'].some((id) => id === chart)
-                  ? 'No imported activity for these dates and branches. Check the import range or select another branch.'
-                  : 'No matching activity. Try a different branch or a wider period.'
-            }
+            empty={emptyChartMessage(chart)}
             format={format}
             line={isDaily(chart)}
             comparison={compare && main && !!comparisonData}
-            secondaryLabel={secondary[chart]}
+            secondaryLabel={salesOnly ? undefined : secondary[chart]}
             unitScale={percent(chart) || unitCount(chart) ? 1 : 100}
             onSelectPrevious={
-              compare && main
+              main && comparisonData
                 ? (p) => {
-                    if (p.previousKey && comparisonData)
+                    if (p.previousKey)
                       select({
                         chart,
                         key: p.previousKey,
@@ -430,9 +818,9 @@ function ChartPanel({
               })
             }
           />
-          {main && compare && comparisonData && (
+          {main && compare && periodComparison && (
             <p className="mt-2 text-xs text-text-muted">
-              Previous period · {rangeLabel(comparisonData.period)}
+              Previous period · {rangeLabel(periodComparison.period)}
             </p>
           )}
         </>
@@ -452,17 +840,14 @@ function DetailPanel({
   close: () => void;
 }) {
   const [offset, setOffset] = useState(0);
-  const q = trpc.pharmacyReports.visualChart.useQuery(
-    {
-      ...filters,
-      chart: selection.chart,
-      bucket: selection.key,
-      previous: selection.previous,
-      periodAnchor: selection.periodAnchor,
-      offset,
-    },
-    chartQueryOptions
-  );
+  const q = useReportQuery({
+    ...filters,
+    chart: selection.chart,
+    bucket: selection.key,
+    previous: selection.previous,
+    periodAnchor: selection.periodAnchor,
+    offset,
+  });
   const currencies = q.data?.postedCurrencies ?? [];
   if (
     currencies.length > 1 ||
@@ -473,11 +858,22 @@ function DetailPanel({
         Incompatible currencies. Close details
       </Button>
     );
-  const postedCurrency = currencies[0] ?? currency;
+  const canRetry = q.isError && !q.isFetching && !q.isPaused;
+  function showPage(button: HTMLElement, nextOffset: number) {
+    // The current button can disappear. Keep Escape available without moving focus on arrival.
+    button.closest<HTMLElement>('#visual-report-details')?.focus();
+    if (nextOffset === offset) void q.refetch({ cancelRefetch: false });
+    else setOffset(nextOffset);
+  }
+  const postedCurrency =
+    selection.chart === 'supplierReturn'
+      ? (q.data?.supplierCreditCurrency ?? null)
+      : (currencies[0] ?? currency);
   const amount = (v: number) =>
     unitCount(selection.chart) ? v + ' units' : reportMoney(v, postedCurrency);
   return (
     <SectionCard
+      className="wrap-anywhere"
       title={CHARTS[selection.chart] + ' · ' + selection.label}
       actions={
         <Button variant="outline" onClick={close}>
@@ -485,8 +881,28 @@ function DetailPanel({
         </Button>
       }
     >
-      {!q.data ? (
-        <p role="status">{q.isError ? 'The records could not be loaded.' : 'Loading records…'}</p>
+      {!q.data || q.isError ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <p role="status">{canRetry ? 'The records could not be loaded.' : 'Loading records…'}</p>
+          {canRetry && (
+            <Button
+              variant="outline"
+              size="touch"
+              onClick={(event) => showPage(event.currentTarget, offset)}
+            >
+              Retry records
+            </Button>
+          )}
+          {canRetry && offset > 0 && (
+            <Button
+              variant="outline"
+              size="touch"
+              onClick={(event) => showPage(event.currentTarget, offset - 50)}
+            >
+              Previous records
+            </Button>
+          )}
+        </div>
       ) : (
         <>
           <p className="text-sm text-text-muted">
@@ -498,7 +914,7 @@ function DetailPanel({
                 <span className="min-w-0 break-words">{row.label}</span>
                 <span className="tabular-nums">
                   {row.excluded ? 'Excluded' : amount(row.amount)}
-                  {extraLabel(selection.chart) && row.base !== 0
+                  {!q.data?.financeSalesOnly && extraLabel(selection.chart) && row.base !== 0
                     ? ' · ' +
                       extraLabel(selection.chart) +
                       ' ' +
@@ -510,14 +926,18 @@ function DetailPanel({
           </ul>
           {!q.data.rows.length && <p>No matching records for this group.</p>}
           {(offset > 0 || q.data.more) && (
-            <div className="flex gap-2">
-              <Button variant="outline" disabled={!offset} onClick={() => setOffset(offset - 50)}>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                disabled={!offset}
+                onClick={(event) => showPage(event.currentTarget, offset - 50)}
+              >
                 Previous records
               </Button>
               <Button
                 variant="outline"
                 disabled={!q.data.more}
-                onClick={() => setOffset(offset + 50)}
+                onClick={(event) => showPage(event.currentTarget, offset + 50)}
               >
                 Next records
               </Button>
@@ -528,37 +948,82 @@ function DetailPanel({
     </SectionCard>
   );
 }
-function Figures({
+type FiguresProps = PanelProps & { branchLabel: string; purchasing?: ChartQuery };
+
+function Figures(props: FiguresProps) {
+  if (props.purchasing) return <FiguresResult {...props} q={props.purchasing} />;
+  return isRankedChart(props.chart) && props.filters.preset !== 'custom' ? (
+    <RelativeRankedFigures {...props} />
+  ) : (
+    <FiguresTable {...props} />
+  );
+}
+
+function RelativeRankedFigures(props: FiguresProps) {
+  // Observe the selected chart without refetching its top ten across a business-day cutoff.
+  const current = useChart(props.chart, props.filters, false, false);
+  if (current.isError && !current.isFetching && !current.isPaused)
+    return (
+      <RetryNotice
+        message="Figures could not be loaded."
+        label="Retry figures"
+        onRetry={() => current.refetch()}
+      />
+    );
+  if (current.isError || current.isPlaceholderData || !current.data?.periodAnchor)
+    return <p role="status">Loading figures…</p>;
+  const filters = { ...props.filters, periodAnchor: current.data.periodAnchor };
+  return <FiguresTable {...props} filters={filters} />;
+}
+
+function FiguresTable(props: FiguresProps) {
+  const { chart, filters } = props;
+  const ranked = isRankedChart(chart);
+  const q = useReportQuery(
+    { ...filters, chart, previous: false, ...(ranked ? { allRankedFigures: true as const } : {}) },
+    true,
+    true
+  );
+  return <FiguresResult {...props} q={q} />;
+}
+
+function FiguresResult({
   chart,
-  filters,
   currency,
   branchLabel,
   select,
-}: {
-  chart: ChartId;
-  filters: Filters;
-  currency: string | null;
-  branchLabel: string;
-  select: (v: Drill) => void;
-}) {
+  q,
+}: FiguresProps & { q: ChartQuery }) {
   const ranked = isRankedChart(chart);
-  const q = trpc.pharmacyReports.visualChart.useQuery(
-    { ...filters, chart, previous: false, ...(ranked ? { allRankedFigures: true as const } : {}) },
-    chartQueryOptions
-  );
-  if (!q.data)
+  // Ranked figures load separately, so the chart cannot retry their first request.
+  if (q.isError && (ranked || q.data))
+    return q.isFetching || q.isPaused ? (
+      <p role="status">Loading figures…</p>
+    ) : (
+      <RetryNotice
+        message="Figures could not be loaded."
+        label="Retry figures"
+        onRetry={() => q.refetch()}
+      />
+    );
+  if (!q.data || q.isPlaceholderData)
     return <p role="status">{q.isError ? 'Figures could not be loaded.' : 'Loading figures…'}</p>;
-  const currencies = q.data.postedCurrencies ?? [];
+  if (q.data.financeTotalMinor !== undefined) return null;
+  const data = chartResult(chart, q.data)!;
+  const currencies = data.postedCurrencies ?? [];
   if (
     currencies.length > 1 ||
     (chart === 'purchaseDay' && currencies.length === 1 && currencies[0] !== currency)
   )
     return <p role="status">Choose one posted currency before viewing or exporting amounts.</p>;
-  const postedCurrency = currencies[0] ?? currency;
-  const { periodAnchor } = q.data;
+  const postedCurrency =
+    chart === 'supplierReturn' ? data.supplierCreditCurrency : (currencies[0] ?? currency);
+  const { periodAnchor } = data;
+  const summary = purchasingSummary(q.data, currency);
   return (
     <VisualReportTable
-      rows={q.data.rows}
+      rows={data.rows}
+      periodExcludedLines={isProfit(chart) ? data.excludedLines : undefined}
       ranking={
         ranked
           ? chart === 'bottomMargin' || chart === 'slowUnits'
@@ -566,14 +1031,16 @@ function Figures({
             : 'highest'
           : undefined
       }
-      rankingTruncated={q.data.rankingTruncated}
+      rankingTruncated={data.rankingTruncated}
       unit={percent(chart) ? 'percent' : unitCount(chart) ? 'units' : 'money'}
       currency={postedCurrency}
-      title={CHARTS[chart]}
-      scope={branchLabel + ' · ' + scopeLabel(chart, q.data.period, q.data.coverage)}
+      title={q.data.financeSalesOnly ? 'Imported sales' : CHARTS[chart]}
+      scope={[branchLabel, scopeLabel(chart, data.period, data.coverage), summary?.scope]
+        .filter(Boolean)
+        .join(' · ')}
       format={formatter(chart, postedCurrency)}
       extra={
-        extraLabel(chart)
+        !q.data.financeSalesOnly && extraLabel(chart)
           ? {
               label: extraLabel(chart)!,
               format: (r) => reportMoney(r.base, postedCurrency),
@@ -606,36 +1073,91 @@ export function VisualReports({
     [preset, setPreset] = useState<ReportPreset>(initialPeriod ? 'custom' : 'month');
   const [custom, setCustom] = useState(initialPeriod ?? reportPeriod('month', today)),
     [compare, setCompare] = useState(true);
-  const [selection, setSelection] = useState<Drill | null>(null),
+  const [selection, setSelection] = useState<(Drill & { purchasingScope?: string }) | null>(null),
     [table, setTable] = useState<ChartId>(REPORT_CHARTS[report][0]);
+  // A refreshed directory can replace the only available branch. Keep its identity
+  // in every purchasing query key, even if the comparison itself is unavailable.
+  const branchId =
+    branch || (report === 'Purchasing' && branches.length === 1 ? branches[0]?.id : undefined);
   const filters = {
     preset,
     ...(preset === 'custom' ? { custom } : {}),
-    ...(branch ? { branchId: branch } : {}),
+    ...(branchId ? { branchId } : {}),
   };
+  // A refreshed directory can omit a branch chosen locally without remounting this view.
+  const scopedBranches = branch ? branches.filter((item) => item.id === branch) : branches;
+  const branchUnavailable = !!branch && scopedBranches.length === 0;
+  const purchasingDenied = report === 'Purchasing' && access.Purchasing === false;
+  const branchLabel = branchId
+    ? (scopedBranches[0]?.name ?? 'Branch unavailable')
+    : 'All available branches';
+  const errorId = useId();
   let error = '';
   let period: ReportPeriod | undefined;
-  try {
-    // Until the chart resolves, use the business dates of the selected branches
-    // at page load. Branches with different closing hours can span two dates.
-    const days = branches
-      .filter((item) => !branch || item.id === branch)
-      .map((item) => item.today ?? today)
-      .sort();
-    const first = reportPeriod(preset, days[0] ?? today, custom);
-    const last = reportPeriod(preset, days.at(-1) ?? today, custom);
-    period = { from: first.from, to: last.to };
-  } catch (e) {
-    error = (e as Error).message;
+  if (purchasingDenied) {
+    error = 'Purchasing is no longer available. Choose another report.';
+  } else if (branchUnavailable) {
+    error = 'This branch is no longer available. Choose another branch or all available branches.';
+  } else {
+    try {
+      // Until the chart resolves, use the business dates of the selected branches
+      // at page load. Branches with different closing hours can span two dates.
+      const days = scopedBranches.map((item) => item.today ?? today).sort();
+      const first = reportPeriod(preset, days[0] ?? today, custom);
+      const last = reportPeriod(preset, days.at(-1) ?? today, custom);
+      period = { from: first.from, to: last.to };
+    } catch (e) {
+      error = (e as Error).message;
+    }
   }
+  const dateError = !!error && !branchUnavailable && !purchasingDenied;
   const charts = REPORT_CHARTS[report];
   const current = useChart(charts[0], filters, false, !error);
+  const purchasing =
+    report === 'Purchasing' && (scopedBranches.length === 1 || current.data?.purchasingCharts)
+      ? current
+      : undefined;
+  // The accessible directory can change while an all-branches result is cached.
+  if (purchasing?.data && !error && !purchasing.isError && !purchasing.isPlaceholderData) {
+    const { purchasingCharts, purchasingComparison } = purchasing.data;
+    if (
+      !purchasingCharts ||
+      scopedBranches.length !== 1 ||
+      (purchasingComparison && purchasingComparison.branchId !== scopedBranches[0]?.id)
+    ) {
+      error = 'The purchasing scope changed. Select a branch or reload the report.';
+      period = undefined;
+    }
+  }
+  const showDetails =
+    !cashOrRefundChart(charts[0]) || (current.data && current.data.financeTotalMinor === undefined);
+  const visibleTable =
+    current.data?.financeSalesOnly && table === 'importedRate' ? 'importedDay' : table;
   // A preset can cross a business-day boundary after the page was opened.
-  if (period && preset !== 'custom' && current.data && !current.isPlaceholderData)
+  if (
+    period &&
+    preset !== 'custom' &&
+    current.data &&
+    !current.isError &&
+    !current.isPlaceholderData
+  )
     period = current.data.period;
   const tooLong =
     period &&
     Date.parse(period.to) - Date.parse(period.from) >= MAX_PHARMACY_REPORT_DAYS * 86_400_000;
+  // Previous-period and multi-branch supplier drills can have their own anchor.
+  // Tie their lifetime to the successful main read that opened them.
+  const purchasingScope =
+    report === 'Purchasing' &&
+    !current.isError &&
+    !current.isPlaceholderData &&
+    current.data?.periodAnchor
+      ? JSON.stringify([scopedBranches.map(({ id }) => id), current.data.periodAnchor])
+      : undefined;
+  const showSelection =
+    !(current.data?.financeSalesOnly && selection?.chart === 'importedRate') &&
+    (report !== 'Purchasing' ||
+      (!!purchasingScope && selection?.purchasingScope === purchasingScope));
   const origin = useRef<HTMLElement | null>(null);
   function closeDetails() {
     setSelection(null);
@@ -643,10 +1165,9 @@ export function VisualReports({
   }
   function select(row: Drill) {
     origin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    setSelection(row);
+    setSelection({ ...row, purchasingScope });
     requestAnimationFrame(() => document.getElementById('visual-report-details')?.focus());
   }
-  const branchLabel = branches.find((b) => b.id === branch)?.name ?? 'All available branches';
   const content = (
     <div className="min-w-0 space-y-5" data-report-print>
       <div className="space-y-4 print:hidden">
@@ -689,11 +1210,18 @@ export function VisualReports({
             Branch
             <SelectField
               value={branch}
+              aria-invalid={branchUnavailable || undefined}
+              aria-describedby={branchUnavailable ? errorId : undefined}
               onChange={(e) => {
                 setBranch(e.target.value);
                 setSelection(null);
               }}
             >
+              {branchUnavailable && (
+                <option value={branch} disabled>
+                  {branchLabel}
+                </option>
+              )}
               <option value="">All available branches</option>
               {branches.map((b) => (
                 <option key={b.id} value={b.id}>
@@ -709,6 +1237,8 @@ export function VisualReports({
                 <Input
                   type="date"
                   value={custom[key]}
+                  aria-invalid={dateError || undefined}
+                  aria-describedby={dateError ? errorId : undefined}
                   onChange={(e) => {
                     setCustom({ ...custom, [key]: e.target.value });
                     setSelection(null);
@@ -717,13 +1247,21 @@ export function VisualReports({
               </label>
             ))}
           <label className="flex min-h-11 items-center gap-2 text-sm">
-            <Switch checked={compare} onCheckedChange={setCompare} />
+            <Switch
+              checked={compare}
+              onCheckedChange={(checked) => {
+                setCompare(checked);
+                if (!checked && selection?.previous) setSelection(null);
+              }}
+            />
             Compare with previous period
           </label>
         </div>
       </div>
       {error ? (
-        <p role="alert">{error}</p>
+        <p id={errorId} role="alert">
+          {error}
+        </p>
       ) : (
         <>
           <div className="space-y-5 print:hidden">
@@ -736,59 +1274,80 @@ export function VisualReports({
               main
               select={select}
             />
-            <div className="grid min-w-0 gap-4 lg:grid-cols-2">
-              {charts.slice(1).map((chart) => (
-                <SecondaryChart
-                  key={chart}
-                  chart={chart}
-                  filters={filters}
-                  currency={currency}
-                  select={select}
-                />
-              ))}
-            </div>
+            {showDetails && (
+              <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+                {charts.slice(1).map((chart) => {
+                  const props = { chart, filters, currency, select };
+                  if (!purchasing) return <SecondaryChart key={chart} {...props} />;
+                  if (purchasing.isError || !purchasing.data?.purchasingCharts) return null;
+                  return (
+                    <ChartPanel
+                      key={chart}
+                      {...props}
+                      current={purchasing}
+                      main={false}
+                      compare={false}
+                    />
+                  );
+                })}
+              </div>
+            )}
           </div>
-          {selection && (
-            <div
-              id="visual-report-details"
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') closeDetails();
-              }}
-              tabIndex={-1}
-              className="print:hidden"
-            >
-              <DetailPanel
-                key={JSON.stringify([
-                  selection.chart,
-                  selection.key,
-                  selection.previous,
-                  selection.periodAnchor,
-                ])}
-                selection={selection}
+          {showDetails && (
+            <>
+              {selection && showSelection && (
+                <div
+                  id="visual-report-details"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') closeDetails();
+                  }}
+                  tabIndex={-1}
+                  className="print:hidden"
+                >
+                  <DetailPanel
+                    key={JSON.stringify([
+                      selection.chart,
+                      selection.key,
+                      selection.previous,
+                      selection.periodAnchor,
+                    ])}
+                    selection={selection}
+                    filters={filters}
+                    currency={currency}
+                    close={closeDetails}
+                  />
+                </div>
+              )}
+              <label className="block max-w-sm text-sm font-medium print:hidden">
+                Figures to show
+                <SelectField
+                  value={visibleTable}
+                  onChange={(e) => setTable(e.target.value as ChartId)}
+                >
+                  {charts
+                    .filter((id) => !current.data?.financeSalesOnly || id !== 'importedRate')
+                    .map((id) => (
+                      <option key={id} value={id}>
+                        {current.data?.financeSalesOnly
+                          ? id === 'importedWeekday'
+                            ? 'Imported sales by weekday'
+                            : 'Imported sales by day'
+                          : CHARTS[id]}
+                      </option>
+                    ))}
+                </SelectField>
+              </label>
+              <Figures
+                key={visibleTable}
+                chart={visibleTable}
+                purchasing={purchasing}
                 filters={filters}
+                branchLabel={branchLabel}
                 currency={currency}
-                close={closeDetails}
+                select={select}
               />
-            </div>
+            </>
           )}
-          <label className="block max-w-sm text-sm font-medium print:hidden">
-            Figures to show
-            <SelectField value={table} onChange={(e) => setTable(e.target.value as ChartId)}>
-              {charts.map((id) => (
-                <option key={id} value={id}>
-                  {CHARTS[id]}
-                </option>
-              ))}
-            </SelectField>
-          </label>
-          <Figures
-            key={table}
-            chart={table}
-            filters={filters}
-            branchLabel={branchLabel}
-            currency={currency}
-            select={select}
-          />
         </>
       )}
     </div>
@@ -796,11 +1355,16 @@ export function VisualReports({
   return (
     <>
       <VisualReportHeader
-        href={period && !tooLong ? operationalReportsHref({ branch, ...period }) : undefined}
+        href={
+          period && !tooLong
+            ? operationalReportsHref({ branch: branchId ?? '', ...period })
+            : undefined
+        }
+        errorId={error ? errorId : undefined}
         reason={
           tooLong
             ? `Choose a period of ${MAX_PHARMACY_REPORT_DAYS} days or less to open operational reports.`
-            : error
+            : undefined
         }
       />
       {content}

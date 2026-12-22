@@ -3,6 +3,7 @@ import 'server-only';
 import { createHash } from 'node:crypto';
 import { Prisma, type PharmacyCampaignDeliveryEvent } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { recordAudit } from '@/server/audit';
 import { lockCustomerConsent } from './consent-writer';
 import { whatsappMarketingPause } from './whatsapp/account-quality';
 import {
@@ -122,6 +123,37 @@ export async function dispatchDueSandboxCampaigns(
 const eventKey = (...parts: string[]) =>
   createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 
+// Request audits include replays. Bind each committed result to its one-use
+// attempt instead, without copying request keys, recipients or consent details.
+async function auditSandboxResult(
+  db: ScopedDb,
+  scope: MarketingScope,
+  campaignId: string,
+  attempt: { id: string; attemptNumber: number },
+  state: 'DELIVERED' | 'FAILED' | 'UNKNOWN' | 'SUPPRESSED'
+) {
+  await recordAudit(
+    {
+      organizationId: scope.organizationId,
+      actorId: scope.actorId,
+      source: 'TRPC',
+      category: 'PHARMACY_MARKETING',
+      operation: 'CREATE',
+      action: 'pharmacyMarketing.recordSandboxResult',
+      targetType: 'PharmacyCampaignDispatchAttempt',
+      targetId: attempt.id,
+      metadata: {
+        branchId: scope.branchId,
+        campaignId,
+        attemptNumber: attempt.attemptNumber,
+        ...(scope.supportSessionId && { supportSessionId: scope.supportSessionId }),
+      },
+      result: { state },
+    },
+    db
+  );
+}
+
 /** Must commit before invoking any adapter. Replays never reacquire an execution lease. */
 export async function reserveSandboxAttempt(
   db: ScopedDb,
@@ -141,6 +173,7 @@ export async function reserveSandboxAttempt(
       id: captureId,
       channel: 'WHATSAPP',
     },
+    select: { id: true, campaignId: true, customerId: true },
   });
   if (!capture) throw new MarketingWorkflowError('Capture unavailable in this branch.');
   const prior = await db.pharmacyCampaignDispatchAttempt.findMany({
@@ -161,10 +194,53 @@ export async function reserveSandboxAttempt(
     return { attempt: prior[0], execute: false as const };
   if (!prior.length && input.retry)
     throw new MarketingWorkflowError('Only a confirmed rejection can be retried.');
+  const { reason, now } = await checkSandboxAttempt(db, scope, capture, 'reserve', fixedNow);
+  const attempt = await db.pharmacyCampaignDispatchAttempt.create({
+    data: {
+      organizationId: scope.organizationId,
+      captureId,
+      requestKey: input.requestKey,
+      attemptNumber: (prior[0]?.attemptNumber ?? 0) + 1,
+      provider: 'sandbox',
+      senderId: 'sandbox-local-v1',
+      sandboxOutcome: input.outcome,
+      reservedAt: now,
+    },
+    include: { events: true },
+  });
+  if (reason) {
+    await db.pharmacyCampaignDeliveryEvent.create({
+      data: {
+        organizationId: scope.organizationId,
+        attemptId: attempt.id,
+        provider: 'sandbox',
+        senderId: attempt.senderId,
+        eventKey: eventKey(attempt.id, 'SUPPRESSED'),
+        state: 'SUPPRESSED',
+        reason,
+        occurredAt: now,
+      },
+    });
+    await auditSandboxResult(db, scope, capture.campaignId, attempt, 'SUPPRESSED');
+  }
+  // Captures are append-only. Only their identity carries over to the new transaction.
+  return { attempt, execute: !reason, capture };
+}
+
+async function checkSandboxAttempt(
+  db: ScopedDb,
+  scope: MarketingScope,
+  capture: { id: string; campaignId: string; customerId: string },
+  stage: 'reserve' | 'dispatch',
+  fixedNow?: Date
+) {
   await lockCustomerConsent(db, scope.organizationId, capture.customerId);
   const { campaign, frequencyCap } = await reviewMarketingCampaign(db, scope, capture.campaignId);
-  if (campaign.status !== 'CAPTURED')
-    throw new MarketingWorkflowError('Capture the approved campaign first.');
+  if (campaign.status !== 'CAPTURED') {
+    if (stage === 'reserve')
+      throw new MarketingWorkflowError('Capture the approved campaign first.');
+    return { reason: 'WINDOW_CLOSED', now: fixedNow ?? new Date() };
+  }
   const policy = await readMarketingSendPolicy(db, scope.organizationId);
   const windowClosed = (at: Date) => {
     try {
@@ -201,34 +277,18 @@ export async function reserveSandboxAttempt(
       capture.id
     );
   // A quality or block-rate auto-pause suppresses every attempt until an owner resumes.
-  if (policy.pausedAt) reason = 'MARKETING_PAUSED';
-  const attempt = await db.pharmacyCampaignDispatchAttempt.create({
-    data: {
-      organizationId: scope.organizationId,
-      captureId,
-      requestKey: input.requestKey,
-      attemptNumber: (prior[0]?.attemptNumber ?? 0) + 1,
-      provider: 'sandbox',
-      senderId: 'sandbox-local-v1',
-      sandboxOutcome: input.outcome,
-      reservedAt: now,
-    },
-    include: { events: true },
-  });
-  if (reason)
-    await db.pharmacyCampaignDeliveryEvent.create({
-      data: {
-        organizationId: scope.organizationId,
-        attemptId: attempt.id,
-        provider: 'sandbox',
-        senderId: attempt.senderId,
-        eventKey: eventKey(attempt.id, 'SUPPRESSED'),
-        state: 'SUPPRESSED',
-        reason,
-        occurredAt: now,
-      },
-    });
-  return { attempt, execute: !reason, windowClosed };
+  if (
+    policy.pausedAt ||
+    (stage === 'dispatch' && (await whatsappMarketingPause(db, scope.organizationId, now)).paused)
+  )
+    reason = 'MARKETING_PAUSED';
+
+  // The final clock check must also cover any wait for the policy and cap reads.
+  if (stage === 'dispatch' && !reason) {
+    const checkedAt = fixedNow ?? new Date();
+    return { reason: windowClosed(checkedAt) ? 'WINDOW_CLOSED' : null, now: checkedAt };
+  }
+  return { reason, now };
 }
 
 /** Pure deterministic adapter: no provider config, phone, template payload, network or environment. */
@@ -280,23 +340,29 @@ export async function dispatchSandboxCampaign(
     );
     if (!reservation.execute) continue;
     const { attempt } = reservation;
-    // The reservation must commit before the adapter runs. Check the clock
-    // again after that wait, recording suppression against the same attempt.
-    const now = fixedNow ?? new Date();
-    let outcome:
-      | ReturnType<typeof sandboxAdapter>
-      | { state: 'SUPPRESSED'; reason: 'WINDOW_CLOSED'; messageId: null };
-    if (reservation.windowClosed(now)) {
-      outcome = { state: 'SUPPRESSED', reason: 'WINDOW_CLOSED', messageId: null };
-    } else {
-      try {
-        outcome = sandboxAdapter(attempt.id, attempt.sandboxOutcome!);
-      } catch {
-        outcome = { state: 'UNKNOWN', reason: 'ADAPTER_FAULT', messageId: null };
-      }
-    }
-    // A persistence failure propagates. NEVER rewrite acceptance as rejection or invoke adapter again.
+    // The reservation has committed. Reauthorize the branch and hold the consent
+    // locks through the synchronous sandbox adapter and its evidence write.
     await transaction(async (db, scope) => {
+      const { reason, now } = await checkSandboxAttempt(
+        db,
+        scope,
+        reservation.capture,
+        'dispatch',
+        fixedNow
+      );
+      let outcome:
+        | ReturnType<typeof sandboxAdapter>
+        | { state: 'SUPPRESSED'; reason: string; messageId: null };
+      if (reason) {
+        outcome = { state: 'SUPPRESSED', reason, messageId: null };
+      } else {
+        try {
+          outcome = sandboxAdapter(attempt.id, attempt.sandboxOutcome!);
+        } catch {
+          outcome = { state: 'UNKNOWN', reason: 'ADAPTER_FAULT', messageId: null };
+        }
+      }
+      // Propagate persistence failures. A committed reservation cannot be executed again.
       const accepted = await db.pharmacyCampaignDeliveryEvent.create({
         data: {
           organizationId: scope.organizationId,
@@ -324,6 +390,13 @@ export async function dispatchSandboxCampaign(
             occurredAt: now,
           },
         });
+      await auditSandboxResult(
+        db,
+        scope,
+        reservation.capture.campaignId,
+        attempt,
+        outcome.state === 'PROVIDER_ACCEPTED' ? 'DELIVERED' : outcome.state
+      );
     });
   }
   return transaction((db, scope) => campaignDeliveryHistory(db, scope, input.campaignId));

@@ -9,9 +9,9 @@
  * it would outlive the support session. Those procedures carry `.meta(refuseSupportSession)`
  * and the central rule in `src/server/trpc.ts` refuses them.
  *
- * May: reading and fixing the data a ticket is about. The exceptions for connected mailboxes
- * and offline receipt reviews are listed in `SUPPORT_MAY_NOT_QUERIES`. The test checks that
- * the list and the queries under the rule match exactly.
+ * Support sessions can generally read and fix the data a ticket is about. The central
+ * rule blocks access to connected mailboxes and offline receipt reviews. The test
+ * checks that `SUPPORT_MAY_NOT_QUERIES` matches the queries the rule refuses.
  */
 
 /** Refused by the central rule. Keys are paths; `standalone:` marks a router outside `appRouter`. */
@@ -194,9 +194,7 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{
   },
 ];
 
-/**
- * Queries refused by the central rule. Other queries are open to a support session.
- */
+/** Queries refused by the central rule, with the reason each read is restricted. */
 export const SUPPORT_MAY_NOT_QUERIES: ReadonlyArray<{
   reason: string;
   queries: readonly string[];
@@ -248,7 +246,7 @@ export const SUPPORT_MAY_NOT_BY_ROUTER: ReadonlyArray<{
   },
   {
     reason:
-      'Owner-only control settings (who must approve, how much discount, cash mode, other-branch availability, offline cash selling): each resolver refuses a support session with its own owner-only message.',
+      'Owner-only control settings (who must approve, how much discount, cash mode, other-branch availability, offline cash selling, default sale unit, required payment details): each resolver refuses a support session with its own owner-only message.',
     mutations: [
       'pharmacyBranchAssignments.setCashMode',
       'pharmacyBranchAssignments.setOtherBranchAvailability',
@@ -256,6 +254,8 @@ export const SUPPORT_MAY_NOT_BY_ROUTER: ReadonlyArray<{
       'pharmacyPharmacistCheck.setPolicy',
       'pharmacyRxSoloShift.setPolicy',
       'pharmacySupplierCompliance.setPolicy',
+      'pharmacySales.saveCounterDefaultSaleUnit',
+      'pharmacySales.saveCounterPaymentDetails',
       'pharmacySales.saveDiscountMaximum',
       'pharmacySales.saveBillDiscountSetting',
     ],

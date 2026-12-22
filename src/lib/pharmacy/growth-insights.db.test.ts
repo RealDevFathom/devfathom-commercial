@@ -69,7 +69,12 @@ async function fixture(db: ScopedDb) {
   const location = await db.pharmacyStockLocation.create({
     data: { organizationId, branchId: branch.id, code: 'MAIN', name: 'Main store', kind: 'STORE' },
   });
-  const scope = { organizationId, branchId: branch.id, actorId: 'synthetic-owner', timezone: 'UTC' };
+  const scope = {
+    organizationId,
+    branchId: branch.id,
+    actorId: 'synthetic-owner',
+    timezone: 'UTC',
+  };
   return {
     scope,
     medicineId: medicine.id,
@@ -123,7 +128,9 @@ suite('growth valuation against persisted AVAILABLE stock', () => {
           );
         const balances = await onHand(db, f.scope, f.medicineId, cutoff);
         expect(balances).toHaveLength(10);
-        expect(balances.every((b) => b.disposition === 'AVAILABLE' && b.onHandUnits === 10)).toBe(true);
+        expect(balances.every((b) => b.disposition === 'AVAILABLE' && b.onHandUnits === 10)).toBe(
+          true
+        );
         expect(balances.every((b) => b.blockedBy === reason)).toBe(true);
         const input = await buildPharmacyGrowthInput(db, f.scope, from, cutoff, now);
         expect(input.facts.some((fact) => fact.metric === 'inventory_value_minor')).toBe(false);

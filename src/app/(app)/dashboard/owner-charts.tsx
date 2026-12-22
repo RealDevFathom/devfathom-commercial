@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
 import { Skeleton } from '@/components/ui/skeleton';
+import { currentFinanceQuery, financeQueryOptions } from '@/lib/pharmacy/reports/finance-query';
 import { trpc } from '@/lib/trpc';
 import {
   PHARMACY_WIDGET_REGISTRY,
@@ -102,15 +103,24 @@ export function OwnerCharts({
   const hasComparison = branches.length > 1 && catalog.permissions.owner;
   const scope = branchId ? { branchId } : {};
   const periodControl = useDashboardSalesPeriod(today);
-  const trade = trpc.pharmacyReports.dashboardTrade.useQuery(
-    { ...periodControl.input, ...scope },
-    { ...dashboardRefresh, enabled: financial && (visible('trade') || visible('branches')) }
+  const trade = currentFinanceQuery(
+    trpc.pharmacyReports.dashboardTrade.useQuery(
+      { ...periodControl.input, ...scope },
+      {
+        ...dashboardRefresh,
+        ...financeQueryOptions,
+        enabled: financial && (visible('trade') || visible('branches')),
+      }
+    )
   );
   const days = { ...trade, data: trade.data?.points };
-  const comparison = trpc.pharmacyReports.dashboardTrade.useQuery(periodControl.input, {
-    ...dashboardRefresh,
-    enabled: financial && hasComparison && visible('branches') && Boolean(branchId),
-  });
+  const comparison = currentFinanceQuery(
+    trpc.pharmacyReports.dashboardTrade.useQuery(periodControl.input, {
+      ...dashboardRefresh,
+      ...financeQueryOptions,
+      enabled: financial && hasComparison && visible('branches') && Boolean(branchId),
+    })
+  );
   const compared = branchId ? comparison : trade;
   const importError = [trade.error, compared.error].find(
     (error) => error?.data?.code === 'PRECONDITION_FAILED'
@@ -139,9 +149,15 @@ export function OwnerCharts({
         (currentPosition || (period.view === 'live' && boundedComparison)),
     }
   );
-  const allStock = trpc.pharmacyReports.commandCentre.useQuery(
-    { from: today, to: today, dashboard: true },
-    { ...dashboardRefresh, enabled: Boolean(branchId) && visible('stock') }
+  const allStock = currentFinanceQuery(
+    trpc.pharmacyReports.commandCentre.useQuery(
+      { from: today, to: today, dashboard: true },
+      {
+        ...dashboardRefresh,
+        ...financeQueryOptions,
+        enabled: Boolean(branchId) && visible('stock'),
+      }
+    )
   );
   const approvals = trpc.pharmacyReports.ownerWatch.useQuery(
     { ...scope, section: 'approvals' },
@@ -261,6 +277,7 @@ export function OwnerCharts({
           <TradeTiles
             points={days.data}
             total={trade.data?.total}
+            cashRefundTotalsOnly={trade.data?.cashRefundTotalsOnly}
             periodLabel={
               period.view === 'live' && period.preset === 'today' ? undefined : periodText
             }
@@ -486,8 +503,9 @@ function SalesSources({ sources, money }: { sources: DashboardTradeSources; mone
     from: string;
     to: string;
     salesMinor: number;
-    refundsMinor: number;
+    refundsMinor?: number;
   }[];
+  const showRefunds = rows.some((row) => row.refundsMinor !== undefined);
   return (
     <SectionCard
       role="region"
@@ -509,9 +527,11 @@ function SalesSources({ sources, money }: { sources: DashboardTradeSources; mone
               <th scope="col" className="py-2 pr-3 text-right font-medium">
                 Sales
               </th>
-              <th scope="col" className="py-2 text-right font-medium">
-                Refunds
-              </th>
+              {showRefunds && (
+                <th scope="col" className="py-2 text-right font-medium">
+                  Refunds
+                </th>
+              )}
             </tr>
           </thead>
           <tbody>
@@ -524,9 +544,11 @@ function SalesSources({ sources, money }: { sources: DashboardTradeSources; mone
                 <td className="py-2 pr-3 text-right align-top whitespace-nowrap tabular-nums">
                   {money(row.salesMinor)}
                 </td>
-                <td className="py-2 text-right align-top whitespace-nowrap tabular-nums">
-                  {money(row.refundsMinor)}
-                </td>
+                {showRefunds && (
+                  <td className="py-2 text-right align-top whitespace-nowrap tabular-nums">
+                    {money(row.refundsMinor)}
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>

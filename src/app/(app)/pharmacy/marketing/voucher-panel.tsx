@@ -13,6 +13,8 @@ import {
 } from '@/lib/pharmacy/voucher-controls';
 import { workspaceTimezone } from '@/lib/timezone';
 import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
+import { VOUCHER_PRINT_FOOTER } from '@/lib/pharmacy/voucher-scope';
+import { VoucherThermalPreview } from './voucher-thermal-preview';
 import { MarketingActionForm } from './action-form';
 
 const control =
@@ -23,6 +25,7 @@ export type VoucherPanelVoucher = {
   code: string;
   name: string;
   discountMinor: number;
+  eligibleCategories?: readonly string[];
   maxUses: number;
   usedCount: number;
   validUntil: Date | string;
@@ -53,6 +56,30 @@ function lastDayLabel(validUntil: Date | string, timeZone: string) {
     month: 'short',
     year: 'numeric',
   }).format(lastDay);
+}
+
+function thermalSlip(voucher: VoucherPanelVoucher, lastDay: string) {
+  // Require the exact saved scope. Issuance defaults and promotional copy are not evidence.
+  const categories = voucher.eligibleCategories;
+  if (
+    !Array.isArray(categories) ||
+    categories.length !== 1 ||
+    categories[0] !== 'NON_DRUG' ||
+    typeof voucher.code !== 'string' ||
+    !/^[A-Za-z0-9-]{3,40}$/.test(voucher.code) ||
+    !Number.isSafeInteger(voucher.discountMinor) ||
+    voucher.discountMinor <= 0
+  )
+    return null;
+
+  return [
+    'DISCOUNT VOUCHER',
+    voucher.code,
+    `PKR ${formatMinor(voucher.discountMinor)} off`,
+    'One non-drug item only',
+    `Last day: ${lastDay}`,
+    VOUCHER_PRINT_FOOTER,
+  ].join('\n');
 }
 
 /**
@@ -266,6 +293,12 @@ export function VoucherPanel({
               <tbody>
                 {vouchers.map((voucher) => {
                   const state = voucherState(voucher);
+                  const expiresAt = new Date(voucher.validUntil).getTime();
+                  const lastDay = Number.isFinite(expiresAt)
+                    ? lastDayLabel(voucher.validUntil, zone)
+                    : null;
+                  const slip =
+                    state.status === 'active' && lastDay ? thermalSlip(voucher, lastDay) : null;
                   return (
                     <tr
                       key={voucher.id}
@@ -280,7 +313,7 @@ export function VoucherPanel({
                         {voucher.usedCount} of {voucher.maxUses}
                       </td>
                       <td className="whitespace-nowrap p-3 font-mono text-xs">
-                        {lastDayLabel(voucher.validUntil, zone)}
+                        {lastDay ?? 'Unavailable'}
                       </td>
                       <td className="p-3">
                         <StatusPill status={state.status} label={state.label} />
@@ -307,6 +340,18 @@ export function VoucherPanel({
                                 {voucher.messages.print}
                               </p>
                             </div>
+                            {state.status === 'active' &&
+                              (slip ? (
+                                <VoucherThermalPreview
+                                  key={slip}
+                                  slip={slip}
+                                  expiresAt={expiresAt}
+                                />
+                              ) : (
+                                <p className="text-sm text-text-muted">
+                                  Thermal preview unavailable. Check saved voucher details.
+                                </p>
+                              ))}
                             {state.label !== 'Revoked' && (
                               <MarketingActionForm
                                 branchId={branchId}

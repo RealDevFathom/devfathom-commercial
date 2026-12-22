@@ -15,9 +15,7 @@ async function withTransaction<T>(callback: (tx: object) => Promise<T>): Promise
     return await callback({
       $queryRaw: (query: { strings: readonly string[]; values: readonly unknown[] }) =>
         client.query({
-          text: query.strings.reduce(
-            (sql, part, index) => sql + (index ? `$${index}` : '') + part
-          ),
+          text: query.strings.reduce((sql, part, index) => sql + (index ? `$${index}` : '') + part),
           values: [...query.values],
         }),
     });

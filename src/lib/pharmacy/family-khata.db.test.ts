@@ -538,3 +538,128 @@ suite('khata reminder PostgreSQL balance and idempotency', () => {
     expect(await claim('c', '2026-10-22')).toBeTruthy();
   });
 });
+
+suite('DEV-1046 search', () => {
+  beforeAll(async () => {
+    await inScope(a, async (db) => {
+      const sale = await db.pharmacySale.findFirstOrThrow({ where: { id: a.saleId } });
+      const payerCustomerId = sale.customerId!;
+      await db.pharmacyCustomer.update({
+        where: { id: payerCustomerId },
+        data: { phoneLast4: '9876' },
+      });
+      const accounts = Array.from({ length: 1000 }, (_, i) => ({
+        id: `search_${suffix}_${i}`,
+        displayName: `Synthetic ${String(i).padStart(4, '0')}`,
+        organizationId: a.organizationId,
+        branchId: a.branchId,
+        payerCustomerId,
+        creditLimitMinor: 2000,
+      }));
+      await db.pharmacyFamilyAccount.createMany({ data: accounts });
+      await db.pharmacyFamilyMember.createMany({
+        data: accounts.map((account) => ({
+          organizationId: a.organizationId,
+          branchId: a.branchId,
+          familyAccountId: account.id,
+          customerId: payerCustomerId,
+        })),
+      });
+    });
+  }, 60_000);
+  it('finds an eligible family by the middle of a consented phone number and returns only its mask', async () => {
+    await inScope(a, async (db) => {
+      const customer = await db.pharmacyCustomer.findFirstOrThrow({
+        where: { sales: { some: { id: a.saleId } } },
+      });
+      await db.pharmacyPatient.update({
+        where: { id: customer.patientId },
+        data: { phone: '+923001239876' },
+      });
+      const { writePatientConsent } = await import('./consent-writer');
+      const consent = {
+        patientId: customer.patientId,
+        purpose: 'LOYALTY' as const,
+        channel: 'IN_PERSON' as const,
+      };
+      await writePatientConsent(db, a.organizationId, a.actorId, { ...consent, granted: true });
+      const found = await khata.readSaleKhataAccounts(db, a, a.saleId, { query: '300123' });
+      expect(found).toHaveLength(10);
+      expect(found[0]?.maskedPhone).toBe('•••• 9876');
+      expect(JSON.stringify(found)).not.toContain('300123');
+      expect(await khata.readSaleKhataAccounts(db, a, a.saleId, { query: '03211119876' })).toEqual(
+        []
+      );
+      await writePatientConsent(db, a.organizationId, a.actorId, { ...consent, granted: false });
+      expect(await khata.readSaleKhataAccounts(db, a, a.saleId, { query: '300123' })).toEqual([]);
+    });
+  });
+  it.each([
+    { position: 'beyond', displayName: 'Thetic', first: 0 },
+    { position: 'within', displayName: 'Thetic 099', first: 990 },
+  ])(
+    '#2397 ranks an exact family name $position the first page',
+    async ({ displayName, first }) => {
+      await inScope(a, async (db) => {
+        // "Thetic" matches inside "Synthetic" but sorts after it. Narrowing to 099 leaves nine peers.
+        const id = (index: number) => `search_${suffix}_${index}`;
+        const where = { id: id(999), organizationId: a.organizationId, branchId: a.branchId };
+        await db.pharmacyFamilyAccount.update({ where, data: { displayName } });
+        const results = await khata.readSaleKhataAccounts(db, a, a.saleId, {
+          query: displayName.toUpperCase(),
+        });
+        await db.pharmacyFamilyAccount.update({ where, data: { displayName: 'Synthetic 0999' } });
+
+        expect(results.map((row) => row.id)).toEqual([
+          id(999),
+          ...Array.from({ length: 9 }, (_, i) => id(first + i)),
+        ]);
+        expect(results[0]).toMatchObject({ displayName, maskedPhone: '•••• 9876' });
+      });
+    }
+  );
+  it('#2397 treats percent, underscore and backslash as literal family name characters', async () => {
+    await inScope(a, async (db) => {
+      const names = ['K%ta', 'K_ta', 'K\\ta'];
+      const labels = [...names, ...names.map((name) => `A ${name}`), 'Kxta'];
+      const id = (i: number) => `search_${suffix}_${i}`;
+      const rename = (i: number, displayName: string) =>
+        db.pharmacyFamilyAccount.update({
+          where: { id: id(i), organizationId: a.organizationId, branchId: a.branchId },
+          data: { displayName },
+        });
+      const matches: string[][] = [];
+      for (const [i, label] of labels.entries()) await rename(i, label);
+      for (const name of names) {
+        const rows = await khata.readSaleKhataAccounts(db, a, a.saleId, {
+          query: name.toUpperCase(),
+        });
+        matches.push(rows.map((row) => row.id));
+      }
+      for (const i of labels.keys()) await rename(i, `Synthetic 000${i}`);
+      expect(matches).toEqual(names.map((_, i) => [id(i), id(i + names.length)]));
+    });
+  });
+  it('returns one masked page from 1,000 eligible accounts and resolves a later account by ID', async () => {
+    await inScope(a, async (db) => {
+      const start = performance.now();
+      const results = await khata.readSaleKhataAccounts(db, a, a.saleId, { query: 'Synthetic' });
+      expect(results).toHaveLength(10);
+      expect(results[0]).toMatchObject({ displayName: 'Synthetic 0000', maskedPhone: '•••• 9876' });
+      expect(await khata.readSaleKhataAccounts(db, a, a.saleId, { query: '987' })).toHaveLength(10);
+      const last = await khata.readSaleKhataAccounts(db, a, a.saleId, { query: '0999' });
+      expect(last.map((row) => row.id)).toEqual([`search_${suffix}_999`]);
+      expect(
+        await khata.readSaleKhataStatement(db, a, a.saleId, `search_${suffix}_999`)
+      ).toMatchObject({
+        account: { id: `search_${suffix}_999` },
+      });
+      expect(results[0]).not.toHaveProperty('phone');
+      expect(results[0]).not.toHaveProperty('payer');
+      console.info(
+        'DEV-1046: three capped searches plus exact statement, milliseconds',
+        Math.round(performance.now() - start)
+      );
+    });
+  });
+});

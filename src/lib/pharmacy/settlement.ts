@@ -41,7 +41,10 @@ import {
   type ManualTenderType,
   aggregateTenderTotals,
   MANUAL_CARD_PROVIDER,
+  legacyCardSlip,
   manualCardCaptureSchema,
+  optionalCardCaptureSchema,
+  optionalTransferCaptureSchema,
   bankTransferCaptureSchema,
 } from './manual-payments';
 import { readManualPaymentSettings } from './manual-payment-settings';
@@ -278,7 +281,8 @@ export type PharmacyTenderOutcome =
 export async function readPharmacyTenderOutcome(
   db: ScopedDb,
   scope: LedgerScope,
-  input: Omit<Parameters<typeof applyPharmacyTender>[2], 'adapter'>
+  input: Omit<Parameters<typeof applyPharmacyTender>[2], 'adapter'>,
+  legacy?: { legacyCardDigest: string; slipDigest?: string }
 ): Promise<PharmacyTenderOutcome> {
   const unknown = { status: 'UNKNOWN', replayUnsafe: true } as const;
   try {
@@ -319,7 +323,7 @@ export async function readPharmacyTenderOutcome(
       prior.deviceId !== input.deviceId ||
       prior.key !== input.idempotencyKey ||
       prior.commandType !== 'tender' ||
-      prior.payloadHash !== hash(input)
+      prior.payloadHash !== (legacy?.legacyCardDigest ?? hash(input))
     )
       return unknown;
 
@@ -372,6 +376,22 @@ export async function readPharmacyTenderOutcome(
     )
       return unknown;
 
+    if (legacy) {
+      // Match both the original command and the terminal evidence on its posted tender.
+      // The latter digest excludes an optional buyer name, which is not stored on a tender.
+      if (
+        input.type !== 'CARD' ||
+        tender.provider !== MANUAL_CARD_PROVIDER ||
+        !tender.confirmedById ||
+        tender.confirmedById !== scope.actorId ||
+        !legacyCardSlip(tender.providerRef, tender.approvalCode) ||
+        hash({ ...input, providerRef: tender.providerRef, approvalCode: tender.approvalCode }) !==
+          (legacy.slipDigest ?? legacy.legacyCardDigest)
+      )
+        return unknown;
+      return { status: 'ACCEPTED', replayUnsafe: true, result };
+    }
+
     if (
       isManualTender(input.type) &&
       (tender.provider !== 'MANUAL_MERCHANT' ||
@@ -381,10 +401,11 @@ export async function readPharmacyTenderOutcome(
     )
       return unknown;
     if (
-      input.approvalCode !== undefined &&
+      input.type === 'CARD' &&
+      (tender.provider === MANUAL_CARD_PROVIDER || input.approvalCode !== undefined) &&
       (tender.provider !== MANUAL_CARD_PROVIDER ||
-        tender.providerRef !== input.providerRef?.trim() ||
-        tender.approvalCode !== input.approvalCode.trim())
+        (tender.providerRef ?? null) !== (input.providerRef?.trim() ?? null) ||
+        (tender.approvalCode ?? null) !== (input.approvalCode?.trim() ?? null))
     )
       return unknown;
 
@@ -850,6 +871,18 @@ export async function applyPharmacyTender(
   // The integrated provider path runs only when a provider adapter is supplied.
   const manualCard = input.type === 'CARD' && !input.adapter;
   const bankTransfer = input.type === 'BANK_TRANSFER';
+  // Missing evidence is allowed only under the branch policy locked in this transaction.
+  const needsPolicy =
+    (manualCard && (input.providerRef === undefined || input.approvalCode === undefined)) ||
+    (bankTransfer && input.providerRef === undefined);
+  let requireDetails = true;
+  if (needsPolicy) {
+    const [branch] = await db.$queryRaw<
+      { requirePaymentDetails: boolean }[]
+    >(Prisma.sql`SELECT "requirePaymentDetails" FROM pharmacy_branches
+      WHERE id=${scope.branchId} AND "organizationId"=${scope.organizationId} AND active FOR SHARE`);
+    requireDetails = branch?.requirePaymentDetails !== false;
+  }
   if (manualCard || bankTransfer) {
     if (
       input.payerName !== undefined ||
@@ -903,7 +936,9 @@ export async function applyPharmacyTender(
       throw new PharmacySettlementError('INVALID_MANUAL_CAPTURE');
     }
   } else if (manualCard) {
-    const capture = manualCardCaptureSchema.safeParse({
+    const capture = (
+      requireDetails ? manualCardCaptureSchema : optionalCardCaptureSchema
+    ).safeParse({
       providerRef: input.providerRef,
       approvalCode: input.approvalCode,
     });
@@ -920,7 +955,9 @@ export async function applyPharmacyTender(
     await assertPrepaidPin(db, scope.organizationId, sale.customerId, options.prepaidPin);
     provider = PREPAID_PROVIDER;
   } else if (bankTransfer) {
-    const capture = bankTransferCaptureSchema.safeParse({ providerRef: input.providerRef });
+    const capture = (
+      requireDetails ? bankTransferCaptureSchema : optionalTransferCaptureSchema
+    ).safeParse({ providerRef: input.providerRef });
     if (!capture.success) throw new PharmacySettlementError('INVALID_MANUAL_CAPTURE');
     providerRef = capture.data.providerRef;
     // The signed-in cashier confirms the transfer reached the bank account.
@@ -2160,7 +2197,16 @@ export async function cutPharmacyDailyClose(
         branchId: scope.branchId,
         businessDate: input.businessDate,
       },
-      select: { id: true, type: true, amountMinor: true, confirmedById: true },
+      select: {
+        id: true,
+        type: true,
+        amountMinor: true,
+        confirmedById: true,
+        provider: true,
+        providerRef: true,
+        paymentPhoto: { select: { id: true } },
+        approvalCode: true,
+      },
     }),
   ]);
   const reversedRefunds = await reversedTenderRefundIds(

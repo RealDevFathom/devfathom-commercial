@@ -25,4 +25,22 @@ describe('receiptClaimIssues', () => {
       { field: 'headerText', message: expect.any(String) },
     ]);
   });
+
+  it('preserves claim priority and field order across repeated edits', () => {
+    const edited = {
+      ...branding,
+      businessText: 'Approved by Government',
+      footerText: 'F.B.R.',
+    };
+    const issues = [
+      {
+        field: 'businessText',
+        message: 'Remove “approved by government” from the receipt text before saving.',
+      },
+      { field: 'footerText', message: 'Remove “FBR” from the receipt text before saving.' },
+    ];
+    expect(receiptClaimIssues(edited)).toEqual(issues);
+    expect(receiptClaimIssues(branding)).toEqual([]);
+    expect(receiptClaimIssues(edited)).toEqual(issues);
+  });
 });

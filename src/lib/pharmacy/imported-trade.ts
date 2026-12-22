@@ -51,6 +51,16 @@ function configuredTrade(organizationId: string): Binding | null {
   return { path, organizationId, branchId };
 }
 
+/** Select the archive's clock only from branches already authorized for this report. */
+export function importedTradeBranch<T extends { id: string }>(
+  organizationId: string,
+  branches: readonly T[]
+) {
+  const binding = configuredTrade(organizationId);
+  if (!binding) return undefined;
+  return branches.find((branch) => branch.id === binding.branchId);
+}
+
 function validateTrade(content: string, binding: Binding) {
   const file = importedTradeSchema.parse(JSON.parse(content));
   if (file.organizationId !== binding.organizationId || file.branchId !== binding.branchId)

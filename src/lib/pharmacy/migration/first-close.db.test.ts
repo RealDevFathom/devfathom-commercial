@@ -21,8 +21,13 @@ async function seedBranch(db: ScopedDb, organizationId: string) {
   const id = randomUUID();
   return db.pharmacyBranch.create({
     data: {
-      id, organizationId, code: id, name: 'Synthetic branch',
-      addressLine: '1 Test Road', city: 'Example', provinceCode: 'PB',
+      id,
+      organizationId,
+      code: id,
+      name: 'Synthetic branch',
+      addressLine: '1 Test Road',
+      city: 'Example',
+      provinceCode: 'PB',
     },
   });
 }
@@ -30,7 +35,11 @@ async function seedBranch(db: ScopedDb, organizationId: string) {
 function seedWindow(db: ScopedDb, organizationId: string, branchId: string, closed = false) {
   return db.pharmacyParallelRunWindow.create({
     data: {
-      organizationId, branchId, startDate: earlierDate, endDate: laterDate, openedByActorId: actorId,
+      organizationId,
+      branchId,
+      startDate: earlierDate,
+      endDate: laterDate,
+      openedByActorId: actorId,
       ...(closed && { status: 'CLOSED' as const, closedAt: laterDate, closedByActorId: actorId }),
     },
   });
@@ -39,9 +48,19 @@ function seedWindow(db: ScopedDb, organizationId: string, branchId: string, clos
 function seedClose(db: ScopedDb, organizationId: string, branchId: string, isFinal: boolean) {
   return db.pharmacyDailyClose.create({
     data: {
-      organizationId, branchId, businessDate: earlierDate, sequence: 1, actorId, isFinal,
-      grossSalesMinor: 0, refundTotalMinor: 0, netSalesMinor: 0, cashExpectedMinor: 0,
-      cashCountedMinor: 0, cashVarianceMinor: 0, sourceHash: '0'.repeat(64),
+      organizationId,
+      branchId,
+      businessDate: earlierDate,
+      sequence: 1,
+      actorId,
+      isFinal,
+      grossSalesMinor: 0,
+      refundTotalMinor: 0,
+      netSalesMinor: 0,
+      cashExpectedMinor: 0,
+      cashCountedMinor: 0,
+      cashVarianceMinor: 0,
+      sourceHash: '0'.repeat(64),
     },
   });
 }
@@ -49,7 +68,9 @@ function seedClose(db: ScopedDb, organizationId: string, branchId: string, isFin
 function seedComparison(
   db: ScopedDb,
   {
-    organizationId, branchId, id: windowId,
+    organizationId,
+    branchId,
+    id: windowId,
   }: { organizationId: string; branchId: string; id: string },
   {
     businessDate = laterDate,
@@ -62,9 +83,19 @@ function seedComparison(
 ) {
   return db.pharmacyParallelRunComparison.create({
     data: {
-      organizationId, branchId, windowId, businessDate, metric: 'SALES', actorId,
-      devfathomMinor, legacyMinor, diffMinor: devfathomMinor - legacyMinor,
-      thresholdMinor, material, explained, note: explained ? 'Synthetic variance note' : null,
+      organizationId,
+      branchId,
+      windowId,
+      businessDate,
+      metric: 'SALES',
+      actorId,
+      devfathomMinor,
+      legacyMinor,
+      diffMinor: devfathomMinor - legacyMinor,
+      thresholdMinor,
+      material,
+      explained,
+      note: explained ? 'Synthetic variance note' : null,
     },
   });
 }
@@ -79,8 +110,12 @@ describeIfDatabase('first close on restricted PostgreSQL', () => {
     await scopedDb.withPlatformDb(async (db) => {
       await db.organization.createMany({
         data: [orgA, orgB].map((id) => ({
-          id, slug: id, legalName: 'Synthetic organization', displayName: 'Synthetic organization',
-          status: 'ACTIVE', deploymentMode: 'SHARED',
+          id,
+          slug: id,
+          legalName: 'Synthetic organization',
+          displayName: 'Synthetic organization',
+          status: 'ACTIVE',
+          deploymentMode: 'SHARED',
         })),
       });
     });
@@ -94,11 +129,15 @@ describeIfDatabase('first close on restricted PostgreSQL', () => {
       await seedComparison(db, await seedWindow(db, orgA, sibling.id));
       await seedClose(db, orgA, sibling.id, true);
       expect(await firstCloseVerdict(db, orgA, own.id)).toEqual({
-        isFinal: false, reason: 'NO_COMPARISONS_YET', unexplainedCount: 0,
+        isFinal: false,
+        reason: 'NO_COMPARISONS_YET',
+        unexplainedCount: 0,
       });
       const unswitched = await seedBranch(db, orgA);
       expect(await firstCloseVerdict(db, orgA, unswitched.id)).toEqual({
-        isFinal: true, reason: 'NO_PARALLEL_RUN', unexplainedCount: 0,
+        isFinal: true,
+        reason: 'NO_PARALLEL_RUN',
+        unexplainedCount: 0,
       });
     });
   });
@@ -109,13 +148,17 @@ describeIfDatabase('first close on restricted PostgreSQL', () => {
       const window = await seedWindow(db, orgB, branch.id);
       await seedComparison(db, window, { legacyMinor: BigInt(1), material: true });
       expect(await firstCloseVerdict(db, orgB, branch.id)).toEqual({
-        isFinal: false, reason: 'UNEXPLAINED_VARIANCE', unexplainedCount: 1,
+        isFinal: false,
+        reason: 'UNEXPLAINED_VARIANCE',
+        unexplainedCount: 1,
       });
       return branch.id;
     });
     await withTenantDb(orgA, async (db) => {
       expect(await firstCloseVerdict(db, orgB, branchId)).toEqual({
-        isFinal: true, reason: 'NO_PARALLEL_RUN', unexplainedCount: 0,
+        isFinal: true,
+        reason: 'NO_PARALLEL_RUN',
+        unexplainedCount: 0,
       });
     });
   });
@@ -126,11 +169,15 @@ describeIfDatabase('first close on restricted PostgreSQL', () => {
       const window = await seedWindow(db, orgA, branch.id, true);
       await seedClose(db, orgA, branch.id, false);
       expect(await firstCloseVerdict(db, orgA, branch.id)).toEqual({
-        isFinal: false, reason: 'NO_COMPARISONS_YET', unexplainedCount: 0,
+        isFinal: false,
+        reason: 'NO_COMPARISONS_YET',
+        unexplainedCount: 0,
       });
       await seedComparison(db, window);
       expect(await firstCloseVerdict(db, orgA, branch.id)).toEqual({
-        isFinal: true, reason: 'RECONCILED', unexplainedCount: 0,
+        isFinal: true,
+        reason: 'RECONCILED',
+        unexplainedCount: 0,
       });
     });
   });
@@ -140,17 +187,25 @@ describeIfDatabase('first close on restricted PostgreSQL', () => {
       const branch = await seedBranch(db, orgA);
       const window = await seedWindow(db, orgA, branch.id);
       const comparison = await seedComparison(db, window, {
-        legacyMinor: BigInt(101), thresholdMinor: BigInt(100), material: true, businessDate: earlierDate,
+        legacyMinor: BigInt(101),
+        thresholdMinor: BigInt(100),
+        material: true,
+        businessDate: earlierDate,
       });
       await seedComparison(db, window, { legacyMinor: BigInt(100), thresholdMinor: BigInt(100) });
       expect(await firstCloseVerdict(db, orgA, branch.id)).toEqual({
-        isFinal: false, reason: 'UNEXPLAINED_VARIANCE', unexplainedCount: 1,
+        isFinal: false,
+        reason: 'UNEXPLAINED_VARIANCE',
+        unexplainedCount: 1,
       });
       await db.pharmacyParallelRunComparison.update({
-        where: { id: comparison.id }, data: { explained: true, note: 'Synthetic explanation' },
+        where: { id: comparison.id },
+        data: { explained: true, note: 'Synthetic explanation' },
       });
       expect(await firstCloseVerdict(db, orgA, branch.id)).toEqual({
-        isFinal: true, reason: 'RECONCILED', unexplainedCount: 0,
+        isFinal: true,
+        reason: 'RECONCILED',
+        unexplainedCount: 0,
       });
     });
   });
@@ -161,12 +216,16 @@ describeIfDatabase('first close on restricted PostgreSQL', () => {
       const window = await seedWindow(db, orgA, branch.id);
       await seedComparison(db, window, { businessDate: earlierDate });
       expect(await firstCloseVerdict(db, orgA, branch.id)).toEqual({
-        isFinal: true, reason: 'RECONCILED', unexplainedCount: 0,
+        isFinal: true,
+        reason: 'RECONCILED',
+        unexplainedCount: 0,
       });
       await seedClose(db, orgA, branch.id, true);
       await seedComparison(db, window, { legacyMinor: BigInt(1), material: true });
       expect(await firstCloseVerdict(db, orgA, branch.id)).toEqual({
-        isFinal: true, reason: 'ALREADY_FINAL', unexplainedCount: 0,
+        isFinal: true,
+        reason: 'ALREADY_FINAL',
+        unexplainedCount: 0,
       });
     });
   });

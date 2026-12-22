@@ -103,6 +103,17 @@ beforeEach(() => {
 });
 
 describe('daily Pharmacy work pack source composition', () => {
+  it('excludes cash and refund signals before counting or preparing Finance evidence', async () => {
+    mocks.anomalies.mockResolvedValue(
+      ['CASH_VARIANCE', 'GHOST_RETURN', 'TENDER_MISMATCH'].map((kind) => ({ ...anomaly(), kind }))
+    );
+    const pack = await readPharmacyDailyWorkPack(db, { ...input, cashRefundTotalsOnly: true }, at);
+    expect(pack.sources.find((s) => s.kind === 'anomalies')).toMatchObject({
+      status: 'available',
+      returnedRows: 0,
+    });
+    expect(allEvidence(pack).some((item) => item.reference.kind === 'anomaly')).toBe(false);
+  });
   it('exposes a typed read-only contract and never treats empty sources as all clear', async () => {
     const pack = await readPharmacyDailyWorkPack(db, input, at);
     expectTypeOf(pack).toEqualTypeOf<PharmacyDailyWorkPack>();

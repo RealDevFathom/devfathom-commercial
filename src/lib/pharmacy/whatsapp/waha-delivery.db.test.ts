@@ -15,7 +15,8 @@ import { mintHostedReceiptToken } from '../hosted-receipt';
 import { WHATSAPP_REPLIES } from './messages';
 import { guardedWahaSend } from './waha-policy';
 import { prepareWahaSession, readWahaSession } from './waha-session';
-import { wahaMessageId } from './waha-client';
+import { WahaClient, WahaFailure, wahaMessageId } from './waha-client';
+import { MockSmsProvider } from '../sms/provider';
 import { portalCodeSender } from '../customer-portal';
 import { createWhatsAppProvider, readWhatsAppConfig, bindWhatsAppTenant } from './provider';
 
@@ -483,6 +484,99 @@ describe.skipIf(!url)('WAHA business entry points on PostgreSQL 16', () => {
       });
     });
   }
+
+  it.each([
+    { scenario: 'delivered', smsConsent: true, expectedSms: 0 },
+    { scenario: 'opted out', smsConsent: true, expectedSms: 0 },
+    { scenario: 'absent', smsConsent: false, expectedSms: 0 },
+    { scenario: 'absent', smsConsent: true, expectedSms: 1 },
+  ])(
+    'rechecks Khata language and consent on reconnect ($scenario, SMS consent $smsConsent)',
+    async ({ scenario, smsConsent, expectedSms }) => {
+      const queue = await timedQueue();
+      const { org, customer } = queue;
+      const { account } = await overdueFixture(queue);
+      const optedOut = scenario === 'opted out';
+      const absent = scenario === 'absent';
+      const setStatus = (status: 'STOPPED' | 'WORKING') =>
+        withTenantDb(org, (db) =>
+          db.pharmacyWahaSession.update({ where: { organizationId: org }, data: { status } })
+        );
+      const send = vi.spyOn(WahaClient.prototype, 'send').mockResolvedValue({
+        providerMessageId: wahaMessageId(randomUUID()),
+        acceptedByProvider: true,
+      });
+      const sms = vi.spyOn(MockSmsProvider.prototype, 'send');
+      if (absent) send.mockRejectedValue(new WahaFailure('NOT_ON_WHATSAPP', true));
+      vi.stubEnv('PHARMACY_WAHA_KHATA_UR', '{{2}}، آپ کے ذمے {{1}} واجب الادا ہیں۔');
+      vi.stubEnv('PHARMACY_WHATSAPP_TEMPLATE_KHATA_REMINDER_UR_PARAMETERS', 'balance,name');
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.setSystemTime(new Date('2026-11-30T11:00:00Z'));
+        await setStatus('STOPPED');
+        const id = await holdFixture(
+          queue,
+          'KHATA_REMINDER',
+          'khata:' + account.id + ':fixture',
+          new Date(),
+          'Dear Synthetic account, your overdue balance is 500.00.'
+        );
+        await withTenantDb(org, (db) =>
+          db.pharmacyCustomer.update({
+            where: { id: customer, preferredLanguage: 'en' },
+            data: { preferredLanguage: 'ur', whatsappOptIn: !optedOut },
+          })
+        );
+        await enableFixtureSms(queue, smsConsent);
+        vi.setSystemTime(new Date('2026-11-30T11:02:00Z'));
+        expect(await runDeferredSenderJob(['KHATA_REMINDER'], 1)).toMatchObject({ scanned: 0 });
+        expect(await queue.log(id)).toMatchObject({
+          status: 'DEFERRED',
+          error: 'WAHA_WAIT_CONNECTION',
+        });
+        expect(send).not.toHaveBeenCalled();
+        expect(sms).not.toHaveBeenCalled();
+
+        await setStatus('WORKING');
+        const result = await runDeferredSenderJob(['KHATA_REMINDER'], 1);
+        expect(result).toMatchObject({
+          scanned: 1,
+          sent: scenario === 'delivered' ? 1 : 0,
+          failed: absent ? 1 : 0,
+          skippedNoConsent: optedOut ? 1 : 0,
+          sms: { prepared: expectedSms },
+        });
+        expect(sms).toHaveBeenCalledTimes(expectedSms);
+        if (expectedSms)
+          expect(sms).toHaveBeenCalledWith({
+            to: phone,
+            body: expect.stringContaining('آپ کے فارمیسی کھاتے میں 500.00'),
+          });
+        if (optedOut) {
+          expect(send).not.toHaveBeenCalled();
+          expect(await queue.log(id)).toMatchObject({
+            status: 'IGNORED',
+            error: 'OPTED_OUT_BEFORE_SEND',
+          });
+          return;
+        }
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(send.mock.calls[0][1]).toEqual({
+          text: 'Synthetic account، آپ کے ذمے 500.00 واجب الادا ہیں۔',
+        });
+        expect(await queue.log(id)).toMatchObject(
+          absent ? { status: 'FAILED', error: 'NOT_ON_WHATSAPP' } : { status: 'SENT', error: null }
+        );
+      } finally {
+        send.mockRestore();
+        sms.mockRestore();
+        vi.useRealTimers();
+        vi.stubEnv('PHARMACY_SMS_ORGANIZATION_ID', undefined);
+        vi.stubEnv('PHARMACY_WAHA_KHATA_UR', undefined);
+        vi.stubEnv('PHARMACY_WHATSAPP_TEMPLATE_KHATA_REMINDER_UR_PARAMETERS', undefined);
+      }
+    }
+  );
 
   it.each(['absent', 'ambiguous', 'no-consent', 'other-tenant', 'stale'])(
     'sends one permitted SMS only for a definitive deferred khata failure (%s)',

@@ -181,11 +181,20 @@ vi.mock('@/server/routers/_app', async () => {
         importBoard: t.procedure.input((value: unknown) => value).mutation(({ input }) => input),
       }),
       read: t.procedure.query(() => ({ read: true })),
+      pharmacySales: t.router({
+        counterSearch: t.procedure.query(() => []),
+        closePreview: t.procedure.query(() => ({})),
+        shiftReport: t.procedure.query(() => ({})),
+      }),
+      pharmacyInventory: t.router({
+        shelfLabels: t.procedure.query(() => []),
+      }),
       pharmacyOffline: t.router({
         refusedReceipts: t.procedure.query(() => []),
         matchingUnpaidSales: t.procedure.query(() => []),
       }),
       pharmacyReports: t.router({
+        visualChart: t.procedure.query(() => ({ chart: true })),
         winBackPreview: t.procedure.query(() => ({ preview: true })),
         winBackPreviewHistory: t.procedure.query(() => []),
       }),
@@ -505,12 +514,23 @@ describe('the server-side record of a failure', () => {
 });
 
 describe('branch read serialization and preview snapshot', () => {
+  const catalog = 'pharmacySales.counterSearch';
+  const close = 'pharmacySales.closePreview';
+  const shift = 'pharmacySales.shiftReport';
+  const labels = 'pharmacyInventory.shelfLabels';
   const history = 'pharmacyOffline.refusedReceipts';
   const matches = 'pharmacyOffline.matchingUnpaidSales';
   const preview = 'pharmacyReports.winBackPreview';
   const previewResult = { result: { data: { json: { preview: true } } } };
 
   it.each([
+    [`${catalog},read`, undefined],
+    [`${catalog},${catalog}`, undefined],
+    [`${close},${close}`, undefined],
+    [`read,${shift}`, undefined],
+    ['pharmacySales%2EshiftReport%2CpharmacyReports.visualChart', 'RepeatableRead'],
+    ['read%2CpharmacyInventory%2EshelfLabels', undefined],
+    [`${labels},${preview}`, 'RepeatableRead'],
     [`${history},${history}`, undefined],
     [`${matches},${matches}`, undefined],
     [`read,${matches}`, undefined],
@@ -547,6 +567,18 @@ describe('branch read serialization and preview snapshot', () => {
     expect(harness.outcomes).toEqual(['COMMIT']);
   });
 
+  it.each(['pharmacyReports.visualChart', 'read%2CpharmacyReports%2EvisualChart?batch=1'])(
+    'opens a single repeatable-read snapshot for visual report GET %s',
+    async (path) => {
+      expect((await GET(new Request(url(path)))).status).toBe(200);
+      expect(harness.scopeTenants).toEqual([ORGANIZATION.id]);
+      expect(harness.scopeActors).toEqual([SESSION.user.id]);
+      expect(harness.isolationLevels).toEqual(['RepeatableRead']);
+      expect(harness.serializeBranchReads).toBe(false);
+      expect(harness.outcomes).toEqual(['COMMIT']);
+    }
+  );
+
   it('preserves the preview in a 207 response while rolling back a failed sibling write', async () => {
     const response = await GET(new Request(url(`${preview},readThenFail`, '?batch=1')));
     expect(response.status).toBe(207);
@@ -560,6 +592,10 @@ describe('branch read serialization and preview snapshot', () => {
   });
 
   it.each([
+    [catalog, 200],
+    [close, 200],
+    [`${shift}?batch=1`, 200],
+    [`${labels}?batch=1`, 200],
     [history, 200],
     [matches, 200],
     [`read,${history}`, 404],

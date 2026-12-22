@@ -195,7 +195,10 @@ export function createVisionRxOcrAdapter(options: VisionRxOcrOptions = {}): RxOc
     async extract(request) {
       let selection: AIModelSelection;
       try {
-        selection = selectModel({ organizationId: request.organizationId, branchId: request.branchId });
+        selection = selectModel({
+          organizationId: request.organizationId,
+          branchId: request.branchId,
+        });
       } catch (error) {
         throw new RxOcrError(
           `The prescription reader is not configured: ${

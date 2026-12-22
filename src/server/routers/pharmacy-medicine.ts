@@ -406,17 +406,16 @@ const catalogueCommandProcedure = contextualCapabilityProcedure(catalogueCommand
 export async function catalogueAccess(ctx: TRPCContext) {
   return catalogueAccessFor(ctx, ctx.session!.user);
 }
-/** catalogueAccess for any member of the tenant: the one rule the queue and its decisions use. */
-async function catalogueAccessFor(
-  ctx: TRPCContext,
-  user: {
-    id: string;
-    role?: string | null;
-    department?: string | null;
-    status?: string | null;
-    organizationId?: string | null;
-  }
-) {
+
+type CatalogueMember = {
+  id: string;
+  role?: string | null;
+  department?: string | null;
+  status?: string | null;
+  organizationId?: string | null;
+};
+
+async function catalogueGrantsFor(ctx: TRPCContext, user: CatalogueMember) {
   const subject = subjectFromSession(user);
   const opts = { db: ctx.db, source: 'TRPC' as const, ip: ctx.requestMeta.ip };
   const allowed = async (actions: readonly Action[]) => {
@@ -425,6 +424,12 @@ async function catalogueAccessFor(
   };
   const reviewer = await allowed(REVIEWER_AUTHORITY);
   const editor = await allowed(CATALOGUE_EDIT_ACTIONS);
+  return { reviewer, editor };
+}
+
+/** catalogueAccess for any member of the tenant: the one rule the queue and its decisions use. */
+async function catalogueAccessFor(ctx: TRPCContext, user: CatalogueMember) {
+  const { reviewer, editor } = await catalogueGrantsFor(ctx, user);
   const scope = {
     organizationId: ctx.entitlements.organizationId,
     actorId: user.id,
@@ -1604,7 +1609,8 @@ export const pharmacyMedicineRouter = router({
   stagedMedicineCreation: auditedProtectedProcedure
     .input(z.object({ batchId: boundedId }).strict())
     .query(async ({ ctx, input }) => {
-      const access = await catalogueAccess(ctx);
+      // Progress needs only the grants. Owner fallback applies to approval decisions.
+      const access = await catalogueGrantsFor(ctx, ctx.session!.user);
       if (!access.editor && !access.reviewer)
         throw new TRPCError({
           code: 'FORBIDDEN',

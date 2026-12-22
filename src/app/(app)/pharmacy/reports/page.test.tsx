@@ -2,12 +2,26 @@ import { selectFieldControl } from '@/lib/testing/select-field';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const actor = vi.hoisted(() => ({ id: 'user_1', role: 'ADMIN' }));
-const signalStaff = vi.hoisted(() => ({ userId: 'cashier_1' as string | undefined }));
+type SignalRow = {
+  branchId: string;
+  scope: Record<string, string | undefined>;
+  kind?: 'CASH_VARIANCE' | 'TENDER_MISMATCH';
+  explanation?: string;
+  status?: 'OPEN' | 'STALE';
+};
+const signalRow = vi.hoisted(() => vi.fn<() => SignalRow>());
+const snoozeAnomaly = vi.hoisted(() => vi.fn(async () => ({})));
+const redirect = vi.hoisted(() => vi.fn<(href: string) => void>());
+vi.mock('next/navigation', async (load) => {
+  const navigation = await load<typeof import('next/navigation')>();
+  return { ...navigation, redirect: redirect.mockImplementation(navigation.redirect) };
+});
+const signalNumbers = vi.hoisted(() => vi.fn<() => Record<string, unknown>>());
 const reportModules = vi.hoisted(() => ({ enabled: ['pharmacy-reports'] }));
 type WinBackInput = { branchId: string; page: number; projectionMonths?: number };
 const winBackPreview = vi.fn(async (input: WinBackInput) => ({
@@ -39,6 +53,7 @@ const winBackPreview = vi.fn(async (input: WinBackInput) => ({
   ],
 }));
 const reportBranches = vi.fn(async () => ({ branches: [{ id: 'b1', name: 'Main' }] }));
+const printExample = vi.hoisted(() => ({ expanded: false }));
 const expiryError = vi.hoisted(() => ({ value: null as Error | null }));
 const expiryEmpty = vi.hoisted(() => ({ value: false }));
 const suppliers = vi.hoisted(() => vi.fn());
@@ -65,12 +80,13 @@ const commandCentre = vi.fn(async () => ({
   },
 }));
 const reportAccess = vi.hoisted(() => ({
-  can: vi.fn(async (..._args: unknown[]) => true),
+  can: vi.fn(async () => true),
   // What the menu and the report procedures answer: the grant itself, or a Manager's branches.
-  detail: vi.fn(async (..._args: unknown[]) => ({
+  detail: vi.fn(async () => ({
     granted: true,
     branches: 'ALL' as 'ALL' | string[],
   })),
+  timezone: 'Asia/Karachi',
   session: true,
   financial: true,
 }));
@@ -82,7 +98,7 @@ vi.mock('@/server/trpc', () => ({
   createTRPCContext: vi.fn(async () => ({
     db: {},
     requestMeta: { ip: null, userAgent: null },
-    organization: { id: 'org-a', currency: 'PKR', timezone: 'Asia/Karachi' },
+    organization: { id: 'org-a', currency: 'PKR', timezone: reportAccess.timezone },
     entitlements: {
       organizationId: 'org-a',
       enabledModules: reportModules.enabled,
@@ -140,17 +156,16 @@ vi.mock('@/server/routers/pharmacy-reports', () => ({
       suppliers,
       staffingSuggestions,
       commandCentre,
-      anomalySignals: async () => [
-        {
+      anomalySignals: async () => {
+        const cash = {
           id: 'anomaly_1',
-          branchId: 'b1',
           kind: 'CASH_VARIANCE',
           status: 'OPEN',
           severity: 'REVIEW',
-          scope: { branchId: 'b1', userId: signalStaff.userId },
-          exactNumbers: { expectedMinor: 10_000, countedMinor: 8_000, varianceMinor: -2_000 },
+          exactNumbers: signalNumbers(),
           explanation:
             'The close count differs from expected cash. Review the close evidence; no posting is created by this signal.',
+          ...signalRow(),
           dataWindowStart: new Date('2026-09-01T00:00:00Z'),
           dataWindowEnd: new Date('2026-09-05T00:00:00Z'),
           sourceObservedAt: new Date('2026-09-04T10:00:00Z'),
@@ -159,12 +174,32 @@ vi.mock('@/server/routers/pharmacy-reports', () => ({
           estimateWindow: null,
           estimateExclusions: null,
           estimateConfidence: null,
-        },
-      ],
+        };
+        if (!printExample.expanded) return [cash];
+        return [
+          cash,
+          {
+            ...cash,
+            ...signalRow(),
+            id: 'anomaly_2',
+            kind: 'DISCOUNT_OVERRIDE',
+            explanation: 'Review the discounts on the affected lines.',
+            exactNumbers: {
+              grossMinor: 100_000,
+              affectedLines: 4,
+              discountMinor: 12_340,
+              thresholdLines: 3,
+              discountRateBps: 1234,
+              thresholdRateBps: 1000,
+              approvedOverrideLines: 1,
+            },
+          },
+        ];
+      },
       expiryAdvice: async () => {
         if (expiryError.value) throw expiryError.value;
         if (expiryEmpty.value) return [];
-        return [
+        const lots = [
           {
             lotId: 'lot-1',
             branchId: 'b1',
@@ -190,11 +225,24 @@ vi.mock('@/server/routers/pharmacy-reports', () => ({
             explanation: 'Observed 10 units over 30 days; projected clear after expiry.',
           },
         ];
+        if (!printExample.expanded) return lots;
+        const lot = lots[0];
+        const note =
+          'Projected sales before expiry leave stock on hand. Check the supplier return window before sending the draft proposal for review.';
+        return [
+          lot,
+          ...[note, note, note, lot.explanation].map((explanation, index) => ({
+            ...lot,
+            lotId: `lot-${index + 2}`,
+            batchNumber: `B-${index + 2}`,
+            explanation,
+          })),
+        ];
       },
       proposeExpiryReturn: async () => ({}),
       refreshAnomalies: async () => ({ evaluated: 1, signals: [] }),
       acknowledgeAnomaly: async () => ({}),
-      snoozeAnomaly: async () => ({}),
+      snoozeAnomaly,
       digestOverview: async () => ({
         branches: [{ id: 'b1', name: 'Main' }],
         settings: [],
@@ -257,15 +305,26 @@ function pdfToolsAvailable() {
 describe('pharmacy report catalog filters', () => {
   beforeEach(() => {
     actor.role = 'ADMIN';
+    reportAccess.timezone = 'Asia/Karachi';
+    snoozeAnomaly.mockClear();
     reportAccess.can.mockReset().mockResolvedValue(true);
     reportAccess.session = true;
     reportAccess.financial = true;
-    signalStaff.userId = 'cashier_1';
+    signalRow.mockReturnValue({
+      branchId: 'b1',
+      scope: { branchId: 'b1', userId: 'cashier_1' },
+    });
+    signalNumbers.mockReturnValue({
+      expectedMinor: 10_000,
+      countedMinor: 8_000,
+      varianceMinor: -2_000,
+    });
     reportModules.enabled = ['pharmacy-reports'];
     reportBranches.mockClear();
     commandCentre.mockClear();
     expiryError.value = null;
     expiryEmpty.value = false;
+    printExample.expanded = false;
     suppliers.mockResolvedValue([{ id: 'sup1', name: 'Acme Distribution' }]);
     extraCatalog.reports = [];
     extraCatalog.metrics = [];
@@ -286,6 +345,28 @@ describe('pharmacy report catalog filters', () => {
     expect(screen.getAllByText('PKR 3,125.00')).toHaveLength(2);
     expect(screen.getByRole('link', { name: '3 months' })).toHaveAttribute('aria-current', 'true');
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { page: '100000', expected: 100_000 },
+    { page: '100001', expected: 1 },
+    { page: '9007199254740993', expected: 1 },
+  ])('requests win-back page $expected for page=$page', async ({ page, expected }) => {
+    winBackPreview.mockClear();
+    await PharmacyReportsPage({
+      searchParams: Promise.resolve({
+        section: 'win-back-preview',
+        branch: 'b1',
+        projectionMonths: '6',
+        page,
+      }),
+    });
+    expect(winBackPreview).toHaveBeenCalledOnce();
+    expect(winBackPreview).toHaveBeenCalledWith({
+      branchId: 'b1',
+      page: expected,
+      projectionMonths: 6,
+    });
   });
 
   it('preserves the branch, dates, page and selected win-back projection in read-only links', async () => {
@@ -506,6 +587,8 @@ describe('pharmacy report catalog filters', () => {
   it.skipIf(pdfToolsMissing)(
     'DEV-61 preserves off-screen report sections in Chromium A4 PDFs across the Studio matrix',
     async () => {
+      // Fill the preceding expiry section so the review heading approaches an A4 page break.
+      printExample.expanded = true;
       const { verifyReportPrint } =
         await import('../../../../../tests/helpers/pharmacy-report-print');
       const { container } = render(
@@ -1009,12 +1092,366 @@ describe('pharmacy report catalog filters', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(/Demand unavailable/);
   });
 
+  function expectAnomalyEvidence(expected: Record<string, string>) {
+    const card = screen
+      .getByRole('heading', { name: 'Anomaly review signals' })
+      .closest<HTMLElement>('[data-slot="section-card"]')!;
+    const article = within(card).getByRole('article');
+    for (const [label, value] of Object.entries(expected)) {
+      const term = within(article).getByText(`${label}:`, { selector: 'dt' });
+      expect(term).toBeVisible();
+      expect(within(term.parentElement!).getByText(value, { selector: 'dd' })).toBeVisible();
+    }
+    expect(article).not.toHaveTextContent(/expectedMinor|countedMinor|varianceMinor/);
+  }
+
+  it('renders anomaly evidence with readable cash labels and signed currency', async () => {
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
+
+    expectAnomalyEvidence({
+      'Expected cash': 'PKR 100.00',
+      'Counted cash': 'PKR 80.00',
+      'Cash difference': 'PKR -20.00',
+    });
+  });
+
+  it('renders anomaly evidence with zero, fractional currency, rates, counts and unknown keys', async () => {
+    // Exercise the shared evidence list across signal types, including an unfamiliar field.
+    signalNumbers.mockReturnValueOnce({
+      expectedMinor: 123_456,
+      countedMinor: 0,
+      varianceMinor: -123_456,
+      varianceRateBps: 10_000,
+      thresholdRateBps: 125,
+      voidEvents: 7,
+      thresholdEvents: 3,
+      futureMinor: 251,
+    });
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
+
+    expectAnomalyEvidence({
+      'Expected cash': 'PKR 1,234.56',
+      'Counted cash': 'PKR 0.00',
+      'Cash difference': 'PKR -1,234.56',
+      'Cash difference rate': '100.00%',
+      'Review rate': '1.25%',
+      'Total voids': '7',
+      'Void threshold': '3',
+      futureMinor: '251',
+    });
+  });
+
+  const zeroCash = {
+    expectedMinor: 0,
+    countedMinor: 125_000,
+    varianceMinor: 125_000,
+    varianceRateBps: 0,
+    materialityMinor: 100_000,
+  };
+  const legacyCash =
+    'The 2026-09-04 close counted PKR 1250.00 against PKR 0.00 expected, a PKR 1250.00 variance (0.00%). Review the close evidence; no posting is created by this signal.';
+  const cashWithoutRate = legacyCash.replace(' (0.00%)', '');
+  const unavailable = 'Unavailable (expected cash is zero)';
+
+  async function renderRateSignal(
+    kind: NonNullable<SignalRow['kind']>,
+    facts: Record<string, unknown>,
+    explanation: string,
+    status: SignalRow['status'] = 'OPEN'
+  ) {
+    signalRow.mockReturnValueOnce({
+      branchId: 'b1',
+      scope: { branchId: 'b1' },
+      kind,
+      explanation,
+      status,
+    });
+    signalNumbers.mockReturnValueOnce(facts);
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
+  }
+
+  it('anomaly zero base marks tender rate unavailable', async () => {
+    await renderRateSignal(
+      'TENDER_MISMATCH',
+      {
+        tenderNetMinor: 900_000,
+        closeExpectedMinor: 0,
+        mismatchMinor: 900_000,
+        mismatchRateBps: 0,
+        materialityMinor: 100_000,
+      },
+      'Review the tender and close records.'
+    );
+    expectAnomalyEvidence({
+      'Net cash payments': 'PKR 9,000.00',
+      'Expected cash at close': 'PKR 0.00',
+      'Payment difference': 'PKR 9,000.00',
+      'Payment difference rate': unavailable,
+    });
+  });
+
+  it('anomaly zero base removes legacy cash percentage', async () => {
+    await renderRateSignal('CASH_VARIANCE', zeroCash, legacyCash);
+    expectAnomalyEvidence({
+      'Expected cash': 'PKR 0.00',
+      'Counted cash': 'PKR 1,250.00',
+      'Cash difference': 'PKR 1,250.00',
+      'Cash difference rate': unavailable,
+    });
+    expect(screen.getByText(cashWithoutRate)).toBeVisible();
+  });
+
+  it('anomaly zero base keeps stale warning', async () => {
+    const warning = 'Unusable until refreshed: ';
+    await renderRateSignal('CASH_VARIANCE', zeroCash, warning + legacyCash, 'STALE');
+    expect(screen.getByText(warning + cashWithoutRate)).toBeVisible();
+    expectAnomalyEvidence({ 'Cash difference rate': unavailable });
+  });
+
+  it('anomaly rate keeps custom wording even when it quotes the legacy text', async () => {
+    const note = legacyCash + ' Manager note (0.00%).';
+    await renderRateSignal('CASH_VARIANCE', zeroCash, note);
+    expect(screen.getByText(note)).toBeVisible();
+  });
+
+  it('anomaly rate keeps a measured zero and unrelated fields', async () => {
+    await renderRateSignal(
+      'CASH_VARIANCE',
+      {
+        expectedMinor: 125_000,
+        varianceRateBps: 0,
+        closeExpectedMinor: 0,
+        mismatchRateBps: 0,
+        futureRateBps: 0,
+      },
+      'Review the cash count.'
+    );
+    expectAnomalyEvidence({
+      'Cash difference rate': '0.00%',
+      'Payment difference rate': '0.00%',
+      futureRateBps: '0',
+    });
+  });
+
+  it('anomaly rate keeps nonzero rates and signed differences', async () => {
+    await renderRateSignal(
+      'TENDER_MISMATCH',
+      {
+        tenderNetMinor: 900_000,
+        closeExpectedMinor: 1_100_000,
+        mismatchMinor: -200_000,
+        mismatchRateBps: 1_818,
+      },
+      'Review the tender and close records.'
+    );
+    expectAnomalyEvidence({
+      'Payment difference rate': '18.18%',
+      'Payment difference': 'PKR -2,000.00',
+    });
+  });
+
+  it('anomaly rate keeps recorded zero when expected cash is missing', async () => {
+    await renderRateSignal('CASH_VARIANCE', { varianceRateBps: 0 }, legacyCash);
+    expectAnomalyEvidence({ 'Cash difference rate': '0.00%' });
+    expect(screen.getByText(legacyCash)).toBeVisible();
+  });
+
+  it('anomaly rate keeps malformed evidence as recorded', async () => {
+    await renderRateSignal(
+      'TENDER_MISMATCH',
+      {
+        closeExpectedMinor: '0',
+        mismatchRateBps: 0,
+        varianceRateBps: '0',
+      },
+      'Review the tender and close records.'
+    );
+    expectAnomalyEvidence({
+      closeExpectedMinor: '0',
+      'Payment difference rate': '0.00%',
+      varianceRateBps: '0',
+    });
+  });
+
+  it('anomaly scope uses each branch name and preserves action and audit IDs', async () => {
+    reportBranches.mockResolvedValueOnce({
+      branches: [
+        { id: 'b1', name: 'Main' },
+        { id: 'b2', name: 'Riverside' },
+      ],
+    });
+    printExample.expanded = true;
+    signalRow.mockReturnValueOnce({
+      branchId: 'b2',
+      scope: { userId: ' cashier_2 ', branchId: 'b2' },
+    });
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve({}) }));
+
+    const verbatim = { normalizer: (text: string) => text };
+    for (const [kind, branch, name, staff, actorParam, signal] of [
+      ['cash variance', 'b2', 'Riverside', ' cashier_2 ', '+cashier_2+', 'anomaly_1'],
+      ['discount override', 'b1', 'Main', 'cashier_1', 'cashier_1', 'anomaly_2'],
+    ]) {
+      const article = screen.getByRole('heading', { name: kind }).closest('article')!;
+      const row = within(article);
+      expect(row.getByText(`Scope · Branch: ${name} · Staff ID: ${staff}`, verbatim)).toBeVisible();
+      expect(row.getByText(`Staff drill-down · ${staff}`, verbatim)).toBeVisible();
+      expect(row.getByRole('link', { name: 'Open related audit trail' })).toHaveAttribute(
+        'href',
+        `/audit-logs?actorId=${actorParam}`
+      );
+      for (const label of ['Acknowledgement reason', 'Snooze reason']) {
+        const form = row.getByLabelText(label).closest('form')!;
+        const data = new FormData(form);
+        expect(data.get('branchId')).toBe(branch);
+        expect(data.get('signalId')).toBe(signal);
+      }
+    }
+  });
+
+  it('anomaly scope labels known IDs and preserves unfamiliar details', async () => {
+    signalRow.mockReturnValueOnce({
+      branchId: 'b1',
+      scope: {
+        branchId: 'b1',
+        medicineId: 'med_7',
+        batchId: 'batch_3',
+        supplierId: 'sup1',
+        packLevelId: 'pack_8',
+        futureField: 'recorded value',
+      },
+    });
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
+
+    expect(
+      screen.getByText(
+        'Scope · Branch: Main · Medicine ID: med_7 · Batch ID: batch_3 · ' +
+          'Supplier ID: sup1 · Pack level ID: pack_8 · futureField: recorded value'
+      )
+    ).toBeVisible();
+  });
+
+  it('anomaly scope keeps a long branch name intact', async () => {
+    const name = 'Riverside'.repeat(12);
+    reportBranches.mockResolvedValueOnce({ branches: [{ id: 'b1', name }] });
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
+
+    const scope = screen.getByText(`Scope · Branch: ${name} · Staff ID: cashier_1`);
+    expect(scope).toBeVisible();
+    expect(scope).toHaveClass('wrap-anywhere');
+  });
+
+  it.each([
+    { condition: 'missing', scope: { branchId: 'b1' } },
+    { condition: 'blank', scope: { branchId: 'b1', userId: '   ' } },
+  ])('anomaly scope omits $condition staff', async ({ scope }) => {
+    signalRow.mockReturnValueOnce({ branchId: 'b1', scope });
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
+
+    expect(screen.getByText('Scope · Branch: Main')).toBeVisible();
+    expect(screen.queryByText(/Staff drill-down/)).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open related audit trail' })).toHaveAttribute(
+      'href',
+      '/audit-logs?search=anomaly_1'
+    );
+  });
+
+  it.each([
+    { condition: 'a mismatched branch', branchId: 'b1', recorded: 'b2', name: 'Main' },
+    { condition: 'a missing branch', branchId: 'b1', recorded: undefined, name: 'Main' },
+    { condition: 'an unknown branch', branchId: 'b9', recorded: 'b9', name: 'Main' },
+    { condition: 'a blank branch name', branchId: 'b1', recorded: 'b1', name: '   ' },
+  ])('anomaly scope marks $condition unavailable', async ({ branchId, recorded, name }) => {
+    reportBranches.mockResolvedValueOnce({
+      branches: [
+        { id: 'b1', name },
+        { id: 'b2', name: 'Riverside' },
+      ],
+    });
+    signalRow.mockReturnValueOnce({
+      branchId,
+      scope: { ...(recorded ? { branchId: recorded } : {}), userId: 'cashier_1' },
+    });
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve({}) }));
+
+    expect(screen.getByText('Scope · Branch unavailable · Staff ID: cashier_1')).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Open related audit trail' })).toHaveAttribute(
+      'href',
+      '/audit-logs?actorId=cashier_1'
+    );
+  });
+
   it('links signals without staff attribution to the supported audit search filter', async () => {
-    signalStaff.userId = undefined;
+    signalRow.mockReturnValueOnce({ branchId: 'b1', scope: { branchId: 'b1', userId: undefined } });
     render(await PharmacyReportsPage({ searchParams: Promise.resolve({ branch: 'b1' }) }));
     expect(screen.getByRole('link', { name: 'Open related audit trail' })).toHaveAttribute(
       'href',
       '/audit-logs?search=anomaly_1'
+    );
+  });
+
+  async function submitSnooze(minute: string, actionZone: string) {
+    const filters = { branch: 'b1', from: '2026-09-01', to: '2026-09-04' };
+    render(await PharmacyReportsPage({ searchParams: Promise.resolve(filters) }));
+    const until = screen.getByLabelText(/^Snooze until/);
+    fireEvent.change(until, { target: { value: minute } });
+    expect(until).toHaveValue(minute);
+    fireEvent.change(screen.getByLabelText('Snooze reason'), {
+      target: { value: 'Check invoice' },
+    });
+    reportAccess.timezone = actionZone;
+    // Capture this form's result while keeping real Next redirects for other routes.
+    redirect.mockClear().mockImplementationOnce(() => undefined);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Snooze with reason' }));
+    });
+    return until;
+  }
+
+  it.each([
+    {
+      scenario: 'preserves Karachi minutes across midnight',
+      zone: 'Asia/Karachi',
+      label: 'PKT',
+      minute: '2026-05-01T01:30',
+      instant: '2026-04-30T20:30:00Z',
+    },
+    {
+      scenario: 'chooses the earlier repeated London minute',
+      zone: 'Europe/London',
+      label: 'Europe/London',
+      minute: '2026-10-25T01:30',
+      instant: '2026-10-25T00:30:00Z',
+    },
+    {
+      scenario: 'uses the fresh action workspace',
+      zone: 'UTC',
+      actionZone: 'Europe/London',
+      label: 'UTC',
+      minute: '2026-07-01T09:17',
+      instant: '2026-07-01T08:17:00Z',
+    },
+  ])('anomaly snooze clock $scenario', async ({ zone, actionZone, label, minute, instant }) => {
+    reportAccess.timezone = zone;
+    const until = await submitSnooze(minute, actionZone ?? zone);
+    expect(snoozeAnomaly).toHaveBeenCalledExactlyOnceWith({
+      branchId: 'b1',
+      signalId: 'anomaly_1',
+      reason: 'Check invoice',
+      snoozedUntil: instant,
+    });
+    expect(until).toHaveAccessibleName(`Snooze until (${label})`);
+    expect(redirect).toHaveBeenCalledExactlyOnceWith(
+      '/pharmacy/reports?branch=b1&from=2026-09-01&to=2026-09-04&anomaly=saved'
+    );
+  });
+
+  it('anomaly snooze clock rejects a skipped London minute', async () => {
+    reportAccess.timezone = 'Europe/London';
+    await submitSnooze('2026-03-29T01:30', reportAccess.timezone);
+    expect(snoozeAnomaly).not.toHaveBeenCalled();
+    expect(redirect).toHaveBeenCalledExactlyOnceWith(
+      '/pharmacy/reports?branch=b1&from=2026-09-01&to=2026-09-04&anomaly=error'
     );
   });
 
@@ -1056,8 +1493,9 @@ describe('pharmacy report catalog filters', () => {
       Array.from(document.querySelectorAll<HTMLElement>('[data-slot="stat"]')).find(
         (stat) => stat.querySelector('.eyebrow')?.textContent === label
       )!;
-    const withMetrics = (metrics: Record<string, number | null>) =>
+    const withMetrics = (metrics: Record<string, number | null>, cashRefunds?: object) =>
       commandCentre.mockResolvedValueOnce({
+        metricScopes: { cashRefunds },
         freshness: { status: 'CURRENT', asOf: '2026-09-04T10:00:00Z', source: 'ledger' },
         metrics: {
           salesMinor: 212_197,
@@ -1072,6 +1510,35 @@ describe('pharmacy report catalog filters', () => {
           ...metrics,
         },
       } as never);
+
+    it('labels assigned totals and shows the assigned rate alongside full sales', async () => {
+      const coverage = 'Assigned branches only (1 of 2 selected)';
+      withMetrics(
+        { salesMinor: 1_000_000, refundsMinor: 50_000 },
+        {
+          coverage,
+          available: true,
+          flags: { refundsMinor: { detail: 'Refunds are 20.00% of sales.' } },
+        }
+      );
+      render(await PharmacyReportsPage({ searchParams: Promise.resolve({}) }));
+      expect(kpi('Refunds')).toHaveTextContent('20.00%');
+      expect(kpi('Refunds')).toHaveTextContent(coverage);
+      expect(kpi('Cash variance')).toHaveTextContent(coverage);
+      expect(kpi('Sales')).not.toHaveTextContent(coverage);
+    });
+    it('shows unavailable after revocation without attributing it to missing closes', async () => {
+      const coverage = 'Unavailable · no assigned branch in this selection';
+      withMetrics(
+        { refundsMinor: null, cashVarianceMinor: null },
+        { coverage, available: false, flags: {} }
+      );
+      render(await PharmacyReportsPage({ searchParams: Promise.resolve({}) }));
+      for (const name of ['Cash variance', 'Refunds']) {
+        expect(kpi(name)).toHaveTextContent(coverage);
+        expect(kpi(name)).not.toHaveTextContent(/no final|0\.00/i);
+      }
+    });
 
     it('flags abnormal refunds in amber and short cash in red with visible labels', async () => {
       withMetrics({ refundsMinor: 82_797, cashVarianceMinor: -400 });

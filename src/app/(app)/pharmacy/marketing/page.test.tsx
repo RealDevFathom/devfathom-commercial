@@ -4,6 +4,8 @@ import { render, screen } from '@testing-library/react';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
+  context: vi.fn(),
+  can: vi.fn(),
   branches: vi.fn(),
   growthHistory: vi.fn(),
   readiness: vi.fn(),
@@ -15,18 +17,22 @@ const mocks = vi.hoisted(() => ({
   voucherApprovers: vi.fn(),
 }));
 vi.mock('@/lib/ai/ask-fathom-settings', () => ({ readAskFathomAvailability: mocks.readiness }));
-vi.mock('@/server/trpc', () => ({
-  createTRPCContext: async () => ({
-    entitlements: { organizationId: 'org' },
-    db: { organization: { findFirst: async () => ({ requireApprovalAuthenticator: true }) } },
-  }),
-}));
+vi.mock('@/server/trpc', () => ({ createTRPCContext: mocks.context }));
+vi.mock('@/lib/abac', () => ({ can: mocks.can, subjectFromSession: (user: unknown) => user }));
+vi.mock('@/lib/tenancy/scoped-db', () => ({ withPlatformDb: vi.fn() }));
 vi.mock('@/server/routers/pharmacy-marketing', () => ({
   pharmacyMarketingRouter: { createCaller: () => mocks },
 }));
 vi.mock('./actions', () => ({ marketingAction: vi.fn() }));
 import Page, { metadata } from './page';
 import Loading from './loading';
+function context({ role = 'ADMIN', organizationId = 'org', reports = true } = {}) {
+  return {
+    session: { user: { id: 'user', role, organizationId, status: 'ACTIVE' } },
+    entitlements: { organizationId: 'org', enabledModules: reports ? ['pharmacy-reports'] : [] },
+    db: { organization: { findFirst: async () => ({ requireApprovalAuthenticator: true }) } },
+  };
+}
 const campaign = {
   id: 'campaign-a',
   name: 'Autumn store update',
@@ -37,6 +43,8 @@ const campaign = {
 };
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.context.mockResolvedValue(context());
+  mocks.can.mockResolvedValue(true);
   mocks.readiness.mockResolvedValue({ availability: { available: true, unavailableReason: null } });
   mocks.growthHistory.mockResolvedValue({ insights: [], reviews: [] });
   mocks.basketHistory.mockResolvedValue({ insights: [], reviews: [] });
@@ -76,6 +84,61 @@ it('shows empty and disabled states with honest preparation language', async () 
   expect(screen.getByText(/No campaigns yet/)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Save draft' })).toBeDisabled();
   expect(screen.getByText(/No customer messages are sent/)).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Win-back preview' })).toHaveAttribute(
+    'href',
+    '/pharmacy/reports?branch=branch-a&section=win-back-preview'
+  );
+});
+it('links to the open branch’s read-only preview without carrying campaign or report inputs', async () => {
+  const branch = 'west & east#1';
+  mocks.branches.mockResolvedValue([
+    { id: 'branch-a', name: 'Main branch' },
+    { id: branch, name: 'West and East' },
+  ]);
+  render(
+    await Page({
+      searchParams: Promise.resolve({ branch, campaign: campaign.id, page: '3', section: 'sales' }),
+    })
+  );
+  const link = screen.getByRole('link', { name: 'Win-back preview' });
+  expect(link).toHaveAttribute(
+    'href',
+    '/pharmacy/reports?branch=west+%26+east%231&section=win-back-preview'
+  );
+  expect(link).toHaveAccessibleDescription(/West and East.*read-only/);
+  expect(link.closest('form')).toBeNull();
+  expect(link.tabIndex).toBe(0);
+  link.focus();
+  expect(link).toHaveFocus();
+});
+it.each([
+  { role: 'EMPLOYEE' },
+  { organizationId: 'another-org' },
+  { reports: false },
+  { denied: 'reports:operational' },
+  { denied: 'reports:financial' },
+])('keeps Marketing open without the preview when access is missing %j', async (access) => {
+  if ('denied' in access) {
+    mocks.can.mockImplementation(async (_, action) => action !== access.denied);
+  } else {
+    mocks.context.mockResolvedValue(context(access));
+  }
+  render(await Page({ searchParams: Promise.resolve({}) }));
+  expect(screen.queryByRole('link', { name: 'Win-back preview' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Open branch' })).toBeInTheDocument();
+});
+it.each([{ branch: 'unlisted' }, { branch: ['branch-a', 'branch-b'] }])(
+  'does not offer a preview for an unknown or ambiguous branch %j',
+  async ({ branch }) => {
+    render(await Page({ searchParams: Promise.resolve({ branch }) }));
+    expect(screen.queryByRole('link', { name: 'Win-back preview' })).not.toBeInTheDocument();
+  }
+);
+it('keeps drafts available when report permissions cannot be checked', async () => {
+  mocks.can.mockRejectedValue(new Error('unavailable'));
+  render(await Page({ searchParams: Promise.resolve({}) }));
+  expect(screen.queryByRole('link', { name: 'Win-back preview' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Save draft' })).toBeInTheDocument();
 });
 it('shows a saved draft with review before approval', async () => {
   mocks.history.mockResolvedValue({
@@ -97,6 +160,8 @@ it('shows an explicit permission-denied state', async () => {
   render(page);
   expect(screen.getByRole('alert')).toHaveTextContent('owner account');
   expect(mocks.history).not.toHaveBeenCalled();
+  expect(mocks.can).not.toHaveBeenCalled();
+  expect(screen.queryByRole('link', { name: 'Win-back preview' })).not.toBeInTheDocument();
 });
 it('names the single missing requirement from the server denial', async () => {
   mocks.branches.mockRejectedValue(

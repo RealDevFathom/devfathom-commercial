@@ -29,31 +29,10 @@ import { actorFixture, signInAs } from './fixtures/restaurant-actor-accessibilit
  * fixture, the installed Playwright runner and the existing `pg` readback idiom —
  * it introduces no page objects, no global fixtures and no parallel framework.
  *
- * Scope: software transports only. There is no physical printer, no device
- * enrolment and no OS/network spooler here; `SimulatedPrintBridgeAdapter` is not
- * used either, because the device bridge is the real transport for these routes.
- * Hardware certification stays deferred (coverage id `physical-printing` remains
- * Partial in `restaurant-acceptance-manifest.ts`).
- *
- * EXECUTION PREREQUISITES (this file is authored, not executed by this lane):
- *   1. `playwright.restaurant-integrated.config.ts` `testMatch` is an EXACT
- *      per-file list. It does NOT contain this file. Add the literal
- *      'restaurant-software-receipt-acceptance.spec.ts' to that array or this spec
- *      never runs. Editing that shared config is out of this lane's file ownership.
- *   2. The integrated lane env: `DATABASE_URL`, `AUTH_SECRET` and the
- *      `RESTAURANT_ACTOR_ADMIN_EMAIL` / `RESTAURANT_ACTOR_ADMIN_PASSWORD` pair the
- *      shared actor fixture reads. Missing env fails loudly in `beforeAll`; it is
- *      never skipped and never silently passed.
- *   3. `scripts/seed-restaurant-e2e.ts` seeds NO `restaurant_print_routes` rows, so
- *      this spec publishes them through the real `PUT /api/restaurant/print-bridge`
- *      configurator and restores the seeded empty configuration in `afterAll`.
- *   4. Both seeded branches are named with a non-ASCII accent ('Gulberg Café',
- *      'DHA Café'). The branch name is a VALIDATED receipt fact, so a queued RECEIPT
- *      job is unreachable in the seeded branches by design; that refusal is asserted
- *      here as the real contract, and queued receipt acceptance runs against the
- *      isolated branch in the ASCII receipt fixture contract below.
- *   5. The revoked-bridge-device case has no seeded fixture yet; see the fixture
- *      contract on that test.
+ * The disposable integrated lane enrolls dedicated software bridges through
+ * the admin API and exchanges each one-use code once. It uses no native spooler,
+ * network printer or physical device. The seed supplies a separate revoked bridge.
+ * Branch routes start empty and are restored in afterAll.
  */
 
 test.describe.configure({ mode: 'serial' });
@@ -92,47 +71,9 @@ const ESC_POS_CUT = '\x1dV\x00';
 const CLAIM_LEASE_MS = 30_000;
 
 /**
- * FIXTURE CONTRACT — isolated ASCII-printable receipt branch (NOT yet seeded).
- *
- * `facts.businessName` is `bill.branch.name` (`checkout-routes.ts` →
- * `receipt-dispatch.ts`), and every receipt fact is charset-checked against
- * `/^[\x20-\x7e\n]*$/` in `printing/contract.ts` before the queue may accept the job.
- * Both seeded branches carry a non-ASCII `é`, so NO queued RECEIPT job is reachable in
- * the seeded branches at all. That is the product validating correctly; this file
- * neither weakens that validation nor renames a shared branch to work around it.
- *
- * Queued receipt acceptance therefore needs its own branch, seeded alongside the
- * existing lanes in `scripts/seed-restaurant-e2e.ts`. `branch_restaurant_e2e_a2` is
- * already a complete operational second branch — mirror its rows and change the name:
- *
- *   restaurant_branches:
- *     id          'branch_restaurant_e2e_ascii_receipt'
- *     name        'Gulberg Cafe Receipt Lab'   (ASCII-printable; the accent is the point)
- *     timezone    'Asia/Karachi', active true, isDefault false
- *
- *   restaurant_registered_devices:
- *     id                 'device_restaurant_e2e_ascii_receipt_pos'
- *     branchId           'branch_restaurant_e2e_ascii_receipt'
- *     kind               'POS'       (register and print bridge are one device here)
- *     status             'ACTIVE'
- *     deviceSecretHash   deviceSecretHash(<secret below>)
- *
- *   plus, scoped to that branch: an ACTIVE default kitchen station (firing throws
- *   `KitchenTicketError` without one), the seeded menu item on its DINE_IN effective
- *   menu, its tax profile, and an operator staff profile
- *   'staff_restaurant_e2e_ascii_receipt_operator' with PIN '353535' holding the same
- *   capabilities as the seeded `restaurant-e2e-operator` role.
- *
- * The plaintext device secret is exported to the lane as
- * RESTAURANT_E2E_ASCII_RECEIPT_DEVICE_SECRET (an `rdk_`-prefixed literal, e.g.
- * 'rdk_restaurant_e2e_ascii_receipt_pos_local_ci_only').
- *
- * NOTE: the branch is seeded with only the RECEIPT route published by this file, so its
- * queue contains receipts alone — a fired order there routes to no kitchen printer and
- * `PrintBridgeService.enqueue` persists nothing for NO_PRINTER.
- *
- * These tests FAIL rather than skip while the fixture is absent: acceptance that never
- * executed is not evidence.
+ * The main branches have non-ASCII names. Keep those validation cases intact
+ * and exercise queued receipts with the isolated ASCII branch in seed-restaurant-e2e.
+ * Its POS authenticates only to the terminal. Printing uses a separate device.
  */
 const ASCII_RECEIPT_BRANCH = {
   branchId: 'branch_restaurant_e2e_ascii_receipt',
@@ -151,21 +92,47 @@ const asciiReceiptRoute = {
 const documentReference = (bill: string) =>
   `receipt:${createHash('sha256').update(bill).digest('hex')}`;
 
-function asciiBridgeDevice() {
+function asciiPosDevice() {
   const secret = process.env.RESTAURANT_E2E_ASCII_RECEIPT_DEVICE_SECRET;
   expect(
     secret,
     'RESTAURANT_E2E_ASCII_RECEIPT_DEVICE_SECRET is required; see the ASCII receipt branch fixture contract above.'
   ).toBeTruthy();
-  expect(
-    secret,
-    'the isolated receipt bridge secret must be rdk_-prefixed to reach the bridge transport'
-  ).toMatch(/^rdk_/);
+  expect(secret, 'the isolated terminal secret must be rdk_-prefixed').toMatch(/^rdk_/);
   return { secret: secret!, clientIp: ASCII_RECEIPT_BRANCH.device.clientIp };
 }
 
-/** A registered branch device acting as the print bridge: device auth only, no terminal session. */
-function bridgeHeaders(device: { secret: string; clientIp: string }) {
+type Bridge = { secret: string; clientIp: string };
+
+async function enrollBridge(
+  admin: APIRequestContext,
+  branchId: string,
+  clientIp: string
+): Promise<Bridge> {
+  const issued = await admin.post(
+    new URL('/api/trpc/restaurantDevices.initiatePrintBridgeEnrollment', adminOrigin).href,
+    {
+      headers: { Origin: adminOrigin },
+      data: { json: { branchId, name: 'Software receipt bridge ' + clientIp } },
+    }
+  );
+  expect(issued.status()).toBe(200);
+  const { device, enrollmentCode } = (await issued.json()).result.data.json;
+  expect(device).toMatchObject({ branchId, kind: 'PRINT_BRIDGE' });
+  const exchanged = await admin.post(
+    new URL('/api/restaurant/print-bridge/enroll', adminOrigin).href,
+    {
+      data: { code: enrollmentCode },
+    }
+  );
+  expect(exchanged.status()).toBe(200);
+  const { deviceId, token } = await exchanged.json();
+  expect(deviceId).toBe(device.id);
+  expect(typeof token === 'string' && token.startsWith('rdk_')).toBe(true);
+  return { secret: token, clientIp };
+}
+
+function bridgeHeaders(device: Bridge) {
   return { authorization: `Bearer ${device.secret}`, 'x-forwarded-for': device.clientIp };
 }
 
@@ -177,10 +144,7 @@ type ClaimedJob = {
   bytes: string;
 };
 
-async function claimBridgeJob(
-  request: APIRequestContext,
-  device: { secret: string; clientIp: string }
-) {
+async function claimBridgeJob(request: APIRequestContext, device: Bridge) {
   const response = await request.get('/api/restaurant/print-bridge?wait=0', {
     headers: bridgeHeaders(device),
   });
@@ -191,7 +155,7 @@ async function claimBridgeJob(
 
 function acknowledgeBridgeJob(
   request: APIRequestContext,
-  device: { secret: string; clientIp: string },
+  device: Bridge,
   body: { jobId: string; claimToken: string; status: 'PRINTED' | 'OFFLINE'; error?: string }
 ) {
   return request.post('/api/restaurant/print-bridge', {
@@ -223,7 +187,7 @@ async function post(
 async function establishAsciiPosTerminal(
   request: APIRequestContext
 ): Promise<RestaurantTerminalFixture> {
-  const device = asciiBridgeDevice();
+  const device = asciiPosDevice();
   const authorization = `Bearer ${device.secret}`;
   const established = await request.post('/api/restaurant/terminal/establish', {
     headers: { authorization, 'x-forwarded-for': device.clientIp },
@@ -324,6 +288,10 @@ async function printJobByKey(
   return result.rows;
 }
 
+let kitchenBridge: Bridge;
+let secondBridge: Bridge;
+let foreignBridge: Bridge;
+let asciiBridge: Bridge;
 let pool: pg.Pool;
 let adminOrigin = '';
 let adminStorageState: Awaited<ReturnType<BrowserContext['storageState']>> | null = null;
@@ -377,6 +345,11 @@ test('publishes bridge routing and persists a routed KOT job with the fired item
   test.slow();
   adminOrigin = await signInAs(page, 'restaurantAdmin');
   adminStorageState = await page.context().storageState();
+
+  kitchenBridge = await enrollBridge(page.request, fixture.branchId, '198.51.100.15');
+  secondBridge = await enrollBridge(page.request, fixture.branchId, '198.51.100.16');
+  foreignBridge = await enrollBridge(page.request, fixture.delivery.branchId, '198.51.100.17');
+  asciiBridge = await enrollBridge(page.request, ASCII_RECEIPT_BRANCH.branchId, '198.51.100.18');
 
   const configureUrl = new URL('/api/restaurant/print-bridge', adminOrigin).href;
   const published = await page.request.put(configureUrl, {
@@ -508,7 +481,14 @@ test('publishes bridge routing and persists a routed KOT job with the fired item
 test('a branch bridge device claims the KOT once and receives its ESC/POS bytes', async ({
   request,
 }) => {
-  kitchenClaim = await claimBridgeJob(request, fixture.kds);
+  for (const terminal of [fixture.pos, fixture.kds]) {
+    const denied = await request.get('/api/restaurant/print-bridge?wait=0', {
+      headers: bridgeHeaders(terminal),
+    });
+    expect(denied.status()).toBe(403);
+  }
+
+  kitchenClaim = await claimBridgeJob(request, kitchenBridge);
   kitchenClaimedAt = Date.now();
   const claimed = kitchenClaim;
   expect(claimed, 'the pending KOT must be claimable by a branch device').not.toBeNull();
@@ -525,7 +505,7 @@ test('a branch bridge device claims the KOT once and receives its ESC/POS bytes'
   expect(rendered).toContain(`1 x ${fixture.menuItem.name}`);
 
   // A second bridge on the same branch must not be handed the same uncertain bytes.
-  expect(await claimBridgeJob(request, fixture.pos)).toBeNull();
+  expect(await claimBridgeJob(request, secondBridge)).toBeNull();
 
   const rows = await printJobByKey(pool, kitchenJobIdempotencyKey);
   expect(rows[0]).toMatchObject({
@@ -544,18 +524,33 @@ test('KOT acknowledgement is idempotent, refuses a changed outcome and is not re
   const { id: jobId, claimToken } = kitchenClaim!;
 
   expect(
-    await claimBridgeJob(request, fixture.kds),
+    await claimBridgeJob(request, kitchenBridge),
     'an already-claimed job must not be re-offered before acknowledgement'
   ).toBeNull();
 
-  const malformed = await acknowledgeBridgeJob(request, fixture.kds, {
+  for (const terminal of [fixture.pos, fixture.kds]) {
+    const denied = await acknowledgeBridgeJob(request, terminal, {
+      jobId,
+      claimToken,
+      status: 'PRINTED',
+    });
+    expect(denied.status()).toBe(403);
+  }
+  const wrongBridge = await acknowledgeBridgeJob(request, secondBridge, {
+    jobId,
+    claimToken,
+    status: 'PRINTED',
+  });
+  expect(wrongBridge.status()).toBe(404);
+
+  const malformed = await acknowledgeBridgeJob(request, kitchenBridge, {
     jobId,
     claimToken: 'not-a-token',
     status: 'PRINTED',
   });
   expect(malformed.status()).toBe(400);
 
-  const forged = await acknowledgeBridgeJob(request, fixture.kds, {
+  const forged = await acknowledgeBridgeJob(request, kitchenBridge, {
     jobId,
     claimToken: 'f'.repeat(64),
     status: 'PRINTED',
@@ -572,7 +567,7 @@ test('KOT acknowledgement is idempotent, refuses a changed outcome and is not re
     Date.now() - kitchenClaimedAt,
     'the KOT was claimed in the previous test and the claim lease is 30s'
   ).toBeLessThan(CLAIM_LEASE_MS);
-  const acknowledged = await acknowledgeBridgeJob(request, fixture.kds, {
+  const acknowledged = await acknowledgeBridgeJob(request, kitchenBridge, {
     jobId,
     claimToken,
     status: 'PRINTED',
@@ -581,7 +576,7 @@ test('KOT acknowledgement is idempotent, refuses a changed outcome and is not re
   expect(await acknowledged.json()).toEqual({ acknowledged: true, replayed: false });
 
   // A lost ACK response is retried by the transport; the retry must be a replay, not work.
-  const retried = await acknowledgeBridgeJob(request, fixture.kds, {
+  const retried = await acknowledgeBridgeJob(request, kitchenBridge, {
     jobId,
     claimToken,
     status: 'PRINTED',
@@ -589,7 +584,7 @@ test('KOT acknowledgement is idempotent, refuses a changed outcome and is not re
   expect(retried.status()).toBe(200);
   expect(await retried.json()).toEqual({ acknowledged: true, replayed: true });
 
-  const rewritten = await acknowledgeBridgeJob(request, fixture.kds, {
+  const rewritten = await acknowledgeBridgeJob(request, kitchenBridge, {
     jobId,
     claimToken,
     status: 'OFFLINE',
@@ -606,7 +601,7 @@ test('KOT acknowledgement is idempotent, refuses a changed outcome and is not re
   });
   expect(rows[0]!.printedAt).not.toBeNull();
   expect(
-    await claimBridgeJob(request, fixture.kds),
+    await claimBridgeJob(request, kitchenBridge),
     'an acknowledged job must never be handed out again'
   ).toBeNull();
 });
@@ -873,7 +868,6 @@ test('the queued receipt bytes carry exactly the operator-visible preview', asyn
     printing: { preview: { text: string } };
   };
 
-  const asciiBridge = asciiBridgeDevice();
   const claimed = await claimBridgeJob(request, asciiBridge);
   expect(claimed, 'the queued receipt must be claimable by a branch bridge').not.toBeNull();
   expect(claimed!.documentType).toBe('RECEIPT');
@@ -966,7 +960,6 @@ test('a receipt reprint is idempotent per requestId and refuses a changed reason
 test('an OFFLINE acknowledgement holds the copy instead of silently retrying it', async ({
   request,
 }) => {
-  const asciiBridge = asciiBridgeDevice();
   const claimed = await claimBridgeJob(request, asciiBridge);
   expect(claimed, 'the queued reprint must be claimable').not.toBeNull();
   expect(claimed!.documentType).toBe('RECEIPT');
@@ -1027,10 +1020,10 @@ test('a sibling-branch bridge can neither claim nor acknowledge this branch work
   );
 
   expect(
-    await claimBridgeJob(request, fixture.delivery.kds),
+    await claimBridgeJob(request, foreignBridge),
     'a sibling-branch bridge must never be handed this branch work'
   ).toBeNull();
-  const foreignAck = await acknowledgeBridgeJob(request, fixture.delivery.kds, {
+  const foreignAck = await acknowledgeBridgeJob(request, foreignBridge, {
     jobId: pending.rows[0]!.id,
     claimToken: 'a'.repeat(64),
     status: 'PRINTED',
@@ -1089,35 +1082,11 @@ test('a KOT reprint replays on the same key and fails closed once routing is rev
   expect(settled[0]).toMatchObject({ printerId: asciiReceiptRoute.printerId, status: 'PRINTED' });
 });
 
-/**
- * FIXTURE CONTRACT (not yet satisfied by `scripts/seed-restaurant-e2e.ts`).
- *
- * `withDeviceAuth` rejects a revoked device with 403 'This device has been revoked.'
- * before any queue read, but the restaurant E2E seed creates only ACTIVE devices, so
- * there is no way to prove it against the running application. Satisfying this needs,
- * in the isolated E2E tenant:
- *
- *   restaurant_registered_devices:
- *     id                 'device_restaurant_e2e_print_bridge_revoked'
- *     branchId           'branch_restaurant_e2e'
- *     kind               'KDS'
- *     status             'REVOKED'
- *     revokedAt          a fixed past timestamp
- *     deviceSecretHash   deviceSecretHash(<secret below>)
- *
- * and the plaintext secret exported to the lane as
- * RESTAURANT_E2E_REVOKED_BRIDGE_DEVICE_SECRET (an `rdk_`-prefixed literal, e.g.
- * 'rdk_restaurant_e2e_print_bridge_revoked_local_ci_only') so the transport takes the
- * bridge branch rather than the web-session branch.
- *
- * This test deliberately FAILS rather than skips while the fixture is absent: a
- * revocation gate that is never executed is not evidence.
- */
 test('a revoked bridge device is refused at the transport', async ({ request }) => {
   const secret = process.env.RESTAURANT_E2E_REVOKED_BRIDGE_DEVICE_SECRET;
   expect(
     secret,
-    'RESTAURANT_E2E_REVOKED_BRIDGE_DEVICE_SECRET is required; see the fixture contract above this test.'
+    'RESTAURANT_E2E_REVOKED_BRIDGE_DEVICE_SECRET is required for the seeded revoked print bridge.'
   ).toBeTruthy();
   expect(
     secret,

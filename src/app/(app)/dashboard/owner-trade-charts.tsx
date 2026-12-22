@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { SectionCard } from '@/components/ui/section-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
-import type { DailyTradePoint } from '@/lib/pharmacy/owner-trading';
+import type { TradePoint } from '@/lib/pharmacy/dashboard-trade';
 import styles from './owner-charts.module.css';
 
 export type Money = (value: number | null | undefined, compact?: boolean) => string;
@@ -58,19 +58,21 @@ export function TradeTiles({
   todayOnly = false,
   periodDays = 1,
   closedDays,
+  cashRefundTotalsOnly,
   unit = 'day',
 }: {
   /** The period is today alone, so tiles keep their "today" labels. */
   todayOnly?: boolean;
   periodDays?: number;
   closedDays?: number;
+  cashRefundTotalsOnly?: boolean;
   unit?: 'day' | 'month' | 'year';
-  total?: DailyTradePoint;
+  total?: TradePoint;
   /** The period in words; when set, tiles total that period instead of today. */
   periodLabel?: string;
   /** Why margin or cash over/short has no figure, in words a shop owner uses. */
   unavailable?: string;
-  points: DailyTradePoint[];
+  points: TradePoint[];
   money: Money;
   branches: Branch[];
   href: (key: string) => string;
@@ -84,7 +86,7 @@ export function TradeTiles({
     ? `${short.length && over.length ? 'Out' : short.length ? 'Short' : 'Over'} at ${affected.length === 1 ? (branches.find((b) => b.id === affected[0])?.name ?? 'one branch') : affected.length + ' branches'}`
     : last?.cashVarianceMinor == null
       ? (unavailable ?? 'No till closed yet')
-      : periodDays === 1 && last.closedBranches < branches.length
+      : periodDays === 1 && last.closedBranches != null && last.closedBranches < branches.length
         ? `Balanced at ${last.closedBranches} of ${branches.length} branches closed`
         : 'Balanced at every till close';
   const strips = points.slice(-14);
@@ -93,6 +95,22 @@ export function TradeTiles({
       {tiles.map(([key, label, color]) => {
         const max = Math.max(1, ...strips.map((p) => Math.abs(p[key] ?? 0)));
         const value = last?.[key] ?? null;
+        if ((key === 'refundsMinor' || key === 'cashVarianceMinor') && cashRefundTotalsOnly) {
+          // No contextual series, till counts or branch-level direction is authorized.
+          return (
+            <SectionCard key={key} className={styles.tile}>
+              <div>
+                <div className={styles.muted}>
+                  {periodLabel && !todayOnly ? label.replace(' today', '') : label}
+                </div>
+                <strong className={styles.big}>{money(value)}</strong>
+                <small className={styles.muted}>
+                  {value == null ? 'Total unavailable' : 'Assigned branches'}
+                </small>
+              </div>
+            </SectionCard>
+          );
+        }
         const detail =
           key === 'cashVarianceMinor'
             ? cashText +
@@ -169,7 +187,7 @@ export function DailyChart({
   fullPeriod = false,
   unit = 'day',
 }: {
-  points: DailyTradePoint[];
+  points: TradePoint[];
   money: Money;
   today?: string;
   fullPeriod?: boolean;
@@ -216,7 +234,7 @@ export function DailyChart({
     complete.length && points.length >= 14
       ? complete.reduce((n, p) => n + p.salesMinor, 0) / complete.length
       : null;
-  const best = complete.reduce<DailyTradePoint | undefined>(
+  const best = complete.reduce<TradePoint | undefined>(
     (a, p) => (!a || p.salesMinor > a.salesMinor ? p : a),
     undefined
   );

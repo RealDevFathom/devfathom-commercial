@@ -11,8 +11,8 @@ import {
   STAGING_FIELDS,
   STAGING_MAX_FILE_BYTES,
   STAGING_MAX_ROWS,
-  type StagingInput,
-} from '@/lib/pharmacy/migration/staging-input';
+} from '@/lib/pharmacy/migration/staging-fields';
+import type { StagingInput } from '@/lib/pharmacy/migration/staging-input';
 import type { ColumnMap, QuantityUnit } from '@/lib/pharmacy/migration/profiler';
 import { readStagingUpload, stageMigrationBatch } from './migration-staging-actions';
 import { encodeStagingFile, type EncodedStagingFile } from './staging-file-encoding';

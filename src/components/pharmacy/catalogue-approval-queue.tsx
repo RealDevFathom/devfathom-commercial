@@ -5,7 +5,7 @@ import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { ReviewerApprovedImport, ProposedImport } from './proposed-import';
 import { useState } from 'react';
 import { trpc } from '@/lib/trpc';
-import { formatMinor } from '@/lib/pharmacy/counter-receipt';
+import { formatMinor } from '@/lib/pharmacy/receipt-number';
 import { PinAwareMessage } from '@/components/pharmacy/pin-aware-message';
 import { useOwnerSelfApprovalCopy } from '@/components/pharmacy/own-approval-copy';
 import { Button } from '@/components/ui/button';
@@ -15,6 +15,7 @@ import { StatusPill } from '@/components/ui/status-pill';
 
 const editLabels: Record<string, string> = {
   productName: 'Product name',
+  wholePackOnly: 'Counter pack rule',
   brandName: 'Brand',
   manufacturer: 'Manufacturer',
   retailPriceMinor: 'Retail price',
@@ -69,10 +70,15 @@ const operationLabels: Record<string, string> = {
   createStagedMedicines: 'Create medicines from an imported file',
 };
 
+function packRule(wholePackOnly: boolean) {
+  return wholePackOnly ? 'Whole packs only' : 'Allow loose units when eligible';
+}
+
 function displayChange(field: string, value: unknown): string {
   // A pack price without a selling price sells at the MRP.
   if (value === null && field === 'reorderBranch') return 'Not set from this file';
   if (value === null) return field === 'sellingPriceMinor' ? 'Sell at MRP' : 'Clear value';
+  if (typeof value === 'boolean' && field === 'wholePackOnly') return packRule(value);
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
   if (RUPEE_FIELDS.has(field) && typeof value === 'number' && Number.isSafeInteger(value))
     return `Rs ${formatMinor(value)}`;
@@ -117,8 +123,8 @@ export function CatalogueApprovalQueue({ reviewerView = false }: { reviewerView?
   const [reviewId, setReviewId] = useState<string | null>(null);
   const [pin, setPin] = useState('');
   const [query, setQuery] = useState('');
-  const [medicineId, setMedicineId] = useState('');
   const [productName, setProductName] = useState('');
+  const [wholePackOnly, setWholePackOnly] = useState<boolean>();
   const [decisionNotice, setDecisionNotice] = useState('');
   // DEV-961: the owner's own approval follows the "Authenticator for approvals" setting.
   const ownApproval = useOwnerSelfApprovalCopy();
@@ -138,6 +144,19 @@ export function CatalogueApprovalQueue({ reviewerView = false }: { reviewerView?
     { query: query || ' ', limit: 25 },
     { enabled: canEdit && query.trim().length > 1, retry: false }
   );
+  const [selection, setSelection] = useState<NonNullable<typeof search.data>[number]>();
+  function selectItem(id: string) {
+    setSelection(search.data?.find((item) => item.id === id));
+    setProductName('');
+    setWholePackOnly(undefined);
+  }
+  const medicineId = selection?.id ?? '';
+  const current = search.data?.find((item) => item.id === medicineId);
+  const stale =
+    selection &&
+    (!current ||
+      current.updatedAt.valueOf() !== selection.updatedAt.valueOf() ||
+      current.wholePackOnly !== selection.wholePackOnly);
   const utils = trpc.useUtils();
   const queue = trpc.pharmacyMedicine.catalogueEdits.useQuery(undefined, {
     enabled: canRead,
@@ -171,6 +190,9 @@ export function CatalogueApprovalQueue({ reviewerView = false }: { reviewerView?
         url.searchParams.set('approvedImport', result.id);
         window.history.replaceState(null, '', url);
       }
+      if (result?.status === 'APPROVED' && operation === 'UPDATE_MEDICINE') {
+        await utils.pharmacyMedicine.search.invalidate();
+      }
       await utils.pharmacyMedicine.catalogueEdits.invalidate();
     },
     onError: () => {
@@ -184,10 +206,34 @@ export function CatalogueApprovalQueue({ reviewerView = false }: { reviewerView?
   });
   const propose = trpc.pharmacyMedicine.proposeCatalogueEdit.useMutation({
     onSuccess: async () => {
-      setProductName('');
+      selectItem('');
       await utils.pharmacyMedicine.catalogueEdits.invalidate();
     },
   });
+  const pendingRule = queue.data?.some(
+    (edit) =>
+      edit.medicineId === medicineId &&
+      edit.operation === 'UPDATE_MEDICINE' &&
+      !edit.stale &&
+      !!edit.changes &&
+      typeof edit.changes === 'object' &&
+      'wholePackOnly' in edit.changes
+  );
+  const reviewingItem =
+    decide.isPending &&
+    queue.data?.some(
+      (edit) => edit.id === decide.variables?.editId && edit.medicineId === medicineId
+    );
+  const busy = search.isFetching || !!search.error || propose.isPending;
+  const checkingRule = queue.isPending || queue.isFetching || !!queue.error || pendingRule;
+  const canSubmit =
+    !!current &&
+    !stale &&
+    !busy &&
+    !reviewingItem &&
+    (wholePackOnly === undefined
+      ? !!productName.trim()
+      : !checkingRule && wholePackOnly !== current.wholePackOnly);
   // A disabled query may still hold previous results or remain pending indefinitely.
   if (!canRead || queue.error) {
     const request = canRead ? queue : access;
@@ -236,7 +282,14 @@ export function CatalogueApprovalQueue({ reviewerView = false }: { reviewerView?
           className="mb-6 space-y-3"
           onSubmit={(event) => {
             event.preventDefault();
-            propose.mutate({ medicineId, changes: { productName } });
+            if (!canSubmit) return;
+            propose.mutate({
+              medicineId,
+              changes: {
+                ...(productName.trim() ? { productName } : {}),
+                ...(wholePackOnly === undefined ? {} : { wholePackOnly }),
+              },
+            });
           }}
         >
           <label className="block max-w-sm space-y-2 text-sm">
@@ -244,10 +297,11 @@ export function CatalogueApprovalQueue({ reviewerView = false }: { reviewerView?
             <Input
               className="min-h-11"
               value={query}
+              disabled={propose.isPending}
               maxLength={200}
               onChange={(event) => {
                 setQuery(event.target.value);
-                setMedicineId('');
+                selectItem('');
               }}
             />
           </label>
@@ -264,8 +318,9 @@ export function CatalogueApprovalQueue({ reviewerView = false }: { reviewerView?
               <StudioSelect
                 className="min-h-11 w-full rounded-sm border border-border bg-surface-card px-3 focus-visible:outline-ring"
                 required
-                value={medicineId}
-                onChange={(event) => setMedicineId(event.target.value)}
+                value={stale ? '' : medicineId}
+                disabled={busy}
+                onChange={(event) => selectItem(event.target.value)}
               >
                 <option value="">Choose an item</option>
                 {search.data.map((item) => (
@@ -276,21 +331,47 @@ export function CatalogueApprovalQueue({ reviewerView = false }: { reviewerView?
               </StudioSelect>
             </label>
           ) : null}
+          {stale && !search.isFetching ? (
+            <p role="alert">The catalog item changed. Choose the item again before submitting.</p>
+          ) : null}
+          {current && !stale ? (
+            <div className="max-w-sm space-y-2 text-sm">
+              <p>Current counter pack rule: {packRule(current.wholePackOnly)}</p>
+              <label className="block space-y-2">
+                <span>Proposed counter pack rule</span>
+                <StudioSelect
+                  className="min-h-11 w-full"
+                  wrapLabels
+                  disabled={busy || reviewingItem || (checkingRule && wholePackOnly === undefined)}
+                  value={wholePackOnly === undefined ? '' : String(wholePackOnly)}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setWholePackOnly(value === '' ? undefined : value === 'true');
+                  }}
+                >
+                  <option value="">No change</option>
+                  <option value={String(!current.wholePackOnly)} disabled={checkingRule}>
+                    {packRule(!current.wholePackOnly)}
+                  </option>
+                </StudioSelect>
+              </label>
+              {pendingRule ? (
+                <p>A pack rule change is already awaiting review for this item.</p>
+              ) : null}
+            </div>
+          ) : null}
           <label className="block max-w-sm space-y-2 text-sm">
             <span>Proposed product name</span>
             <Input
               className="min-h-11"
-              required
+              required={wholePackOnly === undefined}
+              disabled={propose.isPending}
               maxLength={300}
               value={productName}
               onChange={(event) => setProductName(event.target.value)}
             />
           </label>
-          <Button
-            size="touch"
-            disabled={!medicineId || !productName.trim() || propose.isPending}
-            type="submit"
-          >
+          <Button size="touch" disabled={!canSubmit} type="submit">
             {propose.isPending ? 'Submitting…' : 'Submit edit for review'}
           </Button>
           {propose.error ? (

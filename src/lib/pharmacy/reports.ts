@@ -1,5 +1,7 @@
 import 'server-only';
 
+import { pharmacyReportKpiFlags } from './report-kpi-flags';
+
 import { MAX_PHARMACY_REPORT_DAYS } from './operational-reports-href';
 import { dashboardLedgerBalances } from './financial-statements';
 import { Prisma } from '@/generated/prisma/client';
@@ -10,6 +12,7 @@ import {
   type PharmacyBranchDayEnds,
 } from './business-day';
 import { pharmacyBranchWindowSql, spanOf } from './business-day-sql';
+import { ELIGIBLE_DEMAND_EVENT } from './demand-event-eligibility';
 
 import { reportSaleLineMinor, reportSaleLineJoin, reportTenderTotal } from './trading-report-sql';
 import { grossMarginQuery } from './finance-reports';
@@ -307,6 +310,25 @@ export function validatePharmacyReportFilters(filters: PharmacyReportFilters) {
   return { from, to: new Date(to.getTime() + 86_400_000), days };
 }
 
+// Reuse the period summary's exact definitions for the Finance totals. A missing
+// final close stays unknown. A day reopened after a final close contributes nothing.
+export function refundTotalSql(branches: Prisma.Sql, window: Prisma.Sql) {
+  return Prisma.sql`COALESCE((SELECT SUM(r."amountMinor") FROM "pharmacy_refunds" r
+    WHERE r."organizationId"=current_setting('app.current_organization_id', true)
+      AND r."branchId" IN (${branches}) AND ${window}),0)::bigint`;
+}
+
+export function cashVarianceSql(branches: Prisma.Sql, window: Prisma.Sql) {
+  return Prisma.sql`(SELECT SUM(c."cashVarianceMinor") FROM "pharmacy_daily_closes" c
+    WHERE c."organizationId"=current_setting('app.current_organization_id', true)
+      AND c."branchId" IN (${branches}) AND ${window} AND c."isFinal"=true
+      AND NOT EXISTS (SELECT 1 FROM "pharmacy_daily_closes" newer
+        WHERE newer."organizationId"=c."organizationId" AND newer."branchId"=c."branchId"
+          AND newer."businessDate"=c."businessDate" AND newer."sequence">c."sequence")
+      AND NOT EXISTS (SELECT 1 FROM "pharmacy_day_reopens" reopen
+        WHERE reopen."organizationId"=c."organizationId" AND reopen."closeId"=c."id"))::bigint`;
+}
+
 type MoneyCounts = {
   salesMinor: number | null;
   marginMinor: number | null;
@@ -322,7 +344,7 @@ type MoneyCountsRead = {
 };
 
 /** A bigint total from the database as an ordinary number; refuses one a number cannot hold exactly. */
-function safeMinor(value: number | bigint | string | null | undefined): number | null {
+export function safeMinor(value: number | bigint | string | null | undefined): number | null {
   if (value === null || value === undefined) return null;
   const minor = Number(value);
   if (!Number.isSafeInteger(minor)) throw new Error('A report total is too large to show exactly.');
@@ -422,6 +444,7 @@ export async function readExpiryBalances(
   branchIds: string[],
   dimensions = Prisma.empty
 ): Promise<ExpiryBalances[]> {
+  const currentUtc = Prisma.sql`date_trunc('milliseconds', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')`;
   // Sums are read as bigint: a large pharmacy's stock value in paisa passes 2,147,483,647.
   const rows = await db.$queryRaw<
     Array<{
@@ -432,7 +455,31 @@ export async function readExpiryBalances(
       quarantine: bigint | number;
     }>
   >(
-    Prisma.sql`SELECT COALESCE(SUM(CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE' AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+interval '30 days' THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d30", COALESCE(SUM(CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE' AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+interval '60 days' THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d60", COALESCE(SUM(CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE' AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+interval '90 days' THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d90", COALESCE(SUM(CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE' AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+interval '180 days' THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d180", COALESCE(SUM(CASE WHEN bal."disposition"='QUARANTINE' OR b."state"='QUARANTINED' THEN bal."onHandUnits"::bigint ELSE 0 END),0)::bigint AS "quarantine" FROM "pharmacy_stock_balances" bal JOIN "pharmacy_inventory_lots" lot ON lot."organizationId"=bal."organizationId" AND lot."branchId"=bal."branchId" AND lot."id"=bal."inventoryLotId" JOIN "pharmacy_manufacturing_batches" b ON b."organizationId"=lot."organizationId" AND b."id"=lot."manufacturingBatchId" WHERE bal."branchId" IN (${Prisma.join(branchIds)}) AND bal."onHandUnits">0 AND (bal."disposition"='AVAILABLE' OR bal."disposition"='QUARANTINE') ${dimensions}`
+    Prisma.sql`SELECT
+      COALESCE(SUM(CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE'
+        AND b."expiresAt" > ${currentUtc}
+        AND b."expiresAt" < ${currentUtc} + interval '30 days'
+        THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d30",
+      COALESCE(SUM(CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE'
+        AND b."expiresAt" > ${currentUtc}
+        AND b."expiresAt" < ${currentUtc} + interval '60 days'
+        THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d60",
+      COALESCE(SUM(CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE'
+        AND b."expiresAt" > ${currentUtc}
+        AND b."expiresAt" < ${currentUtc} + interval '90 days'
+        THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d90",
+      COALESCE(SUM(CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE'
+        AND b."expiresAt" > ${currentUtc}
+        AND b."expiresAt" < ${currentUtc} + interval '180 days'
+        THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d180",
+      COALESCE(SUM(CASE WHEN bal."disposition"='QUARANTINE' OR b."state"='QUARANTINED'
+        THEN bal."onHandUnits"::bigint ELSE 0 END),0)::bigint AS "quarantine"
+    FROM "pharmacy_stock_balances" bal
+    JOIN "pharmacy_inventory_lots" lot ON lot."organizationId"=bal."organizationId" AND lot."branchId"=bal."branchId"
+      AND lot."id"=bal."inventoryLotId"
+    JOIN "pharmacy_manufacturing_batches" b ON b."organizationId"=lot."organizationId" AND b."id"=lot."manufacturingBatchId"
+    WHERE bal."branchId" IN (${Prisma.join(branchIds)}) AND bal."onHandUnits">0
+      AND (bal."disposition"='AVAILABLE' OR bal."disposition"='QUARANTINE') ${dimensions}`
   );
   return rows.map((row) => ({
     d30: safeMinor(row.d30) ?? 0,
@@ -471,7 +518,8 @@ export async function readPharmacyOwnerCommandCentre(
   db: Prisma.TransactionClient,
   filters: PharmacyReportFilters,
   dashboardAt?: Date,
-  ledger?: { organizationId: string; currency: string }
+  ledger?: { organizationId: string; currency: string },
+  cashRefundBranches?: readonly string[]
 ) {
   const parsed = validatePharmacyReportFilters(filters);
   // An explicit report uses its chosen dates. On the live dashboard, branches
@@ -537,17 +585,37 @@ export async function readPharmacyOwnerCommandCentre(
       }`,
     }
   );
-  const saleWindow = Prisma.sql`l."branchId" IN (${branches}) AND s."status"='COMPLETED' AND ${dateWindow('s')}`;
+  const saleWindow = (ids: Prisma.Sql) =>
+    Prisma.sql`l."branchId" IN (${ids}) AND s."status"='COMPLETED' AND ${dateWindow('s')}`;
+  const completedSales = (ids: Prisma.Sql) =>
+    Prisma.sql`COALESCE((SELECT SUM(${reportSaleLineMinor}) FROM "pharmacy_sale_lines" l JOIN "pharmacy_sales" s ON ${reportSaleLineJoin} WHERE ${saleWindow(ids)} ${ingredientOf(Prisma.sql`l."organizationId"`, Prisma.sql`l."medicineId"`)}),0)::bigint`;
   // Batch and supplier live on the lots a line drew from: sum each allocation's charged money.
   // Historical allocations without that snapshot make the filtered total unknown, not guessed.
   // DEV-863: a prepaid tier discount is kept per allocation in the line's own snapshot, since
   // allocation rows are append-only; subtract it so the filtered total matches the charged bill.
   const salesQuery = lotScoped
-    ? Prisma.sql`(SELECT CASE WHEN BOOL_OR(a."grossMinor" IS NULL OR a."discountMinor" IS NULL) THEN NULL ELSE COALESCE(SUM(a."grossMinor" - a."discountMinor" - ${PREPAID_ALLOCATION_TIER_DISCOUNT} - ${BILL_ALLOCATION_DISCOUNT}) - SUM(${LINE_ALLOCATION_DISCOUNT}),0) END FROM "pharmacy_sale_line_allocations" a JOIN "pharmacy_sale_lines" l ON l."organizationId"=a."organizationId" AND l."branchId"=a."branchId" AND l."id"=a."saleLineId" JOIN "pharmacy_sales" s ON ${reportSaleLineJoin} JOIN "pharmacy_inventory_lots" lot ON lot."organizationId"=a."organizationId" AND lot."branchId"=a."branchId" AND lot."id"=a."inventoryLotId" WHERE ${saleWindow} ${ingredientOf(Prisma.sql`l."organizationId"`, Prisma.sql`l."medicineId"`)} ${lotDimension(lot, filters, false)})::bigint`
-    : Prisma.sql`COALESCE((SELECT SUM(${reportSaleLineMinor}) FROM "pharmacy_sale_lines" l JOIN "pharmacy_sales" s ON ${reportSaleLineJoin} WHERE ${saleWindow} ${ingredientOf(Prisma.sql`l."organizationId"`, Prisma.sql`l."medicineId"`)}),0)::bigint`;
+    ? Prisma.sql`(SELECT CASE WHEN BOOL_OR(a."grossMinor" IS NULL OR a."discountMinor" IS NULL) THEN NULL ELSE COALESCE(SUM(a."grossMinor" - a."discountMinor" - ${PREPAID_ALLOCATION_TIER_DISCOUNT} - ${BILL_ALLOCATION_DISCOUNT}) - SUM(${LINE_ALLOCATION_DISCOUNT}),0) END FROM "pharmacy_sale_line_allocations" a JOIN "pharmacy_sale_lines" l ON l."organizationId"=a."organizationId" AND l."branchId"=a."branchId" AND l."id"=a."saleLineId" JOIN "pharmacy_sales" s ON ${reportSaleLineJoin} JOIN "pharmacy_inventory_lots" lot ON lot."organizationId"=a."organizationId" AND lot."branchId"=a."branchId" AND lot."id"=a."inventoryLotId" WHERE ${saleWindow(branches)} ${ingredientOf(Prisma.sql`l."organizationId"`, Prisma.sql`l."medicineId"`)} ${lotDimension(lot, filters, false)})::bigint`
+    : completedSales(branches);
+  // The tender, ledger and operational measures keep the original branch scope.
+  const admitted =
+    cashRefundBranches === undefined
+      ? filters.branchIds
+      : filters.branchIds.filter((id) => cashRefundBranches.includes(id));
+  const limited = admitted.length ? Prisma.join(admitted) : null;
+  // Only a mixed-scope period summary needs a second sales base. Keep it inside the
+  // reader and use the same completed lines, discounts and business days as the sales card.
+  const restrictedSummary = cashRefundBranches !== undefined && !dashboardAt;
+  const refundSales =
+    restrictedSummary && !dimensional && limited && admitted.length < filters.branchIds.length
+      ? completedSales(limited)
+      : null;
+  const cashRefunds =
+    dimensional || !limited
+      ? Prisma.sql`NULL::bigint AS "refundsMinor", NULL::bigint AS "cashVarianceMinor"`
+      : Prisma.sql`${refundTotalSql(limited, dateWindow('r'))} AS "refundsMinor", ${cashVarianceSql(limited, dateWindow('c'))} AS "cashVarianceMinor"`;
   const tenderMoney = dimensional
-    ? Prisma.sql`NULL::bigint AS "cashMinor", NULL::bigint AS "refundsMinor", NULL::bigint AS "cashVarianceMinor"`
-    : Prisma.sql`COALESCE((SELECT ${reportTenderTotal} FROM "pharmacy_tenders" t WHERE t."branchId" IN (${branches}) AND t."type"='CASH' AND ${dateWindow('t')}),0)::bigint AS "cashMinor", COALESCE((SELECT SUM(r."amountMinor") FROM "pharmacy_refunds" r WHERE r."branchId" IN (${branches}) AND ${dateWindow('r')}),0)::bigint AS "refundsMinor", (SELECT SUM(c."cashVarianceMinor") FROM "pharmacy_daily_closes" c WHERE c."branchId" IN (${branches}) AND ${dateWindow('c')} AND c."isFinal"=true AND NOT EXISTS (SELECT 1 FROM "pharmacy_daily_closes" newer WHERE newer."organizationId"=c."organizationId" AND newer."branchId"=c."branchId" AND newer."businessDate"=c."businessDate" AND newer."sequence">c."sequence") AND NOT EXISTS (SELECT 1 FROM "pharmacy_day_reopens" reopen WHERE reopen."organizationId"=c."organizationId" AND reopen."closeId"=c."id"))::bigint AS "cashVarianceMinor"`;
+    ? Prisma.sql`NULL::bigint AS "cashMinor", ${cashRefunds}`
+    : Prisma.sql`COALESCE((SELECT ${reportTenderTotal} FROM "pharmacy_tenders" t WHERE t."branchId" IN (${branches}) AND t."type"='CASH' AND ${dateWindow('t')}),0)::bigint AS "cashMinor", ${cashRefunds}`;
   const signalScope = Prisma.sql`${ingredientOf(Prisma.sql`s."organizationId"`, Prisma.sql`s."medicineId"`)} ${
     lotScoped
       ? Prisma.sql`AND EXISTS (SELECT 1 FROM "pharmacy_inventory_lots" lot WHERE lot."organizationId"=s."organizationId" AND lot."branchId"=s."branchId" AND lot."id"=s."inventoryLotId" ${lotDimension(lot, filters, false)})`
@@ -556,8 +624,8 @@ export async function readPharmacyOwnerCommandCentre(
   const none = Promise.resolve(null);
   const [money, stock, lostDemand, expiry, recalls, claims, receiving, coverage, safety, fiscal] =
     await Promise.all([
-      db.$queryRaw<MoneyCountsRead[]>(
-        Prisma.sql`SELECT ${salesQuery} AS "salesMinor", (SELECT SUM("grossMarginMinor")::bigint FROM (${marginQuery}) journal_margin) AS "marginMinor", ${tenderMoney}`
+      db.$queryRaw<Array<MoneyCountsRead & { refundSalesMinor?: bigint }>>(
+        Prisma.sql`SELECT ${salesQuery} AS "salesMinor", ${refundSales ? Prisma.sql`${refundSales} AS "refundSalesMinor",` : Prisma.empty} (SELECT SUM("grossMarginMinor")::bigint FROM (${marginQuery}) journal_margin) AS "marginMinor", ${tenderMoney}`
       ),
       db.$queryRaw<Array<{ branchId?: string; open: number; recommended: number }>>(
         Prisma.sql`SELECT ${dashboardAt ? Prisma.sql`s."branchId",` : Prisma.empty} COUNT(*)::int AS "open", COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM "pharmacy_stock_signal_actions" a WHERE a."organizationId"=s."organizationId" AND a."branchId"=s."branchId" AND a."signalId"=s."id" AND a."kind"='DRAFT_REQUISITION' AND a."requisitionId" IS NOT NULL))::int AS "recommended" FROM "pharmacy_stock_signals" s WHERE s."branchId" IN (${branches}) AND s."status" IN ('OPEN','ACKNOWLEDGED','SNOOZED') ${signalScope} ${dashboardAt ? Prisma.sql`GROUP BY s."branchId"` : Prisma.empty}`
@@ -566,7 +634,7 @@ export async function readPharmacyOwnerCommandCentre(
       lotScoped
         ? none
         : db.$queryRaw<Array<{ value: number }>>(
-            Prisma.sql`SELECT COUNT(*)::int AS value FROM "pharmacy_unfulfilled_demand_events" WHERE "organizationId"=current_setting('app.current_organization_id',true) AND "branchId" IN (${branches}) AND ${pharmacyBranchWindowSql(eventWindows, Prisma.raw('"branchId"'), Prisma.raw('"createdAt"'))} ${ingredientOf(Prisma.sql`"pharmacy_unfulfilled_demand_events"."organizationId"`, Prisma.sql`"pharmacy_unfulfilled_demand_events"."requestedMedicineId"`)}`
+            Prisma.sql`SELECT COUNT(*)::int AS value FROM "pharmacy_unfulfilled_demand_events" WHERE "organizationId"=current_setting('app.current_organization_id',true) AND "branchId" IN (${branches}) AND ${pharmacyBranchWindowSql(eventWindows, Prisma.raw('"branchId"'), Prisma.raw('"createdAt"'))} ${ingredientOf(Prisma.sql`"pharmacy_unfulfilled_demand_events"."organizationId"`, Prisma.sql`"pharmacy_unfulfilled_demand_events"."requestedMedicineId"`)} AND ${ELIGIBLE_DEMAND_EVENT}`
           ),
       readExpiryBalances(
         db,
@@ -646,7 +714,7 @@ export async function readPharmacyOwnerCommandCentre(
         salesMinor: 0,
         marginMinor: null,
         cashMinor: dimensional ? null : 0,
-        refundsMinor: dimensional ? null : 0,
+        refundsMinor: dimensional || !limited ? null : 0,
         cashVarianceMinor: null,
       };
   const s = stock.reduce(
@@ -678,6 +746,23 @@ export async function readPharmacyOwnerCommandCentre(
       : {}),
     metricScopes: {
       safetyQueue: 'organization' as const,
+      ...(restrictedSummary && {
+        cashRefunds: {
+          available: !!limited && !dimensional,
+          coverage: !limited
+            ? 'Unavailable · no assigned branch in this selection'
+            : dimensional
+              ? 'Unavailable with stock filters'
+              : `Assigned branches only (${admitted.length} of ${filters.branchIds.length} selected)`,
+          flags:
+            limited && !dimensional
+              ? pharmacyReportKpiFlags({
+                  ...m,
+                  salesMinor: refundSales ? safeMinor(money[0]?.refundSalesMinor) : m.salesMinor,
+                })
+              : {},
+        },
+      }),
     },
     freshness: {
       status: 'CURRENT' as const,
@@ -686,6 +771,7 @@ export async function readPharmacyOwnerCommandCentre(
     },
     metrics: {
       ...m,
+      ...(!limited && { refundsMinor: null, cashVarianceMinor: null }),
       openStockSignals: signalsCalculated ? s.open : null,
       lostDemandEvents: lostDemand ? (lostDemand[0]?.value ?? 0) : null,
       recommendedOrders: signalsCalculated ? s.recommended : null,

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { workspaceTimezone } from '@/lib/timezone';
@@ -8,9 +9,11 @@ import {
   type ReportPeriod,
   type ReportPreset,
 } from './visual-report-period';
+import { cashVarianceSql, refundTotalSql, safeMinor } from './reports';
+import { pharmacyBranchWindowSql } from './business-day-sql';
 import { receiptLabel } from './visual-report-receipt';
 import { physicalReturnLines } from './visual-report-returns';
-import { readImportedTradeWindow } from './imported-trade';
+import { importedTradeBranch, readImportedTradeWindow } from './imported-trade';
 import { creditFacts } from './visual-credit-query';
 import {
   purchaseFacts,
@@ -26,6 +29,7 @@ import {
   isRankedChart,
   chartValue,
   type ChartId,
+  type ChartRow,
 } from './visual-chart';
 import { reportSaleLineJoin, reportSaleLineMinor } from './trading-report-sql';
 
@@ -53,7 +57,7 @@ type Row = {
 };
 const sql = Prisma.sql;
 
-function saleFacts(chart: ChartId, zone: string) {
+function saleFacts(chart: ChartId, zone: string, branchSuffix: Prisma.Sql) {
   let key = sql`s."businessDate"::text`;
   let label = key;
   let joins = Prisma.empty;
@@ -75,7 +79,7 @@ function saleFacts(chart: ChartId, zone: string) {
   }
   const returns = chart === 'returnRate' || chart === 'returnsDay' || chart === 'purchaseDay';
   return sql`SELECT ${key} AS key, ${label} AS label, l.id AS ref,
-    concat(${receiptLabel}, ' · ',m."productName") AS detail,
+    concat(${receiptLabel}, ' · ',m."productName"${branchSuffix}) AS detail,
     ${returns ? sql`0` : reportSaleLineMinor}::bigint AS amount, ${returns ? reportSaleLineMinor : sql`0`}::bigint AS base, 0 AS excluded
     FROM bounds b JOIN pharmacy_sales s ON s."organizationId"=${org} AND s."branchId"=b.id
       AND s.status='COMPLETED' AND s."businessDate">=b.first AND s."businessDate"<b.stop
@@ -86,10 +90,10 @@ function saleFacts(chart: ChartId, zone: string) {
 
 const org = sql`current_setting('app.current_organization_id',true)`;
 
-function chartFacts(chart: ChartId, zone: string) {
+function chartFacts(chart: ChartId, zone: string, branchSuffix: Prisma.Sql) {
   if (chart === 'salesPayment')
     return sql`SELECT t.type::text AS key, initcap(replace(t.type::text,'_',' ')) AS label,
-    t.id AS ref,concat('Payment · ',${receiptLabel}) AS detail,t."amountMinor"::bigint AS amount,0::bigint AS base,0 AS excluded
+    t.id AS ref,concat('Payment · ',${receiptLabel}${branchSuffix}) AS detail,t."amountMinor"::bigint AS amount,0::bigint AS base,0 AS excluded
     FROM bounds b JOIN pharmacy_tenders t ON t."organizationId"=${org} AND t."branchId"=b.id
     AND t."businessDate">=b.first AND t."businessDate"<b.stop
     LEFT JOIN pharmacy_sales s ON s."organizationId"=t."organizationId" AND s."branchId"=t."branchId" AND s.id=t."saleId"`;
@@ -109,9 +113,11 @@ function chartFacts(chart: ChartId, zone: string) {
       r."amountMinor"::bigint AS amount,0::bigint AS base,0 AS excluded
       FROM bounds b JOIN pharmacy_refunds r ON r."organizationId"=${org} AND r."branchId"=b.id
       AND r."businessDate">=b.first AND r."businessDate"<b.stop`;
-    return chart === 'returnReason' ? refunds : sql`${refunds} UNION ALL ${saleFacts(chart, zone)}`;
+    return chart === 'returnReason'
+      ? refunds
+      : sql`${refunds} UNION ALL ${saleFacts(chart, zone, branchSuffix)}`;
   }
-  return saleFacts(chart, zone);
+  return saleFacts(chart, zone, branchSuffix);
 }
 
 export async function readVisualChart(
@@ -120,19 +126,43 @@ export async function readVisualChart(
   timeZone: string | undefined | null,
   input: ChartInput,
   now = new Date(),
-  organizationId?: string
-) {
+  organizationId?: string,
+  projection?: 'total' | 'imported-sales'
+): Promise<{
+  period: ReportPeriod;
+  periodAnchor: string;
+  coverage: ReportPeriod | null;
+  comparisonDates?: string[];
+  financeTotalMinor?: number | null;
+  financeScope?: string;
+  financeSalesOnly?: boolean;
+  excludedLines: number;
+  postedCurrencies: string[];
+  more: boolean;
+  rankingTruncated: boolean;
+  rows: ChartRow[];
+}> {
   if (!branches.length) throw new RangeError('A report needs at least one permitted branch.');
   const zone = workspaceTimezone(timeZone);
-  // Resolve a drill using the instant its chart used, even on a later page of results.
+  // Resolve comparisons, drill-downs and expanded rankings at the chart's original instant.
   // Only dates are pinned. Permission checks and current inventory still use the live clock.
   const drill = input.bucket !== undefined;
+  const ranked = !drill && isRankedChart(input.chart);
+  const expanded = ranked && input.allRankedFigures === true;
+  const canAnchor = drill || input.previous || (expanded && input.preset !== 'custom');
   const anchor = input.periodAnchor === undefined ? now : new Date(input.periodAnchor);
-  if (input.periodAnchor !== undefined && (!drill || !Number.isFinite(+anchor) || anchor > now))
+  if (input.periodAnchor !== undefined && (!canAnchor || !Number.isFinite(+anchor) || anchor > now))
     throw new RangeError('Choose a valid report time for these details.');
-  const windows = branches.map((branch) => {
+  // A second branch's cutoff must not shift the dates paired with the archive's daily rows.
+  const archiveBranch =
+    organizationId && REPORT_CHARTS['Imported history'].some((id) => id === input.chart)
+      ? importedTradeBranch(organizationId, branches)
+      : undefined;
+  const currentWindows: [string, string, string][] = [];
+  const windows = (archiveBranch ? [archiveBranch] : branches).map((branch) => {
     const clock = { timeZone: zone, dayEnd: branch.businessDayEndsAtHistory };
     const current = reportPeriod(input.preset, pharmacyBusinessDay(clock, anchor), input.custom);
+    if (projection === 'total') currentWindows.push([branch.id, current.from, current.to]);
     const period = input.previous ? previousReportPeriod(current) : current;
     const range = pharmacyBusinessDayRange(period.from, period.to, clock);
     return {
@@ -151,6 +181,61 @@ export async function readVisualChart(
       .sort()
       .at(-1)!,
   };
+  const salesOnly = projection === 'imported-sales';
+  if (projection === 'total') {
+    if (drill || !['cashDay', 'returnsDay', 'importedRate'].includes(input.chart))
+      throw new RangeError('Choose a cash or refund total.');
+    const summary = {
+      // Independent reads can straddle a reassignment or a business-day cutoff.
+      // Both periods must refer to the same current dates for each participating branch.
+      financeScope: createHash('sha256')
+        .update(
+          JSON.stringify([
+            organizationId,
+            input.chart,
+            branches.map((branch) => branch.id).sort(),
+            currentWindows.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+          ])
+        )
+        .digest('hex'),
+      period,
+      periodAnchor: anchor.toISOString(),
+      coverage: null,
+      comparisonDates: undefined,
+      excludedLines: 0,
+      postedCurrencies: [],
+      more: false,
+      rankingTruncated: false,
+      rows: [],
+    };
+    if (input.chart === 'importedRate') {
+      if (!organizationId) throw new RangeError('Choose an authorized workspace.');
+      const archive = await readImportedTradeWindow(organizationId, windows);
+      return {
+        ...summary,
+        financeTotalMinor: safeMinor(
+          archive?.days.reduce((sum, day) => sum + BigInt(day.refundsMinor), BigInt(0))
+        ),
+      };
+    }
+    const ids = Prisma.join(windows.map((w) => w.id));
+    const cash = input.chart === 'cashDay';
+    const selected = pharmacyBranchWindowSql(
+      windows.map((w) => ({ branchIds: [w.id], from: new Date(w.first), to: new Date(w.stop) })),
+      cash ? sql`c."branchId"` : sql`r."branchId"`,
+      cash ? sql`c."businessDate"` : sql`r."businessDate"`
+    );
+    const column = cash
+      ? sql`${cashVarianceSql(ids, selected)} AS "cashVarianceMinor"`
+      : sql`${refundTotalSql(ids, selected)} AS "refundsMinor"`;
+    const [total] = await db.$queryRaw<
+      { cashVarianceMinor?: bigint | null; refundsMinor?: bigint }[]
+    >(sql`SELECT ${column}`);
+    return {
+      ...summary,
+      financeTotalMinor: safeMinor(cash ? total?.cashVarianceMinor : total?.refundsMinor),
+    };
+  }
   const profit = REPORT_CHARTS.Profit.some((id) => id === input.chart);
   const { chart } = input;
   const stockValue = chart === 'stockDay' || chart === 'stockCategory';
@@ -167,11 +252,24 @@ export async function readVisualChart(
     );
     for (const d of days) d.day = shiftPharmacyDay(d.day, offsets.get(d.id)!);
   }
+  const stockActivity = !stockValue && REPORT_CHARTS.Stock.some((id) => id === chart);
+  const showBranch =
+    drill &&
+    windows.length > 1 &&
+    (profit ||
+      stockActivity ||
+      REPORT_CHARTS.Sales.some((id) => id === chart) ||
+      ['purchaseDay', 'returnsDay', 'returnRate'].includes(chart));
+  const branchSuffix = !showBranch
+    ? Prisma.empty
+    : chart === 'stockExpiry'
+      ? sql`, w.receipt_suffix`
+      : sql`, b.receipt_suffix`;
   let coverage: ReportPeriod | null = null;
   async function selectFacts() {
     if (profit) return profitFacts(chart, windows, branches, zone, input.bucket !== undefined);
     if (stockValue) return stockValueFacts(chart, now);
-    if (REPORT_CHARTS.Stock.some((id) => id === chart)) return stockActivityFacts(chart);
+    if (stockActivity) return stockActivityFacts(chart, branchSuffix);
     if (REPORT_CHARTS['Cash and shifts'].some((id) => id === chart)) return cashFacts(chart);
     if (REPORT_CHARTS['Customers and credit'].some((id) => id === chart))
       return creditFacts(
@@ -181,29 +279,28 @@ export async function readVisualChart(
         days
       );
     if (chart === 'purchaseDay')
-      return sql`${purchaseFacts(chart)} UNION ALL SELECT sales.*,NULL::text AS currency FROM (${saleFacts(chart, zone)}) sales`;
+      return sql`${purchaseFacts(chart)} UNION ALL SELECT sales.*,NULL::text AS currency FROM (${saleFacts(chart, zone, branchSuffix)}) sales`;
     if (chart === 'purchaseSupplier' || chart === 'supplierReturn') return purchaseFacts(chart);
     if (REPORT_CHARTS['Imported history'].some((id) => id === chart)) {
       if (!organizationId) throw new RangeError('Choose an authorized workspace.');
       const archive = await readImportedTradeWindow(organizationId, windows);
       coverage = archive?.coverage ?? null;
-      const rows = archive?.days ?? [];
+      const days = archive?.days ?? [];
+      const rows = salesOnly ? days.map(({ date, salesMinor }) => ({ date, salesMinor })) : days;
       const rate = chart === 'importedRate';
       // Imported dates already represent branch business days. Keep the date as the drill reference.
       const weekday = chart === 'importedWeekday';
       const key = weekday ? sql`EXTRACT(ISODOW FROM d.date::date)::int::text` : sql`d.date`;
       const label = weekday ? sql`to_char(d.date::timestamp, 'FMDay')` : key;
       return sql`SELECT ${key} AS key,${label} AS label,d.date AS ref,concat('Abuzar daily summary · ',d.date) AS detail,
-        ${rate ? sql`"refundsMinor"` : sql`"salesMinor"`} AS amount,${rate ? sql`"salesMinor"` : sql`"refundsMinor"`} AS base,0 AS excluded
-        FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS d(date text,"salesMinor" bigint,"refundsMinor" bigint)`;
+        ${rate ? sql`"refundsMinor"` : sql`"salesMinor"`} AS amount,${salesOnly ? sql`0::bigint` : rate ? sql`"salesMinor"` : sql`"refundsMinor"`} AS base,0 AS excluded
+        FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS d(date text,"salesMinor" bigint${salesOnly ? Prisma.empty : sql`,"refundsMinor" bigint`})`;
     }
-    return chartFacts(chart, zone);
+    return chartFacts(chart, zone, branchSuffix);
   }
   const facts = await selectFacts();
   const groups = drill ? sql`ref,detail` : sql`key,label`;
   const rankMargin = input.chart === 'topMargin' || input.chart === 'bottomMargin';
-  const ranked = !drill && isRankedChart(input.chart);
-  const expanded = ranked && input.allRankedFigures === true;
   const currencies =
     profit || purchases || stockValue
       ? sql`ARRAY_AGG(DISTINCT currency) FILTER(WHERE currency IS NOT NULL)`
@@ -234,9 +331,14 @@ export async function readVisualChart(
         ${w.start_at}::timestamp, ${w.stop_at}::timestamp)`
     )
   );
-  const data = await db.$queryRaw<Row[]>(sql`WITH bounds(id, first, stop, start_at, stop_at) AS (
-    VALUES ${bounds}
-  ), days AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(days)}::jsonb)
+  // Only enrich drill-down details for branches already in the permitted windows.
+  const scopedBounds = showBranch
+    ? sql`bounds AS (SELECT w.*, ' · ' || br.name || ' (' || br.code || ')' AS receipt_suffix
+        FROM (VALUES ${bounds}) w(id, first, stop, start_at, stop_at)
+        LEFT JOIN pharmacy_branches br ON br."organizationId"=${org} AND br.id=w.id)`
+    : sql`bounds(id, first, stop, start_at, stop_at) AS (VALUES ${bounds})`;
+  const data = await db.$queryRaw<Row[]>(sql`WITH ${scopedBounds},
+    days AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(days)}::jsonb)
     AS d(id text,day text,start_at timestamp,stop_at timestamp)), facts AS (${facts}), grouped AS (${grouped}) ${result}`);
   if (Number(data[0]?.size) > STOCK_LINE_LIMIT)
     throw new RangeError('Too many stock postings. Choose one branch or an earlier date.');
@@ -265,6 +367,7 @@ export async function readVisualChart(
     period,
     periodAnchor: anchor.toISOString(),
     comparisonDates,
+    ...(salesOnly && { financeSalesOnly: true }),
     coverage: coverage as ReportPeriod | null,
     excludedLines: number(
       data[0]?.periodExcluded ?? rows.reduce((sum, row) => sum + row.excluded, BigInt(0))
@@ -275,7 +378,7 @@ export async function readVisualChart(
     rows: (drill ? rows.slice(0, 50) : expanded ? rows.slice(0, RANKED_FIGURE_LIMIT) : rows).map(
       (row) => {
         const amount = number(row.amount),
-          base = number(row.base);
+          base = salesOnly ? 0 : number(row.base);
         return {
           key: row.key,
           label: row.label,

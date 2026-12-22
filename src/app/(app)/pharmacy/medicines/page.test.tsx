@@ -161,3 +161,47 @@ describe('DEV-19 medicine page access', () => {
     }
   });
 });
+
+it('loads the medicine review and staging clients without receipt or upload schemas', async () => {
+  const loaded: string[] = [];
+  // Next replaces server actions with references in the browser.
+  vi.doMock('@/components/pharmacy/staged-medicine-creation-actions', () => ({}));
+  vi.doMock('@/components/pharmacy/migration-staging-actions', () => ({}));
+  vi.doMock('@/lib/pharmacy/counter-receipt', (load) => {
+    loaded.push('counter-receipt');
+    return load();
+  });
+  vi.doMock('@/lib/pharmacy/migration/staging-input', (load) => {
+    loaded.push('staging-input');
+    return load();
+  });
+  try {
+    // Bypass the page's queue stub and follow both clients' real runtime imports.
+    await vi.importActual('@/components/pharmacy/catalogue-approval-queue');
+    await vi.importActual('@/components/pharmacy/migration-staging-form');
+    expect(loaded).toEqual([]);
+  } finally {
+    vi.doUnmock('@/lib/pharmacy/counter-receipt');
+    vi.doUnmock('@/lib/pharmacy/migration/staging-input');
+    vi.doUnmock('@/components/pharmacy/staged-medicine-creation-actions');
+    vi.doUnmock('@/components/pharmacy/migration-staging-actions');
+  }
+
+  const receipt = await import('@/lib/pharmacy/counter-receipt');
+  expect(await vi.importActual('@/lib/pharmacy/receipt-number')).toMatchObject({
+    formatMinor: receipt.formatMinor,
+    formatMinorGrouped: receipt.formatMinorGrouped,
+    localizeReceiptNumber: receipt.localizeReceiptNumber,
+  });
+  expect(receipt.formatMinorGrouped(-123_405, 'en')).toBe('-1,234.05');
+  expect(receipt.formatMinorGrouped(-123_405, 'ur')).toBe('-۱٬۲۳۴٫۰۵');
+
+  const staging = await import('@/lib/pharmacy/migration/staging-input');
+  expect(await vi.importActual('@/lib/pharmacy/migration/staging-fields')).toMatchObject({
+    STAGING_FIELDS: staging.STAGING_FIELDS,
+    STAGING_MAX_ROWS: staging.STAGING_MAX_ROWS,
+    STAGING_MAX_FILE_BYTES: staging.STAGING_MAX_FILE_BYTES,
+    STAGING_MAX_UPLOAD_BYTES: staging.STAGING_MAX_UPLOAD_BYTES,
+    STAGING_MAX_XLSX_EXPANDED_BYTES: staging.STAGING_MAX_XLSX_EXPANDED_BYTES,
+  });
+});

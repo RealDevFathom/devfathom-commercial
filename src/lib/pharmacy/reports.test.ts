@@ -481,11 +481,13 @@ describe('PH-RPT aggregate corrections', () => {
     'limits the %i-day valuation to available active future-expiry stock',
     async (days) => {
       const queries = await captureQueries();
-      const { sql, values } = queries.find(({ sql }) =>
+      const { sql: statement, values } = queries.find(({ sql }) =>
         sql.includes('FROM "pharmacy_stock_balances" bal')
       )!;
+      const sql = statement.replace(/\s+/g, ' ');
+      const now = "date_trunc('milliseconds', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')";
       expect(sql).toContain(
-        `CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE' AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+interval '${days} days' THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d${days}"`
+        `CASE WHEN bal."disposition"='AVAILABLE' AND b."state"='ACTIVE' AND b."expiresAt" > ${now} AND b."expiresAt" < ${now} + interval '${days} days' THEN bal."onHandUnits"::bigint*lot."unitCostMinor"::bigint ELSE 0 END),0)::bigint AS "d${days}"`
       );
       // Eligibility belongs inside each valuation CASE so quarantine remains counted.
       expect(sql).toContain(

@@ -66,6 +66,7 @@ import {
 } from '@/lib/pharmacy/owner-data-export-pin';
 import {
   MAX_DISCOUNT_CHANGE_REFUSED,
+  isOrganizationOwner,
   readDiscountPolicySettings,
   readDiscountSuggestions,
   readMaxDiscountSettings,
@@ -416,11 +417,26 @@ const tenderInput = z
     path: ['providerRef'],
     message: 'Invalid payment reference.',
   });
-// The outcome and write have the same public type. Only a write takes an anonymous code.
+// Only a write takes an anonymous code.
 const tenderReadInput = tenderInput.refine(
   (input) => !input.overLimitApproval || 'staffProfileId' in input.overLimitApproval,
   { message: 'Approval codes are only accepted when taking payment.' }
 );
+// Only the read accepts this proof. Keep the original command's field order for hashing.
+const legacyCardOutcome = z.strictObject({
+  branchId,
+  saleId: z.string().min(1).max(128),
+  deviceId: z.string().min(1).max(128),
+  businessDate: z.date(),
+  type: z.literal('CARD'),
+  amountMinor: z.number().int().positive(),
+  idempotencyKey: z.string().trim().min(1).max(160),
+  legacyCardDigest: z.string().regex(/^[a-f0-9]{64}$/),
+  slipDigest: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
+});
 const saleUnit = z.enum(['PACK', 'STRIP', 'UNIT']);
 const demandReason = z.enum([
   'STOCKOUT',
@@ -646,6 +662,7 @@ async function approvedLineInput(
     canonicalUnitsPerSaleUnit: input.canonicalUnitsPerSaleUnit,
     discountKind: input.discountKind,
     discountMinor: input.discountMinor,
+    expectedGrossMinor: input.expectedGrossMinor,
     voucherId: input.voucherId,
     idempotencyKey: input.idempotencyKey,
   };
@@ -1100,7 +1117,7 @@ function fail(error: unknown): never {
     // the branch cannot cover is the operator's to correct, never a 500.
     throw new TRPCError({
       code: error.reason === 'NOT_FOUND' ? 'NOT_FOUND' : 'BAD_REQUEST',
-      message: error.reason,
+      message: error.userMessage ?? error.reason,
     });
   }
   if (error instanceof PharmacyLoyaltyError) {
@@ -1727,6 +1744,90 @@ async function confirmOwnerDiscountSetting(
 }
 
 export const pharmacySalesRouter = router({
+  saveCounterDefaultSaleUnit: protectedProcedure
+    .input(
+      z
+        .object({
+          branchId,
+          previous: z.enum(['PACK', 'STRIP', 'UNIT']),
+          unit: z.enum(['PACK', 'STRIP', 'UNIT']),
+        })
+        .strict()
+    )
+    .mutation(async ({ ctx, input }) => {
+      const scope = await branchScopeOrForbidden(ctx, input.branchId);
+      if (
+        ctx.support ||
+        ctx.session.user.isSupportSession ||
+        !(await isOrganizationOwner(ctx.db, scope.organizationId, scope.actorId))
+      )
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Only the owner can change the starting sale unit.',
+        });
+      const saved = await ctx.db.pharmacyBranch.updateMany({
+        where: {
+          id: scope.branchId,
+          organizationId: scope.organizationId,
+          active: true,
+          counterDefaultSaleUnit: input.previous,
+        },
+        data: { counterDefaultSaleUnit: input.unit },
+      });
+      if (!saved.count)
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'The branch setting changed. Reload before saving.',
+        });
+      annotateAudit(ctx, {
+        targetType: 'PharmacyBranch',
+        targetId: scope.branchId,
+        metadata: { previous: input.previous, unit: input.unit },
+      });
+      return { unit: input.unit };
+    }),
+  saveCounterPaymentDetails: protectedProcedure
+    .input(
+      z
+        .object({
+          branchId,
+          previous: z.boolean(),
+          required: z.boolean(),
+        })
+        .strict()
+    )
+    .mutation(async ({ ctx, input }) => {
+      const scope = await branchScopeOrForbidden(ctx, input.branchId);
+      if (
+        ctx.support ||
+        ctx.session.user.isSupportSession ||
+        !(await isOrganizationOwner(ctx.db, scope.organizationId, scope.actorId))
+      )
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Only the owner can change the payment details requirement.',
+        });
+      const saved = await ctx.db.pharmacyBranch.updateMany({
+        where: {
+          id: scope.branchId,
+          organizationId: scope.organizationId,
+          active: true,
+          requirePaymentDetails: input.previous,
+        },
+        data: { requirePaymentDetails: input.required },
+      });
+      if (!saved.count)
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'The branch setting changed. Reload before saving.',
+        });
+      annotateAudit(ctx, {
+        targetType: 'PharmacyBranch',
+        targetId: scope.branchId,
+        metadata: { previous: input.previous, required: input.required },
+      });
+      return { required: input.required };
+    }),
   manualPaymentSettings: protectedProcedure
     .input(z.object({ branchId }))
     .query(async ({ ctx, input }) => {
@@ -1963,13 +2064,21 @@ export const pharmacySalesRouter = router({
       return readDailyCloseEvidence(ctx.db, await scopeFor(ctx, input.branchId), input.closeId);
     }),
   khataAccounts: protectedProcedure
-    .input(z.object({ branchId, saleId: z.string().min(1) }).strict())
+    .input(
+      z
+        .object({
+          branchId,
+          saleId: z.string().min(1),
+          query: z.string().trim().max(120).optional(),
+        })
+        .strict()
+    )
     .query(async ({ ctx, input }) => {
       const scope = await khataScope(ctx, input.branchId, 'read');
       return ctx.db.$transaction(async (tx) => {
         const db = txDb(tx);
         await bindKhataBranch(db, scope);
-        return readSaleKhataAccounts(db, scope, input.saleId);
+        return readSaleKhataAccounts(db, scope, input.saleId, { query: input.query });
       });
     }),
   khataStatement: protectedProcedure
@@ -2059,6 +2168,7 @@ export const pharmacySalesRouter = router({
         .object({
           branchId,
           saleId: z.string().min(1),
+          onlyIfUnlinked: z.literal(true).optional(),
           patientId: z.string().min(1).max(128).optional(),
           displayName: z.string().trim().min(1).max(200),
           phone: z
@@ -2254,6 +2364,7 @@ export const pharmacySalesRouter = router({
           saleId: z.string().min(1),
           patientId: z.string().min(1),
           displayName: z.string().trim().min(1).max(200),
+          onlyIfUnlinked: z.literal(true).optional(),
           phoneLast4: z
             .string()
             .regex(/^\d{4}$/)
@@ -2754,22 +2865,30 @@ export const pharmacySalesRouter = router({
         fail(error);
       }
     }),
-  tenderOutcome: protectedProcedure.input(tenderReadInput).query(async ({ ctx, input }) => {
-    if (
-      isManualTender(input.type) ||
-      input.approvalCode !== undefined ||
-      input.buyerName !== undefined
-    )
-      annotateAudit(ctx, { skipInput: true });
-    const scope =
-      input.type === 'KHATA' || input.type === 'CREDIT' || input.familyAccountId
-        ? await khataScope(ctx, input.branchId, 'read')
-        : // DEV-713: a card outcome needs the same counter access as the card write.
-          isManualTender(input.type) || input.type === 'CARD'
-          ? await requireCounterReceiptAccess(ctx, input.branchId, true)
-          : await assignedBranchScope(ctx, input.branchId);
-    return readPharmacyTenderOutcome(ctx.db, scope, ledgerTender(input));
-  }),
+  tenderOutcome: protectedProcedure
+    .input(z.union([tenderReadInput, legacyCardOutcome]))
+    .query(async ({ ctx, input }) => {
+      if ('legacyCardDigest' in input) {
+        annotateAudit(ctx, { skipInput: true });
+        const scope = await requireCounterReceiptAccess(ctx, input.branchId, true);
+        const { legacyCardDigest, slipDigest, ...card } = input;
+        return readPharmacyTenderOutcome(ctx.db, scope, card, { legacyCardDigest, slipDigest });
+      }
+      if (
+        isManualTender(input.type) ||
+        input.approvalCode !== undefined ||
+        input.buyerName !== undefined
+      )
+        annotateAudit(ctx, { skipInput: true });
+      const scope =
+        input.type === 'KHATA' || input.type === 'CREDIT' || input.familyAccountId
+          ? await khataScope(ctx, input.branchId, 'read')
+          : // DEV-713: a card outcome needs the same counter access as the card write.
+            isManualTender(input.type) || input.type === 'CARD'
+            ? await requireCounterReceiptAccess(ctx, input.branchId, true)
+            : await assignedBranchScope(ctx, input.branchId);
+      return readPharmacyTenderOutcome(ctx.db, scope, ledgerTender(input));
+    }),
   /**
    * DEV-712: who can approve discarding a payment attempt whose outcome is unknown: other
    * active managers or owners with a live counter PIN or, when there is nobody else (solo
@@ -3489,6 +3608,7 @@ export const pharmacySalesRouter = router({
           canonicalUnitsPerSaleUnit: z.number().int().positive(),
           discountKind: z.enum(['DISCOUNT', 'PROMOTION', 'COMPLIMENTARY']).optional(),
           discountMinor: z.number().int().nonnegative().optional(),
+          expectedGrossMinor: z.number().int().positive().optional(),
           // DEV-27: a voucher is redeemed by its stored id; the server sets the amount and
           // enforces the voucher's eligible categories. A client cannot label a voucher.
           voucherId: z.string().trim().min(1).max(128).optional(),
@@ -3521,6 +3641,15 @@ export const pharmacySalesRouter = router({
           idempotencyKey: z.string().trim().min(1).max(160),
         })
         .strict()
+        .refine(
+          (line) =>
+            line.expectedGrossMinor === undefined ||
+            (line.discountKind === 'DISCOUNT' && (line.discountMinor ?? 0) > 0 && !line.voucherId),
+          {
+            message: 'An expected gross requires a positive manual discount without a voucher.',
+            path: ['expectedGrossMinor'],
+          }
+        )
         // DEV-843: a scanned pack decides its own batch, so a typed batch override (and its
         // pharmacist approval and reason) never travels with one.
         .refine((line) => !(line.scannedPack && line.override), {
@@ -4488,6 +4617,9 @@ export const pharmacySalesRouter = router({
             },
             true
           );
+          // Keep skipInput and record only the till identifier accepted by the camera gateway.
+          if (/^[a-zA-Z0-9_-]{1,128}$/.test(refund.deviceId))
+            annotateAudit(ctx, { metadata: { counterDeviceId: refund.deviceId } });
           return { ...result, refund: paid };
         });
       } catch (e) {
@@ -5159,15 +5291,25 @@ export const pharmacySalesRouter = router({
     }),
   demandAggregate: protectedProcedure
     .input(z.object({ branchId, from: z.date(), to: z.date() }).strict())
-    // DEV-817: a branch report with estimated value and margin; manager or owner only.
-    .query(async ({ ctx, input }) =>
-      demandAggregate(
-        ctx.db,
-        await requireDrawerManagerAccess(ctx, input.branchId),
-        input.from,
-        input.to
-      )
-    ),
+    // DEV-817: managers and owners can see demand, but estimates require financial reports.
+    .query(async ({ ctx, input }) => {
+      const scope = await requireDrawerManagerAccess(ctx, input.branchId);
+      const financial = await can(
+        subjectFromSession(ctx.session!.user),
+        'reports:financial',
+        undefined,
+        { db: ctx.db, source: 'TRPC' }
+      );
+      const report = await demandAggregate(ctx.db, scope, input.from, input.to);
+      if (financial) return report;
+      return {
+        ...report,
+        rows: report.rows.map((row) => ({
+          ...row,
+          _sum: { ...row._sum, estimatedValueMinor: null, estimatedMarginMinor: null },
+        })),
+      };
+    }),
   addRestockInterest: protectedProcedure
     .input(
       z
@@ -5321,6 +5463,8 @@ export const pharmacySalesRouter = router({
           name: true,
           city: true,
           provinceCode: true,
+          counterDefaultSaleUnit: true,
+          requirePaymentDetails: true,
           businessDayEndsAtHistory: true,
         },
         orderBy: [{ name: 'asc' }, { id: 'asc' }],

@@ -44,6 +44,8 @@ describe('shared Select accessibility', () => {
       fireEvent.keyDown(trigger, { key: 'ArrowDown' });
       const option = await screen.findByRole('option', { name: 'Card' });
       expect(option).toHaveClass('min-h-11');
+      // In forced colors, outline-hidden paints over the keyboard focus indicator.
+      expect(option).not.toHaveClass('outline-hidden');
     });
   }
 

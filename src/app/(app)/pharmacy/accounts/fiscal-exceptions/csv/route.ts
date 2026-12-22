@@ -19,17 +19,30 @@ export async function GET(request: Request) {
     const register = await loadFiscalExceptionRegister(fiscalExceptionQuery(query), request);
     return new Response(fiscalExceptionsCsv(register), {
       headers: {
-        ...headers, 'Content-Type': 'text/csv; charset=utf-8',
+        ...headers,
+        'Content-Type': 'text/csv; charset=utf-8',
         'Content-Disposition': 'attachment; filename="fiscal-exception-evidence-page.csv"',
       },
     });
   } catch (error) {
-    const status = error instanceof TRPCError
-      ? error.code === 'UNAUTHORIZED' ? 401 : error.code === 'FORBIDDEN' ? 403
-        : error.code === 'BAD_REQUEST' ? 400 : error.code === 'NOT_FOUND' ? 404 : 500
-      : 500;
-    return new Response('Fiscal evidence export unavailable. Check access, branch and the 92-day date window.', {
-      status, headers: { ...headers, 'Content-Type': 'text/plain; charset=utf-8' },
-    });
+    const status =
+      error instanceof TRPCError
+        ? error.code === 'UNAUTHORIZED'
+          ? 401
+          : error.code === 'FORBIDDEN'
+            ? 403
+            : error.code === 'BAD_REQUEST'
+              ? 400
+              : error.code === 'NOT_FOUND'
+                ? 404
+                : 500
+        : 500;
+    return new Response(
+      'Fiscal evidence export unavailable. Check access, branch and the 92-day date window.',
+      {
+        status,
+        headers: { ...headers, 'Content-Type': 'text/plain; charset=utf-8' },
+      }
+    );
   }
 }

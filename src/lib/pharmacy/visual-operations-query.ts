@@ -50,10 +50,10 @@ export function purchaseFacts(chart: ChartId) {
 }
 
 // The command centre's expiry windows are cumulative, based on current sellable balances.
-export function stockActivityFacts(chart: ChartId) {
+export function stockActivityFacts(chart: ChartId, branchSuffix: Prisma.Sql) {
   if (chart === 'stockExpiry')
     return sql`SELECT days::text AS key,concat('Within ',days,' days') AS label,
-  concat(bal."inventoryLotId",'/',bal."stockLocationId") AS ref,concat(m."productName",' · ',b."batchNumber") AS detail,
+  concat(bal."inventoryLotId",'/',bal."stockLocationId") AS ref,concat(m."productName",' · ',b."batchNumber"${branchSuffix}) AS detail,
   bal."onHandUnits"::bigint*lot."unitCostMinor" AS amount,0::bigint AS base,0 AS excluded
   FROM bounds w JOIN pharmacy_stock_balances bal ON bal."organizationId"=${org} AND bal."branchId"=w.id
   JOIN pharmacy_inventory_lots lot ON lot."organizationId"=bal."organizationId" AND lot."branchId"=bal."branchId" AND lot.id=bal."inventoryLotId"
@@ -61,16 +61,36 @@ export function stockActivityFacts(chart: ChartId) {
   JOIN pharmacy_medicines m ON m."organizationId"=b."organizationId" AND m.id=b."medicineId"
   CROSS JOIN (VALUES(30),(60),(90)) window_size(days)
   WHERE bal."disposition"='AVAILABLE' AND b.state='ACTIVE' AND bal."onHandUnits">0
-  AND b."expiresAt">CURRENT_TIMESTAMP AND b."expiresAt"<CURRENT_TIMESTAMP+days*interval '1 day'`;
-  if (chart === 'stockout')
-    return sql`SELECT s."medicineId" AS key,m."productName" AS label,s.id AS ref,s.explanation AS detail,
+  AND b."expiresAt" > date_trunc('milliseconds', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+  AND b."expiresAt" < date_trunc('milliseconds', CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + days * interval '1 day'`;
+  if (chart === 'stockout') {
+    // A zero-unit opening import still creates a received lot. Require an unreversed
+    // addition to available stock at this branch, even if it predates the report range.
+    const asOf = sql`date_trunc('milliseconds', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')`;
+    return sql`SELECT s."medicineId" AS key,m."productName" AS label,s.id AS ref,concat(s.explanation${branchSuffix}) AS detail,
   s."neededUnits"::bigint AS amount,0::bigint AS base,0 AS excluded
   FROM bounds b JOIN pharmacy_stock_signals s ON s."organizationId"=${org} AND s."branchId"=b.id
   JOIN pharmacy_medicines m ON m."organizationId"=s."organizationId" AND m.id=s."medicineId"
   WHERE s.kind='STOCKOUT' AND s.status IN ('OPEN','ACKNOWLEDGED','SNOOZED')
-   AND s."computedAt"+s."freshnessSeconds"*interval '1 second'>CURRENT_TIMESTAMP`;
+   AND s."computedAt"+s."freshnessSeconds"*interval '1 second' >= ${asOf}
+   AND EXISTS (
+     SELECT 1 FROM pharmacy_manufacturing_batches batch
+     JOIN pharmacy_inventory_lots lot ON lot."organizationId"=batch."organizationId"
+       AND lot."manufacturingBatchId"=batch.id
+     JOIN pharmacy_stock_movements mv ON mv."organizationId"=lot."organizationId"
+       AND mv."branchId"=lot."branchId" AND mv."inventoryLotId"=lot.id
+     WHERE batch."organizationId"=s."organizationId" AND batch."medicineId"=s."medicineId"
+       AND lot."branchId"=s."branchId" AND lot."receivedAt"<=${asOf} AND mv."occurredAt"<=${asOf}
+       AND mv.disposition='AVAILABLE' AND mv."quantityUnits">0 AND mv."reversesMovementId" IS NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM pharmacy_stock_movements rev
+         WHERE rev."organizationId"=mv."organizationId" AND rev."branchId"=mv."branchId"
+           AND rev."reversesMovementId"=mv.id AND rev."occurredAt"<=${asOf}
+       )
+   )`;
+  }
   return sql`SELECT l."medicineId" AS key,m."productName" AS label,l.id AS ref,
-  concat(s."businessDate",' · ',m."productName") AS detail,
+  concat(s."businessDate",' · ',m."productName"${branchSuffix}) AS detail,
   l."canonicalUnits"::bigint AS amount,0::bigint AS base,0 AS excluded
   FROM bounds b JOIN pharmacy_sales s ON s."organizationId"=${org} AND s."branchId"=b.id AND s.status='COMPLETED'
   AND s."businessDate">=b.first AND s."businessDate"<b.stop

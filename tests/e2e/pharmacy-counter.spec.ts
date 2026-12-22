@@ -779,10 +779,8 @@ test('bill 1 — barcode scan, strip unit, cash tender and a bilingual receipt',
   await expect(allocation).toContainText('Earliest expiry');
   await expect(allocation).not.toContainText('Batch override');
 
-  // POS-02: a scanned barcode resolves to exactly one presentation, and Enter on a barcode
-  // with a single match adds one of its first sale unit (scan-to-add, 699d5c1d; pinned by
-  // counter-console.test.tsx "adds a barcode on Enter only when the search returns that
-  // single medicine"). Nothing is added unless the scan matched exactly this medicine.
+  // Select a whole pack for this scan after selling the first two strips.
+  await page.getByLabel('Scan or search').press('F3');
   await scan(page, otc.barcode);
   await expect(page.getByText(`1 × ${otc.name} added.`)).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText('Bill open · 2 lines')).toBeVisible();
@@ -1208,7 +1206,7 @@ test('Khata ledger limit, owner override, statement and loyalty regression', asy
     await page.goto('/pharmacy/counter');
     await expect(page.getByRole('heading', { name: 'Counter', level: 1 })).toBeVisible();
     await openDrawer(page);
-    const makeBill = async () => {
+    const makeBill = async (linkAtPayment = false) => {
       const scan = page.getByLabel('Scan or search');
       await scan.focus();
       await scan.fill(PHARMACY_E2E.medicines.otc.brandName);
@@ -1221,6 +1219,7 @@ test('Khata ledger limit, owner override, statement and loyalty regression', asy
       await expect(page.getByRole('table', { name: 'Cart lines' })).toContainText(
         PHARMACY_E2E.medicines.otc.name
       );
+      if (linkAtPayment) return;
       await pressControl(page.getByRole('button', { name: /^Patient/ }));
       const patientSearch = page.getByLabel('Find patient');
       await patientSearch.focus();
@@ -1233,15 +1232,35 @@ test('Khata ledger limit, owner override, statement and loyalty regression', asy
       await pressControl(page.getByRole('button', { name: 'Link selected patient' }));
       await expect(page.getByText('Loyalty customer linked to this bill.')).toBeVisible();
     };
-    await makeBill();
-    await page.keyboard.press('Escape');
+    await makeBill(true);
     await page.keyboard.press('F9');
     await pressControl(
       page
         .getByRole('group', { name: 'Payment method', exact: true })
         .getByRole('button', { name: 'Khata', exact: true })
     );
-    await page.getByLabel('Family Khata account').selectOption(familyId);
+    const accountSearch = page.getByRole('combobox', { name: 'Family Khata account' });
+    await expect(accountSearch).toBeFocused();
+    // #2397: this walk-in already has an account. Select their masked identity first.
+    const sheet = page.getByRole('dialog', { name: /^Take payment/ });
+    await accountSearch.fill('4567');
+    const match = sheet.getByRole('option', { name: PHARMACY_E2E.patientName, exact: true });
+    await expect(match).toContainText('•••• 4567');
+    await expect(sheet.getByText(/No account found/)).toHaveCount(0);
+    const link = sheet.getByRole('button', { name: 'Link customer', exact: true });
+    await expect(link).toBeDisabled();
+    await accountSearch.press('ArrowDown');
+    await accountSearch.press('Enter');
+    await expect(sheet.getByRole('button', { name: 'Take payment', exact: true })).toBeDisabled();
+    await pressControl(link);
+    await expect(sheet.getByRole('option', { name: 'Counter test family' })).toContainText(
+      'Selected'
+    );
+    await expect(accountSearch).toBeFocused();
+    await accountSearch.fill('Counter test family');
+    await expect(page.getByRole('option', { name: /Counter test family/ }).first()).toBeVisible();
+    await accountSearch.press('ArrowDown');
+    await accountSearch.press('Enter');
     await page.getByLabel('Amount', { exact: true }).fill('1.00');
     await pressControl(page.getByRole('button', { name: 'Take payment' }));
     await expect(page.getByText('Payment recorded.', { exact: true })).toBeVisible();
@@ -1279,7 +1298,7 @@ test('Khata ledger limit, owner override, statement and loyalty regression', asy
         for (const reducedMotion of ['no-preference', 'reduce'] as const) {
           await page.emulateMedia({ reducedMotion });
           await page
-            .getByLabel('Family Khata account')
+            .getByRole('combobox', { name: 'Family Khata account' })
             .locator('..')
             .screenshot({
               path: testInfo.outputPath(`khata-${width}-${theme}-${reducedMotion}.png`),
@@ -1291,7 +1310,7 @@ test('Khata ledger limit, owner override, statement and loyalty regression', asy
     await override.focus();
     await override.press('Space');
     await page
-      .getByLabel('Family Khata account')
+      .getByRole('combobox', { name: 'Family Khata account' })
       .locator('..')
       .screenshot({ path: testInfo.outputPath('khata-owner-auth.png') });
     // The signed-in admin approves as themselves with a fresh password re-entry.
@@ -2793,6 +2812,289 @@ test('cashier — the seeded cashier sells from the counter and gets the receipt
   await expect(card).toBeVisible({ timeout: 15_000 });
   await pressControl(gotIt);
   await expect(dialog).toBeHidden();
+});
+
+test('DEV-1049 cashier sells a unit from sealed stock and takes exact cash', async ({ page }) => {
+  const { organizationId, branchId, stockLocationId } = PHARMACY_E2E;
+  const { Client } = await import('pg');
+  const db = new Client({ connectionString: resolvePharmacyE2eDatabaseUrl() });
+  const tag = randomUUID();
+  const name = 'Sealed tablets ' + tag.slice(0, 8);
+  await db.connect();
+  try {
+    // A private barcode-free item keeps this case independent of every other bill and rerun.
+    await db.query('BEGIN');
+    await db.query("SELECT set_config('app.current_organization_id', $1, true)", [organizationId]);
+    await db.query(
+      `INSERT INTO pharmacy_medicines
+      (id, "organizationId", "productName", "productFamily", otc, saleable, "updatedAt")
+      VALUES ($1, $2, $3, 'PHARMACEUTICAL', true, true, now())`,
+      [tag, organizationId, name]
+    );
+    await db.query(
+      `INSERT INTO pharmacy_presentations
+      (id, "organizationId", "medicineId", "dosageForm", presentation, "updatedAt")
+      VALUES ($1,$2,$1,'Tablet','Box of 10 tablets',now())`,
+      [tag, organizationId]
+    );
+    await db.query(
+      `INSERT INTO pharmacy_pack_levels
+      (id, "organizationId", "presentationId", "versionGroupId", version, level, "unitsPerParent", "effectiveFrom")
+      VALUES ($1,$2,$1,$1,1,'BOX',10,now())`,
+      [tag, organizationId]
+    );
+    await db.query('COMMIT');
+  } finally {
+    await db.end();
+  }
+  await openCounter(page);
+  const printedExpiry = new Date(Date.now() + 365 * 86_400_000).toISOString();
+  const batch = await trpcMutation<{ id: string }>(
+    page,
+    'pharmacyInventory.registerBatch',
+    {
+      medicineId: tag,
+      batchNumber: tag,
+      printedExpiry,
+      expiryPrecision: 'DAY',
+    },
+    ['printedExpiry']
+  );
+  await trpcMutation(
+    page,
+    'pharmacyInventory.receiveLot',
+    {
+      branchId,
+      manufacturingBatchId: batch.id,
+      packLevelId: tag,
+      stockLocationId,
+      unitsPerPack: 10,
+      supplierName: 'Synthetic distributor',
+      supplierInvoiceRef: tag,
+      unitCostMinor: 50,
+      printedMrpMinor: 1000,
+      printedExpiry,
+      expiryPrecision: 'DAY',
+      quantityUnits: 10,
+      idempotencyKey: tag,
+    },
+    ['printedExpiry']
+  );
+  await openDrawer(page);
+  await search(page, name);
+  await addFirstResult(page, name);
+  await expect(billLine(page, name).getByRole('radio', { name: 'Unit' })).toHaveAttribute(
+    'aria-checked',
+    'true'
+  );
+  await expect(page.getByText(/break a pack in Inventory/i)).toHaveCount(0);
+  await tenderCash(page, '1.00');
+  const receipt = page.getByRole('region', { name: /^Receipt \d+ · Counter / });
+  await expect(receipt).toContainText(name);
+  await expect(receipt).toContainText('1.00');
+});
+
+test('DEV-1041: a scanned box and typed tablet use their respective server prices', async ({
+  page,
+}) => {
+  await openCounter(page);
+  await openDrawer(page);
+  const { otc } = PHARMACY_E2E.medicines;
+  const searchField = page.getByLabel('Scan or search');
+  await searchField.press('F3');
+  await scan(page, otc.barcode);
+  await expect(billLine(page, otc.name)).toContainText('1 × pack');
+  await searchField.press('F5');
+  await search(page, otc.name);
+  await addFirstResult(page, otc.name);
+  const tablet = billLine(page, otc.name).filter({ hasText: '1 × tablet' });
+  await expect(tablet).toContainText('PKR 2.50 per tablet');
+  await expect(page.getByLabel('Bill total')).toContainText('252.50');
+  await expect(
+    page.getByLabel('Bill total').getByRole('button', { name: /Take payment/ })
+  ).toBeEnabled();
+});
+
+test('DEV-1040 keeps a verified cash field focused through expiry and checks the amount before dispatch', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await openCounter(page);
+  await openDrawer(page);
+  const { otc } = PHARMACY_E2E.medicines;
+  await search(page, otc.name);
+  await addFirstResult(page, otc.name);
+  await expect(billLine(page, otc.name)).toContainText('2.50');
+  await page.getByLabel('Scan or search').press('F9');
+  const sheet = page.getByRole('dialog', { name: /^Take payment/ });
+  const cash = sheet.getByLabel('Cash received');
+  await cash.fill('10.00');
+  await cash.focus();
+  const before = await cash.boundingBox();
+  expect(before).not.toBeNull();
+  const height = (await sheet.boundingBox())?.height;
+  // Count only reads started during cash entry, even if a setup response arrives late.
+  const cartReads: { request: Request; index: number }[] = [];
+  const observeCart = (request: Request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() !== 'GET' || !path.startsWith('/api/trpc/')) return;
+    const procedures = path.slice('/api/trpc/'.length).split(',');
+    procedures.forEach((procedure, index) => {
+      if (procedure === 'pharmacySales.counterCart') cartReads.push({ request, index });
+    });
+  };
+  page.on('request', observeCart);
+  const focusLeft = cash.evaluate(
+    (el) =>
+      new Promise<boolean>((resolve) => {
+        el.addEventListener('blur', () => resolve(true), { once: true });
+        // Cross the actual query freshness window with the cashier still entering cash.
+        setTimeout(() => resolve(false), 31000);
+      })
+  );
+  expect(await focusLeft).toBe(false);
+  await expect.poll(() => cartReads.length).toBe(1);
+  const read = cartReads[0]!;
+  const reply = await read.request.response();
+  expect(reply?.ok()).toBe(true);
+  const body = await reply!.json();
+  const entry = Array.isArray(body) ? body[read.index] : body;
+  expect(entry).toHaveProperty('result.data.json.totals.netMinor', 250);
+  await expect(cash).toBeFocused();
+  await expect(cash).toBeEnabled();
+  await expect(cash).toHaveValue('10.00');
+  expect(await cash.boundingBox()).toEqual(before);
+  expect((await sheet.boundingBox())?.height).toBe(height);
+  await expect(sheet.getByText('Unavailable', { exact: true })).toHaveCount(0);
+  page.off('request', observeCart);
+  expect(cartReads).toHaveLength(1);
+  let payments = 0;
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && /pharmacySales\.tender\b/.test(request.url())) payments++;
+  });
+  // Simulate an intervening server-side bill change on the uncached balance read.
+  await page.route(/\/api\/trpc\/[^?]*pharmacySales\.counterCart/, async (route) => {
+    const response = await route.fetch();
+    const result = await response.json();
+    const index = new URL(route.request().url()).pathname
+      .split('/')
+      .pop()!
+      .split(',')
+      .indexOf('pharmacySales.counterCart');
+    const cart = (Array.isArray(result) ? result[index] : result).result.data.json;
+    cart.totals.netMinor += 250;
+    cart.totals.grossMinor += 250;
+    cart.lines[0].lineTotalMinor += 250;
+    cart.lines[0].quantity += 1;
+    await route.fulfill({ response, json: result });
+  });
+  await pressControl(sheet.getByRole('button', { name: 'Take payment', exact: true }));
+  await expect(
+    sheet.getByText('This bill changed. New balance: Rs 5.00', { exact: true }).first()
+  ).toBeVisible();
+  expect(payments).toBe(0);
+});
+
+test('DEV-1042: unmatched searches leave the bill, totals and keyboard focus in place', async ({
+  page,
+}) => {
+  await openCounter(page);
+  await openDrawer(page);
+  const field = page.getByLabel('Scan or search');
+  const positions = () =>
+    page.evaluate(() =>
+      [
+        '#counter-search',
+        '[aria-label="Cart"]',
+        '#counter-bill-total',
+        '[aria-label="Phone payment"]',
+      ].map((selector) => {
+        const el = document.querySelector(selector);
+        if (!el) throw new Error('Missing ' + selector);
+        const rect = el.getBoundingClientRect();
+        return [rect.x, rect.y, rect.width, rect.height];
+      })
+    );
+  const writes: Request[] = [];
+  page.on('request', (req) => {
+    if (
+      req.method() === 'POST' &&
+      /pharmacySales\.(captureDemand|setDemandOutcome)/.test(req.url())
+    )
+      writes.push(req);
+  });
+  for (const width of [1366, 375]) {
+    await page.setViewportSize({ width, height: width === 375 ? 812 : 768 });
+    await field.focus();
+    const word = 'syntheticmissing' + width;
+    await field.fill(word);
+    await expect(page.getByText(`Nothing in this catalog matches “${word}”.`)).toBeVisible();
+    const prompt = page.getByRole('region', { name: 'What happened to the short line' });
+    await expect(prompt).toHaveCount(0);
+    expect(writes).toHaveLength(0);
+    const original = await positions();
+    await field.press('Enter');
+    await expect(prompt).toContainText(
+      `Nothing matches '${word}'. Was the customer asking for it?`
+    );
+    await expect(field).toBeFocused();
+    expect(await positions()).toEqual(original);
+    await expect(prompt.getByRole('button', { name: 'Unknown' })).toHaveAttribute(
+      'aria-keyshortcuts',
+      'Alt+5'
+    );
+    await field.press('Escape');
+    await expect(prompt).toHaveCount(0);
+    await expect(field).toBeFocused();
+    await field.press('Enter');
+    await expect(page.getByText(`Nothing in this catalog matches “${word}”.`)).toBeAttached();
+    await expect(prompt).toHaveCount(0);
+  }
+  expect(writes).toHaveLength(0);
+});
+
+for (const [method, detail] of [
+  ['Card', 'No slip details'],
+  ['Bank transfer', 'No transfer details'],
+] as const) {
+  test(`DEV-1045 records a synthetic ${method} with empty references`, async ({ page }) => {
+    await openCounter(page);
+    await openDrawer(page);
+    await search(page, PHARMACY_E2E.medicines.otc.name);
+    await addFirstResult(page, PHARMACY_E2E.medicines.otc.name);
+    await expect(billLine(page, PHARMACY_E2E.medicines.otc.name)).toBeVisible();
+    await page.getByLabel('Scan or search').press('F9');
+    const sheet = page.getByRole('dialog', { name: /^Take payment/ });
+    await pressControl(sheet.getByRole('button', { name: method, exact: true }));
+    await pressControl(sheet.getByRole('button', { name: 'Take payment', exact: true }));
+    const receipt = page.getByRole('region', { name: /^Receipt \d+ · Counter / });
+    await expect(receipt).toContainText(detail);
+    await expect(receipt).toContainText('2.50');
+  });
+}
+
+test('DEV-1046 returns keyboard focus to a prefilled Khata sign-up on an unmatched term', async ({
+  page,
+}) => {
+  await openCounter(page);
+  await openDrawer(page);
+  await scan(page, PHARMACY_E2E.medicines.otc.barcode);
+  await expect(billLine(page, PHARMACY_E2E.medicines.otc.name)).toBeVisible();
+  await page.getByLabel('Scan or search').press('F9');
+  const sheet = page.getByRole('dialog', { name: /^Take payment/ });
+  await pressControl(sheet.getByRole('button', { name: 'Khata', exact: true }));
+  const box = sheet.getByRole('combobox', { name: 'Family Khata account' });
+  await expect(box).toBeFocused();
+  for (const [query, label] of [
+    ['Synthetic Family', 'Customer name'],
+    ['03987654321', 'Phone'],
+  ]) {
+    await box.fill(query);
+    await expect(sheet.getByText(`No account found for '${query}'.`)).toBeVisible();
+    await pressControl(sheet.getByRole('button', { name: 'Sign this customer up' }));
+    await expect(sheet.getByLabel(label, { exact: true })).toHaveValue(query);
+    await box.focus();
+  }
 });
 
 test('day close — open sell count lock and print Z-report', async ({ page, context }) => {

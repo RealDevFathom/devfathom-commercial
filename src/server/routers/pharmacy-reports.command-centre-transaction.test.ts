@@ -41,7 +41,10 @@ function caller(role = 'ADMIN') {
     db: withReach(
       {
         $transaction: mocks.transaction,
-        user: { findFirst: vi.fn().mockResolvedValue(null) },
+        user: {
+          findUnique: vi.fn().mockResolvedValue({ organizationRole: null }),
+          findFirst: vi.fn().mockResolvedValue(null),
+        },
         pharmacyBranchAssignment: {
           findMany: vi.fn().mockResolvedValue([{ branchId: 'branch_1' }]),
         },

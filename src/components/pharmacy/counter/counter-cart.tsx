@@ -19,6 +19,7 @@ import {
   isNearExpiry,
   NEAR_EXPIRY_WINDOW_DAYS,
 } from '@/lib/pharmacy/near-expiry-alerts';
+import { isNoExpiryDate } from '@/lib/pharmacy/product-class';
 import { batchPhrase } from '@/lib/pharmacy/unrecorded-batch';
 
 export type CounterCartPanelProps = {
@@ -54,6 +55,8 @@ export type CounterLineControls = {
   disabled: boolean;
   /** The sale units this line's medicine can be sold in, when the counter knows them. */
   unitOptions: (line: CounterCartLine) => readonly SaleUnitOption[];
+  /** A sticker's payable options cannot establish the smallest size sold by the branch. */
+  hasPartialUnits?: (line: CounterCartLine) => boolean;
   onChange: (line: CounterCartLine, next: CounterLineChange) => void;
   onRemove: (line: CounterCartLine) => void;
 };
@@ -61,8 +64,8 @@ export type CounterLineControls = {
 /**
  * DEV-977B: what the counter may change on a line. The server decides; this only keeps controls
  * off a line the server would refuse. A line with dispensing records (controlled, prescription,
- * emergency supply) or prepaid pricing stays as recorded. A line whose discount or batch was
- * approved for its quantity can be removed, not changed.
+ * emergency supply), a sold serial or prepaid pricing stays as recorded. A failed pack check,
+ * unverified batch selection or approval tied to the quantity permits only removal.
  */
 export function counterLineEditing(
   line: CounterCartLine
@@ -71,9 +74,11 @@ export function counterLineEditing(
     line.controlled ||
     line.prescriptionLineId ||
     line.emergencySupply ||
+    line.hasSoldPackSerial ||
     (line.tierDiscountMinor ?? 0) > 0
   )
     return 'locked';
+  if (line.packCheckBlocked || line.batchSelectionUnverified) return 'remove-only';
   const ownDiscount = line.discountMinor - (line.billDiscountMinor ?? 0) > 0 && !line.promotionName;
   if (ownDiscount || line.allocations.some((allocation) => allocation.overridden))
     return 'approved';
@@ -104,6 +109,20 @@ function CounterLineRemove({
 }
 
 const UNIT_WORD: Record<SaleUnitKind, string> = { PACK: 'Pack', STRIP: 'Strip', UNIT: 'Unit' };
+
+function smallestSizeNote(line: CounterCartLine, controls?: CounterLineControls) {
+  if (line.saleUnit === 'PACK' && line.canonicalUnitsPerSaleUnit === 1)
+    return 'One pack contains one unit.';
+  if (line.saleUnit === 'PACK' && line.wholePackOnly)
+    return 'Not sold loose. The smallest sellable size is one pack.';
+  if (!controls || controls.hasPartialUnits?.(line)) return null;
+  const options = controls.unitOptions(line);
+  if (!options.length || options.some((option) => option.kind === 'UNIT')) return null;
+  const smallest = options.reduce((smallest, option) =>
+    option.canonicalUnitsPerSaleUnit < smallest.canonicalUnitsPerSaleUnit ? option : smallest
+  );
+  return `Not sold loose. The smallest sellable size is one ${smallest.kind.toLowerCase()}.`;
+}
 
 function CounterLineUnitPicker({
   line,
@@ -396,6 +415,12 @@ export function CounterCartPanel({
           </tr>
         </thead>
         {cart.lines.map((line, index) => {
+          // The cart supplies UTC ISO strings. Compare known dates within this line only.
+          let earliest: string | null = null;
+          for (const { expiresAt } of line.allocations) {
+            if (!expiresAt || isNoExpiryDate(expiresAt)) continue;
+            if (earliest === null || expiresAt < earliest) earliest = expiresAt;
+          }
           const editing = editableLines ? counterLineEditing(line) : 'locked';
           const editQuantity = editableLines && editing === 'full';
           const saleUnit =
@@ -440,6 +465,9 @@ export function CounterCartPanel({
                   <p className="mt-0.5 text-[13px] text-text-body">
                     {line.presentation} · {currency} {price}
                     {line.discountMinor > 0 ? ` · less ${formatMinor(line.discountMinor)}` : ''}
+                  </p>
+                  <p className="text-xs text-text-muted empty:hidden">
+                    {smallestSizeNote(line, lineControls)}
                   </p>
                   <div className="mt-1.5 flex flex-wrap gap-1.5 empty:hidden">
                     {line.controlled ? (
@@ -531,9 +559,11 @@ export function CounterCartPanel({
                             {allocation.canonicalUnits}{' '}
                             {allocation.canonicalUnits === 1 ? 'unit' : 'units'}
                           </span>
-                          {allocation.overridden ? (
+                          {line.batchSelectionUnverified ? null : allocation.overridden ? (
                             <StatusPill status="override" tone="warning" label="Batch override" />
-                          ) : allocation.overridden === false ? (
+                          ) : allocation.overridden === false &&
+                            earliest !== null &&
+                            allocation.expiresAt === earliest ? (
                             <StatusPill status="fefo" tone="neutral" label="Earliest expiry" />
                           ) : null}
                           <NearExpiryPill

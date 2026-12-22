@@ -530,6 +530,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     actions: ['pharmacy:manage'],
     allows: [
       {
+        id: 'payment-photo-manage',
+        text: 'View and manage card and bank transfer photos at assigned branches until day close, then view them only.',
+        sites: { 'src/lib/pharmacy/payment-photo.ts': 1 },
+      },
+      {
         id: 'read-branch-licence-evidence',
         text: 'Read the licence evidence file for a branch they are assigned to',
         sites: { 'src/lib/uploads/registry.ts': 1 },
@@ -967,6 +972,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
     actions: ['finance:read'],
     allows: [
       {
+        id: 'payment-photo-finance',
+        text: 'View and manage card and bank transfer photos at assigned branches until day close, then view them only.',
+        sites: { 'src/lib/pharmacy/payment-photo.ts': 1 },
+      },
+      {
         id: 'view-accounts',
         text: 'Open licensed Pharmacy Finance and read supplier invoices, payments, reversals, journals and bank statements at your admitted branches. See stock value in Inventory with stock access. Financial statements and journal evidence also require report access.',
         sites: {
@@ -1074,6 +1084,11 @@ const DEFINITIONS: readonly PharmacySubRoleDefinition[] = [
           'src/server/routers/pharmacy-inventory.ts': 1,
           'src/lib/pharmacy/finance-access.ts': 1,
         },
+      },
+      {
+        id: 'view-demand-estimates',
+        text: 'See estimated value and margin in demand reports for branches they already have permission to manage',
+        sites: { 'src/server/routers/pharmacy-sales.ts': 1 },
       },
       {
         id: 'view-customer-khata-accounts',

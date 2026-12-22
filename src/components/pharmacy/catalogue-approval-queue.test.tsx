@@ -1,6 +1,11 @@
 import { selectFieldControl } from '@/lib/testing/select-field';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+type DecisionSuccess = (
+  result?: { id: string; status: string; staleEdits: number },
+  input?: unknown,
+  operation?: string
+) => Promise<void>;
 const m = vi.hoisted(() => ({
   queue: {
     data: [] as unknown[],
@@ -9,7 +14,7 @@ const m = vi.hoisted(() => ({
     error: null as null | { message: string },
   },
   search: {
-    data: [{ id: 'medicine', productName: 'Fixture lotion' }],
+    data: [] as { id: string; productName: string; wholePackOnly: boolean; updatedAt: Date }[],
     isFetching: false,
     error: null,
   },
@@ -31,10 +36,16 @@ const m = vi.hoisted(() => ({
   selfApprovalOptions: undefined as undefined | { enabled?: boolean },
   approvalMode: { data: { required: false } as undefined | { required: boolean } },
   invalidateSelfApproval: vi.fn(),
-  decide: { mutate: vi.fn(), isPending: false, error: null as null | { message: string } },
+  decide: {
+    mutate: vi.fn(),
+    isPending: false,
+    variables: { editId: 'edit' },
+    error: null as null | { message: string },
+  },
   propose: { mutate: vi.fn(), isPending: false, error: null, isSuccess: false },
-  onSuccess: undefined as
-    undefined | ((result?: { id: string; status: string; staleEdits: number }) => Promise<void>),
+  onProposed: undefined as undefined | (() => Promise<void>),
+  invalidateSearch: vi.fn(),
+  onSuccess: undefined as undefined | DecisionSuccess,
   onError: undefined as undefined | (() => void),
   invalidate: vi.fn(),
 }));
@@ -43,6 +54,7 @@ vi.mock('@/lib/trpc', () => ({
     approvalAuthenticator: { mode: { useQuery: () => m.approvalMode } },
     useUtils: () => ({
       pharmacyMedicine: {
+        search: { invalidate: m.invalidateSearch },
         catalogueEdits: { invalidate: m.invalidate },
         catalogueSelfApproval: { invalidate: m.invalidateSelfApproval },
       },
@@ -63,16 +75,18 @@ vi.mock('@/lib/trpc', () => ({
       },
       search: { useQuery: () => m.search },
       decideCatalogueEdit: {
-        useMutation: (options: {
-          onSuccess: (result?: { id: string; status: string; staleEdits: number }) => Promise<void>;
-          onError: () => void;
-        }) => {
+        useMutation: (options: { onSuccess: DecisionSuccess; onError: () => void }) => {
           m.onSuccess = options.onSuccess;
           m.onError = options.onError;
           return m.decide;
         },
       },
-      proposeCatalogueEdit: { useMutation: () => m.propose },
+      proposeCatalogueEdit: {
+        useMutation: (options: { onSuccess: () => Promise<void> }) => {
+          m.onProposed = options.onSuccess;
+          return m.propose;
+        },
+      },
     },
   },
 }));
@@ -85,6 +99,12 @@ beforeEach(() => {
   m.approvalMode.data = { required: false };
   m.queue.isPending = false;
   m.queue.error = null;
+  m.search.data = [
+    { id: 'medicine', productName: 'Fixture lotion', wholePackOnly: false, updatedAt: new Date(0) },
+    { id: 'second', productName: 'Fixture tablets', wholePackOnly: true, updatedAt: new Date(0) },
+  ];
+  m.search.isFetching = false;
+  m.propose.isPending = false;
   m.queueOptions = undefined;
   m.access.isPending = false;
   m.access.isFetching = false;
@@ -98,6 +118,7 @@ beforeEach(() => {
   m.queue.data = [
     {
       id: 'edit',
+      medicineId: 'medicine',
       operation: 'UPDATE_MEDICINE',
       medicine: { productName: 'Fixture lotion' },
       editor: { name: 'Editor' },
@@ -444,6 +465,127 @@ describe('DEV-766 catalog approval queue', () => {
     expect(screen.queryByRole('button', { name: 'Submit edit for review' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(m.queue.refetch).toHaveBeenCalledOnce();
+  });
+});
+
+describe('Counter pack rule proposals', () => {
+  const submit = () => screen.getByRole('button', { name: 'Submit edit for review' });
+  const picker = (name: string) => selectFieldControl(screen.getByRole('combobox', { name }));
+  const chooseItem = (value: string) =>
+    fireEvent.change(picker('Catalog item'), { target: { value } });
+  const chooseRule = (value: string) =>
+    fireEvent.change(picker('Proposed counter pack rule'), { target: { value } });
+
+  it.each([
+    {
+      medicineId: 'medicine',
+      current: 'Allow loose units when eligible',
+      proposed: 'Whole packs only',
+      wholePackOnly: true,
+    },
+    {
+      medicineId: 'second',
+      current: 'Whole packs only',
+      proposed: 'Allow loose units when eligible',
+      wholePackOnly: false,
+    },
+  ])(
+    'requires an explicit change to $proposed and sends only that rule for review',
+    async ({ medicineId, current, proposed, wholePackOnly }) => {
+      const view = render(<CatalogueApprovalQueue />);
+      chooseItem(medicineId);
+      expect(screen.getByText(`Current counter pack rule: ${current}`)).toBeVisible();
+      expect(picker('Proposed counter pack rule')).toHaveValue('');
+      expect(submit()).toBeDisabled();
+      chooseRule(String(wholePackOnly));
+      fireEvent.click(submit());
+      expect(m.propose.mutate).toHaveBeenCalledExactlyOnceWith({
+        medicineId,
+        changes: { wholePackOnly },
+      });
+      expect(m.decide.mutate).not.toHaveBeenCalled();
+      await act(async () => {
+        await m.onProposed?.();
+      });
+      expect(picker('Catalog item')).toHaveValue('');
+      expect(submit()).toBeDisabled();
+      m.queue.data = [
+        {
+          id: 'rule',
+          operation: 'UPDATE_MEDICINE',
+          medicineId,
+          medicine: { productName: 'Fixture item' },
+          editor: { name: 'Editor' },
+          changes: { wholePackOnly },
+          targets: [],
+        },
+      ];
+      view.rerender(<CatalogueApprovalQueue />);
+      expect(screen.getByText('Counter pack rule')).toBeVisible();
+      expect(screen.getByText(proposed)).toBeVisible();
+      chooseItem(medicineId);
+      expect(picker('Proposed counter pack rule')).toHaveValue('');
+      expect(picker('Proposed counter pack rule')).toBeDisabled();
+      expect(screen.getByText(/pack rule change is already awaiting review/)).toBeVisible();
+    }
+  );
+
+  it('clears both draft fields when the editor changes the item or the search', () => {
+    render(<CatalogueApprovalQueue />);
+    chooseItem('medicine');
+    chooseRule('true');
+    fireEvent.change(screen.getByLabelText('Proposed product name'), {
+      target: { value: 'Different name' },
+    });
+    chooseItem('second');
+    expect(screen.getByLabelText('Proposed product name')).toHaveValue('');
+    expect(picker('Proposed counter pack rule')).toHaveValue('');
+    expect(submit()).toBeDisabled();
+    chooseRule('false');
+    fireEvent.change(screen.getByLabelText('Find catalog item to edit'), {
+      target: { value: 'Fixture' },
+    });
+    chooseItem('second');
+    expect(picker('Proposed counter pack rule')).toHaveValue('');
+    expect(submit()).toBeDisabled();
+    expect(m.propose.mutate).not.toHaveBeenCalled();
+  });
+
+  it('blocks pending and stale form submissions and refreshes approved items', async () => {
+    const view = render(<CatalogueApprovalQueue />);
+    chooseItem('medicine');
+    chooseRule('true');
+    const button = submit();
+    const form = button.closest('form')!;
+    const blocked = () => {
+      view.rerender(<CatalogueApprovalQueue />);
+      expect(button).toBeDisabled();
+      fireEvent.submit(form);
+      expect(m.propose.mutate).not.toHaveBeenCalled();
+    };
+    m.propose.isPending = true;
+    blocked();
+    m.propose.isPending = false;
+    m.search.isFetching = true;
+    blocked();
+    m.search.isFetching = false;
+    m.decide.isPending = true;
+    blocked();
+    m.decide.isPending = false;
+    await act(async () => {
+      await m.onSuccess?.(
+        { id: 'edit', status: 'APPROVED', staleEdits: 0 },
+        undefined,
+        'UPDATE_MEDICINE'
+      );
+    });
+    expect(m.invalidateSearch).toHaveBeenCalledOnce();
+    m.search.data = m.search.data.map((item) => ({ ...item, updatedAt: new Date(1) }));
+    blocked();
+    expect(screen.getByRole('alert')).toHaveTextContent('Choose the item again');
+    chooseItem('medicine');
+    expect(picker('Proposed counter pack rule')).toHaveValue('');
+    expect(submit()).toBeDisabled();
   });
 });
 

@@ -224,7 +224,9 @@ describe('InvoiceCaptureReader', () => {
 
   it('sends the supplier already chosen on the form', async () => {
     const values = harness();
-    fireEvent.change(screen.getByRole('combobox', { name: 'Supplier' }), { target: { value: 'sup-a' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Supplier' }), {
+      target: { value: 'sup-a' },
+    });
     expect(values().get('supplierId')).toBe('sup-a');
     await upload();
     await waitFor(() =>

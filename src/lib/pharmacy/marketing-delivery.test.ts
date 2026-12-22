@@ -78,6 +78,7 @@ beforeEach(() => {
   policyRow = null;
   captures = [{ id: 'capture-a', customerId: 'customer-a', campaignId: 'campaign-a' }];
   db = {
+    auditLog: { create: vi.fn().mockResolvedValue({}) },
     $queryRaw: vi.fn().mockResolvedValue([{ id: 'p', patientId: 'p' }]),
     pharmacyMarketingSendPolicy: { findUnique: async () => policyRow },
     pharmacyWhatsAppAccountEvent: {
@@ -246,6 +247,35 @@ it('leaves a committed reservation after persistence failure; retry cannot resen
   ).toMatchObject({ unknown: 1 });
   expect(events).toHaveLength(0);
 });
+it('does not publish a delivery without its audit or repeat an unresolved reservation', async () => {
+  vi.mocked(db.auditLog.create).mockRejectedValueOnce(new Error('audit unavailable'));
+  await expect(dispatchSandboxCampaign(transaction, input, now)).rejects.toThrow(
+    'audit unavailable'
+  );
+  expect(attempts).toHaveLength(1);
+  expect(events).toEqual([]);
+  const replay = await dispatchSandboxCampaign(
+    transaction,
+    { ...input, requestKey: 'retry-after-audit-failure', retry: true },
+    now
+  );
+  expect(replay).toMatchObject({ unknown: 1, delivered: 0 });
+  expect(db.auditLog.create).toHaveBeenCalledTimes(1);
+});
+
+it.each(['TIMEOUT', 'FAULT'] as const)(
+  'audits %s as unknown without recording a rejection',
+  async (outcome) => {
+    await dispatchSandboxCampaign(transaction, { ...input, outcome }, now);
+    expect(db.auditLog.create).toHaveBeenCalledExactlyOnceWith({
+      data: expect.objectContaining({
+        targetId: attempts[0].id,
+        result: { state: 'UNKNOWN' },
+      }),
+    });
+  }
+);
+
 it('persists STOP suppression without calling the adapter', async () => {
   optedOut = true;
   const result = await dispatchSandboxCampaign(transaction, input, now);

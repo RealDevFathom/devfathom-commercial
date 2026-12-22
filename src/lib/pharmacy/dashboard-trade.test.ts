@@ -80,6 +80,42 @@ describe('dashboard combined trade', () => {
     expect(result.points).toHaveLength(14);
     expect(result.rows[0]).toMatchObject({ salesMinor: 11000, refundsMinor: 1050 });
   });
+  it('keeps imported sales and native margin independent of the Finance assignment scope', async () => {
+    vi.mocked(readImportedTrade).mockResolvedValue({
+      version: 1,
+      organizationId: 'synthetic-org',
+      branchId: 'synthetic-main',
+      lastImportedDay: '2026-11-30',
+      days: [
+        { date: '2026-11-29', salesMinor: 4000, refundsMinor: 300 },
+        { date: '2026-11-30', salesMinor: 6000, refundsMinor: 700 },
+      ],
+    });
+    const input = { view: 'all-time' as const };
+    const full = await readDashboardTrade(db, 'synthetic-org', branches, input);
+    const limited = await readDashboardTrade(db, 'synthetic-org', branches, input, [
+      'synthetic-east',
+    ]);
+    expect(limited.total).toMatchObject({
+      salesMinor: full.total.salesMinor,
+      marginMinor: full.total.marginMinor,
+      refundsMinor: 150,
+      cashVarianceMinor: 0,
+    });
+    expect(limited.sources?.imported?.salesMinor).toBe(10000);
+    expect(limited.sources?.devFathom?.salesMinor).toBe(4000);
+    expect(JSON.stringify([limited.sources, limited.points, limited.rows])).not.toMatch(
+      /refundsMinor|cashVarianceMinor|closedBranches|shortBranches|overBranches/
+    );
+    expect(full.sources?.imported?.refundsMinor).toBe(1000);
+    const revoked = await readDashboardTrade(db, 'synthetic-org', branches, input, []);
+    expect(revoked.total).toMatchObject({
+      salesMinor: 14000,
+      cashVarianceMinor: null,
+      refundsMinor: null,
+    });
+  });
+
   it('sums a short and a balanced close while the third branch is open', async () => {
     vi.mocked(readTradeWindows)
       .mockResolvedValueOnce([

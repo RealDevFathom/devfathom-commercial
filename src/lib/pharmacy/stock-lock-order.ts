@@ -167,7 +167,7 @@ function rowLock(mode: RowLockMode) {
  * which is exactly the inversion this module exists to remove.
  */
 export async function lockStockRowsFrom(
-  db: ScopedDb,
+  db: Pick<ScopedDb, '$queryRaw'>,
   organizationId: string,
   source: Prisma.Sql,
   locks: StockRowLocks = EVERY_CLASS

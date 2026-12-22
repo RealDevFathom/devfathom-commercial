@@ -56,6 +56,14 @@ export const REST_REFUSES_SUPPORT: Readonly<Record<string, { why: string; via?: 
   'restaurant/devices/browser-enroll': {
     why: 'Device enrolment. Refused with the shared message and audited.',
   },
+  'pharmacy/payment-photo': {
+    why: 'Payment evidence is private to authorized branch staff.',
+    via: 'src/lib/pharmacy/payment-photo.ts',
+  },
+  'pharmacy/payment-photo/upload': {
+    why: 'Support cannot add, replace or remove payment evidence.',
+    via: 'src/lib/pharmacy/payment-photo.ts',
+  },
   'pharmacy/data-export': { why: 'The whole-business export is the owner’s own.' },
   'cameras/playback': {
     why: 'Support sessions cannot see playback branches or request a recording.',

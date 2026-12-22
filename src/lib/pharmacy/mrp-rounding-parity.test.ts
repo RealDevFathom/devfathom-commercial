@@ -6,6 +6,7 @@
  * (posting) lets the cashier confirm one price and charge another.
  */
 import { describe, expect, it, vi } from 'vitest';
+import { counterSearchBalances } from '@/lib/test-support/counter-search-balances';
 
 import { searchCounterCatalog } from './counter';
 import { mrpRoundingIncrementForLot } from './medicine';
@@ -114,18 +115,16 @@ function counterDb() {
       ]),
     },
     medicinePackMrp: mrpTable(),
-    // DEV-957 phase 2: no units are set aside for an offline counter in these cases.
-    pharmacyDeviceLotQuota: { findMany: vi.fn(async () => []) },
-    pharmacyStockBalance: {
-      findMany: vi.fn(async () => [
-        {
-          inventoryLotId: 'lot-a',
-          stockLocationId: 'shelf-a',
-          disposition: 'AVAILABLE',
-          onHandUnits: 30,
-        },
-      ]),
-    },
+    ...counterSearchBalances(scope, [
+      {
+        ...scope,
+        inventoryLotId: lot.id,
+        stockLocationId: 'shelf-a',
+        disposition: 'AVAILABLE',
+        onHandUnits: 30,
+        sealedPacks: 2,
+      },
+    ]),
     pharmacyStockLocation: {
       findMany: vi.fn(async () => [{ id: 'shelf-a', kind: 'SHELF', code: 'A1', name: 'Shelf A' }]),
     },
