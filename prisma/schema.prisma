@@ -17361,6 +17361,7 @@ model HotelRoom {
   statusEvents      HotelRoomStatusEvent[]
   blocks            HotelRoomBlock[]
   housekeepingTasks HotelHousekeepingTask[]
+  serviceOrders     HotelServiceOrder[]
 
   @@unique([organizationId, branchId, id], map: "hotel_rooms_scope_key")
   @@unique([organizationId, branchId, number], map: "hotel_rooms_org_branch_number_key")
@@ -17493,9 +17494,11 @@ model HotelMealPlan {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  property HotelProperty @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Cascade, map: "hotel_meal_plans_property_fkey")
+  property  HotelProperty   @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Cascade, map: "hotel_meal_plans_property_fkey")
+  ratePlans HotelRatePlan[]
 
   @@unique([organizationId, id], map: "hotel_meal_plans_org_id_key")
+  @@unique([organizationId, branchId, id], map: "hotel_meal_plan_property_key")
   @@unique([organizationId, branchId, code], map: "hotel_meal_plans_org_branch_code_key")
   @@index([organizationId, branchId, active], map: "hotel_meal_plans_org_branch_active_idx")
   @@map("hotel_meal_plans")
@@ -18434,6 +18437,7 @@ model HotelRatePlan {
 
   property  HotelProperty              @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Restrict, onUpdate: Cascade, map: "hotel_rate_plans_property_fkey")
   roomType  HotelRoomType              @relation(fields: [organizationId, branchId, roomTypeId], references: [organizationId, branchId, id], onDelete: Restrict, onUpdate: Cascade, map: "hotel_rate_plans_room_type_fkey")
+  mealPlan  HotelMealPlan?             @relation(fields: [organizationId, branchId, mealPlanId], references: [organizationId, branchId, id], onDelete: Restrict, onUpdate: NoAction)
   prices    HotelRatePlanPrice[]
   stayUnits HotelReservationStayUnit[]
 
@@ -18713,6 +18717,7 @@ model HotelServiceOrder {
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
   property       HotelProperty @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Restrict)
+  room           HotelRoom?    @relation(fields: [organizationId, branchId, roomId], references: [organizationId, branchId, id], onDelete: Restrict, onUpdate: NoAction)
 
   @@index([organizationId, branchId, status], map: "hotel_service_orders_queue_idx")
   @@map("hotel_service_orders")
