@@ -61,6 +61,30 @@ const customerLock = () => ({
 });
 
 describe('CRM-L01 pharmacy loyalty', () => {
+  it('#2397 refuses a stale Khata link under the bill lock without replacing the customer', async () => {
+    const db = {
+      ...earningFixture(),
+      pharmacySale: {
+        findFirst: vi.fn().mockResolvedValue({ id: 'sale-a', customerId: 'other', tenders: [] }),
+        update: vi.fn(),
+      },
+      pharmacyCustomer: { upsert: vi.fn() },
+    };
+    await expect(
+      linkCustomerToSale(db as never, scope, {
+        saleId: 'sale-a',
+        patientId: 'patient-a',
+        displayName: 'Ayesha',
+        onlyIfUnlinked: true,
+      })
+    ).rejects.toEqual(new PharmacyLoyaltyError('SALE_ALREADY_LINKED'));
+    expect(db.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      db.pharmacySale.findFirst.mock.invocationCallOrder[0]!
+    );
+    expect(db.pharmacyCustomer.upsert).not.toHaveBeenCalled();
+    expect(db.pharmacySale.update).not.toHaveBeenCalled();
+  });
+
   it('links a retail customer only with current purpose-specific LOYALTY consent', async () => {
     const update = vi.fn();
     const db = {

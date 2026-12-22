@@ -181,6 +181,12 @@ vi.mock('@/server/routers/_app', async () => {
         importBoard: t.procedure.input((value: unknown) => value).mutation(({ input }) => input),
       }),
       read: t.procedure.query(() => ({ read: true })),
+      pharmacySales: t.router({
+        counterSearch: t.procedure.query(() => []),
+      }),
+      pharmacyInventory: t.router({
+        shelfLabels: t.procedure.query(() => []),
+      }),
       pharmacyOffline: t.router({
         refusedReceipts: t.procedure.query(() => []),
       }),
@@ -505,11 +511,17 @@ describe('the server-side record of a failure', () => {
 });
 
 describe('branch read serialization and preview snapshot', () => {
+  const catalog = 'pharmacySales.counterSearch';
+  const labels = 'pharmacyInventory.shelfLabels';
   const history = 'pharmacyOffline.refusedReceipts';
   const preview = 'pharmacyReports.winBackPreview';
   const previewResult = { result: { data: { json: { preview: true } } } };
 
   it.each([
+    [`${catalog},read`, undefined],
+    [`${catalog},${catalog}`, undefined],
+    ['read%2CpharmacyInventory%2EshelfLabels', undefined],
+    [`${labels},${preview}`, 'RepeatableRead'],
     [`${history},${history}`, undefined],
     [`read,${history}`, undefined],
     [`${history},${preview}`, 'RepeatableRead'],
@@ -569,6 +581,8 @@ describe('branch read serialization and preview snapshot', () => {
   });
 
   it.each([
+    [catalog, 200],
+    [`${labels}?batch=1`, 200],
     [history, 200],
     [`read,${history}`, 404],
     ['pharmacyReports.winBackPreviewHistory', 200],

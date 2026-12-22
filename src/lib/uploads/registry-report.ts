@@ -54,6 +54,7 @@ const TOMBSTONED = Prisma.sql`
                  SELECT 1 FROM pharmacy_branch_regulatory_profiles r
                   WHERE r."branchId"=b."ownerId"
                     AND CASE b."ownerType" WHEN 'PHARMACY_LICENCE_EVIDENCE' THEN r."licenceEvidenceFileRef" ELSE r."qualifiedPersonCoverageRosterRef" END='/api/files/' || u.name))
+           OR (b."ownerType" = 'PHARMACY_PAYMENT_PHOTO' AND u."activePaymentTenderId" = b."ownerId")
            OR (b."ownerType" = 'CONTRACT'
                 AND EXISTS (SELECT 1 FROM "contracts" r WHERE r."id" = b."ownerId"))
      )

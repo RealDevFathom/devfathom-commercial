@@ -27,7 +27,6 @@ const BLOCKED_LABEL: Record<string, string> = {
   IN_TRANSIT: 'it is in transit',
   RETURNED_TO_SUPPLIER: 'it is held for return to the supplier',
   UNRECEIVED: 'it has not been received',
-  EMPTY: 'none of it is on hand',
 };
 
 export function counterLabelScanDecision(
@@ -36,9 +35,15 @@ export function counterLabelScanDecision(
   const lot = row.labelLot;
   if (!lot) return { kind: 'NONE' };
   if (lot.blockedBy !== null || lot.sellableUnits <= 0) {
+    // A reservation can leave no units to sell while the sticker is still correct.
+    const reason = lot.blockedBy ?? 'EMPTY';
+    const warning = `${batchPhrase(lot.batchNumber)} on this shelf label cannot be sold`;
     return {
       kind: 'BLOCKED',
-      message: `${batchPhrase(lot.batchNumber)} on this shelf label cannot be sold: ${BLOCKED_LABEL[lot.blockedBy ?? 'EMPTY'] ?? 'it is not sellable'}. Remove the sticker and check the shelf.`,
+      message:
+        reason === 'EMPTY'
+          ? `${warning}. Check available stock and reservations for this lot.`
+          : `${warning}: ${BLOCKED_LABEL[reason] ?? 'it is not sellable'}. Remove the sticker and check the shelf.`,
     };
   }
   if (lot.inventoryLotId === row.recommendedLotId) return { kind: 'FEFO' };

@@ -295,6 +295,14 @@ it('lets only the exact supplier document upload route use the bounded multipart
   expect(matches('/api/pharmacy/supplier-documents/upload-other')).toBe(true);
 });
 
+it('streams only the payment photo upload through the bounded multipart reader', () => {
+  const matches = (url: string) => unstable_doesMiddlewareMatch({ config, nextConfig: {}, url });
+  expect(matches('/api/pharmacy/payment-photo/upload?tender=t1')).toBe(false);
+  expect(matches('/api/pharmacy/payment-photo')).toBe(true);
+  expect(matches('/api/pharmacy/payment-photo/upload/other')).toBe(true);
+  expect(matches('/api/pharmacy/payment-photo/upload-other')).toBe(true);
+});
+
 it('streams exact tRPC and portal upload routes without exempting their siblings', () => {
   const matches = (url: string) => unstable_doesMiddlewareMatch({ config, nextConfig: {}, url });
   for (const route of [

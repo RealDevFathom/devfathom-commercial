@@ -51,32 +51,41 @@ describe('counterLabelScanDecision', () => {
     ['IN_TRANSIT', 'it is in transit'],
     ['RETURNED_TO_SUPPLIER', 'it is held for return to the supplier'],
     ['UNRECEIVED', 'it has not been received'],
-    ['EMPTY', 'none of it is on hand'],
     ['UNAUTHORIZED', 'it is not sellable'],
-  ] as const)('blocks %s before checking FEFO, even with units on hand', (blockedBy, reason) => {
-    expect(
-      counterLabelScanDecision({
-        labelLot: { ...scanned, blockedBy },
-        recommendedLotId: scanned.inventoryLotId,
-      })
-    ).toEqual({
-      kind: 'BLOCKED',
-      message: `Batch SAMPLE-01 on this shelf label cannot be sold: ${reason}. Remove the sticker and check the shelf.`,
-    });
+  ] as const)('keeps the %s warning ahead of FEFO and the unit count', (blockedBy, reason) => {
+    for (const sellableUnits of [scanned.sellableUnits, 0]) {
+      expect(
+        counterLabelScanDecision({
+          labelLot: { ...scanned, blockedBy, sellableUnits },
+          recommendedLotId: scanned.inventoryLotId,
+        })
+      ).toEqual({
+        kind: 'BLOCKED',
+        message: `Batch SAMPLE-01 on this shelf label cannot be sold: ${reason}. Remove the sticker and check the shelf.`,
+      });
+    }
   });
 
-  it.each([0, -1])('blocks %s units even without a recorded block reason', (sellableUnits) => {
-    expect(
-      counterLabelScanDecision({
-        labelLot: { ...scanned, sellableUnits },
-        recommendedLotId: 'synthetic-earlier-lot',
-      })
-    ).toEqual({
-      kind: 'BLOCKED',
-      message:
-        'Batch SAMPLE-01 on this shelf label cannot be sold: none of it is on hand. Remove the sticker and check the shelf.',
-    });
-  });
+  it.each([
+    ['EMPTY', 1, scanned.inventoryLotId],
+    ['EMPTY', 0, 'synthetic-earlier-lot'],
+    [null, 0, 'synthetic-earlier-lot'],
+    [null, -1, 'synthetic-earlier-lot'],
+  ] as const)(
+    'blocks unavailable stock without removing the sticker (%s, %s units)',
+    (blockedBy, sellableUnits, recommendedLotId) => {
+      const decision = counterLabelScanDecision({
+        labelLot: { ...scanned, blockedBy, sellableUnits },
+        recommendedLotId,
+      });
+      expect(decision).toEqual({
+        kind: 'BLOCKED',
+        message:
+          'Batch SAMPLE-01 on this shelf label cannot be sold. Check available stock and reservations for this lot.',
+      });
+      expect(decision).not.toMatchObject({ message: expect.stringMatching(/remove the sticker/i) });
+    }
+  );
 
   it.each([null, '', '  '])('does not invent a batch number for %j', (batchNumber) => {
     const labelLot = { ...scanned, batchNumber };
@@ -89,9 +98,10 @@ describe('counterLabelScanDecision', () => {
         labelLot: { ...labelLot, sellableUnits: 0 },
         recommendedLotId: null,
       })
-    ).toMatchObject({
+    ).toEqual({
       kind: 'BLOCKED',
-      message: expect.stringContaining('Batch not recorded on this shelf label'),
+      message:
+        'Batch not recorded on this shelf label cannot be sold. Check available stock and reservations for this lot.',
     });
   });
 });

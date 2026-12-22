@@ -394,9 +394,14 @@ async function serveInTenantScope(
   const visualChart =
     paths.includes('pharmacyReports.visualChart') && (paths.length === 1 || batch);
   const preview = paths.includes('pharmacyReports.winBackPreview') && (paths.length === 1 || batch);
-  // Receipt history also sets the transaction-local branch, but needs no snapshot upgrade.
+  // Receipt history and both catalog callers can bind the transaction's branch.
+  // Shelf labels use the same catalog for a search. Only win-back needs RepeatableRead.
   const serializeBranchReads =
-    batch && (preview || paths.includes('pharmacyOffline.refusedReceipts'));
+    batch &&
+    (preview ||
+      paths.includes('pharmacyOffline.refusedReceipts') ||
+      paths.includes('pharmacySales.counterSearch') ||
+      paths.includes('pharmacyInventory.shelfLabels'));
   return withTenantDb(
     organization.id,
     async (scopedDb) => {

@@ -23,6 +23,8 @@ import { recallForIncomingBatch, holdReceivedDrapUnits } from './drap-recall-sto
 import { lockReceiptRecallScope } from './drap-recall-lock';
 import { lockStockBalances, lockStockRowsFrom } from './stock-lock-order';
 import { counterSetAsidesInForce } from './offline-cash-selling';
+import { counterStockReservationReader } from './counter-stock-holds';
+import { countableDosageForm } from './countable-dosage-form';
 
 import {
   arrangementFor,
@@ -36,6 +38,7 @@ import {
 import type {
   Allocation,
   AllocationCandidate,
+  AllocationScope,
   BatchState,
   BlockReason,
   StockDisposition,
@@ -43,6 +46,7 @@ import type {
 import { reconcileQuarantineHolds, recordQuarantineHold } from './quarantine-holds';
 import {
   MIS_SIZED_LOT_REASON,
+  fitCounterPackAllocation,
   saleLineLotFits,
   saleLineServableUnits,
   type SaleLineLotFit,
@@ -57,6 +61,9 @@ export type LedgerScope = {
 };
 
 type CandidateRow = {
+  wholePackOnly?: boolean;
+  /** The received pack's dosage form; `countableDosageForm` decides whether it may open. */
+  packDosageForm?: string | null;
   inventoryLotId: string;
   stockLocationId: string;
   organizationId: string;
@@ -179,10 +186,22 @@ async function loadCandidates(
   scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
   medicineId: string,
   lock: boolean,
-  counterHolds: boolean
+  counterHolds: boolean,
+  isCounterSale = false
 ): Promise<CandidateRow[]> {
+  // One catalogue lookup for the medicine in the post-lock snapshot. Inventory
+  // previews and operations that cannot open counter packs need no catalogue read.
+  const packPolicy = isCounterSale
+    ? Prisma.sql`,
+    (SELECT "wholePackOnly" FROM pharmacy_medicines WHERE id = ${medicineId}
+      AND "organizationId" = ${scope.organizationId}) AS "wholePackOnly",
+    (SELECT p."dosageForm" FROM pharmacy_pack_levels pl JOIN pharmacy_presentations p
+      ON p.id=pl."presentationId" AND p."organizationId"=pl."organizationId"
+      WHERE pl.id=lot."packLevelId" AND pl."organizationId"=lot."organizationId"
+        AND p."medicineId"=batch."medicineId") AS "packDosageForm"`
+    : Prisma.empty;
   const query = Prisma.sql`
-    SELECT ${candidateColumns(counterHolds)}
+    SELECT ${candidateColumns(counterHolds)}${packPolicy}
     ${CANDIDATE_JOINS}
     WHERE balance."organizationId" = ${scope.organizationId}
       AND balance."branchId" = ${scope.branchId}
@@ -211,12 +230,18 @@ async function loadCandidates(
   // in-class key order (stock-lock-order.ts), not FEFO order, so a void, a
   // reversal or a goods-in correction locking the same rows cannot invert it.
   if (!lock) return db.$queryRaw<CandidateRow[]>(query);
+  // Restock reservations require branch scope. Validate before locking and bind
+  // only the fresh availability read, including both reservation subqueries.
+  const readReservations = isCounterSale
+    ? await counterStockReservationReader(db, scope.branchId)
+    : null;
   // Lock first, then read availability in a SEPARATE statement. Under READ
   // COMMITTED a locking SELECT that waits keeps its original statement
   // snapshot for the claim/reservation subqueries, so a supplier claim that
   // committed while we waited would be invisible and its units sellable.
-  // The second statement takes a fresh snapshot after every lock is held.
+  // The availability read takes a fresh snapshot after every lock is held.
   await lockSaleCandidates(db, scope, [medicineId]);
+  if (readReservations) return readReservations<CandidateRow>(query);
   return db.$queryRaw<CandidateRow[]>(query);
 }
 
@@ -566,7 +591,13 @@ export async function reverseMovements(
           sealedPackDelta: -original.sealedPackDelta,
           looseUnitDelta: -original.looseUnitDelta,
           actorId: scope.actorId,
-          reason: input.reason,
+          counterSaleId: original.counterSaleId,
+          reason:
+            original.counterSaleId &&
+            original.kind === 'SALE' &&
+            original.looseUnitDelta === original.quantityUnits
+              ? `${input.reason}. Returned as open units.`
+              : input.reason,
           idempotencyKey: `${original.idempotencyKey}:reversal`,
           reversesMovementId: original.id,
           occurredAt: input.at,
@@ -586,6 +617,14 @@ export async function reverseMovements(
 }
 
 export type AllocateForSaleInput = {
+  /** Populated by the sale writer after checking the stored conversion. */
+  counterSale?: {
+    id: string;
+    unit: 'UNIT' | 'STRIP' | 'PACK';
+    unitsPerSaleUnit: number;
+    allowPackRebalance?: boolean;
+    offlineReplay?: boolean;
+  };
   medicineId: string;
   /** A shelf scan constrains the result; it never grants a FEFO override. */
   expectedInventoryLotId?: string;
@@ -729,6 +768,7 @@ export async function saleLineBuckets<
     unitsPerPack: number;
     packLevelId?: string | null;
     sealedPacks?: number;
+    wholePackOnly?: boolean;
   },
 >(
   db: ScopedDb,
@@ -759,11 +799,13 @@ export async function saleLineBuckets<
     if (lotMisSized && samePresentation) misSized = true;
     if (fit === null) {
       skipped.add(row.inventoryLotId);
-    } else if (fit === 'WHOLE_PACKS') {
-      wholePacks.add(row.inventoryLotId);
+    } else if (fit === 'WHOLE_PACKS' || row.wholePackOnly) {
+      // The counter reads the current catalogue rule under lock. Exclude existing
+      // loose stock before FEFO without treating a valid pack size as a mismatch.
+      if (fit === 'WHOLE_PACKS') wholePacks.add(row.inventoryLotId);
       kept.push({
         ...row,
-        availableUnits: saleLineServableUnits(fit, {
+        availableUnits: saleLineServableUnits('WHOLE_PACKS', {
           unitsPerPack: row.unitsPerPack,
           sealedPacks: Number(row.sealedPacks ?? 0),
           availableUnits: candidate.availableUnits,
@@ -832,7 +874,14 @@ export async function allocateForSale(
   input: AllocateForSaleInput
 ): Promise<AllocateForSaleResult> {
   const holds = await counterSetAsidesInForce(db, scope.organizationId);
-  const loaded = await loadCandidates(db, scope, input.medicineId, true, holds);
+  const loaded = await loadCandidates(
+    db,
+    scope,
+    input.medicineId,
+    true,
+    holds,
+    Boolean(input.counterSale)
+  );
   // T3e review 3: only lots that may serve this line's level and size, by the one rule
   // (`saleLineLotFits`); a whole-packs-only lot offers only its sealed packs. Skipped lots
   // are never drawn and never rewritten; FEFO runs in expiry order over the rest.
@@ -884,6 +933,16 @@ export async function allocateForSale(
     // T3e review 3: the lots that may serve this line cannot cover it, and a mis-sized lot
     // is on hand: refuse the whole line, never mix it with other lots or loose units.
     if (shortOfStock && !input.emergency && sized.misSized) throw misSizedLotError();
+    if (shortOfStock && input.counterSale && !input.emergency) {
+      const available = candidates.reduce(
+        (sum, c, i) => sum + (blockReasons[i] === null ? c.availableUnits : 0),
+        0
+      );
+      throw new PharmacyInventoryError(
+        'INSUFFICIENT_STOCK',
+        `There is not enough safe stock on hand for this quantity. ${available} ${available === 1 ? 'unit' : 'units'} available.`
+      );
+    }
     if (!shortOfStock || !input.emergency) throw error;
     return emergencyShortfall(
       db,
@@ -904,6 +963,30 @@ export async function allocateForSale(
   )
     throw new PharmacyInventoryError('LABEL_LOT_MISMATCH');
 
+  let allocations: readonly Allocation[] = plan.allocations;
+  if (
+    input.counterSale?.allowPackRebalance &&
+    input.counterSale.unit === 'PACK' &&
+    input.packLevelId &&
+    !input.override &&
+    !input.expectedInventoryLotId &&
+    !input.emergency &&
+    sized.wholePacks.size === 0
+  ) {
+    allocations = fitCounterPackAllocation(
+      plan.allocations,
+      input.packLevelId,
+      input.counterSale.unitsPerSaleUnit,
+      (part) => byBucket.get(`${part.inventoryLotId}:${part.stockLocationId}`)
+    );
+  } else if (
+    input.counterSale &&
+    !input.counterSale.offlineReplay &&
+    input.counterSale.unit !== 'PACK'
+  ) {
+    allocations = prioritizeOpenUnits(plan.allocations, rows, allocationScope, sized.wholePacks);
+  }
+
   let overrideId: string | null = null;
   if (plan.override) {
     const override = await db.pharmacyAllocationOverride.create({
@@ -921,7 +1004,7 @@ export async function allocateForSale(
   }
 
   return {
-    allocations: plan.allocations,
+    allocations,
     recommendedLotId: plan.recommendedLotId,
     blocked: plan.blocked,
     overrideId,
@@ -930,12 +1013,72 @@ export async function allocateForSale(
       db,
       scope,
       input,
-      plan.allocations,
+      allocations,
       byBucket,
       overrideId,
       sized.wholePacks
     ),
   };
+}
+
+function canOpenAtCounter(row: CandidateRow, wholePacks: ReadonlySet<string>) {
+  return (
+    countableDosageForm(row.packDosageForm) &&
+    !row.wholePackOnly &&
+    !wholePacks.has(row.inventoryLotId) &&
+    row.unitsPerPack > 1
+  );
+}
+
+/**
+ * FEFO exhausts every lot except the last. Within that lot, use the open
+ * units across all safe shelves before opening another pack. Keep one debit
+ * per location so the allocation and its reversal point to the same balance.
+ */
+function prioritizeOpenUnits(
+  allocations: readonly Allocation[],
+  rows: readonly CandidateRow[],
+  scope: AllocationScope,
+  wholePacks: ReadonlySet<string>
+): readonly Allocation[] {
+  const lot = allocations.at(-1)?.inventoryLotId;
+  if (!lot) return allocations;
+  const shelves = rows
+    .filter((row) => row.inventoryLotId === lot && blockReasonFor(toCandidate(row), scope) === null)
+    .sort((a, b) => a.stockLocationId.localeCompare(b.stockLocationId));
+  if (shelves.length < 2 || !canOpenAtCounter(shelves[0]!, wholePacks)) return allocations;
+
+  const start = allocations.findIndex((part) => part.inventoryLotId === lot);
+  let remaining = allocations.slice(start).reduce((sum, part) => sum + part.units, 0);
+  const take = (capacity: number) => {
+    const units = Math.min(remaining, capacity);
+    remaining -= units;
+    return units;
+  };
+  const parts = shelves.map((row) => {
+    const available = Number(row.availableUnits);
+    const loose = Math.min(row.looseUnits, available);
+    return { stockLocationId: row.stockLocationId, units: take(loose), sealed: available - loose };
+  });
+
+  // Holds can leave only part of a sealed pack available. Exhaust full
+  // packs first, then the largest free remainders, to open the fewest packs.
+  const size = shelves[0]!.unitsPerPack;
+  for (const part of parts) part.units += take(Math.floor(part.sealed / size) * size);
+  if (remaining) {
+    for (const part of [...parts].sort((a, b) => (b.sealed % size) - (a.sealed % size)))
+      part.units += take(part.sealed % size);
+  }
+  return [
+    ...allocations.slice(0, start),
+    ...parts
+      .filter((part) => part.units > 0)
+      .map(({ stockLocationId, units }) => ({
+        inventoryLotId: lot,
+        stockLocationId,
+        units,
+      })),
+  ];
 }
 
 /** The sale line an allocation input describes, for `saleLineLotFits`. */
@@ -1167,8 +1310,6 @@ async function postSaleMovements(
     const row = byBucket.get(`${allocation.inventoryLotId}:${allocation.stockLocationId}`);
     if (!row) throw new PharmacyInventoryError('NOT_FOUND');
 
-    // Maximize loose depletion subject to the remainder being whole sealed packs.
-    // Partial dispensing still requires explicit BREAK_PACK; never open one here.
     // A whole-packs-only lot gives sealed packs alone, never its loose units.
     // T3g: a lot that may give this line only whole sealed packs never gives a part pack
     // (another lot took the rest of the line): that is the typed refusal, not an arrangement fault.
@@ -1178,10 +1319,43 @@ async function postSaleMovements(
         allocation.units / row.unitsPerPack > row.sealedPacks)
     )
       throw misSizedLotError();
+    const sale = input.counterSale;
+    if (
+      sale &&
+      row.wholePackOnly &&
+      (sale.unitsPerSaleUnit !== row.unitsPerPack || (row.unitsPerPack > 1 && sale.unit !== 'PACK'))
+    ) {
+      throw new PharmacyInventoryError(
+        'INVALID_ARRANGEMENT',
+        'This item is sold only as a whole pack.'
+      );
+    }
+    let availableLoose = row.looseUnits;
+    let availableSealed = row.sealedPacks;
+    if (sale && sale.unit !== 'PACK' && canOpenAtCounter(row, wholePacks)) {
+      const plan = planBreakPack({ ...row, requiredLooseUnits: allocation.units });
+      for (let pack = 0; pack < plan.packsToBreak; pack++) {
+        await postPackOpening(db, scope, {
+          inventoryLotId: allocation.inventoryLotId,
+          stockLocationId: allocation.stockLocationId,
+          sealedPackDelta: -1,
+          looseUnitDelta: row.unitsPerPack,
+          at: input.at,
+          counterSaleId: sale.id,
+          reason: 'Pack opened at the counter',
+          idempotencyKey: `${input.idempotencyKeyPrefix}:${index}:open:${pack}`,
+        });
+      }
+      availableLoose += plan.looseUnitDelta;
+      availableSealed += plan.sealedPackDelta;
+    }
+    // Keep pack sales and reservations on their existing arrangement; a loose sale
+    // now has enough open units in this locked bucket to debit its entire allocation.
     const remainder = allocation.units % row.unitsPerPack;
-    const maxLoose = wholePacks.has(allocation.inventoryLotId)
-      ? 0
-      : Math.min(row.looseUnits, allocation.units);
+    const maxLoose =
+      wholePacks.has(allocation.inventoryLotId) || (row.wholePackOnly && sale)
+        ? 0
+        : Math.min(availableLoose, allocation.units);
     if (maxLoose < remainder) throw new PharmacyInventoryError('INVALID_ARRANGEMENT');
     const fromLoose =
       remainder + Math.floor((maxLoose - remainder) / row.unitsPerPack) * row.unitsPerPack;
@@ -1191,7 +1365,7 @@ async function postSaleMovements(
       fromLoose < 0 ||
       !Number.isInteger(fromSealed / row.unitsPerPack) ||
       fromSealed < 0 ||
-      fromSealed / row.unitsPerPack > row.sealedPacks
+      fromSealed / row.unitsPerPack > availableSealed
     ) {
       throw new PharmacyInventoryError('INVALID_ARRANGEMENT');
     }
@@ -1203,6 +1377,7 @@ async function postSaleMovements(
         inventoryLotId: allocation.inventoryLotId,
         stockLocationId: allocation.stockLocationId,
         kind: 'SALE',
+        counterSaleId: sale?.id,
         disposition: 'AVAILABLE',
         quantityUnits: -allocation.units,
         sealedPackDelta: -(fromSealed / row.unitsPerPack),
@@ -1262,23 +1437,38 @@ export async function breakPack(db: ScopedDb, scope: LedgerScope, input: BreakPa
   });
   if (plan.packsToBreak === 0) return { movement: null, ...plan };
 
-  const movement = await db.pharmacyStockMovement.create({
+  const movement = await postPackOpening(db, scope, { ...input, ...plan });
+  return { movement, ...plan };
+}
+
+function postPackOpening(
+  db: ScopedDb,
+  scope: LedgerScope,
+  input: Omit<BreakPackInput, 'requiredLooseUnits'> & {
+    sealedPackDelta: number;
+    looseUnitDelta: number;
+    counterSaleId?: string;
+    reason?: string;
+  }
+) {
+  return db.pharmacyStockMovement.create({
     data: {
       organizationId: scope.organizationId,
       branchId: scope.branchId,
+      actorId: scope.actorId,
       inventoryLotId: input.inventoryLotId,
       stockLocationId: input.stockLocationId,
       kind: 'BREAK_PACK',
       disposition: 'AVAILABLE',
       quantityUnits: 0,
-      sealedPackDelta: plan.sealedPackDelta,
-      looseUnitDelta: plan.looseUnitDelta,
-      actorId: scope.actorId,
+      sealedPackDelta: input.sealedPackDelta,
+      looseUnitDelta: input.looseUnitDelta,
+      counterSaleId: input.counterSaleId,
+      reason: input.reason,
       idempotencyKey: input.idempotencyKey,
       occurredAt: input.at,
     },
   });
-  return { movement, ...plan };
 }
 
 export type TransferInput = {

@@ -46,6 +46,7 @@ const mocks = vi.hoisted(() => ({
   checkError: null as { message: string; data?: { code: string } } | null,
   /** Drawers beyond the one every fixture has, e.g. a second open counter. */
   extraDrawers: [] as Array<Record<string, unknown>>,
+  extraTenders: [] as Array<Record<string, unknown>>,
   openBills: undefined as { open: number; held: number } | undefined,
   /** The rail capability read (DEV-127): who it answered for and what it granted. */
   accessUserId: 'owner',
@@ -138,6 +139,7 @@ vi.mock('@/lib/trpc', () => ({
               totals: { cashExpectedMinor: 12500, sourceHash: 'hash' },
               tenderTotals: [
                 { type: 'CASH', amountMinor: 13000, refundMinor: 500, netMinor: 12500 },
+                ...mocks.extraTenders,
               ],
               drawers: [
                 {
@@ -241,6 +243,7 @@ beforeEach(() => {
   mocks.checkFindings = [];
   mocks.checkError = null;
   mocks.extraDrawers = [];
+  mocks.extraTenders = [];
   mocks.openBills = undefined;
   mocks.accessUserId = 'owner';
   mocks.accessOrganizationId = 'org';
@@ -540,6 +543,126 @@ describe('day-close console', () => {
     expect(card).toHaveTextContent('Confirmed by Ayesha Karim · 1 payment · 2.50 USD');
     expect(card).toHaveTextContent('Confirmed by Bilal Shah · 2 payments · 10.50 USD');
     expect(screen.queryByRole('list', { name: 'CASH confirmed by' })).not.toBeInTheDocument();
+  });
+
+  describe('payment photo after day close', () => {
+    const transfer = {
+      type: 'BANK_TRANSFER',
+      amountMinor: 250,
+      refundMinor: 0,
+      netMinor: 250,
+      details: [{ id: 'paid', label: 'Bank transfer', amountMinor: 250 }],
+    };
+    const report = {
+      id: 'c1',
+      isFinal: true,
+      cashExpectedMinor: 12500,
+      cashCountedMinor: 12500,
+      tenderTotals: [transfer],
+    };
+    beforeEach(() => {
+      mocks.extraTenders = [transfer];
+    });
+
+    it('locks a pending removal on mutation and checks again after reopening', async () => {
+      const status = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(Response.json({ attached: true, editable: true }))
+        .mockResolvedValueOnce(Response.json({ attached: true, editable: true }));
+      const view = render(<PharmacyDayCloseConsole />);
+      fireEvent.click(screen.getByText('Payment photo (optional)'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Remove photo' }));
+      expect(screen.getByRole('button', { name: 'Confirm removal' })).toBeVisible();
+
+      mocks.mutationClose = report;
+      view.rerender(<PharmacyDayCloseConsole />);
+      expect(screen.queryByText('Confirm removal')).toBeNull();
+      expect(screen.queryByLabelText('Replace photo')).toBeNull();
+      expect(screen.queryByLabelText('Payment photo from rear camera')).toBeNull();
+      expect(screen.getByRole('link', { name: 'View photo (new tab)' })).toBeVisible();
+      expect(screen.getByText('The day is closed. Photo is read-only.')).toBeVisible();
+
+      mocks.mutationClose = null;
+      mocks.close = { ...report, reopen: { reason: 'Early close', createdAt: new Date() } };
+      view.rerender(<PharmacyDayCloseConsole />);
+      expect(screen.queryByText('Confirm removal')).toBeNull();
+      expect(screen.queryByLabelText('Replace photo')).toBeNull();
+      fireEvent.click(screen.getByText('Payment photo (optional)'));
+      expect(await screen.findByRole('button', { name: 'Remove photo' })).toBeVisible();
+      expect(status).toHaveBeenCalledTimes(2);
+      expect(status).toHaveBeenLastCalledWith('/api/pharmacy/payment-photo?tender=paid&status=1', {
+        cache: 'no-store',
+      });
+    });
+
+    it('discards removal when a preview skips straight to another reopen', async () => {
+      const status = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async () => Response.json({ attached: true, editable: true }));
+      const view = render(<PharmacyDayCloseConsole />);
+      fireEvent.click(screen.getByText('Payment photo (optional)'));
+      for (const id of ['r1', 'r2']) {
+        fireEvent.click(await screen.findByRole('button', { name: 'Remove photo' }));
+        expect(screen.getByRole('button', { name: 'Confirm removal' })).toBeVisible();
+        mocks.close = {
+          ...report,
+          id: 'close-' + id,
+          reopen: { id, reason: 'Early close', createdAt: new Date() },
+        };
+        view.rerender(<PharmacyDayCloseConsole />);
+        expect(screen.queryByText('Confirm removal')).toBeNull();
+        expect(screen.queryByLabelText('Replace photo')).toBeNull();
+        fireEvent.click(screen.getByText('Payment photo (optional)'));
+      }
+      expect(await screen.findByRole('button', { name: 'Remove photo' })).toBeVisible();
+      expect(status).toHaveBeenCalledTimes(3);
+    });
+
+    it('rejects a late editable status when the preview reports a close', async () => {
+      const pending = Promise.withResolvers<Response>();
+      vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(pending.promise);
+      const view = render(<PharmacyDayCloseConsole />);
+      fireEvent.click(screen.getByText('Payment photo (optional)'));
+      expect(await screen.findByText('Checking payment photo…')).toBeVisible();
+
+      mocks.close = report;
+      view.rerender(<PharmacyDayCloseConsole />);
+      await act(async () => pending.resolve(Response.json({ attached: false, editable: true })));
+      expect(screen.queryByLabelText('Add photo')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Take photo with rear camera' })).toBeNull();
+      expect(screen.getByText('The day is closed. No photo attached.')).toBeVisible();
+    });
+  });
+
+  it('DEV-1045 shows each card and transfer without evidence in its day-close list', () => {
+    mocks.close = {
+      id: 'close',
+      sequence: 1,
+      isFinal: true,
+      grossSalesMinor: 100,
+      refundTotalMinor: 0,
+      netSalesMinor: 100,
+      cashExpectedMinor: 0,
+      cashCountedMinor: 0,
+      cashVarianceMinor: 0,
+      tenderTotals: [
+        ['CARD', 'No slip details'],
+        ['BANK_TRANSFER', 'No transfer details'],
+      ].map(([type, label]) => ({
+        type,
+        amountMinor: 50,
+        netMinor: 50,
+        refundMinor: 0,
+        details: [{ id: type, label, amountMinor: 50 }],
+      })),
+    };
+    render(<PharmacyDayCloseConsole />);
+    expect(screen.getByRole('list', { name: 'CARD payment details' })).toHaveTextContent(
+      'No slip details'
+    );
+    expect(screen.getByRole('list', { name: 'BANK_TRANSFER payment details' })).toHaveTextContent(
+      'No transfer details'
+    );
   });
 
   it('DEV-713 lists two confirmers who share a name as separate rows', () => {

@@ -44,6 +44,8 @@ export function salesInputs(branchId: string, recordId: string, requestId: strin
     integrityDecision: 'Sealed',
   };
   return {
+    saveCounterDefaultSaleUnit: { branchId, previous: 'UNIT', unit: 'PACK' },
+    saveCounterPaymentDetails: { branchId, previous: false, required: true },
     manualPaymentSettings: branch,
     saveManualPaymentSettings: { branchId, revision: 0, settings: {} },
     khataReminderSettings: branch,

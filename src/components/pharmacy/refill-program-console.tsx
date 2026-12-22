@@ -555,6 +555,12 @@ export function RefillProgramConsole() {
   );
 }
 
+function customerLabel(customer: Outputs['customers'][number]) {
+  return customer.phoneLast4
+    ? `${customer.displayName} · •••• ${customer.phoneLast4}`
+    : customer.displayName;
+}
+
 function NewSubscriptionForm({
   branchId,
   onCreated,
@@ -562,7 +568,11 @@ function NewSubscriptionForm({
   branchId: string;
   onCreated: () => Promise<void>;
 }) {
-  const customersQuery = trpc.pharmacyOrdering.customers.useQuery(undefined, { retry: false });
+  const [customerSearch, setCustomerSearch] = useState('');
+  const customersQuery = trpc.pharmacyOrdering.customers.useQuery(
+    { query: customerSearch.trim() },
+    { retry: false }
+  );
   const [search, setSearch] = useState('');
   const catalogQuery = trpc.pharmacyOrdering.subscriptionCatalog.useQuery(
     { branchId, search },
@@ -579,20 +589,23 @@ function NewSubscriptionForm({
   const [firstDue, setFirstDue] = useState('');
   const [error, setError] = useState<string | null>(null);
 
+  const searching = customersQuery.isFetching || customersQuery.isPlaceholderData;
+  const customers = searching || customersQuery.isError ? [] : (customersQuery.data ?? []);
+  const customer = customers.find((row) => row.id === customerId);
   const items = catalogQuery.data ?? [];
   const item = items.find(
     (row) => `${row.medicineId}:${row.presentationId}:${row.packLevelId}` === itemKey
   );
-  const ready = Boolean(customerId && item && firstDue) && !create.isPending;
+  const ready = Boolean(customer && item && firstDue) && !create.isPending;
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (!item || !ready) return;
+    if (!customer || !item || !ready) return;
     setError(null);
     try {
       await create.mutateAsync({
         branchId,
-        customerId,
+        customerId: customer.id,
         medicineId: item.medicineId,
         presentationId: item.presentationId,
         packLevelId: item.packLevelId,
@@ -619,22 +632,42 @@ function NewSubscriptionForm({
           pharmacist each cycle; controlled and restricted medicines cannot be subscribed.
         </p>
         <div className="grid gap-4 md:grid-cols-2">
-          <div className="space-y-1.5">
+          <div className="min-w-0 space-y-1.5 wrap-anywhere [--input:var(--text-muted)] dark:[--input:inherit]">
             <Label htmlFor="refill-customer">Customer</Label>
             <StudioSelect
               id="refill-customer"
+              aria-describedby="refill-customer-status"
+              search={{
+                value: customerSearch,
+                placeholder: 'Search by name or phone',
+                loading: searching,
+                onChange: (text) => {
+                  setCustomerSearch(text);
+                  setCustomerId('');
+                },
+              }}
               className={SELECT_CLASS}
               value={customerId}
               onChange={(event) => setCustomerId(event.target.value)}
             >
               <option value="">Choose a customer</option>
-              {(customersQuery.data ?? []).map((customer) => (
-                <option key={customer.id} value={customer.id}>
-                  {customer.displayName}
-                  {customer.phoneLast4 ? ` · ${customer.phoneLast4}` : ''}
+              {customers.map((row) => (
+                <option key={row.id} value={row.id}>
+                  {customerLabel(row)}
                 </option>
               ))}
             </StudioSelect>
+            <p id="refill-customer-status" role="status" className="text-sm text-text-muted">
+              {searching
+                ? 'Searching customers…'
+                : customersQuery.isError
+                  ? 'Customers could not be loaded. Try the search again.'
+                  : !customers.length
+                    ? 'No matching customers. Try another name or phone number.'
+                    : customer
+                      ? `Selected ${customerLabel(customer)}.`
+                      : 'Choose a match or narrow your search.'}
+            </p>
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="refill-item-search">Find item</Label>

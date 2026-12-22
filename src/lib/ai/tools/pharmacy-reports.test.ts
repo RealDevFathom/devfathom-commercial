@@ -257,6 +257,8 @@ describe('Ask Fathom pharmacy reports', () => {
       'branch_1',
       new Date('2026-11-02T19:00:00.000Z'),
       new Date('2026-11-03T19:00:00.000Z'),
+      'UNKNOWN',
+      JSON.stringify({ source: 'COUNTER_NO_MATCH_AUTOMATIC' }),
     ]);
   });
 

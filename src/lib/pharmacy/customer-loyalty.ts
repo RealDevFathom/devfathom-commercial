@@ -48,6 +48,7 @@ export class PharmacyLoyaltyError extends Error {
       | 'LOYALTY_CONSENT_REQUIRED'
       | 'CUSTOMER_NOT_FOUND'
       | 'PRESCRIPTION_PATIENT_MISMATCH'
+      | 'SALE_ALREADY_LINKED'
       | 'SALE_NOT_OPEN'
       | 'SALE_NOT_LINKED'
       | 'INSUFFICIENT_POINTS'
@@ -89,7 +90,13 @@ export async function customerPointsBalance(
 export async function linkCustomerToSale(
   db: ScopedDb,
   scope: LedgerScope,
-  input: { saleId: string; patientId: string; displayName: string; phoneLast4?: string }
+  input: {
+    saleId: string;
+    patientId: string;
+    displayName: string;
+    phoneLast4?: string;
+    onlyIfUnlinked?: true;
+  }
 ) {
   if (!(await hasEffectiveConsent(db, scope.organizationId, input.patientId, 'LOYALTY')))
     throw new PharmacyLoyaltyError('LOYALTY_CONSENT_REQUIRED');
@@ -106,6 +113,9 @@ export async function linkCustomerToSale(
     include: { tenders: { select: { id: true } } },
   });
   if (!sale || sale.tenders?.length) throw new PharmacyLoyaltyError('SALE_NOT_OPEN');
+  // Another till may have linked the bill since the cashier searched for a Khata payer.
+  if (input.onlyIfUnlinked && sale.customerId)
+    throw new PharmacyLoyaltyError('SALE_ALREADY_LINKED');
   const referencedLine = await db.pharmacySaleLine.findFirst({
     where: {
       organizationId: scope.organizationId,
