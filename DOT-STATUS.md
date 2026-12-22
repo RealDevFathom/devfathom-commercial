@@ -1,5 +1,12 @@
 # Dot · DevFathom work tracker
 
+## 22 December 2026 · Acceptance items on two closed issues
+
+- [#2355](https://github.com/RealDevFathom/devfathom-commercial/issues/2355): offline recovery merged; offline selling remains disabled. The owner reserved treatment of unused invoice numbers from a revoked counter for the accountant. No determination was found in the checked history. Before activation, locate or obtain a determination for the applicable regime: whether the reserved number is statutory or internal, and how any never-issued range must be recorded, retired or reported. Do not infer that an audit trail alone is sufficient.
+- [#1276](https://github.com/RealDevFathom/devfathom-commercial/issues/1276): pagination, real-layout skeleton and early search already have coverage. [#2811](https://github.com/RealDevFathom/devfathom-commercial/pull/2811) added evidence, not a demonstrated comparable staging speed-up; the tested optimization was dropped. Reuse the existing first-content, time-to-type and payment-readiness definitions; do not treat warm local timings as release evidence or redo the shell work.
+
+Neither issue was reopened; no tests, deployment or outreach were started.
+
 ## 22 December 2026 · 14:55 PKT — Main integration pass complete
 
 GitHub confirms four additional develop merges (#2424, #2365, #2990, #1007) and no further issue closures this interval. Main’s completed turn `01a29d01-5bfb-72f5-8096-ed931a5e3959` reports 27 merges and nine closures for its pass, leaving 36 issues and 31 PRs. It identifies 24 conflicting PRs and seven dependency/workflow checks. Main reports a passing 289-page production build, 1,799 Warehouse tests and three upgrades, 577 Counter tests plus mobile regression; full repository typecheck remains constrained by Cloud memory. These are Main’s receipts, not independent re-runs. #1276 and #2355 are closed on GitHub with acceptance requirements outstanding. Deployment, offline enablement, live messaging, and catalogue/import ownership holds remain. No duplicate dispatch.
