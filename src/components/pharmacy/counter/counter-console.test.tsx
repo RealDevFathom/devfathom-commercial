@@ -504,6 +504,22 @@ function openTheDrawer() {
   mocks.queries.drawerStatus = query({ openDrawer: { id: 'drawer-default' } });
 }
 
+function expectBillOptions() {
+  expect(screen.getByRole('region', { name: 'Cart' })).toBeInTheDocument();
+  const options = screen.getByRole('complementary', { name: 'Bill options' });
+  expect(screen.getByRole('link', { name: 'Skip to bill options' })).toHaveAttribute(
+    'href',
+    `#${options.id}`
+  );
+  expect(within(options).getByRole('button', { name: 'Link customer' })).toBeEnabled();
+  expect(
+    within(options).getByRole('group', { name: 'Voucher and discount for the next item' })
+  ).toBeInTheDocument();
+  expect(screen.queryByLabelText('Bill total')).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Phone payment')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /^Take payment ?·/ })).not.toBeInTheDocument();
+}
+
 function expectBillNavigation() {
   expect(screen.getByRole('region', { name: 'Cart' })).toBeInTheDocument();
   const total = screen.getByRole('complementary', { name: 'Bill total' });
@@ -833,7 +849,7 @@ describe('DEV-498 counter workspace', () => {
       'href',
       `#${bill.id}`
     );
-    expectBillNavigation();
+    expectBillOptions();
   });
 });
 
@@ -6503,6 +6519,7 @@ describe('DEV-712 the counter advances to a new bill after payment', () => {
     next.focus();
     fireEvent.click(next);
     expect(screen.getByLabelText('Scan or search')).toHaveFocus();
+    expectBillOptions();
     expect(screen.queryByRole('button', { name: 'Start next bill' })).not.toBeInTheDocument();
     expect(mocks.mutations.tender).not.toHaveBeenCalled();
   });
@@ -9474,19 +9491,14 @@ describe('DEV-41 cashier actions', () => {
     }
   );
 
-  it.each(['idle', 'loading', 'error', 'empty', 'held'])(
+  it.each(['loading', 'error', 'empty', 'held'])(
     'explains both disabled Pay buttons for %s',
     (state) => {
       if (state === 'loading') mocks.queries.counterCart!.isFetching = true;
       if (state === 'error') mocks.queries.counterCart!.isError = true;
       if (state === 'empty') mocks.queries.counterCart!.data = cart({ lines: [] });
       if (state === 'held') mocks.queries.counterCart!.data = cart({ status: 'HELD' });
-      render(
-        <PharmacyCounterConsole
-          initialSaleId={state === 'idle' ? undefined : 'sale-a'}
-          initialBranchId="branch-a"
-        />
-      );
+      render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
       const buttons = screen.getAllByRole('button', { name: /^Take payment ?·/ });
       expect(buttons).toHaveLength(2);
       for (const button of buttons) {
@@ -9913,20 +9925,18 @@ describe('DEV-705 keyboard loose sale', () => {
 });
 
 describe('DEV-41 remaining disabled explanations', () => {
-  it('explains missing bills and clears reasons when Hold and Void become available', () => {
+  it('keeps next-item options available and reveals totals and bill actions with a bill', () => {
     const view = render(<PharmacyCounterConsole initialBranchId="branch-a" />);
-    for (const name of [/^Hold/, /^Void$/]) {
-      const button = screen.getByRole('button', { name });
-      expect(button).toBeDisabled();
-      expect(button).toHaveAccessibleDescription(
-        'Start or resume an open bill to hold or void it.'
-      );
+    expectBillOptions();
+    for (const name of [/^Hold/, /^Resume/, /^Void$/]) {
+      expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
     }
+    view.unmount();
+    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
+    expectBillNavigation();
     expect(screen.getByRole('button', { name: /^Resume/ })).toHaveAccessibleDescription(
       'No bill is held on this counter. Use Open bills to find another bill.'
     );
-    view.unmount();
-    render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
     for (const name of [/^Hold/, /^Void$/]) {
       expect(screen.getByRole('button', { name })).toBeEnabled();
       expect(screen.getByRole('button', { name })).not.toHaveAccessibleDescription();
@@ -10008,7 +10018,16 @@ describe('DEV-41 remaining disabled explanations', () => {
           isError: state === 'access-error',
         };
       render(<PharmacyCounterConsole initialBranchId="branch-a" />);
-      if (state !== 'loading') expectBillNavigation();
+      if (state !== 'loading') {
+        expectBillNavigation();
+        for (const name of [/^Hold/, /^Void$/]) {
+          const button = screen.getByRole('button', { name });
+          expect(button).toBeDisabled();
+          expect(button).toHaveAccessibleDescription(
+            'Start or resume an open bill to hold or void it.'
+          );
+        }
+      }
       if (state === 'access-error') {
         fireEvent.click(screen.getByRole('button', { name: 'Retry payment access' }));
         expect(mocks.queries.settlementAccess!.refetch).toHaveBeenCalledOnce();

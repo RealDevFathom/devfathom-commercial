@@ -543,6 +543,10 @@ type ConsoleProps = {
 const KEYCAP_CLASS =
   'inline-flex min-h-5 items-center rounded-[var(--radius-control)] border border-border-subtle bg-surface-sunken px-1.5 font-mono text-xs font-semibold text-text-body';
 
+// Leave room for results on phones without losing context labels or touch targets.
+const BILL_CONTEXT_BUTTON_CLASS =
+  'min-h-11 min-w-11 max-w-full shrink-0 rounded-full px-3.5 text-[13px] max-sm:flex-col max-sm:gap-0 max-sm:rounded-md max-sm:px-1 max-sm:text-xs';
+
 function counterSelectionPreview(
   row: CounterSearchRow | null,
   option: CounterSearchRow['saleUnits'][number] | null,
@@ -1537,6 +1541,19 @@ function ScopedPharmacyCounterConsole({
         ? 'Cash shift'
         : null;
 
+  const unknownTender = tenderOutcome?.status === 'unknown';
+  const recoveryReady = branchAuthorized && recoveryBranch === branchId && !storageError;
+  // Every busy state other than a counter action in progress (`pending`).
+  const sessionBusy =
+    tenderReadRequired ||
+    unknownTender ||
+    refreshingTenderBill ||
+    !recoveryReady ||
+    attempt !== null ||
+    checkingOutcome;
+  // Keep totals and payment recovery available for held bills, checks and drawer re-opens.
+  const showBillSummary = Boolean(saleId || heldSaleId || sessionBusy || !canSettlePayments);
+
   const captureForBranch = lostSaleCapture?.branchId === branchId ? lostSaleCapture : null;
   const resultsShown =
     !tillStep && !resultsDismissed && (searchState !== 'idle' || !!captureForBranch);
@@ -1578,7 +1595,7 @@ function ScopedPharmacyCounterConsole({
       viewport?.removeEventListener('scroll', fit);
       list.style.removeProperty('--counter-results-space');
     };
-  }, [resultsShown]);
+  }, [resultsShown, showBillSummary]);
 
   useLayoutEffect(() => {
     const list = resultScrollRef.current;
@@ -1945,8 +1962,6 @@ function ScopedPharmacyCounterConsole({
   }, [confirmedClosed, discardBillDraft, patientId, pending, saleId]);
   const balanceMinor = currentBill ? cart.totals.netMinor - cart.totals.tenderedMinor : null;
   const paidMinor = currentBill ? cart.totals.tenderedMinor : 0;
-  const unknownTender = tenderOutcome?.status === 'unknown';
-  const recoveryReady = branchAuthorized && recoveryBranch === branchId && !storageError;
   const billScope = JSON.stringify([branchId, saleId]);
   const billUnitHints = useCallback(() => {
     const hints = knownSaleUnits.current;
@@ -2029,14 +2044,6 @@ function ScopedPharmacyCounterConsole({
     attempt !== null ||
     checkingOutcome;
   const busy = drawerBusy || tenderReadRequired;
-  // Every busy state other than a counter action in progress (`pending`).
-  const sessionBusy =
-    tenderReadRequired ||
-    unknownTender ||
-    refreshingTenderBill ||
-    !recoveryReady ||
-    attempt !== null ||
-    checkingOutcome;
   const queuedScans = scanQueue.filter((scan) => scan.branchId === branchId).length;
   // Keep the DEV-575 queue live across both the GS1 check and its catalogue lookup.
   // A plain lookup can still be replaced, and other pending actions still lock the field.
@@ -5332,11 +5339,7 @@ function ScopedPharmacyCounterConsole({
     );
   }
 
-  // Keep the bill and its recovery controls available during a drawer re-open.
-  // The bill panel also holds the retry when payment access cannot be verified.
-  const preparingTill = Boolean(
-    tillStep && canSettlePayments && !saleId && !heldSaleId && !sessionBusy
-  );
+  const preparingTill = !showBillSummary && Boolean(tillStep);
   const statusLine = [
     connectionOnline ? 'Online' : 'Offline',
     branches.find((entry) => entry.id === branchId)?.name,
@@ -5560,7 +5563,7 @@ function ScopedPharmacyCounterConsole({
             href="#counter-bill-total"
             className="inline-flex min-h-11 items-center rounded-md px-3 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-ring"
           >
-            Skip to bill total
+            {showBillSummary ? 'Skip to bill total' : 'Skip to bill options'}
           </a>
         )}
       </nav>
@@ -6057,17 +6060,19 @@ function ScopedPharmacyCounterConsole({
                     </span>
                   </div>
                   <div
-                    className="-mx-4 flex gap-2 overflow-x-auto px-4 [scrollbar-width:none] lg:mx-0 lg:flex-wrap lg:px-0"
+                    className="flex flex-wrap items-center gap-1 sm:gap-2"
                     aria-label="Bill context"
                   >
                     <Button
                       variant="outline"
-                      className="min-h-11 shrink-0 rounded-full px-3.5 text-[13px]"
+                      className={BILL_CONTEXT_BUTTON_CLASS}
                       onClick={openChecks}
                       aria-label={`${patient?.displayName ?? 'Patient + prescription'} · ${formatBinding(keymap.bindings.focusPrescriptionPanel)}`}
                     >
                       <UserRound aria-hidden="true" />
-                      <span>{patient?.displayName ?? 'Patient'}</span>
+                      <span className="max-w-full truncate">
+                        {patient?.displayName ?? 'Patient'}
+                      </span>
                       <span className="hidden md:inline">
                         {patient ? '' : ' + prescription'} ·{' '}
                         {formatBinding(keymap.bindings.focusPrescriptionPanel)}
@@ -6075,7 +6080,7 @@ function ScopedPharmacyCounterConsole({
                     </Button>
                     <Button
                       variant="outline"
-                      className={`min-h-11 shrink-0 rounded-full px-3.5 text-[13px] ${blocked ? 'border-destructive bg-destructive/10 text-destructive' : ''}`}
+                      className={`${BILL_CONTEXT_BUTTON_CLASS} ${blocked ? 'border-destructive bg-destructive/10 text-destructive' : ''}`}
                       onClick={openChecks}
                       aria-label={safetyLabel}
                     >
@@ -6085,7 +6090,7 @@ function ScopedPharmacyCounterConsole({
                     </Button>
                     <Button
                       variant="outline"
-                      className="min-h-11 shrink-0 rounded-full px-3.5 text-[13px]"
+                      className={BILL_CONTEXT_BUTTON_CLASS}
                       onClick={() => setLoyaltyOpen(true)}
                       aria-label={loyaltyLabel}
                     >
@@ -6097,9 +6102,11 @@ function ScopedPharmacyCounterConsole({
                     <div
                       role="radiogroup"
                       aria-label="Adds as"
-                      className="hidden shrink-0 items-center gap-2 text-xs text-text-muted lg:ms-auto lg:flex"
+                      className="ms-auto flex shrink-0 items-center gap-2 text-xs text-text-muted"
                     >
-                      <span aria-hidden="true">Adds as</span>
+                      <span aria-hidden="true" className="hidden sm:inline">
+                        Adds as
+                      </span>
                       <span className="inline-flex overflow-hidden rounded-[var(--radius-sm)] border border-border-default bg-surface-card">
                         {(['PACK', 'STRIP', 'UNIT'] as const).map((kind) => {
                           const checked = addUnit === kind;
@@ -6112,7 +6119,7 @@ function ScopedPharmacyCounterConsole({
                               aria-keyshortcuts={chordFor(kind)}
                               title={chordFor(kind)}
                               onClick={() => setBillUnit({ kind, explicit: true })}
-                              className={`min-h-11 px-3 text-[13px] font-semibold focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50 ${
+                              className={`min-h-11 min-w-11 px-1.5 sm:px-3 text-[13px] font-semibold focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50 ${
                                 checked
                                   ? 'bg-text-strong text-surface-card'
                                   : 'text-text-body hover:bg-surface-sunken'
@@ -6489,7 +6496,7 @@ function ScopedPharmacyCounterConsole({
           id="counter-bill-total"
           hidden={preparingTill}
           tabIndex={-1}
-          aria-label="Bill total"
+          aria-label={showBillSummary ? 'Bill total' : 'Bill options'}
           className="flex min-w-0 flex-col gap-3.5 p-4 outline-none lg:col-start-2 lg:row-span-3 lg:row-start-1 lg:min-h-0 lg:overflow-y-auto lg:bg-surface-card lg:p-5 [&_button]:rounded-[var(--radius-sm)]"
         >
           <div className="flex items-center gap-3 rounded-2xl border border-border-subtle bg-surface-card px-4 py-3.5">
@@ -6520,7 +6527,7 @@ function ScopedPharmacyCounterConsole({
           {/* DEV-972: the next item's voucher and discount sit in the bill total's own header
                 row, never between the search box and its results, and add no row above Pay. */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <Eyebrow>Bill total</Eyebrow>
+            <Eyebrow>{showBillSummary ? 'Bill total' : 'Next item'}</Eyebrow>
             <div className="flex flex-wrap items-center justify-end gap-2">
               {!dayClosed && !drawerRequired ? (
                 <div
@@ -6588,196 +6595,204 @@ function ScopedPharmacyCounterConsole({
                   />
                 </div>
               ) : null}
-              <span className="text-xs text-text-muted">
-                {lineCount} {lineCount === 1 ? 'line' : 'lines'}
-              </span>
+              {showBillSummary && (
+                <span className="text-xs text-text-muted">
+                  {lineCount} {lineCount === 1 ? 'line' : 'lines'}
+                </span>
+              )}
             </div>
           </div>
-          <dl className="grid gap-2 text-sm">
-            {(
-              [
-                ['Gross', cart?.totals.grossMinor],
-                ['Discount', cart?.totals.discountMinor],
-                ['Total', cart?.totals.netMinor],
-                ['Tendered', cart?.totals.tenderedMinor],
-              ] as const
-            ).map(([label, value]) => (
-              <div
-                key={label}
-                className={`flex items-baseline justify-between gap-3 ${label === 'Total' ? 'border-t border-border-subtle pt-2 text-[15px] font-semibold text-text-strong' : 'text-text-body'}`}
-              >
-                <dt>{label}</dt>
-                <dd
-                  className={`tabular-nums ${label === 'Discount' && value ? 'font-semibold text-success' : 'font-semibold text-text-strong'}`}
-                >
-                  {currentBill && value !== undefined ? formatMinor(value) : '—'}
-                </dd>
-              </div>
-            ))}
-          </dl>
-          {/* DEV-956: shown only when the owner has turned the whole-bill discount on. */}
-          {currentBill && cart.status === 'OPEN' && lineCount > 0 ? (
-            <CounterBillDiscountEntry
-              branchId={branchId}
-              saleId={cart.saleId}
-              lines={cart.lines}
-              disabled={busy || !branchAuthorized || !online || cart.totals.tenderedMinor > 0}
-              requestApproval={requestBillDiscountApproval}
-              onChanged={(message) => {
-                setNotice({ tone: 'success', message });
-                void cartQuery.refetch();
-              }}
-            />
-          ) : null}
-          <div className="grid gap-3.5">
-            <div className="grid gap-0.5 rounded-2xl bg-surface-sunken px-4 py-3.5">
-              <p className="flex items-center gap-1.5 text-[13px] font-semibold text-text-body">
-                {/* Counter v2 A3: a paid bill says so with a mark, not by colour alone. */}
-                {billState === 'settled' ? (
-                  <CircleCheck aria-hidden="true" className="size-4 shrink-0 text-success" />
-                ) : null}
-                {billState === 'settled' ? `Paid · receipt ${cart?.receiptNumber}` : 'Balance due'}
-              </p>
-              <p className="text-[34px] leading-tight font-semibold tracking-[-0.02em] text-text-strong tabular-nums">
-                {billState === 'settled' && currentBill
-                  ? formatMinor(cart.totals.tenderedMinor)
-                  : balanceMinor === null
-                    ? '—'
-                    : formatMinor(balanceMinor)}
-              </p>
-              <div className="empty:hidden">
-                <CounterChangeDue minor={confirmedChangeMinor} />
-              </div>
-            </div>
-            {billState === 'settled' ? (
-              <div className="space-y-2">
-                <Button className="h-14 w-full" disabled={busy} onClick={startNextBill}>
-                  Start next bill
-                </Button>
-                <Button
-                  variant="outline"
-                  className="h-11 w-full"
-                  onClick={() => {
-                    if (settledReceipt) {
-                      if (presentedReceipt?.saleId !== saleId) setReceiptReprint(false);
-                      setLastReceipt({ branchId, receipt: settledReceipt });
-                    }
-                    setReceiptOpen(true);
+          {showBillSummary && (
+            <>
+              <dl className="grid gap-2 text-sm">
+                {(
+                  [
+                    ['Gross', cart?.totals.grossMinor],
+                    ['Discount', cart?.totals.discountMinor],
+                    ['Total', cart?.totals.netMinor],
+                    ['Tendered', cart?.totals.tenderedMinor],
+                  ] as const
+                ).map(([label, value]) => (
+                  <div
+                    key={label}
+                    className={`flex items-baseline justify-between gap-3 ${label === 'Total' ? 'border-t border-border-subtle pt-2 text-[15px] font-semibold text-text-strong' : 'text-text-body'}`}
+                  >
+                    <dt>{label}</dt>
+                    <dd
+                      className={`tabular-nums ${label === 'Discount' && value ? 'font-semibold text-success' : 'font-semibold text-text-strong'}`}
+                    >
+                      {currentBill && value !== undefined ? formatMinor(value) : '—'}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+              {/* DEV-956: shown only when the owner has turned the whole-bill discount on. */}
+              {currentBill && cart.status === 'OPEN' && lineCount > 0 ? (
+                <CounterBillDiscountEntry
+                  branchId={branchId}
+                  saleId={cart.saleId}
+                  lines={cart.lines}
+                  disabled={busy || !branchAuthorized || !online || cart.totals.tenderedMinor > 0}
+                  requestApproval={requestBillDiscountApproval}
+                  onChanged={(message) => {
+                    setNotice({ tone: 'success', message });
+                    void cartQuery.refetch();
                   }}
-                >
-                  Preview receipt
-                </Button>
-                <Button
-                  variant="outline"
-                  className="h-11 w-full"
-                  disabled={printPending}
-                  aria-busy={printPending || undefined}
-                  onClick={() => void printReceipt()}
-                >
-                  {printPending
-                    ? 'Printing receipt…'
-                    : `Print · ${formatBinding(keymap.bindings.printReceipt)}`}
-                </Button>
+                />
+              ) : null}
+              <div className="grid gap-3.5">
+                <div className="grid gap-0.5 rounded-2xl bg-surface-sunken px-4 py-3.5">
+                  <p className="flex items-center gap-1.5 text-[13px] font-semibold text-text-body">
+                    {/* Counter v2 A3: a paid bill says so with a mark, not by colour alone. */}
+                    {billState === 'settled' ? (
+                      <CircleCheck aria-hidden="true" className="size-4 shrink-0 text-success" />
+                    ) : null}
+                    {billState === 'settled'
+                      ? `Paid · receipt ${cart?.receiptNumber}`
+                      : 'Balance due'}
+                  </p>
+                  <p className="text-[34px] leading-tight font-semibold tracking-[-0.02em] text-text-strong tabular-nums">
+                    {billState === 'settled' && currentBill
+                      ? formatMinor(cart.totals.tenderedMinor)
+                      : balanceMinor === null
+                        ? '—'
+                        : formatMinor(balanceMinor)}
+                  </p>
+                  <div className="empty:hidden">
+                    <CounterChangeDue minor={confirmedChangeMinor} />
+                  </div>
+                </div>
+                {billState === 'settled' ? (
+                  <div className="space-y-2">
+                    <Button className="h-14 w-full" disabled={busy} onClick={startNextBill}>
+                      Start next bill
+                    </Button>
+                    <Button
+                      variant="outline"
+                      className="h-11 w-full"
+                      onClick={() => {
+                        if (settledReceipt) {
+                          if (presentedReceipt?.saleId !== saleId) setReceiptReprint(false);
+                          setLastReceipt({ branchId, receipt: settledReceipt });
+                        }
+                        setReceiptOpen(true);
+                      }}
+                    >
+                      Preview receipt
+                    </Button>
+                    <Button
+                      variant="outline"
+                      className="h-11 w-full"
+                      disabled={printPending}
+                      aria-busy={printPending || undefined}
+                      onClick={() => void printReceipt()}
+                    >
+                      {printPending
+                        ? 'Printing receipt…'
+                        : `Print · ${formatBinding(keymap.bindings.printReceipt)}`}
+                    </Button>
+                  </div>
+                ) : (
+                  <Button
+                    className="h-14 w-full justify-between px-5 text-[17px]"
+                    disabled={!canSettlePayments || billState !== 'ready' || blocked || busy}
+                    aria-describedby="counter-pay-reason"
+                    onClick={openPayment}
+                  >
+                    <span>Take payment</span>
+                    <span className="sr-only">·</span>
+                    <kbd className="rounded border border-primary-foreground/30 bg-primary-foreground/10 px-1.5 py-0.5 font-mono text-xs">
+                      {formatBinding(keymap.bindings.openTender)}
+                    </kbd>
+                  </Button>
+                )}
               </div>
-            ) : (
-              <Button
-                className="h-14 w-full justify-between px-5 text-[17px]"
-                disabled={!canSettlePayments || billState !== 'ready' || blocked || busy}
-                aria-describedby="counter-pay-reason"
-                onClick={openPayment}
-              >
-                <span>Take payment</span>
-                <span className="sr-only">·</span>
-                <kbd className="rounded border border-primary-foreground/30 bg-primary-foreground/10 px-1.5 py-0.5 font-mono text-xs">
-                  {formatBinding(keymap.bindings.openTender)}
-                </kbd>
-              </Button>
-            )}
-          </div>
-          {!canSettlePayments ? (
-            <div
-              role="status"
-              className={`text-sm ${settlementAccess.isError ? 'text-warning' : 'text-text-muted'}`}
-            >
-              <p id="counter-pay-reason">{payDisabledReason}</p>
-              {settlementAccess.isError ? (
-                <Button
-                  variant="outline"
-                  className="mt-2 min-h-11"
-                  onClick={() => void settlementAccess.refetch()}
+              {!canSettlePayments ? (
+                <div
+                  role="status"
+                  className={`text-sm ${settlementAccess.isError ? 'text-warning' : 'text-text-muted'}`}
                 >
-                  Retry payment access
+                  <p id="counter-pay-reason">{payDisabledReason}</p>
+                  {settlementAccess.isError ? (
+                    <Button
+                      variant="outline"
+                      className="mt-2 min-h-11"
+                      onClick={() => void settlementAccess.refetch()}
+                    >
+                      Retry payment access
+                    </Button>
+                  ) : null}
+                </div>
+              ) : (
+                <p
+                  id="counter-pay-reason"
+                  className={`text-xs ${blocked ? 'rounded-[var(--radius-sm)] bg-destructive/10 px-3.5 py-3 text-[13px] font-semibold text-destructive' : 'text-text-muted'}`}
+                >
+                  {payDisabledReason ?? 'Cash, card, bank transfer, wallet or khata.'}
+                </p>
+              )}
+              {balanceAnnouncement && !paymentOpen && (
+                <p role="status" className="text-sm text-text-body">
+                  {balanceAnnouncement}
+                </p>
+              )}
+              {failedBalanceRead && !paymentOpen && (
+                <Button variant="outline" onClick={() => void refreshTenderBill()}>
+                  Refresh bill
+                </Button>
+              )}
+              {canSettlePayments && billState !== 'ready' && billState !== 'settled' && saleId ? (
+                <Button variant="outline" className="min-h-11 w-full" onClick={openPayment}>
+                  Review payment status
                 </Button>
               ) : null}
-            </div>
-          ) : (
-            <p
-              id="counter-pay-reason"
-              className={`text-xs ${blocked ? 'rounded-[var(--radius-sm)] bg-destructive/10 px-3.5 py-3 text-[13px] font-semibold text-destructive' : 'text-text-muted'}`}
-            >
-              {payDisabledReason ?? 'Cash, card, bank transfer, wallet or khata.'}
-            </p>
+              <div className="grid grid-cols-3 gap-2" aria-label="Bill actions">
+                <Button
+                  variant="outline"
+                  className="h-11 px-2 text-xs"
+                  disabled={busy || !saleId || cart?.status !== 'OPEN'}
+                  aria-describedby={billActionReason ? 'counter-bill-action-reason' : undefined}
+                  onClick={() => void runTransition('hold')}
+                >
+                  Hold{' '}
+                  <kbd className="rounded border border-border-subtle bg-surface-sunken px-1.5 py-0.5 font-mono text-xs">
+                    {formatBinding(keymap.bindings.holdSale)}
+                  </kbd>
+                </Button>
+                <Button
+                  variant="outline"
+                  className="h-11 px-2 text-xs"
+                  disabled={busy || !heldSaleId}
+                  aria-describedby={resumeReasonId}
+                  onClick={() => void runTransition('resume')}
+                >
+                  Resume{' '}
+                  <kbd className="rounded border border-border-subtle bg-surface-sunken px-1.5 py-0.5 font-mono text-xs">
+                    {formatBinding(keymap.bindings.resumeSale)}
+                  </kbd>
+                </Button>
+                <Button
+                  variant="outline"
+                  className="h-11 px-2 text-xs text-destructive"
+                  disabled={busy || !saleId || cart?.status !== 'OPEN'}
+                  aria-describedby={billActionReason ? 'counter-bill-action-reason' : undefined}
+                  onClick={() => setVoidOpen(true)}
+                >
+                  Void
+                </Button>
+              </div>
+              {billActionReason ? (
+                <p id="counter-bill-action-reason" className="text-xs text-text-muted">
+                  {billActionReason}
+                </p>
+              ) : null}
+              {resumeReasonId === 'counter-resume-reason' ? (
+                <p id="counter-resume-reason" className="text-xs text-text-muted">
+                  {resumeDisabledReason}
+                </p>
+              ) : null}
+            </>
           )}
-          {balanceAnnouncement && !paymentOpen && (
-            <p role="status" className="text-sm text-text-body">
-              {balanceAnnouncement}
-            </p>
-          )}
-          {failedBalanceRead && !paymentOpen && (
-            <Button variant="outline" onClick={() => void refreshTenderBill()}>
-              Refresh bill
-            </Button>
-          )}
-          {canSettlePayments && billState !== 'ready' && billState !== 'settled' && saleId ? (
-            <Button variant="outline" className="min-h-11 w-full" onClick={openPayment}>
-              Review payment status
-            </Button>
-          ) : null}
-          <div className="grid grid-cols-3 gap-2" aria-label="Bill actions">
-            <Button
-              variant="outline"
-              className="h-11 px-2 text-xs"
-              disabled={busy || !saleId || cart?.status !== 'OPEN'}
-              aria-describedby={billActionReason ? 'counter-bill-action-reason' : undefined}
-              onClick={() => void runTransition('hold')}
-            >
-              Hold{' '}
-              <kbd className="rounded border border-border-subtle bg-surface-sunken px-1.5 py-0.5 font-mono text-xs">
-                {formatBinding(keymap.bindings.holdSale)}
-              </kbd>
-            </Button>
-            <Button
-              variant="outline"
-              className="h-11 px-2 text-xs"
-              disabled={busy || !heldSaleId}
-              aria-describedby={resumeReasonId}
-              onClick={() => void runTransition('resume')}
-            >
-              Resume{' '}
-              <kbd className="rounded border border-border-subtle bg-surface-sunken px-1.5 py-0.5 font-mono text-xs">
-                {formatBinding(keymap.bindings.resumeSale)}
-              </kbd>
-            </Button>
-            <Button
-              variant="outline"
-              className="h-11 px-2 text-xs text-destructive"
-              disabled={busy || !saleId || cart?.status !== 'OPEN'}
-              aria-describedby={billActionReason ? 'counter-bill-action-reason' : undefined}
-              onClick={() => setVoidOpen(true)}
-            >
-              Void
-            </Button>
-          </div>
-          {billActionReason ? (
-            <p id="counter-bill-action-reason" className="text-xs text-text-muted">
-              {billActionReason}
-            </p>
-          ) : null}
-          {resumeReasonId === 'counter-resume-reason' ? (
-            <p id="counter-resume-reason" className="text-xs text-text-muted">
-              {resumeDisabledReason}
-            </p>
-          ) : null}
           {packApproval ? (
             <CounterPackApprovalDialog
               key={JSON.stringify(packApproval)}
@@ -6865,7 +6880,7 @@ function ScopedPharmacyCounterConsole({
           />
         </aside>
       </div>
-      {!preparingTill && (
+      {showBillSummary && (
         <div
           ref={phonePaymentRef}
           aria-label="Phone payment"

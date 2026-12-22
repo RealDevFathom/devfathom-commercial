@@ -324,6 +324,8 @@ test('a11y — counter targets, names, skip destinations and full-page axe acros
   await expect(page.getByLabel('Phone payment')).toBeHidden();
   await page.setViewportSize(desktop);
   await openDrawer(page);
+  await expect(page.getByRole('complementary', { name: 'Bill options' })).toBeVisible();
+  await expect(page.getByLabel('Phone payment')).toHaveCount(0);
   await search(page, PHARMACY_E2E.medicines.otc.brandName);
   await stageFirstResult(page, PHARMACY_E2E.medicines.otc.name);
   for (const width of [375, 768, 1024, 1440]) {
@@ -372,8 +374,8 @@ test('a11y — counter targets, names, skip destinations and full-page axe acros
   const scanLink = page.getByRole('link', { name: 'Skip to scan or search' });
   await pressControl(scanLink);
   await expect(page.getByLabel('Scan or search')).toBeFocused();
-  await pressControl(page.getByRole('link', { name: 'Skip to bill total' }));
-  await expect(page.getByRole('complementary', { name: 'Bill total' })).toBeFocused();
+  await pressControl(page.getByRole('link', { name: 'Skip to bill options' }));
+  await expect(page.getByRole('complementary', { name: 'Bill options' })).toBeFocused();
   await page.setViewportSize({ width: 375, height: 900 });
   // DEV-977 (Counter v2): every action below 1280px sits in the action row's More menu.
   await pressControl(page.getByRole('button', { name: 'More', exact: true }));
@@ -643,10 +645,18 @@ test('DEV-498 keeps cart and payment visible while searching across the Studio v
   await page.keyboard.press('F4');
   const addsAs = page.getByRole('radiogroup', { name: 'Adds as' });
   await expect(addsAs.getByRole('radio', { name: /Strip/ })).toBeChecked();
+  await page.setViewportSize({ width: 375, height: 812 });
+  const strip = addsAs.getByRole('radio', { name: /Strip/ });
+  await expect(strip).toBeInViewport({ ratio: 1 });
+  await addsAs.getByRole('radio', { name: /Pack/ }).click();
+  await expect(strip).not.toBeChecked();
+  await strip.click();
+  await expect(strip).toBeChecked();
   await stageFirstResult(page, otc.name);
   await expect(saleUnits(page).getByRole('radio', { name: /Strip/ })).toBeChecked();
   const unitPrice = nextLine(page).getByText('Unit price', { exact: true }).locator('..');
   await expect(unitPrice.locator('dd')).toHaveText(PHARMACY_E2E_EXPECTED.otcStripPrice);
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.keyboard.press('F5');
   await setQuantity(page, 1);
   for (let line = 1; line <= 20; line++) {
@@ -655,6 +665,10 @@ test('DEV-498 keeps cart and payment visible while searching across the Studio v
     await expect(page.getByLabel('Bill status')).toContainText(
       `Bill open · ${line} ${line === 1 ? 'line' : 'lines'}`
     );
+    if (line === 1) {
+      await expect(page.getByRole('complementary', { name: 'Bill total' })).toBeVisible();
+      await expect(page.getByLabel('Phone payment')).toBeAttached();
+    }
   }
 
   for (const width of [375, 768, 1024, 1280, 1440]) {
@@ -3003,12 +3017,7 @@ test('DEV-1042: unmatched searches leave the bill, totals and keyboard focus in 
   const field = page.getByLabel('Scan or search');
   const positions = () =>
     page.evaluate(() =>
-      [
-        '#counter-search',
-        '[aria-label="Cart"]',
-        '#counter-bill-total',
-        '[aria-label="Phone payment"]',
-      ].map((selector) => {
+      ['#counter-search', '[aria-label="Cart"]', '#counter-bill-total'].map((selector) => {
         const el = document.querySelector(selector);
         if (!el) throw new Error('Missing ' + selector);
         const rect = el.getBoundingClientRect();
@@ -3032,6 +3041,7 @@ test('DEV-1042: unmatched searches leave the bill, totals and keyboard focus in 
     const prompt = page.getByRole('region', { name: 'What happened to the short line' });
     await expect(prompt).toHaveCount(0);
     expect(writes).toHaveLength(0);
+    await expect(page.getByLabel('Phone payment')).toHaveCount(0);
     const original = await positions();
     await field.press('Enter');
     await expect(prompt).toContainText(
@@ -3039,6 +3049,7 @@ test('DEV-1042: unmatched searches leave the bill, totals and keyboard focus in 
     );
     await expect(field).toBeFocused();
     expect(await positions()).toEqual(original);
+    await expect(page.getByLabel('Phone payment')).toHaveCount(0);
     await expect(prompt.getByRole('button', { name: 'Unknown' })).toHaveAttribute(
       'aria-keyshortcuts',
       'Alt+5'
