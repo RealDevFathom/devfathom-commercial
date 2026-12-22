@@ -10,7 +10,7 @@ import {
 } from './visual-report-period';
 import { receiptLabel } from './visual-report-receipt';
 import { physicalReturnLines } from './visual-report-returns';
-import { readImportedTradeWindow } from './imported-trade';
+import { importedTradeBranch, readImportedTradeWindow } from './imported-trade';
 import { creditFacts } from './visual-credit-query';
 import {
   purchaseFacts,
@@ -53,7 +53,7 @@ type Row = {
 };
 const sql = Prisma.sql;
 
-function saleFacts(chart: ChartId, zone: string) {
+function saleFacts(chart: ChartId, zone: string, branchSuffix: Prisma.Sql) {
   let key = sql`s."businessDate"::text`;
   let label = key;
   let joins = Prisma.empty;
@@ -75,7 +75,7 @@ function saleFacts(chart: ChartId, zone: string) {
   }
   const returns = chart === 'returnRate' || chart === 'returnsDay' || chart === 'purchaseDay';
   return sql`SELECT ${key} AS key, ${label} AS label, l.id AS ref,
-    concat(${receiptLabel}, ' · ',m."productName") AS detail,
+    concat(${receiptLabel}, ' · ',m."productName"${branchSuffix}) AS detail,
     ${returns ? sql`0` : reportSaleLineMinor}::bigint AS amount, ${returns ? reportSaleLineMinor : sql`0`}::bigint AS base, 0 AS excluded
     FROM bounds b JOIN pharmacy_sales s ON s."organizationId"=${org} AND s."branchId"=b.id
       AND s.status='COMPLETED' AND s."businessDate">=b.first AND s."businessDate"<b.stop
@@ -86,10 +86,10 @@ function saleFacts(chart: ChartId, zone: string) {
 
 const org = sql`current_setting('app.current_organization_id',true)`;
 
-function chartFacts(chart: ChartId, zone: string) {
+function chartFacts(chart: ChartId, zone: string, branchSuffix: Prisma.Sql) {
   if (chart === 'salesPayment')
     return sql`SELECT t.type::text AS key, initcap(replace(t.type::text,'_',' ')) AS label,
-    t.id AS ref,concat('Payment · ',${receiptLabel}) AS detail,t."amountMinor"::bigint AS amount,0::bigint AS base,0 AS excluded
+    t.id AS ref,concat('Payment · ',${receiptLabel}${branchSuffix}) AS detail,t."amountMinor"::bigint AS amount,0::bigint AS base,0 AS excluded
     FROM bounds b JOIN pharmacy_tenders t ON t."organizationId"=${org} AND t."branchId"=b.id
     AND t."businessDate">=b.first AND t."businessDate"<b.stop
     LEFT JOIN pharmacy_sales s ON s."organizationId"=t."organizationId" AND s."branchId"=t."branchId" AND s.id=t."saleId"`;
@@ -109,9 +109,11 @@ function chartFacts(chart: ChartId, zone: string) {
       r."amountMinor"::bigint AS amount,0::bigint AS base,0 AS excluded
       FROM bounds b JOIN pharmacy_refunds r ON r."organizationId"=${org} AND r."branchId"=b.id
       AND r."businessDate">=b.first AND r."businessDate"<b.stop`;
-    return chart === 'returnReason' ? refunds : sql`${refunds} UNION ALL ${saleFacts(chart, zone)}`;
+    return chart === 'returnReason'
+      ? refunds
+      : sql`${refunds} UNION ALL ${saleFacts(chart, zone, branchSuffix)}`;
   }
-  return saleFacts(chart, zone);
+  return saleFacts(chart, zone, branchSuffix);
 }
 
 export async function readVisualChart(
@@ -124,13 +126,21 @@ export async function readVisualChart(
 ) {
   if (!branches.length) throw new RangeError('A report needs at least one permitted branch.');
   const zone = workspaceTimezone(timeZone);
-  // Resolve a drill using the instant its chart used, even on a later page of results.
+  // Resolve comparisons, drill-downs and expanded rankings at the chart's original instant.
   // Only dates are pinned. Permission checks and current inventory still use the live clock.
   const drill = input.bucket !== undefined;
+  const ranked = !drill && isRankedChart(input.chart);
+  const expanded = ranked && input.allRankedFigures === true;
+  const canAnchor = drill || input.previous || (expanded && input.preset !== 'custom');
   const anchor = input.periodAnchor === undefined ? now : new Date(input.periodAnchor);
-  if (input.periodAnchor !== undefined && (!drill || !Number.isFinite(+anchor) || anchor > now))
+  if (input.periodAnchor !== undefined && (!canAnchor || !Number.isFinite(+anchor) || anchor > now))
     throw new RangeError('Choose a valid report time for these details.');
-  const windows = branches.map((branch) => {
+  // A second branch's cutoff must not shift the dates paired with the archive's daily rows.
+  const archiveBranch =
+    organizationId && REPORT_CHARTS['Imported history'].some((id) => id === input.chart)
+      ? importedTradeBranch(organizationId, branches)
+      : undefined;
+  const windows = (archiveBranch ? [archiveBranch] : branches).map((branch) => {
     const clock = { timeZone: zone, dayEnd: branch.businessDayEndsAtHistory };
     const current = reportPeriod(input.preset, pharmacyBusinessDay(clock, anchor), input.custom);
     const period = input.previous ? previousReportPeriod(current) : current;
@@ -167,11 +177,24 @@ export async function readVisualChart(
     );
     for (const d of days) d.day = shiftPharmacyDay(d.day, offsets.get(d.id)!);
   }
+  const stockActivity = !stockValue && REPORT_CHARTS.Stock.some((id) => id === chart);
+  const showBranch =
+    drill &&
+    windows.length > 1 &&
+    (profit ||
+      stockActivity ||
+      REPORT_CHARTS.Sales.some((id) => id === chart) ||
+      ['purchaseDay', 'returnsDay', 'returnRate'].includes(chart));
+  const branchSuffix = !showBranch
+    ? Prisma.empty
+    : chart === 'stockExpiry'
+      ? sql`, w.receipt_suffix`
+      : sql`, b.receipt_suffix`;
   let coverage: ReportPeriod | null = null;
   async function selectFacts() {
     if (profit) return profitFacts(chart, windows, branches, zone, input.bucket !== undefined);
     if (stockValue) return stockValueFacts(chart, now);
-    if (REPORT_CHARTS.Stock.some((id) => id === chart)) return stockActivityFacts(chart);
+    if (stockActivity) return stockActivityFacts(chart, branchSuffix);
     if (REPORT_CHARTS['Cash and shifts'].some((id) => id === chart)) return cashFacts(chart);
     if (REPORT_CHARTS['Customers and credit'].some((id) => id === chart))
       return creditFacts(
@@ -181,7 +204,7 @@ export async function readVisualChart(
         days
       );
     if (chart === 'purchaseDay')
-      return sql`${purchaseFacts(chart)} UNION ALL SELECT sales.*,NULL::text AS currency FROM (${saleFacts(chart, zone)}) sales`;
+      return sql`${purchaseFacts(chart)} UNION ALL SELECT sales.*,NULL::text AS currency FROM (${saleFacts(chart, zone, branchSuffix)}) sales`;
     if (chart === 'purchaseSupplier' || chart === 'supplierReturn') return purchaseFacts(chart);
     if (REPORT_CHARTS['Imported history'].some((id) => id === chart)) {
       if (!organizationId) throw new RangeError('Choose an authorized workspace.');
@@ -197,13 +220,11 @@ export async function readVisualChart(
         ${rate ? sql`"refundsMinor"` : sql`"salesMinor"`} AS amount,${rate ? sql`"salesMinor"` : sql`"refundsMinor"`} AS base,0 AS excluded
         FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS d(date text,"salesMinor" bigint,"refundsMinor" bigint)`;
     }
-    return chartFacts(chart, zone);
+    return chartFacts(chart, zone, branchSuffix);
   }
   const facts = await selectFacts();
   const groups = drill ? sql`ref,detail` : sql`key,label`;
   const rankMargin = input.chart === 'topMargin' || input.chart === 'bottomMargin';
-  const ranked = !drill && isRankedChart(input.chart);
-  const expanded = ranked && input.allRankedFigures === true;
   const currencies =
     profit || purchases || stockValue
       ? sql`ARRAY_AGG(DISTINCT currency) FILTER(WHERE currency IS NOT NULL)`
@@ -234,9 +255,14 @@ export async function readVisualChart(
         ${w.start_at}::timestamp, ${w.stop_at}::timestamp)`
     )
   );
-  const data = await db.$queryRaw<Row[]>(sql`WITH bounds(id, first, stop, start_at, stop_at) AS (
-    VALUES ${bounds}
-  ), days AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(days)}::jsonb)
+  // Only enrich drill-down details for branches already in the permitted windows.
+  const scopedBounds = showBranch
+    ? sql`bounds AS (SELECT w.*, ' · ' || br.name || ' (' || br.code || ')' AS receipt_suffix
+        FROM (VALUES ${bounds}) w(id, first, stop, start_at, stop_at)
+        LEFT JOIN pharmacy_branches br ON br."organizationId"=${org} AND br.id=w.id)`
+    : sql`bounds(id, first, stop, start_at, stop_at) AS (VALUES ${bounds})`;
+  const data = await db.$queryRaw<Row[]>(sql`WITH ${scopedBounds},
+    days AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(days)}::jsonb)
     AS d(id text,day text,start_at timestamp,stop_at timestamp)), facts AS (${facts}), grouped AS (${grouped}) ${result}`);
   if (Number(data[0]?.size) > STOCK_LINE_LIMIT)
     throw new RangeError('Too many stock postings. Choose one branch or an earlier date.');

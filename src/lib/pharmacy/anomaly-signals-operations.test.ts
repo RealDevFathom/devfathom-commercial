@@ -7,6 +7,7 @@ import {
   readPharmacyAnomalyFacts,
   readPharmacyAnomalySignals,
   refreshPharmacyAnomalySignals,
+  renderAnomalyDigest,
   snoozePharmacyAnomalySignal,
 } from './anomaly-signals-operations';
 
@@ -126,6 +127,18 @@ describe('AI-04 invariant 29 operation boundary', () => {
     expect(orderCreate).not.toHaveBeenCalled();
     expect(postingCreate).not.toHaveBeenCalled();
   });
+});
+
+it('counts a receipt split across lots only once for purchase price alerts', async () => {
+  const queryRaw = vi.fn().mockResolvedValue([]);
+  await readPharmacyAnomalyFacts({ $queryRaw: queryRaw } as never, filters, NOW);
+
+  const priceRead = queryRaw.mock.calls
+    .map(([query]) => (query as { sql: string }).sql)
+    .find((sql) => sql.includes('AS "comparisonReceipts"'));
+  // Two lots on one receipt supply two landed costs but only one prior receipt.
+  expect(priceRead).toContain('AVG(previous."unitCostMinor")');
+  expect(priceRead).toContain('COUNT(DISTINCT previous_gr."id")::int AS "comparisonReceipts"');
 });
 
 describe('DEV-631 a reopened close is not the standing close', () => {
@@ -250,5 +263,98 @@ describe('anomaly signals across branches on different hours (DEV-958A)', () => 
     expect(rows.map((row) => row.id)).not.toContain('late-notice');
     expect(rows.map((row) => row.id)).not.toContain('midnight-acknowledged');
     expect(rows.map((row) => row.id)).not.toContain('late-snoozed');
+  });
+});
+
+describe('cash close explanations in the owner digest', () => {
+  type Signal = Parameters<typeof renderAnomalyDigest>[0][number];
+  const amounts =
+    'The 2026-09-04 close counted PKR 1000.01 against PKR 0.00 expected, a PKR 1000.01 variance';
+  const ending = '. Review the close evidence; no posting is created by this signal.';
+  const legacy = amounts + ' (0.00%)' + ending;
+  const corrected = amounts + ending;
+  const warning = 'Unusable until refreshed: ';
+  const facts = {
+    expectedMinor: 0,
+    countedMinor: 100_001,
+    varianceMinor: 100_001,
+    varianceRateBps: 0,
+    materialityMinor: 100_000,
+  };
+  const cash: Signal = {
+    id: 'signal_1',
+    organizationId: 'org_1',
+    branchId: 'branch_1',
+    kind: 'CASH_VARIANCE',
+    status: 'OPEN',
+    severity: 'REVIEW',
+    dedupKey: 'cash:close_1',
+    scope: { branchId: 'branch_1' },
+    policyVersion: 'AI04-2026-10-29',
+    exactNumbers: facts,
+    explanation: legacy,
+    dataWindowStart: new Date('2026-09-04T00:00:00Z'),
+    dataWindowEnd: new Date('2026-09-05T00:00:00Z'),
+    sourceObservedAt: NOW,
+    freshnessSeconds: 3600,
+    computedAt: NOW,
+    createdAt: NOW,
+    updatedAt: NOW,
+    estimateMethod: null,
+    estimateWindow: null,
+    estimateExclusions: null,
+    estimateConfidence: null,
+    acknowledgedAt: null,
+    acknowledgedByUserId: null,
+    snoozedUntil: null,
+    snoozeReason: null,
+    closedAt: null,
+    markedStaleAt: null,
+  };
+
+  it('cash rate corrects legacy digest text and keeps counts', () => {
+    const rows: Signal[] = [
+      cash,
+      { ...cash, id: 'deferred', status: 'SNOOZED', explanation: 'Hidden until next review' },
+      { ...cash, id: 'stale', status: 'STALE', explanation: warning + legacy },
+    ];
+    const original = JSON.stringify(rows);
+    expect(renderAnomalyDigest(rows)).toEqual([
+      'Anomaly review signals: 1',
+      '- cash variance [review]: ' + corrected,
+      '- cash variance [review, unusable]: ' + warning + corrected,
+    ]);
+    expect(JSON.stringify(rows)).toBe(original);
+  });
+
+  it('cash rate preserves unrelated or inconsistent evidence', () => {
+    const measuredZero =
+      'The 2026-09-04 close counted PKR 1000.01 against PKR 1000.01 expected, a PKR 0.00 variance (0.00%)' +
+      ending;
+    const unchanged: Signal[] = [
+      { ...cash, explanation: corrected },
+      { ...cash, explanation: legacy + ' Manual note.' },
+      {
+        ...cash,
+        explanation: measuredZero,
+        exactNumbers: { ...facts, expectedMinor: 100_001, varianceMinor: 0 },
+      },
+      { ...cash, exactNumbers: { ...facts, countedMinor: 100_002 } },
+      { ...cash, exactNumbers: { ...facts, varianceMinor: -100_001 } },
+      { ...cash, exactNumbers: { ...facts, varianceRateBps: 1 } },
+      { ...cash, exactNumbers: { ...facts, expectedMinor: 100_001 } },
+      { ...cash, exactNumbers: { ...facts, expectedMinor: '0' } },
+      { ...cash, exactNumbers: { ...facts, countedMinor: 100_001.1 } },
+      { ...cash, exactNumbers: null },
+      { ...cash, exactNumbers: [] },
+    ];
+    const expected = [
+      'Anomaly review signals: ' + (unchanged.length + 1),
+      ...unchanged.map((row) => '- cash variance [review]: ' + row.explanation),
+      '- tender mismatch [review]: ' + legacy,
+    ];
+    expect(renderAnomalyDigest([...unchanged, { ...cash, kind: 'TENDER_MISMATCH' }])).toEqual(
+      expected
+    );
   });
 });

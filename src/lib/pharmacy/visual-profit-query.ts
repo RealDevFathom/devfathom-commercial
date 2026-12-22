@@ -18,6 +18,10 @@ export function profitFacts(
 ) {
   const daily = chart === 'profitDay' || chart === 'marginDay';
   const category = chart === 'profitCategory';
+  const showBranch = drill && windows.length > 1;
+  const branchSuffix = showBranch
+    ? sql`, CASE WHEN description <> 'Ledger posting' THEN b.receipt_suffix END`
+    : Prisma.empty;
   const days = daily ? visualDays(windows, branches, zone) : [];
   const ledger = grossMarginQuery(
     { organizationId: org, branchIds: windows.map((w) => w.id) },
@@ -72,9 +76,10 @@ export function profitFacts(
     SELECT ${group} AS key,${label} AS label,ref,
       concat(COALESCE(m."productName",'Unknown medicine'),' · ',description,
         ${drill ? sql`CASE WHEN description <> 'Ledger posting' THEN ' · ' || ${receiptLabel} END,` : Prisma.empty}
-        CASE WHEN excluded>0 THEN ' · Excluded' END) AS detail,
+        CASE WHEN excluded>0 THEN ' · Excluded' END${branchSuffix}) AS detail,
       profit AS amount,net AS base,excluded,currency
     FROM evidence LEFT JOIN pharmacy_medicines m ON m."organizationId"=${org} AND m.id=product
+    ${showBranch ? sql`LEFT JOIN bounds b ON b.id=evidence.branch` : Prisma.empty}
     ${
       drill
         ? sql`LEFT JOIN pharmacy_sale_lines sl ON sl."organizationId"=${org} AND sl."branchId"=evidence.branch AND sl.id=evidence.sale_line
