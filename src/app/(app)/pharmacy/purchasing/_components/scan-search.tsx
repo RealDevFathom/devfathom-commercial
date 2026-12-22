@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useId, useRef, useState } from 'react';
+import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { CONTROL } from './form-controls';
 
@@ -28,6 +29,29 @@ export function matchScanSearch(
     .slice(0, MAX_RESULTS);
 }
 
+type ScanSearchProps = {
+  defaultValue: string;
+  medicines: readonly ScanSearchMedicine[];
+  hasMoreMedicines?: boolean;
+};
+
+export function ScanSearch(props: ScanSearchProps) {
+  return props.hasMoreMedicines ? <CatalogScanSearch {...props} /> : <ScanField {...props} />;
+}
+
+function CatalogScanSearch(props: ScanSearchProps) {
+  const { client } = trpc.useUtils();
+  return (
+    <ScanField
+      {...props}
+      lookup={async (term) => {
+        const result = await client.pharmacyPurchasing.medicineOptions.query({ term });
+        return result.medicines;
+      }}
+    />
+  );
+}
+
 /**
  * DEV-734: the goods-in "Scan or search" box.
  *
@@ -37,43 +61,72 @@ export function matchScanSearch(
  * then Enter, or a click) submits that product's name. Nothing is chosen until
  * the operator moves onto it, so a fast scan never lands on a suggestion.
  */
-export function ScanSearch({
+function ScanField({
   defaultValue,
   medicines,
-}: {
-  defaultValue: string;
-  medicines: readonly ScanSearchMedicine[];
+  lookup,
+}: ScanSearchProps & {
+  lookup?: (term: string) => Promise<readonly ScanSearchMedicine[]>;
 }) {
   const [term, setTerm] = useState(defaultValue);
-  const [query, setQuery] = useState('');
+  const [results, setResults] = useState<ScanSearchMedicine[]>([]);
+  const [message, setMessage] = useState('');
   const [open, setOpen] = useState(false);
+  const revision = useRef(0);
   const [active, setActive] = useState(-1);
   const input = useRef<HTMLInputElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const listId = useId();
   const statusId = useId();
 
-  useEffect(
-    () => () => {
-      if (timer.current) clearTimeout(timer.current);
-    },
-    []
-  );
-
-  const results = matchScanSearch(medicines, query);
-  const searched = query.trim().length >= SCAN_SEARCH_MIN_LENGTH;
   const listOpen = open && results.length > 0;
   const activeOption = listOpen && active >= 0 ? results[active] : undefined;
 
   function cancelPending() {
+    // Ignore older responses even if a later scan repeats the same term.
+    revision.current++;
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
   }
+
+  useEffect(() => cancelPending, []);
 
   function close() {
     cancelPending();
     setOpen(false);
     setActive(-1);
+  }
+
+  function change(next: string) {
+    setTerm(next);
+    close();
+    setResults([]);
+    setMessage('');
+    const query = next.trim();
+    if (query.length < SCAN_SEARCH_MIN_LENGTH || query.length > 160) return;
+    // Keep recognizable linear and GS1 payloads local even if the scanner pauses.
+    if (lookup && (/^\d{8,}|^\]|^\(0[012]\)/.test(query) || query.includes('\u001d'))) return;
+    const current = revision.current;
+    timer.current = setTimeout(async () => {
+      timer.current = null;
+      setOpen(true);
+      if (lookup) setMessage('Searching products…');
+      try {
+        const candidates = lookup ? await lookup(query) : medicines;
+        if (current !== revision.current) return;
+        const matches = matchScanSearch(candidates, query);
+        setResults(matches);
+        setMessage(
+          matches.length
+            ? ''
+            : `No product name matches “${query}”. Press Enter to look it up as a code.`
+        );
+      } catch {
+        if (current === revision.current) {
+          setMessage('Suggestions unavailable. Press Enter to look up the name or code.');
+        }
+      }
+    }, SCAN_SEARCH_DEBOUNCE_MS);
   }
 
   function choose(medicine: ScanSearchMedicine) {
@@ -109,17 +162,7 @@ export function ScanSearch({
           aria-activedescendant={activeOption ? `${listId}-${active}` : undefined}
           aria-describedby={statusId}
           value={term}
-          onChange={(event) => {
-            const next = event.target.value;
-            setTerm(next);
-            setActive(-1);
-            cancelPending();
-            timer.current = setTimeout(() => {
-              timer.current = null;
-              setQuery(next);
-              setOpen(true);
-            }, SCAN_SEARCH_DEBOUNCE_MS);
-          }}
+          onChange={(event) => change(event.target.value)}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing || event.ctrlKey || event.metaKey || event.altKey)
               return;
@@ -179,19 +222,19 @@ export function ScanSearch({
             </button>
           ))}
         </div>
-      ) : open && searched ? (
+      ) : open && message ? (
         <p
           aria-hidden="true"
           className="absolute z-10 mt-1 w-full rounded-[var(--radius-sm)] border border-border-default bg-surface-raised px-3 py-2 text-sm text-text-muted shadow-sm"
         >
-          No product name matches “{query.trim()}”. Press Enter to look it up as a code.
+          {message}
         </p>
       ) : null}
       <p id={statusId} className="sr-only" aria-live="polite">
-        {open && searched
+        {open
           ? results.length
             ? `${results.length} matching products. Use the arrow keys then Enter to choose one.`
-            : `No product name matches “${query.trim()}”. Press Enter to look it up as a code.`
+            : message
           : ''}
       </p>
     </div>

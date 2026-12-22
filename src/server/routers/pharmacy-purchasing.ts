@@ -64,6 +64,8 @@ import {
   listSuppliers,
   lotsFromReceipt,
   purchasingWorkspace,
+  purchasingMedicineInput,
+  purchasingMedicineOptions,
   purchasingReadBoundsSchema,
   receivedAgainstOrder,
   resolveScan,
@@ -148,7 +150,7 @@ import {
   readLostDemandAdvice,
 } from '@/lib/pharmacy/lost-demand-advice-reader';
 import { annotateAuditBranch } from '../audit-branch';
-import { denyByDefaultProcedure, router } from '../trpc';
+import { assertModuleLicensed, denyByDefaultProcedure, router } from '../trpc';
 import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import type { ProcedureMeta, TRPCContext } from '../trpc';
 import {
@@ -2804,42 +2806,48 @@ const purchasingRouter = router({
   // covers a read exactly as it covers a write; a separate router key would be
   // ungated until somebody remembered to add it.
 
-  /**
-   * Every option the purchasing surfaces offer, in one round trip: branches,
-   * stock locations, medicines with their derived pack conversions, suppliers
-   * with their PUR-01 eligibility, and the users who may approve a PUR-05
-   * bypass. UX rules 1 and 16: resolved server-side, this organization only.
-   */
-  /**
-   * The pickers. `branches` is every active branch of the organization;
-   * `reachableBranchIds` names the ones the caller may act at (assigned, or
-   * live tenant owner), so a branch-owned board never offers a branch whose
-   * reads `assertProcurementBranch` would refuse.
-   */
-  workspace: purchasing.meta(PROCUREMENT).query(async ({ ctx }) => {
-    const workspace = await purchasingWorkspace(ctx.db, {
-      organizationId: tenantScope(ctx).organizationId,
-      actorId: ctx.session.user.id,
-    });
-    const reachableBranchIds = await reachableProcurementBranchIds(
-      ctx,
-      workspace.branches.map((branch) => branch.id)
-    );
-    const reachable = new Set(reachableBranchIds);
-    return {
-      ...workspace,
-      reachableBranchIds,
-      branches: workspace.branches.filter(({ id }) => reachable.has(id)),
-      stockLocations: workspace.stockLocations.filter(({ branchId }) => reachable.has(branchId)),
-      procurementApprovers: workspace.procurementApprovers.map((person) => ({
-        ...person,
-        branchIds: person.branchIds.filter((id) => reachable.has(id)),
-        ...(person.soloBranchIds && {
-          soloBranchIds: person.soloBranchIds.filter((id) => reachable.has(id)),
-        }),
-      })),
-    };
-  }),
+  /** Resolve scan/order IDs or a page of matches without reloading the other pickers. */
+  medicineOptions: purchasing
+    .meta(PROCUREMENT)
+    .input(purchasingMedicineInput)
+    .query(({ ctx, input }) => {
+      // Direct subrouter callers lack the prefix used by the shared module lookup.
+      assertModuleLicensed(ctx, 'pharmacy-procurement');
+      return purchasingMedicineOptions(ctx.db, tenantScope(ctx), input);
+    }),
+
+  /** Keep the full pickers for existing consumers. Large forms opt into the first page. */
+  workspace: purchasing
+    .meta(PROCUREMENT)
+    .input(z.object({ medicinePreview: z.boolean() }).strict().optional())
+    .query(async ({ ctx, input }) => {
+      const workspace = await purchasingWorkspace(
+        ctx.db,
+        {
+          organizationId: tenantScope(ctx).organizationId,
+          actorId: ctx.session.user.id,
+        },
+        input
+      );
+      const reachableBranchIds = await reachableProcurementBranchIds(
+        ctx,
+        workspace.branches.map((branch) => branch.id)
+      );
+      const reachable = new Set(reachableBranchIds);
+      return {
+        ...workspace,
+        reachableBranchIds,
+        branches: workspace.branches.filter(({ id }) => reachable.has(id)),
+        stockLocations: workspace.stockLocations.filter(({ branchId }) => reachable.has(branchId)),
+        procurementApprovers: workspace.procurementApprovers.map((person) => ({
+          ...person,
+          branchIds: person.branchIds.filter((id) => reachable.has(id)),
+          ...(person.soloBranchIds && {
+            soloBranchIds: person.soloBranchIds.filter((id) => reachable.has(id)),
+          }),
+        })),
+      };
+    }),
 
   /** PUR-01 — suppliers with licence evidence and the current trade decision. */
   suppliers: purchasing
@@ -3463,6 +3471,10 @@ const purchasingRouter = router({
       });
     }),
 });
+
+// Mount the original router so tRPC can infer its procedure record. The
+// overloaded createCaller below is for server callers only.
+export { purchasingRouter as pharmacyPurchasingTransport };
 
 type FollowUpReadInput = PurchasingReadBounds & { branchId: string };
 type FollowUpReadCaller<T> = {

@@ -312,6 +312,7 @@ export type PurchasingWorkspace = {
   branches: BranchOption[];
   stockLocations: StockLocationOption[];
   medicines: MedicineOption[];
+  hasMoreMedicines?: boolean;
   suppliers: SupplierSummary[];
   approvers: ApproverOption[];
   procurementApprovers: (ApproverOption & {
@@ -357,6 +358,104 @@ export function approversForReceivingBranch(
   );
 }
 
+const MEDICINE_PAGE_SIZE = 24;
+
+export const purchasingMedicineInput = z.union([
+  z
+    .object({
+      term: z.string().trim().max(160),
+      offset: z.number().int().min(0).max(2_147_483_647).optional(),
+    })
+    .strict(),
+  z.object({ ids: z.array(z.string().trim().min(1).max(200)).min(1).max(100) }).strict(),
+]);
+
+/**
+ * Only the original full workspace omits the filter. A preview is the first
+ * browse page. Keep closed pack versions so effectivePackLevels can relink
+ * children to a revised parent. Never compute conversions for the lookahead.
+ */
+export async function purchasingMedicineOptions(
+  db: ScopedDb,
+  scope: OrganizationScope,
+  input: z.infer<typeof purchasingMedicineInput> | undefined,
+  at = new Date()
+): Promise<{ medicines: MedicineOption[]; hasMore: boolean }> {
+  const search = input && 'term' in input ? input : undefined;
+  const ids = input && 'ids' in input ? input.ids : undefined;
+  // Prisma contains uses ILIKE on PostgreSQL. Treat %, _ and \ as typed text.
+  const contains = search?.term.replace(/[\\%_]/g, '\\$&');
+  const medicines = await db.medicine.findMany({
+    where: {
+      organizationId: scope.organizationId,
+      saleable: true,
+      ...(ids && { id: { in: ids } }),
+      ...(contains && {
+        OR: [
+          { productName: { contains, mode: 'insensitive' } },
+          { brandName: { contains, mode: 'insensitive' } },
+        ],
+      }),
+    },
+    ...(search && { skip: search.offset ?? 0, take: MEDICINE_PAGE_SIZE + 1 }),
+    orderBy: [{ productName: 'asc' }, { id: 'asc' }],
+    select: {
+      id: true,
+      productName: true,
+      brandName: true,
+      coldChain: true,
+      controlled: true,
+      presentations: {
+        orderBy: [{ presentation: 'asc' }, { id: 'asc' }],
+        select: {
+          id: true,
+          presentation: true,
+          packLevels: {
+            select: {
+              id: true,
+              level: true,
+              unitsPerParent: true,
+              parentPackLevelId: true,
+              effectiveFrom: true,
+              effectiveTo: true,
+              versionGroupId: true,
+            },
+          },
+        },
+      },
+    },
+  });
+  const page = search ? medicines.slice(0, MEDICINE_PAGE_SIZE) : medicines;
+  return {
+    hasMore: medicines.length > page.length,
+    medicines: page.map((medicine) => ({
+      id: medicine.id,
+      productName: medicine.productName,
+      brandName: medicine.brandName,
+      coldChain: medicine.coldChain,
+      controlled: medicine.controlled,
+      packs: medicine.presentations.flatMap((presentation) =>
+        packConversions(presentation.packLevels as PackLevelNode[], at).map((conversion) => ({
+          packLevelId: conversion.packLevelId,
+          level: conversion.level,
+          presentation: presentation.presentation,
+          canonicalUnitsPerPack: conversion.canonicalUnitsPerPack,
+          conversionLabel: packConversionLabel(
+            conversion.level,
+            conversion.chain,
+            conversion.canonicalUnitsPerPack
+          ),
+          untrackedEligible: untrackedEligibility(
+            presentation.packLevels as PackLevelNode[],
+            conversion.packLevelId,
+            at
+          ).eligible,
+        }))
+      ),
+    })),
+  };
+}
+
 /**
  * Everything the four consoles need to render a picker, in one round trip.
  *
@@ -367,10 +466,10 @@ export function approversForReceivingBranch(
 export async function purchasingWorkspace(
   db: ScopedDb,
   scope: OrganizationScope & { actorId?: string },
-  options: { at?: Date } = {}
+  options: { at?: Date; medicinePreview?: boolean } = {}
 ): Promise<PurchasingWorkspace> {
   const at = options.at ?? new Date();
-  const [branches, stockLocations, medicines, suppliers, approvers] = await Promise.all([
+  const [branches, stockLocations, catalogue, suppliers, approvers] = await Promise.all([
     db.pharmacyBranch.findMany({
       where: { organizationId: scope.organizationId, active: true },
       orderBy: [{ name: 'asc' }, { id: 'asc' }],
@@ -388,35 +487,7 @@ export async function purchasingWorkspace(
         coldChain: true,
       },
     }),
-    db.medicine.findMany({
-      where: { organizationId: scope.organizationId, saleable: true },
-      orderBy: [{ productName: 'asc' }, { id: 'asc' }],
-      select: {
-        id: true,
-        productName: true,
-        brandName: true,
-        coldChain: true,
-        controlled: true,
-        presentations: {
-          orderBy: [{ presentation: 'asc' }, { id: 'asc' }],
-          select: {
-            id: true,
-            presentation: true,
-            packLevels: {
-              select: {
-                id: true,
-                level: true,
-                unitsPerParent: true,
-                parentPackLevelId: true,
-                effectiveFrom: true,
-                effectiveTo: true,
-                versionGroupId: true,
-              },
-            },
-          },
-        },
-      },
-    }),
+    purchasingMedicineOptions(db, scope, options.medicinePreview ? { term: '' } : undefined, at),
     listSuppliers(db, scope, { at }),
     db.user.findMany({
       where: {
@@ -533,31 +604,8 @@ export async function purchasingWorkspace(
     suppliers,
     approvers: eligibleApprovers.map(({ id, name, email }) => ({ id, name, email })),
     procurementApprovers,
-    medicines: medicines.map((medicine) => ({
-      id: medicine.id,
-      productName: medicine.productName,
-      brandName: medicine.brandName,
-      coldChain: medicine.coldChain,
-      controlled: medicine.controlled,
-      packs: medicine.presentations.flatMap((presentation) =>
-        packConversions(presentation.packLevels as PackLevelNode[], at).map((conversion) => ({
-          packLevelId: conversion.packLevelId,
-          level: conversion.level,
-          presentation: presentation.presentation,
-          canonicalUnitsPerPack: conversion.canonicalUnitsPerPack,
-          conversionLabel: packConversionLabel(
-            conversion.level,
-            conversion.chain,
-            conversion.canonicalUnitsPerPack
-          ),
-          untrackedEligible: untrackedEligibility(
-            presentation.packLevels as PackLevelNode[],
-            conversion.packLevelId,
-            at
-          ).eligible,
-        }))
-      ),
-    })),
+    medicines: catalogue.medicines,
+    ...(options.medicinePreview && { hasMoreMedicines: catalogue.hasMore }),
   };
 }
 

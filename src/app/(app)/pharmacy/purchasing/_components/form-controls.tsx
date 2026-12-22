@@ -177,7 +177,8 @@ export function SelectField({
   placeholder?: string;
   className?: string;
 }) {
-  if (options.length === 0) {
+  // Searchable pack fields must stay mounted for invoice copy and inline errors.
+  if (options.length === 0 && emptyHint !== null) {
     return (
       <div className={cn('min-w-0 space-y-1', className)}>
         <span className="block text-sm font-medium text-text-body">{label}</span>

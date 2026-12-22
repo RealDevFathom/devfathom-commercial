@@ -206,6 +206,7 @@ export function calls(ids: ReturnType<typeof targets>) {
         amountMinor: 100,
       }),
     debitNotePositions: (c: Caller) => c.debitNotePositions({ branchId: ids.branchId }),
+    medicineOptions: (c: Caller) => c.medicineOptions({ ids: [ids.medicineId] }),
     workspace: (c: Caller) => c.workspace(),
     suppliers: (c: Caller) => c.suppliers(),
     requisitions: (c: Caller) => c.requisitions(),

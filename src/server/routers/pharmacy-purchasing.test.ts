@@ -3232,6 +3232,7 @@ describe('#979 returns, credits, exceptions and purchasing reads need the procur
     ],
     ['receivingExceptions', () => caller().receivingExceptions({ branchId: 'branch_a' })],
     ['debitNotePositions', () => caller().debitNotePositions({ branchId: 'branch_a' })],
+    ['medicineOptions', () => caller().medicineOptions({ term: '' })],
     ['workspace', () => caller().workspace()],
     ['suppliers', () => caller().suppliers()],
     ['requisitions', () => caller().requisitions()],
@@ -3274,9 +3275,136 @@ describe('#979 returns, credits, exceptions and purchasing reads need the procur
     expect(db.$transaction).not.toHaveBeenCalled();
   });
 });
+
+describe('purchasing medicine options', () => {
+  const rows = Array.from({ length: 25 }, (_, i) => ({
+    id: 'med_' + i,
+    productName: 'Medicine',
+    brandName: null,
+    controlled: false,
+    coldChain: false,
+    presentations: [],
+  }));
+
+  it('opts into a 24-medicine preview and never converts the lookahead', async () => {
+    db.medicine.findMany.mockResolvedValueOnce([
+      ...rows.slice(0, 24),
+      {
+        get presentations() {
+          throw new Error('lookahead should not be projected');
+        },
+      },
+    ]);
+    const preview = await caller().workspace({ medicinePreview: true });
+    expect(preview.hasMoreMedicines).toBe(true);
+    expect(preview.medicines).toHaveLength(24);
+    expect(db.medicine.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: 'org_a', saleable: true },
+        orderBy: [{ productName: 'asc' }, { id: 'asc' }],
+        skip: 0,
+        take: 25,
+      })
+    );
+
+    db.medicine.findMany.mockResolvedValueOnce(rows);
+    const full = await caller().workspace();
+    expect(full).not.toHaveProperty('hasMoreMedicines');
+    expect(full.medicines).toHaveLength(25);
+    expect(db.medicine.findMany.mock.calls[1][0]).not.toHaveProperty('take');
+    expect(full.medicines.slice(0, 24)).toEqual(preview.medicines);
+  });
+
+  it('uses literal case-insensitive name and brand filters with stable offset pages', async () => {
+    db.medicine.findMany.mockResolvedValueOnce(rows.slice(0, 24));
+    const result = await caller().medicineOptions({ term: '  A_5%\\ml  ', offset: 24 });
+    const filter = { contains: 'A\\_5\\%\\\\ml', mode: 'insensitive' };
+    expect(db.medicine.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          organizationId: 'org_a',
+          saleable: true,
+          OR: [{ productName: filter }, { brandName: filter }],
+        },
+        orderBy: [{ productName: 'asc' }, { id: 'asc' }],
+        skip: 24,
+        take: 25,
+      })
+    );
+    expect(result.hasMore).toBe(false);
+    expect(result.medicines).toHaveLength(24);
+  });
+
+  it('resolves exact saleable IDs beyond the preview without truncating the order', async () => {
+    const ids = rows.map((row) => row.id);
+    db.medicine.findMany.mockResolvedValueOnce(rows);
+    const result = await caller().medicineOptions({ ids });
+    expect(db.medicine.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: 'org_a', saleable: true, id: { in: ids } },
+      })
+    );
+    expect(result.medicines.map((row) => row.id)).toEqual(ids);
+    expect(result.hasMore).toBe(false);
+  });
+
+  it('keeps effective pack conversions and sub-box eligibility after a parent revision', async () => {
+    const old = {
+      ...PACK_A_LEVEL,
+      id: 'old',
+      versionGroupId: 'boxes',
+      effectiveFrom: new Date(0),
+      effectiveTo: PAST,
+    };
+    const box = { ...old, id: 'new', unitsPerParent: 5, effectiveFrom: PAST, effectiveTo: null };
+    const strip = {
+      ...box,
+      id: 'strip',
+      versionGroupId: 'strips',
+      level: 'STRIP',
+      parentPackLevelId: 'old',
+      unitsPerParent: 10,
+    };
+    db.medicine.findMany.mockResolvedValue([
+      { ...rows[0], presentations: [{ presentation: 'Tablets', packLevels: [old, box, strip] }] },
+    ]);
+    const { medicines } = await caller().medicineOptions({ ids: ['med_0'] });
+    expect(medicines[0]?.packs).toMatchObject([
+      { packLevelId: 'new', canonicalUnitsPerPack: 50, untrackedEligible: false },
+      { packLevelId: 'strip', canonicalUnitsPerPack: 10, untrackedEligible: true },
+    ]);
+    expect((await caller().workspace({ medicinePreview: true })).medicines).toEqual(medicines);
+    expect((await caller().medicineOptions({ term: '  ' })).medicines).toEqual(medicines);
+  });
+
+  it('rejects malformed filters and oversized requests before querying medicines', async () => {
+    for (const input of [
+      { term: 'x'.repeat(161) },
+      { term: '', offset: -1 },
+      { term: '', offset: 1.5 },
+      { ids: [] },
+      { ids: [' '] },
+      { ids: Array.from({ length: 101 }, () => 'med') },
+      { term: 'A', ids: ['med'] },
+      { term: '', organizationId: 'foreign' },
+    ]) {
+      await expect(caller().medicineOptions(input)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+    expect(db.medicine.findMany).not.toHaveBeenCalled();
+  });
+
+  it('requires the procurement module for direct lookups', async () => {
+    await expect(caller('user_a', []).medicineOptions({ term: '' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(db.medicine.findMany).not.toHaveBeenCalled();
+  });
+});
+
 const sensitiveReads = {
   compareQuotes: () => caller().compareQuotes({ requisitionLineId: 'line' }),
   landedCost: () => caller().landedCost({ purchaseOrderId: 'order' }),
+  medicineOptions: () => caller().medicineOptions({ ids: ['med_a'] }),
   workspace: () => caller().workspace(),
   suppliers: () => caller().suppliers(),
   requisitions: () => caller().requisitions(),
@@ -3646,6 +3774,7 @@ const readActions = {
     caller().controlledReversalWitnesses({ branchId: 'branch_a', goodsReceiptId: 'grn_a' }),
   receivingExceptions: () => caller().receivingExceptions({ branchId: 'branch_a' }),
   debitNotePositions: () => caller().debitNotePositions({ branchId: 'branch_a' }),
+  medicineOptions: () => caller().medicineOptions({ ids: ['med_a'] }),
   workspace: () => caller().workspace(),
   suppliers: () => caller().suppliers(),
   requisitions: () => caller().requisitions(),

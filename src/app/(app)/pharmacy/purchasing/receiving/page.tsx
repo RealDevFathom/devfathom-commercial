@@ -2,6 +2,8 @@ import { approvalSecretKindFor } from '@/lib/approval-authenticator';
 import { OWN_APPROVAL_INPUT, type OwnApprovalKind } from '@/lib/approval-secret-input';
 import { WHOLE_RECEIPT_REVERSAL_ONLY } from '@/lib/pharmacy/receiving';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
+import { MedicinePackField } from '../_components/medicine-pack-field';
+import { packOptions } from '../_lib/medicine-pack-options';
 import { ProgressiveLines } from '../_components/progressive-lines';
 import { APPROVAL_BLOCKED } from '@/lib/pharmacy/purchase-approval';
 import type { Metadata } from 'next';
@@ -42,7 +44,6 @@ import { batchPhrase } from '@/lib/pharmacy/unrecorded-batch';
 import { reconcileInputTaxBills } from '@/lib/pharmacy/input-tax-reconciliation';
 import type {
   GoodsReceiptDetail,
-  MedicineOption,
   PurchaseOrderDetail,
   PurchasingWorkspace,
   ReceivingExceptionRow,
@@ -161,7 +162,7 @@ export default async function PharmacyReceivingPage({
   if (!(await actorCanProcure(ctx.db, ctx.session.user.id))) {
     return <AccessState heading={HEADING} description={DESCRIPTION} moduleEnabled />;
   }
-  const caller = await purchasingCaller();
+  const caller = await purchasingCaller(ctx);
   if (!caller) {
     return (
       <AccessState heading={HEADING} description={DESCRIPTION} moduleEnabled={moduleEnabled} />
@@ -171,7 +172,10 @@ export default async function PharmacyReceivingPage({
   let workspace: PurchasingWorkspace & { reachableBranchIds?: readonly string[] };
   let orders: PurchaseOrderDetail[];
   try {
-    [workspace, orders] = await Promise.all([caller.workspace(), caller.purchaseOrders()]);
+    [workspace, orders] = await Promise.all([
+      caller.workspace({ medicinePreview: true }),
+      caller.purchaseOrders(),
+    ]);
   } catch {
     return (
       <Frame brandMix={brandMix} notice={notice}>
@@ -301,6 +305,43 @@ export default async function PharmacyReceivingPage({
   const scanTerm = param(query, 'scan');
   let scan: ScanResolution | null = null;
   if (scanTerm) scan = await caller.resolveScan({ term: scanTerm });
+
+  // A selected order or a GS1 label can refer to a medicine beyond the first
+  // page. Resolve just those IDs for the lot rules and direct receipt prefill.
+  const medicinesById = new Map(workspace.medicines.map((medicine) => [medicine.id, medicine]));
+  const scannedId = scan?.kind === 'gs1' ? scan.medicineId : null;
+  if (workspace.hasMoreMedicines) {
+    const required = new Set(selectedOrder?.lines.map((line) => line.medicineId));
+    if (scannedId) required.add(scannedId);
+    const missing = [...required].filter((id) => !medicinesById.has(id));
+    try {
+      for (let start = 0; start < missing.length; start += 100) {
+        const matches = await caller.medicineOptions({ ids: missing.slice(start, start + 100) });
+        for (const medicine of matches.medicines) medicinesById.set(medicine.id, medicine);
+      }
+    } catch {
+      return (
+        <Frame brandMix={brandMix} branch={scope} notice={notice}>
+          <LoadFailure
+            detail="The medicine packs for this delivery could not be read. Retry before recording a receipt."
+            retryHref={linkTo(query, branchId, {})}
+          />
+        </Frame>
+      );
+    }
+  }
+  const directOptions = packOptions(workspace.medicines);
+  const scannedMedicine = scannedId ? medicinesById.get(scannedId) : undefined;
+  const scannedPack =
+    scan?.kind === 'gs1' && scannedMedicine && scan.packLevelId
+      ? packOptions([scannedMedicine]).find((item) =>
+          item.value.startsWith(`${scannedId}|${scan.packLevelId}|`)
+        )
+      : undefined;
+  const firstOptions =
+    scannedPack && !directOptions.some((item) => item.value === scannedPack.value)
+      ? [scannedPack, ...directOptions]
+      : directOptions;
 
   let lots: Awaited<ReturnType<typeof caller.lotsFromReceipt>> = [];
   if (selectedReceipt && selectedReceipt.status === 'POSTED') {
@@ -724,6 +765,7 @@ export default async function PharmacyReceivingPage({
         <ScanSearch
           key={scanTerm ?? ''}
           defaultValue={scanTerm ?? ''}
+          hasMoreMedicines={workspace.hasMoreMedicines}
           medicines={workspace.medicines.map(({ id, productName, brandName }) => ({
             id,
             productName,
@@ -1177,8 +1219,8 @@ export default async function PharmacyReceivingPage({
                           unitsPerPack={line.canonicalUnitsPerPack}
                           nonDrugRetail={isNonDrugRetail(line.medicine.productFamily)}
                           untrackedChoice={
-                            workspace.medicines
-                              .find((medicine) => medicine.id === line.medicineId)
+                            medicinesById
+                              .get(line.medicineId)
                               ?.packs.find((pack) => pack.packLevelId === line.packLevelId)
                               ?.untrackedEligible
                               ? 'eligible'
@@ -1360,18 +1402,16 @@ export default async function PharmacyReceivingPage({
             </div>
             <ProgressiveLines
               lines={DIRECT_SLOTS.map((slot) => ({
-                selected: slot === 0 && !!directPackValue(scan, workspace.medicines),
+                selected: slot === 0 && !!scannedPack,
                 selector: (
-                  <SelectField
-                    defaultValue={
-                      slot === 0 ? directPackValue(scan, workspace.medicines) : undefined
-                    }
-                    emptyHint="No medicine has an effective pack level."
+                  <MedicinePackField
+                    defaultValue={slot === 0 ? scannedPack?.value : undefined}
                     label={`Line ${slot + 1} — medicine and pack`}
                     name={`directPack-${slot}`}
                     notice={notice}
-                    options={packOptions(workspace.medicines)}
-                    placeholder="Skip this line"
+                    options={slot === 0 ? firstOptions : directOptions}
+                    initialCount={workspace.medicines.length}
+                    hasMoreMedicines={workspace.hasMoreMedicines}
                   />
                 ),
                 fields: (
@@ -2131,15 +2171,6 @@ function ReceiptDetail({
 // Form readers
 // ---------------------------------------------------------------------------
 
-function packOptions(medicines: MedicineOption[]) {
-  return medicines.flatMap((medicine) =>
-    medicine.packs.map((pack) => ({
-      value: `${medicine.id}|${pack.packLevelId}|${pack.canonicalUnitsPerPack}`,
-      label: `${medicine.productName} — ${pack.level} (${pack.conversionLabel})`,
-    }))
-  );
-}
-
 function warningCodes(form: FormData, key: string): Gs1WarningCode[] {
   const allowed = new Set<string>(GS1_WARNING_CODES);
   return (optionalField(form, `gs1Warnings:${key}`) ?? '')
@@ -2268,16 +2299,6 @@ function gs1Prefill(scan: ScanResolution | null, rawScan?: string): Gs1Prefill |
 function scanOnOrder(scan: ScanResolution, order: PurchaseOrderDetail | null): boolean {
   if (!order || !('medicineId' in scan) || !scan.medicineId) return false;
   return order.lines.some((line) => line.medicineId === scan.medicineId);
-}
-
-function directPackValue(
-  scan: ScanResolution | null,
-  medicines: MedicineOption[]
-): string | undefined {
-  if (scan?.kind !== 'gs1' || !scan.medicineId || !scan.packLevelId) return undefined;
-  return packOptions(medicines).find((option) =>
-    option.value.startsWith(`${scan.medicineId}|${scan.packLevelId}|`)
-  )?.value;
 }
 
 function ScanNotice({ scan, onThisOrder }: { scan: ScanResolution; onThisOrder: boolean }) {

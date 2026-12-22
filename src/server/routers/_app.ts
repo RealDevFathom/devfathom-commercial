@@ -58,7 +58,7 @@ import { restaurantDeliveryRouter } from './restaurant-delivery';
 import { restaurantCateringRouter } from './restaurant-catering';
 import { restaurantGrowthRouter } from './restaurant-growth';
 import { pharmacyMedicineRouter } from './pharmacy-medicine';
-import { pharmacyPurchasingRouter } from './pharmacy-purchasing';
+import { pharmacyPurchasingTransport } from './pharmacy-purchasing';
 import { pharmacyPackLabelRouter } from './pharmacy-pack-label';
 import { pharmacyInvoiceCaptureRouter } from './pharmacy-invoice-capture';
 import { pharmacyWarehouseRouter } from './pharmacy-warehouse';
@@ -150,7 +150,7 @@ export const appRouter = router({
   restaurantCatering: restaurantCateringRouter,
   restaurantGrowth: restaurantGrowthRouter,
   pharmacyMedicine: pharmacyMedicineRouter,
-  pharmacyPurchasing: pharmacyPurchasingRouter,
+  pharmacyPurchasing: pharmacyPurchasingTransport,
   pharmacyPackLabel: pharmacyPackLabelRouter,
   pharmacyInvoiceCapture: pharmacyInvoiceCaptureRouter,
   pharmacyInventory: pharmacyInventoryRouter,

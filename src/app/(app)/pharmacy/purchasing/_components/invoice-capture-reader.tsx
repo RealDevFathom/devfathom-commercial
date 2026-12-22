@@ -182,10 +182,21 @@ export function InvoiceCaptureReader(props: InvoiceCaptureReaderProps) {
     if (proposal.invoiceDate.date) fill(form, names.invoiceDate, proposal.invoiceDate.date);
 
     const lines = proposal.lines.slice(0, props.lineSlots);
-    // Mount the line slots the copy needs before filling them.
+    // These are exact matches resolved by the server from the active catalogue.
+    // Include them before copying into a paged picker, even on newly revealed lines.
+    const packs = lines.map(({ medicine, pack }) =>
+      medicine && pack
+        ? {
+            value: `${medicine.medicineId}|${pack.packLevelId}|${pack.canonicalUnitsPerPack}`,
+            label: `${medicine.productName} — ${pack.level} (${pack.canonicalUnitsPerPack} units)`,
+          }
+        : undefined
+    );
     form
       .querySelector('[data-progressive-lines]')
-      ?.dispatchEvent(new CustomEvent(REVEAL_LINES_EVENT, { detail: { count: lines.length } }));
+      ?.dispatchEvent(
+        new CustomEvent(REVEAL_LINES_EVENT, { detail: { count: lines.length, packs } })
+      );
 
     const unmatched: number[] = [];
     for (const [slot, line] of lines.entries()) {

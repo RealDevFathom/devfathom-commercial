@@ -10814,6 +10814,17 @@ describe('DEV-977 Counter v2 sale screen (phase 1: frame, search, bill, totals)'
     }
   });
 
+  it('opens More with distinct keys for branch settings and customer demand', () => {
+    mocks.queries.billDiscountSetting = query({ enabled: false, canChange: true });
+    const errors = vi.spyOn(console, 'error');
+    render(<PharmacyCounterConsole initialBranchId="branch-a" />);
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+
+    expect(screen.getByText('Starting unit for new bills at this branch')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Customer asked for it' })).toBeInTheDocument();
+    expect(errors.mock.calls.flat().join(' ')).not.toMatch(/two children with the same key/i);
+  });
+
   it('closes More on Escape, back to its button, and on a press outside it', () => {
     render(<PharmacyCounterConsole initialSaleId="sale-a" initialBranchId="branch-a" />);
     const more = screen.getByRole('button', { name: 'More' });
