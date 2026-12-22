@@ -65,25 +65,28 @@ export type PlatformCatalogSync = {
  */
 export async function syncPlatformCatalog(
   tx: Prisma.TransactionClient,
-  scope?: { vertical: 'RESTAURANT'; packageKey: string }
+  scope?: { vertical: 'RESTAURANT' | 'HOSPITALITY'; packageKey: string }
 ): Promise<PlatformCatalogSync> {
-  const restaurantPackage = scope
-    ? RESTAURANT_PACKAGES.find((definition) => definition.key === scope.packageKey)
+  const scopedPackage = scope
+    ? [...RESTAURANT_PACKAGES, ...HOSPITALITY_PACKAGES].find(
+        (definition) =>
+          definition.key === scope.packageKey && definition.vertical === scope.vertical
+      )
     : undefined;
-  if (scope && (scope.vertical !== 'RESTAURANT' || !restaurantPackage)) {
-    throw new Error('Invalid Restaurant catalog scope.');
+  if (scope && !scopedPackage) {
+    throw new Error('Invalid catalog scope.');
   }
-  const packages = restaurantPackage
-    ? [restaurantPackage]
+  const packages = scopedPackage
+    ? [scopedPackage]
     : [...RESTAURANT_PACKAGES, ...PHARMACY_PACKAGES, ...HOSPITALITY_PACKAGES];
-  const modules = restaurantPackage
+  const modules = scopedPackage
     ? CATALOG_MODULES.filter(
-        (module) => module.band === 'BASELINE' || restaurantPackage.moduleKeys.includes(module.key)
+        (module) => module.band === 'BASELINE' || scopedPackage.moduleKeys.includes(module.key)
       )
     : CATALOG_MODULES;
 
   // A fresh bootstrap must not silently repair or expand an operator's entitlements.
-  if (restaurantPackage) {
+  if (scopedPackage) {
     const existingModules = await tx.platformModule.findMany({
       where: { key: { in: modules.map((module) => module.key) } },
     });
@@ -97,29 +100,29 @@ export async function syncPlatformCatalog(
         );
       })
     ) {
-      throw new Error('Restaurant catalog module conflicts with the code catalog.');
+      throw new Error('Scoped catalog module conflicts with the code catalog.');
     }
     const existingPackage = await tx.platformPackage.findUnique({
-      where: { key: restaurantPackage.key },
+      where: { key: scopedPackage.key },
       include: { moduleLinks: { include: { module: true } } },
     });
     if (
       existingPackage &&
       (!existingPackage.active ||
-        existingPackage.vertical !== 'RESTAURANT' ||
-        existingPackage.moduleLinks.length !== restaurantPackage.moduleKeys.length ||
+        existingPackage.vertical !== scopedPackage.vertical ||
+        existingPackage.moduleLinks.length !== scopedPackage.moduleKeys.length ||
         existingPackage.moduleLinks.some(
           (link) =>
             !link.enabled ||
             !link.module.active ||
-            !restaurantPackage.moduleKeys.includes(link.module.key) ||
+            !scopedPackage.moduleKeys.includes(link.module.key) ||
             !isDeepStrictEqual(
               link.limits,
-              link.module.key.endsWith('-core') ? restaurantPackage.defaultLimits : null
+              link.module.key.endsWith('-core') ? scopedPackage.defaultLimits : null
             )
         ))
     ) {
-      throw new Error('Restaurant package conflicts with the code catalog; review it explicitly.');
+      throw new Error('Scoped package conflicts with the code catalog; review it explicitly.');
     }
   }
   const existingModuleKeys = new Set(

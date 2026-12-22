@@ -1,4 +1,5 @@
 'use client';
+import { hotelGuestSearches } from '@/lib/hotel/private-queries';
 
 import { useState } from 'react';
 import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -63,8 +64,9 @@ export function trpcLinks(baseUrl: string, fetch?: typeof globalThis.fetch) {
   const url = `${baseUrl}/api/trpc`;
   return [
     splitLink({
-      condition: (op) => op.type === 'mutation',
+      condition: (op) => op.type === 'mutation' || hotelGuestSearches.has(op.path),
       true: httpLink({
+        methodOverride: 'POST',
         url,
         transformer: superjson,
         fetch,

@@ -75,15 +75,24 @@ export const workspaceRequestSchema = z
     }
     if (data.vertical === 'hotel') {
       requireField('city');
-      requireField('rooms');
-      requireField('checkIn');
-      requireField('checkOut');
-      if (!/^\d+$/.test(data.rooms) || Number(data.rooms) < 1 || Number(data.rooms) > 100000)
-        ctx.addIssue({
-          code: 'custom',
-          path: ['rooms'],
-          message: 'Enter a room count between 1 and 100000.',
-        });
+      if (data.propertyMode === 'Venue') {
+        if (data.rooms && data.rooms !== '0')
+          ctx.addIssue({
+            code: 'custom',
+            path: ['propertyMode'],
+            message: 'Venues have no rooms. Choose a lodging type for room sales.',
+          });
+        if (!data.rooms) data.rooms = '0';
+      } else {
+        requireField('checkIn');
+        requireField('checkOut');
+        if (!/^\d+$/.test(data.rooms) || Number(data.rooms) < 1 || Number(data.rooms) > 100000)
+          ctx.addIssue({
+            code: 'custom',
+            path: ['rooms'],
+            message: 'Enter a room count between 1 and 100000.',
+          });
+      }
     }
     for (const key of ['businessDayCloses', 'checkIn', 'checkOut'] as const) {
       if (data[key] && !/^([01]\d|2[0-3]):[0-5]\d$/.test(data[key]))

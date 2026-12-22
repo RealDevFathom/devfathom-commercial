@@ -13,6 +13,8 @@
 import { z } from 'zod';
 
 import { HotelPropertyMode } from '@/generated/prisma/enums';
+import { workspaceDateOffset, workspaceMinuteInput } from '@/lib/timezone';
+import { publishedHotelTaxProfileSchema } from './tax-profile';
 
 /** The five modes of PRD §5.16, straight from the generated enum. */
 export const HOTEL_PROPERTY_MODES = Object.values(HotelPropertyMode);
@@ -41,7 +43,7 @@ export const HOTEL_PROPERTY_MODE_DESCRIPTIONS: Record<HotelPropertyModeValue, st
 };
 
 /** 24-hour local time, as the property's own timezone reads it. */
-const time24 = z
+export const hotelLocalTime = z
   .string()
   .trim()
   .regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, 'Use 24-hour time, e.g. 09:30.');
@@ -70,6 +72,20 @@ const languageTag = z
 
 /** A free-shape policy document a later lane fills in; never an array or scalar. */
 const policyObject = z.record(z.string(), z.unknown());
+
+// An older property may have extra local decisions. Keep them when saving the
+// rollover rule, but an arbitrary JSON object is never proof of readiness.
+export const hotelBusinessDatePolicy = z.looseObject({ rollover: z.literal('audit') });
+
+/** Seed a DATE once. Only the night audit advances a running property's day. */
+export function initialHotelBusinessDate(now: Date, timezone: string, auditTime: string): Date {
+  if (!isValidHotelTimezone(timezone) || !Number.isFinite(now.getTime()))
+    throw new RangeError('Choose a valid property timezone and opening time.');
+  const beforeCutoff =
+    workspaceMinuteInput(now, timezone).slice(11) < hotelLocalTime.parse(auditTime);
+  const day = workspaceDateOffset(timezone, beforeCutoff ? -1 : 0, now);
+  return new Date(`${day}T00:00:00Z`);
+}
 
 export const hotelPropertyModeInput = z.object({
   mode: z.enum(HotelPropertyMode),
@@ -110,21 +126,22 @@ export const hotelPropertyUpdateInput = z.object({
     .max(100)
     .refine((value) => isValidHotelTimezone(value), 'Choose a valid IANA timezone.'),
   starCategory: z.coerce.number().int().min(1).max(7).nullable().optional(),
-  checkInTime: time24,
-  checkOutTime: time24,
-  auditTime: time24,
+  checkInTime: hotelLocalTime,
+  checkOutTime: hotelLocalTime,
+  auditTime: hotelLocalTime,
   currency: z
     .string()
     .trim()
     .toUpperCase()
     .regex(/^[A-Z]{3}$/, 'Use a three-letter currency code, e.g. PKR.'),
   taxProfileId: z.string().trim().min(1).max(191).nullable().optional(),
+  taxConfiguration: publishedHotelTaxProfileSchema.optional(),
   languages: z.array(languageTag).min(1).max(8),
   bookingEngineSlug,
   overbookPolicy: policyObject.optional(),
   journeySettings: policyObject.optional(),
   mealAllocationPolicy: policyObject.optional(),
-  businessDatePolicy: policyObject.optional(),
+  businessDatePolicy: hotelBusinessDatePolicy.optional(),
 });
 
 export type HotelPropertyUpdateInput = z.infer<typeof hotelPropertyUpdateInput>;

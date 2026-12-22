@@ -7,6 +7,11 @@ import {
   hotelEvidence,
   type HotelChecklistItem,
 } from '@/lib/hotel/onboarding-checklist';
+import {
+  lockHotelOrganization,
+  checkHotelCapacity,
+  activeHotelManager,
+} from './hotel-provisioning';
 import { PlatformSecurityError } from '@/lib/platform/security';
 import { roleTemplatesForVertical } from '@/lib/vertical-catalog';
 
@@ -376,11 +381,25 @@ export async function deactivateHotelProperty(
   organizationId: string,
   branchId: string
 ): Promise<HotelPropertyLifecycleResult> {
+  await lockHotelOrganization(db, organizationId);
   const property = await lockProperty(db, organizationId, branchId);
   await requireHospitalityOrganization(db, organizationId);
   if (!property.active) {
     throw new PlatformSecurityError('This property is already out of service.', 400);
   }
+  if (
+    (await db.hotelReservation.count({
+      where: { organizationId, branchId, status: { in: ['HOLD', 'CONFIRMED', 'CHECKED_IN'] } },
+    })) ||
+    (await db.hotelFolio.count({ where: { organizationId, branchId, status: 'OPEN' } })) ||
+    (await db.hotelSpaceBooking.count({
+      where: { organizationId, branchId, endsAt: { gt: new Date() } },
+    }))
+  )
+    throw new PlatformSecurityError(
+      'Resolve open bookings, folios and future events before taking this property out of service.',
+      400
+    );
   const saved = await db.hotelProperty.update({
     where: { branchId },
     data: { active: false },
@@ -399,10 +418,10 @@ export async function deactivateHotelProperty(
  *    evidence still stands. The evidence is recomputed from the property row and
  *    the organization's roles through the same `hotelEvidence` the activation
  *    preflight uses — never read off a stored claim — and it is computed against
- *    THIS property rather than `evaluateHotelReadiness`'s "first active property",
- *    which by definition cannot see the inactive row being reactivated.
+ *    this property, including when it is not currently active.
  *  - an eligible explicit manager already holds it: an active assignment, an
- *    `ACTIVE`/`ON_LEAVE` user, and a role in `HOTEL_ROLE_KEYS`. That is exactly
+ *    `ACTIVE`/`ON_LEAVE` user, and a hospitality role with an effective
+ *    administration grant. That is
  *    the predicate `requireHotelPropertyScope` resolves on, so "eligible" means
  *    someone can genuinely reach the property once it is back, not merely that a
  *    row exists. A property whose only assignment is the bootstrap `admin` role
@@ -413,6 +432,7 @@ export async function reactivateHotelProperty(
   organizationId: string,
   branchId: string
 ): Promise<HotelPropertyLifecycleResult> {
+  await lockHotelOrganization(db, organizationId);
   const property = await lockProperty(db, organizationId, branchId);
   const organization = await requireHospitalityOrganization(db, organizationId);
   if (property.active) {
@@ -442,22 +462,14 @@ export async function reactivateHotelProperty(
         checkOutTime: true,
         auditTime: true,
         taxProfileId: true,
+        taxConfiguration: true,
         businessDatePolicy: true,
       },
     }),
     db.organizationRole.count({ where: { organizationId, key: { in: requiredRoleKeys } } }),
-    db.hotelPropertyAssignment.count({
-      where: {
-        organizationId,
-        branchId,
-        active: true,
-        user: { organizationId, status: { in: ['ACTIVE', 'ON_LEAVE'] } },
-        role: { organizationId, key: { in: requiredRoleKeys } },
-      },
-    }),
+    db.hotelPropertyAssignment.count({ where: activeHotelManager(organizationId, branchId) }),
   ]);
-  // Counted against THIS property, like the facts: the readiness resolver's
-  // "first active property" cannot see the inactive row being reactivated.
+  // The tenant readiness resolver only reads active properties.
   // Read after the facts, because the property's own configuration decides
   // whether step 6 counts room types or function spaces.
   const sellable = await countSellableInventory(db, organizationId, { ...facts, branchId });
@@ -488,6 +500,7 @@ export async function reactivateHotelProperty(
     );
   }
 
+  await checkHotelCapacity(db, organizationId, true);
   const saved = await db.hotelProperty.update({
     where: { branchId },
     data: { active: true },

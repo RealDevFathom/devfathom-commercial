@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { HOTEL_USERS_LIMIT, resolveEntitlementLimit } from '@/lib/entitlement-limits';
 import type { Prisma } from '@/generated/prisma/client';
 import {
   isVerticalBaselineModule,
@@ -30,6 +31,24 @@ export async function resolveOrganizationEntitlements(
   organizationId: string,
   db: Pick<ScopedDb, 'organization' | 'organizationModule' | 'organizationLimit' | 'user'>,
   now = new Date()
+): Promise<EntitlementView> {
+  return resolveSnapshot(organizationId, db, now, withPlatformDb);
+}
+
+/** Already inside a control-plane command. Reuse its transaction and locks. */
+export function resolvePlatformOrganizationEntitlements(
+  organizationId: string,
+  db: Prisma.TransactionClient,
+  now = new Date()
+): Promise<EntitlementView> {
+  return resolveSnapshot(organizationId, db, now, (run) => run(db));
+}
+
+async function resolveSnapshot(
+  organizationId: string,
+  db: Pick<ScopedDb, 'organization' | 'organizationModule' | 'organizationLimit' | 'user'>,
+  now: Date,
+  readCatalog: <T>(run: (db: Prisma.TransactionClient) => Promise<T>) => Promise<T>
 ): Promise<EntitlementView> {
   const organizationPromise = db.organization.findUnique({
     where: { id: organizationId },
@@ -74,7 +93,7 @@ export async function resolveOrganizationEntitlements(
     // Catalog, package, and contract records are deliberately protected by the
     // control-plane-only RLS policy. Resolve that half of the entitlement
     // snapshot in a separate privileged transaction, never by weakening RLS.
-    withPlatformDb(async (platformDb) => {
+    readCatalog(async (platformDb) => {
       const organization = await organizationPromise;
       const [catalog, packageRecord, contracts] = await Promise.all([
         platformDb.platformModule.findMany({
@@ -205,6 +224,12 @@ export async function resolveOrganizationEntitlements(
     for (const [key, value] of Object.entries(state.limits)) {
       effectiveLimits[`${state.key}.${key}`] = value;
     }
+  }
+
+  if (organization.vertical === 'HOSPITALITY') {
+    const users = resolveEntitlementLimit(effectiveLimits, HOTEL_USERS_LIMIT);
+    if (users.status === 'configured')
+      effectiveSeatLimit = Math.min(effectiveSeatLimit, users.value);
   }
 
   const serializedModules = [...states.values()].map((state) => ({

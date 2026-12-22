@@ -318,10 +318,29 @@ export const PROCEDURE_MODULES: Record<string, string> = {
   // DEV-931: every pharmacy member's own approval PIN ("Your PIN" in Settings).
   pharmacyPin: 'pharmacy-core',
   hotelProperty: 'hotel-core',
+  hotelJourneys: 'hotel-upsell',
+  hotelMarketing: 'hotel-marketing',
   // H1-07 (MEAL-01): the meal plans a property sells are commercial
   // configuration every hospitality tenant holds, so they gate on the mandatory
   // Hotel Core module; the per-procedure capability is `hotel:rates`.
   hotelRates: 'hotel-core',
+  // Hotel MVP: reservations and their availability are the Reservations module;
+  // the folio ledger is Folio and Billing. Housekeeping is part of operating
+  // any property, so it rides on the mandatory Hotel Core (capability
+  // `hotel:housekeeping`).
+  hotelReservations: 'hotel-reservations',
+  hotelEvents: 'hotel-banquets',
+  hotelFrontDesk: 'hotel-front-desk',
+  hotelFolios: 'hotel-folio',
+  hotelPayments: 'hotel-payments',
+  hotelNightAudit: 'hotel-night-audit',
+  hotelChannels: 'hotel-channels',
+  hotelAgents: 'hotel-agents',
+  hotelApi: 'hotel-api',
+  hotelCentral: 'hotel-crs',
+  hotelReports: 'hotel-reports',
+  hotelMaintenance: 'hotel-maintenance',
+  hotelHousekeeping: 'hotel-core',
 };
 
 /**
@@ -409,6 +428,22 @@ export function moduleForApiScope(scope: string): string | null {
  * catalog instead of repeating module strings in the sidebar.
  */
 export const ROUTE_MODULES: ReadonlyArray<readonly [string, string]> = [
+  ['/hotel/reservations', 'hotel-reservations'],
+  ['/hotel/banquets', 'hotel-banquets'],
+  ['/hotel/upsell', 'hotel-upsell'],
+  ['/hotel/marketing', 'hotel-marketing'],
+  ['/hotel/availability', 'hotel-reservations'],
+  ['/hotel/front-desk', 'hotel-front-desk'],
+  ['/hotel/rooms', 'hotel-core'],
+  ['/hotel/maintenance', 'hotel-maintenance'],
+  ['/hotel/folio', 'hotel-folio'],
+  ['/hotel/payments', 'hotel-payments'],
+  ['/hotel/channels', 'hotel-channels'],
+  ['/hotel/agents', 'hotel-agents'],
+  ['/hotel/api', 'hotel-api'],
+  ['/hotel/central-reservations', 'hotel-crs'],
+  ['/hotel/reports', 'hotel-reports'],
+  ['/hotel/night-audit', 'hotel-night-audit'],
   ['/hotel/settings', 'hotel-core'],
   // R-lane (WHA-210): the OCR menu-import review console. Listed before the
   // restaurant core catch-all because `moduleForPath` takes the first prefix match.

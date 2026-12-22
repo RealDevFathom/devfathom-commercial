@@ -21,7 +21,7 @@
  */
 import type { Currency, FinanceAccountCode, FinanceSourceKind } from '@/generated/prisma/client';
 import { lockPharmacyLedgerScope } from '@/lib/pharmacy/ledger-lock';
-import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import type { Prisma } from '@/generated/prisma/client';
 
 export type JournalSide = 'DEBIT' | 'CREDIT';
 
@@ -48,6 +48,7 @@ export class FinancePostingError extends Error {
  * every report re-deciding what the sign of a credit account means.
  */
 export const ACCOUNT_NORMAL_SIDE: Readonly<Record<FinanceAccountCode, JournalSide>> = {
+  HOTEL_TAX_PAYABLE: 'CREDIT',
   OFFLINE_CASH_SUSPENSE: 'CREDIT',
   CARD_REFUNDS_PAYABLE: 'CREDIT',
   CUSTOMER_PREPAID: 'CREDIT',
@@ -169,7 +170,7 @@ export function signedMinor(line: {
  * writers that bypass this primitive.
  */
 export async function assertPostingPeriodsOpen(
-  db: ScopedDb,
+  db: Prisma.TransactionClient,
   organizationId: string,
   at: Date,
   branchId: string | null | undefined,
@@ -204,7 +205,7 @@ export async function assertPostingPeriodsOpen(
  * for itself once, not twice.
  */
 export async function postJournalEntry(
-  db: ScopedDb,
+  db: Prisma.TransactionClient,
   scope: JournalScope,
   input: PostJournalEntryInput
 ) {
@@ -296,7 +297,7 @@ export type ReverseJournalEntryInput = {
  * Must run inside the caller's transaction.
  */
 export async function reverseJournalEntry(
-  db: ScopedDb,
+  db: Prisma.TransactionClient,
   scope: JournalScope,
   input: ReverseJournalEntryInput
 ) {
@@ -368,7 +369,7 @@ export async function reverseJournalEntry(
  * is accepted on.
  */
 export function entriesForSource(
-  db: ScopedDb,
+  db: Prisma.TransactionClient,
   organizationId: string,
   sourceKind: FinanceSourceKind,
   sourceId: string

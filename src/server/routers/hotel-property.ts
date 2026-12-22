@@ -37,7 +37,7 @@ import {
   hotelEvidence,
   hotelActivationSummary,
 } from '@/lib/hotel/onboarding-checklist';
-import { HOSPITALITY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
+import { HOSPITALITY_CAPABILITIES, HOSPITALITY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
 import {
   HOTEL_PROPERTY_MODES,
   HOTEL_PROPERTY_MODE_DESCRIPTIONS,
@@ -61,7 +61,7 @@ import {
   requireHotelPropertyScope,
 } from '@/server/hotel-property-scope';
 import { adminProcedure, capabilityProcedure, protectedProcedure, router } from '../trpc';
-import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
+import { isSupportSessionActor, refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import { hotelFunctionSpacesRouter } from './hotel-function-spaces';
 import { hotelInventoryRouter } from './hotel-inventory';
 import { hotelJourneyTemplatesRouter } from './hotel-journey-templates';
@@ -237,7 +237,7 @@ async function assignedProperties(
 const hotelCapabilitiesInput = z
   .array(hotelCapabilityInput)
   .min(1)
-  .max(8)
+  .max(HOSPITALITY_CAPABILITIES.length)
   .transform((capabilities) => [...new Set(capabilities)]);
 
 /** The mode choices, already named for an operator (UX rule 1: no bare codes). */
@@ -275,6 +275,45 @@ export const hotelPropertyRouter = router({
     propertiesByCapability: protectedProcedure
       .input(z.object({ capabilities: hotelCapabilitiesInput }))
       .query(({ ctx, input }) => assignedPropertiesByCapability(ctx, input.capabilities)),
+
+    roster: adminProcedure
+      .meta(refuseSupportSession)
+      .input(hotelPropertySelectionInput)
+      .query(async ({ ctx, input: { branchId } }) => {
+        await requireHotelPropertyScope(ctx, branchId, 'hotel:property-admin');
+        const organizationId = ctx.entitlements.organizationId;
+        const [members, roles, assignments] = await Promise.all([
+          ctx.db.user.findMany({
+            where: {
+              organizationId,
+              status: { in: ['ACTIVE', 'ON_LEAVE'] },
+              id: { not: ctx.session.user.id },
+            },
+            select: { id: true, name: true, email: true },
+            orderBy: [{ name: 'asc' }, { id: 'asc' }],
+          }),
+          ctx.db.organizationRole.findMany({
+            where: { organizationId, key: { in: hotelRoleKeys } },
+            select: { id: true, name: true },
+            orderBy: { name: 'asc' },
+          }),
+          ctx.db.hotelPropertyAssignment.findMany({
+            where: { organizationId, branchId, active: true },
+            select: { userId: true, organizationRoleId: true },
+          }),
+        ]);
+        const byMember = new Map(assignments.map((row) => [row.userId, row.organizationRoleId]));
+        return {
+          organizationId,
+          branchId,
+          userId: ctx.session.user.id,
+          roles,
+          members: members.map((member) => ({
+            ...member,
+            roleId: byMember.get(member.id) ?? null,
+          })),
+        };
+      }),
 
     assign: adminProcedure
       .meta(refuseSupportSession)
@@ -389,6 +428,7 @@ export const hotelPropertyRouter = router({
     return {
       property,
       modeOptions,
+      canManageAssignments: ctx.session.user.role === 'ADMIN' && !isSupportSessionActor(ctx),
       checklist: readiness,
       activationSummary: hotelActivationSummary(readiness),
     };
@@ -401,6 +441,16 @@ export const hotelPropertyRouter = router({
     .input(hotelPropertyUpdateInput)
     .mutation(async ({ ctx, input }) => {
       return withLockedProperty(ctx, input.branchId, async (ctx, property) => {
+        if (
+          (input.taxConfiguration || property.taxConfiguration) &&
+          !(input.taxProfileId === undefined ? property.taxProfileId : input.taxProfileId)
+        ) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'Enter a name for this tax profile.',
+            cause: hotelExtraFieldError('taxProfileId', 'Enter a name for this tax profile.'),
+          });
+        }
         // The write is scoped by `(organizationId, branchId)` rather than by the
         // primary key alone, so a crafted request cannot address another tenant's
         // property even if RLS were ever relaxed for a maintenance connection.
@@ -421,7 +471,10 @@ export const hotelPropertyRouter = router({
             checkOutTime: input.checkOutTime,
             auditTime: input.auditTime,
             currency: input.currency,
-            taxProfileId: input.taxProfileId ?? null,
+            ...(input.taxProfileId !== undefined ? { taxProfileId: input.taxProfileId } : {}),
+            ...(input.taxConfiguration
+              ? { taxConfiguration: inputJson(input.taxConfiguration) }
+              : {}),
             languages: input.languages,
             bookingEngineSlug: input.bookingEngineSlug,
             ...(input.overbookPolicy ? { overbookPolicy: inputJson(input.overbookPolicy) } : {}),
@@ -440,6 +493,17 @@ export const hotelPropertyRouter = router({
             code: 'CONFLICT',
             message: 'This property changed. Reload its settings and try again.',
           });
+        annotateAudit(ctx, {
+          category: 'HOTEL',
+          action: 'hotel.property.update',
+          targetType: 'HotelProperty',
+          targetId: property.branchId,
+          metadata: {
+            branchId: property.branchId,
+            taxProfileChanged: !!input.taxConfiguration,
+            businessDatePolicyChanged: !!input.businessDatePolicy,
+          },
+        });
         const readiness = await propertyReadiness(ctx, await currentProperty(ctx, input.branchId));
         return { checklist: readiness, activationSummary: hotelActivationSummary(readiness) };
       });

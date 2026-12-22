@@ -8,6 +8,7 @@ import { useBreadcrumbStore } from '@/lib/breadcrumb-store';
 import { pharmacyPageTitles } from '@/lib/pharmacy/navigation-titles';
 import { cn } from '@/lib/utils';
 import { navigation } from './sidebar';
+import { hotelTasks } from '@/lib/hotel/navigation';
 
 export const routeLabels: Record<string, string> = {
   '/dashboard': 'Dashboard',
@@ -26,7 +27,7 @@ export const routeLabels: Record<string, string> = {
   '/audit-logs': 'Audit Log',
   '/api-docs': 'API Access',
   '/settings': 'Settings',
-  // The hospitality settings pages, named as the hospitality menu names them.
+  ...Object.fromEntries(hotelTasks.map(({ href, label }) => [href, label])),
   '/hotel/settings/property': 'Property',
   '/hotel/settings/rooms': 'Rooms',
   '/hotel/settings/meal-plans': 'Meal plans',

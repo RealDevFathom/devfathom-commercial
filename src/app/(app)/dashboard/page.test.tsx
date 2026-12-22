@@ -155,7 +155,11 @@ describe('DashboardPage vertical dispatch', () => {
   it('lands a Hospitality organization on the property setup page, without Agency prefetches', async () => {
     const agencyHelpers = helpers();
     const ctx = { entitlements: { vertical: 'HOSPITALITY' } };
-    const caller = { extras: {}, get: vi.fn() };
+    const caller = {
+      extras: {},
+      get: vi.fn(),
+      access: { propertiesByCapability: vi.fn().mockResolvedValue({ properties: [] }) },
+    };
     const landing = { kind: 'properties', properties: [] };
     mocks.createHotelCaller.mockReturnValue(caller);
     mocks.loadHotelLanding.mockResolvedValue(landing);
@@ -177,6 +181,7 @@ describe('DashboardPage vertical dispatch', () => {
     expect(page.props.children.type).toBe(HotelDashboardContent);
     expect(page.props.children.props).toEqual({
       landing,
+      workspaces: [],
       organizationName: 'Fathom Grand Hotel',
       isAdmin: true,
     });

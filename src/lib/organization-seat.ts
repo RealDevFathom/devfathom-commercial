@@ -26,8 +26,8 @@ async function checkSeat(
   limit: number | 'platform'
 ): Promise<void> {
   const [organization] = await tx.$queryRaw<
-    { id: string; seatLimit: number; platformAdmin: string | null }[]
-  >`SELECT "id", "seatLimit", current_setting('app.is_platform_admin', true) AS "platformAdmin"
+    { id: string; seatLimit: number; vertical: string; platformAdmin: string | null }[]
+  >`SELECT "id", "seatLimit", current_setting('app.is_platform_admin', true) AS "platformAdmin", "vertical"
     FROM "organizations" WHERE "id" = ${organizationId} FOR UPDATE`;
   if (organization?.id !== organizationId)
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Workspace not found.' });
@@ -42,8 +42,12 @@ async function checkSeat(
     if (current && occupiesSeat(current.status)) return;
   }
 
-  const seatLimit =
-    limit === 'platform' ? await platformLimit(tx, organizationId, organization.seatLimit) : limit;
+  let seatLimit: number;
+  if (limit !== 'platform') seatLimit = limit;
+  else if (organization.vertical === 'HOSPITALITY') {
+    const { resolvePlatformOrganizationEntitlements } = await import('./entitlements');
+    seatLimit = (await resolvePlatformOrganizationEntitlements(organizationId, tx)).seatLimit;
+  } else seatLimit = await platformLimit(tx, organizationId, organization.seatLimit);
   await assertSeatAvailableUnderLock(tx, organizationId, seatLimit);
 }
 

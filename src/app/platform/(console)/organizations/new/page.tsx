@@ -304,7 +304,7 @@ export default async function NewOrganizationPage({
                 // A pharmacy launches in the Pakistan market (its province list is
                 // Pakistan), so it starts on PKR rather than the commercial USD
                 // default the operator would otherwise have to override by hand.
-                defaultValue: vertical === 'PHARMACY' ? 'PKR' : 'USD',
+                defaultValue: vertical === 'PHARMACY' || vertical === 'HOSPITALITY' ? 'PKR' : 'USD',
               },
               {
                 name: 'timezone',

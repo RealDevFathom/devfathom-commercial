@@ -7,6 +7,7 @@ export const profitAndLossClassification = {
   OFFLINE_CASH_SUSPENSE: 'balance_sheet',
   CARD_REFUNDS_PAYABLE: 'balance_sheet',
   CUSTOMER_PREPAID: 'balance_sheet',
+  HOTEL_TAX_PAYABLE: 'balance_sheet',
   SALES_REVENUE: 'revenue',
   SALES_DISCOUNT: 'contra_revenue',
   COST_OF_GOODS_SOLD: 'cogs',

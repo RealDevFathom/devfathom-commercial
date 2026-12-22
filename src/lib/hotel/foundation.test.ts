@@ -7,6 +7,7 @@ import { POLICIES, type Action } from '@/lib/abac/policies';
 import { syncPlatformCatalog } from '../../../prisma/catalog-sync';
 import {
   defaultBookingEngineSlug,
+  initialHotelBusinessDate,
   bookingEngineSlug,
   hotelPropertyUpdateInput,
   isValidHotelTimezone,
@@ -59,7 +60,14 @@ const property = {
   checkOutTime: '12:00',
   auditTime: '03:00',
   taxProfileId: 'tax_1',
-  businessDatePolicy: { rollover: 'audit' },
+  taxConfiguration: {
+    productClass: 'HOTEL',
+    province: 'PUNJAB',
+    priceMode: 'EXCLUSIVE',
+    roomServicesTaxBps: 1250,
+    levies: [],
+  },
+  businessDatePolicy: { rollover: 'audit' as const },
 };
 
 describe('hotel catalog foundation', () => {
@@ -173,6 +181,35 @@ describe('hotel catalog synchronization', () => {
 });
 
 describe('hotel activation evidence', () => {
+  it('refuses placeholder tax references and arbitrary rollover policies', () => {
+    expect(hotelEvidence({ ...property, taxConfiguration: null }, 15, 15, 1).TAX_PROFILE).toBe(
+      false
+    );
+    expect(
+      hotelEvidence(
+        { ...property, taxConfiguration: { ...property.taxConfiguration, levies: null } },
+        15,
+        15,
+        1
+      ).TAX_PROFILE
+    ).toBe(false);
+    expect(
+      hotelEvidence({ ...property, businessDatePolicy: { random: true } }, 15, 15, 1)
+        .BUSINESS_DATE_AND_AUDIT
+    ).toBe(false);
+    expect(
+      hotelEvidence({ ...property, auditTime: '28:00' }, 15, 15, 1).BUSINESS_DATE_AND_AUDIT
+    ).toBe(false);
+  });
+  it('opens the day on the property clock, including local midnight and leap days', () => {
+    expect(
+      initialHotelBusinessDate(new Date('2024-02-29T21:59:00Z'), 'Asia/Karachi', '03:00')
+    ).toEqual(new Date('2024-02-29T00:00:00Z'));
+    expect(
+      initialHotelBusinessDate(new Date('2024-02-29T22:00:00Z'), 'Asia/Karachi', '03:00')
+    ).toEqual(new Date('2024-03-01T00:00:00Z'));
+    expect(() => initialHotelBusinessDate(new Date(), 'Mars/Phobos', '03:00')).toThrow();
+  });
   it('requires every factual input, recorded policy and role set', () => {
     const complete = hotelEvidence(property, 15, 15, 1);
     expect(evaluateHotelOnboarding('org_1', complete).ready).toBe(true);
@@ -196,9 +233,15 @@ describe('hotel activation evidence', () => {
       organizationRole: { count: vi.fn(async () => 15) },
       hotelRoomType: { count: vi.fn(async () => 0) },
     };
-    const result = await evaluateHotelReadiness(db as unknown as PrismaClient, 'org_1');
+    const result = await evaluateHotelReadiness(
+      db as unknown as PrismaClient,
+      'org_1',
+      'property_1'
+    );
     expect(db.hotelProperty.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { organizationId: 'org_1', active: true } })
+      expect.objectContaining({
+        where: { organizationId: 'org_1', branchId: 'property_1', active: true },
+      })
     );
     expect(db.organizationRole.count).toHaveBeenCalledWith({
       where: {
@@ -219,7 +262,11 @@ describe('hotel activation evidence', () => {
       organizationRole: { count: vi.fn(async () => 15) },
       hotelRoomType: { count: vi.fn(async () => 1) },
     };
-    const result = await evaluateHotelReadiness(db as unknown as PrismaClient, 'org_1');
+    const result = await evaluateHotelReadiness(
+      db as unknown as PrismaClient,
+      'org_1',
+      'property_1'
+    );
     expect(result.ready).toBe(true);
     expect(result.blocking).toEqual([]);
     const step = result.items.find((item) => item.key === 'ROOM_TYPES')!;
@@ -235,7 +282,11 @@ describe('hotel activation evidence', () => {
       organizationRole: { count: vi.fn(async () => 15) },
       hotelRoomType: { count: vi.fn(async () => 99) },
     };
-    const result = await evaluateHotelReadiness(db as unknown as PrismaClient, 'org_1');
+    const result = await evaluateHotelReadiness(
+      db as unknown as PrismaClient,
+      'org_1',
+      'property_1'
+    );
     expect(db.hotelRoomType.count).not.toHaveBeenCalled();
     expect(result.items.find((item) => item.key === 'ROOM_TYPES')?.state).toBe('NEEDS_YOU');
   });
@@ -248,9 +299,9 @@ describe('hotel activation evidence', () => {
       },
       organizationRole: { count: vi.fn(async () => 15) },
     };
-    await expect(evaluateHotelReadiness(db as unknown as PrismaClient, 'org_1')).rejects.toThrow(
-      'unavailable'
-    );
+    await expect(
+      evaluateHotelReadiness(db as unknown as PrismaClient, 'org_1', 'property_1')
+    ).rejects.toThrow('unavailable');
   });
 });
 
@@ -364,7 +415,7 @@ describe('step 6 for a property that sells no room inventory', () => {
       hotelRoomType: { count: vi.fn(async () => 9) },
       hotelFunctionSpace: { count: vi.fn(async () => 0) },
     };
-    const pending = await evaluateHotelReadiness(db as unknown as PrismaClient, 'org_1');
+    const pending = await evaluateHotelReadiness(db as unknown as PrismaClient, 'org_1', 'venue_1');
     expect(db.hotelProperty.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         select: expect.objectContaining({ mode: true, modeOverrides: true }),
@@ -378,7 +429,7 @@ describe('step 6 for a property that sells no room inventory', () => {
     expect(pending.blocking.map((item) => item.key)).toEqual(['FUNCTION_SPACES']);
 
     db.hotelFunctionSpace.count.mockResolvedValue(1);
-    const ready = await evaluateHotelReadiness(db as unknown as PrismaClient, 'org_1');
+    const ready = await evaluateHotelReadiness(db as unknown as PrismaClient, 'org_1', 'venue_1');
     expect(ready.ready).toBe(true);
     expect(db.hotelRoomType.count).not.toHaveBeenCalled();
   });
@@ -392,7 +443,11 @@ describe('step 6 for a property that sells no room inventory', () => {
       hotelRoomType: { count: vi.fn(async () => 0) },
       hotelFunctionSpace: { count: vi.fn(async () => 4) },
     };
-    const result = await evaluateHotelReadiness(db as unknown as PrismaClient, 'org_1');
+    const result = await evaluateHotelReadiness(
+      db as unknown as PrismaClient,
+      'org_1',
+      'property_1'
+    );
     expect(db.hotelFunctionSpace.count).not.toHaveBeenCalled();
     expect(result.blocking.map((item) => item.key)).toEqual(['ROOM_TYPES']);
   });
@@ -468,7 +523,11 @@ describe('hotel property timezone', () => {
       organizationRole: { count: vi.fn(async () => 15) },
       hotelRoomType: { count: vi.fn(async () => 0) },
     };
-    const result = await evaluateHotelReadiness(db as unknown as PrismaClient, 'org_1');
+    const result = await evaluateHotelReadiness(
+      db as unknown as PrismaClient,
+      'org_1',
+      'property_1'
+    );
     expect(result.ready).toBe(false);
     expect(result.blocking.map((item) => item.key)).toEqual(['PROPERTY_FACTS', 'ROOM_TYPES']);
   });

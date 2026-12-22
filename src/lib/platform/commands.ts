@@ -74,9 +74,12 @@ import {
   PHARMACY_APPROVAL_WITHDRAW_ACTION,
   PHARMACY_APPROVE_ACTION,
 } from '@/lib/platform/pharmacy-approval';
-import { evaluateHotelReadiness } from '@/lib/hotel/onboarding-checklist';
-import { defaultJourneyTemplateSeeds } from '@/lib/hotel/journey-templates';
-import { DEFAULT_HOTEL_MEAL_PLANS } from '@/lib/hotel/meal-plans';
+import {
+  activateHotelProperties,
+  addHotelProperty,
+  additionalHotelPropertyInput,
+  provisionHotelProperty,
+} from './hotel-provisioning';
 import { defaultBookingEngineSlug } from '@/lib/hotel/property';
 import {
   deactivateHotelProperty,
@@ -615,15 +618,7 @@ async function assertActivationReady(db: PrismaClient, organizationId: string) {
   // reached by writing rows. "No go-live without tax profile, mode and business
   // date" is the acceptance criterion this enforces.
   if (organization.vertical === 'HOSPITALITY') {
-    const readiness = await evaluateHotelReadiness(db, organizationId);
-    if (!readiness.ready) {
-      throw new PlatformSecurityError(
-        `Activation preflight failed: hotel onboarding steps not done (${readiness.blocking
-          .map((item) => item.key)
-          .join(', ')}).`,
-        400
-      );
-    }
+    await activateHotelProperties(db, organizationId);
     return;
   }
 
@@ -1316,56 +1311,16 @@ async function bootstrapOrganization(
         500
       );
     }
-    const property = await db.hotelProperty.create({
-      data: {
-        organizationId: organization.id,
-        name: input.firstBranchName!,
-        addressLine: input.firstBranchAddress!,
-        city: input.firstBranchCity!,
-        timezone: input.timezone,
-        bookingEngineSlug: defaultBookingEngineSlug(input.slug, input.firstBranchName!),
-      },
-    });
-    await db.hotelPropertyAssignment.create({
-      data: {
-        organizationId: organization.id,
-        branchId: property.branchId,
-        userId: admin.id,
-        organizationRoleId: ownerRoleId,
-        active: true,
-      },
-    });
-    // H1-07 / MEAL-01 — the property's meal plans (H-D15). Unlike the tax
-    // profile, these are not a readiness claim: EP and CP are the industry's
-    // own meaning of "room only" and "bed & breakfast", and MAP and AP are
-    // created inactive so a property that starts selling half board enables a
-    // plan rather than inventing one. What they cover — outlets, cut-off times —
-    // is left empty for the operator, so nothing here fakes configuration.
-    await db.hotelMealPlan.createMany({
-      data: DEFAULT_HOTEL_MEAL_PLANS.map((plan) => ({
-        organizationId: organization.id,
-        branchId: property.branchId,
-        code: plan.code,
-        name: plan.name,
-        nameUr: plan.nameUr,
-        meals: plan.meals,
-        active: plan.active,
-      })),
-    });
-    // H1-14 / UPS-04 — the English and Urdu guest-message drafts, so a new
-    // property opens on real wording to edit rather than empty boxes. Every
-    // seed is a DRAFT: UPS-04's acceptance is "template approval before use",
-    // so seeding APPROVED copy would hand a guest words nobody at the property
-    // had read — the same "seed data fakes readiness" move the checklist
-    // refuses. Seeded whatever the package: the table is Hotel Core's, and the
-    // page that edits them is gated on the Guest Journey and Upsell module.
-    await db.hotelJourneyTemplate.createMany({
-      data: defaultJourneyTemplateSeeds().map((seed) => ({
-        ...seed,
-        organizationId: organization.id,
-        branchId: property.branchId,
-        createdByUserId: admin.id,
-      })),
+    await provisionHotelProperty(db, {
+      organizationId: organization.id,
+      userId: admin.id,
+      ownerRoleId,
+      name: input.firstBranchName!,
+      addressLine: input.firstBranchAddress!,
+      city: input.firstBranchCity!,
+      timezone: input.timezone,
+      bookingEngineSlug: defaultBookingEngineSlug(input.slug, input.firstBranchName!),
+      ...(packageRecord.key === 'hotel-venue' ? { mode: 'VENUE' } : {}),
     });
   }
   // §2.3: onboarding no longer copies the package's enabled modules into
@@ -2414,7 +2369,9 @@ async function runCommand(
           );
         }
         const [branchCount, moduleOverrideCount] = await Promise.all([
-          db.restaurantBranch.count({ where: { organizationId } }),
+          before.vertical === 'HOSPITALITY'
+            ? db.hotelProperty.count({ where: { organizationId } })
+            : db.restaurantBranch.count({ where: { organizationId } }),
           db.organizationModule.count({ where: { organizationId } }),
         ]);
         if (branchCount > 0 || moduleOverrideCount > 0) {
@@ -3451,6 +3408,17 @@ async function runCommand(
         organizationId: target.organizationId,
         data: { id: target.id, approvalAuthenticatorReset: removed.count > 0 },
         audit,
+      };
+    }
+    case 'organization.hotelproperty.create': {
+      const input = additionalHotelPropertyInput.parse(payload);
+      const property = await addHotelProperty(db, input);
+      return {
+        targetType: 'HotelProperty',
+        targetId: property.branchId,
+        organizationId: input.organizationId,
+        data: property,
+        audit: { ...property, reason: input.reason },
       };
     }
     // PROP-04 G2 — break-glass property recovery. The tenant write policy on
