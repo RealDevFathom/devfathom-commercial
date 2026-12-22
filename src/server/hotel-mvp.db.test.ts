@@ -396,6 +396,21 @@ describe('hotel MVP with restricted runtime and forced RLS', () => {
       bookingInput(`folio-${suffix}`, fixture.roomTypeId, fixture.ratePlanId, 'Folio')
     );
     const keys = { organizationId: scope.organizationId, branchId: scope.branchId };
+    // A temporary hold can expire without desk intervention. It cannot
+    // carry financial activity that would outlive the reservation.
+    await expect(
+      within(scope, (tx) =>
+        folioLedger(tx, scope).post(keys, {
+          folioId: created.folioId,
+          catalogItemId: fixture.extraId,
+          quantity: 2,
+        })
+      )
+    ).rejects.toThrow(/unavailable/);
+    const run = await scopedCaller(scope);
+    await run((c) =>
+      c.hotelReservations.confirm({ branchId: scope.branchId, id: created.id, version: 1 })
+    );
     const entry = await within(scope, (tx) =>
       folioLedger(tx, scope).post(keys, {
         folioId: created.folioId,
@@ -538,6 +553,24 @@ describe('hotel MVP with restricted runtime and forced RLS', () => {
         c.hotelCentral.search({ branchIds: [branchId], from: arrivalDate, to: departureDate })
       )
     ).toHaveLength(1);
+    const pendingFolio = await within(scope, (tx) =>
+      tx.hotelFolio.findFirstOrThrow({ where: { organizationId, branchId, reservationId: id } })
+    );
+    const advance = await run((c) =>
+      c.hotelPayments.collect({
+        branchId,
+        folioId: pendingFolio.id,
+        tender: 'CASH',
+        deposit: true,
+        idempotencyKey: randomUUID(),
+        amountMinor: 1000,
+      })
+    );
+    const preview = await run((c) => c.hotelNightAudit.preview({ branchId }));
+    expect(preview.blockers).toContain(booking.confirmationNumber);
+    await expect(
+      run((c) => c.hotelNightAudit.close({ branchId, day: arrivalDate }))
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     const board = await run((c) => c.hotelFrontDesk.board({ branchId, id }));
     expect(board.reservations[0]).toMatchObject({
       id,
@@ -603,6 +636,34 @@ describe('hotel MVP with restricted runtime and forced RLS', () => {
     );
     expect(history.find((r) => r.id === roomId)?.status).toBe('VACANT_DIRTY');
     expect(history.find((r) => r.id === next.roomId)?.status).toBe('OCCUPIED');
+    const serviceItem = await within(scope, async (tx) => {
+      await tx.hotelProperty.updateMany({
+        where: { organizationId, branchId },
+        data: { modeOverrides: { recurringExtras: true } },
+      });
+      return tx.hotelExtra.create({
+        data: {
+          organizationId,
+          branchId,
+          code: 'NIGHTLY',
+          name: 'Nightly service',
+          taxClass: 'SERVICES',
+          department: 'LAUNDRY',
+          priceMinor: 500,
+          postingRule: { taxBasisPoints: 1600 },
+          recurring: 'PER_NIGHT',
+        },
+      });
+    });
+    const scheduled = { branchId, folioId: pendingFolio.id, catalogItemId: serviceItem.id };
+    const attachment = await run((c) => c.hotelFolios.attachExtra(scheduled));
+    expect(await run((c) => c.hotelFolios.attachExtra(scheduled))).toEqual(attachment);
+    await within(scope, (tx) =>
+      tx.hotelExtra.updateMany({
+        where: { organizationId, branchId, id: serviceItem.id },
+        data: { priceMinor: 800 },
+      })
+    );
     const first = await run((c) => c.hotelNightAudit.close({ branchId, day: arrivalDate }));
     expect(await run((c) => c.hotelNightAudit.close({ branchId, day: arrivalDate }))).toEqual(
       first
@@ -616,8 +677,17 @@ describe('hotel MVP with restricted runtime and forced RLS', () => {
         include: { entries: true },
       })
     );
-    expect(folio.entries).toHaveLength(1);
-    expect(folio.entries[0].grossMinor).toEqual(BigInt(11600));
+    expect(folio.entries).toHaveLength(2);
+    const accommodation = folio.entries.find((e) => e.kind === 'ROOM_NIGHT')!;
+    expect(accommodation.grossMinor).toEqual(BigInt(11600));
+    const serviceCharge = folio.entries.find((e) => e.catalogItemId === serviceItem.id)!;
+    expect(serviceCharge.grossMinor).toEqual(BigInt(580));
+    await run((c) =>
+      c.hotelFolios.stopExtra({ branchId, folioId: pendingFolio.id, id: attachment.id })
+    );
+    await run((c) =>
+      c.hotelFolios.reverse({ branchId, entryId: serviceCharge.id, reason: 'Service unavailable' })
+    );
     const snapshot = await run((c) => c.hotelReports.daily({ branchId, day: arrivalDate }));
     expect(snapshot.closed).toBe(true);
     const extra = {
@@ -638,8 +708,16 @@ describe('hotel MVP with restricted runtime and forced RLS', () => {
       folioId: folio.id,
       tender: 'CASH' as const,
       idempotencyKey: randomUUID(),
-      amountMinor: 11600,
+      amountMinor: 10600,
     };
+    const sensitive = '4111111111111111';
+    await expect(
+      run((c) =>
+        c.hotelPayments.collect({ ...payment, tender: 'EXTERNAL_CARD', reference: sensitive })
+      )
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    const logs = await within(scope, (tx) => tx.auditLog.findMany({ where: { organizationId } }));
+    expect(JSON.stringify(logs)).not.toContain(sensitive);
     const paid = await run((c) => c.hotelPayments.collect(payment));
     expect(await run((c) => c.hotelPayments.collect(payment))).toEqual(paid);
     const refund = {
@@ -685,8 +763,27 @@ describe('hotel MVP with restricted runtime and forced RLS', () => {
     );
     const journal = await within(scope, (tx) =>
       tx.financeJournalEntry.findMany({
-        where: { organizationId, branchId, sourceId: { in: [paid.id, folio.entries[0].id] } },
+        where: { organizationId, branchId, sourceId: { in: [paid.id, accommodation.id] } },
       })
+    );
+    const credits = await within(scope, (tx) =>
+      tx.financeJournalLine.findMany({
+        where: {
+          organizationId,
+          branchId,
+          accountCode: 'CUSTOMER_PREPAID',
+          entry: { sourceId: { in: ['credit:' + advance.id, 'credit:' + accommodation.id] } },
+        },
+        select: { side: true, amountMinor: true },
+        orderBy: { side: 'asc' },
+      })
+    );
+    expect(credits).toHaveLength(2);
+    expect(credits).toEqual(
+      expect.arrayContaining([
+        { side: 'DEBIT', amountMinor: 1000 },
+        { side: 'CREDIT', amountMinor: 1000 },
+      ])
     );
     expect(journal).toHaveLength(2);
     expect(
@@ -716,7 +813,40 @@ describe('hotel MVP with restricted runtime and forced RLS', () => {
         )
       )
     ).not.toContain(access.token);
-    await run((c) => c.hotelApi.revoke({ branchId, id: keys[0].id }));
+    const { GET } = await import('@/app/api/hotel/availability/route');
+    const tenancy = await import('@/lib/tenancy/host');
+    const entitlements = await import('@/lib/entitlements');
+    const { hotelPackageEntitlements } = await import('@/lib/hotel/features');
+    const org = await tenancy.resolveOrganizationById(organizationId);
+    const host = vi.spyOn(tenancy, 'resolveExplicitOrganizationByHost').mockResolvedValue(org);
+    const grants = vi.spyOn(entitlements, 'resolveOrganizationEntitlements').mockResolvedValue({
+      ...hotelPackageEntitlements('hotel-chain'),
+      organizationId,
+      vertical: 'HOSPITALITY',
+      modules: [],
+      seatLimit: 500,
+      activeSeats: 1,
+    });
+    const read = () =>
+      GET(
+        new Request(
+          'https://local.example.test/api/hotel/availability?from=2031-03-02&to=2031-03-03',
+          { headers: { authorization: 'Bearer ' + access.token } }
+        )
+      );
+    try {
+      const response = await read();
+      expect(response.status).toBe(200);
+      const inventory = await response.json();
+      expect(inventory.inventory.length).toBeGreaterThan(0);
+      expect(Object.keys(inventory.inventory[0].days[0]).sort()).toEqual(['available', 'date']);
+      await run((c) => c.hotelApi.revoke({ branchId, id: keys[0].id }));
+      expect((await read()).status).toBe(401);
+    } finally {
+      host.mockRestore();
+      grants.mockRestore();
+    }
+
     expect((await run((c) => c.hotelApi.list({ branchId }))).keys[0].active).toBe(false);
     const task = await run((c) =>
       c.hotelMaintenance.create({ branchId, title: 'Inspect air conditioning', category: 'REPAIR' })

@@ -66,9 +66,32 @@ describe('hotel housekeeping persistence', () => {
     };
     await listHousekeeping(db as never, scope);
     expect(queries[0]).toContain('r.status');
+    expect(queries[2]).toContain('FROM hotel_beds');
+    expect(values[2]).toContain(scope.branchId);
     expect(queries.join('\n')).not.toContain('hotel_room_housekeeping');
     expect(queries[1]).toContain('LIMIT');
     expect(values[1]).toContain(HOUSEKEEPING_TASK_LIST_LIMIT);
+  });
+
+  it('checks that a bed belongs to the selected room before changing its status', async () => {
+    const db = { hotelBed: { findFirst: vi.fn(async () => null), updateMany: vi.fn() } };
+    await expect(
+      setHousekeepingStatus(db as never, scope, 'room_1', 'VACANT_CLEAN', {
+        bedId: 'bed_1',
+        expectedStatus: 'VACANT_DIRTY',
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(db.hotelBed.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          organizationId: scope.organizationId,
+          branchId: scope.branchId,
+          roomId: 'room_1',
+          id: 'bed_1',
+        }),
+      })
+    );
+    expect(db.hotelBed.updateMany).not.toHaveBeenCalled();
   });
 
   it('refuses to touch an occupied room before any write', async () => {

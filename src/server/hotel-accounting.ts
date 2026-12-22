@@ -36,6 +36,56 @@ function journalMinor(amount: bigint) {
   return Number(amount);
 }
 
+// Collections and charges first clear receivables. Reclassify only the
+// change in an overpaid folio's credit. A later reversal can create a new
+// credit even when no deposit existed at the time of the original sale.
+async function reconcileGuestCredit(
+  db: Db,
+  scope: AccountingScope,
+  sourceKind: 'HOTEL_PAYMENT' | 'HOTEL_FOLIO',
+  source: { id: string; folioId: string; createdAt: Date; currency: string },
+  change: bigint
+) {
+  const { organizationId, branchId } = scope;
+  const where = { organizationId, branchId };
+  const f = await db.hotelFolio.findFirstOrThrow({
+    where: { ...where, id: source.folioId },
+    select: {
+      entries: { where, select: { grossMinor: true, reversesEntryId: true, currency: true } },
+      payments: { where, select: { amountMinor: true, direction: true, currency: true } },
+    },
+  });
+  const after = calculateFolioBalance(source.currency, f.entries, f.payments);
+  const credit = (value: bigint) => (value < BigInt(0) ? -value : BigInt(0));
+  const delta = credit(after) - credit(after - change);
+  if (!delta) return;
+  const received = delta > BigInt(0);
+  const amountMinor = journalMinor(received ? delta : -delta);
+  await postJournalEntry(db, scope, {
+    sourceKind,
+    sourceId: 'credit:' + source.id,
+    idempotencyKey: 'hotel:credit:' + sourceKind + ':' + source.id,
+    description: received ? 'Unapplied guest funds' : 'Guest credit applied or refunded',
+    currency: journalCurrency(source.currency),
+    occurredAt: source.createdAt,
+    branchId,
+    lines: [
+      {
+        accountCode: 'ACCOUNTS_RECEIVABLE',
+        side: received ? 'DEBIT' : 'CREDIT',
+        amountMinor,
+        branchId,
+      },
+      {
+        accountCode: 'CUSTOMER_PREPAID',
+        side: received ? 'CREDIT' : 'DEBIT',
+        amountMinor,
+        branchId,
+      },
+    ],
+  });
+}
+
 // Called inside the same property lock and transaction as the source posting.
 export async function journalCharge(db: Db, scope: AccountingScope, id: string) {
   const { organizationId, branchId } = scope;
@@ -60,6 +110,7 @@ export async function journalCharge(db: Db, scope: AccountingScope, id: string) 
       at: row.createdAt,
       idempotencyKey,
     });
+    await reconcileGuestCredit(db, scope, 'HOTEL_FOLIO', row, -row.grossMinor);
     return;
   }
   const lines: JournalLineInput[] = [
@@ -94,6 +145,7 @@ export async function journalCharge(db: Db, scope: AccountingScope, id: string) 
     branchId,
     lines,
   });
+  await reconcileGuestCredit(db, scope, 'HOTEL_FOLIO', row, row.grossMinor);
 }
 export async function journalPayment(db: Db, scope: AccountingScope, row: HotelFolioPayment) {
   const collected = row.direction === 'COLLECTION';
@@ -122,6 +174,13 @@ export async function journalPayment(db: Db, scope: AccountingScope, row: HotelF
       },
     ],
   });
+  await reconcileGuestCredit(
+    db,
+    scope,
+    'HOTEL_PAYMENT',
+    row,
+    collected ? -row.amountMinor : row.amountMinor
+  );
 }
 
 const minor = z

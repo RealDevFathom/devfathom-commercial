@@ -42,3 +42,16 @@ The outbox uses the property timezone and approved wording. Promotional
 messages wait during quiet hours. Review and run again once quiet hours end.
 Financial messages require folio access. Any example private links and Wi-Fi
 details are placeholders. The sandbox stores no guest access tokens.
+
+## Test the guest booking page
+
+With the seeded local server running and Playwright Chromium installed, run
+
+```sh
+HOTEL_DEMO_E2E=1 PLAYWRIGHT_BASE_URL=http://harbour-light-demo.localhost:3000 \
+  bunx playwright test tests/e2e/hotel-direct-booking.spec.ts --workers=1
+```
+
+The desktop and mobile tests each place a hold, confirm it, reload the private
+link and cancel the reservation. Cancelled records remain in the demo. Repeated
+runs within ten minutes can reach the guest booking rate limit.

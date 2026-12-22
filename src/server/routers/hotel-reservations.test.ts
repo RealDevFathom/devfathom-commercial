@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
 
-const mocks = vi.hoisted(() => ({ scope: vi.fn(), capabilities: [] as string[] }));
+const mocks = vi.hoisted(() => ({ scope: vi.fn() }));
 vi.mock('server-only', () => ({}));
 vi.mock('@/server/hotel-property-scope', async (original) => ({
   ...(await original<typeof import('@/server/hotel-property-scope')>()),
@@ -14,10 +14,7 @@ vi.mock('../trpc', async () => {
     router: t.router,
     protectedProcedure: t.procedure,
     adminProcedure: t.procedure,
-    capabilityProcedure: (capability: string) => {
-      mocks.capabilities.push(capability);
-      return t.procedure;
-    },
+    capabilityProcedure: (capability: string) => t.procedure.meta({ capability }),
   };
 });
 
@@ -47,8 +44,12 @@ beforeEach(() => {
 });
 
 describe('hotelReservations.getWithFolio', () => {
-  it('is mounted only behind hotel:reservations; no route is gated on hotel:folio alone', () => {
-    expect(new Set(mocks.capabilities)).toEqual(new Set(['hotel:reservations']));
+  it('requires reservations for guest reads and channels for publication settings', () => {
+    const settings = new Set(['directBooking', 'setDirectBooking']);
+    for (const [path, procedure] of Object.entries(hotelReservationsRouter._def.procedures)) {
+      const capability = settings.has(path) ? 'hotel:channels' : 'hotel:reservations';
+      expect(procedure._def.meta, path).toMatchObject({ capability });
+    }
   });
 
   it('refuses a folio-only role before reading guest identity', async () => {

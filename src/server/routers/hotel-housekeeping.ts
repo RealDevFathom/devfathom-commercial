@@ -95,12 +95,15 @@ export const hotelHousekeepingRouter = router({
           input.roomId,
           input.status,
           {
+            ...(input.bedId ? { bedId: input.bedId } : {}),
             ...(input.expectedStatus ? { expectedStatus: input.expectedStatus } : {}),
             ...(input.reason ? { reason: input.reason } : {}),
           }
         );
         recordHotelAudit(ctx, {
-          entity: { type: 'HotelRoom', id: input.roomId },
+          entity: input.bedId
+            ? { type: 'HotelBed', id: input.bedId }
+            : { type: 'HotelRoom', id: input.roomId },
           action: 'hotel.housekeeping.setStatus',
           after: { status: input.status },
           metadata: {

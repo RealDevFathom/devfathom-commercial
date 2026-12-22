@@ -42,7 +42,9 @@ export function Housekeeping({ branchId }: HotelSelection) {
         Ask your property administrator to commission rooms.
       </SectionCard>
     );
-  const visible = rooms.filter((r) => !filter || r.status === filter);
+  const visible = [...rooms.map((r) => ({ ...r, bedId: undefined })), ...board.data.beds].filter(
+    (r) => !filter || r.status === filter
+  );
   return (
     <div className="space-y-5">
       <SectionCard title="Assign a task">
@@ -135,7 +137,7 @@ export function Housekeeping({ branchId }: HotelSelection) {
       >
         {!visible.length && <p>No rooms match this filter.</p>}
         {visible.map((r) => (
-          <div className={line} key={r.roomId}>
+          <div className={line} key={r.bedId ?? r.roomId}>
             <strong>Room {r.number}</strong>
             <StatusPill status={HOTEL_ROOM_STATUS_LABELS[r.status]} />
             <div className="flex flex-wrap gap-2">
@@ -157,6 +159,7 @@ export function Housekeeping({ branchId }: HotelSelection) {
                       status.mutate({
                         branchId,
                         roomId: r.roomId,
+                        bedId: r.bedId,
                         status: s,
                         expectedStatus: r.status,
                         reason: actions[s],

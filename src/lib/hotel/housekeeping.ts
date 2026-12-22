@@ -48,6 +48,7 @@ export const housekeepingBranchInput = z
 export const housekeepingStatusInput = housekeepingBranchInput
   .extend({
     roomId: z.string().trim().min(1).max(191),
+    bedId: z.string().trim().min(1).max(191).optional(),
     status: z.enum(HOUSEKEEPING_STATUSES),
     /** The status the operator was looking at; omitted, the current status is used. */
     expectedStatus: z.enum(HOTEL_ROOM_STATUSES).optional(),
@@ -124,7 +125,14 @@ export async function listHousekeeping(
     WHERE "organizationId" = ${scope.organizationId} AND "branchId" = ${scope.branchId}
     ORDER BY CASE WHEN status IN ('OPEN', 'IN_PROGRESS') THEN 0 ELSE 1 END, "createdAt" DESC, id
     LIMIT ${HOUSEKEEPING_TASK_LIST_LIMIT}`);
-  return { rooms, tasks };
+  const beds = await db.$queryRaw<
+    { roomId: string; bedId: string; number: string; status: HotelRoomStatusValue }[]
+  >(Prisma.sql`
+    SELECT b."roomId",b.id AS "bedId",r.number || ' · Bed ' || b.label AS number,b.status::text AS status
+    FROM hotel_beds b JOIN hotel_rooms r ON r."organizationId"=b."organizationId" AND r."branchId"=b."branchId" AND r.id=b."roomId"
+    WHERE b."organizationId"=${scope.organizationId} AND b."branchId"=${scope.branchId} AND b.active AND r.active
+    ORDER BY r.number,b.label`);
+  return { rooms, tasks, beds };
 }
 
 /**
@@ -137,10 +145,25 @@ export async function setHousekeepingStatus(
   scope: HousekeepingScope,
   roomId: string,
   status: HousekeepingStatus,
-  options: { expectedStatus?: HotelRoomStatusValue; reason?: string } = {}
+  options: { expectedStatus?: HotelRoomStatusValue; reason?: string; bedId?: string } = {}
 ) {
   const reason = options.reason?.trim() || DEFAULT_STATUS_REASON;
   let expectedStatus = options.expectedStatus;
+  if (options.bedId) {
+    const bed = await db.hotelBed.findFirst({
+      where: {
+        id: options.bedId,
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+        roomId,
+        active: true,
+        room: { active: true },
+      },
+      select: { status: true },
+    });
+    if (!bed) throw new HotelInventoryError('NOT_FOUND', 'This bed is unavailable.');
+    expectedStatus ??= bed.status;
+  }
   if (!expectedStatus) {
     const current = await db.$queryRaw<{ status: HotelRoomStatusValue }[]>(Prisma.sql`
       SELECT r.status::text AS status FROM hotel_rooms r
@@ -170,9 +193,14 @@ export async function setHousekeepingStatus(
   return setInventoryStatus(
     db,
     scope,
-    'room',
+    options.bedId ? 'bed' : 'room',
     // Not OCCUPIED: the plan above refuses a stay-owned source.
-    { id: roomId, expectedStatus: expectedStatus as HotelInventoryStatus, status, reason },
+    {
+      id: options.bedId ?? roomId,
+      expectedStatus: expectedStatus as HotelInventoryStatus,
+      status,
+      reason,
+    },
     HOUSEKEEPING_ROOM_STATUSES
   );
 }
