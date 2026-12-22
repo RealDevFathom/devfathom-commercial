@@ -58,6 +58,7 @@ function execute(role = 'ADMIN', enabledModules = ['pharmacy-reports']) {
       withReach(
         {
           pharmacyBranch: { findMany: branchFindMany },
+          user: { findUnique: async () => ({ organizationRole: null }) },
           organization: { findUnique: organizationFindUnique },
         } as never,
         'admin',

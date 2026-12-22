@@ -141,16 +141,17 @@ export type PeriodSummaryRow = {
 /** The figures shown on the "Selected period at a glance" card, in screen order. */
 export function periodSummaryRows(
   metrics: PeriodSummaryMetrics,
-  branchSelected: boolean
+  branchSelected: boolean,
+  cashRefundCoverage?: string
 ): PeriodSummaryRow[] {
   const basis = branchSelected
     ? 'Selected branch · ledger source'
     : 'All available branches · ledger source';
-  const money = (label: string, value: number | null): PeriodSummaryRow => ({
+  const money = (label: string, value: number | null, rowBasis = basis): PeriodSummaryRow => ({
     label,
     kind: 'money',
     value,
-    basis,
+    basis: rowBasis,
   });
   const count = (label: string, value: number | null): PeriodSummaryRow => ({
     label,
@@ -158,12 +159,13 @@ export function periodSummaryRows(
     value,
     basis,
   });
+  const cashRefundBasis = cashRefundCoverage ? `${cashRefundCoverage} · ledger source` : basis;
   return [
     money('Sales', metrics.salesMinor),
     money('Gross margin', metrics.marginMinor),
     money('Cash', metrics.cashMinor),
-    money('Cash variance', metrics.cashVarianceMinor),
-    money('Refunds', metrics.refundsMinor),
+    money('Cash variance', metrics.cashVarianceMinor, cashRefundBasis),
+    money('Refunds', metrics.refundsMinor, cashRefundBasis),
     count('Open stock signals', metrics.openStockSignals),
     count('Recommended orders', metrics.recommendedOrders),
     money('Expiry ≤30d', metrics.expiryValueMinor30),
@@ -173,10 +175,10 @@ export function periodSummaryRows(
 
 export function periodSummaryCsv(
   metrics: PeriodSummaryMetrics,
-  context: ReportCsvContext & { branchSelected: boolean }
+  context: ReportCsvContext & { branchSelected: boolean; cashRefundCoverage?: string }
 ) {
   const rows = [
-    ...periodSummaryRows(metrics, context.branchSelected),
+    ...periodSummaryRows(metrics, context.branchSelected, context.cashRefundCoverage),
     {
       label: 'Organization-wide safety queue',
       kind: 'count' as const,

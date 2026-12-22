@@ -80,9 +80,9 @@ const commandCentre = vi.fn(async () => ({
   },
 }));
 const reportAccess = vi.hoisted(() => ({
-  can: vi.fn(async (..._args: unknown[]) => true),
+  can: vi.fn(async () => true),
   // What the menu and the report procedures answer: the grant itself, or a Manager's branches.
-  detail: vi.fn(async (..._args: unknown[]) => ({
+  detail: vi.fn(async () => ({
     granted: true,
     branches: 'ALL' as 'ALL' | string[],
   })),
@@ -1493,8 +1493,9 @@ describe('pharmacy report catalog filters', () => {
       Array.from(document.querySelectorAll<HTMLElement>('[data-slot="stat"]')).find(
         (stat) => stat.querySelector('.eyebrow')?.textContent === label
       )!;
-    const withMetrics = (metrics: Record<string, number | null>) =>
+    const withMetrics = (metrics: Record<string, number | null>, cashRefunds?: object) =>
       commandCentre.mockResolvedValueOnce({
+        metricScopes: { cashRefunds },
         freshness: { status: 'CURRENT', asOf: '2026-09-04T10:00:00Z', source: 'ledger' },
         metrics: {
           salesMinor: 212_197,
@@ -1509,6 +1510,35 @@ describe('pharmacy report catalog filters', () => {
           ...metrics,
         },
       } as never);
+
+    it('labels assigned totals and shows the assigned rate alongside full sales', async () => {
+      const coverage = 'Assigned branches only (1 of 2 selected)';
+      withMetrics(
+        { salesMinor: 1_000_000, refundsMinor: 50_000 },
+        {
+          coverage,
+          available: true,
+          flags: { refundsMinor: { detail: 'Refunds are 20.00% of sales.' } },
+        }
+      );
+      render(await PharmacyReportsPage({ searchParams: Promise.resolve({}) }));
+      expect(kpi('Refunds')).toHaveTextContent('20.00%');
+      expect(kpi('Refunds')).toHaveTextContent(coverage);
+      expect(kpi('Cash variance')).toHaveTextContent(coverage);
+      expect(kpi('Sales')).not.toHaveTextContent(coverage);
+    });
+    it('shows unavailable after revocation without attributing it to missing closes', async () => {
+      const coverage = 'Unavailable · no assigned branch in this selection';
+      withMetrics(
+        { refundsMinor: null, cashVarianceMinor: null },
+        { coverage, available: false, flags: {} }
+      );
+      render(await PharmacyReportsPage({ searchParams: Promise.resolve({}) }));
+      for (const name of ['Cash variance', 'Refunds']) {
+        expect(kpi(name)).toHaveTextContent(coverage);
+        expect(kpi(name)).not.toHaveTextContent(/no final|0\.00/i);
+      }
+    });
 
     it('flags abnormal refunds in amber and short cash in red with visible labels', async () => {
       withMetrics({ refundsMinor: 82_797, cashVarianceMinor: -400 });

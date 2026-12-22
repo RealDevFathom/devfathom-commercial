@@ -56,6 +56,17 @@ export const REPORT_CHARTS = {
   'Cash and shifts': ['cashDay', 'cashShift', 'cashCashier'],
   'Imported history': ['importedDay', 'importedRate', 'importedWeekday'],
 } as const satisfies Record<string, readonly ChartId[]>;
+export function cashOrRefundChart(chart: ChartId) {
+  return (
+    liveCashOrRefundChart(chart) || REPORT_CHARTS['Imported history'].some((id) => id === chart)
+  );
+}
+export function liveCashOrRefundChart(chart: ChartId) {
+  return (
+    REPORT_CHARTS.Returns.some((id) => id === chart) ||
+    REPORT_CHARTS['Cash and shifts'].some((id) => id === chart)
+  );
+}
 export type ChartRow = {
   key: string;
   label: string;

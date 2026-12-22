@@ -32,6 +32,7 @@ import {
   type PharmacyDashboardPreference,
 } from '@/lib/pharmacy/dashboard';
 import { plainReportPermission, plainReportSource } from '@/lib/pharmacy/report-labels';
+import { currentFinanceQuery, financeQueryOptions } from '@/lib/pharmacy/reports/finance-query';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 
@@ -406,12 +407,15 @@ function OwnerCommandCentre({
     from: today,
     to: today,
   };
-  const command = trpc.pharmacyReports.commandCentre.useQuery(input, {
-    trpc: { context: { independentSection: true } },
-    ...(ownerScreen ? dashboardRefresh : {}),
-    enabled: Boolean(branches.data?.branches.length),
-    retry: false,
-  }) as unknown as CommandQuery;
+  const command = currentFinanceQuery(
+    trpc.pharmacyReports.commandCentre.useQuery(input, {
+      trpc: { context: { independentSection: true } },
+      ...(ownerScreen ? dashboardRefresh : {}),
+      ...financeQueryOptions,
+      enabled: Boolean(branches.data?.branches.length),
+      retry: false,
+    })
+  ) as unknown as CommandQuery;
   // DEV-95: a refused branch read is an access boundary, not an outage. Say so
   // plainly and offer no Retry that can only be refused again.
   const branchesDenied = ['FORBIDDEN', 'UNAUTHORIZED'].includes(branches.error?.data?.code ?? '');

@@ -22,6 +22,7 @@ vi.mock('@/lib/abac', async () => ({
 
 function toolExecute(timeZone = 'Asia/Karachi') {
   const db = {
+    user: { findUnique: async () => ({ organizationRole: null }) },
     organization: { findUnique: vi.fn().mockResolvedValue({ timezone: timeZone }) },
     pharmacyBranch: { findMany: branchFindMany },
     $queryRaw: queryRaw,
