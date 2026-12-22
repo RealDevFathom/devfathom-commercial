@@ -303,7 +303,11 @@ function usePreviousChart(
 ) {
   // Finance totals accept only a preset or explicit dates. Detail-capable
   // relative reports still pair their previous period at the current cutoff.
-  const unanchored = filters.preset === 'custom' || current.data?.financeTotalMinor !== undefined;
+  // Keep the previous-period observer enabled while a refresh temporarily conceals
+  // the assigned total. Re-enabling a stale observer would trigger a second request.
+  const unanchored =
+    filters.preset === 'custom' ||
+    ('assignedTotal' in current && (current.assignedTotal || current.failedAssignedTotal));
   const periodAnchor =
     unanchored || current.isPlaceholderData || current.isError
       ? undefined
@@ -312,7 +316,7 @@ function usePreviousChart(
   const prior = useChart(chart, priorFilters, true, enabled && (unanchored || !!periodAnchor));
   // A disabled observer can still return a cached result from an unanchored query.
   return prior.isEnabled === false || prior.isPlaceholderData
-    ? { data: undefined, isError: false, refetch: prior.refetch }
+    ? { ...prior, data: undefined, isError: false as const }
     : prior;
 }
 function RetryNotice({
@@ -386,15 +390,39 @@ function ChartPanel(props: ChartPanelProps) {
   const { chart, filters, current, compare, main, currency } = props;
   const prior = usePreviousChart(chart, filters, current, compare && main);
   const assignedTotal = 'assignedTotal' in current && current.assignedTotal;
-  const priorCode = 'error' in prior ? prior.error?.data?.code : undefined;
-  const refused = compare && main && (priorCode === 'FORBIDDEN' || priorCode === 'UNAUTHORIZED');
+  const hasAssignedQuery =
+    assignedTotal || ('failedAssignedTotal' in current && current.failedAssignedTotal);
+  // Disabling the observer does not cancel an in-flight comparison. Honour a
+  // late denial until a deliberate retry validates the current assignment.
+  const [clearedDenial, setClearedDenial] = useState<typeof prior.error>(null);
+  const priorCode = prior.error?.data?.code;
+  const refused =
+    main &&
+    prior.error !== clearedDenial &&
+    (priorCode === 'FORBIDDEN' || priorCode === 'UNAUTHORIZED');
   const [blocked, setBlocked] = useState<'denied' | 'hidden' | null>(null);
   // Disabling comparison must not reveal a current response from before a refusal.
   // A first response can also arrive while the document is already hidden.
-  if (!assignedTotal && blocked) setBlocked(null);
-  else if (assignedTotal && refused && blocked !== 'denied') setBlocked('denied');
+  if ((!hasAssignedQuery && blocked) || (!assignedTotal && blocked === 'hidden')) setBlocked(null);
+  else if (hasAssignedQuery && refused && blocked !== 'denied') setBlocked('denied');
   else if (assignedTotal && !blocked && document.visibilityState !== 'visible')
     setBlocked('hidden');
+  // Polling stops after a refusal, but a manual retry can still straddle
+  // a hidden page. Keep it denied until a visible retry finishes end to end.
+  const retryVersion = useRef(0);
+  useEffect(() => {
+    if (blocked !== 'denied') return;
+    function invalidate() {
+      retryVersion.current++;
+    }
+    document.addEventListener('visibilitychange', invalidate);
+    window.addEventListener('pagehide', invalidate);
+    return () => {
+      invalidate();
+      document.removeEventListener('visibilitychange', invalidate);
+      window.removeEventListener('pagehide', invalidate);
+    };
+  }, [blocked]);
   const active = assignedTotal && blocked !== 'denied';
   // Read the latest comparison setting without postponing the current total's refresh.
   const refreshTotals = useEffectEvent(() => {
@@ -437,16 +465,25 @@ function ChartPanel(props: ChartPanelProps) {
       window.removeEventListener('pageshow', resume);
     };
   }, [active]);
-  if (assignedTotal && blocked === 'denied') {
+  if (hasAssignedQuery && blocked === 'denied') {
     return (
       <SectionCard title={CHARTS[chart]}>
         <p role="alert">
           This chart could not be loaded.{' '}
           <Button
             variant="outline"
-            onClick={() => {
-              void current.refetch().then(() => setBlocked(null));
-              if (compare && main) void prior.refetch();
+            onClick={async () => {
+              const version = ++retryVersion.current;
+              const [latest, previous] = await Promise.all([
+                current.refetch(),
+                compare && main ? prior.refetch() : undefined,
+              ]);
+              if (version !== retryVersion.current || document.visibilityState !== 'visible')
+                return;
+              if (!latest.isSuccess || (previous && !previous.isSuccess)) return;
+              // With comparison off, only the denial observed at click time was cleared.
+              setClearedDenial(prior.error);
+              setBlocked(null);
             }}
           >
             Try again

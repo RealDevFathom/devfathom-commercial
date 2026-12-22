@@ -421,3 +421,94 @@ it('waits for revalidation if the first total arrived while hidden', async () =>
   await reply('cashDay', 'B');
   expect(screen.getByText('PKR 12.50')).toBeVisible();
 });
+
+it('hides the current figure when an in-flight comparison is denied after switching it off', async () => {
+  const { reply } = await openCash();
+  await advance(30_002);
+  await reply('cashDay', 'A');
+  fireEvent.click(screen.getByRole('switch'));
+  await reply('cashDay.previous', 'denied');
+  expect(screen.queryByText(/PKR/)).toBeNull();
+  expect(screen.getByRole('alert')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  await advance(1);
+  await reply('cashDay', 'B');
+  expect(screen.getByText('PKR 12.50')).toBeVisible();
+});
+
+it('awaits the comparison retry when the refreshed current figure succeeds first', async () => {
+  const { reply } = await openCash();
+  await advance(30_002);
+  await reply('cashDay', 'A');
+  await reply('cashDay.previous', 'denied');
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  await advance(1);
+  await reply('cashDay', 'B');
+  expect(screen.queryByText(/PKR/)).toBeNull();
+  await reply('cashDay.previous', 'B');
+  expect(screen.getByText('PKR 12.50')).toBeVisible();
+  expect(screen.getByText('Up PKR 20.00')).toBeVisible();
+});
+
+it.each([true, false])(
+  'recovers from both periods being denied with comparison enabled = %s',
+  async (compare) => {
+    const { reads, reply } = await openCash('finance', true);
+    await advance(30_002);
+    await reply('cashDay', 'denied');
+    await reply('cashDay.previous', 'denied');
+    if (!compare) fireEvent.click(screen.getByRole('switch'));
+    expect(screen.queryByText(/PKR/)).toBeNull();
+    reads.length = 0;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await advance(1);
+    expect(reads.slice().sort()).toEqual(compare ? both : ['cashDay']);
+    await reply('cashDay', 'B');
+    if (compare) {
+      expect(screen.queryByText(/PKR/)).toBeNull();
+      await reply('cashDay.previous', 'B');
+      expect(screen.getByText('Up PKR 20.00')).toBeVisible();
+    }
+    expect(screen.getByText('PKR 12.50')).toBeVisible();
+    expect(screen.queryByRole('alert')).toBeNull();
+  }
+);
+
+it('requires a fresh retry after hiding the page while permission is being rechecked', async () => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  const { reply } = await openCash();
+  await advance(30_002);
+  await reply('cashDay', 'A');
+  await reply('cashDay.previous', 'denied');
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  await advance(1);
+  await reply('cashDay', 'A');
+  visibility.mockReturnValue('hidden');
+  fireEvent(document, new Event('visibilitychange', { bubbles: true }));
+  visibility.mockReturnValue('visible');
+  fireEvent(document, new Event('visibilitychange', { bubbles: true }));
+  await reply('cashDay.previous', 'A');
+  expect(screen.queryByText(/PKR/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  await advance(1);
+  await reply('cashDay.previous', 'B');
+  await reply('cashDay', 'B');
+  expect(screen.getByText('PKR 12.50')).toBeVisible();
+  expect(screen.getByText('Up PKR 20.00')).toBeVisible();
+});
+
+it('recovers when a current refresh failed while the page was hidden', async () => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  const { reply } = await openCash();
+  fireEvent.click(screen.getByRole('switch'));
+  await advance(30_002);
+  visibility.mockReturnValue('hidden');
+  fireEvent(document, new Event('visibilitychange', { bubbles: true }));
+  await reply('cashDay', 'error');
+  visibility.mockReturnValue('visible');
+  fireEvent(document, new Event('visibilitychange', { bubbles: true }));
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  await advance(1);
+  await reply('cashDay', 'B');
+  expect(screen.getByText('PKR 12.50')).toBeVisible();
+});
