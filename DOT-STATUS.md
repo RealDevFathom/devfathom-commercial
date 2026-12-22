@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 22 December 2026 · 20:55 PKT — Cross-vertical draft published
+
+Main completed turn `01a29e60-c7a4-7085-a67c-550935bbed7d` and published draft #2995 at `2081949b466eaa96b1e510fa12694dfaef745341`, combining University and Hotel. Main reports seven conflicts resolved, 1,597 automated tests, 92 database checks, 453 migrations, 282 changed-file TypeScript checks and a passing production build. Full repository typecheck, Hotel corrections and wider acceptance remain pending. Do not merge the source PRs independently or dispatch duplicate cross-vertical implementation. This is outside the pharmacy queue. New public interactive demo PR #2994 is at `d234b8c0`; Hotel #2992 advanced separately to `dd537d90` without a verified exact-head verdict in this check. No merges or issue closures since the prior report. 36 issues and 36 PRs open.
+
 ## 22 December 2026 · 20:25 PKT — Main’s cross-vertical review
 
 Main’s completed turn `01a29e56-65ae-7068-82fd-fef43e45d2db` reports that #2991 and #2992 each merge cleanly alone but conflict when combined (seven conflicts across 16 shared files). Reuse the TypeScript correction in #2992 once, and retain the prior #2364/#964 supersession boundaries. Main reported two #2992 blockers: same-day checkout can omit accommodation charges; cancelled reservations can retain guest links staff cannot revoke. These are Main's findings, not independent rechecks. No published cross-vertical branch or PR was identified by Main. Keep corrections with the existing owners and shared integration with Main; no duplicate pharmacy dispatch. GitHub totals unchanged: 36 open issues, 33 open PRs.
