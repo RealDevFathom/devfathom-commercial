@@ -3,7 +3,12 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { Prisma } from '@/generated/prisma/client';
 import { hasModule } from '@/lib/entitlements';
-import { listKhataLedger, type FamilyKhataScope } from '@/lib/pharmacy/family-khata';
+import { branchReach, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
+import {
+  listKhataLedger,
+  readKhataBranchTotals,
+  type FamilyKhataScope,
+} from '@/lib/pharmacy/family-khata';
 import { processDueWhatsAppKhataReminders } from '@/lib/pharmacy/whatsapp/khata-reminders';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { annotateAudit } from '@/server/audit';
@@ -32,6 +37,12 @@ function tenantScope(ctx: TRPCContext) {
 
 async function branchScope(ctx: TRPCContext, branchId: string): Promise<FamilyKhataScope> {
   const scope = tenantScope(ctx);
+  // OW4: `admin:access` says who may open the family khata; the branch must also be one the
+  // person reaches (assigned, the owner, or an all-branches holder). A branch they do not reach
+  // reads as unavailable, like a missing one, before the branch is looked up.
+  const reach = await branchReach(ctx.db, scope, undefined, SWITCHED_PATH_REACH);
+  if (!reach.branchIds.includes(branchId))
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Branch unavailable.' });
   const branch = await ctx.db.pharmacyBranch.findFirst({
     where: { id: branchId, organizationId: scope.organizationId, active: true },
     select: { id: true },
@@ -55,17 +66,23 @@ function inBranch<T>(ctx: TRPCContext, scope: FamilyKhataScope, run: (db: Scoped
 // Read-only list plus the reminder. Collecting money stays on the counter's single
 // Khata repayment path (recordKhataRepayment), which binds cash to a drawer.
 export const pharmacyKhataRouter = router({
-  branches: adminProcedure.query(({ ctx }) => {
+  branches: adminProcedure.query(async ({ ctx }) => {
     const scope = tenantScope(ctx);
+    // OW4: only the branches the person reaches.
+    const reach = await branchReach(ctx.db, scope, undefined, SWITCHED_PATH_REACH);
     return ctx.db.pharmacyBranch.findMany({
-      where: { organizationId: scope.organizationId, active: true },
+      where: { organizationId: scope.organizationId, active: true, id: { in: reach.branchIds } },
       select: { id: true, name: true },
       orderBy: [{ name: 'asc' }, { id: 'asc' }],
     });
   }),
   ledger: adminProcedure.input(branchInput.strict()).query(async ({ ctx, input }) => {
     const scope = await branchScope(ctx, input.branchId);
-    return inBranch(ctx, scope, (db) => listKhataLedger(db, scope));
+    // P34: the list is one page of accounts; the branch totals cover every account.
+    return inBranch(ctx, scope, async (db) => {
+      const ledger = await listKhataLedger(db, scope);
+      return { ...ledger, totals: await readKhataBranchTotals(db, scope) };
+    });
   }),
   sendReminder: adminProcedure.input(accountInput.strict()).mutation(async ({ ctx, input }) => {
     const scope = await branchScope(ctx, input.branchId);

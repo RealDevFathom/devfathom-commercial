@@ -13,6 +13,7 @@ import {
 } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useOwnApprovalInput } from '@/components/pharmacy/own-approval-copy';
 import {
   approveCreditSetOffFromForm,
   payApInvoiceFromForm,
@@ -201,12 +202,14 @@ export function PayApInvoiceForm({
   initialKey,
   now,
   invoices,
+  maySelfApproveSupplierPayment = false,
 }: {
   branchId: string;
   initialKey: string;
   /** The workspace wall-clock minute (`YYYY-MM-DDTHH:mm`) when the page rendered. */
   now: string;
   invoices: readonly PayableInvoice[];
+  maySelfApproveSupplierPayment?: boolean;
 }) {
   const { key, formKey, state, onSubmit, pending, invalid } = useEntryAction(
     payApInvoiceFromForm,
@@ -258,6 +261,24 @@ export function PayApInvoiceForm({
             <option value="BANK">Bank</option>
           </StudioSelect>
         </label>
+        {!maySelfApproveSupplierPayment && (
+          <>
+            <label className="text-sm">
+              Approving administrator’s email (when required)
+              <Input name="approverEmail" type="email" autoComplete="off" />
+            </label>
+            <label className="text-sm">
+              Administrator approval PIN or code (when required)
+              <Input
+                type="password"
+                name="pin"
+                autoComplete="off"
+                inputMode="numeric"
+                maxLength={8}
+              />
+            </label>
+          </>
+        )}
         <label className={fieldClass}>
           Payment reference
           <Input
@@ -380,6 +401,17 @@ export function RequestCreditSetOffForm({
   );
 }
 
+function approvalStatus(state: ApEntryFormState, secret: string): ApEntryFormState {
+  if (secret === 'PIN') return state;
+  return {
+    ...state,
+    message: state.message.replace(
+      /(?:4 to 8 digit )?manager or owner PIN/,
+      'manager or owner authenticator code'
+    ),
+  };
+}
+
 /** DEV-694: approve with the manager's own PIN, or reject with a reason. */
 export function DecideCreditSetOffForms({
   branchId,
@@ -395,6 +427,8 @@ export function DecideCreditSetOffForms({
   initialApproveKey: string;
   initialRejectKey: string;
 }) {
+  const approval = useOwnApprovalInput();
+  const secret = approval.secret === 'staff PIN' ? 'PIN' : approval.secret;
   const approve = useEntryAction(approveCreditSetOffFromForm, initialApproveKey, 'ap-set-off-ok');
   const reject = useEntryAction(rejectCreditSetOffFromForm, initialRejectKey, 'ap-set-off-no');
   const approveStatus = `ap-set-off-approve-${setOffId}`;
@@ -411,15 +445,16 @@ export function DecideCreditSetOffForms({
         <input type="hidden" name="setOffId" value={setOffId} />
         <input type="hidden" name="decisionKey" value={approve.key} />
         <label className={fieldClass}>
-          Your manager or owner PIN
+          Your manager or owner {secret}
           <Input
             className="min-h-11 font-mono"
             name="pin"
             type="password"
             inputMode="numeric"
             autoComplete="off"
-            pattern="\d{4,8}"
-            maxLength={8}
+            pattern={approval.pattern}
+            title={approval.description}
+            maxLength={approval.maxLength}
             required
             aria-invalid={approve.invalid || undefined}
             aria-describedby={approveStatus}
@@ -428,7 +463,7 @@ export function DecideCreditSetOffForms({
         <Button type="submit" className="min-h-11" disabled={approve.pending}>
           {approve.pending ? 'Approving…' : 'Approve set-off'}
         </Button>
-        <Status id={approveStatus} state={approve.state} />
+        <Status id={approveStatus} state={approvalStatus(approve.state, secret)} />
       </form>
       <form
         key={`reject-${reject.formKey}`}
@@ -471,6 +506,8 @@ export function ReverseCreditSetOffForm({
   label: string;
   initialKey: string;
 }) {
+  const approval = useOwnApprovalInput();
+  const secret = approval.secret === 'staff PIN' ? 'PIN' : approval.secret;
   const { key, formKey, state, onSubmit, pending, invalid } = useEntryAction(
     reverseCreditSetOffFromForm,
     initialKey,
@@ -493,15 +530,16 @@ export function ReverseCreditSetOffForm({
         <Input className="min-h-11" name="reason" maxLength={500} required {...aria} />
       </label>
       <label className={fieldClass}>
-        Your manager or owner PIN
+        Your manager or owner {secret}
         <Input
           className="min-h-11 font-mono"
           name="pin"
           type="password"
           inputMode="numeric"
           autoComplete="off"
-          pattern="\d{4,8}"
-          maxLength={8}
+          pattern={approval.pattern}
+          title={approval.description}
+          maxLength={approval.maxLength}
           required
           {...aria}
         />
@@ -509,7 +547,7 @@ export function ReverseCreditSetOffForm({
       <Button type="submit" variant="destructive" className="min-h-11" disabled={pending}>
         {pending ? 'Reversing…' : 'Reverse set-off'}
       </Button>
-      <Status id={status} state={state} />
+      <Status id={status} state={approvalStatus(state, secret)} />
     </form>
   );
 }
@@ -557,6 +595,8 @@ export function ReverseApEntryForm({
   label: string;
   initialKey: string;
 }) {
+  const approval = useOwnApprovalInput();
+  const secret = approval.secret === 'staff PIN' ? 'PIN' : approval.secret;
   const prefix = kind === 'invoice' ? 'ap-invoice-rev' : 'ap-payment-rev';
   const announce = useContext(ReversalNotice);
   const action = kind === 'invoice' ? reverseApInvoiceFromForm : reverseApSettlementFromForm;
@@ -591,15 +631,16 @@ export function ReverseApEntryForm({
         <Input className="min-h-11" name="reason" maxLength={500} required {...aria} />
       </label>
       <label className={fieldClass}>
-        Your manager or owner PIN
+        Your manager or owner {secret}
         <Input
           className="min-h-11 font-mono"
           name="pin"
           type="password"
           inputMode="numeric"
           autoComplete="off"
-          pattern="\d{4,8}"
-          maxLength={8}
+          pattern={approval.pattern}
+          title={approval.description}
+          maxLength={approval.maxLength}
           required
           {...aria}
         />
@@ -607,7 +648,12 @@ export function ReverseApEntryForm({
       <Button type="submit" variant="destructive" className="min-h-11" disabled={pending}>
         {pending ? 'Reversing…' : `Reverse ${noun}`}
       </Button>
-      <Status id={status} state={state} />
+      <Status id={status} state={approvalStatus(state, secret)} />
     </form>
   );
+}
+
+export function ReversalCredentialName() {
+  const approval = useOwnApprovalInput();
+  return approval.secret === 'staff PIN' ? 'PIN' : approval.secret;
 }

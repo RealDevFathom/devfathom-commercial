@@ -81,6 +81,9 @@ function contextStub(
     organization: actor.organization,
     entitlements: { organizationId: 'org-1', enabledModules },
     db: {
+      organization: {
+        findFirst: vi.fn().mockResolvedValue({ requireApprovalAuthenticator: false }),
+      },
       user: {
         findUnique: vi.fn().mockResolvedValue({
           organizationRole: {
@@ -664,6 +667,59 @@ describe('error states (UX rule 9)', () => {
 });
 
 describe('goods-in bench (PUR-02/04/05)', () => {
+  it.each([
+    ['SHORTAGE', 'PRICE_CONFLICT'],
+    ['PRICE_CONFLICT', 'SHORTAGE'],
+  ])(
+    'keeps the settlement label and validation in its own form (%s before %s)',
+    async (first, second) => {
+      mocks.createCaller.mockReturnValue(
+        callerStub({
+          receivingExceptionQueue: vi.fn().mockResolvedValue(
+            [first, second].map((kind) => ({
+              id: `match-${kind}`,
+              kind,
+              status: 'OPEN',
+              detail: `Review ${kind}`,
+              raisedAt: new Date('2026-12-01T10:00:00Z'),
+              goodsReceiptId: 'receipt-1',
+              goodsReceipt: { reference: 'GRN-1', supplier: { name: 'Synthetic supplier' } },
+              goodsReceiptLine: { batchNumber: 'LOT-1', medicine: { productName: 'Test item' } },
+            }))
+          ),
+        })
+      );
+
+      render(await ReceivingPage({ searchParams: params({ branch: 'branch-1' }) }));
+      const rows = screen
+        .getAllByRole('listitem')
+        .filter((row) => row.textContent?.includes('GRN-1'));
+      expect(rows).toHaveLength(2);
+      const controls = rows.map((row, index) => {
+        expect(row.textContent).toContain(`Review ${[first, second][index]}`);
+        const input = row.querySelector<HTMLInputElement>('input[name="resolutionNote"]')!;
+        const label = row.querySelector<HTMLLabelElement>('label')!;
+        expect(label.control).toBe(input);
+        expect(new FormData(input.form!).get('receivingExceptionId')).toBe(
+          `match-${[first, second][index]}`
+        );
+        const hint = document.getElementById(input.getAttribute('aria-describedby')!);
+        expect(hint?.textContent).toContain('The recorded quantities never change.');
+        expect(row.contains(hint)).toBe(true);
+        return input;
+      });
+      expect(controls[0]!.id).not.toBe(controls[1]!.id);
+
+      fireEvent.invalid(controls[1]!);
+      const error = await within(rows[1]!).findByRole('alert');
+      expect(controls[1]!.getAttribute('aria-describedby')?.split(' ')).toContain(error.id);
+      expect(controls[1]!.getAttribute('aria-invalid')).toBe('true');
+      expect(document.activeElement).toBe(controls[1]);
+      expect(controls[0]!.getAttribute('aria-invalid')).toBe('false');
+      expect(within(rows[0]!).queryByRole('alert')).toBeNull();
+    }
+  );
+
   it('reports an unresolvable scan rather than silently matching nothing', async () => {
     mocks.createCaller.mockReturnValue(
       callerStub({
@@ -1337,6 +1393,23 @@ describe('goods-in scan and duplicate serial', () => {
     expect(result.searchParams.get('notice')).toMatch(/same batch and expiry is entered twice/);
   });
 
+  it('hides the pack photo reader without explicit OCR opt-in', async () => {
+    vi.stubEnv('PHARMACY_PACK_OCR_ADAPTER', undefined);
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://develop.devfathom.com');
+    try {
+      mocks.createCaller.mockReturnValue(
+        callerStub({ purchaseOrders: vi.fn().mockResolvedValue([order]) })
+      );
+      const view = render(await ReceivingPage({ searchParams: params({ order: 'po-1' }) }));
+      expect(view.container.querySelector('input[name="printedMrp:line-1"]')).toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: /Read batch and expiry/ })
+      ).not.toBeInTheDocument();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("pre-selects the branch's receiving default on every lot slot without guessing", async () => {
     const twoShelves = {
       ...workspace,
@@ -1410,16 +1483,10 @@ describe('purchasing PIN controls', () => {
       })
     );
     render(await ReceivingPage({ searchParams: params({ branch: 'branch-1' }) }));
-    const picker = within(screen.getByLabelText('Approved by'));
-    expect(
-      picker.getByRole('option', { hidden: true, name: 'Bilal (bilal@example.test)' })
-    ).toBeDefined();
-    expect(
-      picker.queryByRole('option', { hidden: true, name: 'Other branch (other@example.test)' })
-    ).toBeNull();
-    expect(
-      picker.queryByRole('option', { hidden: true, name: 'Owner (owner@example.test)' })
-    ).toBeNull();
+    const picker = within(screen.getByRole('combobox', { name: /^Approved by$/ }));
+    expect(picker.getByRole('option', { name: 'Bilal (bilal@example.test)' })).toBeDefined();
+    expect(picker.queryByRole('option', { name: 'Other branch (other@example.test)' })).toBeNull();
+    expect(picker.queryByRole('option', { name: 'Owner (owner@example.test)' })).toBeNull();
   });
   it('offers a masked, labelled approval PIN without autocomplete', async () => {
     render(await ReceivingPage({ searchParams: params({ branch: 'branch-1' }) }));
@@ -1429,6 +1496,18 @@ describe('purchasing PIN controls', () => {
     expect(pin.required).toBe(true);
     expect(pin.getAttribute('inputmode')).toBe('numeric');
   });
+  it('requires an authenticator code from the direct-purchase approver in code mode', async () => {
+    const ctx = contextStub();
+    ctx.db.organization.findFirst.mockResolvedValue({ requireApprovalAuthenticator: true });
+    mocks.createTRPCContext.mockResolvedValue(ctx);
+    render(await ReceivingPage({ searchParams: params({ branch: 'branch-1' }) }));
+    const code = screen.getByLabelText('Approver authenticator code');
+    expect(code).toHaveAttribute('type', 'password');
+    expect(code).toHaveAttribute('pattern', '[0-9]{6}');
+    expect(code).toHaveAttribute('maxlength', '6');
+    expect(code).toHaveAccessibleDescription(/current 6-digit code/);
+  });
+
   it('refuses a receiving-view actor without procurement access', async () => {
     const ctx = contextStub();
     ctx.db.user.findUnique.mockResolvedValue({
@@ -1486,65 +1565,77 @@ describe('purchasing PIN controls', () => {
       expect(screen.queryByRole('button', { name: /^Approve$/ })).toBeNull();
     }
   );
-  it('offers a PIN-protected decision to a solo owner while preserving the multi-staff refusal', async () => {
-    const ctx = contextStub();
-    mocks.createTRPCContext.mockResolvedValue({
-      ...ctx,
-      session: { ...actor.session, user: { ...actor.session.user, role: 'ADMIN' } },
-      db: {
-        user: {
-          findUnique: vi.fn().mockResolvedValue({
-            role: 'ADMIN',
-            status: 'ACTIVE',
-            organizationRole: {
-              key: 'owner',
-              isSystem: true,
-              permissions: [{ capability: '*', effect: 'ALLOW' }],
-            },
-            permissionOverrides: [],
-          }),
-          findMany: vi.fn().mockResolvedValue([{ id: 'user-1' }]),
-        },
-      },
-    });
-    mocks.createCaller.mockReturnValue(
-      callerStub({
-        workspace: vi.fn().mockResolvedValue({
-          ...workspace,
-          procurementApprovers: [
-            {
-              id: 'user-1',
-              name: 'Owner',
-              email: 'owner@example.test',
-              branchIds: ['branch-1'],
-              soloOrganizationWide: true,
-              soloBranchIds: ['branch-1'],
-            },
-          ],
-        }),
-        purchaseOrders: vi.fn().mockResolvedValue([
-          {
-            id: 'po-1',
-            reference: 'SOLO-PO',
-            status: 'SUBMITTED',
-            supplier: { id: 'sup-ok', name: 'Supplier' },
-            branch: null,
-            branchId: null,
-            supplierId: 'sup-ok',
-            requisition: null,
-            lines: [],
-            approvals: [],
-            goodsReceipts: [],
-            createdByUserId: 'user-1',
+  it.each([false, true])(
+    'offers a credential-protected decision to a solo owner while preserving the multi-staff refusal (codes: %s)',
+    async (requireApprovalAuthenticator) => {
+      const ctx = contextStub();
+      ctx.db.organization.findFirst.mockResolvedValue({ requireApprovalAuthenticator });
+      mocks.createTRPCContext.mockResolvedValue({
+        ...ctx,
+        session: { ...actor.session, user: { ...actor.session.user, role: 'ADMIN' } },
+        db: {
+          ...ctx.db,
+          user: {
+            findUnique: vi.fn().mockResolvedValue({
+              role: 'ADMIN',
+              status: 'ACTIVE',
+              organizationRole: {
+                key: 'owner',
+                isSystem: true,
+                permissions: [{ capability: '*', effect: 'ALLOW' }],
+              },
+              permissionOverrides: [],
+            }),
+            findMany: vi.fn().mockResolvedValue([{ id: 'user-1' }]),
           },
-        ]),
-        landedCost: vi.fn().mockResolvedValue(null),
-      })
-    );
-    render(await OrdersPage({ searchParams: params({ po: 'po-1' }) }));
-    expect((screen.getByLabelText('Owner PIN') as HTMLInputElement).type).toBe('password');
-    expect(screen.getByRole('button', { name: /^Approve$/ })).toBeDefined();
-  });
+        },
+      });
+      mocks.createCaller.mockReturnValue(
+        callerStub({
+          workspace: vi.fn().mockResolvedValue({
+            ...workspace,
+            procurementApprovers: [
+              {
+                id: 'user-1',
+                name: 'Owner',
+                email: 'owner@example.test',
+                branchIds: ['branch-1'],
+                soloOrganizationWide: true,
+                soloBranchIds: ['branch-1'],
+              },
+            ],
+          }),
+          purchaseOrders: vi.fn().mockResolvedValue([
+            {
+              id: 'po-1',
+              reference: 'SOLO-PO',
+              status: 'SUBMITTED',
+              supplier: { id: 'sup-ok', name: 'Supplier' },
+              branch: null,
+              branchId: null,
+              supplierId: 'sup-ok',
+              requisition: null,
+              lines: [],
+              approvals: [],
+              goodsReceipts: [],
+              createdByUserId: 'user-1',
+            },
+          ]),
+          landedCost: vi.fn().mockResolvedValue(null),
+        })
+      );
+      render(await OrdersPage({ searchParams: params({ po: 'po-1' }) }));
+      const secret = screen.getByLabelText(
+        requireApprovalAuthenticator ? 'Owner authenticator code' : 'Owner PIN'
+      ) as HTMLInputElement;
+      expect(secret.type).toBe('password');
+      expect(secret).toHaveAttribute(
+        'pattern',
+        requireApprovalAuthenticator ? '[0-9]{6}' : '[0-9]{4,8}'
+      );
+      expect(screen.getByRole('button', { name: /^Approve$/ })).toBeDefined();
+    }
+  );
 });
 
 describe('reorder advice in context (DEV-594)', () => {
@@ -1705,6 +1796,49 @@ describe('receipt line expiry (QA-3)', () => {
     ],
   };
 
+  it('asks for an authenticator code on controlled goods-in, reversal and older direct drafts', async () => {
+    const ctx = contextStub();
+    ctx.db.organization.findFirst.mockResolvedValue({ requireApprovalAuthenticator: true });
+    mocks.createTRPCContext.mockResolvedValue(ctx);
+    const receiving = mocks.createCaller;
+    const controlledReceipt = {
+      ...receipt,
+      status: 'DRAFT',
+      qualifiedPersonUserId: 'qualified',
+      directPurchase: true,
+    };
+    const witnesses = vi.fn().mockResolvedValue([{ id: 'witness', name: 'Ayesha', self: true }]);
+    receiving.mockReturnValue(
+      callerStub({
+        goodsReceipts: vi.fn().mockResolvedValue([controlledReceipt]),
+        controlledWitnesses: witnesses,
+        controlledReversalWitnesses: witnesses,
+      })
+    );
+    const view = render(
+      await ReceivingPage({ searchParams: params({ branch: 'branch-1', receipt: 'gr-1' }) })
+    );
+    expect(screen.getByLabelText('Witness authenticator code')).toHaveAttribute(
+      'pattern',
+      '[0-9]{6}'
+    );
+    expect(
+      screen.getByLabelText('Direct purchase approver authenticator code (existing drafts)')
+    ).toHaveAttribute('maxlength', '6');
+    controlledReceipt.status = 'POSTED';
+    Object.assign(controlledReceipt, { reversalRequiresWitness: true });
+    view.rerender(
+      await ReceivingPage({ searchParams: params({ branch: 'branch-1', receipt: 'gr-1' }) })
+    );
+    expect(
+      screen.getByText(/witness this reversal with your own authenticator code/)
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('Witness authenticator code')).toHaveAttribute(
+      'pattern',
+      '[0-9]{6}'
+    );
+  });
+
   it('shows "No expiry" for a non-drug line received without one, never 9998-12-31', async () => {
     mocks.createCaller.mockReturnValue(
       callerStub({ goodsReceipts: vi.fn().mockResolvedValue([receipt]) })
@@ -1716,7 +1850,7 @@ describe('receipt line expiry (QA-3)', () => {
     expect(retail).toHaveTextContent('No expiry');
     expect(retail.textContent).not.toContain('9998');
     expect(screen.getByText(/Batch AB-12/)).toHaveTextContent(
-      'expires 31-Dec-2027 (month precision)'
+      'expires at the end of December 2027 (month printed)'
     );
     view.unmount();
   });

@@ -24,3 +24,20 @@ describe('SectionCard heading level', () => {
     expect(screen.queryByRole('heading')).toBeNull();
   });
 });
+
+describe('SectionCard header on a phone', () => {
+  it('lets the actions wrap below the title below sm and only keep their width from sm up', () => {
+    render(
+      <SectionCard title="Near-expiry" actions={<button type="button">Act</button>}>
+        body
+      </SectionCard>
+    );
+    const actions = screen.getByRole('button', { name: 'Act' }).parentElement!;
+    expect(actions).not.toHaveClass('shrink-0');
+    expect(actions).toHaveClass('sm:shrink-0');
+    const row = actions.parentElement!;
+    expect(row).toHaveClass('flex-wrap', 'sm:flex-nowrap');
+    // The title block takes the whole first line on a phone, so the actions sit under it.
+    expect(row.firstElementChild).toHaveClass('max-sm:basis-full');
+  });
+});

@@ -32,6 +32,7 @@ export function fieldInvalid(notice: Notice | null, name: string): boolean {
  */
 export function Field({
   name,
+  id = `field-${name}`,
   label,
   hint,
   notice,
@@ -39,6 +40,7 @@ export function Field({
   className,
 }: {
   name: string;
+  id?: string;
   label: React.ReactNode;
   hint?: React.ReactNode;
   notice: Notice | null;
@@ -53,7 +55,6 @@ export function Field({
   className?: string;
 }) {
   const invalid = fieldInvalid(notice, name);
-  const id = `field-${name}`;
   const describedBy = invalid ? `${id}-error` : hint ? `${id}-hint` : undefined;
   return (
     <div className={cn('min-w-0 space-y-1', className)}>
@@ -83,6 +84,7 @@ export function Field({
 
 export function TextField(props: {
   name: string;
+  id?: string;
   label: React.ReactNode;
   notice: Notice | null;
   hint?: React.ReactNode;
@@ -91,14 +93,23 @@ export function TextField(props: {
   placeholder?: string;
   required?: boolean;
   min?: number;
+  maxLength?: number;
+  pattern?: string;
   step?: string;
   inputMode?: 'numeric' | 'decimal' | 'text';
   autoComplete?: string;
   className?: string;
 }) {
-  const { label, notice, hint, className, ...input } = props;
+  const { id, label, notice, hint, className, ...input } = props;
   return (
-    <Field className={className} label={label} name={props.name} notice={notice} hint={hint}>
+    <Field
+      className={className}
+      id={id}
+      label={label}
+      name={props.name}
+      notice={notice}
+      hint={hint}
+    >
       {(control) => <input {...control} {...input} type={props.type ?? 'text'} />}
     </Field>
   );
@@ -147,6 +158,8 @@ export function SelectField({
   emptyHint,
   hint,
   defaultValue,
+  value,
+  onChange,
   required,
   placeholder,
   className,
@@ -158,6 +171,8 @@ export function SelectField({
   emptyHint: React.ReactNode;
   hint?: React.ReactNode;
   defaultValue?: string;
+  value?: string;
+  onChange?: React.ChangeEventHandler<HTMLSelectElement>;
   required?: boolean;
   placeholder?: string;
   className?: string;
@@ -175,7 +190,12 @@ export function SelectField({
   return (
     <Field className={className} label={label} name={name} notice={notice} hint={hint}>
       {(control) => (
-        <select {...control} defaultValue={defaultValue ?? ''} required={required}>
+        <select
+          {...control}
+          {...(value === undefined ? { defaultValue: defaultValue ?? '' } : { value })}
+          onChange={onChange}
+          required={required}
+        >
           <option disabled={required} value="">
             {placeholder ?? 'Choose…'}
           </option>

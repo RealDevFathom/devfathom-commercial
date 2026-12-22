@@ -1,5 +1,6 @@
 import 'server-only';
 import { TRPCError } from '@trpc/server';
+import { ACTIVE_STATUSES } from '@/lib/auth/session-state';
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
@@ -10,6 +11,7 @@ import {
   type BillDiscountPlan,
   type BillDiscountRequest,
 } from './bill-discount';
+import { actorMayRefund } from './refund-authorization';
 import { PharmacySaleError, saleHasPaymentActivity, validateDiscount } from './sales';
 import { readDiscountLimits, readMaxDiscountSettings } from './smart-discount-service';
 
@@ -98,11 +100,23 @@ export async function applyBillDiscount(
   const removal =
     input.request.kind === 'PERCENT' ? input.request.bps === 0 : input.request.minor === 0;
   if (!removal && !input.approval) throw new PharmacySaleError('APPROVAL_REQUIRED');
-  const [locked] = await db.$queryRaw<Array<{ status: string }>>(
-    Prisma.sql`SELECT status FROM pharmacy_sales WHERE id = ${input.saleId} AND "organizationId" = ${scope.organizationId} AND "branchId" = ${scope.branchId} FOR UPDATE`
+  const [locked] = await db.$queryRaw<Array<{ status: string; requiresManager: boolean }>>(
+    Prisma.sql`SELECT status, "createdByUserId" <> ${scope.actorId} AS "requiresManager"
+      FROM pharmacy_sales
+      WHERE id = ${input.saleId} AND "organizationId" = ${scope.organizationId}
+        AND "branchId" = ${scope.branchId}
+      FOR UPDATE`
   );
   if (!locked) throw new PharmacySaleError('CROSS_BRANCH_REFERENCE');
   if (locked.status !== 'OPEN') throw new PharmacySaleError('INVALID_STATE');
+  if (locked.requiresManager) {
+    const actor = await db.user.findFirst({
+      where: { id: scope.actorId, organizationId: scope.organizationId },
+      select: { id: true, role: true, department: true, status: true },
+    });
+    if (!actor || !ACTIVE_STATUSES.has(actor.status) || !(await actorMayRefund(db, actor)))
+      throw new PharmacySaleError('NOT_BILL_OWNER');
+  }
   if (await saleHasPaymentActivity(db, scope, input.saleId))
     throw new PharmacySaleError('BILL_DISCOUNT_AFTER_PAYMENT');
   const lines = await db.pharmacySaleLine.findMany({

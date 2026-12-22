@@ -19,6 +19,26 @@ describe('WhatsApp replies', () => {
 });
 
 describe('consentKeyword', () => {
+  it.each([
+    'STOP please',
+    'بــند کَرِیں!',
+    ...['رک جاؤ', 'ruk jao', 'ruk jaao', 'band kar do'].flatMap((phrase) => [
+      phrase,
+      phrase.replaceAll(' ', ''),
+      phrase.replaceAll(' ', '  \t'),
+      [...phrase].join(' '),
+      phrase.replaceAll(' ', '\u200c'),
+      [...phrase].join('\u064e'),
+    ]),
+  ])('recognizes a normalized opt-out: %s', (text) => {
+    expect(consentKeyword(text)).toBe('STOP');
+  });
+
+  it.each(['stopwatch', 'STOP now', 'bandage', 'ruk jaoge', 'start please', 'S T A R T'])(
+    'does not infer a consent change from %s',
+    (text) => expect(consentKeyword(text)).toBeNull()
+  );
+
   it.each(['START', 'start', 'شروع'])('treats a whole-message %s as START', (text) => {
     expect(consentKeyword(text)).toBe('START');
   });

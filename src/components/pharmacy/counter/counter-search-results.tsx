@@ -31,12 +31,32 @@ export type CounterSearchResultsProps = {
    * the unit chosen under "Adds as". Without it a press stages the row (the line form).
    */
   onAdd?: (row: CounterSearchRow) => void;
+  /** The quantity or batch action on a main result. Alternatives still use onSelect. */
+  onStageWithOptions?: (row: CounterSearchRow) => void;
   /** DEV-977B: the search has been waiting long enough to say so. */
   slow?: boolean;
+  emptySearchHint?: string;
   onCaptureDemand: () => void;
   onRetry: () => void;
   listLabel?: string;
+  /** The error's tRPC code; FORBIDDEN is the permission refusal. */
+  errorCode?: string | null;
 };
+
+/**
+ * A permission refusal is told by its error code (the server's FORBIDDEN), never by its words:
+ * any other error keeps its own message.
+ */
+export function plainSearchError(
+  error: string | null | undefined,
+  errorCode?: string | null
+): string {
+  const text = error?.trim();
+  if (errorCode === 'FORBIDDEN') {
+    return 'You cannot search from this screen. Ask the owner for the Take payment right.';
+  }
+  return text || 'Search failed.';
+}
 
 const LOCATION_LABEL: Record<string, string> = {
   STORE: 'Store',
@@ -96,10 +116,13 @@ export function CounterSearchResults({
   disabledReasonId,
   onSelect,
   onAdd,
+  onStageWithOptions = onSelect,
   slow = false,
+  emptySearchHint,
   onCaptureDemand,
   onRetry,
   listLabel = 'Search results',
+  errorCode,
 }: CounterSearchResultsProps) {
   const localReasonId = useId();
   const reasonId = disabledReasonId ?? localReasonId;
@@ -149,7 +172,7 @@ export function CounterSearchResults({
     return (
       <div className="space-y-3" role="alert">
         {reasonText}
-        <p className="text-sm text-destructive">{error ?? 'Search failed.'}</p>
+        <p className="text-sm text-destructive">{plainSearchError(error, errorCode)}</p>
         <div className="flex flex-wrap gap-2">
           <Button
             type="button"
@@ -170,7 +193,7 @@ export function CounterSearchResults({
             onClick={onCaptureDemand}
             className="h-auto min-h-11 whitespace-normal"
           >
-            Capture as unfulfilled demand
+            Note a missed sale
           </Button>
         </div>
       </div>
@@ -182,16 +205,20 @@ export function CounterSearchResults({
       <div className="space-y-3">
         {reasonText}
         <p className="text-sm text-text-muted">Nothing in this catalog matches “{query}”.</p>
-        <Button
-          type="button"
-          size="touch"
-          disabled={disabled}
-          aria-describedby={reason ? reasonId : undefined}
-          onClick={onCaptureDemand}
-          className="h-auto min-h-11 whitespace-normal"
-        >
-          Capture as unfulfilled demand
-        </Button>
+        {emptySearchHint ? (
+          <p className="text-sm text-text-muted">{emptySearchHint}</p>
+        ) : (
+          <Button
+            type="button"
+            size="touch"
+            disabled={disabled}
+            aria-describedby={reason ? reasonId : undefined}
+            onClick={onCaptureDemand}
+            className="h-auto min-h-11 whitespace-normal"
+          >
+            Note a missed sale
+          </Button>
+        )}
       </div>
     );
   }
@@ -253,10 +280,9 @@ export function CounterSearchResults({
                   disabled={disabled}
                   aria-describedby={reason ? reasonId : undefined}
                   aria-pressed={active}
-                  data-counter-add-result={onAdd ? '' : undefined}
                   onClick={() => (onAdd ?? onSelect)(row)}
                   // DEV-977B (Counter v2): a result row is at least 64px, as drawn.
-                  className={`grid min-h-16 w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-0.5 border-s-[3px] px-4 py-3 text-start focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 ${
+                  className={`grid min-h-16 w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-0.5 border-s-[3px] px-4 py-3 max-sm:py-2 text-start focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 ${
                     // DEV-977 (Counter v2): the chosen result also carries a mark, not only a tint.
                     active
                       ? 'border-s-accent-brand bg-surface-sunken'
@@ -348,7 +374,7 @@ export function CounterSearchResults({
                     disabled={disabled}
                     aria-describedby={reason ? reasonId : undefined}
                     aria-label={`Quantity or batch first: ${counterMedicineDisplayName(row)}`}
-                    onClick={() => onSelect(row)}
+                    onClick={() => onStageWithOptions(row)}
                     className="grid w-12 shrink-0 place-items-center border-s border-border-subtle text-text-muted hover:bg-surface-sunken hover:text-text-strong focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <SlidersHorizontal aria-hidden="true" className="size-[18px]" />

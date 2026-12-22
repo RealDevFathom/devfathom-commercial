@@ -34,7 +34,7 @@ vi.mock('@/lib/pharmacy/sales', async (original) => ({
   recordCounterDemand: vi.fn(async () => ({ id: 'record-1' })),
   captureDemand: vi.fn(async () => ({ ...DEMAND_ROW })),
   recoverDemandWithAlternate: vi.fn(async () => ({ ...DEMAND_ROW, status: 'RECOVERED' })),
-  demandAggregate: vi.fn(async () => ({ label: 'Estimate', rows: [] })),
+  demandAggregate: vi.fn(async () => demandReport()),
   addRestockInterest: vi.fn(async () => ({ id: 'interest-1' })),
   // DEV-845: the whole notification row, as Prisma returns it without a select.
   captureSafeRestockArrival: vi.fn(async () => [
@@ -71,6 +71,7 @@ import {
   restockRecoveryReport,
 } from '@/lib/pharmacy/sales';
 import { declineSubstitute } from '@/lib/pharmacy/substitute-finder';
+import { reachUserRow, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
 
@@ -86,7 +87,12 @@ const PHONE = '03001234567';
 
 function fixture(
   roleRules: Rule[],
-  options: { overrides?: Rule[]; role?: 'EMPLOYEE' | 'ADMIN'; assigned?: string[] } = {}
+  options: {
+    overrides?: Rule[];
+    role?: 'EMPLOYEE' | 'ADMIN';
+    assigned?: string[];
+    kind?: ReachKind;
+  } = {}
 ) {
   const member = {
     status: 'ACTIVE',
@@ -114,10 +120,19 @@ function fixture(
     select ? Object.fromEntries(Object.keys(select).map((key) => [key, row[key]])) : row;
   const db = {
     $queryRaw: vi.fn(async () => []),
-    user: { findUnique: vi.fn(async () => member) },
+    user: {
+      findUnique: vi.fn(async () => member),
+      // OW3: the live row `branchReach` reads. A role ADMIN is a mere admin unless the test says owner.
+      findFirst: vi.fn(async () =>
+        reachUserRow(options.kind ?? (options.role === 'ADMIN' ? 'admin' : 'staff'))
+      ),
+    },
     pharmacyBranch: {
-      findMany: vi.fn(async (args: { where: { id: { in: string[] }; organizationId?: string } }) =>
-        args.where.organizationId !== 'org-a' ? [] : args.where.id.in.map((id) => ({ id }))
+      findMany: vi.fn(
+        async (args: { where: { id?: { in: string[] }; organizationId?: string } }) =>
+          args.where.organizationId !== 'org-a'
+            ? []
+            : (args.where.id?.in ?? ['branch-a', 'branch-b']).map((id) => ({ id }))
       ),
       findFirst: vi.fn(async (args?: { where?: { id?: string; organizationId?: string } }) =>
         args?.where?.organizationId === 'org-a' ? { id: args.where.id ?? 'branch-a' } : null
@@ -227,6 +242,28 @@ describe('DEV-817 setDemandOutcome authorization', () => {
     ).rejects.toMatchObject(OUTSIDE);
     expect(db.unfulfilledDemandEvent.update).not.toHaveBeenCalled();
   });
+});
+
+describe('OW3 a role ADMIN is not organisation-wide', () => {
+  const adminRules = [MANAGER, COUNTER];
+
+  it('refuses a role ADMIN who is not assigned to the branch, on the chip tap and settlement', async () => {
+    const { caller, db } = fixture(adminRules, { role: 'ADMIN', assigned: ['branch-b'] });
+    await expect(chipTap(caller())).rejects.toMatchObject(OUTSIDE);
+    await expect(settle(caller())).rejects.toMatchObject(OUTSIDE);
+    expect(db.unfulfilledDemandEvent.update).not.toHaveBeenCalled();
+    expect(db.unfulfilledDemandEvent.findMany).not.toHaveBeenCalled();
+  });
+
+  it.each(['owner', 'holder'] as const)(
+    'admits the %s to an unassigned branch on the chip tap and settlement',
+    async (kind) => {
+      const { caller, db } = fixture(adminRules, { role: 'ADMIN', kind, assigned: [] });
+      await expect(chipTap(caller())).resolves.toMatchObject({ id: 'demand-1' });
+      await expect(settle(caller())).resolves.toMatchObject({ evaluated: 0, updated: 0 });
+      expect(db.unfulfilledDemandEvent.update).toHaveBeenCalledOnce();
+    }
+  );
 });
 
 describe('DEV-817 settleLostSales authorization', () => {
@@ -400,6 +437,67 @@ describe('DEV-817 demand-event manager reports', () => {
     const { caller } = fixture([MANAGER, COUNTER], { assigned: ['branch-b'] });
     await expect(path.run(caller())).rejects.toMatchObject(OUTSIDE);
     expect(path.command()).not.toHaveBeenCalled();
+  });
+});
+
+function demandReport(redacted = false) {
+  return {
+    label: 'Estimate',
+    rows: [
+      {
+        requestedMedicineId: 'med-1',
+        medicineName: 'Synthetic item',
+        requestedText: null,
+        reason: 'STOCKOUT',
+        _count: { _all: 3 },
+        _sum: {
+          quantity: 5,
+          estimatedValueMinor: redacted ? null : 2500,
+          estimatedMarginMinor: redacted ? null : 430,
+        },
+      },
+      {
+        requestedMedicineId: null,
+        medicineName: null,
+        requestedText: 'Unlisted item',
+        reason: 'NOT_CARRIED',
+        _count: { _all: 1 },
+        _sum: { quantity: 2, estimatedValueMinor: redacted ? null : 0, estimatedMarginMinor: null },
+      },
+    ],
+  };
+}
+
+describe('demandAggregate financial visibility', () => {
+  const { run } = managerPaths.find((path) => path.name === 'demandAggregate')!;
+  const financial: Rule = { capability: 'reports:financial', effect: 'ALLOW' };
+
+  it('keeps demand details but hides both estimates for an assigned manager without financial access', async () => {
+    const { caller } = fixture([MANAGER], { assigned: ['branch-a'] });
+    await expect(run(caller())).resolves.toEqual(demandReport(true));
+  });
+
+  it.each(['reports:financial', 'reports:*'])(
+    'preserves amounts, zero and null until a %s override denies the next request',
+    async (capability) => {
+      const overrides: Rule[] = [];
+      const { caller } = fixture([MANAGER, financial], { assigned: ['branch-a'], overrides });
+      await expect(run(caller())).resolves.toEqual(demandReport());
+      overrides.push({ capability, effect: 'DENY' });
+      await expect(run(caller())).resolves.toEqual(demandReport(true));
+    }
+  );
+
+  it('refuses financial access alone before reading demand', async () => {
+    const { caller } = fixture([financial], { assigned: ['branch-a'] });
+    await expect(run(caller())).rejects.toMatchObject(NO_PERMISSION);
+    expect(demandAggregate).not.toHaveBeenCalled();
+  });
+
+  it('refuses a manager with financial access outside the assigned branch', async () => {
+    const { caller } = fixture([MANAGER, financial], { assigned: ['branch-b'] });
+    await expect(run(caller())).rejects.toMatchObject(OUTSIDE);
+    expect(demandAggregate).not.toHaveBeenCalled();
   });
 });
 

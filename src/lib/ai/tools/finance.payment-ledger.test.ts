@@ -1,3 +1,4 @@
+import type { ZodType } from 'zod';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AssistantHelpers } from '@/lib/ai/context';
 import { PAYMENT_LEDGER_LOCKED_MESSAGE } from '@/lib/finance/payment-ledger';
@@ -50,6 +51,7 @@ function setup(paymentId: string | null) {
   return {
     db,
     helpers,
+    tools,
     update: tools.updateTransaction as unknown as Exec,
     remove: tools.deleteTransaction as unknown as Exec,
   };
@@ -98,5 +100,22 @@ describe('assistant transaction tools on payment-posted income (DEV-166)', () =>
 
     expect(result.error).toBeUndefined();
     expect(db.transaction.delete).toHaveBeenCalledWith({ where: { id: 'transaction-6' } });
+  });
+});
+
+describe('finance assistant amounts stored directly in the ledger', () => {
+  it.each([
+    ['createTransaction', { type: 'INCOME', description: 'Design work' }],
+    ['updateTransaction', { id: 'transaction-6' }],
+    [
+      'createRecurringExpense',
+      { name: 'Hosting', category: 'HOSTING', interval: 'monthly', nextDueDate: '2026-09-01' },
+    ],
+  ] as const)('requires a positive whole-cent amount for %s', (name, input) => {
+    const { tools } = setup(null);
+    const schema = tools[name]!.inputSchema as ZodType;
+    expect(schema.safeParse({ ...input, amount: 0.01 }).success).toBe(true);
+    expect(schema.safeParse({ ...input, amount: 1e-300 }).success).toBe(false);
+    expect(schema.safeParse({ ...input, amount: 1.005 }).success).toBe(false);
   });
 });

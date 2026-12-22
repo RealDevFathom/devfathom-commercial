@@ -1,6 +1,12 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+// OW4: these pages offer the branches the person reaches. The reach rule has its own tests; here
+// the person reaches every branch the page lists.
+vi.mock('@/lib/pharmacy/finance-branch-reach', async (original) => ({
+  ...(await original<typeof import('@/lib/pharmacy/finance-branch-reach')>()),
+  reachedBranchFilter: async () => () => true,
+}));
 
 const mocks = vi.hoisted(() => ({
   resolveTenantActor: vi.fn(),
@@ -45,8 +51,8 @@ function report(accounts: unknown = [], overrides: Record<string, unknown> = {})
   return {
     accounts,
     scope: { organizationId: 'org-1', branchId: 'branch-1' },
-    from: new Date('2026-01-31T00:00:00.000Z'),
-    to: new Date('2026-02-01T00:00:00.000Z'),
+    from: new Date('2026-02-01T00:00:00.000Z'),
+    to: new Date('2026-02-02T00:00:00.000Z'),
     freshness: { retrievedAt: new Date('2026-02-02T03:04:05.000Z') },
     get journal(): never {
       throw new Error('journal must not be consumed');
@@ -123,8 +129,8 @@ describe('LiquidityKpiPage', () => {
     expect(mocks.financialStatements).toHaveBeenCalledTimes(1);
     expect(mocks.financialStatements).toHaveBeenCalledWith({
       branchId: 'branch-1',
-      from: '2026-01-31T00:00:00.000Z',
-      to: '2026-02-01T00:00:00.000Z',
+      from: '2026-02-01T00:00:00.000Z',
+      to: '2026-02-02T00:00:00.000Z',
       page: 1,
     });
     expect(mocks.mutation).not.toHaveBeenCalled();
@@ -137,6 +143,17 @@ describe('LiquidityKpiPage', () => {
     expect(output).toMatch(/Retrieved\s+2 Feb 2026, 3:04 AM UTC/);
     expect(output).not.toContain('finance_journal_lines');
     expect(output).not.toContain('Infinity');
+  });
+
+  it('explains the coverage formula in plain words, never as account codes', async () => {
+    mocks.financialStatements.mockResolvedValue(report([account('CASH', 'PKR', '10')]));
+    const output = await html(query);
+    expect(output).toContain('Coverage = (cash + bank)');
+    expect(output).not.toMatch(/\bCASH\b|\bBANK\b/);
+    mocks.financialStatements.mockResolvedValue(report([account('INVENTORY', 'PKR', '10')]));
+    const empty = await html(query);
+    expect(empty).toContain('No posted cash, bank, accounts payable');
+    expect(empty).not.toMatch(/\bCASH\b|\bBANK\b/);
   });
 
   it('shows unavailable coverage and flags for zero, missing and unusual balances', async () => {
@@ -212,14 +229,14 @@ describe('LiquidityKpiPage', () => {
       organization: { id: 'org-1', timezone: 'Asia/Karachi' },
     });
     const output = await html({ branch: 'branch-1', cutoff: '2026-02-01' });
-    // 1 Feb 00:00 PKT is 31 Jan 19:00 UTC; the one-day window starts a PKT day earlier.
+    // 1 February in PKT ends at 19:00 UTC, exclusive.
     expect(mocks.financialStatements).toHaveBeenCalledWith({
       branchId: 'branch-1',
-      from: '2026-01-30T19:00:00.000Z',
-      to: '2026-01-31T19:00:00.000Z',
+      from: '2026-01-31T19:00:00.000Z',
+      to: '2026-02-01T19:00:00.000Z',
       page: 1,
     });
-    expect(output).toContain('Cutoff, exclusive (PKT)');
+    expect(output).toContain('To (PKT)');
   });
 
   describe('DEV-103 branch picker', () => {

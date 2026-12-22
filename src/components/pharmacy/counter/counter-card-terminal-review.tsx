@@ -7,7 +7,12 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import type { CardTerminalCounterView } from '@/lib/pharmacy/card-terminal/counter-view';
+import type {
+  CardTerminalCounterView,
+  CardTerminalReviewAccess,
+} from '@/lib/pharmacy/card-terminal/counter-view';
+import { formatMinor } from '@/lib/pharmacy/counter-receipt';
+import { rupeesToMinor } from '@/lib/pharmacy/pack-photo-receiving';
 import { counterErrorMessage } from '@/lib/pharmacy/counter-messages';
 import { trpc } from '@/lib/trpc';
 
@@ -49,13 +54,16 @@ export function CounterCardTerminalReview({
   );
   const [slipRef, setSlipRef] = useState('');
   const [reason, setReason] = useState('');
+  const [verifiedAmount, setVerifiedAmount] = useState('');
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const inFlight = useRef(false);
 
   const trimmedReason = reason.trim();
+  const verifiedMinor = rupeesToMinor(verifiedAmount);
   const ready =
     outcome !== null &&
+    (!view.needsVerifiedAmount || (verifiedMinor !== null && verifiedMinor <= 2147483647)) &&
     (outcome === 'REVERSED' ? mayPostRefund : !view.chargeReported) &&
     SLIP_REF.test(slipRef.trim()) &&
     trimmedReason.length >= 3 &&
@@ -75,6 +83,7 @@ export function CounterCardTerminalReview({
         resolutionReason: trimmedReason,
         slipRef: slipRef.trim(),
         managerPin: pin,
+        ...(view.needsVerifiedAmount ? { verifiedAmountMinor: verifiedMinor ?? 0 } : {}),
       });
       setPin('');
       if ('blocked' in answer) {
@@ -140,6 +149,26 @@ export function CounterCardTerminalReview({
           <p className="text-sm text-text-body">Why it needs review: {view.reviewReason}</p>
         ) : null}
       </div>
+      {view.needsVerifiedAmount && mayPostRefund ? (
+        <div className="space-y-2">
+          <Label htmlFor={`${id}-amount`}>Amount verified on the statement (PKR)</Label>
+          <Input
+            id={`${id}-amount`}
+            className="h-11"
+            inputMode="decimal"
+            autoComplete="off"
+            placeholder="0.00"
+            value={verifiedAmount}
+            maxLength={13}
+            disabled={resolve.isPending}
+            aria-describedby={`${id}-amount-hint`}
+            onChange={(event) => setVerifiedAmount(event.target.value)}
+          />
+          <p id={`${id}-amount-hint`} className="text-sm text-text-muted">
+            In rupees, as printed on the card provider statement, for example 1250.50.
+          </p>
+        </div>
+      ) : null}
       <fieldset className="space-y-2">
         <legend className="mb-2 text-sm font-medium text-text-strong">
           What does the terminal slip show?
@@ -220,4 +249,44 @@ export function CounterCardTerminalReview({
       </Button>
     </form>
   );
+}
+
+export function PendingTerminalReviews({
+  branchId,
+  reviews,
+  onResolved,
+}: {
+  branchId: string;
+  reviews: (CardTerminalCounterView & {
+    approvedAmountMinor: number | null;
+    reviewAccess: CardTerminalReviewAccess;
+  })[];
+  onResolved: () => Promise<void>;
+}) {
+  return reviews.map((review) => (
+    <div
+      key={review.attemptKey}
+      className="space-y-3 border-t border-border-subtle pt-4 first:border-t-0 first:pt-0"
+    >
+      {review.approvedAmountMinor != null && (
+        <p className="text-sm font-medium text-text-strong">
+          Terminal approved PKR {formatMinor(review.approvedAmountMinor)}
+        </p>
+      )}
+      {review.reviewAccess.mayResolve ? (
+        <CounterCardTerminalReview
+          branchId={branchId}
+          view={review}
+          mayPostRefund={review.reviewAccess.mayPostRefund}
+          selfResolve={review.reviewAccess.selfResolve}
+          onResolved={onResolved}
+        />
+      ) : (
+        <p role="alert" className="text-sm text-text-body">
+          {review.reviewReason}. Ask {review.reviewAccess.askName ?? 'a manager or owner'} to review
+          this payment.
+        </p>
+      )}
+    </div>
+  ));
 }

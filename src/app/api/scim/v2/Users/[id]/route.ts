@@ -1,3 +1,5 @@
+import { hashInviteToken } from '@/lib/invite-token';
+import { lockOrganizationSeat } from '@/lib/organization-seat';
 import { z } from 'zod';
 import {
   recordScimEvent,
@@ -69,6 +71,12 @@ async function finishDirectoryEmailChange(
     selfChange: false,
     changedById: null,
   });
+  const confirmation =
+    change.confirmationToken &&
+    (await ctx.db.user.findUniqueOrThrow({
+      where: { id: user.id },
+      select: { role: true, organizationRoleId: true },
+    }));
   // Who (the SCIM token), for whom, old and new address; in the request's transaction.
   await ctx.db.auditLog.create({
     data: {
@@ -85,7 +93,18 @@ async function finishDirectoryEmailChange(
       targetLabel: user.name,
       outcome: 'SUCCESS',
       changes: { email: { before: from, after: user.email } },
-      metadata: { emailChange: emailChangeAudit(ctx, change) },
+      metadata: {
+        emailChange: {
+          ...emailChangeAudit(ctx, change),
+          ...(change.confirmationToken && confirmation
+            ? {
+                invitationBinding: hashInviteToken(hashInviteToken(change.confirmationToken)),
+                role: confirmation.role,
+                organizationRoleId: confirmation.organizationRoleId ?? '',
+              }
+            : {}),
+        },
+      },
     },
   });
   return change;
@@ -176,6 +195,8 @@ export async function PUT(request: Request, route: { params: Promise<{ id: strin
       }
       let emailChange: MemberEmailChange | null = null;
       let user = await scimAccessChange(ctx, [id], 'scim.replaceUser', async () => {
+        if (input.active)
+          await lockOrganizationSeat(ctx.db, ctx.organizationId, ctx.entitlements.seatLimit, id);
         const written = await ctx.db.user.update({
           where: { id },
           data: {
@@ -266,6 +287,8 @@ export async function PATCH(request: Request, route: { params: Promise<{ id: str
       }
       let emailChange: MemberEmailChange | null = null;
       let user = await scimAccessChange(ctx, [id], 'scim.patchUser', async () => {
+        if (data.status === 'ACTIVE')
+          await lockOrganizationSeat(ctx.db, ctx.organizationId, ctx.entitlements.seatLimit, id);
         const written = await ctx.db.user.update({ where: { id }, data, select: USER_SELECT });
         if (changingEmail)
           emailChange = await finishDirectoryEmailChange(ctx, written, current.email);

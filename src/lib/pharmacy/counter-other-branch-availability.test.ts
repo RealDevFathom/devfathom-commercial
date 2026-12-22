@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { counterSearchBalances } from '@/lib/test-support/counter-search-balances';
 import { readOtherBranchAvailability, searchCounterCatalog } from './counter';
 
 // DEV-907: the owner-enabled "also in stock at another branch" line. The line is
@@ -217,18 +218,18 @@ function fixture(branches = defaultBranches, lots = defaultLots) {
       ),
     },
     medicinePackMrp: { findMany: vi.fn(async () => []) },
-    // DEV-957 phase 2: no units are set aside for an offline counter in these cases.
-    pharmacyDeviceLotQuota: { findMany: vi.fn(async () => []) },
-    pharmacyStockBalance: {
-      findMany: vi.fn(async () =>
-        local.map((lot) => ({
-          inventoryLotId: lot.id,
-          stockLocationId: 'rack-a',
-          disposition: lot.disposition,
-          onHandUnits: lot.onHandUnits,
-        }))
-      ),
-    },
+    ...counterSearchBalances(
+      scope,
+      local.map((lot) => ({
+        organizationId: lot.organizationId,
+        branchId: lot.branchId,
+        inventoryLotId: lot.id,
+        stockLocationId: 'rack-a',
+        disposition: lot.disposition,
+        onHandUnits: lot.onHandUnits,
+        sealedPacks: Math.floor(lot.onHandUnits / 10),
+      }))
+    ),
     pharmacyStockLocation: {
       findMany: vi.fn(async () => [
         { id: 'rack-a', kind: 'RACK_BIN', code: 'A1', name: 'Rack A1' },

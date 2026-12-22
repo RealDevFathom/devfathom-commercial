@@ -166,19 +166,51 @@ suite('owner command centre Khata aging under forced PostgreSQL RLS', () => {
 
     const { createTenantDb } = await import('@/lib/tenancy/scoped-db');
     const { pharmacyReportsRouter } = await import('@/server/routers/pharmacy-reports');
-    const api = pharmacyReportsRouter.createCaller({
-      db: createTenantDb(organizationId),
-      entitlements: { organizationId, enabledModules: ['pharmacy-reports'], modules: [] },
-      session: {
-        expires: 'later',
-        user: { id: 'owner', role: 'ADMIN', status: 'ACTIVE', organizationId },
-      },
-      organization: { id: organizationId },
-      support: null,
-      requestMeta: { ip: null, userAgent: null },
-      audit: { detail: {} },
-    } as unknown as TRPCContext);
-    const result = await api.branchComparison({ from: '2026-01-01', to: '2026-01-01' });
+    const { seedDepartments } = await import('@/lib/test-support/departments');
+    // OW4: this test is about the whole business, so the signed-in person is the owner. A mere
+    // administrator, below, sees only the branch they are assigned to.
+    await withTenantDb(organizationId, async (db: ScopedDb) => {
+      await seedDepartments(db, [organizationId], ['LEADERSHIP']);
+      const role = await db.organizationRole.create({
+        data: { organizationId, key: 'owner', name: 'Owner', isSystem: true },
+      });
+      for (const [id, organizationRoleId] of [
+        [`${organizationId}_owner`, role.id],
+        [`${organizationId}_admin`, null],
+      ] as const)
+        await db.user.create({
+          data: {
+            id,
+            organizationId,
+            organizationRoleId,
+            name: id,
+            email: `${id}@example.invalid`,
+            department: 'LEADERSHIP',
+            title: 'Fixture',
+            role: 'ADMIN',
+            status: 'ACTIVE',
+          },
+        });
+      await db.pharmacyBranchAssignment.create({
+        data: { organizationId, branchId: first.branchId, userId: `${organizationId}_admin` },
+      });
+    });
+    const apiAs = (who: string) =>
+      pharmacyReportsRouter.createCaller({
+        db: createTenantDb(organizationId),
+        entitlements: { organizationId, enabledModules: ['pharmacy-reports'], modules: [] },
+        session: {
+          expires: 'later',
+          user: { id: `${organizationId}_${who}`, role: 'ADMIN', status: 'ACTIVE', organizationId },
+        },
+        organization: { id: organizationId },
+        support: null,
+        requestMeta: { ip: null, userAgent: null },
+        audit: { detail: {} },
+      } as unknown as TRPCContext);
+    const mere = await apiAs('admin').branchComparison({ from: '2026-01-01', to: '2026-01-01' });
+    expect(mere.rows.map((row) => row.branchId)).toEqual([first.branchId]);
+    const result = await apiAs('owner').branchComparison({ from: '2026-01-01', to: '2026-01-01' });
 
     expect(result.rows.map((row) => [row.branchId, row.khataAgingMinor])).toEqual([
       [first.branchId, 2_750_000_000],

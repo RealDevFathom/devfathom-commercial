@@ -281,6 +281,7 @@ export const PROCEDURE_MODULES: Record<string, string> = {
   // PH-INV (INV-01..04): the batch/lot stock ledger is licensed as Pharmacy
   // Inventory, separately from the mandatory medicine identity in Core.
   pharmacyInventory: 'pharmacy-inventory',
+  pharmacyWarehouse: 'pharmacy-inventory',
   pharmacyOwnerImport: 'pharmacy-inventory',
   pharmacyPrescriptions: 'pharmacy-dispensing',
   pharmacyDispensing: 'pharmacy-dispensing',
@@ -463,6 +464,7 @@ export const ROUTE_MODULES: ReadonlyArray<readonly [string, string]> = [
   ['/pharmacy/accounts/balance-sheet', 'pharmacy-reports'],
   ['/pharmacy/accounts/general-journal', 'pharmacy-finance'],
   ['/pharmacy/accounts/provider-refunds', 'pharmacy-finance'],
+  ['/pharmacy/accounts/refund-reviews', 'pharmacy-finance'],
   ['/pharmacy/accounts/ap-aging', 'pharmacy-finance'],
   ['/pharmacy/finance', 'pharmacy-finance'],
   ['/pharmacy/reports', 'pharmacy-reports'],
@@ -473,6 +475,7 @@ export const ROUTE_MODULES: ReadonlyArray<readonly [string, string]> = [
   ['/pharmacy/settings/pharmacist-check', 'pharmacy-core'],
   ['/pharmacy/settings/one-pharmacist-per-shift', 'pharmacy-core'],
   ['/pharmacy/settings/pin', 'pharmacy-core'],
+  ['/pharmacy/settings/receipts', 'pharmacy-counter'],
   ['/pharmacy/settings/printers', 'pharmacy-counter'],
   ['/pharmacy/settings/counters', 'pharmacy-counter'],
   ['/pharmacy/marketing', 'pharmacy-crm'],

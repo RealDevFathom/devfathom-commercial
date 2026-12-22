@@ -39,7 +39,11 @@ export class PharmacyInventoryError extends Error {
       | 'UNSALEABLE_DESTINATION'
       | 'IDEMPOTENCY_CONFLICT'
       /** DEV-957: the units are set aside for an offline counter; `userMessage` names it. */
-      | 'HELD_FOR_COUNTER',
+      | 'HELD_FOR_COUNTER'
+      /** DEV-1052: the caller may not release these quarantined units; `userMessage` says why. */
+      | 'QUARANTINE_RELEASE_REFUSED'
+      /** T3e: only a lot received at the wrong pack size could serve the line; `userMessage` says so. */
+      | 'MIS_SIZED_LOT',
     /** A plain sentence for the person, when the reason alone does not say enough. */
     readonly userMessage?: string
   ) {
@@ -63,6 +67,8 @@ export type BatchState = 'ACTIVE' | 'RECALLED' | 'QUARANTINED';
 /** Lot/location-scope state; quarantine and damage can apply to part of one lot. */
 export type StockDisposition =
   | 'AVAILABLE'
+  | 'WAREHOUSE_RECEIVING'
+  | 'WAREHOUSE_RESERVED'
   | 'QUARANTINE'
   | 'DAMAGED'
   | 'DESTROYED'
@@ -72,6 +78,8 @@ export type StockDisposition =
 
 /** Why a candidate may not be sold or transferred (INV-03). */
 export type BlockReason =
+  | 'WAREHOUSE_RECEIVING'
+  | 'WAREHOUSE_RESERVED'
   | 'EXPIRED'
   | 'RECALLED'
   | 'QUARANTINED'
@@ -232,6 +240,45 @@ export function planBreakPack(input: {
   };
 }
 
+/**
+ * Plans the physical units removed from a shelf, breaking only the packs needed
+ * to make the requested quantity possible. Loose units are preferred whenever
+ * doing so still leaves a whole-pack multiple for the sealed part.
+ */
+export function planRemovalArrangement(input: {
+  sealedPacks: number;
+  looseUnits: number;
+  unitsPerPack: number;
+  quantityUnits: number;
+}): {
+  breakPack: ReturnType<typeof planBreakPack>;
+  sealedPacks: number;
+  looseUnits: number;
+} {
+  const { sealedPacks, looseUnits, unitsPerPack, quantityUnits } = input;
+  assertUnitCount(quantityUnits);
+  if (quantityUnits > unitsForArrangement(sealedPacks, looseUnits, unitsPerPack)) {
+    throw new PharmacyInventoryError('INSUFFICIENT_STOCK');
+  }
+
+  const remainder = quantityUnits % unitsPerPack;
+  const breakPack = planBreakPack({
+    sealedPacks,
+    looseUnits,
+    unitsPerPack,
+    requiredLooseUnits: remainder,
+  });
+  const looseAfterBreak = looseUnits + breakPack.looseUnitDelta;
+  const maxLoose = Math.min(looseAfterBreak, quantityUnits);
+  const removedLoose = remainder + Math.floor((maxLoose - remainder) / unitsPerPack) * unitsPerPack;
+
+  return {
+    breakPack,
+    sealedPacks: (quantityUnits - removedLoose) / unitsPerPack,
+    looseUnits: removedLoose,
+  };
+}
+
 // ── INV-03: hard blocks ──────────────────────────────────────────────────────
 
 /**
@@ -249,6 +296,8 @@ export function blockReasonFor(
   if (candidate.batchState === 'RECALLED') return 'RECALLED';
   if (candidate.batchState === 'QUARANTINED') return 'QUARANTINED';
   if (candidate.batchState !== 'ACTIVE') return 'UNAUTHORIZED';
+  if (candidate.disposition === 'WAREHOUSE_RESERVED') return 'WAREHOUSE_RESERVED';
+  if (candidate.disposition === 'WAREHOUSE_RECEIVING') return 'WAREHOUSE_RECEIVING';
   if (candidate.disposition === 'QUARANTINE') return 'QUARANTINED';
   if (candidate.disposition === 'DAMAGED') return 'DAMAGED';
   if (candidate.disposition === 'DESTROYED') return 'DESTROYED';

@@ -28,6 +28,7 @@ import {
 import { PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
+import { withReachUser } from '../../../tests/helpers/sales-reach';
 
 const app = router({ pharmacySales: pharmacySalesRouter });
 
@@ -41,14 +42,14 @@ function fixture(openDrawer: { id: string; businessDate: Date } | null, permissi
     pharmacyDailyClose: { findFirst: vi.fn().mockResolvedValue(null) },
     $queryRaw: vi.fn().mockResolvedValue([]),
     // DEV-607: create takes the counter gate (member, pharmacy:counter, branch assignment).
-    user: {
+    user: withReachUser({
       findUnique: vi.fn().mockResolvedValue({
         status: 'ACTIVE',
         organizationId: 'org-1',
         organizationRole: { permissions },
         permissionOverrides: [],
       }),
-    },
+    }),
     pharmacyBranch: {
       findMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
         where.id.in.map((id) => ({ id }))

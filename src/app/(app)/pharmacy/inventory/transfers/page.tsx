@@ -1,3 +1,4 @@
+import { approvalSecretKindFor } from '@/lib/approval-authenticator';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import type { Metadata } from 'next';
 import Link from 'next/link';
@@ -14,6 +15,7 @@ import {
   receiveInput,
 } from '@/components/pharmacy/inventory/transfers/transfer-form-data';
 import {
+  isDispatchHeld,
   RECEIVABLE_STATUSES,
   transferErrorMessage,
   transferVarianceUnits,
@@ -116,7 +118,7 @@ export default async function PharmacyTransfersPage({
   const branches = await ctx.db.pharmacyBranch.findMany({
     where: { organizationId, active: true },
     orderBy: { name: 'asc' },
-    select: { id: true, name: true, city: true },
+    select: { id: true, name: true, city: true, warehouseEnabled: true },
   });
   // DEV-660: the gated stock reads admit only a branch the actor is assigned to (or
   // any branch, for a verified tenant ADMIN), so only those branches are offered.
@@ -158,44 +160,50 @@ export default async function PharmacyTransfersPage({
   const transfers = await caller.transferBoard({ branchId: branch.id });
   // DEV-908: the owner's switch. Display only; every allocation re-checks it.
   const transferSwitch = await caller.branchTransferSettings();
-  const [balances, destinationLocations, witnessOptions, soloApprover] = await Promise.all([
-    ctx.db.pharmacyStockBalance.findMany({
-      where: {
-        organizationId,
-        branchId: branch.id,
-        disposition: 'AVAILABLE',
-        onHandUnits: { gt: 0 },
-      },
-      orderBy: [{ lot: { batch: { expiresAt: 'asc' } } }],
-      include: {
-        location: { select: { name: true } },
-        lot: {
-          select: {
-            id: true,
-            batch: {
-              select: {
-                batchNumber: true,
-                expiresAt: true,
-                medicine: { select: { productName: true, brandName: true } },
+  const [balances, destinationLocations, witnessOptions, soloApprover, approvalKind] =
+    await Promise.all([
+      ctx.db.pharmacyStockBalance.findMany({
+        where: {
+          organizationId,
+          branchId: branch.id,
+          disposition: 'AVAILABLE',
+          onHandUnits: { gt: 0 },
+        },
+        orderBy: [{ lot: { batch: { expiresAt: 'asc' } } }],
+        include: {
+          location: { select: { name: true } },
+          lot: {
+            select: {
+              id: true,
+              batch: {
+                select: {
+                  batchNumber: true,
+                  expiresAt: true,
+                  medicine: { select: { productName: true, brandName: true } },
+                },
               },
             },
           },
         },
-      },
-    }),
-    ctx.db.pharmacyStockLocation.findMany({
-      where: { organizationId, active: true, branchId: { not: branch.id } },
-      orderBy: { name: 'asc' },
-      select: { id: true, name: true, branchId: true },
-    }),
-    // DEV-628: a shortfall is witnessed like a write-off, so offer only people the
-    // receipt will accept: colleagues assigned to this branch with a PIN, or the
-    // solo owner/pharmacist themself.
-    writeOffWitnessOptions(ctx.db, { organizationId, branchId: branch.id, actorId: currentUserId }),
-    // Solo-pharmacy rule: a sole owner approves their own allocation with a fresh PIN.
-    // Display only; the approval procedure re-checks it on the server.
-    soloOwnerApprovalAllowed(ctx.db, organizationId, currentUserId, branch.id).catch(() => false),
-  ]);
+      }),
+      ctx.db.pharmacyStockLocation.findMany({
+        where: { organizationId, active: true, branchId: { not: branch.id } },
+        orderBy: { name: 'asc' },
+        select: { id: true, name: true, branchId: true },
+      }),
+      // DEV-628: a shortfall is witnessed like a write-off, so offer only people the
+      // receipt will accept: colleagues assigned to this branch with a PIN, or the
+      // solo owner/pharmacist themself.
+      writeOffWitnessOptions(ctx.db, {
+        organizationId,
+        branchId: branch.id,
+        actorId: currentUserId,
+      }),
+      // Solo-pharmacy rule: a sole owner approves their own allocation with a fresh PIN.
+      // Display only; the approval procedure re-checks it on the server.
+      soloOwnerApprovalAllowed(ctx.db, organizationId, currentUserId, branch.id).catch(() => false),
+      approvalSecretKindFor(ctx.db, organizationId),
+    ]);
   const witnesses = witnessOptions.soloSelfWitness
     ? [{ id: currentUserId, name: 'You (solo witness)', title: null }]
     : witnessOptions.witnesses;
@@ -235,13 +243,19 @@ export default async function PharmacyTransfersPage({
           transferId,
           ...(soloPin ? { soloPin } : {}),
         });
-      } else if (action === 'dispatch')
-        await actionCaller.dispatchTransfer({
+      } else if (action === 'dispatch') {
+        const result = await actionCaller.dispatchTransfer({
           branchId,
           transferId,
           idempotencyKeyPrefix: `ui-dispatch:${transferId}`,
         });
-      else if (action === 'receive')
+        if (result && isDispatchHeld(result))
+          return url(
+            branchId,
+            'Dispatch held. Open Warehouse → Quality to review temperature evidence.',
+            'error'
+          );
+      } else if (action === 'receive')
         await actionCaller.receiveTransferWithVariance(receiveInput(data));
       else throw new Error('Choose a supported transfer action.');
       return url(branchId, SUCCESS[action]);
@@ -314,6 +328,23 @@ export default async function PharmacyTransfersPage({
         </form>
       </SectionCard>
 
+      {(branch.warehouseEnabled ||
+        inbound.some((row) =>
+          branches.some((site) => site.id === row.fromBranch.id && site.warehouseEnabled)
+        )) && (
+        <SectionCard title="Warehouse scans">
+          <p className="mb-3 text-sm text-text-muted">
+            Use the warehouse queue to pick, pack, and receive warehouse stock. A reported shipment
+            shortage can be closed below with a witnessed variance.
+          </p>
+          <Link
+            className={buttonVariants({ variant: 'outline' })}
+            href={`/pharmacy/inventory/warehouse?branch=${encodeURIComponent(branch.id)}`}
+          >
+            Open warehouse queue
+          </Link>
+        </SectionCard>
+      )}
       <SectionCard eyebrow="Owner setting" title="Branch transfers">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 flex-1 space-y-1 text-sm text-text-muted">
@@ -397,6 +428,7 @@ export default async function PharmacyTransfersPage({
           <div className="space-y-3">
             {inbound.map((transfer) => (
               <TransferCard
+                approvalKind={approvalKind}
                 action={perform}
                 branchId={branch.id}
                 currentUserId={currentUserId}
@@ -416,6 +448,7 @@ export default async function PharmacyTransfersPage({
           <div className="space-y-3">
             {outbound.map((transfer) => (
               <TransferCard
+                approvalKind={approvalKind}
                 action={perform}
                 branchId={branch.id}
                 currentUserId={currentUserId}

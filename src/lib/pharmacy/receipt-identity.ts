@@ -29,8 +29,13 @@ const lineSchema = z
 const snapshotSchema = z
   .object({
     receiptIdentitySnapshotVersion: z.literal(1),
+    seller: z
+      .object({ branchName: id, registeredName: id.nullable(), counterLabel: id.nullable() })
+      .strict()
+      .optional(),
     cashMemoIdentity: z
       .object({
+        registeredName: z.string().optional(),
         address: z.string().nullable().optional(),
         phone: z.string().nullable().optional(),
         licenceNumber: z.string().nullable().optional(),
@@ -48,6 +53,7 @@ const snapshotSchema = z
     receiptNumber: units,
     /** DEV-637: the number printed offline when replay gave the sale a fresh number. */
     offlineReference: units.optional(),
+    offlineSoldDay: z.iso.date().optional(),
     deviceId: id,
     businessDate: z.iso.date(),
     issuedAt: z.iso.datetime(),

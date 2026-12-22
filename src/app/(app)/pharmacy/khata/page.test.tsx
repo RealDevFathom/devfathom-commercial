@@ -20,6 +20,7 @@ beforeEach(() => {
   ]);
   mocks.ledger.mockResolvedValue({
     truncated: false,
+    totals: { owedMinor: 250_000, owingCount: 1, overdueCount: 1 },
     accounts: [
       {
         id: 'fam-a',
@@ -69,7 +70,7 @@ describe('DEV-730 Khata page', () => {
       expect(within(row).getByText(text)).toBeInTheDocument();
     expect(
       within(row).getByRole('link', { name: 'Collect payment from Ahmed household at the counter' })
-    ).toHaveAttribute('href', '/pharmacy/counter?branchId=branch-a');
+    ).toHaveAttribute('href', '/pharmacy/counter?branchId=branch-a&khataAccountId=fam-a');
     expect(
       within(row).getByRole('button', { name: 'Send reminder to Ahmed household' })
     ).toHaveAttribute('type', 'submit');
@@ -78,6 +79,22 @@ describe('DEV-730 Khata page', () => {
     expect(within(clear).getByText('Nothing owed')).toBeInTheDocument();
     expect(within(clear).queryByRole('button')).not.toBeInTheDocument();
     expect(screen.getByText('Total owed').parentElement).toHaveTextContent('PKR 2500.00');
+  });
+
+  it('P34: shows branch totals over every account, not the sum of the visible page', async () => {
+    const ledger = await mocks.ledger();
+    mocks.ledger.mockResolvedValueOnce({
+      ...ledger,
+      truncated: true,
+      totals: { owedMinor: 1_007_777, owingCount: 501, overdueCount: 37 },
+    });
+    await show();
+    expect(screen.getByText('Total owed').parentElement).toHaveTextContent('PKR 10077.77');
+    expect(screen.getByText('Accounts owing').parentElement).toHaveTextContent('501');
+    expect(screen.getByText('Overdue accounts').parentElement).toHaveTextContent('37');
+    expect(screen.getByText(/Showing the first 500 accounts by name/)).toHaveTextContent(
+      'The totals above count every account on this branch.'
+    );
   });
 
   it('reports the action outcome carried on the redirect', async () => {
@@ -96,7 +113,11 @@ describe('DEV-730 Khata page', () => {
   });
 
   it('explains an empty branch', async () => {
-    mocks.ledger.mockResolvedValue({ accounts: [], truncated: false });
+    mocks.ledger.mockResolvedValue({
+      accounts: [],
+      truncated: false,
+      totals: { owedMinor: 0, owingCount: 0, overdueCount: 0 },
+    });
     await show();
     expect(screen.getByRole('status')).toHaveTextContent('No Khata accounts on this branch yet');
   });
@@ -110,7 +131,13 @@ describe('DEV-730 Khata page', () => {
   it('explains permission denial and exposes no accounts', async () => {
     mocks.branches.mockRejectedValue(new TRPCError({ code: 'FORBIDDEN' }));
     await show();
-    expect(screen.getByRole('alert')).toHaveTextContent('authorized owner');
+    expect(screen.getByRole('alert')).toHaveTextContent('You do not have access to Khata');
+    expect(screen.getByRole('alert')).toHaveTextContent('ask the owner');
+    expect(screen.getByRole('link', { name: 'Back to dashboard' })).toHaveAttribute(
+      'href',
+      '/dashboard'
+    );
+    expect(screen.queryByRole('link', { name: /retry/i })).not.toBeInTheDocument();
     expect(screen.queryByText('Ahmed household')).not.toBeInTheDocument();
   });
 

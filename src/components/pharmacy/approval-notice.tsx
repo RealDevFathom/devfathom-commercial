@@ -15,9 +15,8 @@ import {
  *
  * While the pharmacy waits, it says plainly whether onboarding is complete and only
  * DevFathom approval is left, or which onboarding steps are still open (with the page
- * that finishes them, for someone who can). For a week after approval it says the
- * pharmacy is approved and can sell; the server reads the state on every load, so
- * nobody has to sign out and in again to see it. It renders nothing otherwise.
+ * that finishes them, for someone who can). Approval itself goes to the bell,
+ * so an approved pharmacy has no dashboard card.
  */
 export function PharmacyApprovalNotice({
   approval,
@@ -28,22 +27,21 @@ export function PharmacyApprovalNotice({
   canFinishOnboarding: boolean;
   now?: Date;
 }) {
-  if (!showsPharmacyApprovalNotice(approval, now)) return null;
+  if (approval?.state === 'APPROVED' || !showsPharmacyApprovalNotice(approval, now)) return null;
   const message = pharmacyApprovalMessage(approval);
 
-  const approved = approval.state === 'APPROVED';
   const waiting = approval.state === 'AWAITING_APPROVAL';
   return (
     <SectionCard
       eyebrow="DevFathom approval"
-      title={approved ? 'Pharmacy approved' : waiting ? 'Waiting for approval' : 'Onboarding open'}
+      title={waiting ? 'Waiting for approval' : 'Onboarding open'}
       titleLevel={2}
-      className={approved ? 'border-success/40' : 'border-warning/40'}
+      className="border-warning/40"
       actions={
         <StatusPill
           status={approval.state}
-          tone={approved ? 'success' : 'warning'}
-          label={approved ? 'Approved' : waiting ? 'Awaiting approval' : 'Onboarding'}
+          tone="warning"
+          label={waiting ? 'Awaiting approval' : 'Onboarding'}
         />
       }
       data-pharmacy-approval={approval.state}

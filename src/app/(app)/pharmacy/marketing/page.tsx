@@ -1,3 +1,5 @@
+import { readAskFathomAvailability } from '@/lib/ai/ask-fathom-settings';
+import { approvalSecretKindFor } from '@/lib/approval-authenticator';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { browserUuid } from '@/lib/browser-uuid';
 import { GrowthPanel } from './growth-panel';
@@ -6,13 +8,18 @@ import { ProfilePanel } from './profile-panel';
 import { VoucherPanel } from './voucher-panel';
 import Link from 'next/link';
 import { TRPCError } from '@trpc/server';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
+import { hasModule } from '@/lib/entitlements';
+import {
+  canReadPharmacyFinancialReports,
+  canReadPharmacyOperationalReports,
+} from '@/lib/pharmacy/finance-access';
 import { pharmacyMarketingRouter } from '@/server/routers/pharmacy-marketing';
-import { createTRPCContext } from '@/server/trpc';
+import { createTRPCContext, type TRPCContext } from '@/server/trpc';
 import { MarketingActionForm } from './action-form';
 import {
   localDateTimeLabel,
@@ -20,18 +27,36 @@ import {
   timeZoneLabel,
 } from '@/lib/pharmacy/marketing-dates';
 
-export const metadata = { title: 'Marketing · Pharmacy' };
+export const metadata = { title: 'Marketing & growth · Pharmacy' };
 const control =
   'mt-1 min-h-11 w-full rounded-md border border-input bg-surface-raised px-3 text-sm focus-visible:outline-2 focus-visible:outline-ring disabled:bg-muted disabled:text-text-muted';
 const scalar = (value: string | string[] | undefined) =>
   typeof value === 'string' ? value : undefined;
 
+async function canOpenWinBackPreview(ctx: TRPCContext) {
+  const { session } = ctx;
+  if (
+    !session?.user.id ||
+    session.user.role !== 'ADMIN' ||
+    session.user.organizationId !== ctx.entitlements.organizationId ||
+    !hasModule(ctx.entitlements, 'pharmacy-reports')
+  )
+    return false;
+  const reportContext = { ...ctx, session };
+  return (
+    (await canReadPharmacyOperationalReports(reportContext)) &&
+    (await canReadPharmacyFinancialReports(reportContext))
+  );
+}
+
 async function loadWorkspace(params: Record<string, string | string[] | undefined>) {
-  const caller = pharmacyMarketingRouter.createCaller(await createTRPCContext());
+  const ctx = await createTRPCContext();
+  const caller = pharmacyMarketingRouter.createCaller(ctx);
   const branches = await caller.branches();
   const branchId = scalar(params.branch) ?? branches[0]?.id;
   if (!branchId) return null;
   const history = await caller.history({ branchId });
+  const approvalKind = await approvalSecretKindFor(ctx.db, ctx.entitlements.organizationId);
   const campaignId = scalar(params.campaign);
   const review = campaignId ? await caller.review({ branchId, campaignId }) : null;
   const delivery = campaignId ? await caller.deliveryHistory({ branchId, campaignId }) : null;
@@ -42,6 +67,16 @@ async function loadWorkspace(params: Record<string, string | string[] | undefine
   } catch {
     growthUnavailable = true;
   }
+  // Readiness is advisory. A policy read failure must never hide saved evidence or manual drafts.
+  const readiness = growth
+    ? await readAskFathomAvailability(ctx.db, ctx.entitlements.organizationId)
+        .then(
+          (check) =>
+            check?.availability.unavailableReason ??
+            (check?.availability.available ? null : ('UNKNOWN' as const))
+        )
+        .catch(() => 'UNKNOWN' as const)
+    : undefined;
   let baskets = null;
   let basketsUnavailable = false;
   try {
@@ -61,7 +96,17 @@ async function loadWorkspace(params: Record<string, string | string[] | undefine
   } catch {
     vouchersUnavailable = true;
   }
+  // Marketing and the preview use the same active branch reach. Never guess a branch
+  // for a repeated parameter or load customer data before the user opens Reports.
+  const selectedBranch = Array.isArray(params.branch)
+    ? undefined
+    : branches.find((branch) => branch.id === branchId);
   return {
+    winBackBranch:
+      selectedBranch && (await canOpenWinBackPreview(ctx).catch(() => false))
+        ? selectedBranch
+        : null,
+    approvalKind,
     branches,
     branchId,
     history,
@@ -72,6 +117,7 @@ async function loadWorkspace(params: Record<string, string | string[] | undefine
     delivery,
     growth,
     growthUnavailable,
+    readiness,
     baskets,
     basketsUnavailable,
   };
@@ -88,7 +134,7 @@ export default async function PharmacyMarketingPage({
       eyebrowMuted
       className="[&_p]:text-text-body [&_[data-slot=eyebrow]]:text-text-body"
       eyebrow="Pharmacy"
-      heading="Marketing"
+      heading="Marketing & growth"
       description="Review retail outreach, prepare consented audiences, and track saved campaigns."
     />
   );
@@ -111,25 +157,40 @@ export default async function PharmacyMarketingPage({
       deniedReason = error.message;
     }
   }
+  if (failed && denied) {
+    // One plain card: what this is, who to ask, and a way back. No retry link,
+    // because trying again cannot change a refusal.
+    return (
+      <div className="min-w-0 space-y-6">
+        {heading}
+        <SectionCard title="Marketing is not open to your role" titleLevel={2}>
+          <p role="alert" className="text-sm text-text-body">
+            {deniedReason ||
+              'Marketing needs an owner account, the Pharmacy CRM licence and an active pharmacy branch. Ask your owner to open it for you.'}
+          </p>
+          <Link
+            href="/pharmacy"
+            className="mt-4 inline-flex min-h-11 items-center underline focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            Back to the dashboard
+          </Link>
+        </SectionCard>
+      </div>
+    );
+  }
   if (failed) {
     return (
       <div className="min-w-0 space-y-6">
         {heading}
-        <SectionCard
-          title={denied ? 'Marketing access required' : 'Marketing unavailable'}
-          titleLevel={2}
-        >
+        <SectionCard title="Marketing could not be loaded" titleLevel={2}>
           <p role="alert" className="text-sm text-text-body">
-            {denied
-              ? deniedReason ||
-                'An owner account, Pharmacy CRM license and an active pharmacy branch are required. Contact your workspace administrator.'
-              : 'The workspace could not be loaded. Reload to try again.'}
+            This page could not be loaded. Try again in a moment.
           </p>
           <Link
             href="/pharmacy/marketing"
             className="mt-4 inline-flex min-h-11 items-center underline focus-visible:outline-2 focus-visible:outline-ring"
           >
-            Reload marketing
+            Try again
           </Link>
         </SectionCard>
       </div>
@@ -145,6 +206,8 @@ export default async function PharmacyMarketingPage({
       </div>
     );
   const {
+    winBackBranch,
+    approvalKind,
     branches,
     branchId,
     history,
@@ -152,6 +215,7 @@ export default async function PharmacyMarketingPage({
     delivery,
     growth,
     growthUnavailable,
+    readiness,
     baskets,
     basketsUnavailable,
     vouchers,
@@ -181,22 +245,40 @@ export default async function PharmacyMarketingPage({
           </Button>
         </form>
         <p className="mt-4 text-sm text-text-muted">
-          Local sandbox only. No customer messages are sent. Sandbox delivery is simulated. Quiet
-          hours, dates and send times below use {zoneLabel}.
+          No customer messages are sent yet. Everything here is a practice run. Quiet hours, dates
+          and send times below use {zoneLabel}.
         </p>
+        {winBackBranch && (
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <Link
+              href={`/pharmacy/reports?${new URLSearchParams({
+                branch: winBackBranch.id,
+                section: 'win-back-preview',
+              })}`}
+              prefetch={false}
+              className={buttonVariants({ variant: 'outline', size: 'touch' })}
+              aria-describedby="win-back-detail"
+            >
+              Win-back preview
+            </Link>
+            <p id="win-back-detail" className="text-sm text-text-muted wrap-anywhere">
+              See who would receive each message at {winBackBranch.name}. This report is read-only.
+            </p>
+          </div>
+        )}
       </SectionCard>
-      <SectionCard title="Run due sandbox campaigns" titleLevel={2}>
+      <SectionCard title="Run due campaigns (practice)" titleLevel={2}>
         <p className="mb-3 text-sm text-text-muted">
-          Explicitly process up to five due, approved and captured campaigns. Existing consent,
-          quiet hours, caps and unknown-outcome guards apply. No scheduler or live delivery.
+          Run up to five approved campaigns that are due. Customer consent, quiet hours and sending
+          limits still apply. Nothing runs by itself.
         </p>
         <MarketingActionForm
           branchId={branchId}
           operation="sandbox-due"
-          label="Run bounded sandbox batch"
+          label="Run due campaigns (practice)"
         >
           <fieldset className="space-y-2">
-            <legend className="text-sm">Select up to five captured campaigns</legend>
+            <legend className="text-sm">Pick up to five prepared campaigns</legend>
             {history.campaigns
               .filter((campaign) => campaign.status === 'CAPTURED')
               .map((campaign) => (
@@ -213,17 +295,21 @@ export default async function PharmacyMarketingPage({
       <GrowthPanel
         branchId={branchId}
         history={growth}
+        readiness={readiness}
+        locale={growth?.locale}
         unavailable={growthUnavailable}
         templates={history.templates}
         timeZone={zone}
       />
       <BasketPanel
+        approvalKind={approvalKind}
         branchId={branchId}
         history={baskets}
         unavailable={basketsUnavailable}
         timeZone={zone}
       />
       <VoucherPanel
+        approvalKind={approvalKind}
         branchId={branchId}
         vouchers={vouchers}
         approvers={voucherApprovers}
@@ -250,7 +336,7 @@ export default async function PharmacyMarketingPage({
               {review.rules.all
                 .map(
                   (rule) =>
-                    `${rule.field === 'receiptCount' ? 'Completed receipts' : rule.field === 'churnScore' ? 'Churn score (0–100)' : 'Days since last receipt'} ${rule.operator === 'gte' ? 'at least' : rule.operator === 'lte' ? 'at most' : 'equal to'} ${rule.value}`
+                    `${rule.field === 'receiptCount' ? 'Completed receipts' : rule.field === 'churnScore' ? 'Stop-coming score (0–100, higher means more likely to stop)' : 'Days since last receipt'} ${rule.operator === 'gte' ? 'at least' : rule.operator === 'lte' ? 'at most' : 'equal to'} ${rule.value}`
                 )
                 .join('; ')}
               .
@@ -295,16 +381,16 @@ export default async function PharmacyMarketingPage({
                 branchId={branchId}
                 campaignId={review.campaign.id}
                 operation="sandbox"
-                label="Run sandbox dispatch"
+                label="Run practice send"
               >
                 <input type="hidden" name="requestKey" value={browserUuid()} />
                 <label className="block text-sm">
-                  Sandbox outcome
+                  Practice result
                   <StudioSelect name="outcome" className={control} defaultValue="DELIVERED">
-                    <option value="DELIVERED">Accepted and delivered (simulated)</option>
+                    <option value="DELIVERED">Accepted and delivered (practice)</option>
                     <option value="REJECTED">Confirmed rejection</option>
-                    <option value="TIMEOUT">Timeout — outcome unknown</option>
-                    <option value="FAULT">Adapter fault — outcome unknown</option>
+                    <option value="TIMEOUT">Timed out — result unknown</option>
+                    <option value="FAULT">Provider error — result unknown</option>
                   </StudioSelect>
                 </label>
                 <label className="flex items-start gap-2 text-sm">
@@ -323,17 +409,17 @@ export default async function PharmacyMarketingPage({
         </SectionCard>
       )}
       {delivery && (
-        <SectionCard title="Sandbox delivery history" titleLevel={2}>
+        <SectionCard title="Practice send history" titleLevel={2}>
           <p className="text-sm text-text-body">
             Attempted: {delivery.attempted}. Simulated acceptance: {delivery.accepted}. Simulated
             delivery: {delivery.delivered}. Failed: {delivery.failed}. Unknown: {delivery.unknown}.
             Suppressed: {delivery.suppressed}.
           </p>
           <p className="mt-3 text-sm text-text-muted">
-            Counts describe sandbox attempts, including retries, not unique customers. Acceptance
-            does not prove delivery. Unknown includes pending or conflicting evidence; resend is
-            blocked. Only definite rejections qualify for retry, with consent, opt-out, caps and
-            quiet hours checked again by the server. No unattended schedule is enabled here.
+            Counts are practice attempts, including retries, not unique customers. Acceptance does
+            not prove delivery. Unknown includes pending or conflicting evidence; resend is blocked.
+            Only definite rejections qualify for retry, with consent, opt-out, caps and quiet hours
+            checked again by the server. No unattended schedule is enabled here.
           </p>
           {!delivery.attempts.length ? (
             <p className="mt-3 text-sm">No dispatch attempts yet.</p>
@@ -364,8 +450,9 @@ export default async function PharmacyMarketingPage({
       )}
       <SectionCard title="Estimated receipt attribution" titleLevel={2}>
         <p className="mb-4 text-sm text-text-body">
-          Save estimated links from actual receipts and verified Meta delivery. Sandbox outcomes
-          never qualify. Returns reduce the reported amount; this does not measure causal uplift.
+          Save estimated links from actual receipts and verified Meta delivery. Practice sends never
+          count. Returns reduce the reported amount. These are estimates and do not prove a message
+          caused a sale.
         </p>
         <MarketingActionForm
           branchId={branchId}
@@ -545,7 +632,9 @@ export default async function PharmacyMarketingPage({
                 <StudioSelect className={control} name="field">
                   <option value="receiptCount">Completed receipt count</option>
                   <option value="daysSinceLastReceipt">Days since last receipt</option>
-                  <option value="churnScore">Churn score, 0–100 (nightly)</option>
+                  <option value="churnScore">
+                    Stop-coming score, 0–100, higher means more likely to stop (updated nightly)
+                  </option>
                 </StudioSelect>
               </label>
               <label className="block text-sm">

@@ -8,6 +8,7 @@ import { useRouter } from 'next/navigation';
 import { Loader2, Check, X } from 'lucide-react';
 import { trpc } from '@/lib/trpc';
 import { passwordRules, passwordMeetsPolicy } from '@/lib/password-policy';
+import { enumLabel } from '@/lib/enum-label';
 import { cn } from '@/lib/utils';
 import { inviteCopyForVertical } from '@/lib/team/invite-copy';
 
@@ -17,10 +18,6 @@ const inputClass =
 // The invitation payload carries no vertical, so the anonymous accept page uses
 // the neutral workspace copy.
 const inviteCopy = inviteCopyForVertical(null);
-
-function titleCase(value: string): string {
-  return value.charAt(0) + value.slice(1).toLowerCase();
-}
 
 export function AcceptInviteForm({ token }: { token: string }) {
   const router = useRouter();
@@ -163,7 +160,7 @@ export function AcceptInviteForm({ token }: { token: string }) {
           <dt className="font-mono text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
             Department
           </dt>
-          <dd className="mt-1 text-sm text-foreground">{titleCase(data.department)}</dd>
+          <dd className="mt-1 text-sm text-foreground">{enumLabel(data.department)}</dd>
         </div>
         {data.role === 'ADMIN' && (
           <div>

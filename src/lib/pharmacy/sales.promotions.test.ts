@@ -49,6 +49,22 @@ const promotion = {
   createdByUserId: 'manager-a',
 };
 
+// OW3: `branchReach` reads the live user through the same `findFirst` as the member check, but
+// selects the role and overrides; a fixture row may carry `reachRole` / `reachOverrides` for it.
+type MemberRow = Record<string, unknown> | null;
+function memberFindFirst(row: MemberRow) {
+  return vi.fn(async (args?: { select?: { permissionOverrides?: unknown } }) =>
+    row && args?.select?.permissionOverrides
+      ? {
+          status: row.status,
+          role: row.role,
+          organizationRole: row.reachRole ?? null,
+          permissionOverrides: row.reachOverrides ?? [],
+        }
+      : row
+  );
+}
+
 function counterDb(
   medicine: Record<string, unknown> = {},
   promotions = [promotion],
@@ -62,12 +78,12 @@ function counterDb(
   return {
     $queryRaw: vi.fn(async () => []),
     pharmacyBranchAssignment: {
-      findFirst: vi.fn<(args: unknown) => Promise<{ branchId: string } | null>>(async () => ({
-        branchId: 'branch-a',
-      })),
+      findMany: vi.fn<(args: unknown) => Promise<{ branchId: string }[]>>(async () => [
+        { branchId: 'branch-a' },
+      ]),
     },
     user: {
-      findFirst: vi.fn(async () => creator),
+      findFirst: memberFindFirst(creator),
       // The creating manager's `pharmacy:manage` grant is re-checked on every application.
       findUnique: vi.fn(async () => ({
         organizationRole: null,
@@ -110,6 +126,8 @@ function counterDb(
       findFirst: vi.fn<(args: unknown) => Promise<{ discountPolicy: unknown }>>(async () => ({
         discountPolicy: null,
       })),
+      // OW3: `branchReach` lists the active branches for an owner or a holder.
+      findMany: vi.fn(async () => [{ id: 'branch-a' }]),
     },
     // DEV-66: the owner has set a 10% maximum discount.
     organization: {
@@ -281,7 +299,7 @@ describe('addSaleLine counter promotion hook (#727)', () => {
       status: 'ACTIVE',
       role: 'EMPLOYEE',
     });
-    db.pharmacyBranchAssignment.findFirst.mockResolvedValue(null);
+    db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
 
     await addSaleLine(db as never, scope, lineInput, { applyCounterPromotions: true });
 
@@ -290,6 +308,39 @@ describe('addSaleLine counter promotion hook (#727)', () => {
       promotionId: undefined,
     });
   });
+
+  // OW3: role ADMIN alone no longer crosses branches; only an assignment, the owner or a holder.
+  it.each([
+    ['a mere administrator creator unassigned from the branch', {}, false],
+    [
+      'the owner creator unassigned from the branch',
+      { reachRole: { key: 'owner', isSystem: true, permissions: [] } },
+      true,
+    ],
+    [
+      'a non-owner creator holding the all-branches grant, unassigned',
+      { reachOverrides: [{ capability: 'pharmacy:all-branches', effect: 'ALLOW' }] },
+      true,
+    ],
+  ])(
+    '%s: the promotion applies only when they reach the branch (QA-8)',
+    async (_who, extra, applies) => {
+      const db = counterDb({}, [promotion], {
+        id: 'manager-a',
+        organizationId: 'org-a',
+        status: 'ACTIVE',
+        role: 'ADMIN',
+        ...extra,
+      });
+      db.pharmacyBranchAssignment.findMany.mockResolvedValue([]);
+
+      await addSaleLine(db as never, scope, lineInput, { applyCounterPromotions: true });
+
+      const data = db.pharmacySaleLine.create.mock.calls[0]![0].data;
+      if (applies) expect(data).toMatchObject({ promotionId: 'promo-a' });
+      else expect(data).toMatchObject({ discountMinor: 0, promotionId: undefined });
+    }
+  );
 
   it('skips the promotion, never blocks the line, when the creator lookup fails (QA-8)', async () => {
     const db = counterDb();
@@ -358,14 +409,17 @@ describe('addSaleLine counter promotion hook (#727)', () => {
   it('does not stack a promotion on a redeemed voucher', async () => {
     const db = {
       ...counterDb(),
-      pharmacyBranch: { findFirst: vi.fn(async () => ({ id: scope.branchId })) },
+      pharmacyBranch: {
+        findFirst: vi.fn(async () => ({ id: scope.branchId })),
+        findMany: vi.fn(async () => [{ id: scope.branchId }]),
+      },
       user: {
-        findFirst: vi.fn(async () => ({
+        findFirst: memberFindFirst({
           id: 'manager-v',
           organizationId: scope.organizationId,
           status: 'ACTIVE',
           role: 'ADMIN',
-        })),
+        }),
         findUnique: vi.fn(async () => ({ organizationRole: null, permissionOverrides: [] })),
       },
       pharmacyVoucher: {

@@ -1,0 +1,102 @@
+[
+  {
+    "name": "foreign",
+    "created": 200,
+    "saved": 200,
+    "currency": "PKR",
+    "amount": 1000,
+    "status": "SUCCEEDED",
+    "before": {
+      "currency": "USD",
+      "total": "1000.00",
+      "status": "ISSUED",
+      "marked_paid": false
+    },
+    "after": {
+      "currency": "USD",
+      "total": "1000.00",
+      "status": "PAID",
+      "marked_paid": true
+    }
+  },
+  {
+    "name": "declined",
+    "created": 200,
+    "saved": 200,
+    "currency": "USD",
+    "amount": 1000,
+    "status": "FAILED",
+    "before": {
+      "currency": "USD",
+      "total": "1000.00",
+      "status": "ISSUED",
+      "marked_paid": false
+    },
+    "after": {
+      "currency": "USD",
+      "total": "1000.00",
+      "status": "PARTIALLY_PAID",
+      "marked_paid": false
+    }
+  },
+  {
+    "name": "pending",
+    "created": 200,
+    "saved": 200,
+    "currency": "USD",
+    "amount": 1000,
+    "status": "PENDING",
+    "before": {
+      "currency": "USD",
+      "total": "1000.00",
+      "status": "ISSUED",
+      "marked_paid": false
+    },
+    "after": {
+      "currency": "USD",
+      "total": "1000.00",
+      "status": "PARTIALLY_PAID",
+      "marked_paid": false
+    }
+  },
+  {
+    "name": "partial",
+    "created": 200,
+    "saved": 200,
+    "currency": "USD",
+    "amount": 600,
+    "status": "SUCCEEDED",
+    "before": {
+      "currency": "USD",
+      "total": "1000.00",
+      "status": "ISSUED",
+      "marked_paid": false
+    },
+    "after": {
+      "currency": "USD",
+      "total": "1000.00",
+      "status": "PARTIALLY_PAID",
+      "marked_paid": false
+    }
+  },
+  {
+    "name": "settled",
+    "created": 200,
+    "saved": 200,
+    "currency": "USD",
+    "amount": 1000,
+    "status": "SUCCEEDED",
+    "before": {
+      "currency": "USD",
+      "total": "1000.00",
+      "status": "ISSUED",
+      "marked_paid": false
+    },
+    "after": {
+      "currency": "USD",
+      "total": "1000.00",
+      "status": "PAID",
+      "marked_paid": true
+    }
+  }
+]

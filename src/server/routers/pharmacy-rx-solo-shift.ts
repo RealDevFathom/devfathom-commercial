@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
+import { APPROVAL_CODE_SETUP_FIRST } from '@/lib/approval-secret-input';
 import { NO_PIN_SET_MESSAGE } from '@/lib/pharmacy/own-pin-policy';
 import { isPharmacistCheckPolicyOwner } from '@/lib/pharmacy/pharmacist-check-policy';
 import {
@@ -247,8 +248,11 @@ export const pharmacyRxSoloShiftRouter = router({
           userId: scope.actorId,
           pin: input.pin,
           action: 'pharmacy.rxSoloShiftPolicy',
+          reportSetupRequired: true,
         });
         if (pin === 'NO_PIN') throw new RxSoloShiftPolicyError('NO_PIN');
+        if (pin === 'SETUP_REQUIRED')
+          throw new TRPCError({ code: 'PRECONDITION_FAILED', message: APPROVAL_CODE_SETUP_FIRST });
         if (pin === 'LOCKED') throw new RxSoloShiftPolicyError('PIN_LOCKED');
         if (pin !== 'OK') throw new RxSoloShiftPolicyError('PIN_REJECTED');
         const result = await ctx.db.$transaction(async (tx) => {

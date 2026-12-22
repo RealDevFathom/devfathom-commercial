@@ -16,7 +16,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: mocks.resolveTenantActor }));
 vi.mock('@/server/trpc', () => ({ createTRPCContext: mocks.createTRPCContext }));
-vi.mock('@/server/restaurant-actor', () => ({ resolveRestaurantActor: mocks.resolveRestaurantActor }));
+vi.mock('@/server/restaurant-actor', () => ({
+  resolveRestaurantActor: mocks.resolveRestaurantActor,
+}));
 vi.mock('@/lib/abac', () => ({
   can: mocks.can,
   subjectFromSession: (user: { id: string }) => ({ id: user.id }),

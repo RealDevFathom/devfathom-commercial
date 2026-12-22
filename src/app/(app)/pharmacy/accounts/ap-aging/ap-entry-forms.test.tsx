@@ -2,19 +2,33 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  required: false,
   record: vi.fn(),
   pay: vi.fn(),
   reverseInvoice: vi.fn(),
   reverseSettlement: vi.fn(),
+  approveSetOff: vi.fn(),
+  rejectSetOff: vi.fn(),
+  reverseSetOff: vi.fn(),
+}));
+vi.mock('@/lib/trpc', () => ({
+  trpc: {
+    approvalAuthenticator: { mode: { useQuery: () => ({ data: { required: mocks.required } }) } },
+  },
 }));
 vi.mock('./ap-entry-actions', () => ({
   recordApInvoiceFromForm: mocks.record,
   payApInvoiceFromForm: mocks.pay,
   reverseApInvoiceFromForm: mocks.reverseInvoice,
   reverseApSettlementFromForm: mocks.reverseSettlement,
+  approveCreditSetOffFromForm: mocks.approveSetOff,
+  rejectCreditSetOffFromForm: mocks.rejectSetOff,
+  reverseCreditSetOffFromForm: mocks.reverseSetOff,
 }));
 
 import {
+  DecideCreditSetOffForms,
+  ReverseCreditSetOffForm,
   PayApInvoiceForm,
   RecordApInvoiceForm,
   ReversalNoticeArea,
@@ -24,7 +38,10 @@ import {
 const hidden = (container: HTMLElement, name: string) =>
   (container.querySelector(`input[name="${name}"]`) as HTMLInputElement).value;
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.required = false;
+});
 afterEach(cleanup);
 
 describe('DEV-103 supplier expense invoice entry form', () => {
@@ -62,6 +79,20 @@ describe('DEV-103 supplier expense invoice entry form', () => {
 });
 
 describe('DEV-103 supplier expense payment entry form', () => {
+  it('does not present approval fields to a payer who can self-approve', () => {
+    render(
+      <PayApInvoiceForm
+        branchId="branch_1"
+        initialKey="ap-payment:owner-key"
+        now="2026-11-15T10:30"
+        invoices={[]}
+        maySelfApproveSupplierPayment
+      />
+    );
+    expect(screen.queryByLabelText(/approving administrator’s email/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/administrator approval PIN or code/i)).not.toBeInTheDocument();
+  });
+
   it('offers only the invoices it is given and sends the chosen one', async () => {
     mocks.pay.mockResolvedValueOnce({ status: 'saved', message: 'Payment recorded.' });
     const { container } = render(
@@ -194,4 +225,34 @@ describe('DEV-103 reversal confirmation', () => {
     );
     expect(screen.queryByRole('form')).toBeNull();
   });
+});
+
+it('asks for a six-digit authenticator code on set-off approval, set-off reversal and invoice reversal', () => {
+  mocks.required = true;
+  render(
+    <>
+      <DecideCreditSetOffForms
+        branchId="branch"
+        setOffId="set"
+        label="Set"
+        initialApproveKey="a"
+        initialRejectKey="b"
+      />
+      <ReverseCreditSetOffForm branchId="branch" setOffId="set" label="Set" initialKey="c" />
+      <ReverseApEntryForm
+        kind="invoice"
+        branchId="branch"
+        targetId="invoice"
+        label="Invoice"
+        initialKey="d"
+      />
+    </>
+  );
+  const fields = screen.getAllByLabelText('Your manager or owner authenticator code');
+  expect(fields).toHaveLength(3);
+  for (const field of fields) {
+    expect(field).toHaveAttribute('type', 'password');
+    expect(field).toHaveAttribute('pattern', '[0-9]{6}');
+    expect(field).toHaveAttribute('maxlength', '6');
+  }
 });

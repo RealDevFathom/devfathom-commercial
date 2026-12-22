@@ -86,8 +86,8 @@ export default async function PharmacyDataExportPage() {
           <p className="text-sm text-text-muted">
             The export is prepared in the background as a ZIP of UTF-8 CSV files with a README
             explaining every column. When it is ready, download it here. The link works for 24
-            hours. Requesting and downloading both ask for your own PIN, and every visit to this
-            page, request and download is recorded in the audit log.
+            hours. Requesting and downloading both ask you to confirm your identity, and every visit
+            to this page, request and download is recorded in the audit log.
           </p>
           <OwnerDataExportConsole initial={initial} timeZone={ctx.organization?.timezone} />
         </div>

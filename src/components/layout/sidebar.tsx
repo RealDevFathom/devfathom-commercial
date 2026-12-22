@@ -71,6 +71,7 @@ import type { TenantBrand } from '@/lib/tenant-brand';
 import { isModuleGranted, moduleForPath, verticalForModuleKey } from '@/lib/module-catalog';
 import type { EntitlementView } from '@/lib/module-catalog';
 import type { Action } from '@/lib/abac/policies';
+import { pharmacyReportsMenuName } from '@/lib/pharmacy/navigation-titles';
 
 type NavGroup = 'Workspace' | 'Restaurant' | 'Pharmacy' | 'Hospitality' | 'Firm';
 
@@ -342,6 +343,7 @@ export const navigation: NavItem[] = [
       '/pharmacy/settings/data-export',
       '/pharmacy/settings/pharmacist-check',
       '/pharmacy/settings/one-pharmacist-per-shift',
+      '/pharmacy/settings/whatsapp',
     ],
   },
   {
@@ -380,14 +382,33 @@ export const navigation: NavItem[] = [
     // The customer order desk is opened from the counter.
     activePrefixes: ['/pharmacy/orders'],
   },
+  // A member granted `pharmacy:orders` alone (no counter) still reaches the customer order desk.
+  {
+    label: 'Customer orders',
+    href: '/pharmacy/orders',
+    icon: ReceiptText,
+    group: 'Pharmacy',
+    module: 'pharmacy-counter',
+    pharmacyCapabilities: ['pharmacy:orders'],
+  },
   // DEV-240: stock control belongs to inventory staff and managers; a cashier or
-  // pharmacist without either grant is not offered it.
+  // pharmacist without either grant is not offered it. The page itself also admits Pharmacy
+  // Safety (that is where safety quarantine is released and safety recalls are acknowledged),
+  // so a safety holder is offered the link too.
   {
     label: 'Inventory',
     href: '/pharmacy/inventory',
     icon: PackageSearch,
     adminOnly: true,
-    memberCapabilities: ['pharmacy:inventory', 'pharmacy:manage'],
+    memberCapabilities: ['pharmacy:inventory', 'pharmacy:manage', 'pharmacy:safety'],
+    group: 'Pharmacy',
+  },
+  {
+    label: 'Warehouse',
+    href: '/pharmacy/inventory/warehouse',
+    icon: PackageSearch,
+    adminOnly: true,
+    memberCapabilities: ['pharmacy:inventory', 'pharmacy:safety'],
     group: 'Pharmacy',
   },
   {
@@ -400,6 +421,8 @@ export const navigation: NavItem[] = [
   {
     label: 'Finance',
     href: '/pharmacy/finance',
+    memberCapabilities: ['finance:read'],
+    memberModule: 'pharmacy-finance',
     icon: DollarSign,
     adminOnly: true,
     group: 'Pharmacy',
@@ -407,7 +430,7 @@ export const navigation: NavItem[] = [
     activePrefixes: ['/pharmacy/accounts'],
   },
   {
-    label: 'Reports & Insights',
+    label: pharmacyReportsMenuName,
     href: '/pharmacy/reports',
     icon: BarChart3,
     group: 'Pharmacy',
@@ -519,6 +542,7 @@ export const navigation: NavItem[] = [
   {
     label: 'Printer settings',
     href: '/pharmacy/settings/printers',
+    activePrefixes: ['/pharmacy/settings/receipts'],
     icon: Printer,
     adminOnly: true,
     group: 'Pharmacy',
@@ -529,6 +553,7 @@ export const navigation: NavItem[] = [
     href: '/pharmacy/settings/counters',
     icon: MonitorSmartphone,
     adminOnly: true,
+    memberCapabilities: ['admin:access'],
     group: 'Pharmacy',
     module: 'pharmacy-counter',
   },
@@ -678,30 +703,30 @@ export interface NavSection {
 }
 
 /**
- * DEV-497: a pharmacy workspace's destinations, in a handful of task menus
- * instead of one numbered row that overflows. Each menu lists entries by href;
- * an entry the member cannot open is already filtered out, so a menu holds only
+ * Each workspace groups admitted destinations into task menus by href.
+ * An entry the member cannot open is already filtered out, so a menu holds only
  * pages the member can use, and a menu left with none is not shown.
  */
-type PharmacyMenu = Omit<NavSection, 'items'> & { hrefs: readonly string[] };
+type TaskMenu = Omit<NavSection, 'items'> & { hrefs: readonly string[] };
 
 /**
  * DEV-930: while the pharmacy is still onboarding, setup is the owner's own entry
  * in the bar, one click away. Once the pharmacy is active it moves back into
  * Settings, so an established pharmacy's bar does not grow (DEV-497 / DEV-44).
  */
-const PHARMACY_ONBOARDING_MENU: PharmacyMenu = {
+const PHARMACY_ONBOARDING_MENU: TaskMenu = {
   label: 'Onboarding',
   icon: ListChecks,
   hrefs: ['/pharmacy'],
 };
 
-const PHARMACY_MENUS: readonly PharmacyMenu[] = [
+const PHARMACY_MENUS: readonly TaskMenu[] = [
   {
     label: 'Sell',
     icon: Monitor,
     hrefs: [
       '/pharmacy/counter',
+      '/pharmacy/orders',
       '/pharmacy/counter/close',
       '/pharmacy/khata',
       '/pharmacy/loyalty',
@@ -719,7 +744,11 @@ const PHARMACY_MENUS: readonly PharmacyMenu[] = [
       '/pharmacy/sop',
     ],
   },
-  { label: 'Stock', icon: PackageSearch, hrefs: ['/pharmacy/inventory', '/pharmacy/medicines'] },
+  {
+    label: 'Stock',
+    icon: PackageSearch,
+    hrefs: ['/pharmacy/inventory', '/pharmacy/inventory/warehouse', '/pharmacy/medicines'],
+  },
   { label: 'Buy', icon: ShoppingCart, hrefs: ['/pharmacy/purchasing'] },
   {
     label: 'Reports',
@@ -745,6 +774,46 @@ const PHARMACY_MENUS: readonly PharmacyMenu[] = [
   },
 ];
 
+const RESTAURANT_MENUS: readonly TaskMenu[] = [
+  {
+    label: 'Sell',
+    icon: Monitor,
+    hrefs: [
+      '/dashboard',
+      '/pos',
+      '/kds',
+      '/restaurant/floor',
+      '/restaurant/orders',
+      '/restaurant/catering',
+      '/restaurant/delivery',
+      '/restaurant/promotions',
+      '/restaurant/loyalty',
+    ],
+  },
+  {
+    label: 'Stock',
+    icon: PackageSearch,
+    hrefs: [
+      '/restaurant/inventory',
+      '/restaurant/catalog',
+      '/restaurant/menus',
+      '/restaurant/menu-import',
+    ],
+  },
+  { label: 'Buy', icon: ShoppingCart, hrefs: ['/restaurant/purchasing'] },
+  {
+    label: 'Reports',
+    icon: BarChart3,
+    hrefs: [
+      '/restaurant/money',
+      '/restaurant/reports',
+      '/restaurant/insights',
+      '/restaurant/sop/reports',
+      '/restaurant/sop/oversight',
+    ],
+  },
+];
+
 /**
  * Dashboard first, then the pharmacy menus in task order, then everything else
  * the member can open under More. A section with one entry is shown as that
@@ -753,6 +822,23 @@ const PHARMACY_MENUS: readonly PharmacyMenu[] = [
 export function groupPharmacyNavigation(
   items: readonly VisibleNavItem[],
   { onboarding = false }: { onboarding?: boolean } = {}
+): NavSection[] {
+  return groupTaskNavigation(
+    items,
+    [
+      { label: 'Dashboard', icon: LayoutDashboard, hrefs: ['/dashboard'] },
+      // The first menu to claim a destination wins, so setup leaves Settings during onboarding.
+      ...(onboarding ? [PHARMACY_ONBOARDING_MENU] : []),
+      ...PHARMACY_MENUS,
+    ],
+    { label: 'More', icon: LayoutGrid }
+  );
+}
+
+function groupTaskNavigation(
+  items: readonly VisibleNavItem[],
+  menus: readonly TaskMenu[],
+  fallback: Omit<NavSection, 'items'>
 ): NavSection[] {
   const byHref = new Map(items.map((item) => [item.href, item]));
   const placed = new Set<string>();
@@ -763,18 +849,12 @@ export function groupPharmacyNavigation(
     return [item];
   };
   const sections: NavSection[] = [];
-  const dashboard = take('/dashboard');
-  if (dashboard.length)
-    sections.push({ label: 'Dashboard', icon: LayoutDashboard, items: dashboard });
-  // `take` places each entry once, so the onboarding entry leaves Settings without it.
-  for (const { hrefs, ...menu } of onboarding
-    ? [PHARMACY_ONBOARDING_MENU, ...PHARMACY_MENUS]
-    : PHARMACY_MENUS) {
+  for (const { hrefs, ...menu } of menus) {
     const menuItems = hrefs.flatMap(take);
     if (menuItems.length) sections.push({ ...menu, items: menuItems });
   }
   const rest = items.filter((item) => !placed.has(item.href));
-  if (rest.length) sections.push({ label: 'More', icon: LayoutGrid, items: rest });
+  if (rest.length) sections.push({ ...fallback, items: rest });
   return sections;
 }
 
@@ -820,6 +900,13 @@ export function visibleNavigation(
         !item.pharmacyCapabilities.some((capability) => pharmacyCapabilities.includes(capability))
       )
         return false;
+      if (
+        item.memberModule &&
+        !isAdmin &&
+        entitlements.vertical === 'PHARMACY' &&
+        !isModuleGranted(item.memberModule, entitlements.enabledModules)
+      )
+        return false;
       if (item.hrAccess) return isAdmin || isHr;
       if (item.adminOnly)
         return (
@@ -828,8 +915,6 @@ export function visibleNavigation(
             item.memberCapabilities?.some((capability) => pharmacyCapabilities.includes(capability))
           )
         );
-      if (item.memberModule && !isAdmin && entitlements.vertical === 'PHARMACY')
-        return isModuleGranted(item.memberModule, entitlements.enabledModules);
       return true;
     })
     .map((item) =>
@@ -990,8 +1075,7 @@ export function Sidebar({
   };
 
   return (
-    <aside
-      role="navigation"
+    <nav
       aria-label="Main navigation"
       data-collapsed={collapsed || undefined}
       className={cn(
@@ -1023,8 +1107,13 @@ export function Sidebar({
             <span className="font-display text-[15px] font-semibold tracking-[-0.025em] text-sidebar-accent-foreground">
               {brand?.displayName ?? 'DevFathom'}
             </span>
-            <span className="font-mono text-[9px] uppercase tracking-[0.2em] text-sidebar-foreground/55">
-              Company workspace
+            <span
+              className={cn(
+                'font-mono uppercase tracking-[0.2em] text-sidebar-foreground',
+                pharmacy ? 'text-xs' : 'text-[9px]'
+              )}
+            >
+              {pharmacy ? 'Pharmacy workspace' : 'Company workspace'}
             </span>
           </div>
         )}
@@ -1041,7 +1130,7 @@ export function Sidebar({
       </div>
 
       {/* Navigation */}
-      <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-5">
+      <div className="flex-1 space-y-6 overflow-y-auto px-3 py-5">
         {sections.map(({ key, heading, items }) => {
           if (items.length === 0) return null;
           return (
@@ -1049,8 +1138,8 @@ export function Sidebar({
               {!collapsed && heading && (
                 <p
                   className={cn(
-                    'px-2 pb-2 font-mono font-semibold uppercase text-sidebar-foreground/45',
-                    pharmacy ? 'text-[11px] tracking-[0.16em]' : 'text-[9px] tracking-[0.2em]'
+                    'px-2 pb-2 font-mono font-semibold uppercase text-sidebar-foreground',
+                    pharmacy ? 'text-xs tracking-[0.16em]' : 'text-[9px] tracking-[0.2em]'
                   )}
                 >
                   {heading}
@@ -1066,13 +1155,14 @@ export function Sidebar({
                   <Link
                     href={item.href}
                     onClick={onNavigate}
+                    aria-label={collapsed ? item.label : undefined}
                     aria-current={isActive ? 'page' : undefined}
                     className={cn(
                       'group relative flex min-h-11 items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors duration-150',
                       collapsed && 'justify-center px-0',
                       isActive
                         ? 'text-sidebar-accent-foreground'
-                        : 'text-sidebar-foreground/85 hover:bg-white/[0.06] hover:text-sidebar-accent-foreground'
+                        : 'text-sidebar-foreground hover:bg-white/[0.06] hover:text-sidebar-accent-foreground'
                     )}
                   >
                     {isActive && (
@@ -1086,23 +1176,15 @@ export function Sidebar({
                     {/* Index (numeric) or architectural icon */}
                     {numbered ? (
                       <span
-                        className={cn(
-                          'relative z-10 w-5 shrink-0 text-center font-mono text-[10px] tabular-nums transition-colors',
-                          isActive
-                            ? 'text-sidebar-primary'
-                            : 'text-sidebar-foreground/45 group-hover:text-sidebar-foreground/70'
-                        )}
+                        aria-hidden="true"
+                        className="relative z-10 w-5 shrink-0 text-center font-mono text-[10px] tabular-nums"
                       >
                         {String(num).padStart(2, '0')}
                       </span>
                     ) : (
                       <Icon
-                        className={cn(
-                          'relative z-10 h-[18px] w-[18px] shrink-0 transition-colors',
-                          isActive
-                            ? 'text-sidebar-primary'
-                            : 'text-sidebar-foreground/60 group-hover:text-sidebar-foreground'
-                        )}
+                        aria-hidden="true"
+                        className="relative z-10 h-[18px] w-[18px] shrink-0"
                       />
                     )}
                     {!collapsed && <span className="relative z-10 truncate">{item.label}</span>}
@@ -1138,14 +1220,16 @@ export function Sidebar({
             </div>
           );
         })}
-      </nav>
+      </div>
 
       {/* Collapse toggle */}
       {collapsible && (
         <button
           onClick={toggleCollapsed}
           className={cn(
-            'mx-3 mb-3 flex min-h-11 items-center rounded-xl p-2 font-mono text-[9px] uppercase tracking-[0.16em] text-sidebar-foreground/55 transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring',
+            'mx-3 mb-3 flex min-h-11 items-center rounded-xl p-2 font-mono uppercase tracking-[0.16em] text-sidebar-foreground transition-colors',
+            pharmacy ? 'text-xs' : 'text-[9px]',
+            ' hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring',
             collapsed ? 'justify-center' : 'justify-between px-3'
           )}
           aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
@@ -1165,7 +1249,7 @@ export function Sidebar({
             data-sidebar-identity="offline"
           >
             <Avatar aria-hidden="true" className="h-9 w-9 shrink-0">
-              <AvatarFallback className="bg-sidebar-primary/20 text-xs font-medium text-sidebar-primary">
+              <AvatarFallback className="bg-muted text-xs font-medium text-foreground">
                 –
               </AvatarFallback>
             </Avatar>
@@ -1176,7 +1260,12 @@ export function Sidebar({
                 <span className="truncate text-sm font-medium text-sidebar-accent-foreground">
                   Offline
                 </span>
-                <span className="truncate font-mono text-[11px] text-sidebar-foreground/50">
+                <span
+                  className={cn(
+                    'truncate font-mono text-sidebar-foreground',
+                    pharmacy ? 'text-xs' : 'text-[11px]'
+                  )}
+                >
                   Sign-in not checked
                 </span>
               </div>
@@ -1187,7 +1276,7 @@ export function Sidebar({
           <div className={cn('flex items-center gap-3', collapsed ? 'justify-center' : '')}>
             <Avatar className="h-9 w-9 shrink-0">
               <AvatarImage src={session.user.image ?? undefined} alt={session.user.name} />
-              <AvatarFallback className="bg-sidebar-primary/20 text-xs font-medium text-sidebar-primary">
+              <AvatarFallback className="bg-muted text-xs font-medium text-foreground">
                 {getInitials(session.user.name)}
               </AvatarFallback>
             </Avatar>
@@ -1196,7 +1285,12 @@ export function Sidebar({
                 <span className="truncate text-sm font-medium text-sidebar-accent-foreground">
                   {session.user.name}
                 </span>
-                <span className="truncate font-mono text-[11px] text-sidebar-foreground/50">
+                <span
+                  className={cn(
+                    'truncate font-mono text-sidebar-foreground',
+                    pharmacy ? 'text-xs' : 'text-[11px]'
+                  )}
+                >
                   {session.user.title}
                 </span>
               </div>
@@ -1204,21 +1298,30 @@ export function Sidebar({
           </div>
         ) : null}
       </div>
-    </aside>
+    </nav>
   );
 }
 
 export function TopNavigation({ pharmacyOnboarding = false }: { pharmacyOnboarding?: boolean }) {
   const { vertical } = useEntitlements();
-  return vertical === 'PHARMACY' ? (
-    <GroupedTopNavigation onboarding={pharmacyOnboarding} />
-  ) : (
-    <FlatTopNavigation />
-  );
+  const visible = useVisibleNavigation();
+  const { bestMatch, filteredNav } = visible;
+  if (vertical === 'PHARMACY') {
+    const sections = groupPharmacyNavigation(filteredNav, { onboarding: pharmacyOnboarding });
+    return <GroupedTopNavigation sections={sections} bestMatch={bestMatch} />;
+  }
+  if (vertical === 'RESTAURANT' && filteredNav.some((item) => item.group === 'Restaurant')) {
+    const sections = groupTaskNavigation(filteredNav, RESTAURANT_MENUS, {
+      label: 'Settings',
+      icon: Settings,
+    });
+    return <GroupedTopNavigation sections={sections} bestMatch={bestMatch} />;
+  }
+  return <FlatTopNavigation {...visible} />;
 }
 
 const topNavigationPill =
-  'group relative isolate flex h-9 shrink-0 items-center gap-2 rounded-full px-3.5 text-sm font-medium text-text-muted transition-colors hover:bg-muted hover:text-text-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
+  'group relative isolate flex min-h-11 shrink-0 items-center gap-2 rounded-full px-3.5 text-sm font-medium text-text-muted transition-colors hover:bg-muted hover:text-text-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
 function ActivePill() {
   return (
@@ -1231,16 +1334,20 @@ function ActivePill() {
 }
 
 /**
- * DEV-497: the pharmacy workspace's primary navigation. Destinations sit in a
+ * Pharmacy and restaurant desktop navigation. Destinations sit in a
  * handful of task menus (disclosure buttons, so links keep their own keyboard
  * and `aria-current` semantics); the bar wraps rather than scrolls, so no entry
  * is ever cut off. The menu holding the current page wears the active pill and
  * the page itself is the one link marked `aria-current`.
  */
-function GroupedTopNavigation({ onboarding }: { onboarding: boolean }) {
+function GroupedTopNavigation({
+  sections,
+  bestMatch,
+}: {
+  sections: NavSection[];
+  bestMatch: string;
+}) {
   const pathname = usePathname();
-  const { bestMatch, filteredNav } = useVisibleNavigation();
-  const sections = groupPharmacyNavigation(filteredNav, { onboarding });
   const navRef = useRef<HTMLElement>(null);
   const baseId = useId();
   // Remembered with the route it was opened on, so navigating closes it.
@@ -1285,6 +1392,7 @@ function GroupedTopNavigation({ onboarding }: { onboarding: boolean }) {
               <Link
                 key={item.href}
                 href={item.href}
+                scroll={false}
                 aria-current={active ? 'page' : undefined}
                 className={cn(
                   topNavigationPill,
@@ -1335,7 +1443,7 @@ function GroupedTopNavigation({ onboarding }: { onboarding: boolean }) {
                 id={panelId(section.label)}
                 aria-labelledby={triggerId(section.label)}
                 className={cn(
-                  'absolute top-full z-50 mt-2 min-w-60 space-y-0.5 rounded-2xl border border-border-subtle bg-popover p-1.5 text-popover-foreground shadow-md',
+                  'absolute top-full z-50 mt-2 max-h-[60dvh] min-w-60 space-y-0.5 overflow-y-auto rounded-2xl border border-border-subtle bg-popover p-1.5 text-popover-foreground shadow-md',
                   // The shell clips overflow, so a menu in the bar's trailing half
                   // opens toward the shell rather than past its edge.
                   index < sections.length / 2 ? 'start-0' : 'end-0',
@@ -1349,6 +1457,7 @@ function GroupedTopNavigation({ onboarding }: { onboarding: boolean }) {
                     <li key={item.href}>
                       <Link
                         href={item.href}
+                        scroll={false}
                         aria-current={current ? 'page' : undefined}
                         onClick={() => setOpened(null)}
                         className={cn(
@@ -1376,9 +1485,12 @@ function GroupedTopNavigation({ onboarding }: { onboarding: boolean }) {
   );
 }
 
-function FlatTopNavigation() {
+function FlatTopNavigation({
+  bestMatch,
+  filteredNav,
+  indexByHref,
+}: ReturnType<typeof useVisibleNavigation>) {
   const { icons } = usePreferences();
-  const { bestMatch, filteredNav, indexByHref } = useVisibleNavigation();
   const numbered = icons !== 'architectural';
 
   return (

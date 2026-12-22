@@ -27,7 +27,7 @@ import { useBrowserOnline } from './use-browser-online';
  * carries the workspace identity, search, Ask Fathom, theme, notifications and the
  * account menu that bar offered, and opens the shell's navigation drawer for every
  * destination its module row offered. Below 768px the counter's name and its
- * connection and device label take the place of the workspace name.
+ * connection and branch take the place of the workspace name.
  */
 export function CounterTopBar({ statusLine }: { statusLine?: ReactNode }) {
   const chrome = useShellChrome();
@@ -39,6 +39,7 @@ export function CounterTopBar({ statusLine }: { statusLine?: ReactNode }) {
       {chrome ? (
         <>
           <button
+            id="counter-mobile-menu-button"
             type="button"
             onClick={chrome.openNavigation}
             className="studio-icon-button border-transparent md:hidden"
@@ -61,7 +62,7 @@ export function CounterTopBar({ statusLine }: { statusLine?: ReactNode }) {
       <div aria-hidden="true" className="min-w-0 flex-1 leading-tight md:hidden">
         <p className="text-[17px] font-semibold text-text-strong">Counter</p>
         {statusLine ? (
-          <p className="truncate text-xs text-text-muted" data-counter-status-line="">
+          <p className="text-xs wrap-anywhere text-text-muted" data-counter-status-line="">
             {statusLine}
           </p>
         ) : null}
@@ -122,10 +123,11 @@ export function CounterActionBar({
   return (
     <div
       data-counter-action-bar=""
-      className="relative flex min-h-14 flex-wrap items-center gap-x-2 gap-y-1 md:flex-nowrap border-b border-border-subtle bg-surface-card px-4 py-1.5 lg:px-6"
+      className="relative flex min-h-14 items-center gap-2 border-b border-border-subtle bg-surface-card px-4 py-1.5 lg:px-6"
     >
       {chrome ? (
         <Button
+          id="counter-menu-button"
           type="button"
           variant="ghost"
           className="hidden h-11 gap-2 px-3 md:inline-flex"

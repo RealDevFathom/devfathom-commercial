@@ -15,7 +15,7 @@ export default function ErrorPage({ reset }: { reset: () => void }) {
           No data was changed. Retry the request or contact your workspace administrator if it
           continues.
         </p>
-        <Button className="mt-4" onClick={reset} variant="secondary">
+        <Button className="mt-4" onClick={reset} size="touch" variant="secondary">
           Try again
         </Button>
       </SectionCard>

@@ -1,16 +1,33 @@
 'use client';
 
-import { OwnPinLink } from '@/components/pharmacy/pin-aware-message';
-import { PHARMACY_COPY as copy } from '@/lib/pharmacy/plain-language';
-import { forwardRef, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { PinAwareMessage } from '@/components/pharmacy/pin-aware-message';
+import { COUNTER_COPY as copy } from '@/lib/pharmacy/counter-copy';
+import {
+  forwardRef,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react';
 import { Check, TriangleAlert } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import {
+  ApprovalFallback,
+  ApprovalNames,
+  useApprovalEntry,
+  UnavailableCounterApprover,
+  type ApprovalEntry,
+  type ApprovalMatches,
+} from './counter-approval-entry';
 import { useCounterApprovalCopy } from './counter-approval-copy';
 import { Textarea } from '@/components/ui/textarea';
 import { CounterChangeDue } from './counter-change-due';
+import { SelectField } from '@/components/ui/select-field';
 import { KhataLimitMeter } from './counter-khata-limit';
 import { CounterTenderDiscard, type CounterTenderDiscardInput } from './counter-tender-discard';
 import { StatusPill } from '@/components/ui/status-pill';
@@ -25,6 +42,8 @@ import {
   MANUAL_CARD_APPROVAL_CODE,
   MANUAL_CARD_REFERENCE,
   manualCardCaptureSchema,
+  optionalCardCaptureSchema,
+  optionalTransferCaptureSchema,
   manualTenderCaptureSchema,
   type ManualPaymentSettings,
 } from '@/lib/pharmacy/manual-payments';
@@ -70,8 +89,11 @@ const TENDER_TYPES = [
 export type CounterTenderType = (typeof TENDER_TYPES)[number]['value'];
 
 export type CounterTenderResult = {
+  approvalMatches?: ApprovalMatches;
   status: 'accepted' | 'rejected' | 'unknown';
   message: string;
+  /** The console announces this pre-payment refusal through the live bill balance. */
+  billChanged?: true;
   /** Change from the accepted saved tender, independent of the current bill balance. */
   changeMinor?: number;
 };
@@ -80,11 +102,15 @@ export type CounterTenderBillState =
   'idle' | 'loading' | 'error' | 'stale' | 'unavailable' | 'ready' | 'settled';
 
 export type KhataAccount = {
+  maskedPhone?: string;
+  linkedPayer?: boolean;
   id: string;
   displayName: string;
   creditLimitMinor: number;
   balanceMinor: number;
 };
+/** Only the identities and masked phone numbers returned by counterPatients. */
+export type KhataCustomer = { patientId: string; displayName: string; phone: string | null };
 export type KhataSignupInput =
   | { patientId: string; displayName: string; consentGranted: true }
   | { displayName: string; phone: string; consentGranted: true };
@@ -95,6 +121,7 @@ export type CounterTenderPanelProps = {
   tenders?: readonly CounterCartTender[];
   /** Receipt total retained after the parent has verified this bill's settlement. */
   confirmedChangeMinor?: number;
+  requirePaymentDetails?: boolean;
   manualSettings?: ManualPaymentSettings;
   /**
    * This counter's cash drawer: `false` once the server reports none open,
@@ -105,7 +132,10 @@ export type CounterTenderPanelProps = {
   manualSettingsLoading?: boolean;
   manualSettingsError?: boolean;
   onReloadManualSettings?: () => void;
-  loadKhataAccounts?: () => Promise<KhataAccount[]>;
+  loadKhataAccounts?: (query?: string) => Promise<KhataAccount[]>;
+  khataCustomerId?: string | null;
+  searchKhataCustomers?: (query: string) => Promise<KhataCustomer[]>;
+  linkKhataCustomer?: (customer: KhataCustomer) => Promise<string>;
   reauthenticateOwner?: (password: string, totp: string) => Promise<void>;
   /** DEV-290: managers or owners who may approve an over-limit Khata charge with their PIN. */
   loadKhataApprovers?: () => Promise<KhataApprover[]>;
@@ -128,7 +158,9 @@ export type CounterTenderPanelProps = {
   /** The payment request is held until the connection returns; it has not been sent. */
   queued?: boolean;
   disabled?: boolean;
+  allowKhataSignupDuringCheck?: boolean;
   error?: string | null;
+  balanceAnnouncement?: string;
   initialDraft?: TenderDraft & {
     type: CounterTenderType;
     payerName?: string;
@@ -152,7 +184,7 @@ export type CounterTenderPanelProps = {
       familyAccountId?: string;
       ownerOverride?: boolean;
       overrideReason?: string;
-      overLimitApproval?: { staffProfileId: string; pin: string };
+      overLimitApproval?: ApprovalEntry;
       /** DEV-863: the customer's own prepaid PIN, for this request only. */
       prepaidPin?: string;
       providerRef?: string;
@@ -195,11 +227,13 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
       confirmedChangeMinor,
       state,
       blocked,
-      blockedReason = 'Resolve the safety block shown on the bill before taking payment.',
+      blockedReason = 'Resolve the safety block in the prescription panel before taking payment.',
       pending = false,
       queued = false,
       disabled = false,
+      allowKhataSignupDuringCheck = false,
       error,
+      balanceAnnouncement,
       onRetry,
       onTender,
       initialDraft,
@@ -209,12 +243,16 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
       onDiscardAttempt,
       loadDiscardApprovers,
       loadKhataAccounts,
+      khataCustomerId,
+      searchKhataCustomers,
+      linkKhataCustomer,
       reauthenticateOwner,
       loadKhataApprovers,
       printKhataStatement,
       signUpKhata,
       khataSignupPatient,
       cashMemo = false,
+      requirePaymentDetails = false,
       manualSettings,
       manualSettingsLoading = false,
       manualSettingsError = false,
@@ -226,7 +264,18 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
   ) {
     const approvalCopy = useCounterApprovalCopy();
     const [accounts, setAccounts] = useState<KhataAccount[]>([]);
+    const [accountSearch, setAccountSearch] = useState('');
     const [accountId, setAccountId] = useState('');
+    const [customers, setCustomers] = useState<KhataCustomer[]>([]);
+    const [customerChoice, setCustomerChoice] = useState('');
+    const [linkedCustomer, setLinkedCustomer] = useState<{
+      id: string;
+      payer: KhataCustomer;
+    } | null>(null);
+    const [needsConsent, setNeedsConsent] = useState(false);
+    const accountField = useRef<HTMLSelectElement>(null);
+    const [linkPending, setLinkPending] = useState(false);
+    const [linkError, setLinkError] = useState('');
     const [khataLoading, setKhataLoading] = useState(false);
     const [khataError, setKhataError] = useState('');
     const [ownerOverride, setOwnerOverride] = useState(false);
@@ -236,10 +285,16 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
     const [approvalMethod, setApprovalMethod] = useState<'PIN' | 'PASSWORD'>('PIN');
     const [approvers, setApprovers] = useState<KhataApprover[] | null>(null);
     const [approversError, setApproversError] = useState(false);
-    const [approverId, setApproverId] = useState('');
-    const [approverPin, setApproverPin] = useState('');
+    const form = useApprovalEntry();
+    const {
+      profile: approverId,
+      setProfile: setApproverId,
+      pin: approverPin,
+      setPin: setApproverPin,
+    } = form;
     const [totp, setTotp] = useState('');
     const [statementPending, setStatementPending] = useState(false);
+    const [statementFailedFor, setStatementFailedFor] = useState<string | null>(null);
     const [khataReload, setKhataReload] = useState(0);
     const [signupName, setSignupName] = useState('');
     const [signupPhone, setSignupPhone] = useState('');
@@ -281,10 +336,25 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
     const focusCaptureRef = useRef<'payer' | 'reference' | null>(null);
     const takingPayment = pending || submitting;
     const displayedOutcome = recoveryOutcome ?? outcome;
+    const balanceInStatus = state === 'ready' && !checkingOutcome && !displayedOutcome;
+    const outcomeMessage =
+      displayedOutcome?.status === 'rejected' ? (
+        <PinAwareMessage message={displayedOutcome.message} prefix="Payment was not accepted. " />
+      ) : (
+        displayedOutcome?.message
+      );
     const unknown = displayedOutcome?.status === 'unknown';
     const balanceKnown =
       balanceMinor !== null && Number.isSafeInteger(balanceMinor) && balanceMinor >= 0;
     const editable = state === 'ready' && balanceKnown && !disabled && !takingPayment && !unknown;
+
+    // Opening an account never commits money. The payment path still requires editable.
+    const khataEditable =
+      editable ||
+      (allowKhataSignupDuringCheck &&
+        !takingPayment &&
+        !unknown &&
+        (state === 'loading' || state === 'stale' || state === 'error'));
 
     const prepaidWallet = type === 'WALLET' && prepaidBalanceMinor > 0;
     // DEV-863: an untouched prepaid amount is what the balance can cover; never more than it holds.
@@ -316,6 +386,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
       cashReceived ?? (type === 'CASH' && editable && amountValid ? formatMinor(amountMinor!) : '');
     const typedCash = amountInputToMinor(cashText);
     const cashReceivedMinor = typedCash.status === 'OK' ? typedCash.minor : null;
+    // An untouched prefill means exact cash. Clearing it requires a new figure or Exact.
     const cashMissing =
       editable && amountValid && cashReceived !== null && typedCash.status === 'EMPTY';
     const cashInvalid = type === 'CASH' && (cashMissing || typedCash.status === 'INVALID');
@@ -351,12 +422,28 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
     const manual = isManualTender(type);
     const bankTransfer = type === 'BANK_TRANSFER';
     const transferCapture = bankTransfer
-      ? bankTransferCaptureSchema.safeParse({ providerRef })
+      ? (requirePaymentDetails
+          ? bankTransferCaptureSchema
+          : optionalTransferCaptureSchema
+        ).safeParse({ ...(providerRef !== '' ? { providerRef } : {}) })
       : null;
     const manualCard = type === 'CARD';
     const cardCapture = manualCard
-      ? manualCardCaptureSchema.safeParse({ providerRef, approvalCode })
+      ? (requirePaymentDetails ? manualCardCaptureSchema : optionalCardCaptureSchema).safeParse({
+          ...(providerRef !== '' ? { providerRef } : {}),
+          ...(approvalCode !== '' ? { approvalCode } : {}),
+        })
       : null;
+    const partialSlip =
+      !requirePaymentDetails &&
+      cardCapture?.success === false &&
+      Boolean(providerRef.trim()) !== Boolean(approvalCode.trim());
+    const slipError = partialSlip
+      ? providerRef.trim()
+        ? 'Enter the approval code or clear the card reference.'
+        : 'Enter the card reference or clear the approval code.'
+      : null;
+    const cardHelp = partialSlip ? 'manual-card-error manual-card-help' : 'manual-card-help';
     const merchant = manual ? manualSettings?.[type] : undefined;
     useEffect(() => {
       if (editable && merchant && !merchant.allowReferenceSkip) setReferenceSkipped(false);
@@ -375,34 +462,121 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
         })
       : null;
     const account = accounts.find((row) => row.id === accountId);
+    const customer = customers.find((row) => row.patientId === customerChoice);
+    const term = accountSearch.trim();
+    // Patient search uses a phone suffix. Keep all subscriber digits whether the
+    // cashier entered 03…, 923…, +923… or 00923… and keep the original for signup.
+    const customerTerm = /^[+\d\s()-]+$/.test(term)
+      ? term.replace(/\D/g, '').replace(/^(?:0|(?:00)?92)(?=\d{10}$)/, '')
+      : term;
+    const walkIn = Boolean(searchKhataCustomers);
+    const needsMoreText = walkIn && term && customerTerm.length < 2 && !accounts.length;
+    const lockWalkIn = walkIn && !linkKhataCustomer;
     const overLimit = Boolean(
       account &&
       amountMinor !== null &&
       account.balanceMinor + amountMinor > account.creditLimitMinor
     );
+    // Approval and consent belong to one payer, including when a search is broadened.
+    function clearPayerChoice() {
+      setStatementFailedFor(null);
+      setCustomers([]);
+      setCustomerChoice('');
+      setAccountId('');
+      setSignupConsent(false);
+      setNeedsConsent(false);
+      setOwnerOverride(false);
+      setOverrideReason('');
+      setApprovalMethod('PIN');
+      setPassword('');
+      setTotp('');
+      form.reset();
+    }
+    function clearPayerSearch() {
+      clearPayerChoice();
+      setAccountSearch('');
+      setSignupName('');
+      setSignupPhone('');
+    }
+    function startPayerSearch(query: string) {
+      clearPayerChoice();
+      setKhataLoading(Boolean(loadKhataAccounts));
+      setAccountSearch(query);
+      setAccounts([]);
+      setLinkError('');
+      setSignupError('');
+    }
+    const resetPayerDraft = useEffectEvent(clearPayerSearch);
+    useEffect(() => {
+      resetPayerDraft();
+    }, [khataCustomerId, walkIn]);
+    useEffect(() => {
+      if (linkedCustomer && document.activeElement === document.body) accountField.current?.focus();
+    }, [linkedCustomer]);
     useEffect(() => {
       if (!isKhata || !loadKhataAccounts) return;
       let live = true;
       setKhataLoading(true);
       setKhataError('');
       setAccounts([]);
-      void loadKhataAccounts()
-        .then((rows) => {
+      setCustomers([]);
+      setCustomerChoice('');
+      setNeedsConsent(false);
+      const load = async () => {
+        let searchingCustomers = false;
+        try {
+          const rows = await loadKhataAccounts(term || undefined);
           if (!live) return;
           setAccounts(rows);
-          setAccountId(rows.length === 1 ? rows[0]!.id : '');
-        })
-        .catch(() => {
-          if (live)
-            setKhataError('Khata accounts could not be loaded. Refresh the bill and retry.');
-        })
-        .finally(() => {
+          setAccountId((selected) => {
+            // A new search or customer already cleared the choice. Only keep a
+            // split payment's account if this lookup still authorizes it.
+            if (selected) return rows.some((row) => row.id === selected) ? selected : '';
+            if (term) return '';
+            return (
+              rows.find((row) => row.linkedPayer)?.id ?? (rows.length === 1 ? rows[0]!.id : '')
+            );
+          });
+          // An empty account page for a walk-in says nothing about the customer's identity.
+          // Check Khata read access first, then use the counter's masked patient search.
+          if (!rows.length && searchKhataCustomers && customerTerm.length >= 2) {
+            searchingCustomers = true;
+            const matches = await searchKhataCustomers(customerTerm);
+            if (live) setCustomers(matches);
+          }
+        } catch (error) {
+          if (!live) return;
+          const data = (error as { data?: { code?: string; httpStatus?: number } } | null)?.data;
+          const denied = data?.code === 'FORBIDDEN' || data?.httpStatus === 403;
+          setKhataError(
+            searchingCustomers
+              ? denied
+                ? "You don't have access to customer search. Ask a manager or owner to check your access."
+                : 'Customer search failed. Refresh the bill and retry.'
+              : denied
+                ? "You don't have access to Khata accounts. Ask a manager or owner to check your access."
+                : 'Khata accounts could not be loaded. Refresh the bill and retry.'
+          );
+        } finally {
           if (live) setKhataLoading(false);
-        });
+        }
+      };
+      const timer = accountSearch ? window.setTimeout(load, 150) : undefined;
+      if (!timer) void load();
       return () => {
         live = false;
+        window.clearTimeout(timer);
       };
-    }, [isKhata, loadKhataAccounts, khataReload]);
+    }, [
+      isKhata,
+      loadKhataAccounts,
+      khataReload,
+      accountSearch,
+      term,
+      searchKhataCustomers,
+      khataCustomerId,
+      customerTerm,
+    ]);
     const wantsApprovers = isKhata && ownerOverride && Boolean(loadKhataApprovers);
     useEffect(() => {
       if (!wantsApprovers) return;
@@ -421,8 +595,67 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
       return () => {
         current = false;
       };
-    }, [wantsApprovers, loadKhataApprovers]);
-    const signupPatient = khataSignupPatient ?? null;
+    }, [wantsApprovers, loadKhataApprovers, setApproverId]);
+    function handleLinkConflict(error: unknown) {
+      if (!(error instanceof Error) || error.message !== 'SALE_ALREADY_LINKED') return false;
+      clearPayerSearch();
+      setLinkError('This bill already has a linked customer. Check the bill before continuing.');
+      setKhataReload((value) => value + 1);
+      return true;
+    }
+    async function linkSelectedCustomer() {
+      if (!customer || !linkKhataCustomer || !editable || linkPending) return;
+      setLinkPending(true);
+      setLinkError('');
+      try {
+        const id = await linkKhataCustomer(customer);
+        setLinkedCustomer({ id, payer: customer });
+        clearPayerSearch();
+      } catch (error) {
+        if (handleLinkConflict(error)) return;
+        if (error instanceof Error && error.message === 'LOYALTY_CONSENT_REQUIRED') {
+          setNeedsConsent(true);
+          setSignupConsent(false);
+          return;
+        }
+        setLinkError(
+          error instanceof Error ? error.message : 'Check the bill and retry linking the customer.'
+        );
+      } finally {
+        setLinkPending(false);
+      }
+    }
+    const consentCustomer = needsConsent ? customer : undefined;
+    // Offer a broader search only on a completed miss for a full Pakistani mobile.
+    const retryByLastFour =
+      loadKhataAccounts &&
+      editable &&
+      !blocked &&
+      !queued &&
+      !checkingOutcome &&
+      !linkPending &&
+      !signupPending &&
+      !customers.length &&
+      /^(?:0|(?:00|\+)?92)?3\d{9}$/.test(term.replace(/[\s()-]/g, '')) ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="touch"
+          className="my-2 flex h-auto min-h-11 whitespace-normal"
+          onClick={() => {
+            // Keep the full signup phone until the cashier edits the search again.
+            startPayerSearch(customerTerm.slice(-4));
+            accountField.current?.focus();
+          }}
+        >
+          Search by last 4 digits
+        </Button>
+      ) : null;
+    const linkedPayer =
+      linkedCustomer && linkedCustomer.id === khataCustomerId
+        ? linkedCustomer.payer
+        : khataSignupPatient;
+    const signupPatient = consentCustomer ?? (term ? null : (linkedPayer ?? null));
     const signupPatientId = signupPatient?.patientId ?? null;
     // Consent belongs to one person: a different payer must tick it again.
     useEffect(() => {
@@ -430,7 +663,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
       setSignupError('');
     }, [signupPatientId]);
     const signupReady =
-      editable &&
+      khataEditable &&
       !signupPending &&
       signupConsent &&
       (signupPatient !== null ||
@@ -450,11 +683,10 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
               }
             : { displayName: signupName.trim(), phone: signupPhone.trim(), consentGranted: true }
         );
-        setSignupName('');
-        setSignupPhone('');
-        setSignupConsent(false);
+        clearPayerSearch();
         setKhataReload((value) => value + 1);
       } catch (error) {
+        if (handleLinkConflict(error)) return;
         setSignupError(
           error instanceof Error && error.message
             ? error.message
@@ -488,7 +720,9 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
             (ownerOverride &&
               Boolean(overrideReason.trim()) &&
               (approvalMethod === 'PIN'
-                ? Boolean(approverId) && APPROVER_PIN.test(approverPin)
+                ? Boolean(
+                    form.entry && (form.codeOnly || approvers?.some((row) => row.id === approverId))
+                  )
                 : Boolean(password) && Boolean(reauthenticateOwner))))));
 
     // DEV-41: a disabled Take payment button always says why, in cashier words.
@@ -513,7 +747,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                       : disabled
                         ? 'Wait for the current counter action to finish before taking payment.'
                         : blocked
-                          ? null // The payment lock already describes the reason to the submit button.
+                          ? null // The payment lock already describes the remedy to the button.
                           : type === 'CASH' && cashDrawerClosed
                             ? null // The Cash button already shows and describes the drawer reason.
                             : prepaidShort
@@ -523,7 +757,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                                 : type === 'WALLET' && !APPROVER_PIN.test(prepaidPin)
                                   ? 'Ask the customer to enter their prepaid PIN.'
                                   : cashInvalid || cashShort
-                                    ? null // The cash field and submit button share the inline error.
+                                    ? null // The cash field and payment button share the inline error.
                                     : manual && manualSettingsLoading
                                       ? 'Loading merchant details…'
                                       : manual && (manualSettingsError || !merchant)
@@ -531,19 +765,51 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                                         : manual &&
                                             (!capture?.success ||
                                               (referenceSkipped && !merchant?.allowReferenceSkip))
-                                          ? 'Enter the payer’s name and 4–6 transaction ID digits, or use the allowed reference skip.'
+                                          ? 'Enter the payer’s name and 4–6 digits of the transaction number, or skip the reference if the shop allows it.'
                                           : bankTransfer && !transferCapture?.success
                                             ? providerRef.trim() !== '' &&
                                               looksLikeCardNumber(providerRef)
                                               ? 'This looks like a card number. Enter the bank’s transfer reference instead.'
                                               : 'Enter the bank transfer reference before taking payment.'
                                             : manualCard && !cardCapture?.success
-                                              ? 'Enter the card reference and approval code from the terminal slip.'
+                                              ? partialSlip
+                                                ? null
+                                                : 'Enter the card reference and approval code from the terminal slip.'
                                               : khataLoading
                                                 ? 'Loading Khata accounts…'
                                                 : isKhata && !account
-                                                  ? 'Choose a family Khata account before taking payment.'
+                                                  ? khataError
+                                                    ? null
+                                                    : 'Choose a family Khata account before taking payment.'
                                                   : 'A manager or owner must approve the credit limit increase first.';
+
+    const lockReason = editable
+      ? null
+      : takingPayment
+        ? 'Locked while payment is being recorded.'
+        : unknown
+          ? 'Locked until the payment outcome is confirmed.'
+          : state === 'loading' || (state === 'stale' && !error)
+            ? 'Locked while the bill balance is being checked.'
+            : state === 'stale' || state === 'error'
+              ? 'Locked until the bill balance is verified.'
+              : state === 'settled'
+                ? 'This bill has been paid.'
+                : state === 'idle'
+                  ? 'Add an item to start a bill.'
+                  : state === 'unavailable'
+                    ? 'This bill is unavailable for payment.'
+                    : 'Locked while the counter finishes its current action.';
+
+    function refreshAcceptedKhata() {
+      if (!isKhata) return;
+      form.reset();
+      setOverrideReason('');
+      if (!loadKhataAccounts) return;
+      // Refresh through the current search so later lookups supersede this one.
+      setKhataLoading(true);
+      setKhataReload((value) => value + 1);
+    }
 
     async function submitTender() {
       if (!submittable || amountMinor === null || submissionRef.current) return;
@@ -552,9 +818,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
       setOutcome(null);
       try {
         const pinApproval =
-          isKhata && overLimit && approvalMethod === 'PIN'
-            ? { staffProfileId: approverId, pin: approverPin }
-            : undefined;
+          isKhata && overLimit && approvalMethod === 'PIN' ? form.entry : undefined;
         // The PIN is single-use evidence for this attempt: clear it whatever the outcome.
         setApproverPin('');
         const customerPin = type === 'WALLET' ? prepaidPin : undefined;
@@ -606,24 +870,17 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
           },
           { amount, cashReceived: type === 'CASH' ? (cashReceived ?? '') : '' }
         );
-        setOutcome(result);
+        if (result.approvalMatches) form.reset(result.approvalMatches);
+        setOutcome(result.status === 'rejected' && result.billChanged ? null : result);
         if (result.status === 'accepted') {
+          refreshAcceptedKhata();
           if (changeMinor !== null && changeMinor > 0) setRecordedChangeMinor(changeMinor);
           setAmount('');
           setCashReceived(null);
           setProviderRef('');
           setPayerName('');
           setReferenceSkipped(false);
-          setOverrideReason('');
           setApprovalCode('');
-          if (isKhata && loadKhataAccounts) {
-            try {
-              setAccounts(await loadKhataAccounts());
-            } catch {
-              setAccounts([]);
-              setKhataError('Payment recorded. Refresh the bill to reload the Khata ledger.');
-            }
-          }
         }
       } catch {
         setOutcome({
@@ -644,6 +901,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
         const result = await onCheckOutcome();
         setOutcome(result);
         if (result.status === 'accepted') {
+          refreshAcceptedKhata();
           if (result.changeMinor !== undefined && result.changeMinor > 0)
             setRecordedChangeMinor(result.changeMinor);
           setAmount('');
@@ -663,6 +921,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
 
     const renderTenderButton = (entry: (typeof TENDER_TYPES)[number]) => {
       const active = entry.value === type;
+      const methodLocked = entry.value === 'KHATA' ? !khataEditable : !editable;
       const drawerNote = entry.value === 'CASH' && cashDrawerClosed;
       return (
         <div key={entry.value} className="min-w-0 space-y-1">
@@ -675,10 +934,15 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
               data-counter-pay-method={entry.value}
               className={`h-auto min-h-14 w-full items-start justify-start gap-2.5 rounded-sm px-3 pt-2.5 pb-6 text-start text-sm font-semibold shadow-none hover:translate-y-0 active:translate-y-0 max-sm:pb-2.5 max-sm:items-center ${active ? 'border-text-strong bg-surface-sunken ring-1 ring-text-strong ring-inset' : 'border-border-default bg-surface-card hover:border-border-strong'}`}
               aria-pressed={active}
-              aria-describedby={drawerNote ? 'tender-cash-drawer' : undefined}
-              disabled={!editable}
+              aria-describedby={
+                [methodLocked ? 'tender-method-lock' : '', drawerNote ? 'tender-cash-drawer' : '']
+                  .filter(Boolean)
+                  .join(' ') || undefined
+              }
+              disabled={methodLocked}
               onClick={() => {
                 if (active) return;
+                if (isKhata) clearPayerChoice();
                 // DEV-499: a wallet payer is usually the bill's patient. Offer that
                 // name and send focus to the first empty field, so a wallet payment
                 // is the provider button, then the transaction ID and Enter.
@@ -703,8 +967,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
               {entry.label}
             </Button>
             {drawerNote ? null : (
-              // Supplementary and visual only: the method's name and its one warning (a closed
-              // drawer) are what assistive technology announces.
+              // The card note is visual only. The button describes any lock or drawer warning.
               <span
                 aria-hidden="true"
                 data-counter-pay-note=""
@@ -736,6 +999,11 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
       )
         return;
       const target = event.target;
+      if (
+        event.defaultPrevented ||
+        (target instanceof HTMLElement && target.getAttribute('role') === 'combobox')
+      )
+        return;
       const textField =
         target instanceof HTMLInputElement &&
         !['checkbox', 'radio', 'button', 'submit', 'reset', 'file'].includes(target.type);
@@ -768,11 +1036,22 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
             >
               Payment method
             </p>
+
             <div
               role="group"
               aria-labelledby="tender-type-label"
               className="grid grid-cols-2 items-start gap-2 sm:grid-cols-4 lg:grid-cols-1"
             >
+              {lockReason ? (
+                <p className="col-span-full text-sm text-text-muted">
+                  <span id="tender-method-lock">{lockReason}</span>
+                  {khataEditable
+                    ? signUpKhata
+                      ? ' You can still select Khata to open an account.'
+                      : ' You can still select Khata.'
+                    : null}
+                </p>
+              ) : null}
               {offered.filter((entry) => entry.offer !== 'configured').map(renderTenderButton)}
               {walletOptions.length ? (
                 <div
@@ -848,7 +1127,8 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                   : 'Taking payment… Keep this bill open.'
                 : checkingOutcome
                   ? 'Checking payment outcome… No payment is being sent.'
-                  : (displayedOutcome?.message ??
+                  : (outcomeMessage ??
+                    (balanceInStatus ? balanceAnnouncement : undefined) ??
                     (state === 'idle'
                       ? 'Open a bill before taking payment.'
                       : state === 'loading'
@@ -880,6 +1160,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                 onDiscard={async (input) => {
                   const result = await onDiscardAttempt(input);
                   if (result.status !== 'unknown') {
+                    if (result.status === 'accepted') refreshAcceptedKhata();
                     setOutcome(result);
                     setAmount('');
                     setCashReceived(null);
@@ -890,7 +1171,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
               />
             ) : null}
           </section>
-          {!takingPayment && ['error', 'stale', 'unavailable'].includes(state) ? (
+          {!takingPayment && (state === 'error' || (state === 'stale' && Boolean(error))) ? (
             <Button
               type="button"
               variant="outline"
@@ -901,6 +1182,11 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
             </Button>
           ) : null}
 
+          {balanceAnnouncement && !takingPayment && !balanceInStatus && (
+            <p role="status" className="text-sm font-medium text-text-strong">
+              {balanceAnnouncement}
+            </p>
+          )}
           {blocked ? (
             <div
               id="tender-blocked"
@@ -918,6 +1204,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                 Prepaid balance: PKR {formatMinor(prepaidBalanceMinor)}. Pay the rest with another
                 tender.
               </p>
+
               <Label htmlFor="tender-prepaid-pin">Customer’s prepaid PIN</Label>
               <Input
                 id="tender-prepaid-pin"
@@ -940,7 +1227,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
               inputMode="decimal"
               autoComplete="off"
               placeholder={
-                balanceKnown
+                editable && balanceKnown
                   ? formatMinor(
                       prepaidWallet ? Math.min(balanceMinor, prepaidBalanceMinor) : balanceMinor
                     )
@@ -995,7 +1282,14 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
 
           {bankTransfer ? (
             <div className="space-y-3 rounded-md border border-border-default bg-surface-sunken p-4">
-              <Label htmlFor="bank-transfer-reference">Transfer reference</Label>
+              <div className="flex flex-wrap items-baseline gap-1">
+                <Label htmlFor="bank-transfer-reference">Transfer reference</Label>
+                {!requirePaymentDetails && (
+                  <span id="bank-transfer-reference-optional" className="text-sm text-text-muted">
+                    (optional)
+                  </span>
+                )}
+              </div>
               <Input
                 id="bank-transfer-reference"
                 ref={providerRefInput}
@@ -1003,15 +1297,20 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                 autoComplete="off"
                 value={providerRef}
                 maxLength={BANK_TRANSFER_REFERENCE_MAX_LENGTH}
-                required
+                required={requirePaymentDetails}
                 disabled={!editable}
                 aria-invalid={providerRef !== '' && !transferCapture?.success}
-                aria-describedby="bank-transfer-help"
+                aria-describedby={
+                  requirePaymentDetails
+                    ? 'bank-transfer-help'
+                    : 'bank-transfer-help bank-transfer-reference-optional'
+                }
                 onChange={(event) => setProviderRef(event.target.value)}
               />
               <p id="bank-transfer-help" className="text-sm text-text-muted">
                 Enter the reference shown by the bank after confirming the transfer was received.
-                You are recorded as the person who confirmed this payment.
+                You are recorded as the person who confirmed this payment. You can add a photo to
+                the receipt before day close.
               </p>
             </div>
           ) : null}
@@ -1023,22 +1322,44 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                 slip; you are recorded as the person who confirmed this payment. Take JazzCash,
                 Easypaisa or Raast under Wallet, not Card.
               </p>
-              <Label htmlFor="manual-card-reference">
-                Card last 4 digits or terminal reference
-              </Label>
+
+              <div className="flex flex-wrap items-baseline gap-1">
+                <Label htmlFor="manual-card-reference">
+                  Card last 4 digits or terminal reference
+                </Label>
+                {!requirePaymentDetails && (
+                  <span id="manual-card-reference-optional" className="text-sm text-text-muted">
+                    (optional)
+                  </span>
+                )}
+              </div>
               <Input
+                required={requirePaymentDetails}
                 id="manual-card-reference"
                 className="min-h-11 font-mono"
                 autoComplete="off"
                 value={providerRef}
                 maxLength={24}
                 disabled={!editable}
-                aria-invalid={providerRef !== '' && !MANUAL_CARD_REFERENCE.test(providerRef.trim())}
-                aria-describedby="manual-card-help"
+                aria-invalid={
+                  (partialSlip || providerRef !== '') &&
+                  !MANUAL_CARD_REFERENCE.test(providerRef.trim())
+                }
+                aria-describedby={
+                  requirePaymentDetails ? cardHelp : `${cardHelp} manual-card-reference-optional`
+                }
                 onChange={(event) => setProviderRef(event.target.value)}
               />
-              <Label htmlFor="manual-card-approval">Approval code</Label>
+              <div className="flex flex-wrap items-baseline gap-1">
+                <Label htmlFor="manual-card-approval">Approval code</Label>
+                {!requirePaymentDetails && (
+                  <span id="manual-card-approval-optional" className="text-sm text-text-muted">
+                    (optional)
+                  </span>
+                )}
+              </div>
               <Input
+                required={requirePaymentDetails}
                 id="manual-card-approval"
                 className="min-h-11 font-mono"
                 autoComplete="off"
@@ -1046,14 +1367,24 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                 maxLength={12}
                 disabled={!editable}
                 aria-invalid={
-                  approvalCode !== '' && !MANUAL_CARD_APPROVAL_CODE.test(approvalCode.trim())
+                  (partialSlip || approvalCode !== '') &&
+                  !MANUAL_CARD_APPROVAL_CODE.test(approvalCode.trim())
                 }
-                aria-describedby="manual-card-help"
+                aria-describedby={
+                  requirePaymentDetails ? cardHelp : `${cardHelp} manual-card-approval-optional`
+                }
                 onChange={(event) => setApprovalCode(event.target.value)}
               />
+              {slipError && (
+                <p id="manual-card-error" className="text-sm text-destructive" role="status">
+                  {slipError}
+                </p>
+              )}
               <p id="manual-card-help" className="text-sm text-text-muted">
+                {!requirePaymentDetails && 'Enter both slip details or leave both blank. '}
                 Letters and digits only: 4–24 for the reference, 2–12 for the approval code. Never
-                enter the full card number.
+                enter the full card number. Slip details help settle disputes. You can add a photo
+                of the slip to the receipt before day close.
               </p>
             </div>
           ) : null}
@@ -1116,9 +1447,19 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                     disabled={!editable}
                     onChange={(event) => setPayerName(event.target.value)}
                   />
-                  <Label htmlFor="manual-provider-reference">
-                    Transaction ID (last 4–6 digits)
-                  </Label>
+                  <div className="flex flex-wrap items-baseline gap-1">
+                    <Label htmlFor="manual-provider-reference">
+                      Transaction ID (last 4–6 digits)
+                    </Label>
+                    {merchant.allowReferenceSkip && (
+                      <span
+                        id="manual-provider-reference-optional"
+                        className="text-sm text-text-muted"
+                      >
+                        (optional)
+                      </span>
+                    )}
+                  </div>
                   <Input
                     ref={providerRefInput}
                     id="manual-provider-reference"
@@ -1130,7 +1471,11 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                     aria-invalid={
                       !referenceSkipped && providerRef !== '' && !/^\d{4,6}$/.test(providerRef)
                     }
-                    aria-describedby="manual-reference-help"
+                    aria-describedby={
+                      !merchant.allowReferenceSkip
+                        ? 'manual-reference-help'
+                        : 'manual-reference-help manual-provider-reference-optional'
+                    }
                     onChange={(event) => setProviderRef(event.target.value)}
                   />
                   <p id="manual-reference-help" className="text-sm text-text-muted">
@@ -1160,31 +1505,115 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
           {isKhata ? (
             <div className="space-y-3 rounded-md border border-border-default bg-surface-sunken p-4">
               <Label htmlFor="khata-account">Family Khata account</Label>
-              <select
+              <SelectField
+                autoFocus
+                ref={accountField}
+                search={{
+                  value: accountSearch,
+                  loading: khataLoading,
+                  placeholder: walkIn ? 'Name or last phone digits' : 'Search by name or phone',
+                  onChange: (term) => {
+                    startPayerSearch(term);
+                    const phone = /^[+\d\s()-]+$/.test(term);
+                    setSignupName(phone ? '' : term);
+                    // Search accepts parentheses. Carry the same digits into the stricter signup field.
+                    setSignupPhone(phone ? term.replace(/[()]/g, '') : '');
+                  },
+                }}
                 id="khata-account"
                 className="h-11 w-full rounded-sm border border-border-default bg-surface-card px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
-                value={accountId}
-                disabled={!editable || khataLoading}
+                value={customers.length ? customerChoice : accountId}
+                disabled={!khataEditable || linkPending || signupPending || lockWalkIn}
                 onChange={(event) => {
-                  setAccountId(event.target.value);
-                  setOwnerOverride(false);
+                  if (customers.length) {
+                    setCustomerChoice(event.target.value);
+                    setNeedsConsent(false);
+                    setSignupConsent(false);
+                    setLinkError('');
+                  } else {
+                    clearPayerChoice();
+                    setAccountId(event.target.value);
+                  }
                 }}
               >
                 <option value="">Choose family account</option>
-                {accounts.map((row) => (
-                  <option key={row.id} value={row.id}>
+                {customers.map((row) => (
+                  <option key={row.patientId} value={row.patientId} aria-label={row.displayName}>
                     {row.displayName}
+                    {row.phone && ` · •••• ${row.phone.slice(-4)}`}
                   </option>
                 ))}
-              </select>
+                {accounts.map((row) => (
+                  <option key={row.id} value={row.id} aria-label={row.displayName}>
+                    {row.displayName}
+                    {row.maskedPhone && ` · ${row.maskedPhone}`} · Rs{' '}
+                    {formatMinor(Math.max(0, row.creditLimitMinor - row.balanceMinor))} available
+                  </option>
+                ))}
+              </SelectField>
               {khataLoading ? <p role="status">Loading Khata ledger…</p> : null}
-              {khataError ? <p role="alert">{khataError}</p> : null}
-              {!khataLoading && !khataError && !accounts.length ? (
+              {khataError ? (
+                <p role="alert" id="tender-khata-error">
+                  {khataError}
+                </p>
+              ) : null}
+              {linkError ? (
+                <p role="alert" className="text-sm text-destructive">
+                  {linkError}
+                </p>
+              ) : null}
+              {lockWalkIn ? (
+                <p className="text-sm text-text-body">
+                  A customer can only be linked before the first payment.
+                </p>
+              ) : needsMoreText ? (
+                <p className="text-sm text-text-body">
+                  Enter at least 2 characters of a name or the last digits of a phone number.
+                </p>
+              ) : customers.length && !consentCustomer ? (
+                <>
+                  <p className="text-sm text-text-body">
+                    Choose a customer and link them to see their Khata accounts.
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="touch"
+                    disabled={!editable || !customer || linkPending}
+                    onClick={() => void linkSelectedCustomer()}
+                  >
+                    {linkPending ? 'Linking…' : 'Link customer'}
+                  </Button>
+                </>
+              ) : !khataLoading && !khataError && !linkError && !accounts.length ? (
                 signUpKhata ? (
                   <div className="space-y-3">
                     <p className="text-sm text-text-body">
-                      No Khata account on this bill. Sign the customer up to open one.
+                      {consentCustomer
+                        ? 'This customer needs to give loyalty consent before you can link them.'
+                        : term
+                          ? `No account found for '${accountSearch}'.`
+                          : walkIn
+                            ? 'Search for an existing customer above or sign up a new customer below.'
+                            : 'No Khata account on this bill. Sign the customer up to open one.'}
+                      {retryByLastFour}
+                      {term && !consentCustomer && (
+                        <Button
+                          type="button"
+                          variant="link"
+                          onClick={() =>
+                            document
+                              .getElementById(
+                                signupPatient ? 'khata-signup-consent' : 'khata-signup-name'
+                              )
+                              ?.focus()
+                          }
+                        >
+                          Sign this customer up
+                        </Button>
+                      )}
                     </p>
+
                     {signupPatient ? (
                       <p className="text-sm text-text-strong">Payer: {signupPatient.displayName}</p>
                     ) : (
@@ -1196,7 +1625,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                           autoComplete="off"
                           value={signupName}
                           maxLength={200}
-                          disabled={!editable || signupPending}
+                          disabled={!khataEditable || signupPending}
                           onChange={(event) => {
                             setSignupName(event.target.value);
                             setSignupConsent(false);
@@ -1211,7 +1640,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                           autoComplete="off"
                           value={signupPhone}
                           maxLength={20}
-                          disabled={!editable || signupPending}
+                          disabled={!khataEditable || signupPending}
                           onChange={(event) => {
                             setSignupPhone(event.target.value);
                             setSignupConsent(false);
@@ -1222,8 +1651,9 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                     <Label className="flex min-h-11 items-center gap-2">
                       <input
                         type="checkbox"
+                        id="khata-signup-consent"
                         checked={signupConsent}
-                        disabled={!editable || signupPending}
+                        disabled={!khataEditable || signupPending}
                         onChange={(event) => setSignupConsent(event.target.checked)}
                       />
                       Customer consents to a Khata account and loyalty record
@@ -1248,7 +1678,10 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                     </Button>
                   </div>
                 ) : (
-                  <p>Link a customer with an active family account before using Khata.</p>
+                  <>
+                    <p>Link a customer with an active family account before using Khata.</p>
+                    {retryByLastFour}
+                  </>
                 )
               ) : null}
               {account ? (
@@ -1310,9 +1743,12 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                             name="khata-approval-method"
                             checked={approvalMethod === 'PIN'}
                             disabled={!editable}
-                            onChange={() => setApprovalMethod('PIN')}
+                            onChange={() => {
+                              form.reset();
+                              setApprovalMethod('PIN');
+                            }}
                           />
-                          Manager or owner PIN at this till
+                          Manager or owner {approvalCopy.secretName} at this till
                         </Label>
                         {reauthenticateOwner ? (
                           <Label className="flex min-h-11 items-center gap-2">
@@ -1329,37 +1765,38 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                       </fieldset>
                       {approvalMethod === 'PIN' ? (
                         <>
-                          <Label htmlFor="khata-approver">Approving manager or owner</Label>
-                          <select
-                            id="khata-approver"
-                            className="h-11 w-full rounded-md border border-border-subtle bg-surface-raised px-3 focus-visible:outline-2 focus-visible:outline-ring"
-                            disabled={!editable || approvers === null || approversError}
-                            value={approverId}
-                            onChange={(event) => {
-                              setApproverId(event.target.value);
-                              setApproverPin('');
-                            }}
-                          >
-                            <option value="">Select manager or owner</option>
-                            {(approvers ?? []).map((approver) => (
-                              <option key={approver.id} value={approver.id}>
-                                {approver.self ? `${approver.name} (you)` : approver.name}
-                              </option>
-                            ))}
-                          </select>
-                          {approversError ? (
-                            <p role="alert" className="text-sm text-destructive">
-                              Approvers could not be loaded. Untick and tick the approval box to
-                              retry.
-                            </p>
-                          ) : approvers === null ? (
-                            <p role="status">Loading approvers…</p>
-                          ) : approvers.length === 0 ? (
-                            <p role="status">
-                              No manager or owner has an active staff PIN. A manager or owner
-                              creates their own under Settings, Your PIN. <OwnPinLink />
-                            </p>
-                          ) : null}
+                          <ApprovalNames form={form}>
+                            <Label htmlFor="khata-approver">Approving manager or owner</Label>
+                            <select
+                              id="khata-approver"
+                              className="h-11 w-full rounded-md border border-border-subtle bg-surface-raised px-3 focus-visible:outline-2 focus-visible:outline-ring"
+                              disabled={!editable || approvers === null || approversError}
+                              value={approverId}
+                              onChange={(event) => {
+                                setApproverId(event.target.value);
+                                setApproverPin('');
+                              }}
+                            >
+                              <option value="">Select manager or owner</option>
+                              {form.visible(approvers ?? []).map((approver) => (
+                                <option key={approver.id} value={approver.id}>
+                                  {approver.self ? `${approver.name} (you)` : approver.name}
+                                </option>
+                              ))}
+                            </select>
+                            {approversError ? (
+                              <p role="alert" className="text-sm text-destructive">
+                                Approvers could not be loaded. Untick and tick the approval box to
+                                retry.
+                              </p>
+                            ) : approvers === null ? (
+                              <p role="status">Loading approvers…</p>
+                            ) : approvers.length === 0 ? (
+                              <p role="status">
+                                <UnavailableCounterApprover />
+                              </p>
+                            ) : null}
+                          </ApprovalNames>
                           <Label htmlFor="khata-approver-pin">{approvalCopy.approverLabel}</Label>
                           <Input
                             id="khata-approver-pin"
@@ -1369,7 +1806,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                             maxLength={8}
                             aria-describedby="khata-approver-pin-hint"
                             value={approverPin}
-                            disabled={!editable || !approverId}
+                            disabled={!editable || (!form.codeOnly && !approverId)}
                             onChange={(event) =>
                               setApproverPin(event.target.value.replace(/\D/g, ''))
                             }
@@ -1378,6 +1815,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                           <p id="khata-approver-pin-hint" className="text-sm text-text-muted">
                             {approvalCopy.hint}
                           </p>
+                          <ApprovalFallback form={form} disabled={!editable} />
                         </>
                       ) : (
                         <>
@@ -1408,6 +1846,11 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                   ) : null}
                 </>
               ) : null}
+              {account && statementFailedFor === account.id ? (
+                <p role="alert" className="text-sm text-destructive">
+                  Statement unavailable. Allow pop-ups and retry after refreshing the bill.
+                </p>
+              ) : null}
               <Button
                 type="button"
                 variant="outline"
@@ -1418,13 +1861,12 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
                 onClick={async () => {
                   if (!account || !printKhataStatement) return;
                   setStatementPending(true);
+                  // A late print must never clear or replace a subsequent lookup denial.
+                  setStatementFailedFor(null);
                   try {
                     await printKhataStatement(account.id);
-                    setKhataError('');
                   } catch {
-                    setKhataError(
-                      'Statement unavailable. Allow pop-ups and retry after refreshing the bill.'
-                    );
+                    setStatementFailedFor(account.id);
                   } finally {
                     setStatementPending(false);
                   }
@@ -1496,7 +1938,7 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
             className="text-sm text-destructive empty:hidden"
             role={error ? 'alert' : undefined}
           >
-            {error}
+            {error && !displayedOutcome?.message.includes(error) ? error : null}
           </p>
 
           {disabledReason ? (
@@ -1513,6 +1955,8 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
               blocked ? 'tender-blocked' : '',
               type === 'CASH' && cashDrawerClosed ? 'tender-cash-drawer' : '',
               cashInvalid || cashShort ? 'tender-cash-error' : '',
+              partialSlip ? 'manual-card-error' : '',
+              isKhata && !account && khataError ? 'tender-khata-error' : '',
               disabledReason ? 'tender-disabled-reason' : '',
             ]
               .filter(Boolean)
@@ -1589,6 +2033,9 @@ export const CounterTenderPanel = forwardRef<HTMLDivElement, CounterTenderPanelP
 
           <CounterChangeDue minor={confirmedChangeMinor ?? recordedChangeMinor} />
 
+          <p className="min-h-8 text-xs text-text-muted" aria-live="polite">
+            {lockReason}
+          </p>
           {summaryExtra}
         </section>
       </div>

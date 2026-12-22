@@ -21,6 +21,11 @@ it('preserves entered copy and exposes validation failure', async () => {
   const data = mocks.action.mock.calls[0][0] as FormData;
   expect(data.get('branchId')).toBe('branch-a');
   expect(data.get('body')).toBe('Entered copy');
+  expect(data.get('requestId')).toEqual(expect.any(String));
+  fireEvent.submit(screen.getByRole('button', { name: 'Save' }).closest('form')!);
+  await waitFor(() => expect(mocks.action).toHaveBeenCalledTimes(2));
+  const next = mocks.action.mock.calls[1][0] as FormData;
+  expect(next.get('requestId')).not.toEqual(data.get('requestId'));
 });
 it('disables inputs during the request and reports success', async () => {
   let finish!: (result: { error: boolean; message: string }) => void;

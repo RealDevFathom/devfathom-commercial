@@ -24,6 +24,8 @@ const h = vi.hoisted(() => ({
   entitlements: { enabled: ['restaurant-pos'] as string[] },
   resolveTenantActor: vi.fn(),
   findDemoStaff: vi.fn(),
+  claim: vi.fn(),
+  acknowledge: vi.fn(),
 }));
 
 function findBy(rows: Row[], where: Record<string, unknown>): Row | null {
@@ -90,6 +92,13 @@ vi.mock('@/lib/tenancy/scoped-db', () => {
   };
 });
 
+vi.mock('@/server/trpc', () => ({ createTRPCContext: vi.fn() }));
+vi.mock('@/lib/restaurant/printing/service', () => ({
+  claimNextPrintJob: h.claim,
+  acknowledgePrintJob: h.acknowledge,
+}));
+
+import { GET, POST } from '@/app/api/restaurant/print-bridge/route';
 import { withDeviceAuth, withTerminalAuth } from './terminal-auth';
 
 const ORG = 'org_restaurant_test';
@@ -137,6 +146,8 @@ function req(headers: Record<string, string> = {}): Request {
 
 beforeEach(() => {
   h.findDemoStaff.mockReset().mockResolvedValue([{ id: 'staff_1' }]);
+  h.claim.mockReset().mockResolvedValue(null);
+  h.acknowledge.mockReset().mockResolvedValue({ acknowledged: true, replayed: false });
   h.store.devices = [];
   h.store.sessions = [];
   h.store.orgs = [];
@@ -165,18 +176,6 @@ describe('print bridge device kind boundary', () => {
     expect(handler).not.toHaveBeenCalled();
     expect(h.store.devices[0].lastSeenAt).toBeNull();
   });
-  it('admits the explicit bridge route opt-in', async () => {
-    seedDevice({ kind: 'PRINT_BRIDGE' });
-    const handler = vi.fn(() => new Response('ok'));
-    expect(
-      (
-        await withDeviceAuth(handler, { allowedDeviceKinds: ['POS', 'KDS', 'PRINT_BRIDGE'] })(
-          req({ authorization: `Bearer ${deviceSecret}` })
-        )
-      ).status
-    ).toBe(200);
-    expect(handler).toHaveBeenCalledOnce();
-  });
   it('denies a bridge even with an otherwise live terminal session', async () => {
     seedDevice({ kind: 'PRINT_BRIDGE' });
     seedSession();
@@ -191,4 +190,52 @@ describe('print bridge device kind boundary', () => {
     expect(handler).not.toHaveBeenCalled();
     expect(h.store.devices[0].lastSeenAt).toBeNull();
   });
+});
+
+describe('restaurant print queue transport', () => {
+  const ack = { jobId: 'job', claimToken: 'a'.repeat(64), status: 'PRINTED' };
+  function bridgeRequest(method: 'GET' | 'POST') {
+    return new Request('https://tenant.test/api/restaurant/print-bridge?wait=0', {
+      method,
+      headers: { authorization: 'Bearer ' + deviceSecret },
+      body: method === 'POST' ? JSON.stringify(ack) : undefined,
+    });
+  }
+
+  it.each(['POS', 'KDS'])('rejects %s before queue reads or acknowledgements', async (kind) => {
+    seedDevice({ kind });
+    const claim = await GET(bridgeRequest('GET'));
+    const acknowledgement = await POST(bridgeRequest('POST'));
+    expect([claim.status, acknowledgement.status]).toEqual([403, 403]);
+    expect(h.claim).not.toHaveBeenCalled();
+    expect(h.acknowledge).not.toHaveBeenCalled();
+    expect(h.store.devices[0].lastSeenAt).toBeNull();
+  });
+
+  it('uses the active bridge and its branch for both operations', async () => {
+    seedDevice({ kind: 'PRINT_BRIDGE' });
+    expect((await GET(bridgeRequest('GET'))).status).toBe(204);
+    expect(h.claim).toHaveBeenCalledWith(expect.anything(), 'branch_1', 'dev_1');
+    expect((await POST(bridgeRequest('POST'))).status).toBe(200);
+    expect(h.acknowledge).toHaveBeenCalledWith(expect.anything(), {
+      ...ack,
+      branchId: 'branch_1',
+      deviceId: 'dev_1',
+    });
+  });
+
+  it.each(['revoked', 'inactive branch', 'disabled module'])(
+    'denies a bridge with %s',
+    async (reason) => {
+      seedDevice({ kind: 'PRINT_BRIDGE' });
+      if (reason === 'revoked') h.store.devices[0].revokedAt = new Date();
+      if (reason === 'inactive branch') h.store.branches[0].active = false;
+      if (reason === 'disabled module') h.entitlements.enabled = [];
+      const claim = await GET(bridgeRequest('GET'));
+      const acknowledgement = await POST(bridgeRequest('POST'));
+      expect([claim.status, acknowledgement.status]).toEqual([403, 403]);
+      expect(h.claim).not.toHaveBeenCalled();
+      expect(h.acknowledge).not.toHaveBeenCalled();
+    }
+  );
 });

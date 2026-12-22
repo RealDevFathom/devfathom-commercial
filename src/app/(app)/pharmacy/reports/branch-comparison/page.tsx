@@ -11,6 +11,9 @@ import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
 import { pharmacyReportsRouter } from '@/server/routers/pharmacy-reports';
 import { createTRPCContext } from '@/server/trpc';
 
+import { branchComparisonTotals } from '@/lib/pharmacy/report-csv';
+import { ReportExportLink } from '../report-export-link';
+
 export const metadata: Metadata = {
   title: screenCopy.branchComparison.branchComparisonPharmacyReports,
 };
@@ -41,6 +44,7 @@ export default async function BranchComparisonPage({
           ? 'Check that the report dates are valid, then try again.'
           : 'The comparison could not be loaded. Try again or contact support if the problem continues.';
   }
+  const totals = comparison?.rows.length ? branchComparisonTotals(comparison.rows) : null;
   // Match the reports overview: the current tenant setting is not historical currency evidence.
   const organizationCurrency =
     ctx.organization && ctx.organization.id === ctx.entitlements.organizationId
@@ -60,7 +64,7 @@ export default async function BranchComparisonPage({
         eyebrow={screenCopy.branchComparison.ownerOnly}
         heading={screenCopy.branchComparison.branchComparison}
         description={
-          screenCopy.branchComparison.compareSalesMarginRecordedLostDemandEstimatesExpiry
+          'Compare sales, margin, missed requests, stock nearing expiry and overdue khata by branch.'
         }
       />
       <SectionCard title={screenCopy.branchComparison.comparisonDates} titleLevel={2}>
@@ -111,7 +115,20 @@ export default async function BranchComparisonPage({
           </p>
         </SectionCard>
       ) : (
-        <SectionCard title={screenCopy.branchComparison.branchPerformance} titleLevel={2}>
+        <SectionCard
+          actions={
+            totals && ctx.session?.user.role === 'ADMIN' ? (
+              <ReportExportLink
+                report="branch-comparison"
+                from={from}
+                to={to}
+                table="branch comparison"
+              />
+            ) : undefined
+          }
+          title={screenCopy.branchComparison.branchPerformance}
+          titleLevel={2}
+        >
           <ReportDetails>
             <p className="mb-4 text-sm text-text-muted">
               {from}
@@ -121,45 +138,80 @@ export default async function BranchComparisonPage({
               {currency
                 ? `Currency basis: current organization setting (${currency}); historical transaction currency is not verified.`
                 : 'Currency unknown: an authoritative currency for this organization is unavailable; historical transaction currency is not verified.'}{' '}
-              {screenCopy.branchComparison.moneyUsesMinorUnitValuesShownToTwo}
-              <strong>{screenCopy.branchComparison.estimate}</strong>: {comparison.estimateMethod}
-              {screenCopy.branchComparison.excludes} {comparison.estimateExclusions.join(' and ')}.
+              A dash means the amount is unavailable, not zero. Stock nearing expiry is available
+              stock expiring in the next 30 days, not an actual loss. The missed sales estimate adds
+              up the values staff recorded for requests they could not fill. It excludes requests
+              without a value and searches without a recorded request.
             </p>
           </ReportDetails>
           <div
             role="region"
             aria-label={screenCopy.branchComparison.branchPerformance}
             tabIndex={0}
-            className="overflow-x-auto rounded-md border border-border-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="max-w-full overflow-x-auto rounded-md border border-border-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <table className="w-full min-w-[760px] text-sm tabular-nums">
+            <table className="w-full min-w-3xl text-sm tabular-nums">
               <thead className="bg-surface-sunken font-mono text-xs uppercase text-text-muted">
                 <tr>
-                  <th className="p-3 text-left">{screenCopy.branchComparison.branch}</th>
-                  <th className="p-3 text-right">{screenCopy.branchComparison.sales}</th>
-                  <th className="p-3 text-right">{screenCopy.branchComparison.margin}</th>
-                  <th className="p-3 text-right">
-                    {screenCopy.branchComparison.lostDemandEstimate}
+                  <th scope="col" className="px-4 py-3 text-left align-top">
+                    {screenCopy.branchComparison.branch}
                   </th>
-                  <th className="p-3 text-right">{screenCopy.branchComparison.expiryAtRisk}</th>
-                  <th className="p-3 text-right">{screenCopy.branchComparison.khataOverdue}</th>
+                  <th scope="col" className="px-4 py-3 text-right align-top">
+                    {screenCopy.branchComparison.sales}
+                  </th>
+                  <th scope="col" className="px-4 py-3 text-right align-top">
+                    {screenCopy.branchComparison.margin}
+                  </th>
+                  <th scope="col" className="px-4 py-3 text-right align-top">
+                    Missed sales estimate
+                  </th>
+                  <th scope="col" className="px-4 py-3 text-right align-top">
+                    {screenCopy.branchComparison.expiryAtRisk}
+                  </th>
+                  <th scope="col" className="px-4 py-3 text-right align-top">
+                    {screenCopy.branchComparison.khataOverdue}
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border-subtle">
                 {comparison.rows.map((row) => (
                   <tr className="hover:bg-surface-sunken" key={row.branchId}>
-                    <th className="p-3 text-left font-medium text-text-strong">{row.branchName}</th>
-                    <td className="p-3 text-right">{money(row.salesMinor)}</td>
-                    <td className="p-3 text-right">{money(row.marginMinor)}</td>
-                    <td className="p-3 text-right">
-                      {money(row.lostDemandEstimateMinor)} ({row.lostDemandRecordedEvents}
-                      {screenCopy.branchComparison.events}
+                    <th
+                      scope="row"
+                      className="px-4 py-3 text-left align-top font-medium text-text-strong"
+                    >
+                      {row.branchName}
+                    </th>
+                    <td className="px-4 py-3 text-right align-top">{money(row.salesMinor)}</td>
+                    <td className="px-4 py-3 text-right align-top">{money(row.marginMinor)}</td>
+                    <td className="px-4 py-3 text-right align-top">
+                      {money(row.lostDemandEstimateMinor)} ({row.lostDemandRecordedEvents}{' '}
+                      {row.lostDemandRecordedEvents === 1 ? 'request' : 'requests'})
                     </td>
-                    <td className="p-3 text-right">{money(row.expiryAtRiskMinor)}</td>
-                    <td className="p-3 text-right">{money(row.khataAgingMinor)}</td>
+                    <td className="px-4 py-3 text-right align-top">
+                      {money(row.expiryAtRiskMinor)}
+                    </td>
+                    <td className="px-4 py-3 text-right align-top">{money(row.khataAgingMinor)}</td>
                   </tr>
                 ))}
               </tbody>
+              {totals ? (
+                <tfoot className="border-t border-border-default font-medium text-text-strong">
+                  <tr>
+                    <th className="px-4 py-3 text-left" scope="row">
+                      Total
+                    </th>
+                    <td className="px-4 py-3 text-right">{money(totals.salesMinor)}</td>
+                    <td className="px-4 py-3 text-right">{money(totals.marginMinor)}</td>
+                    <td className="px-4 py-3 text-right">
+                      {money(totals.lostDemandEstimateMinor)} ({totals.lostDemandRecordedEvents}{' '}
+                      {totals.lostDemandRecordedEvents === 1 ? 'request' : 'requests'})
+                    </td>
+                    <td className="px-4 py-3 text-right">{money(totals.expiryAtRiskMinor)}</td>
+                    <td className="px-4 py-3 text-right">{money(totals.khataAgingMinor)}</td>
+                  </tr>
+                </tfoot>
+              ) : null}
             </table>
           </div>
           {!comparison.rows.length ? (

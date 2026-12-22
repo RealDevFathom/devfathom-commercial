@@ -121,7 +121,10 @@ describe('opportunity conversion', () => {
       );
 
       expect(error).toBeInstanceOf(PlatformSecurityError);
-      expect(error).toMatchObject({ status: 409, message: 'Opportunity is not eligible for conversion.' });
+      expect(error).toMatchObject({
+        status: 409,
+        message: 'Opportunity is not eligible for conversion.',
+      });
       expect(mocks.opportunityFindUnique).toHaveBeenCalledWith({
         where: { id: payload.opportunityId },
         select: { id: true, accountId: true, stage: true, convertedOrganizationId: true },
@@ -177,31 +180,38 @@ describe('opportunity conversion', () => {
     }
   );
 
-  it.each(conversionActions)('%s still checks the locked opportunity before provisioning', async (action) => {
-    mocks.opportunityFindUnique.mockResolvedValue({
-      id: payload.opportunityId,
-      accountId: 'account_1',
-      stage: 'PROPOSAL',
-      convertedOrganizationId: null,
-    });
-    mocks.opportunityUpdateMany.mockResolvedValue({ count: 1 });
-    for (const [rows, error] of [
-      [[], { status: 400, message: 'Opportunity not found.' }],
-      [[{ id: payload.opportunityId, convertedOrganizationId: 'organization_existing' }],
-        { status: 409, message: 'Opportunity has already been converted.' }],
-    ] as const) {
-      mocks.lockOpportunity
-        .mockResolvedValueOnce([{ organizationId: null }])
-        .mockResolvedValueOnce(rows);
-      await expect(executePlatformCommand(actor, action, payload, request)).rejects.toMatchObject(error);
-      expect(mocks.packageFindUnique).not.toHaveBeenCalled();
-      expect(mocks.organizationCreate).not.toHaveBeenCalled();
-      expect(mocks.jobCreate).not.toHaveBeenCalled();
-      expect(mocks.opportunityUpdate).not.toHaveBeenCalled();
-      expect(mocks.stageEventCreate).not.toHaveBeenCalled();
-      expect(mocks.accountUpdate).not.toHaveBeenCalled();
+  it.each(conversionActions)(
+    '%s still checks the locked opportunity before provisioning',
+    async (action) => {
+      mocks.opportunityFindUnique.mockResolvedValue({
+        id: payload.opportunityId,
+        accountId: 'account_1',
+        stage: 'PROPOSAL',
+        convertedOrganizationId: null,
+      });
+      mocks.opportunityUpdateMany.mockResolvedValue({ count: 1 });
+      for (const [rows, error] of [
+        [[], { status: 400, message: 'Opportunity not found.' }],
+        [
+          [{ id: payload.opportunityId, convertedOrganizationId: 'organization_existing' }],
+          { status: 409, message: 'Opportunity has already been converted.' },
+        ],
+      ] as const) {
+        mocks.lockOpportunity
+          .mockResolvedValueOnce([{ organizationId: null }])
+          .mockResolvedValueOnce(rows);
+        await expect(executePlatformCommand(actor, action, payload, request)).rejects.toMatchObject(
+          error
+        );
+        expect(mocks.packageFindUnique).not.toHaveBeenCalled();
+        expect(mocks.organizationCreate).not.toHaveBeenCalled();
+        expect(mocks.jobCreate).not.toHaveBeenCalled();
+        expect(mocks.opportunityUpdate).not.toHaveBeenCalled();
+        expect(mocks.stageEventCreate).not.toHaveBeenCalled();
+        expect(mocks.accountUpdate).not.toHaveBeenCalled();
+      }
     }
-  });
+  );
 
   it.each(
     conversionActions.flatMap((first) =>
@@ -211,7 +221,9 @@ describe('opportunity conversion', () => {
     'serializes concurrent %s and %s conversions and provisions exactly one tenant and job',
     async (firstAction, secondAction) => {
       let finishConversion!: () => void;
-      const linked = new Promise<void>((resolve) => { finishConversion = resolve; });
+      const linked = new Promise<void>((resolve) => {
+        finishConversion = resolve;
+      });
       let claimAttempt = 0;
       mocks.opportunityUpdateMany.mockImplementation(async () => {
         claimAttempt += 1;

@@ -51,9 +51,12 @@ function SectionCard({
     >
       {hasHeader ? (
         <div
-          className={cn('flex items-start justify-between', compact ? 'mb-2 gap-2' : 'mb-4 gap-4')}
+          className={cn(
+            'flex flex-wrap items-start justify-between sm:flex-nowrap',
+            compact ? 'mb-2 gap-2' : 'mb-4 gap-4'
+          )}
         >
-          <div className="min-w-0 space-y-1">
+          <div className="min-w-0 space-y-1 max-sm:basis-full">
             {eyebrow != null ? <Eyebrow accent={eyebrowAccent}>{eyebrow}</Eyebrow> : null}
             {title != null ? (
               <Title
@@ -67,7 +70,7 @@ function SectionCard({
             ) : null}
           </div>
           {actions != null ? (
-            <div className="flex shrink-0 items-center gap-2">{actions}</div>
+            <div className="flex items-center gap-2 sm:shrink-0">{actions}</div>
           ) : null}
         </div>
       ) : null}

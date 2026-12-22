@@ -159,6 +159,10 @@ function makeDb(options: Options = {}) {
       create: vi.fn().mockResolvedValue({ id: 'lot_dst' }),
     },
     pharmacyStockLocation: { findFirst: vi.fn().mockResolvedValue({ id: 'location_dst' }) },
+    pharmacyWarehouseReservation: {
+      findFirst: vi.fn().mockResolvedValue(null),
+      findMany: vi.fn().mockResolvedValue([]),
+    },
     pharmacyInterbranchTransfer: {
       create: vi.fn().mockResolvedValue({ id: 'transfer_new' }),
       findFirst: vi.fn(async () => transfer),
@@ -173,7 +177,13 @@ function makeDb(options: Options = {}) {
       createMany: vi.fn().mockResolvedValue({ count: 1 }),
       update: vi.fn().mockResolvedValue({}),
     },
+    pharmacyStockBalance: {
+      findFirst: vi
+        .fn()
+        .mockResolvedValue({ onHandUnits: 1100, sealedPacks: 100, looseUnits: 100 }),
+    },
     pharmacyStockMovement: {
+      findMany: vi.fn().mockResolvedValue([]),
       create: vi.fn(async ({ data }: { data: object }) => ({
         id: 'movement',
         occurredAt: new Date(NOW),
@@ -185,7 +195,16 @@ function makeDb(options: Options = {}) {
     $queryRaw: vi.fn(async (query?: { sql?: string }) =>
       query?.sql?.includes('"counterName"')
         ? []
-        : [{ onHandUnits: 40, unitsPerPack: 10, state: 'ACTIVE', expiresAt: new Date(NOW + 1e10) }]
+        : [
+            {
+              onHandUnits: 40,
+              sealedPacks: 4,
+              looseUnits: 0,
+              unitsPerPack: 10,
+              state: 'ACTIVE',
+              expiresAt: new Date(NOW + 1e10),
+            },
+          ]
     ),
   };
   return Object.assign(db, {
@@ -327,7 +346,7 @@ describe('DEV-908 server-side transfer rules', () => {
           ? { ...profileOf(branchId), licenceValidTo: new Date(NOW - 86_400_000) }
           : profileOf(branchId),
     });
-    await expect(allocate()).rejects.toMatchObject({ message: 'PREMISES_NOT_LICENSED' });
+    await expect(allocate()).rejects.toMatchObject({ message: 'RECEIVING_PREMISES_NOT_LICENSED' });
     expect(db.pharmacyInterbranchTransfer.create).not.toHaveBeenCalled();
   });
 
@@ -335,7 +354,7 @@ describe('DEV-908 server-side transfer rules', () => {
     db = makeDb({
       profileFor: (branchId) => (branchId === 'branch_b' ? null : profileOf(branchId)),
     });
-    await expect(allocate()).rejects.toMatchObject({ message: 'PREMISES_NOT_LICENSED' });
+    await expect(allocate()).rejects.toMatchObject({ message: 'RECEIVING_PREMISES_NOT_LICENSED' });
 
     db = makeDb({
       profileFor: (branchId) => ({
@@ -343,7 +362,7 @@ describe('DEV-908 server-side transfer rules', () => {
         isPlaceholder: branchId === 'branch_b',
       }),
     });
-    await expect(allocate()).rejects.toMatchObject({ message: 'PREMISES_NOT_LICENSED' });
+    await expect(allocate()).rejects.toMatchObject({ message: 'RECEIVING_PREMISES_NOT_LICENSED' });
   });
 
   it('refuses a licence recorded for other premises than the branch', async () => {
@@ -353,14 +372,14 @@ describe('DEV-908 server-side transfer rules', () => {
           ? { ...profileOf(branchId), premises: { addressLine: 'Elsewhere', city: 'Lahore' } }
           : profileOf(branchId),
     });
-    await expect(allocate()).rejects.toMatchObject({ message: 'PREMISES_NOT_LICENSED' });
+    await expect(allocate()).rejects.toMatchObject({ message: 'RECEIVING_PREMISES_NOT_LICENSED' });
   });
 
   it('refuses to dispatch when the sending branch is no longer licensed', async () => {
     db = makeDb({
       profileFor: (branchId) => (branchId === 'branch_a' ? null : profileOf(branchId)),
     });
-    await expect(dispatch()).rejects.toMatchObject({ message: 'PREMISES_NOT_LICENSED' });
+    await expect(dispatch()).rejects.toMatchObject({ message: 'SENDING_PREMISES_NOT_LICENSED' });
     expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
   });
 

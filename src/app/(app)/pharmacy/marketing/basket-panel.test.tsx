@@ -41,7 +41,9 @@ const history: Awaited<ReturnType<typeof listBasketInsights>> = {
 beforeEach(() => vi.resetAllMocks());
 
 it('shows evidence and requires reviewed copy, own PIN and schedule before approval', () => {
-  render(<BasketPanel branchId="branch-a" history={history} unavailable={false} />);
+  render(
+    <BasketPanel approvalKind="PIN" branchId="branch-a" history={history} unavailable={false} />
+  );
   expect(screen.getByRole('heading', { name: 'Skin cream + Face soap' })).toBeInTheDocument();
   expect(screen.getByText('Pending owner approval')).toBeInTheDocument();
   expect(screen.getByText(/Paired receipts: 2 \/ 4/)).toHaveTextContent('Lift: 2.000');
@@ -58,7 +60,9 @@ it('shows pending feedback, disables controls and retains values after failed re
       finish = resolve;
     })
   );
-  render(<BasketPanel branchId="branch-a" history={history} unavailable={false} />);
+  render(
+    <BasketPanel approvalKind="PIN" branchId="branch-a" history={history} unavailable={false} />
+  );
   const pin = screen.getByLabelText('Your owner PIN');
   fireEvent.change(pin, { target: { value: '1234' } });
   const button = screen.getByRole('button', { name: 'Approve bundle and create draft' });
@@ -75,6 +79,7 @@ it('shows pending feedback, disables controls and retains values after failed re
 it('provides resolved campaign navigation and empty/error states', () => {
   const { rerender } = render(
     <BasketPanel
+      approvalKind="PIN"
       branchId="branch-a"
       history={{
         ...history,
@@ -98,10 +103,15 @@ it('provides resolved campaign navigation and empty/error states', () => {
   );
   expect(screen.queryByLabelText('Your owner PIN')).not.toBeInTheDocument();
   rerender(
-    <BasketPanel branchId="branch-a" history={{ insights: [], reviews: [] }} unavailable={false} />
+    <BasketPanel
+      approvalKind="PIN"
+      branchId="branch-a"
+      history={{ insights: [], reviews: [] }}
+      unavailable={false}
+    />
   );
   expect(screen.getByText(/No saved bundle analyses/)).toBeInTheDocument();
-  rerender(<BasketPanel branchId="branch-a" history={null} unavailable />);
+  rerender(<BasketPanel approvalKind="PIN" branchId="branch-a" history={null} unavailable />);
   expect(screen.getByRole('alert')).toHaveTextContent('Bundle history is unavailable');
 });
 
@@ -110,17 +120,21 @@ it('exports synthetic Studio states for the visual matrix when requested', () =>
   if (!output) return;
   mkdirSync(output, { recursive: true });
   const states = {
-    pending: <BasketPanel branchId="branch-a" history={history} unavailable={false} />,
+    pending: (
+      <BasketPanel approvalKind="PIN" branchId="branch-a" history={history} unavailable={false} />
+    ),
     empty: (
       <BasketPanel
+        approvalKind="PIN"
         branchId="branch-a"
         history={{ insights: [], reviews: [] }}
         unavailable={false}
       />
     ),
-    error: <BasketPanel branchId="branch-a" history={null} unavailable />,
+    error: <BasketPanel approvalKind="PIN" branchId="branch-a" history={null} unavailable />,
     rejected: (
       <BasketPanel
+        approvalKind="PIN"
         branchId="branch-a"
         history={{
           ...history,
@@ -149,6 +163,7 @@ it('exports synthetic Studio states for the visual matrix when requested', () =>
 it('keeps statistical thresholds behind optional advanced rules with defaults and local dates', () => {
   const { container } = render(
     <BasketPanel
+      approvalKind="PIN"
       branchId="branch-a"
       history={history}
       unavailable={false}
@@ -169,4 +184,14 @@ it('keeps statistical thresholds behind optional advanced rules with defaults an
     'datetime-local'
   );
   expect(container).not.toHaveTextContent(/Minimum (support|confidence|lift)|UTC ISO|\(UTC\)/);
+});
+
+it('uses the owner’s current authenticator code for bundle approval in code mode', () => {
+  render(
+    <BasketPanel approvalKind="CODE" branchId="branch-a" history={history} unavailable={false} />
+  );
+  const code = screen.getByLabelText('Your owner authenticator code');
+  expect(code).toHaveAttribute('pattern', '[0-9]{6}');
+  expect(code).toHaveAttribute('maxlength', '6');
+  expect(code).toBeRequired();
 });

@@ -507,7 +507,7 @@ export async function executePreparedInventoryReceipt(
   const line = receipt.lines[0]!;
   const at = new Date(facts.scenarioAt);
   if (
-    !line.batchNumber.startsWith(facts.namespace) ||
+    !line.batchNumber?.startsWith(facts.namespace) ||
     line.inventoryLotId ||
     line.medicineId !== facts.approvedCatalog.medicineId ||
     line.packLevelId !== facts.approvedCatalog.packLevelId ||
@@ -518,6 +518,10 @@ export async function executePreparedInventoryReceipt(
     line.purchaseOrderLine.packLevelId !== line.packLevelId ||
     !Number.isFinite(receipt.receivedAt.getTime()) ||
     receipt.receivedAt > at ||
+    // UR1: a prepared demo line is always a tracked, dated one.
+    line.untracked ||
+    !line.printedExpiry ||
+    !line.expiryPrecision ||
     !Number.isFinite(line.printedExpiry.getTime()) ||
     expiryInstant(line.printedExpiry, line.expiryPrecision) <= at
   )
@@ -600,7 +604,7 @@ export async function executePreparedInventoryReceipt(
     packLevelId: line.packLevelId,
     stockLocationId: line.stockLocationId,
     quarantineLocationId: line.quarantineLocationId,
-    expiresAt: expiryInstant(line.printedExpiry, line.expiryPrecision).toISOString(),
+    expiresAt: expiryInstant(line.printedExpiry!, line.expiryPrecision!).toISOString(),
     exceptionIds: JSON.stringify(posted.exceptions.map((e) => e.id)),
     postedAt: posted.postedAt.toISOString(),
   };

@@ -1,16 +1,18 @@
 import { AddMedicineForm } from '@/components/pharmacy/add-medicine-form';
 import { CatalogueApprovalQueue } from '@/components/pharmacy/catalogue-approval-queue';
 import type { Metadata } from 'next';
+import Link from 'next/link';
+import { buttonVariants } from '@/components/ui/button';
 import { StagedMedicineCatalogue } from '@/components/pharmacy/staged-medicine-catalogue';
 
-import { MedicineReferenceWorkbench } from '@/components/pharmacy/medicine-reference-workbench';
+import { MedicineReferenceDisclosure } from '@/components/pharmacy/medicine-reference-disclosure';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { medicineConnectorHealth } from '@/lib/pharmacy/licensed-reference-connectors';
 import { createTRPCContext } from '@/server/trpc';
 import { can, subjectFromSession } from '@/lib/abac';
 
-export const metadata: Metadata = { title: 'Medicine catalogue' };
+export const metadata: Metadata = { title: 'Medicine catalog' };
 
 export default async function MedicineReferencePage({
   searchParams = Promise.resolve({}),
@@ -35,8 +37,8 @@ export default async function MedicineReferencePage({
       <div className="min-w-0 space-y-6">
         <PageHeader
           eyebrow="Pharmacy / catalog governance"
-          heading="Catalogue review"
-          description="Approve or reject catalogue edits submitted for review."
+          heading="Catalog review"
+          description="Approve or reject catalog edits submitted for review."
         />
         <CatalogueApprovalQueue reviewerView />
       </div>
@@ -47,16 +49,19 @@ export default async function MedicineReferencePage({
       <div className="min-w-0 space-y-6">
         <PageHeader
           eyebrow="Pharmacy / catalog governance"
-          heading="Medicine reference connectors"
-          description="Normalize reference sources into reviewable medicine candidates."
+          heading="Medicine catalog"
+          description="Review and add medicines to your catalog."
         />
-        <SectionCard title="Catalog administration permission required" titleLevel={2}>
+        <SectionCard title="You cannot open the medicine catalog" titleLevel={2}>
           <p className="text-sm text-text-muted">
-            Your role cannot review proposed medicines. Ask a pharmacist with catalogue review
-            permission to review this import. A workspace administrator must upload source files,
-            inspect provenance, and publish reference assertions. No connector data has been exposed
-            or changed.
+            You cannot open the medicine catalog. Ask the owner.
           </p>
+          <Link
+            href="/pharmacy/counter"
+            className={`${buttonVariants({ variant: 'outline' })} mt-4`}
+          >
+            Back to the Counter
+          </Link>
         </SectionCard>
       </div>
     );
@@ -66,12 +71,7 @@ export default async function MedicineReferencePage({
       {await StagedMedicineCatalogue({ searchParams, ctx })}
       <CatalogueApprovalQueue />
       <AddMedicineForm />
-      <details className="rounded-md border border-border bg-surface-card p-6">
-        <summary className="min-h-11 cursor-pointer font-semibold focus-visible:outline-2 focus-visible:outline-ring">
-          Medicine reference connectors
-        </summary>
-        <MedicineReferenceWorkbench health={medicineConnectorHealth()} />
-      </details>
+      <MedicineReferenceDisclosure health={medicineConnectorHealth()} />
     </div>
   );
 }

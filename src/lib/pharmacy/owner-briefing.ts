@@ -1,7 +1,9 @@
 import 'server-only';
 
+import { Prisma, type UnfulfilledDemandEvent } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { pharmacyBusinessDayRange, type PharmacyDayEnd } from './business-day';
+import { ELIGIBLE_DEMAND_EVENT } from './demand-event-eligibility';
 
 /**
  * DEV-78 — the owner's five-line briefing (daily, plus a weekly summary).
@@ -186,6 +188,11 @@ async function readTopGapPurchaseStatus(
   return 'NONE';
 }
 
+type BriefingDemandEvent = Pick<
+  UnfulfilledDemandEvent,
+  'requestedMedicineId' | 'requestedText' | 'estimatedValueMinor'
+>;
+
 /** Lost demand, walk-outs, the top gap and recovered sales for one branch window. */
 export async function readOwnerBriefingDemand(
   db: ScopedDb,
@@ -195,14 +202,13 @@ export async function readOwnerBriefingDemand(
 ): Promise<OwnerBriefingDemand> {
   const inWindow = { gte: window.startsAt, lt: window.endsBefore };
   const [events, recovered] = await Promise.all([
-    db.unfulfilledDemandEvent.findMany({
-      where: {
-        organizationId: scope.organizationId,
-        branchId: scope.branchId,
-        createdAt: inWindow,
-      },
-      select: { requestedMedicineId: true, requestedText: true, estimatedValueMinor: true },
-    }),
+    db.$queryRaw<BriefingDemandEvent[]>(Prisma.sql`
+      SELECT "requestedMedicineId", "requestedText", "estimatedValueMinor"
+      FROM pharmacy_unfulfilled_demand_events
+      WHERE "organizationId" = ${scope.organizationId} AND "branchId" = ${scope.branchId}
+        AND "createdAt" >= ${inWindow.gte}::timestamp
+        AND "createdAt" < ${inWindow.lt}::timestamp
+        AND ${ELIGIBLE_DEMAND_EVENT}`),
     db.unfulfilledDemandEvent.findMany({
       where: {
         organizationId: scope.organizationId,
@@ -330,7 +336,7 @@ function pkr(minor: number | null) {
 }
 
 const PURCHASE_LABEL: Record<TopGapPurchaseStatus, string> = {
-  UNMATCHED: 'not linked to a catalogue item',
+  UNMATCHED: 'not linked to a catalog item',
   NONE: 'no purchase order yet',
   REQUISITION_DRAFT: 'requisition draft',
   REQUISITION_SUBMITTED: 'requisition submitted',
@@ -390,7 +396,7 @@ const WHATSAPP_BRIEFING_VOCABULARY = new Set(
     'top gap lost none recorded details in the app',
     'recovered from follow-ups',
     'expiry at risk days khata due not available',
-    'linked a catalogue item no purchase order yet requisition draft submitted approved',
+    'linked a catalog item no purchase order yet requisition draft submitted approved',
     'po awaiting approval sent receiving',
   ]
     .join(' ')

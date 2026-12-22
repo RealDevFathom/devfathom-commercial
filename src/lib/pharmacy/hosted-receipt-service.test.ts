@@ -453,6 +453,14 @@ describe('DEV-16 sendWhatsAppReceiptLink', () => {
     expect(state.links[0]!.revokedAt).toEqual(now);
   });
 
+  it('leaves the link and the log alone when another attempt already holds the send', async () => {
+    const { sendClaimedMessage } = await import('./whatsapp/message-log');
+    vi.mocked(sendClaimedMessage).mockResolvedValueOnce('DUPLICATE');
+    await send();
+    await expect(delivered()).resolves.toEqual(['SKIPPED']);
+    expect(state.links[0]!.revokedAt).toBeNull();
+  });
+
   it('needs only the receipt-link template: no code template or code message exists', async () => {
     const provider = new MockWhatsAppProvider(config);
     state.sale = saleWith({ rx: true });

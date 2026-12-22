@@ -12,13 +12,13 @@ Evidence: [`README.md`](../README.md), [`admin-platform/control-plane.md`](admin
 
 ## ICP and personas
 
-| Persona | Job to be done | Relevant proof in repo |
-| --- | --- | --- |
-| Agency founder / operator | See delivery, clients, people, and cash in one operating surface | Dashboard, projects, clients, finance, team routes |
-| Delivery lead | Coordinate tasks, notes, chat, meetings, and client context | Projects, notes, chat, meetings modules |
-| Finance/admin owner | Track invoices, transactions, and P&L while controlling access | Finance routes and organization roles |
-| Seller / implementation operator | Activate organizations, configure packages, domains, support, and lifecycle | Platform control desk and platform jobs |
-| Enterprise IT / security lead | Require tenant controls, SSO/SCIM, domain options, and a controlled rollout | SSO/SCIM routes, RLS ADR, white-label docs |
+| Persona                          | Job to be done                                                              | Relevant proof in repo                             |
+| -------------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------- |
+| Agency founder / operator        | See delivery, clients, people, and cash in one operating surface            | Dashboard, projects, clients, finance, team routes |
+| Delivery lead                    | Coordinate tasks, notes, chat, meetings, and client context                 | Projects, notes, chat, meetings modules            |
+| Finance/admin owner              | Track invoices, transactions, and P&L while controlling access              | Finance routes and organization roles              |
+| Seller / implementation operator | Activate organizations, configure packages, domains, support, and lifecycle | Platform control desk and platform jobs            |
+| Enterprise IT / security lead    | Require tenant controls, SSO/SCIM, domain options, and a controlled rollout | SSO/SCIM routes, RLS ADR, white-label docs         |
 
 These are product hypotheses grounded in the module and control-plane shape; they are not validated customer research.
 
@@ -28,30 +28,30 @@ Fragmented work across task trackers, documents, chat, meetings, CRM, HR, and fi
 
 ## Feature catalog
 
-| Area | Current status | Commercial language |
-| --- | --- | --- |
-| Workspace dashboard | **IMPLEMENTED** | Available in the web workspace |
-| Projects, Kanban, tasks, comments, Trello importer | **IMPLEMENTED** | Available; verify customer workflow fit |
-| Clients and engagements | **IMPLEMENTED** | Available |
-| Finance: invoices, transactions, P&L | **IMPLEMENTED / PARTIAL** | Available as an operating ledger; not an automated payments product |
-| Notes and rich editing | **IMPLEMENTED** | Available |
-| Team and HR | **IMPLEMENTED / PARTIAL** | Available; depth and policy fit require discovery |
-| Chat and realtime | **PARTIAL** | Ably when configured; fallback exists; in-house realtime is planned |
-| Ask Fathom | **PARTIAL** | Provider-adapter based, credit usage; AWS is current environment |
-| Email | **PARTIAL** | Capture-safe delivery exists; connected inbox roadmap follows Meetings |
-| Meetings | **PARTIAL / BLOCKED** | Wave-1 schema/reconciliation PR #23 merged and staging-verified; Cowork login/dashboard/responsive checks passed but admin discovery has an unresolved attendee-filter/list-policy defect; self-hosted media endpoints and public production rollout are not live |
-| SSO / SCIM / custom domains | **PARTIAL** | Code and contracts exist; customer IdP/DNS rollout is a gate |
-| Native mobile | **FUTURE** | Not in current scope |
+| Area                                               | Current status            | Commercial language                                                                                                                                                                                                                                               |
+| -------------------------------------------------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Workspace dashboard                                | **IMPLEMENTED**           | Available in the web workspace                                                                                                                                                                                                                                    |
+| Projects, Kanban, tasks, comments, Trello importer | **IMPLEMENTED**           | Available; verify customer workflow fit                                                                                                                                                                                                                           |
+| Clients and engagements                            | **IMPLEMENTED**           | Available                                                                                                                                                                                                                                                         |
+| Finance: invoices, transactions, P&L               | **IMPLEMENTED / PARTIAL** | Available as an operating ledger; not an automated payments product                                                                                                                                                                                               |
+| Notes and rich editing                             | **IMPLEMENTED**           | Available                                                                                                                                                                                                                                                         |
+| Team and HR                                        | **IMPLEMENTED / PARTIAL** | Available; depth and policy fit require discovery                                                                                                                                                                                                                 |
+| Chat and realtime                                  | **PARTIAL**               | Ably when configured; fallback exists; in-house realtime is planned                                                                                                                                                                                               |
+| Ask Fathom                                         | **PARTIAL**               | Provider-adapter based, credit usage; AWS is current environment                                                                                                                                                                                                  |
+| Email                                              | **PARTIAL**               | Capture-safe delivery exists; connected inbox roadmap follows Meetings                                                                                                                                                                                            |
+| Meetings                                           | **PARTIAL / BLOCKED**     | Wave-1 schema/reconciliation PR #23 merged and staging-verified; Cowork login/dashboard/responsive checks passed but admin discovery has an unresolved attendee-filter/list-policy defect; self-hosted media endpoints and public production rollout are not live |
+| SSO / SCIM / custom domains                        | **PARTIAL**               | Code and contracts exist; customer IdP/DNS rollout is a gate                                                                                                                                                                                                      |
+| Native mobile                                      | **FUTURE**                | Not in current scope                                                                                                                                                                                                                                              |
 
 ## Packaging decision sheet
 
 Tentative tiers only; no prices or limits are final.
 
-| Tier | Intended fit | Candidate boundary | Decision state |
-| --- | --- | --- | --- |
-| Studio | Small teams needing the core operating workspace | Core modules and shared environment | **PLANNED** |
-| Scale | Growing teams needing broader collaboration and connected inboxes | More modules, integrations, and usage allowance | **PLANNED** |
-| Enterprise | Contracted organizations with IT/security requirements | Dedicated environment option, SSO, custom domain, implementation/support | **PLANNED / CONTACT SALES** |
+| Tier       | Intended fit                                                      | Candidate boundary                                                       | Decision state              |
+| ---------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------ | --------------------------- |
+| Studio     | Small teams needing the core operating workspace                  | Core modules and shared environment                                      | **PLANNED**                 |
+| Scale      | Growing teams needing broader collaboration and connected inboxes | More modules, integrations, and usage allowance                          | **PLANNED**                 |
+| Enterprise | Contracted organizations with IT/security requirements            | Dedicated environment option, SSO, custom domain, implementation/support | **PLANNED / CONTACT SALES** |
 
 Owner decisions still required: included modules, seats, AI credit policy, meetings limits, support model, data retention, and price. Do not publish numeric limits or price.
 

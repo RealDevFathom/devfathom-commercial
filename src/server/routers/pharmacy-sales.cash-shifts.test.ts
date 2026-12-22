@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // DEV-958B: the cash-shift procedures sit behind the existing counter and drawer-manager gates
-// (phase 4 adds separate shift-close and day-close permissions). A cashier opens and closes their
+// and closing a shift also needs its own `pharmacy:shift-close` permission (DEV-958). A cashier opens and closes their
 // own shift; naming another cashier is a manager's; an over or short above the tolerance is approved
 // through the shared approval path before the close's transaction; a manager's paid-in or paid-out
 // goes only into today's drawer.
@@ -52,11 +52,13 @@ import {
 import { recordPharmacyCashMovement } from '@/lib/pharmacy/settlement';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
+import { withReachUser } from '../../../tests/helpers/sales-reach';
 
 const app = router({ pharmacySales: pharmacySalesRouter });
 type Rule = { capability: string; effect: 'ALLOW' | 'DENY' };
 const COUNTER: Rule = { capability: 'pharmacy:counter', effect: 'ALLOW' };
 const MANAGE: Rule = { capability: 'pharmacy:manage', effect: 'ALLOW' };
+const SHIFT_CLOSE: Rule = { capability: 'pharmacy:shift-close', effect: 'ALLOW' };
 
 function fixture(roleRules: Rule[]) {
   const member = {
@@ -67,7 +69,7 @@ function fixture(roleRules: Rule[]) {
   };
   const db = {
     $queryRaw: vi.fn(async () => []),
-    user: { findUnique: vi.fn(async () => member) },
+    user: withReachUser({ findUnique: vi.fn(async () => member) }),
     pharmacyBranch: {
       findMany: vi.fn(async (args: { where: { id: { in: string[] } } }) =>
         args.where.id.in.map((id) => ({ id }))
@@ -163,8 +165,64 @@ describe('DEV-958B cash shift procedures', () => {
     expect(closePharmacyCashShift).not.toHaveBeenCalled();
   });
 
+  it('refuses closing a shift without the shift-close permission, whatever else the person holds', async () => {
+    for (const rules of [[COUNTER], [MANAGE], [MANAGE, COUNTER]]) {
+      const f = fixture(rules);
+      await expect(
+        f.caller.closeShift({ branchId: 'branch-a', shiftId: 'shift-1', countedCashMinor: 100 })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'You do not have permission to close a shift.',
+      });
+      expect(f.db.$transaction).not.toHaveBeenCalled();
+    }
+    expect(closePharmacyCashShift).not.toHaveBeenCalled();
+    expect(authorizeCashShiftVariance).not.toHaveBeenCalled();
+  });
+
+  it('refuses the shift-close permission alone: the counter or manager gate still decides', async () => {
+    const f = fixture([SHIFT_CLOSE]);
+    await expect(
+      f.caller.closeShift({ branchId: 'branch-a', shiftId: 'shift-1', countedCashMinor: 100 })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(closePharmacyCashShift).not.toHaveBeenCalled();
+  });
+
+  it('still refuses another branch, even with the shift-close permission and the counter or manage grant', async () => {
+    for (const rules of [
+      [COUNTER, SHIFT_CLOSE],
+      [MANAGE, SHIFT_CLOSE],
+    ]) {
+      const f = fixture(rules);
+      await expect(
+        f.caller.closeShift({ branchId: 'branch-b', shiftId: 'shift-1', countedCashMinor: 100 })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    }
+    expect(closePharmacyCashShift).not.toHaveBeenCalled();
+    expect(authorizeCashShiftVariance).not.toHaveBeenCalled();
+  });
+
+  it('lets the owner close through the pharmacy wildcard, and refuses an explicit deny', async () => {
+    const owner = fixture([{ capability: 'pharmacy:*', effect: 'ALLOW' }, MANAGE]);
+    await owner.caller.closeShift({
+      branchId: 'branch-a',
+      shiftId: 'shift-1',
+      countedCashMinor: 100,
+    });
+    expect(closePharmacyCashShift).toHaveBeenCalledTimes(1);
+    const denied = fixture([
+      COUNTER,
+      SHIFT_CLOSE,
+      { capability: 'pharmacy:shift-close', effect: 'DENY' },
+    ]);
+    await expect(
+      denied.caller.closeShift({ branchId: 'branch-a', shiftId: 'shift-1', countedCashMinor: 100 })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(closePharmacyCashShift).toHaveBeenCalledTimes(1);
+  });
+
   it("closes a cashier's own shift as a cashier, with no approval asked", async () => {
-    const f = fixture([COUNTER]);
+    const f = fixture([COUNTER, SHIFT_CLOSE]);
     await expect(
       f.caller.closeShift({ branchId: 'branch-a', shiftId: 'shift-1', countedCashMinor: 100 })
     ).resolves.toEqual(report);
@@ -178,7 +236,7 @@ describe('DEV-958B cash shift procedures', () => {
   });
 
   it('verifies a manager approval through the shared path before the close transaction', async () => {
-    const f = fixture([COUNTER]);
+    const f = fixture([COUNTER, SHIFT_CLOSE]);
     const order: string[] = [];
     vi.mocked(authorizeCashShiftVariance).mockImplementationOnce(async () => {
       order.push('approve');
@@ -217,7 +275,7 @@ describe('DEV-958B cash shift procedures', () => {
   });
 
   it('answers a refused approval as a typed refusal, and closes nothing', async () => {
-    const f = fixture([COUNTER]);
+    const f = fixture([COUNTER, SHIFT_CLOSE]);
     const { PharmacySettlementError } = await import('@/lib/pharmacy/settlement');
     vi.mocked(authorizeCashShiftVariance).mockRejectedValueOnce(
       new PharmacySettlementError('SHIFT_APPROVAL_REQUIRED')
@@ -235,7 +293,7 @@ describe('DEV-958B cash shift procedures', () => {
   });
 
   it('lets a manager without the counter grant close and read any shift of the branch', async () => {
-    const f = fixture([MANAGE]);
+    const f = fixture([MANAGE, SHIFT_CLOSE]);
     await f.caller.closeShift({ branchId: 'branch-a', shiftId: 'shift-1', countedCashMinor: 100 });
     expect(closePharmacyCashShift).toHaveBeenCalledWith(
       expect.anything(),
@@ -262,6 +320,7 @@ describe('DEV-958B cash shift procedures', () => {
   it("books a manager's paid-in only on today's drawer", async () => {
     const f = fixture([MANAGE, COUNTER]);
     await f.caller.drawerMovement({
+      idempotencyKey: 'test-key-cash-shifts-01',
       branchId: 'branch-a',
       drawerSessionId: 'drawer-1',
       kind: 'PAID_IN',

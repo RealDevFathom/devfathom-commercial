@@ -8,6 +8,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // user override, beats every ALLOW. A user ALLOW must never beat a role DENY.
 // `can()` is not mocked here; it reads the same member rows the router reads.
 vi.mock('server-only', () => ({}));
+// The branch's licence gate has its own suites (regulatory.test.ts); here it admits the branch.
+vi.mock('@/lib/pharmacy/regulatory', async (original) => ({
+  ...(await original<typeof import('@/lib/pharmacy/regulatory')>()),
+  assertStoredPharmacyMayOperate: vi.fn(async () => undefined),
+}));
 vi.mock('@/lib/tenancy/scoped-db', () => ({ createTenantDb: vi.fn() }));
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: vi.fn() }));
 vi.mock('@/lib/entitlements', () => ({
@@ -43,6 +48,10 @@ vi.mock('@/lib/pharmacy/settlement', async (original) => ({
   })),
   applyPharmacyTender: vi.fn(async () => ({ tenderId: 'tender-1' })),
 }));
+vi.mock('@/lib/pharmacy/counter-capability', async (original) => {
+  const actual = await original<typeof import('@/lib/pharmacy/counter-capability')>();
+  return { ...actual, counterOperatorDenial: vi.fn(actual.counterOperatorDenial) };
+});
 vi.mock('@/lib/pharmacy/counter', async (original) => ({
   ...(await original<typeof import('@/lib/pharmacy/counter')>()),
   readCounterCart: vi.fn(async () => ({ saleId: 'sale-a', lines: [] })),
@@ -53,6 +62,7 @@ vi.mock('@/lib/pharmacy/receipt-print', async (original) => ({
 }));
 
 import { hasModule } from '@/lib/entitlements';
+import { counterOperatorDenial } from '@/lib/pharmacy/counter-capability';
 import { PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
 import { readCounterCart } from '@/lib/pharmacy/counter';
 import { readPharmacyReceiptFormat } from '@/lib/pharmacy/receipt-print';
@@ -63,6 +73,7 @@ import {
   openPharmacyDrawer,
   recordPharmacyCashMovement,
 } from '@/lib/pharmacy/settlement';
+import { reachUserRow, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
 
@@ -81,6 +92,8 @@ function fixture(
     role?: 'EMPLOYEE' | 'ADMIN';
     assigned?: string[];
     memberStatus?: string;
+    /** OW3: who the live user row says the caller is; a role ADMIN is a mere admin by default. */
+    kind?: ReachKind;
   } = {}
 ) {
   const member = {
@@ -92,12 +105,24 @@ function fixture(
   const db = {
     $queryRaw: vi.fn(async () => []),
     // Both `can()` and the router's member check read this row.
-    user: { findUnique: vi.fn(async () => member) },
+    user: {
+      findUnique: vi.fn(async () => member),
+      // OW3: the live row `branchReach` reads.
+      findFirst: vi.fn(async () =>
+        reachUserRow(
+          options.kind ?? (options.role === 'ADMIN' ? 'admin' : 'staff'),
+          options.memberStatus
+        )
+      ),
+    },
     pharmacyBranch: {
-      findMany: vi.fn(async (args: { where: { id: { in: string[] }; organizationId?: string } }) =>
-        args.where.organizationId !== 'org-a'
-          ? []
-          : args.where.id.in.filter((id) => id !== 'foreign-branch').map((id) => ({ id }))
+      findMany: vi.fn(
+        async (args: { where: { id?: { in: string[] }; organizationId?: string } }) =>
+          args.where.organizationId !== 'org-a'
+            ? []
+            : (args.where.id?.in ?? ['branch-a', 'branch-b'])
+                .filter((id) => id !== 'foreign-branch')
+                .map((id) => ({ id }))
       ),
       findFirst: vi.fn(async (args?: { where?: { id?: string; organizationId?: string } }) => {
         const where = args?.where ?? {};
@@ -108,6 +133,8 @@ function fixture(
     pharmacyBranchAssignment: {
       findMany: vi.fn(async () => (options.assigned ?? []).map((branchId) => ({ branchId }))),
     },
+    // DEV-1056: the drawer's device id names no registered counter computer.
+    pharmacyRegisteredDevice: { findFirst: vi.fn(async () => null) },
     organization: { findUnique: vi.fn(async () => ({ currency: 'PKR' })) },
     $transaction: vi.fn(),
   };
@@ -189,6 +216,7 @@ const managerDrawerPaths: DrawerPath[] = [
     name: 'drawerMovement',
     run: (caller, branchId = 'branch-a') =>
       caller.drawerMovement({
+        idempotencyKey: 'test-key-drawer-auth-01',
         branchId,
         drawerSessionId: 'drawer-1',
         kind: 'PAID_OUT',
@@ -436,10 +464,21 @@ describe('cash drawer authorization (DEV-279, DEV-659)', () => {
   );
 
   it.each(drawerPaths)(
-    '$name keeps the audited administrator branch exception for a counter-capable ADMIN',
+    '$name refuses a counter-capable role ADMIN with no assignment and no all-branches grant',
     async (path) => {
       const f = fixture([COUNTER], { role: 'ADMIN' });
-      await expect(path.run(f.caller())).resolves.toBeDefined();
+      await expect(path.run(f.caller())).rejects.toMatchObject(OUTSIDE);
+      expect(f.db.$transaction).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(
+    drawerPaths.flatMap((path) => (['owner', 'holder'] as const).map((kind) => ({ ...path, kind })))
+  )(
+    '$name keeps the audited administrator branch exception for the counter-capable $kind',
+    async ({ run, kind }) => {
+      const f = fixture([COUNTER], { role: 'ADMIN', kind });
+      await expect(run(f.caller())).resolves.toBeDefined();
       expect(f.context.audit.detail).toMatchObject({
         targetType: 'PharmacyBranch',
         targetId: 'branch-a',
@@ -452,10 +491,21 @@ describe('cash drawer authorization (DEV-279, DEV-659)', () => {
   );
 
   it.each(drawerPaths)(
-    '$name lets a counter-capable ADMIN assigned elsewhere use this branch, audited',
+    '$name refuses a counter-capable role ADMIN assigned elsewhere',
     async (path) => {
       const f = fixture([COUNTER], { role: 'ADMIN', assigned: ['branch-b'] });
-      await expect(path.run(f.caller())).resolves.toBeDefined();
+      await expect(path.run(f.caller())).rejects.toMatchObject(OUTSIDE);
+      expect(f.db.$transaction).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(
+    drawerPaths.flatMap((path) => (['owner', 'holder'] as const).map((kind) => ({ ...path, kind })))
+  )(
+    '$name lets the counter-capable $kind assigned elsewhere use this branch, audited',
+    async ({ run, kind }) => {
+      const f = fixture([COUNTER], { role: 'ADMIN', kind, assigned: ['branch-b'] });
+      await expect(run(f.caller())).resolves.toBeDefined();
       expect(f.context.audit.detail).toMatchObject({
         targetId: 'branch-a',
         metadata: { reason: 'org-admin-receipt-access' },
@@ -556,7 +606,10 @@ describe('drawer cash control is manager or owner only (DEV-31)', () => {
   });
 
   it.each(managerDrawerPaths)('$name lets a solo owner use any branch, audited', async (path) => {
-    const f = fixture([{ capability: 'pharmacy:*', effect: 'ALLOW' }], { role: 'ADMIN' });
+    const f = fixture([{ capability: 'pharmacy:*', effect: 'ALLOW' }], {
+      role: 'ADMIN',
+      kind: 'owner',
+    });
     await expect(path.run(f.caller())).resolves.toBeDefined();
     expect(f.context.audit.detail).toMatchObject({
       targetType: 'PharmacyBranch',
@@ -564,6 +617,27 @@ describe('drawer cash control is manager or owner only (DEV-31)', () => {
       metadata: { reason: 'org-admin-receipt-access-without-branch-assignment' },
     });
   });
+
+  it.each(managerDrawerPaths)(
+    '$name refuses a role ADMIN holding pharmacy:* with no assignment and no all-branches grant',
+    async (path) => {
+      const f = fixture([{ capability: 'pharmacy:*', effect: 'ALLOW' }], { role: 'ADMIN' });
+      await expect(path.run(f.caller())).rejects.toMatchObject(OUTSIDE);
+      expect(f.db.$transaction).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(managerDrawerPaths)(
+    '$name lets a holder of the personal all-branches grant use any branch, audited',
+    async (path) => {
+      const f = fixture([MANAGE], { kind: 'holder' });
+      await expect(path.run(f.caller())).resolves.toBeDefined();
+      expect(f.context.audit.detail).toMatchObject({
+        targetId: 'branch-a',
+        metadata: { reason: 'org-admin-receipt-access-without-branch-assignment' },
+      });
+    }
+  );
 
   it.each(managerDrawerPaths)(
     '$name does not let a session ADMIN without a manager grant through',
@@ -757,5 +831,36 @@ describe('settlementAccess decides who sees the counter payment controls (DEV-97
         openingFloatMinor: 0,
       })
     ).rejects.toMatchObject(NO_PERMISSION);
+  });
+});
+
+describe('drawerCashiers lists only people who can take payments (QA pack 05)', () => {
+  const MANAGE: Rule = { capability: 'pharmacy:manage', effect: 'ALLOW' };
+
+  it('drops assigned members the counter gate refuses', async () => {
+    const f = fixture([MANAGE], { assigned: ['branch-a'] });
+    const row = (id: string, name: string) => ({
+      branchId: 'branch-a',
+      user: { id, name, role: 'EMPLOYEE', department: 'COUNTER', status: 'ACTIVE' },
+    });
+    f.db.pharmacyBranchAssignment.findMany = vi.fn(async () => [
+      row('cashier-1', 'Zara'),
+      row('stockist-1', 'Adil'),
+      row('cashier-2', 'Bilal'),
+    ]) as never;
+    vi.mocked(counterOperatorDenial).mockImplementation(async (_db, user) =>
+      user.id === 'stockist-1' ? 'forbidden' : null
+    );
+    try {
+      await expect(f.caller().drawerCashiers({ branchId: 'branch-a' })).resolves.toEqual([
+        { id: 'cashier-2', name: 'Bilal' },
+        { id: 'cashier-1', name: 'Zara' },
+      ]);
+    } finally {
+      const actual = await vi.importActual<typeof import('@/lib/pharmacy/counter-capability')>(
+        '@/lib/pharmacy/counter-capability'
+      );
+      vi.mocked(counterOperatorDenial).mockImplementation(actual.counterOperatorDenial);
+    }
   });
 });

@@ -6,6 +6,13 @@ import { useState } from 'react';
 import type { inferRouterOutputs } from '@trpc/server';
 
 import { Button, buttonVariants } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
@@ -29,6 +36,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   REQUEST_NOT_FOUND: 'This request was already decided. Refresh the queue.',
   DAY_CLOSED: 'Open the business day before recording a payment.',
   BUSINESS_DATE_NOT_CURRENT: 'Payments use today’s business date only. Refresh and try again.',
+  REFERENCE_ALREADY_RECORDED:
+    'A khata payment with this transfer reference is already recorded. Reject this duplicate request.',
 };
 
 function money(minor: number, currency: string) {
@@ -43,7 +52,11 @@ function money(minor: number, currency: string) {
 export function CustomerPortalPanel() {
   const utils = trpc.useUtils();
   const branchesQuery = trpc.pharmacyOrdering.branches.useQuery();
-  const customersQuery = trpc.pharmacyOrdering.customers.useQuery(undefined, { retry: false });
+  const [customerSearch, setCustomerSearch] = useState('');
+  const customersQuery = trpc.pharmacyOrdering.customers.useQuery(
+    { query: customerSearch.trim() },
+    { retry: false }
+  );
   const [branchChoice, setBranchChoice] = useState('');
   const branchId = branchChoice || branchesQuery.data?.branches[0]?.id || '';
   const currency = branchesQuery.data?.currency ?? 'PKR';
@@ -54,25 +67,47 @@ export function CustomerPortalPanel() {
   const mint = trpc.pharmacyOrdering.portalLink.useMutation();
   const decide = trpc.pharmacyOrdering.portalDecide.useMutation();
   const confirm = trpc.pharmacyOrdering.portalConfirmPayment.useMutation();
-  const [customerId, setCustomerId] = useState('');
-  const [link, setLink] = useState('');
+  const [recipient, setRecipient] = useState<{
+    branchId: string;
+    customerId: string;
+    link?: string;
+    error?: string;
+  } | null>(null);
+  const [rejecting, setRejecting] = useState<PortalRequest | null>(null);
   const [notice, setNotice] = useState<{ tone: 'success' | 'danger'; message: string } | null>(
     null
   );
 
   if (queueQuery.error?.data?.code === 'FORBIDDEN') return null;
 
+  const customers =
+    customersQuery.isError || customersQuery.isPlaceholderData ? [] : (customersQuery.data ?? []);
+  const selected =
+    recipient?.branchId === branchId && customers.some((c) => c.id === recipient.customerId)
+      ? recipient
+      : null;
+  const link = selected?.link;
+  const canShare =
+    !!branchId && !!selected && !!queueQuery.data && !customersQuery.isFetching && !mint.isPending;
+
   const fail = (error: { message: string }) =>
     setNotice({ tone: 'danger', message: ERROR_MESSAGES[error.message] ?? error.message });
 
   async function shareLink() {
-    if (!branchId || !customerId) return;
+    if (!canShare || !selected) return;
+    // Only this selection can receive the result, even if the same customer is chosen again.
+    const request = { branchId, customerId: selected.customerId };
+    setRecipient(request);
     setNotice(null);
     try {
-      const minted = await mint.mutateAsync({ branchId, customerId });
-      setLink(new URL(minted.path, window.location.origin).toString());
+      const minted = await mint.mutateAsync(request);
+      const url = new URL(minted.path, window.location.origin).toString();
+      setRecipient((current) => (current === request ? { ...request, link: url } : current));
     } catch (error) {
-      fail(error as Error);
+      const message = (error as Error).message;
+      setRecipient((current) =>
+        current === request ? { ...request, error: ERROR_MESSAGES[message] ?? message } : current
+      );
     }
   }
 
@@ -110,13 +145,21 @@ export function CustomerPortalPanel() {
           Share a sign-in link, then verify prescription photos and refills, and confirm Raast khata
           payments.
         </p>
-        <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
+        {queue?.canSendCodes === false && (
+          <p role="status" className="text-sm text-warning">
+            Codes cannot be sent yet: set up WhatsApp first
+          </p>
+        )}
+        <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-start">
           <div className="space-y-1.5">
             <Label htmlFor="portal-branch">Branch</Label>
             <StudioSelect
               id="portal-branch"
               value={branchId}
-              onChange={(event) => setBranchChoice(event.target.value)}
+              onChange={(event) => {
+                setBranchChoice(event.target.value);
+                setRecipient(null);
+              }}
               className="min-h-11 w-full rounded-sm border border-border bg-surface-raised px-3 text-sm text-text-strong focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 focus-visible:outline-none"
             >
               {(branchesQuery.data?.branches ?? []).map((branch) => (
@@ -126,34 +169,54 @@ export function CustomerPortalPanel() {
               ))}
             </StudioSelect>
           </div>
-          <div className="space-y-1.5">
+          <div className="min-w-0 space-y-1.5 wrap-anywhere">
             <Label htmlFor="portal-customer">Customer</Label>
             <StudioSelect
               id="portal-customer"
-              value={customerId}
+              search={{
+                value: customerSearch,
+                placeholder: 'Search by name or phone',
+                loading: customersQuery.isFetching,
+                onChange: (text) => {
+                  setCustomerSearch(text);
+                  setRecipient(null);
+                },
+              }}
+              value={selected?.customerId ?? ''}
               onChange={(event) => {
-                setCustomerId(event.target.value);
-                setLink('');
+                const customerId = event.target.value;
+                setRecipient(customerId ? { branchId, customerId } : null);
               }}
               className="min-h-11 w-full rounded-sm border border-border bg-surface-raised px-3 text-sm text-text-strong focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 focus-visible:outline-none"
             >
               <option value="">Choose a customer</option>
-              {(customersQuery.data ?? []).map((customer) => (
+              {customers.map((customer) => (
                 <option key={customer.id} value={customer.id}>
                   {customer.displayName}
-                  {customer.phoneLast4 ? ` · ${customer.phoneLast4}` : ''}
+                  {customer.phoneLast4 ? ` · •••• ${customer.phoneLast4}` : ''}
                 </option>
               ))}
             </StudioSelect>
+            {customersQuery.isError ? (
+              <p role="alert" className="text-sm text-destructive">
+                Customers could not be loaded. Try again or refresh the page.
+              </p>
+            ) : !customersQuery.isFetching && customerSearch.trim() && !customers.length ? (
+              <p role="status" className="text-sm text-text-muted">
+                No matching customers. Try another name or phone number.
+              </p>
+            ) : null}
           </div>
-          <Button
-            size="touch"
-            onClick={shareLink}
-            disabled={!customerId || !branchId || mint.isPending}
-          >
+          <Button size="touch" className="sm:mt-6" onClick={shareLink} disabled={!canShare}>
             {mint.isPending ? 'Creating link…' : 'Create app link'}
           </Button>
         </div>
+
+        {selected?.error && (
+          <p role="alert" className="text-sm text-destructive">
+            {selected.error}
+          </p>
+        )}
 
         {link ? (
           <div className="space-y-2 rounded-md border border-border-subtle bg-surface-sunken p-4">
@@ -241,22 +304,22 @@ export function CustomerPortalPanel() {
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {clinical && queue.canVerifyPrescriptions ? (
-                      <Button size="sm" disabled={busy} onClick={() => act(request, 'VERIFY')}>
+                      <Button size="touch" disabled={busy} onClick={() => act(request, 'VERIFY')}>
                         Verify
                       </Button>
                     ) : null}
                     {!clinical && queue.canConfirmPayments ? (
-                      <Button size="sm" disabled={busy} onClick={() => act(request, 'CONFIRM')}>
+                      <Button size="touch" disabled={busy} onClick={() => act(request, 'CONFIRM')}>
                         Confirm payment
                       </Button>
                     ) : null}
                     {(clinical && queue.canVerifyPrescriptions) ||
                     (!clinical && queue.canConfirmPayments) ? (
                       <Button
-                        size="sm"
+                        size="touch"
                         variant="destructive"
                         disabled={busy}
-                        onClick={() => act(request, 'REJECT')}
+                        onClick={() => setRejecting(request)}
                       >
                         Reject
                       </Button>
@@ -272,6 +335,39 @@ export function CustomerPortalPanel() {
           </ul>
         )}
       </div>
+      {rejecting ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setRejecting(null);
+          }}
+        >
+          <DialogContent className="sm:max-w-md">
+            <DialogTitle>Reject this request?</DialogTitle>
+            <DialogDescription>
+              {rejecting.customer.displayName} will be told the request was not accepted. This
+              cannot be undone.
+            </DialogDescription>
+            <DialogFooter>
+              <Button variant="outline" className="h-11" onClick={() => setRejecting(null)}>
+                Keep request
+              </Button>
+              <Button
+                variant="destructive"
+                className="h-11"
+                disabled={busy}
+                onClick={() => {
+                  const target = rejecting;
+                  setRejecting(null);
+                  void act(target, 'REJECT');
+                }}
+              >
+                Reject request
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      ) : null}
     </SectionCard>
   );
 }

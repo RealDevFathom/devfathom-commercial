@@ -300,8 +300,7 @@ const INVITE_COPY_BY_VERTICAL: Record<OrganizationVertical, InviteCopy> = {
   },
   PHARMACY: {
     staffRoleLabel: 'Pharmacy staff role',
-    staffRoleHelp:
-      'Choose the pharmacy role that controls dispensing, catalogue and counter access.',
+    staffRoleHelp: 'Choose the pharmacy role that controls dispensing, catalog and counter access.',
     noRoleOption: 'No pharmacy role',
     namePlaceholder: 'Ali Raza',
     emailPlaceholder: 'ali@pharmacy.pk',
@@ -363,6 +362,11 @@ export function inviteCopyForVertical(
       ? { roleTemplateDescriptions: { ...copy.roleTemplateDescriptions } }
       : {}),
   };
+}
+
+/** Whether the vertical's staff console can issue invitations independently of Team. */
+export function supportsStaffConsoleInvitations(vertical: OrganizationVertical): boolean {
+  return vertical === RESTAURANT;
 }
 
 /** SEC-I (DEV-827): why an invite's base role and role template do not agree. */
@@ -898,6 +902,7 @@ export const AGENCY_ROLE_TEMPLATES: readonly RoleTemplate[] = [
 ];
 
 export const PHARMACY_CAPABILITIES: readonly string[] = [
+  'camera:playback',
   'finance:read',
   'finance:manage',
   'pharmacy:*',
@@ -908,6 +913,7 @@ export const PHARMACY_CAPABILITIES: readonly string[] = [
   'pharmacy:manage',
   'pharmacy:counter',
   'pharmacy:close',
+  'pharmacy:shift-close',
   'pharmacy:procurement',
   'pharmacy:procurement-approve',
   'pharmacy:inventory',
@@ -928,10 +934,12 @@ export const PHARMACY_CAPABILITIES: readonly string[] = [
 
 /** Canonical actions checked by pharmacy workflows, including shared report gates. */
 export const PHARMACY_CHECKED_CAPABILITIES = [
+  'camera:playback',
   'finance:read',
   'finance:manage',
   'pharmacy:counter',
   'pharmacy:close',
+  'pharmacy:shift-close',
   'pharmacy:manage',
   'pharmacy:procurement',
   'pharmacy:procurement-approve',
@@ -994,6 +1002,7 @@ const PHARMACY_BASE_ROLE_TEMPLATES: readonly RoleTemplate[] = [
       'pharmacy:inventory',
       'pharmacy:counter',
       'pharmacy:close',
+      'pharmacy:shift-close',
       'pharmacy:manage',
       // PUR-02: the proprietor approves and sends purchase orders and authorizes
       // suppliers; self-approval stays refused outside the solo-owner exception.
@@ -1022,6 +1031,7 @@ const PHARMACY_BASE_ROLE_TEMPLATES: readonly RoleTemplate[] = [
     // branch of the tenant.
     capabilities: [
       'pharmacy:manage',
+      'pharmacy:shift-close',
       'pharmacy:orders',
       'pharmacy:procurement',
       // PUR-02: managers approve and send purchase orders others raised.
@@ -1033,7 +1043,7 @@ const PHARMACY_BASE_ROLE_TEMPLATES: readonly RoleTemplate[] = [
     key: 'cashier',
     name: 'Cashier',
     isSystem: true,
-    capabilities: ['pharmacy:counter', 'pharmacy:orders'],
+    capabilities: ['pharmacy:counter', 'pharmacy:shift-close', 'pharmacy:orders'],
   },
   {
     // DEV-622 (#1241, owner decision 15 Nov): many pharmacies are run by one person.
@@ -1050,6 +1060,7 @@ const PHARMACY_BASE_ROLE_TEMPLATES: readonly RoleTemplate[] = [
       'pharmacy:catalogue-review',
       'pharmacy:close',
       'pharmacy:counter',
+      'pharmacy:shift-close',
       'pharmacy:orders',
     ],
     description: PHARMACIST_CASHIER_DESCRIPTION,
@@ -1090,6 +1101,7 @@ export const PHARMACY_SOP_TEMPLATE_GRANTS: Readonly<Record<string, readonly stri
   'owner-operator': ['sop:manage', 'sop:complete', 'sop:verify'],
   manager: ['sop:manage', 'sop:complete', 'sop:verify'],
   pharmacist: ['sop:complete', 'sop:verify'],
+  'pharmacist-cashier': ['sop:complete', 'sop:verify'],
   cashier: ['sop:complete'],
   procurement: ['sop:complete'],
   inventory: ['sop:complete'],
@@ -1883,6 +1895,29 @@ export const HOSPITALITY_PACKAGES: readonly PackageDefinition[] = [
 // ---------------------------------------------------------------------------
 // Pure helpers — the compatibility surface consumers must call
 // ---------------------------------------------------------------------------
+
+// Access checks must depend on tenant identity, independently of which modules are sold.
+export function isRestaurantVertical(
+  vertical: string | null | undefined
+): vertical is 'RESTAURANT' {
+  return vertical === RESTAURANT;
+}
+
+/** A missing or unsupported vertical cannot use wallet loyalty cards. */
+export function walletModuleForVertical(
+  vertical: string | null | undefined
+): 'pharmacy-crm' | 'restaurant-loyalty' | null {
+  if (vertical === PHARMACY) return 'pharmacy-crm';
+  if (isRestaurantVertical(vertical)) return 'restaurant-loyalty';
+  return null;
+}
+
+/** Name the business in approval setup guidance only where the PIN switch applies. */
+export function approvalWorkspaceForVertical(vertical: string | null | undefined): string {
+  if (isRestaurantVertical(vertical)) return 'restaurant';
+  if (vertical === PHARMACY) return 'pharmacy';
+  return 'workspace';
+}
 
 /** Commercial modules owned by a vertical. */
 export function modulesForVertical(vertical: OrganizationVertical): readonly CommercialModule[] {

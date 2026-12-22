@@ -8,6 +8,7 @@ type MutationOptions = {
 };
 const mocks = vi.hoisted(() => ({
   role: 'USER',
+  twoFactorEnabled: false,
   profileSave: vi.fn(),
   passwordSave: vi.fn(),
   signOut: vi.fn(),
@@ -51,7 +52,9 @@ vi.mock('@/lib/trpc', () => {
             data:
               path === 'team.getById'
                 ? { name: 'Pharmacy owner', skills: [], phone: null, bio: null }
-                : undefined,
+                : path === 'twoFactor.getStatus'
+                  ? { enabled: mocks.twoFactorEnabled }
+                  : undefined,
             isLoading: false,
             isError: false,
           });
@@ -82,6 +85,19 @@ beforeEach(() => {
   mocks.options = {};
   mocks.mutations = {};
   mocks.pending = '';
+  mocks.twoFactorEnabled = false;
+});
+
+describe('QA pack 04: the two authenticator cards', () => {
+  it('04.11: each card says what it is for and that it is separate from the other', () => {
+    render(<SettingsContent />);
+    expect(
+      screen.getByText(/This is for signing in; approving refunds and discounts uses a separate/)
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/for approving refunds and\s+discounts; it is separate from the Two-Factor/)
+    ).toBeTruthy();
+  });
 });
 
 describe('DEV-48 settings security', () => {
@@ -97,25 +113,47 @@ describe('DEV-48 settings security', () => {
   });
 
   it('keeps policy and matching-password checks before saving', () => {
-    render(<SettingsContent />);
+    const view = render(<SettingsContent />);
+    const button = screen.getByRole('button', { name: 'Change Password' });
+    const confirm = screen.getByLabelText('Confirm');
+    const expectBlocked = (reason: RegExp) => {
+      expect(button).toBeDisabled();
+      expect(button).toHaveAccessibleDescription(reason);
+      expect(screen.getByText(reason)).toBeVisible();
+      fireEvent.click(button);
+      fireEvent.keyDown(confirm, { key: 'Enter' });
+      expect(mocks.passwordSave).not.toHaveBeenCalled();
+    };
+    expectBlocked(/Enter your current password/);
     fireEvent.change(screen.getByLabelText('Current Password'), {
       target: { value: 'CurrentPass1' },
     });
+    expectBlocked(/Enter a new password/);
     fireEvent.change(screen.getByLabelText('New Password'), { target: { value: 'weak' } });
-    fireEvent.change(screen.getByLabelText('Confirm'), { target: { value: 'weak' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Change Password' }));
-    expect(mocks.passwordSave).not.toHaveBeenCalled();
-    expect(screen.getByText(/does not meet all the requirements/)).toBeVisible();
+    fireEvent.change(confirm, { target: { value: 'weak' } });
+    expectBlocked(/does not meet all the requirements/);
+    const tooManyBytes = 'Aa1' + 'é'.repeat(35);
+    fireEvent.change(screen.getByLabelText('New Password'), { target: { value: tooManyBytes } });
+    fireEvent.change(confirm, { target: { value: tooManyBytes } });
+    expectBlocked(/does not meet all the requirements/);
     fireEvent.change(screen.getByLabelText('New Password'), { target: { value: 'ValidPass1' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Change Password' }));
-    expect(mocks.passwordSave).not.toHaveBeenCalled();
-    expect(screen.getByText('Passwords do not match')).toBeVisible();
-    fireEvent.change(screen.getByLabelText('Confirm'), { target: { value: 'ValidPass1' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Change Password' }));
+    expectBlocked(/Passwords do not match/);
+    fireEvent.change(confirm, { target: { value: '' } });
+    expectBlocked(/Enter the new password again/);
+    fireEvent.change(confirm, { target: { value: 'ValidPass1' } });
+    expect(button).toBeEnabled();
+    expect(button).not.toHaveAttribute('aria-describedby');
+    fireEvent.click(button);
     expect(mocks.passwordSave).toHaveBeenCalledWith({
       currentPassword: 'CurrentPass1',
       newPassword: 'ValidPass1',
     });
+    mocks.pending = 'team.changePassword';
+    view.rerender(<SettingsContent />);
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription('Changing password…');
+    fireEvent.keyDown(confirm, { key: 'Enter' });
+    expect(mocks.passwordSave).toHaveBeenCalledTimes(1);
   });
 
   it('separates sign-out from routine actions and cancels without revoking sessions', async () => {
@@ -157,10 +195,45 @@ describe('DEV-48 settings security', () => {
     expect(mocks.signOut).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['123456', 'abcde-f0123'])(
+    'requires both fields to disable with %s and clears them when cancelled',
+    (token) => {
+      mocks.twoFactorEnabled = true;
+      render(<SettingsContent />);
+      fireEvent.click(screen.getByRole('button', { name: 'Disable' }));
+      const submit = screen.getByRole('button', { name: 'Disable' });
+      expect(submit).toBeDisabled();
+      fireEvent.change(screen.getByLabelText('Account password'), {
+        target: { value: 'synthetic password' },
+      });
+      expect(submit).toBeDisabled();
+      fireEvent.change(screen.getByLabelText('Authenticator or recovery code'), {
+        target: { value: token },
+      });
+      fireEvent.click(submit);
+      expect(mocks.mutations['twoFactor.disable']).toHaveBeenCalledWith({
+        password: 'synthetic password',
+        token,
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Disable' }));
+      expect(screen.getByLabelText('Account password')).toHaveValue('');
+      expect(screen.getByLabelText('Authenticator or recovery code')).toHaveValue('');
+    }
+  );
+
   it('explains manual authenticator setup, verification, and saving recovery codes', () => {
     render(<SettingsContent />);
     expect(screen.getByText(/along with your password/)).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: 'Enable two-factor authentication' }));
+    const start = screen.getByRole('button', { name: 'Enable two-factor authentication' });
+    expect(start).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Account password'), {
+      target: { value: 'synthetic password' },
+    });
+    fireEvent.click(start);
+    expect(mocks.mutations['twoFactor.beginEnrollment']).toHaveBeenCalledWith({
+      password: 'synthetic password',
+    });
     expect(mocks.mutations['twoFactor.beginEnrollment']).toHaveBeenCalledTimes(1);
     act(() =>
       mocks.options['twoFactor.beginEnrollment'].onSuccess?.({
@@ -189,6 +262,7 @@ describe('DEV-48 settings security', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Verify & enable' }));
     expect(mocks.mutations['twoFactor.confirmEnrollment']).toHaveBeenCalledWith({
       token: '123456',
+      password: 'synthetic password',
     });
     act(() =>
       mocks.options['twoFactor.confirmEnrollment'].onSuccess?.({

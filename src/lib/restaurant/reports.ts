@@ -788,17 +788,21 @@ export async function readDishProfitabilityReport(
       medianVolume: medianVolume.toString(),
       medianMargin: serializeDecimal(medianMargin),
     },
-    byMargin: [...menuEngineering].sort(
-      (left, right) =>
-        new Prisma.Decimal(right.marginPerItem).comparedTo(left.marginPerItem) ||
-        left.productName.localeCompare(right.productName)
-    ).slice(0, limit),
-    byVolume: [...menuEngineering].sort(
-      (left, right) =>
-        new Prisma.Decimal(right.quantity).comparedTo(left.quantity) ||
-        new Prisma.Decimal(right.marginPerItem).comparedTo(left.marginPerItem) ||
-        left.productName.localeCompare(right.productName)
-    ).slice(0, limit),
+    byMargin: [...menuEngineering]
+      .sort(
+        (left, right) =>
+          new Prisma.Decimal(right.marginPerItem).comparedTo(left.marginPerItem) ||
+          left.productName.localeCompare(right.productName)
+      )
+      .slice(0, limit),
+    byVolume: [...menuEngineering]
+      .sort(
+        (left, right) =>
+          new Prisma.Decimal(right.quantity).comparedTo(left.quantity) ||
+          new Prisma.Decimal(right.marginPerItem).comparedTo(left.marginPerItem) ||
+          left.productName.localeCompare(right.productName)
+      )
+      .slice(0, limit),
     menuEngineering: menuEngineering.slice(0, limit),
     quadrantCounts: menuEngineering.reduce<Record<MenuEngineeringQuadrant, number>>(
       (counts, row) => ({ ...counts, [row.quadrant]: counts[row.quadrant] + 1 }),

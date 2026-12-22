@@ -2,7 +2,7 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { useState, type ChangeEvent } from 'react';
+import { useId, useState, type ChangeEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
@@ -119,6 +119,7 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
   const isAdmin = session?.user?.role === 'ADMIN';
   const { data: client, isLoading } = trpc.clients.getById.useQuery({ id: clientId });
 
+  const statusSelectId = useId();
   const [isEditing, setIsEditing] = useState(false);
   const [editName, setEditName] = useState('');
   const [editWebsite, setEditWebsite] = useState('');
@@ -150,7 +151,7 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
         <Skeleton className="h-4 w-28 mb-4" />
         <Skeleton className="h-9 w-48 mb-2" />
         <Skeleton className="h-5 w-36" />
-        <Skeleton className="h-10 w-96" />
+        <Skeleton className="h-10 w-96 max-w-full" />
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
           <Card className="lg:col-span-2 border-border/60">
             <CardContent className="p-6">
@@ -333,8 +334,14 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
               </div>
               {/* IMP-CLI-03: status selector */}
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Status</label>
+                <label
+                  htmlFor={statusSelectId}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Status
+                </label>
                 <StudioSelect
+                  id={statusSelectId}
                   value={editStatus}
                   onChange={(e) =>
                     setEditStatus(e.target.value as 'ACTIVE' | 'INACTIVE' | 'PROSPECT')
@@ -442,7 +449,7 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
       )}
 
       <Tabs defaultValue="overview" className="space-y-6">
-        <TabsList>
+        <TabsList className="max-w-full flex-wrap group-data-horizontal/tabs:h-auto *:min-h-11">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="projects">Projects ({client.projects.length})</TabsTrigger>
           {isAdmin && (
@@ -1166,6 +1173,8 @@ function ClientContractsTab({
   projects: Array<{ id: string; name: string }>;
 }) {
   const utils = trpc.useUtils();
+  const statusSelectId = useId();
+  const projectSelectId = useId();
 
   // IMP-CLI-05: per-client total contracted value, grouped by currency.
   const { data: contractedValue } = trpc.clients.contractedValue.useQuery({ id: clientId });
@@ -1431,8 +1440,14 @@ function ClientContractsTab({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Status</label>
+                <label
+                  htmlFor={statusSelectId}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Status
+                </label>
                 <StudioSelect
+                  id={statusSelectId}
                   value={status}
                   onChange={(e) => setStatus(e.target.value as (typeof CONTRACT_STATUSES)[number])}
                   className={inputClass}
@@ -1448,6 +1463,7 @@ function ClientContractsTab({
                 <label className="block text-xs font-medium text-foreground mb-1">Value</label>
                 <div className="flex gap-2">
                   <StudioSelect
+                    aria-label="Contract value currency"
                     value={currency}
                     onChange={(e) => setCurrency(e.target.value as 'USD' | 'PKR')}
                     className={cn(inputClass, 'w-20 shrink-0')}
@@ -1466,10 +1482,14 @@ function ClientContractsTab({
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">
+                <label
+                  htmlFor={projectSelectId}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
                   Linked Project
                 </label>
                 <StudioSelect
+                  id={projectSelectId}
                   value={projectId}
                   onChange={(e) => setProjectId(e.target.value)}
                   className={inputClass}

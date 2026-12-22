@@ -10,7 +10,9 @@ import {
 } from './supplier-compliance-policy';
 
 export class CentralPurchasingError extends Error {
-  constructor(readonly reason: 'FORBIDDEN' | 'INVALID_ALLOCATION' | 'NOT_FOUND') {
+  constructor(
+    readonly reason: 'FORBIDDEN' | 'INVALID_ALLOCATION' | 'NOT_FOUND' | 'WAREHOUSE_PUTAWAY_REQUIRED'
+  ) {
     super(reason);
   }
 }
@@ -36,7 +38,7 @@ export async function purchasingAccess(db: ScopedDb, scope: Scope, branchId?: st
   return { organizationWide: false, branchIds };
 }
 
-async function requireOrganizationPurchaser(db: ScopedDb, scope: Scope) {
+export async function requireOrganizationPurchaser(db: ScopedDb, scope: Scope) {
   const access = await purchasingAccess(db, scope);
   if (!access.organizationWide) throw new CentralPurchasingError('FORBIDDEN');
 }
@@ -202,7 +204,9 @@ export async function allocateCentralReceipt(
   await requireOrganizationPurchaser(db, scope);
   const receipt = await db.pharmacyGoodsReceipt.findFirst({
     where: { id: input.goodsReceiptId, organizationId: scope.organizationId, status: 'POSTED' },
-    include: { lines: true },
+    include: {
+      lines: { include: { warehousePutAway: { select: { id: true, completedAt: true } } } },
+    },
   });
   if (!receipt) throw new CentralPurchasingError('NOT_FOUND');
   if (
@@ -230,6 +234,27 @@ export async function allocateCentralReceipt(
     )
   )
     throw new CentralPurchasingError('INVALID_ALLOCATION');
+  const placedLines = receipt.lines.filter((line) => line.warehousePutAway);
+  if (placedLines.some((line) => !line.warehousePutAway?.completedAt)) {
+    throw new CentralPurchasingError('WAREHOUSE_PUTAWAY_REQUIRED');
+  }
+  // The placement's immutable ledger leg carries the bin ID even after a bin is renamed.
+  const putAwayLocations = new Map<string, string>();
+  if (placedLines.length) {
+    const movements = await db.pharmacyStockMovement.findMany({
+      where: {
+        organizationId: scope.organizationId,
+        branchId: receipt.branchId,
+        idempotencyKey: {
+          in: placedLines.map((line) => `warehouse-putaway:${line.warehousePutAway!.id}:in`),
+        },
+      },
+      select: { idempotencyKey: true, stockLocationId: true },
+    });
+    for (const move of movements) putAwayLocations.set(move.idempotencyKey, move.stockLocationId);
+    if (putAwayLocations.size !== placedLines.length)
+      throw new CentralPurchasingError('INVALID_ALLOCATION');
+  }
   const results = [];
   for (const allocation of input.allocations) {
     const line = receipt.lines.find((candidate) => candidate.id === allocation.goodsReceiptLineId)!;
@@ -241,7 +266,9 @@ export async function allocateCentralReceipt(
         lines: [
           {
             sourceLotId: line.inventoryLotId!,
-            sourceStockLocationId: line.stockLocationId,
+            sourceStockLocationId: line.warehousePutAway
+              ? putAwayLocations.get(`warehouse-putaway:${line.warehousePutAway.id}:in`)!
+              : line.stockLocationId,
             destinationStockLocationId: allocation.destinationStockLocationId,
             quantityUnits: allocation.quantityUnits,
           },
@@ -266,9 +293,8 @@ export async function allocateCentralReceipt(
 }
 
 /**
- * Materialise a planning suggestion as an INV-07 draft. This path
- * deliberately stops at ALLOCATED; the existing approval/PIN workflow remains
- * the only path that can approve or dispatch it.
+ * Materialise a planning suggestion as a request only. The source must allocate
+ * it before the existing approval/PIN workflow can even consider it.
  */
 export async function createSuggestedTransferDraft(
   db: ScopedDb,
@@ -314,6 +340,7 @@ export async function createSuggestedTransferDraft(
     db,
     { ...scope, branchId: suggestion.fromBranchId },
     {
+      requestOnly: true,
       toBranchId: suggestion.toBranchId,
       lines: suggestion.lines.map((line) => ({
         sourceLotId: line.sourceLotId,
@@ -323,7 +350,7 @@ export async function createSuggestedTransferDraft(
       })),
     }
   );
-  if (transfer.status !== 'ALLOCATED' || transfer.approvedById !== null)
+  if (transfer.status !== 'DRAFT' || transfer.approvedById !== null)
     throw new Error('SUGGESTED_TRANSFER_MUST_BE_DRAFT');
   return transfer;
 }

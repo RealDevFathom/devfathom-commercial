@@ -192,6 +192,11 @@ export async function loadSignalFacts(
       WHERE line."organizationId" = ${scope.organizationId}
         AND transfer."toBranchId" = ${scope.branchId}
         AND transfer."status" IN ('APPROVED','DISPATCHED','PARTIALLY_RECEIVED')
+        AND NOT EXISTS (
+          SELECT 1 FROM pharmacy_warehouse_reservations withdrawn
+          WHERE withdrawn."organizationId" = line."organizationId"
+            AND withdrawn."transferLineId" = line.id AND withdrawn.state = 'CANCELLED'
+        )
       GROUP BY batch."medicineId", transfer."id"
       HAVING SUM(line."quantityUnits" - line."receivedUnits") > 0
       ORDER BY transfer."id" ASC, batch."medicineId" ASC`
@@ -263,10 +268,16 @@ export async function loadSignalFacts(
     observedAt: row.observedAt,
   }));
 
+  const organization = await db.organization.findUnique({
+    where: { id: scope.organizationId },
+    select: { timezone: true },
+  });
+
   return {
     organizationId: scope.organizationId,
     branchId: scope.branchId,
     at,
+    timeZone: organization?.timezone ?? null,
     sourceObservedAt: observed._max.occurredAt ?? at,
     lots: lots.map((row) => ({
       ...row,

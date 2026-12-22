@@ -1,6 +1,11 @@
 import { selectFieldControl } from '@/lib/testing/select-field';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { formatMinor } from '@/lib/pharmacy/counter-receipt';
+import {
+  VOUCHER_TOTAL_VALUE_CAP_MINOR,
+  VOUCHER_VALUE_CAP_MINOR,
+} from '@/lib/pharmacy/voucher-controls';
 import { VoucherPanel, voucherState, type VoucherPanelVoucher } from './voucher-panel';
 
 const action = vi.hoisted(() => vi.fn());
@@ -31,6 +36,7 @@ beforeEach(() => {
 it('DEV-780: lists each voucher with its uses against the limit and its state', () => {
   render(
     <VoucherPanel
+      approvalKind="PIN"
       branchId="branch-a"
       vouchers={[
         voucher(),
@@ -60,6 +66,7 @@ it('DEV-780: the owner sets the use limit when issuing and the form posts it', a
   action.mockResolvedValue({ error: false, message: 'Voucher GIFT10 issued.' });
   render(
     <VoucherPanel
+      approvalKind="PIN"
       branchId="branch-a"
       vouchers={[]}
       approvers={[{ id: 'staff-b', name: 'Manager B', self: false }]}
@@ -70,7 +77,7 @@ it('DEV-780: the owner sets the use limit when issuing and the form posts it', a
   expect(screen.getByText(/No vouchers yet/)).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText('Voucher code'), { target: { value: 'GIFT10' } });
   fireEvent.change(screen.getByLabelText('Voucher name'), { target: { value: 'Gift sets' } });
-  fireEvent.change(screen.getByLabelText('Value per use (Rs)'), { target: { value: '150' } });
+  fireEvent.change(screen.getByLabelText('Value per use (PKR)'), { target: { value: '150' } });
   fireEvent.change(screen.getByLabelText('Uses allowed'), { target: { value: '25' } });
   fireEvent.change(screen.getByLabelText('Message for customers'), {
     target: { value: 'Rs 150 off gift sets.' },
@@ -96,6 +103,7 @@ it('DEV-780: the owner sets the use limit when issuing and the form posts it', a
 it('DEV-780: tells a solo owner to re-enter their own PIN above the cap', () => {
   render(
     <VoucherPanel
+      approvalKind="PIN"
       branchId="branch-a"
       vouchers={[]}
       approvers={[{ id: 'staff-a', name: 'Owner A', self: true }]}
@@ -106,8 +114,33 @@ it('DEV-780: tells a solo owner to re-enter their own PIN above the cap', () => 
   expect(screen.getByRole('option', { hidden: true, name: 'Owner A (you)' })).toBeInTheDocument();
 });
 
+it('prints amounts in PKR through the shared money formatter, never "Rs" (QA 11.11)', () => {
+  const { container } = render(
+    <VoucherPanel
+      approvalKind="PIN"
+      branchId="branch-a"
+      vouchers={[voucher()]}
+      approvers={[]}
+      unavailable={false}
+      timeZone="Asia/Karachi"
+    />
+  );
+  const text = container.textContent ?? '';
+  expect(text).toContain(`PKR ${formatMinor(VOUCHER_VALUE_CAP_MINOR)}`);
+  expect(text).toContain(`PKR ${formatMinor(VOUCHER_TOTAL_VALUE_CAP_MINOR)}`);
+  expect(text).not.toMatch(/\bRs\b/);
+});
+
 it('DEV-780: disables issuing while vouchers cannot be loaded', () => {
-  render(<VoucherPanel branchId="branch-a" vouchers={null} approvers={[]} unavailable />);
+  render(
+    <VoucherPanel
+      approvalKind="PIN"
+      branchId="branch-a"
+      vouchers={null}
+      approvers={[]}
+      unavailable
+    />
+  );
   expect(screen.getByRole('alert')).toHaveTextContent('Vouchers could not be loaded');
   expect(screen.getByRole('button', { name: 'Issue voucher' })).toBeDisabled();
 });
@@ -117,4 +150,21 @@ it('DEV-780: a voucher is expired at its stored end, before it is used up', () =
   expect(voucherState(voucher({ validUntil: now }), now).label).toBe('Expired');
   expect(voucherState(voucher({ usedCount: 5 }), now).label).toBe('Used up');
   expect(voucherState(voucher(), now).label).toBe('Active');
+});
+
+it('asks the solo voucher approver for a six-digit code in authenticator mode', () => {
+  render(
+    <VoucherPanel
+      approvalKind="CODE"
+      branchId="branch-a"
+      vouchers={[]}
+      approvers={[{ id: 'staff-a', name: 'Owner A', self: true }]}
+      unavailable={false}
+    />
+  );
+  expect(screen.getByText(/re-enter your own authenticator code/)).toBeInTheDocument();
+  expect(screen.getByLabelText('Approver authenticator code')).toHaveAttribute(
+    'pattern',
+    '[0-9]{6}'
+  );
 });

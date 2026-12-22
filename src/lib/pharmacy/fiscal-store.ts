@@ -52,6 +52,8 @@ export async function enqueueFiscalDocument(
   }
 ): Promise<{ enabled: false } | { enabled: true; documentId: string }> {
   assertFiscalLinkage(input);
+  // Persist blank links as absent, just as validation treats them. Keep IDs exact.
+  const originalDocumentId = input.originalDocumentId?.trim() ? input.originalDocumentId : null;
   const configs = await db.$queryRaw<FiscalConfigRow[]>(Prisma.sql`
     SELECT "integratorMode", "maxAttempts", "baseRetrySeconds"
     FROM "pharmacy_fiscal_configurations"
@@ -72,7 +74,7 @@ export async function enqueueFiscalDocument(
          "nextAttemptAt","retentionUntil","createdByActorId","createdAt","updatedAt")
       VALUES
         (${id},${input.organizationId},${input.branchId},${input.saleId ?? null},
-         CAST(${input.kind} AS "PharmacyFiscalDocumentKind"),${input.originalDocumentId ?? null},
+         CAST(${input.kind} AS "PharmacyFiscalDocumentKind"),${originalDocumentId},
          ${input.localReference},CAST(${config.integratorMode} AS "PharmacyFiscalIntegratorMode"),
          'QUEUED',${JSON.stringify(input.payload)}::jsonb,${input.payloadHash},${config.maxAttempts},
          ${now},${fiscalRetentionUntil(now)},${input.actorId},${now},${now})
@@ -129,20 +131,24 @@ export async function processNextFiscalDocument(
     payloadHash: row.payloadHash,
     payload: row.payload,
   };
+  let result: Parameters<typeof settleFiscalAttempt>[1];
   try {
-    const result = await integrator.submit(submission);
-    const settled = settleFiscalAttempt(active, result, now, config.baseRetrySeconds);
-    await recordTransition(db, { ...row, ...active }, settled, now, settled.lastError);
+    result = await integrator.submit(submission);
   } catch (error) {
     const reason = error instanceof Error ? error.message.slice(0, 500) : 'Integrator unavailable.';
-    const settled = settleFiscalAttempt(
-      active,
-      { outcome: 'TRANSIENT_ERROR', reason },
-      now,
-      config.baseRetrySeconds
-    );
-    await recordTransition(db, { ...row, ...active }, settled, now, reason);
+    result = { outcome: 'TRANSIENT_ERROR', reason };
   }
+
+  // A local write failure must abort the tenant transaction, including the claim.
+  const settled = settleFiscalAttempt(active, result, now, config.baseRetrySeconds);
+  const recorded = await recordTransition(
+    db,
+    { ...row, ...active },
+    settled,
+    now,
+    settled.lastError
+  );
+  if (!recorded) throw new Error('Fiscal settlement was not recorded.');
   return 'PROCESSED';
 }
 

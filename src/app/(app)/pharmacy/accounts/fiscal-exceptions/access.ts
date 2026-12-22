@@ -13,14 +13,19 @@ export async function loadFiscalExceptionRegister(input: unknown, request?: Requ
   let failure: TRPCError | undefined;
   try {
     // Missing dates default to the organisation's last seven days; the reader validates them.
-    const dated = input && typeof input === 'object'
-      ? fiscalExceptionDefaults(input as Record<string, unknown>, ctx.organization?.timezone)
-      : input;
+    const dated =
+      input && typeof input === 'object'
+        ? fiscalExceptionDefaults(input as Record<string, unknown>, ctx.organization?.timezone)
+        : input;
     return await readFiscalExceptions(ctx, dated);
   } catch (error) {
-    failure = error instanceof TRPCError ? error : new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR', message: 'Fiscal evidence is unavailable.',
-    });
+    failure =
+      error instanceof TRPCError
+        ? error
+        : new TRPCError({
+            code: 'INTERNAL_SERVER_ERROR',
+            message: 'Fiscal evidence is unavailable.',
+          });
     throw failure;
   } finally {
     // Retain the existing sensitive-read audit, without document data or raw query input.
@@ -33,8 +38,11 @@ export async function loadFiscalExceptionRegister(input: unknown, request?: Requ
         },
       },
       path: request ? 'pharmacyAccounts.fiscalExceptionsCsv' : 'pharmacyAccounts.fiscalExceptions',
-      type: 'query', input: undefined, outcome: failure ? 'FAILURE' : 'SUCCESS',
-      error: failure, durationMs: Date.now() - start,
+      type: 'query',
+      input: undefined,
+      outcome: failure ? 'FAILURE' : 'SUCCESS',
+      error: failure,
+      durationMs: Date.now() - start,
     });
   }
 }

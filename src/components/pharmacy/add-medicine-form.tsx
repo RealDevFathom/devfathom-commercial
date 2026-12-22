@@ -94,7 +94,7 @@ export function AddMedicineForm() {
     return (
       <SectionCard title="Add medicine" titleLevel={2}>
         <p role="status" className="flex items-center gap-2 text-sm text-text-muted">
-          <Loader2 className="size-4 animate-spin" aria-hidden="true" /> Checking catalogue
+          <Loader2 className="size-4 animate-spin" aria-hidden="true" /> Checking catalog
           permission…
         </p>
       </SectionCard>
@@ -103,7 +103,7 @@ export function AddMedicineForm() {
     return (
       <SectionCard title="Add medicine" titleLevel={2}>
         <p className="text-sm text-text-muted">
-          Adding medicines needs the catalogue edit permission. No reference data was shown and
+          Adding medicines needs the catalog edit permission. No reference data was shown and
           nothing was changed.
         </p>
       </SectionCard>
@@ -175,7 +175,7 @@ export function AddMedicineForm() {
 
   return (
     <SectionCard
-      eyebrow="Catalogue / add medicine"
+      eyebrow="Catalog / add medicine"
       title="Add medicine"
       titleLevel={2}
       role="region"
@@ -259,7 +259,7 @@ export function AddMedicineForm() {
                           </p>
                         </div>
                         {row.inCatalogue ? (
-                          <StatusPill status="Already in catalogue" tone="neutral" />
+                          <StatusPill status="Already in catalog" tone="neutral" />
                         ) : (
                           <Button
                             className="min-h-11"

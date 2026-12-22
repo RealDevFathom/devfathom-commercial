@@ -50,6 +50,7 @@ vi.mock('@/lib/storage', () => ({ deleteUpload: vi.fn(), putUpload: vi.fn() }));
 vi.mock('@/lib/pharmacy/counter-evidence', () => ({ stillDataUrl: mocks.still }));
 vi.mock('@/lib/restaurant/camera-credentials', () => ({ sealCameraCredential: mocks.seal }));
 
+import { reachUserRow, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
 import type { TRPCContext } from '../trpc';
 import { pharmacyCamerasRouter } from './pharmacy-cameras';
 
@@ -63,10 +64,18 @@ const cameraRow = {
   gateway: activeGateway,
 };
 
+let reachKind: ReachKind = 'owner';
+let reachAssigned: string[] = [];
+
 function makeDb() {
   return {
     user: {
       findUnique: vi.fn(async () => ({ organizationRole: null, permissionOverrides: [] })),
+      // OW3: the live row `branchReach` reads; the default caller is the owner.
+      findFirst: vi.fn(async () => reachUserRow(reachKind)),
+    },
+    pharmacyBranchAssignment: {
+      findMany: vi.fn(async () => reachAssigned.map((branchId) => ({ branchId }))),
     },
     pharmacyBranch: {
       findFirst: vi.fn(async ({ where }: { where: { id: string } }) =>
@@ -79,6 +88,7 @@ function makeDb() {
       findMany: vi.fn(async () => []),
     },
     cameraGateway: {
+      count: vi.fn(async () => 1),
       findFirst: vi.fn(async () => null as unknown),
       findMany: vi.fn(async () => []),
       create: vi.fn(async () => ({ id: 'gw_new' })),
@@ -130,6 +140,8 @@ function caller(overrides: { organizationId?: string; role?: string } = {}) {
 }
 
 beforeEach(() => {
+  reachKind = 'owner';
+  reachAssigned = [];
   db = makeDb();
   mocks.hasModule.mockReset().mockReturnValue(true);
   mocks.runtime.available = true;
@@ -222,7 +234,7 @@ describe('pharmacy camera presets', () => {
     await caller().configure({ cameraId: 'cam_1', preset: 'COUNTER', enabled: true });
     expect(db.camera.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: { preset: 'COUNTER', temperatureZoneId: null, counterEvidence: true },
+        data: { preset: 'COUNTER', temperatureZoneId: null, counterEvidence: true, enabled: true },
       })
     );
   });
@@ -231,7 +243,7 @@ describe('pharmacy camera presets', () => {
     await caller().configure({ cameraId: 'cam_1', preset: null, enabled: true });
     expect(db.camera.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: { preset: null, temperatureZoneId: null, counterEvidence: false },
+        data: { preset: null, temperatureZoneId: null, counterEvidence: false, enabled: true },
       })
     );
   });
@@ -249,7 +261,13 @@ describe('pharmacy camera presets', () => {
       gateways: 1,
     });
     expect(db.cameraGateway.updateMany).toHaveBeenCalledWith({
-      where: { organizationId: 'org_a', branchId: 'branch_a', status: 'ACTIVE', revokedAt: null },
+      where: {
+        organizationId: 'org_a',
+        branchId: 'branch_a',
+        status: 'ACTIVE',
+        revokedAt: null,
+        retentionDays: { not: 30 },
+      },
       data: { retentionDays: 30 },
     });
     await expect(

@@ -1,3 +1,4 @@
+import { operationalReportsHref } from '@/lib/pharmacy/operational-reports-href';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { SHOP_SCREEN_COPY as screenCopy } from '@/lib/pharmacy/plain-language';
 import type { Metadata } from 'next';
@@ -11,6 +12,7 @@ import { TRPCError } from '@trpc/server';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { Suspense } from 'react';
+import { z } from 'zod';
 
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -29,18 +31,35 @@ import {
   pharmacyBusinessDayRange,
   sharedPharmacyDayEnd,
 } from '@/lib/pharmacy/business-day';
-import { workspaceTimezone, workspaceZoneLabel } from '@/lib/timezone';
-import { pharmacyReportsRouter } from '@/server/routers/pharmacy-reports';
+import {
+  workspaceInstantFromInput,
+  workspaceMinuteInput,
+  workspaceTimezone,
+  workspaceZoneLabel,
+} from '@/lib/timezone';
+import {
+  pharmacyReportAccessDetail,
+  pharmacyReportsRouter,
+} from '@/server/routers/pharmacy-reports';
+import { NoAccessCard } from '@/components/pharmacy/no-access-card';
 import { pharmacySalesRouter } from '@/server/routers/pharmacy-sales';
 import { createTRPCContext } from '@/server/trpc';
+import { anomalyRateDisplay, formatAnomalyFact } from './anomaly-fact';
 import { DailyWorkPack, DailyWorkPackLoading } from './daily-work-pack';
 import { ReportDetails } from '@/components/pharmacy/report-details';
 import { LostSalesRecovery } from './lost-sales-recovery';
+import { CategoryGrowth } from './category-growth';
+import { PROJECTION_MONTHS, WinBackPreviewView } from './win-back-preview';
 import { MarketingSummary } from './marketing-summary';
 import { ObservedDemand } from './observed-demand';
 import { plainReportPermission, plainReportSource } from '@/lib/pharmacy/report-labels';
 import { StaffingSuggestions } from './staffing-suggestions';
+import { expiryAdviceTotals } from '@/lib/pharmacy/report-csv';
+import { ReportExportLink } from './report-export-link';
 import { ReportCsvButton } from './report-csv-button';
+import { VisualReportHeader } from './visual-report-header';
+import { VisualReports } from './visual-reports';
+import { ReportStockFilters } from './report-stock-filters';
 import { ReportPrintButton } from './report-print-button';
 import { DEFAULT_STAFFING_CONFIG } from '@/lib/pharmacy/staffing-suggestions';
 import { BATCH_NOT_RECORDED } from '@/lib/pharmacy/unrecorded-batch';
@@ -50,10 +69,13 @@ export const metadata: Metadata = { title: screenCopy.reports.pharmacyReports };
 type SearchParams = Promise<
   Partial<
     Record<
+      | 'view'
       | 'branch'
       | 'from'
       | 'to'
       | 'section'
+      | 'page'
+      | 'projectionMonths'
       | 'supplier'
       | 'ingredient'
       | 'batch'
@@ -91,6 +113,34 @@ function scopedDrillThrough(path: string, branch: string | undefined) {
   url.searchParams.set('branch', branch);
   return `${url.pathname}${url.search}`;
 }
+
+const anomalyScopeLabels: Readonly<Record<string, string>> = {
+  userId: 'Staff ID',
+  medicineId: 'Medicine ID',
+  batchId: 'Batch ID',
+  supplierId: 'Supplier ID',
+  packLevelId: 'Pack level ID',
+};
+
+function formatAnomalyScope(
+  scope: Record<string, string>,
+  branchId: string,
+  branchNames: ReadonlyMap<string, string>
+) {
+  // Only name a branch when the recorded scope agrees with the signal and the reader can see it.
+  const branchName = scope.branchId === branchId ? branchNames.get(branchId)?.trim() : undefined;
+  const rawUserId = scope.userId;
+  const userId = typeof rawUserId === 'string' && rawUserId.trim() ? rawUserId : undefined;
+  const parts = [branchName ? `Branch: ${branchName}` : 'Branch unavailable'];
+  for (const [key, item] of Object.entries(scope)) {
+    if (key === 'branchId') continue;
+    if (key === 'userId' && !userId) continue;
+    const label = Object.hasOwn(anomalyScopeLabels, key) ? anomalyScopeLabels[key] : key;
+    parts.push(`${label}: ${item}`);
+  }
+  return { text: parts.join(' · '), userId };
+}
+
 function ReportNotice({ title, detail }: { title: string; detail: string }) {
   return (
     <SectionCard title={title}>
@@ -110,16 +160,13 @@ export default async function PharmacyReportsPage({
   // the operational reports permission sees it at once rather than after the
   // branch and catalog loads. The procedures below stay the authority.
   const user = ctx.session?.user;
-  const lockedDetail = !user?.id
-    ? 'Sign in again to access pharmacy reports.'
-    : !(await can(subjectFromSession(user), 'reports:operational', undefined, {
-          db: ctx.db,
-          source: 'TRPC',
-          ip: ctx.requestMeta.ip,
-        }))
-      ? 'You need the operational reports permission to view pharmacy reports. Ask your workspace administrator to grant it.'
-      : null;
-  if (lockedDetail) {
+  // The same answer the menu and the report procedures give: the operational reports permission
+  // itself, or a Manager's reports for the branches they are assigned to.
+  const reportAccess = user?.id ? await pharmacyReportAccessDetail(ctx) : null;
+  const reportsDenied =
+    reportAccess !== null && reportAccess.branches !== 'ALL' && reportAccess.branches.length === 0;
+  const lockedDetail = !user?.id ? 'Sign in again to access pharmacy reports.' : null;
+  if (lockedDetail || reportsDenied) {
     return (
       <div className="min-w-0 space-y-6">
         <PageHeader
@@ -127,7 +174,11 @@ export default async function PharmacyReportsPage({
           heading={screenCopy.reports.reports}
           description={copy.reportsDescription}
         />
-        <ReportNotice title={screenCopy.reports.reportsUnavailable} detail={lockedDetail} />
+        {lockedDetail ? (
+          <ReportNotice title={screenCopy.reports.reportsUnavailable} detail={lockedDetail} />
+        ) : (
+          <NoAccessCard what="Reports" />
+        )}
       </div>
     );
   }
@@ -139,6 +190,7 @@ export default async function PharmacyReportsPage({
   } catch (error) {
     let detail =
       'Reports could not be loaded. Try again, or contact your workspace administrator if the problem continues.';
+    let denied = false;
     if (error instanceof TRPCError) {
       if (error.code === 'UNAUTHORIZED') {
         detail = 'Sign in again to access pharmacy reports.';
@@ -147,8 +199,7 @@ export default async function PharmacyReportsPage({
           ctx.entitlements.modules.find((module) => module.key === 'pharmacy-reports')?.name ??
           'pharmacy-reports';
         if (error.message === 'You do not have permission for this action.') {
-          detail =
-            'You need the operational reports permission to view pharmacy reports. Ask your workspace administrator to grant it.';
+          denied = true;
         } else if (
           !isModuleGranted('pharmacy-reports', ctx.entitlements.enabledModules) &&
           (error.message === 'Pharmacy reports are not licensed.' ||
@@ -166,7 +217,11 @@ export default async function PharmacyReportsPage({
           heading={screenCopy.reports.reports}
           description={copy.reportsDescription}
         />
-        <ReportNotice title={screenCopy.reports.reportsUnavailable} detail={detail} />
+        {denied ? (
+          <NoAccessCard what="Reports" />
+        ) : (
+          <ReportNotice title={screenCopy.reports.reportsUnavailable} detail={detail} />
+        )}
       </div>
     );
   }
@@ -196,13 +251,172 @@ export default async function PharmacyReportsPage({
       .map((item) => item.businessDayEndsAtHistory)
   );
   const clock = { timeZone, dayEnd: sharedDayEnd.dayEnd };
-  const today = pharmacyBusinessDay(clock);
+  const loadedAt = new Date();
+  const today = pharmacyBusinessDay(clock, loadedAt);
+  const selectedReport = value(query.section);
+  const visual =
+    query.view !== 'operations' &&
+    (!selectedReport || ['sales', 'returns', 'profit'].includes(selectedReport)) &&
+    ![
+      'supplier',
+      'ingredient',
+      'batch',
+      'digest',
+      'anomaly',
+      'advisor',
+      'authentication',
+      'staffCapacity',
+      'staffMinimum',
+    ].some((key) => key in query);
+  if (visual && !selectedReport && !catalog.permissions.financial) {
+    redirect(operationalReportsHref(query));
+  }
+  if (visual) {
+    const initialPeriod =
+      query.from || query.to
+        ? { from: value(query.from) ?? today, to: value(query.to) ?? today }
+        : undefined;
+    const invalidBranch =
+      Array.isArray(query.branch) ||
+      (branch && !branchResult.branches.some((item) => item.id === branch));
+    const unavailable =
+      !catalog.permissions.financial || !branchResult.branches.length || invalidBranch;
+    return (
+      <div className="min-w-0 space-y-6">
+        {unavailable && <VisualReportHeader href={operationalReportsHref(query)} />}
+        {!catalog.permissions.financial ? (
+          <ReportNotice
+            title="Financial reports unavailable"
+            detail="Sales, refund and profit figures require financial report access. You can still open your operational reports."
+          />
+        ) : !branchResult.branches.length ? (
+          <ReportNotice
+            title="No branches available"
+            detail="Reports appear when an active branch is available to you."
+          />
+        ) : invalidBranch ? (
+          <ReportNotice
+            title="Branch unavailable"
+            detail="Choose an available branch from Reports."
+          />
+        ) : (
+          <VisualReports
+            key={JSON.stringify([branch, initialPeriod, selectedReport])}
+            access={{
+              ...catalog.visualModules,
+              'Imported history': Boolean(
+                process.env.PHARMACY_IMPORTED_TRADE_FILE &&
+                ctx.organization?.id &&
+                process.env.PHARMACY_IMPORTED_TRADE_ORGANIZATION_ID === ctx.organization.id &&
+                branchResult.branches.some(
+                  (b) => b.id === process.env.PHARMACY_IMPORTED_TRADE_BRANCH_ID
+                )
+              ),
+            }}
+            branches={branchResult.branches.map(({ id, name, businessDayEndsAtHistory }) => ({
+              id,
+              name,
+              today: pharmacyBusinessDay({ timeZone, dayEnd: businessDayEndsAtHistory }, loadedAt),
+            }))}
+            initialBranch={branch}
+            initialPeriod={initialPeriod}
+            currency={currency}
+            today={today}
+            initialReport={
+              selectedReport === 'profit'
+                ? 'Profit'
+                : selectedReport === 'returns'
+                  ? 'Returns'
+                  : 'Sales'
+            }
+          />
+        )}
+      </div>
+    );
+  }
   const fromDate = new Date(`${today}T00:00:00.000Z`);
   fromDate.setUTCDate(fromDate.getUTCDate() - 6);
   const from = value(query.from) ?? fromDate.toISOString().slice(0, 10);
   const to = value(query.to) ?? today;
   const invalidRange = !validDate(from) || !validDate(to) || from > to;
   const section = value(query.section);
+  const growthScope = new URLSearchParams({ ...(branch ? { branch } : {}), from, to });
+  if (section === 'category-growth') {
+    const permitted = catalog.permissions.owner && catalog.permissions.financial;
+    const validScope =
+      !invalidRange &&
+      (Date.parse(to) - Date.parse(from)) / 86_400_000 < 90 &&
+      ![query.branch, query.from, query.to].some(Array.isArray);
+    // The dashboard selector distinguishes whole-business access from assigned branches.
+    const available = permitted && validScope ? await caller.branches({ dashboard: true }) : null;
+    const selected = available?.branches.find((item) => item.id === branch);
+    const rows = selected
+      ? await caller.categoryGrowth({ branchId: selected.id, from, to, configuration: [] })
+      : null;
+    return (
+      <CategoryGrowth
+        report={rows?.find((row) => row.branchId === selected?.id)}
+        branchName={selected?.name}
+        choices={available?.branches ?? []}
+        from={from}
+        to={to}
+        money={money}
+        backHref={`/pharmacy/reports?${growthScope}`}
+        notice={
+          !permitted
+            ? 'Category Growth is unavailable with your report permissions.'
+            : 'Choose an available branch and a valid period in Reports.'
+        }
+      />
+    );
+  }
+  if (section === 'win-back-preview') {
+    const permitted = catalog.permissions.owner && catalog.permissions.financial;
+    const projectionMonths = PROJECTION_MONTHS.find(
+      (months) => String(months) === query.projectionMonths
+    );
+    const invalidProjection =
+      query.projectionMonths !== undefined && projectionMonths === undefined;
+    const validScope = ![query.branch, query.page].some(Array.isArray);
+    const available = permitted && validScope ? await caller.branches({ dashboard: true }) : null;
+    const selected = available?.branches.find((item) => item.id === branch);
+    const pageNumber = Number(value(query.page) ?? 1);
+    const preview =
+      selected && !invalidProjection
+        ? await caller.winBackPreview({
+            branchId: selected.id,
+            page:
+              Number.isInteger(pageNumber) && pageNumber >= 1 && pageNumber <= 100_000
+                ? pageNumber
+                : 1,
+            ...(projectionMonths !== undefined ? { projectionMonths } : {}),
+          })
+        : null;
+    const scope = (id: string, page = 1, months: number | undefined = projectionMonths) => {
+      const params = new URLSearchParams({ branch: id, from, to, section: 'win-back-preview' });
+      if (page > 1) params.set('page', String(page));
+      if (months !== undefined) params.set('projectionMonths', String(months));
+      return `/pharmacy/reports?${params}`;
+    };
+    return (
+      <WinBackPreviewView
+        preview={preview ?? undefined}
+        branchName={selected?.name}
+        choices={available?.branches ?? []}
+        money={money}
+        backHref={`/pharmacy/reports?${growthScope}`}
+        pageHref={(next, months) => scope(selected?.id ?? '', next, months)}
+        choiceHref={(id) => scope(id)}
+        notice={
+          !permitted
+            ? 'The win-back preview is unavailable with your report permissions.'
+            : invalidProjection && available
+              ? 'Invalid projection period. Choose a branch to use the default projection.'
+              : 'Choose an available branch to preview.'
+        }
+      />
+    );
+  }
   const supplier = value(query.supplier);
   let suppliers: Awaited<ReturnType<typeof caller.suppliers>> | null = null;
   try {
@@ -338,6 +552,7 @@ export default async function PharmacyReportsPage({
       staffingError = true;
     }
   }
+  const branchNames = new Map(branchResult.branches.map(({ id, name }) => [id, name]));
   const digestMessage = value(query.digest);
   const anomalyMessage = value(query.anomaly);
   const advisorMessage = value(query.advisor);
@@ -416,12 +631,23 @@ export default async function PharmacyReportsPage({
     let failed = false;
     try {
       const actionCtx = await createTRPCContext();
-      const parsedUntil = new Date(String(data.get('snoozedUntil') ?? ''));
+      const rawUntil = String(data.get('snoozedUntil') ?? '');
+      const zone = actionCtx.organization?.timezone;
+      const snoozedUntil = z.iso
+        .datetime({ offset: true })
+        .parse(workspaceInstantFromInput(rawUntil, zone));
+      // Explicit instants pass through unchanged. A local minute skipped by the clock cannot round-trip.
+      if (
+        snoozedUntil !== rawUntil &&
+        workspaceMinuteInput(snoozedUntil, zone) !== rawUntil.slice(0, 16)
+      ) {
+        throw new Error('Invalid local snooze time.');
+      }
       await pharmacyReportsRouter.createCaller(actionCtx).snoozeAnomaly({
         branchId: String(data.get('branchId') ?? ''),
         signalId: String(data.get('signalId') ?? ''),
         reason: String(data.get('reason') ?? ''),
-        snoozedUntil: parsedUntil.toISOString(),
+        snoozedUntil,
       });
     } catch {
       failed = true;
@@ -445,17 +671,25 @@ export default async function PharmacyReportsPage({
     copy.set('authentication', failed ? 'error' : 'saved');
     redirect(`/pharmacy/reports?${copy.toString()}`);
   }
+  const canExport = reportAccess?.granted && catalog.permissions.financial;
+  const exportFilters = { branch, from, to, supplier, ingredient, batch };
+  const expiryTotals = expiryAdvice?.length ? expiryAdviceTotals(expiryAdvice) : null;
   const metrics = result?.metrics;
   // DEV-733: abnormal refund ratio / cash variance get an amber review flag (label + text, not
   // colour alone); a variance with no final close is shown as unavailable, never as 0.00.
-  const kpiFlags = metrics ? pharmacyReportKpiFlags(metrics) : {};
+  const cashRefunds = result?.metricScopes?.cashRefunds;
+  const kpiFlags = cashRefunds?.flags ?? (metrics ? pharmacyReportKpiFlags(metrics) : {});
   const varianceNotComputed =
-    metrics != null && metrics.salesMinor != null && metrics.cashVarianceMinor == null;
+    cashRefunds?.available !== false &&
+    metrics != null &&
+    metrics.salesMinor != null &&
+    metrics.cashVarianceMinor == null;
   const cards: Array<{
     label: string;
     figure: string | number;
     flag?: { detail: string };
     note?: string;
+    coverage?: string;
     short?: boolean;
   }> = metrics
     ? [
@@ -467,12 +701,14 @@ export default async function PharmacyReportsPage({
           figure: cashVarianceLabel(metrics.cashVarianceMinor, currency),
           short: metrics.cashVarianceMinor != null && metrics.cashVarianceMinor < 0,
           flag: kpiFlags.cashVarianceMinor,
+          coverage: cashRefunds?.coverage,
           note: varianceNotComputed ? copy.owner.noClose : undefined,
         },
         {
           label: screenCopy.reports.refunds,
           figure: money(metrics.refundsMinor),
           flag: kpiFlags.refundsMinor,
+          coverage: cashRefunds?.coverage,
         },
         // DEV-729: null means stock signals were never worked out for this scope, not zero.
         {
@@ -498,26 +734,6 @@ export default async function PharmacyReportsPage({
           // header's action slot as Studio controls rather than as bare links.
           <nav aria-label={screenCopy.reports.subReports} className="flex flex-wrap gap-2">
             {result ? <ReportPrintButton /> : null}
-            {result ? (
-              <ReportCsvButton
-                rows={cards.map((card) => ({ label: card.label, figure: String(card.figure) }))}
-                context={{
-                  Branch: branch
-                    ? (branchResult.branches.find((item) => item.id === branch)?.name ?? branch)
-                    : 'All available branches',
-                  From: from,
-                  To: to,
-                  Supplier: supplier
-                    ? (suppliers?.find((item) => item.id === supplier)?.name ?? supplier)
-                    : 'All suppliers',
-                  'Ingredient ID': ingredient ?? 'All ingredients',
-                  'Batch ID': batch ?? 'All batches',
-                }}
-                filename={`pharmacy-report-${from}-to-${to}${
-                  supplier || ingredient || batch ? '-filtered' : ''
-                }.csv`}
-              />
-            ) : null}
             <Link
               href={`/pharmacy/reports/replenishment${branch ? `?${new URLSearchParams({ branch })}` : ''}`}
               className={buttonVariants({ variant: 'outline', size: 'lg' })}
@@ -539,7 +755,25 @@ export default async function PharmacyReportsPage({
                 {screenCopy.reports.supplierCreditFollowUp}
               </Link>
             ) : null}
-            {catalog.permissions.owner ? (
+            {catalog.permissions.owner && catalog.permissions.financial ? (
+              <Link
+                href={`/pharmacy/reports?${growthScope}&section=category-growth`}
+                prefetch={false}
+                className={buttonVariants({ variant: 'outline', size: 'lg' })}
+              >
+                Category Growth
+              </Link>
+            ) : null}
+            {catalog.permissions.owner && catalog.permissions.financial ? (
+              <Link
+                href={`/pharmacy/reports?${growthScope}&section=win-back-preview`}
+                prefetch={false}
+                className={buttonVariants({ variant: 'outline', size: 'lg' })}
+              >
+                Win-back preview
+              </Link>
+            ) : null}
+            {catalog.permissions.financial ? (
               <Link
                 href={`/pharmacy/reports/branch-comparison?${new URLSearchParams({ from, to })}`}
                 className={buttonVariants({ variant: 'outline', size: 'lg' })}
@@ -556,56 +790,41 @@ export default async function PharmacyReportsPage({
         titleLevel={2}
       >
         <form data-report-filters className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" method="get">
-          <label className="text-sm text-text-body">
-            {screenCopy.reports.branch}
-            <StudioSelect
-              className="mt-1 min-h-11 w-full rounded-md border border-input bg-surface-raised px-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              defaultValue={branch ?? ''}
-              name="branch"
-            >
-              <option value="">{screenCopy.reports.allAvailable}</option>
-              {branchResult.branches.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </StudioSelect>
-          </label>
-          <div className="text-sm text-text-body">
-            <label htmlFor="report-supplier" className="block">
-              {screenCopy.reports.supplier}
-            </label>
-            <StudioSelect
-              id="report-supplier"
-              className="mt-1 min-h-11 w-full rounded-md border border-input bg-surface-raised px-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              defaultValue={supplier ?? ''}
-              name="supplier"
-              aria-describedby={suppliers === null ? 'supplier-load-error' : undefined}
-            >
-              <option value="">{screenCopy.reports.allSuppliers}</option>
-              {supplier && !suppliers?.some((item) => item.id === supplier) ? (
-                <option value={supplier}>{screenCopy.reports.selectedSupplierUnavailable}</option>
+          <ReportStockFilters
+            key={JSON.stringify([branch, ingredient, batch])}
+            branches={branchResult.branches.map(({ id, name }) => ({ id, name }))}
+            branch={branch}
+            ingredient={ingredient}
+            batch={batch}
+          >
+            <div className="text-sm text-text-body">
+              <label htmlFor="report-supplier" className="block">
+                {screenCopy.reports.supplier}
+              </label>
+              <StudioSelect
+                id="report-supplier"
+                className="mt-1 min-h-11 w-full rounded-md border border-input bg-surface-raised px-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                defaultValue={supplier ?? ''}
+                name="supplier"
+                aria-describedby={suppliers === null ? 'supplier-load-error' : undefined}
+              >
+                <option value="">{screenCopy.reports.allSuppliers}</option>
+                {supplier && !suppliers?.some((item) => item.id === supplier) ? (
+                  <option value={supplier}>{screenCopy.reports.selectedSupplierUnavailable}</option>
+                ) : null}
+                {suppliers?.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                  </option>
+                ))}
+              </StudioSelect>
+              {suppliers === null ? (
+                <span id="supplier-load-error" className="block text-sm text-text-muted">
+                  {screenCopy.reports.supplierNamesCouldNotLoadApplyFiltersAgain}
+                </span>
               ) : null}
-              {suppliers?.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </StudioSelect>
-            {suppliers === null ? (
-              <span id="supplier-load-error" className="block text-sm text-text-muted">
-                {screenCopy.reports.supplierNamesCouldNotLoadApplyFiltersAgain}
-              </span>
-            ) : null}
-          </div>
-          <label className="text-sm text-text-body">
-            {screenCopy.reports.ingredientId}
-            <Input className="mt-1 min-h-11" defaultValue={ingredient} name="ingredient" />
-          </label>
-          <label className="text-sm text-text-body">
-            {screenCopy.reports.batchId}
-            <Input className="mt-1 min-h-11" defaultValue={batch} name="batch" />
-          </label>
+            </div>
+          </ReportStockFilters>
           <label className="text-sm text-text-body">
             {screenCopy.reports.from}
             <Input
@@ -659,6 +878,37 @@ export default async function PharmacyReportsPage({
       </SectionCard>
       {result ? (
         <SectionCard
+          actions={
+            canExport ? (
+              <ReportExportLink
+                report="period-summary"
+                table="selected period summary"
+                {...exportFilters}
+              />
+            ) : (
+              <ReportCsvButton
+                rows={cards.map((card) => ({
+                  label: card.coverage ? `${card.label} · ${card.coverage}` : card.label,
+                  figure: String(card.figure),
+                }))}
+                context={{
+                  Branch: branch
+                    ? (branchResult.branches.find((item) => item.id === branch)?.name ?? branch)
+                    : 'All available branches',
+                  From: from,
+                  To: to,
+                  Supplier: supplier
+                    ? (suppliers?.find((item) => item.id === supplier)?.name ?? supplier)
+                    : 'All suppliers',
+                  'Ingredient ID': ingredient ?? 'All ingredients',
+                  'Batch ID': batch ?? 'All batches',
+                }}
+                filename={`pharmacy-report-${from}-to-${to}${
+                  supplier || ingredient || batch ? '-filtered' : ''
+                }.csv`}
+              />
+            )
+          }
           eyebrow={screenCopy.reports.ownerCommandCentre}
           title={screenCopy.reports.selectedPeriodAtAGlance}
           titleLevel={2}
@@ -672,7 +922,7 @@ export default async function PharmacyReportsPage({
           </p>
           <p className="mb-4 text-sm text-text-muted">{copy.owner.currentStock}</p>
           <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
-            {cards.map(({ label, figure, flag, note, short }) => (
+            {cards.map(({ label, figure, flag, note, coverage, short }) => (
               <Stat
                 key={label}
                 label={label}
@@ -688,6 +938,7 @@ export default async function PharmacyReportsPage({
                 data-flagged={flag ? 'true' : undefined}
                 sub={
                   <span className="flex flex-col gap-1">
+                    {coverage ? <span>{coverage}</span> : null}
                     {flag ? (
                       <>
                         <StatusPill status="Review" tone="warning" />
@@ -835,7 +1086,7 @@ export default async function PharmacyReportsPage({
               </div>
               <Link
                 className="mt-4 inline-flex text-sm font-medium underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                href={scopedDrillThrough('/pharmacy/reports', branch)}
+                href={operationalReportsHref({ ...query, branch })}
               >
                 {screenCopy.reports.backToOverview}
               </Link>
@@ -843,6 +1094,15 @@ export default async function PharmacyReportsPage({
           ) : null}
           {expiryAdvice ? (
             <SectionCard
+              actions={
+                expiryTotals && canExport && catalog.permissions.owner ? (
+                  <ReportExportLink
+                    report="expiry"
+                    table="expiry and supplier-return advisor"
+                    {...exportFilters}
+                  />
+                ) : undefined
+              }
               eyebrow={screenCopy.reports.advisoryOnly}
               id="expiry-advisor"
               title={screenCopy.reports.expiryAndSupplierReturnAdvisor}
@@ -944,6 +1204,21 @@ export default async function PharmacyReportsPage({
                   {screenCopy.reports.noFutureExpiryLotsWithAvailableStockMatch}
                 </p>
               )}
+              {expiryTotals ? (
+                <dl
+                  aria-label="Expiry advisor totals"
+                  className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm text-text-muted tabular-nums"
+                >
+                  <div>
+                    <dt className="inline font-semibold text-text-body">Total on hand </dt>
+                    <dd className="inline">{expiryTotals.onHandUnits} units</dd>
+                  </div>
+                  <div>
+                    <dt className="inline font-semibold text-text-body">Total value at risk </dt>
+                    <dd className="inline">{money(expiryTotals.valueAtRiskMinor)}</dd>
+                  </div>
+                </dl>
+              ) : null}
             </SectionCard>
           ) : expiryAdviceError ? (
             <SectionCard
@@ -970,6 +1245,7 @@ export default async function PharmacyReportsPage({
           )}
           {anomalies ? (
             <SectionCard
+              className="print:[&>:has(~ol)]:break-after-avoid print:[&>:has(~ol)]:break-inside-avoid"
               eyebrow={screenCopy.reports.reviewOnly}
               title={screenCopy.reports.anomalyReviewSignals}
               titleLevel={2}
@@ -996,22 +1272,31 @@ export default async function PharmacyReportsPage({
               {anomalies.length ? (
                 <ol className="mt-5 divide-y divide-border-subtle border-y border-border-subtle">
                   {anomalies.map((signal) => {
-                    const scope = signal.scope as Record<string, string>;
+                    const scope = formatAnomalyScope(
+                      signal.scope as Record<string, string>,
+                      signal.branchId,
+                      branchNames
+                    );
                     const exactNumbers = signal.exactNumbers as Record<string, number>;
+                    const { unavailableRate, explanation } = anomalyRateDisplay(
+                      signal.kind,
+                      exactNumbers,
+                      signal.explanation
+                    );
                     const unusable = signal.status === 'STALE';
                     return (
-                      <li className="py-5" key={signal.id}>
+                      <li
+                        className="py-5 print:first:break-before-avoid print:first:break-inside-avoid"
+                        key={signal.id}
+                      >
                         <article>
                           <div className="flex flex-wrap items-start justify-between gap-3">
-                            <div>
+                            <div className="min-w-0">
                               <h3 className="font-semibold text-text-strong">
                                 {signal.kind.replaceAll('_', ' ').toLowerCase()}
                               </h3>
-                              <p className="mt-1 font-mono text-xs text-text-muted">
-                                {screenCopy.reports.scope}{' '}
-                                {Object.entries(scope)
-                                  .map(([key, item]) => `${key}: ${item}`)
-                                  .join(' · ')}
+                              <p className="mt-1 wrap-anywhere font-mono text-xs text-text-muted">
+                                {screenCopy.reports.scope} {scope.text}
                               </p>
                             </div>
                             <div className="flex flex-wrap gap-2">
@@ -1026,15 +1311,20 @@ export default async function PharmacyReportsPage({
                             </div>
                           </div>
                           <p className="mt-3 max-w-4xl text-sm leading-6 text-text-body">
-                            {signal.explanation}
+                            {explanation}
                           </p>
                           <dl className="mt-3 flex flex-wrap gap-x-5 gap-y-2 font-mono text-xs text-text-muted tabular-nums">
-                            {Object.entries(exactNumbers).map(([key, item]) => (
-                              <div key={key}>
-                                <dt className="inline font-semibold text-text-body">{key}: </dt>
-                                <dd className="inline">{item}</dd>
-                              </div>
-                            ))}
+                            {Object.entries(exactNumbers).map(([key, item]) => {
+                              const fact = formatAnomalyFact(key, item, money, unavailableRate);
+                              return (
+                                <div key={key} className="min-w-0 break-inside-avoid wrap-anywhere">
+                                  <dt className="inline font-semibold text-text-body">
+                                    {fact.label}:{' '}
+                                  </dt>
+                                  <dd className="inline">{fact.value}</dd>
+                                </div>
+                              );
+                            })}
                           </dl>
                           <ReportDetails>
                             <p className="text-xs leading-5 text-text-muted">
@@ -1046,7 +1336,7 @@ export default async function PharmacyReportsPage({
                               {screenCopy.reports.policy} {signal.policyVersion}
                             </p>
                           </ReportDetails>
-                          <div className="mt-3 flex flex-wrap gap-3 text-xs">
+                          <div className="mt-3 flex flex-wrap gap-3 wrap-anywhere text-xs">
                             {scope.userId ? (
                               <span className="font-mono text-text-body">
                                 {screenCopy.reports.staffDrillDown}
@@ -1121,7 +1411,7 @@ export default async function PharmacyReportsPage({
                                 <input name="branchId" type="hidden" value={signal.branchId} />
                                 <input name="signalId" type="hidden" value={signal.id} />
                                 <label className="text-xs text-text-body">
-                                  {screenCopy.reports.snoozeUntil}
+                                  {screenCopy.reports.snoozeUntil} ({workspaceZoneLabel(timeZone)})
                                   <Input
                                     className="mt-1 min-h-11"
                                     name="snoozedUntil"
@@ -1428,7 +1718,12 @@ export default async function PharmacyReportsPage({
                           </h3>
                           <StatusPill status="Captured" tone="success" />
                         </div>
-                        <pre className="mt-3 overflow-x-auto whitespace-pre-wrap font-mono text-xs leading-5 text-text-body">
+                        <pre
+                          role="region"
+                          aria-label={`Captured digest, ${capture.branch.name} ${capture.businessDate}`}
+                          tabIndex={0}
+                          className="mt-3 overflow-x-auto whitespace-pre-wrap font-mono text-xs leading-5 text-text-body focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                        >
                           {capture.rendered}
                         </pre>
                       </li>

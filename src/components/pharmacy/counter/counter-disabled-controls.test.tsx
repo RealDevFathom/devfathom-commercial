@@ -34,7 +34,7 @@ describe('DEV-41 remaining disabled explanations in dialogs', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: /Open bills/ }));
     const list = screen.getByRole('list', { name: 'Open and held bills' });
-    for (const name of ['Resume', 'Void']) {
+    for (const name of [/^Resume/, /^Void bill/]) {
       const button = within(list).getByRole('button', { name });
       expect(button).toBeDisabled();
       expect(button).toHaveAccessibleDescription(
@@ -45,7 +45,7 @@ describe('DEV-41 remaining disabled explanations in dialogs', () => {
       fireEvent.click(button);
     }
     if (paid)
-      expect(within(list).getByRole('button', { name: 'Void' })).toHaveAccessibleDescription(
+      expect(within(list).getByRole('button', { name: /^Void bill/ })).toHaveAccessibleDescription(
         expect.stringContaining('must refund it')
       );
     expect(onResume).not.toHaveBeenCalled();
@@ -66,11 +66,11 @@ describe('DEV-41 remaining disabled explanations in dialogs', () => {
       />
     );
     fireEvent.click(screen.getByRole('button', { name: /Open bills/ }));
-    expect(screen.getByRole('button', { name: 'On this counter' })).toHaveAccessibleDescription(
+    expect(screen.getByRole('button', { name: /^On this counter/ })).toHaveAccessibleDescription(
       'This bill is already on this counter.'
     );
-    expect(screen.getByRole('button', { name: 'Void' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Void' })).not.toHaveAccessibleDescription();
+    expect(screen.getByRole('button', { name: /^Void bill/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^Void bill/ })).not.toHaveAccessibleDescription();
   });
 
   it('explains the required void reason, including Other, then clears the explanation', () => {
@@ -100,19 +100,21 @@ describe('DEV-41 remaining disabled explanations in dialogs', () => {
 
   it('explains a pending drawer and removes descriptions when available', () => {
     const view = render(<CounterOpenDrawerStep disabled onOpen={vi.fn()} />);
-    expect(screen.getByRole('button', { name: 'Open drawer' })).toHaveAccessibleDescription(
+    expect(screen.getByRole('button', { name: 'Open cash drawer' })).toHaveAccessibleDescription(
       'Wait for the current counter action to finish.'
     );
     view.rerender(<CounterOpenDrawerStep disabled={false} onOpen={vi.fn()} />);
-    expect(screen.getByRole('button', { name: 'Open drawer' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Open drawer' })).not.toHaveAccessibleDescription();
+    expect(screen.getByRole('button', { name: 'Open cash drawer' })).toBeEnabled();
+    expect(
+      screen.getByRole('button', { name: 'Open cash drawer' })
+    ).not.toHaveAccessibleDescription();
   });
 });
 
 describe('DEV-41 remaining disabled explanations for unavailable storage', () => {
   it('gives an actionable storage reason instead of an indefinite wait', () => {
     render(<CounterOpenDrawerStep disabled deviceUnavailable onOpen={vi.fn()} />);
-    expect(screen.getByRole('button', { name: 'Open drawer' })).toHaveAccessibleDescription(
+    expect(screen.getByRole('button', { name: 'Open cash drawer' })).toHaveAccessibleDescription(
       'Allow site storage for this site, then reload before opening the drawer.'
     );
   });

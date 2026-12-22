@@ -5,6 +5,7 @@ import {
   assertStoredBranchMayOperate,
   assertStoredPharmacyMayOperate,
   BranchOperationDeniedError,
+  branchRuleSetProvisional,
   evaluateBranchRegulatoryStatus,
   isLegacyPlaceholderProfile,
   pharmacistPresentAt,
@@ -114,7 +115,7 @@ describe('assertBranchMayOperate', () => {
 
   it('fails closed and audits an expired licence', () => {
     const state = validState();
-    state.licenceValidTo = at;
+    state.licenceValidTo = new Date('2026-09-01');
     expectDenied(state, 'LICENCE_INVALID');
   });
 
@@ -433,7 +434,7 @@ describe('assertStoredPharmacyMayOperate', () => {
       },
     ],
     ['PROFILE_PREMISES_MISMATCH', { premises: { addressLine: '99 Other Road', city: 'Lahore' } }],
-    ['LICENCE_INVALID', { licenceValidTo: at }],
+    ['LICENCE_INVALID', { licenceValidTo: new Date('2026-09-01') }],
     ['QUALIFIED_PERSON_COVERAGE_MISSING', { qualifiedPersonCoverageRosterRef: '' }],
   ] as const)(
     'refuses sale settlement with %s despite an ACTIVE organization',
@@ -498,10 +499,10 @@ describe('evaluateBranchRegulatoryStatus', () => {
     const { auditDenied: _auditDenied, ...profile } = state;
 
     expect(
-      evaluateBranchRegulatoryStatus(profile, true, new Date('2026-10-20T23:59:59.999Z'))
+      evaluateBranchRegulatoryStatus(profile, true, new Date('2026-10-21T23:59:59.999Z'))
     ).toMatchObject({ effective: true, inForce: true, licenceExpired: false });
     expect(
-      evaluateBranchRegulatoryStatus(profile, true, new Date('2026-10-21T00:00:00.000Z'))
+      evaluateBranchRegulatoryStatus(profile, true, new Date('2026-10-22T00:00:00.000Z'))
     ).toMatchObject({ effective: true, inForce: false, licenceExpired: true });
   });
 
@@ -613,7 +614,7 @@ describe('DEV-298 start dates begin at the workspace’s local midnight', () => 
     ).not.toThrow();
   });
 
-  it('keeps the licence expiry boundary at the stored instant', () => {
+  it('expires the licence at the next PKT midnight', () => {
     const state = validState();
     state.licenceValidTo = new Date('2026-10-21T00:00:00.000Z');
     expect(() =>
@@ -627,7 +628,7 @@ describe('DEV-298 start dates begin at the workspace’s local midnight', () => 
     expect(() =>
       assertBranchMayOperate(state, {
         name: 'DISPENSE',
-        at: new Date('2026-10-21T00:00:00.000Z'),
+        at: new Date('2026-10-21T19:00:00.000Z'),
         requiresQualifiedPerson: true,
         timeZone: KARACHI,
       })
@@ -765,5 +766,70 @@ describe('pharmacist-presence hours (DEV-86)', () => {
         at
       )
     ).toBe(true);
+  });
+});
+
+describe('branchRuleSetProvisional (QA 11.08)', () => {
+  const confirmed = { provisional: false, values: ['*'] };
+  const ruleSet = (code: string, overrides: Record<string, unknown> = {}) => ({
+    code,
+    licenceCategories: confirmed,
+    permittedSchedules: confirmed,
+    pharmacistCoverageRule: { provisional: false },
+    ...overrides,
+  });
+  const dbWith = (provinceCode: string | null, ruleSets: unknown[]) => {
+    const findFirst = vi.fn(async () => (provinceCode === null ? null : { provinceCode }));
+    const findMany = vi.fn(async () => ruleSets);
+    return {
+      db: { pharmacyBranch: { findFirst }, jurisdictionRuleSet: { findMany } } as never,
+      findFirst,
+      findMany,
+    };
+  };
+
+  it('is provisional while any of the three rules the guard reads is unconfirmed', async () => {
+    const { db } = dbWith('PB', [ruleSet('PB', { pharmacistCoverageRule: { provisional: true } })]);
+    await expect(branchRuleSetProvisional(db, 'org-1', 'branch-1', at)).resolves.toBe(true);
+  });
+
+  it('is not provisional once every rule is confirmed', async () => {
+    const { db } = dbWith('PB', [ruleSet('PB')]);
+    await expect(branchRuleSetProvisional(db, 'org-1', 'branch-1', at)).resolves.toBe(false);
+  });
+
+  it('judges the branch’s own province, not another province’s confirmed rules', async () => {
+    const { db } = dbWith('PB', [
+      ruleSet('SD'),
+      ruleSet('PB', { licenceCategories: { values: ['PHARMACY'] } }),
+    ]);
+    await expect(branchRuleSetProvisional(db, 'org-1', 'branch-1', at)).resolves.toBe(true);
+  });
+
+  it('counts a province with no published rules as provisional', async () => {
+    const { db } = dbWith('PB', [ruleSet('SD')]);
+    await expect(branchRuleSetProvisional(db, 'org-1', 'branch-1', at)).resolves.toBe(true);
+  });
+
+  it('reads only this organization’s branch, and says false for a branch it cannot see', async () => {
+    const { db, findFirst } = dbWith(null, [ruleSet('PB', { permittedSchedules: {} })]);
+    await expect(branchRuleSetProvisional(db, 'org-1', 'branch-9', at)).resolves.toBe(false);
+    expect(findFirst).toHaveBeenCalledWith({
+      where: { id: 'branch-9', organizationId: 'org-1' },
+      select: { provinceCode: true },
+    });
+  });
+
+  it('reads only published rules in force at the given time', async () => {
+    const { db, findMany } = dbWith('PB', [ruleSet('PB')]);
+    await branchRuleSetProvisional(db, 'org-1', 'branch-1', at);
+    expect(findMany).toHaveBeenCalledWith({
+      where: {
+        isPlaceholder: false,
+        effectiveFrom: { lte: at },
+        OR: [{ effectiveTo: null }, { effectiveTo: { gt: at } }],
+      },
+      orderBy: { effectiveFrom: 'desc' },
+    });
   });
 });

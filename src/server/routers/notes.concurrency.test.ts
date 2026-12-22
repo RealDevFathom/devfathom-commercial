@@ -32,9 +32,9 @@ describe('notes.update concurrency', () => {
     let transactionTail = Promise.resolve();
 
     const tx = {
-      $queryRaw: vi.fn(async (_query: TemplateStringsArray, ..._values: unknown[]) => [
-        { id: note.id },
-      ]),
+      $queryRaw: vi.fn<
+        (query: TemplateStringsArray, ...values: unknown[]) => Promise<{ id: string }[]>
+      >(async () => [{ id: note.id }]),
       note: {
         findFirst: vi.fn(async () => structuredClone(note)),
         findMany: vi.fn(async () => []),
@@ -84,7 +84,7 @@ describe('notes.update concurrency', () => {
             organizationId: 'org_1',
           },
         },
-        organization: { id: 'org_1' },
+        organization: { id: 'org_1', vertical: 'AGENCY' },
         entitlements: { organizationId: 'org_1', enabledModules: [], modules: [], limits: {} },
         support: null,
         requestMeta: { ip: null, userAgent: null },
@@ -153,7 +153,7 @@ describe('notes.update concurrency', () => {
           organizationId: 'attacker_org',
         },
       },
-      organization: { id: 'attacker_org' },
+      organization: { id: 'attacker_org', vertical: 'AGENCY' },
       entitlements: { organizationId: 'attacker_org', enabledModules: [], modules: [], limits: {} },
       support: null,
       requestMeta: { ip: null, userAgent: null },

@@ -13,6 +13,10 @@ const controlClass =
   'mt-1 min-h-11 w-full rounded-[var(--radius-sm)] border border-border-default bg-surface-raised px-3 text-sm text-text-body outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring';
 
 export type BranchAssignmentView = {
+  /** The server's narrow decision for assign and unassign; the server still checks. */
+  mayAssign: boolean;
+  /** The caller's own id: they are never offered as the member to assign. */
+  currentUserId: string;
   branches: { id: string; code: string; name: string }[];
   members: { id: string; name: string; email: string; roleName: string }[];
   assignments: {
@@ -25,6 +29,8 @@ export type BranchAssignmentView = {
 };
 
 export function BranchAssignmentsPanel({
+  mayAssign,
+  currentUserId,
   branches,
   members,
   assignments,
@@ -38,15 +44,16 @@ export function BranchAssignmentsPanel({
   onAssign: (input: { branchId: string; userId: string }) => void;
   onUnassign: (assignmentId: string) => void;
 }) {
+  const assignable = members.filter((member) => member.id !== currentUserId);
   const [branchId, setBranchId] = useState(branches[0]?.id ?? '');
-  const [userId, setUserId] = useState(members[0]?.id ?? '');
+  const [userId, setUserId] = useState(assignable[0]?.id ?? '');
   const branchValue = branches.some((branch) => branch.id === branchId)
     ? branchId
     : (branches[0]?.id ?? '');
-  const memberValue = members.some((member) => member.id === userId)
+  const memberValue = assignable.some((member) => member.id === userId)
     ? userId
-    : (members[0]?.id ?? '');
-  const ready = branchValue !== '' && memberValue !== '';
+    : (assignable[0]?.id ?? '');
+  const ready = mayAssign && branchValue !== '' && memberValue !== '';
 
   function assign(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -56,6 +63,12 @@ export function BranchAssignmentsPanel({
 
   return (
     <div className="space-y-6">
+      {mayAssign ? null : (
+        <p className="text-sm text-text-body">
+          Only the owner, or someone the owner has given all-branch access, can change who works at
+          a branch.
+        </p>
+      )}
       <form className="grid gap-4 sm:grid-cols-2" onSubmit={assign}>
         <div>
           <Label htmlFor="pharmacy-assignment-branch">Branch</Label>
@@ -63,7 +76,7 @@ export function BranchAssignmentsPanel({
             className={controlClass}
             id="pharmacy-assignment-branch"
             value={branchValue}
-            disabled={branches.length === 0}
+            disabled={!mayAssign || branches.length === 0}
             onChange={(event) => setBranchId(event.target.value)}
           >
             {branches.length === 0 ? <option value="">No active branch</option> : null}
@@ -80,11 +93,11 @@ export function BranchAssignmentsPanel({
             className={controlClass}
             id="pharmacy-assignment-member"
             value={memberValue}
-            disabled={members.length === 0}
+            disabled={!mayAssign || assignable.length === 0}
             onChange={(event) => setUserId(event.target.value)}
           >
-            {members.length === 0 ? <option value="">No pharmacy member</option> : null}
-            {members.map((member) => (
+            {assignable.length === 0 ? <option value="">No pharmacy member</option> : null}
+            {assignable.map((member) => (
               <option key={member.id} value={member.id}>
                 {member.name} — {member.roleName}
               </option>
@@ -100,7 +113,7 @@ export function BranchAssignmentsPanel({
       {branches.length === 0 ? (
         <p className="text-sm text-text-body">No active pharmacy branch is available.</p>
       ) : null}
-      {members.length === 0 ? (
+      {mayAssign && assignable.length === 0 ? (
         <p className="text-sm text-text-body">No active pharmacy member is available to assign.</p>
       ) : null}
       {notice ? (
@@ -142,7 +155,7 @@ export function BranchAssignmentsPanel({
                   className="min-h-11"
                   type="button"
                   variant="outline"
-                  disabled={pending}
+                  disabled={pending || !mayAssign}
                   onClick={() => onUnassign(assignment.id)}
                 >
                   Unassign
@@ -176,6 +189,8 @@ export function BranchAssignmentsConsole({ initial }: { initial: BranchAssignmen
   const data = list.data ?? initial;
   return (
     <BranchAssignmentsPanel
+      mayAssign={data.mayAssign}
+      currentUserId={data.currentUserId}
       assignments={data.assignments}
       branches={data.branches}
       members={data.members}

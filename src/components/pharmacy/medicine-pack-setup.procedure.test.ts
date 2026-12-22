@@ -87,6 +87,7 @@ describe('existing pack procedure to receiving options (in-memory delegates, no 
       pharmacyBranch: { findMany: vi.fn(async () => []) },
       pharmacyStockLocation: { findMany: vi.fn(async () => []) },
       pharmacySupplier: { findMany: vi.fn(async () => []) },
+      organization: { findUnique: vi.fn(async () => ({ timezone: null })) },
       user: { ...adminActor, findMany: vi.fn(async () => []) },
       medicine: {
         findFirst: vi.fn(async () => medicine),

@@ -31,6 +31,7 @@ export const khataFixtureRouter = {
     branches: async () => branches,
     ledger: async () => ({
       truncated: false,
+      totals: { owedMinor: 125_000, owingCount: 1, overdueCount: 1 },
       accounts: [
         {
           id: 'fixture-household',
@@ -80,6 +81,8 @@ function BranchAssignmentsFixture() {
       <PageHeader eyebrow="Pharmacy administration" heading="Branch assignments" />
       <SectionCard title="Assign pharmacy members">
         <BranchAssignmentsPanel
+          mayAssign
+          currentUserId="fixture-owner"
           branches={branches}
           members={members}
           assignments={[

@@ -16,7 +16,10 @@
  *      the PIN credential approving it (goods-in, receipt reversal, return,
  *      transfer receipt), while the credential comes before the sale row
  *      (controlled dispensing, void) and before dispensing's own prescription
- *      line and emergency-supply key;
+ *      line and emergency-supply key. DEV-1071: the sale row comes before a
+ *      pharmacist review item, which comes before its prescription line, on
+ *      every path (controlled dispensing, tender and completion, every
+ *      pharmacist decision and its trigger);
  *   1. `register` — the branch controlled-register advisory lock
  *      (`lockControlledRegister`), taken BEFORE any stock row whenever the
  *      transaction will write a controlled-register row;
@@ -164,7 +167,7 @@ function rowLock(mode: RowLockMode) {
  * which is exactly the inversion this module exists to remove.
  */
 export async function lockStockRowsFrom(
-  db: ScopedDb,
+  db: Pick<ScopedDb, '$queryRaw'>,
   organizationId: string,
   source: Prisma.Sql,
   locks: StockRowLocks = EVERY_CLASS

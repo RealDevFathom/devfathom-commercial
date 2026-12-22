@@ -61,7 +61,7 @@ describe('resolveScan stock-in', () => {
     const scan = await resolveScan(database(), scope, `(01)${GTIN.slice(0, 13)}5`);
     expect(scan).toMatchObject({
       kind: 'manual',
-      reason: 'GTIN check digit does not match.',
+      reason: 'The product number in this code is not valid. Scan the pack again.',
     });
   });
 

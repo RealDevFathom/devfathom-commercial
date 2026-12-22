@@ -8,7 +8,9 @@ import { StatusPill } from '@/components/ui/status-pill';
 import { formatMinor } from '@/lib/pharmacy/counter-receipt';
 import {
   counterUnitNoun,
+  firstSellableSaleUnit,
   onHandInSaleUnitLabel,
+  plural,
   saleUnitLabel,
   type SaleLinePreview,
   type SaleUnitKind,
@@ -24,6 +26,10 @@ export type CounterUnitToggleProps = {
   selected: SaleUnitKind | null;
   quantity: string;
   preview: SaleLinePreview | null;
+  /** Unmet base units across the branch, independent of the chosen size or sticker. */
+  branchShortfallUnits?: number;
+  /** Keep stock feedback when the quoted batch cannot price the entire selection. */
+  deferPrice?: boolean;
   disabled?: boolean;
   /** Compact inline next-line composition, with the same pricing and keyboard controls. */
   inline?: boolean;
@@ -36,6 +42,37 @@ export type CounterUnitToggleProps = {
   /** Why there is no sale unit, in shop words (out of stock, pack setup to fix). */
   emptyMessage?: ReactNode;
 };
+
+/** The chosen size can run short before the branch runs out of the medicine. */
+export function counterShortage(
+  preview: SaleLinePreview,
+  branchShortfallUnits = preview.shortfallUnits,
+  dosageForm?: string | null
+) {
+  const stock = `Only ${onHandInSaleUnitLabel(preview)} on hand.`;
+  if (branchShortfallUnits === 0) {
+    return {
+      label: 'Not enough for this selection',
+      message: `${stock} Reduce the quantity or check another batch or size.`,
+    };
+  }
+  if (branchShortfallUnits === preview.shortfallUnits) {
+    return {
+      label: `Short by ${preview.shortfallUnits} ${plural('unit', preview.shortfallUnits)}`,
+      message: `${stock} Reduce the quantity or record the shortage.`,
+    };
+  }
+
+  const { option, quantity, availableUnits, canonicalUnits } = preview;
+  const missing = quantity - Math.floor(availableUnits / option.canonicalUnitsPerSaleUnit);
+  const size = option.levelLabel.trim().toLowerCase() || 'unit';
+  const noun = plural(counterUnitNoun(dosageForm), canonicalUnits);
+  const branchUnits = canonicalUnits - branchShortfallUnits;
+  return {
+    label: `Short by ${missing} ${plural(size, missing)}`,
+    message: `${stock} ${canonicalUnits} ${noun} requested, ${branchUnits} available across the branch.`,
+  };
+}
 
 const KIND_LABEL: Record<SaleUnitKind, string> = {
   PACK: 'Pack',
@@ -51,9 +88,8 @@ const KIND_LABEL: Record<SaleUnitKind, string> = {
  * pointer (POS-01). The console additionally binds F3/F4/F5 straight to
  * `onSelect`, so a cashier never has to tab here at all.
  *
- * The preview is passed in rather than computed: it comes from
- * `previewSaleLine`, the same derivation the server applies, so this component
- * can never quote a price the sale would refuse.
+ * The console derives stock and price with previewSaleLine. Only Cart can
+ * confirm a total when the line may draw from differently priced batches.
  */
 export function CounterUnitToggle({
   options,
@@ -63,6 +99,8 @@ export function CounterUnitToggle({
   selected,
   quantity,
   preview,
+  branchShortfallUnits,
+  deferPrice = false,
   disabled = false,
   inline = false,
   onSelect,
@@ -73,6 +111,10 @@ export function CounterUnitToggle({
   emptyMessage,
 }: CounterUnitToggleProps) {
   const quantityId = useId();
+  const shortage =
+    preview && !preview.sufficient
+      ? counterShortage(preview, branchShortfallUnits, dosageForm)
+      : null;
   const containingPack = [...options]
     .filter((option) => option.canonicalUnitsPerSaleUnit > 1)
     .sort((a, b) => a.canonicalUnitsPerSaleUnit - b.canonicalUnitsPerSaleUnit)[0];
@@ -119,17 +161,30 @@ export function CounterUnitToggle({
                 // Only the selected unit is in the tab order; arrow keys move
                 // within the group. This is the standard radio-group pattern and
                 // keeps one Tab stop per control on a keyboard-only counter.
-                tabIndex={active || (selected === null && option === options[0]) ? 0 : -1}
-                disabled={disabled}
+                tabIndex={
+                  active || (selected === null && option === firstSellableSaleUnit(options))
+                    ? 0
+                    : -1
+                }
+                disabled={disabled || Boolean(option.notSellableReason)}
+                aria-describedby={
+                  option.notSellableReason ? `${quantityId}-${option.kind}-reason` : undefined
+                }
                 onClick={() => onSelect(option.kind)}
                 onKeyDown={(event) => {
                   if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
                   event.preventDefault();
                   const index = options.findIndex((entry) => entry.kind === option.kind);
-                  const nextIndex =
-                    event.key === 'ArrowRight'
-                      ? (index + 1) % options.length
-                      : (index - 1 + options.length) % options.length;
+                  const step = event.key === 'ArrowRight' ? 1 : options.length - 1;
+                  // Arrow keys skip a unit that cannot be sold.
+                  let nextIndex = (index + step) % options.length;
+                  for (
+                    let tried = 0;
+                    options[nextIndex]!.notSellableReason && tried < options.length;
+                    tried++
+                  )
+                    nextIndex = (nextIndex + step) % options.length;
+                  if (options[nextIndex]!.notSellableReason) return;
                   onSelect(options[nextIndex]!.kind);
                   event.currentTarget.parentElement
                     ?.querySelectorAll<HTMLButtonElement>('[role="radio"]')
@@ -155,11 +210,21 @@ export function CounterUnitToggle({
                 >
                   {priceFor
                     ? price === null
-                      ? 'Price unavailable'
+                      ? preview && !option.notSellableReason
+                        ? 'Price in Cart'
+                        : 'Price unavailable'
                       : `PKR ${formatMinor(price)}`
                     : `${option.canonicalUnitsPerSaleUnit} units`}
                   {chord ? ` · ${chord}` : ''}
                 </span>
+                {option.notSellableReason ? (
+                  <span
+                    id={`${quantityId}-${option.kind}-reason`}
+                    className="max-w-56 text-xs text-text-muted"
+                  >
+                    {option.notSellableReason}
+                  </span>
+                ) : null}
               </button>
             );
           })}
@@ -259,52 +324,49 @@ export function CounterUnitToggle({
             <dt className="font-mono text-xs tracking-wide text-text-muted uppercase">Units</dt>
             <dd className="font-mono tabular-nums text-text-strong">{preview.canonicalUnits}</dd>
           </div>
-          <div>
-            <dt className="font-mono text-xs tracking-wide text-text-muted uppercase">
-              Unit price
-            </dt>
-            <dd className="font-mono tabular-nums text-text-strong">
-              {formatMinor(preview.unitPriceMinor)}
-            </dd>
-          </div>
-          <div className={inline ? 'sr-only' : undefined}>
-            <dt className="font-mono text-xs tracking-wide text-text-muted uppercase">
-              Pro-rata ceiling
-            </dt>
-            <dd className="font-mono tabular-nums text-text-muted">
-              {formatMinor(preview.proRataCeilingMinor)}
-            </dd>
-          </div>
+          {!deferPrice ? (
+            <>
+              <div>
+                <dt className="font-mono text-xs tracking-wide text-text-muted uppercase">
+                  Unit price
+                </dt>
+                <dd className="font-mono tabular-nums text-text-strong">
+                  {formatMinor(preview.unitPriceMinor)}
+                </dd>
+              </div>
+              <div className={inline ? 'sr-only' : undefined}>
+                <dt className="font-mono text-xs tracking-wide text-text-muted uppercase">
+                  Pro-rata ceiling
+                </dt>
+                <dd className="font-mono tabular-nums text-text-muted">
+                  {formatMinor(preview.proRataCeilingMinor)}
+                </dd>
+              </div>
+            </>
+          ) : null}
           <div>
             <dt className="font-mono text-xs tracking-wide text-text-muted uppercase">
               Line total
             </dt>
             <dd className="font-mono tabular-nums text-text-strong">
-              {formatMinor(preview.grossMinor)}
+              {deferPrice ? 'Check in Cart' : formatMinor(preview.grossMinor)}
             </dd>
           </div>
           {/* DEV-930: every group in a description list is a term and its description. */}
           <div className={inline ? 'basis-full' : 'col-span-2 sm:col-span-4'}>
             <dt className="sr-only">Stock</dt>
             <dd>
-              {preview.sufficient ? (
+              {shortage ? (
+                <span role="alert" className="flex flex-wrap items-center gap-2">
+                  <StatusPill status="short" tone="warning" label={shortage.label} />
+                  <span className="text-sm text-text-body">{shortage.message}</span>
+                </span>
+              ) : (
                 <StatusPill
                   status="in-stock"
                   tone="success"
                   label={`Covered · ${preview.availableUnits} units on hand`}
                 />
-              ) : (
-                <span role="alert" className="flex flex-wrap items-center gap-2">
-                  <StatusPill
-                    status="short"
-                    tone="warning"
-                    label={`Short by ${preview.shortfallUnits} units`}
-                  />
-                  <span className="text-sm text-text-body">
-                    Only {onHandInSaleUnitLabel(preview)} on hand. Reduce the quantity or record the
-                    shortage.
-                  </span>
-                </span>
               )}
             </dd>
           </div>

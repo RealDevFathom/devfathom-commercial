@@ -461,6 +461,13 @@ export async function postWriteOffEntry(
   const lot = lots.get(movement.inventoryLotId);
   if (!lot) throw new PharmacyFinanceError('NOT_FOUND');
 
+  // A witnessed disposal still has a movement and custody record when the lot has no book value.
+  if (
+    lot.unitCostMinor === 0 &&
+    Number.isSafeInteger(movement.quantityUnits) &&
+    movement.quantityUnits < 0
+  )
+    return null;
   const amountMinor = lot.unitCostMinor * Math.abs(movement.quantityUnits);
   const dimensions = {
     branchId: movement.branchId,
@@ -661,7 +668,7 @@ export async function postInterbranchTransferReceiptEntry(
   }
   if (
     movement.kind !== 'TRANSFER_IN' ||
-    movement.disposition !== 'AVAILABLE' ||
+    !['AVAILABLE', 'QUARANTINE', 'DAMAGED'].includes(movement.disposition) ||
     movement.quantityUnits <= 0 ||
     movement.stockLocationId !== line.destinationStockLocationId
   ) {

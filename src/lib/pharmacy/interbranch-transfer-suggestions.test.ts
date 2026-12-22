@@ -306,3 +306,29 @@ describe('growth #746 transfer suggestions', () => {
     expect(result).toEqual([expect.objectContaining({ sourceCoverDays: 12, quantityUnits: 2 })]);
   });
 });
+
+it('never lets a low reserve turn a short branch into a donor or empty a source below shortage cover', () => {
+  const branch = (branchId: string, availableUnits: number) => ({
+    branchId,
+    medicineId: 'item',
+    destinationStockLocationId: branchId,
+    forecastDailyUnits: 1,
+    lots: [
+      {
+        lotId: branchId,
+        stockLocationId: branchId,
+        availableUnits,
+        expiresAt: new Date('2027-01-01'),
+      },
+    ],
+  });
+  const shorts = [branch('a', 1), branch('b', 2)];
+  const lowReserve = { ...policy, surplusReserveDays: 0 };
+  expect(suggestInterbranchTransfers(shorts, lowReserve, asOf)).toEqual([]);
+  expect(suggestInterbranchTransfers([...shorts, branch('c', 11)], lowReserve, asOf)).toMatchObject(
+    [
+      { fromBranchId: 'c', toBranchId: 'a', sourceCoverDays: 11, quantityUnits: 6 },
+      { fromBranchId: 'c', toBranchId: 'b', sourceCoverDays: 11, quantityUnits: 2 },
+    ]
+  );
+});

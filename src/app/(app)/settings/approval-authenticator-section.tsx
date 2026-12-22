@@ -97,8 +97,10 @@ export function ApprovalAuthenticatorSection() {
     onError: (e) => setError(e.message),
   });
   const [withoutPin, setWithoutPin] = useState<{ id: string; name: string }[]>([]);
+  const [confirmingOn, setConfirmingOn] = useState(false);
   const setRequired = trpc.approvalAuthenticator.setRequired.useMutation({
     onSuccess: (result) => {
+      setConfirmingOn(false);
       setWithoutPin(result.withoutPin);
       void utils.approvalAuthenticator.getStatus.invalidate();
     },
@@ -119,9 +121,10 @@ export function ApprovalAuthenticatorSection() {
         </CardTitle>
         <p className="mt-1 text-xs text-muted-foreground">
           Approve refunds, discounts and other manager or owner actions with a code that changes
-          every 30 seconds, instead of a fixed PIN. You can read the code to the cashier by phone.
-          Approvals need the counter to be online. While the owner has it turned off, approvals take
-          each person&apos;s permanent PIN instead.
+          every 30 seconds, instead of a fixed PIN. This one is for approving refunds and discounts;
+          it is separate from the Two-Factor Authentication card, which is for signing in. You can
+          read the code to the cashier by phone. Approvals need the counter to be online. While the
+          owner has it turned off, approvals take each person&apos;s permanent PIN instead.
         </p>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -167,10 +170,16 @@ export function ApprovalAuthenticatorSection() {
                 </Button>
               </div>
             ) : (
-              <UseRecoveryCode
-                codesLeft={data.recoveryCodesLeft}
-                passwordless={data.passwordless === true}
-              />
+              <>
+                <UseRecoveryCode
+                  codesLeft={data.recoveryCodesLeft}
+                  passwordless={data.passwordless === true}
+                />
+                <MakeNewRecoveryCodes
+                  passwordless={data.passwordless === true}
+                  onDone={setRecoveryCodes}
+                />
+              </>
             )}
           </div>
         ) : enrolling ? (
@@ -286,17 +295,29 @@ export function ApprovalAuthenticatorSection() {
             </div>
             <Switch
               aria-labelledby="require-approval-authenticator"
-              checked={data.required && !turningOff}
+              checked={(data.required && !turningOff) || (!data.required && confirmingOn)}
               disabled={setRequired.isPending}
               onCheckedChange={(required) => {
                 setError('');
                 if (required) {
+                  // Nothing changes until the owner has seen who will be asked and confirms.
                   setTurningOff(false);
-                  setRequired.mutate({ required: true });
-                } else setTurningOff(true);
+                  setConfirmingOn(true);
+                } else {
+                  setConfirmingOn(false);
+                  setTurningOff(true);
+                }
               }}
             />
           </div>
+        )}
+
+        {data?.isOwner && !data.required && confirmingOn && (
+          <TurnOnAuthenticator
+            pending={setRequired.isPending}
+            onCancel={() => setConfirmingOn(false)}
+            onConfirm={() => setRequired.mutate({ required: true, confirmed: true })}
+          />
         )}
 
         {data?.isOwner && data.required && turningOff && (
@@ -571,8 +592,18 @@ function ApprovalAuthenticatorRecovery({ passwordless }: { passwordless: boolean
               className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
             >
               <span className="text-sm text-foreground">{member.name}</span>
-              {confirming === member.id ? (
+              {member.canReset === false ? (
+                <span className="text-xs text-muted-foreground">
+                  {member.isSelf
+                    ? 'Only the owner can reset yours'
+                    : 'Only the owner can reset this member'}
+                </span>
+              ) : confirming === member.id ? (
                 <span className="flex flex-wrap items-center gap-2">
+                  <span className="w-full text-xs text-muted-foreground">
+                    {member.name} will not be able to approve anything until they set up the app
+                    again, and their recovery codes stop working. They will be told you reset it.
+                  </span>
                   {/* DEV-961: with single sign-on only, a fresh sign-in confirms it is you. */}
                   {!passwordless && (
                     <Input
@@ -637,6 +668,124 @@ function ApprovalAuthenticatorRecovery({ passwordless }: { passwordless: boolean
           </ul>
         </div>
       )}
+    </div>
+  );
+}
+
+/** Turning the requirement on locks every approver out until they set up the app: say so first. */
+function TurnOnAuthenticator({
+  pending,
+  onCancel,
+  onConfirm,
+}: {
+  pending: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const who = trpc.approvalAuthenticator.whoWillBeAsked.useQuery();
+  const people = who.data?.members ?? [];
+  return (
+    <div
+      role="group"
+      aria-labelledby="turn-on-authenticator-title"
+      className="space-y-3 rounded-[var(--radius-sm)] border border-border p-3"
+    >
+      <p id="turn-on-authenticator-title" className="text-sm font-medium text-foreground">
+        Turn on the authenticator for approvals?
+      </p>
+      <p className="text-xs text-text-body">
+        Approvals will take a code from each person&apos;s app, not a PIN. Everyone listed below
+        will be asked to set up the app and cannot work until they have.
+      </p>
+      {who.isLoading ? (
+        <p className="text-xs text-muted-foreground">Loading who will be asked…</p>
+      ) : who.isError ? (
+        <p className="text-xs text-destructive">
+          Who will be asked could not be loaded. Try again before turning it on.
+        </p>
+      ) : people.length === 0 ? (
+        <p className="text-xs text-muted-foreground">Nobody needs to set up the app.</p>
+      ) : (
+        <ul aria-label="People who will be asked" className="text-sm text-text-body">
+          {people.map((member) => (
+            <li key={member.id}>{member.name}</li>
+          ))}
+        </ul>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <Button disabled={pending || who.isLoading || who.isError} onClick={onConfirm}>
+          {pending ? 'Turning on…' : 'Turn on'}
+        </Button>
+        <Button variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Make a new set of recovery codes; the old set stops working. */
+function MakeNewRecoveryCodes({
+  passwordless,
+  onDone,
+}: {
+  passwordless: boolean;
+  onDone: (codes: string[]) => void;
+}) {
+  const utils = trpc.useUtils();
+  const [open, setOpen] = useState(false);
+  const [password, setPassword] = useState('');
+  const [message, setMessage] = useState('');
+  const make = trpc.approvalAuthenticator.regenerateRecoveryCodes.useMutation({
+    onSuccess: (result) => {
+      setOpen(false);
+      setPassword('');
+      setMessage('');
+      onDone(result.recoveryCodes);
+      void utils.approvalAuthenticator.invalidate();
+    },
+    onError: (e) => setMessage(e.message),
+  });
+  if (!open)
+    return (
+      <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+        Make new recovery codes
+      </Button>
+    );
+  return (
+    <div className="space-y-2 rounded-[var(--radius-sm)] border border-border p-3">
+      <p className="text-xs text-text-body">
+        New codes replace your old ones, which stop working. They are shown once, so save them.
+      </p>
+      {message && (
+        <p role="alert" className="text-xs text-destructive">
+          {message}
+        </p>
+      )}
+      <div className="flex flex-wrap items-end gap-2">
+        {!passwordless && (
+          <label className="block text-xs font-medium text-foreground">
+            Your current password
+            <Input
+              type="password"
+              autoComplete="current-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="mt-1 block w-44"
+            />
+          </label>
+        )}
+        <Button
+          size="sm"
+          disabled={(!passwordless && !password) || make.isPending}
+          onClick={() => make.mutate(passwordless ? {} : { currentPassword: password })}
+        >
+          {make.isPending ? 'Making…' : 'Make new codes'}
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>
+          Cancel
+        </Button>
+      </div>
     </div>
   );
 }

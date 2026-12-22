@@ -3,6 +3,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { EntitlementView } from '@/lib/module-catalog';
+import type { OrderItemStatus } from '@/lib/restaurant/order-state-machine';
 
 const mocks = vi.hoisted(() => ({
   orders: {
@@ -48,7 +49,7 @@ const mocks = vi.hoisted(() => ({
       openedAt: new Date('2026-08-19T10:00:00Z'),
       closedAt: null,
       cancelledAt: null,
-      items: [],
+      items: [] as Array<{ id: string; name: string; status: OrderItemStatus; modifiers: [] }>,
       tables: [],
       events: [
         {
@@ -170,8 +171,41 @@ function renderConsole(enabled = true) {
   );
 }
 
+function openCancellationWithItems(...statuses: OrderItemStatus[]) {
+  mocks.order.data.items = statuses.map((status, index) => ({
+    id: `item_${index}`,
+    name: `Fixture item ${index}`,
+    status,
+    modifiers: [],
+  }));
+  renderConsole();
+  fireEvent.change(
+    selectFieldControl(
+      screen.getByLabelText('Branch', {
+        selector: ':not([data-select-field-native][aria-hidden="true"])',
+      })
+    ),
+    { target: { value: 'branch_1' } }
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'View order 42' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel order' }));
+  const dialog = screen.getByRole('dialog', { name: 'Cancel order #42?' });
+  const fields = within(dialog);
+  const select = (name: string) =>
+    selectFieldControl(
+      fields.getByLabelText(name, {
+        selector: ':not([data-select-field-native][aria-hidden="true"])',
+      })
+    );
+  fireEvent.change(select('Device'), { target: { value: 'device_1' } });
+  fireEvent.change(fields.getByLabelText('Reason'), { target: { value: 'Guest left' } });
+  const submit = fields.getByRole('button', { name: 'Confirm cancellation' });
+  return { fields, disposition: select('Wastage disposition'), submit };
+}
+
 describe('OrdersConsole', () => {
   beforeEach(() => {
+    mocks.order.data.items = [];
     vi.clearAllMocks();
     mocks.listCalls.length = 0;
     mocks.detailCalls.length = 0;
@@ -241,6 +275,37 @@ describe('OrdersConsole', () => {
     expect(
       within(selectFieldControl(channel)).getByRole('option', { hidden: true, name: 'DELIVERY' })
     ).toBeInTheDocument();
+  });
+
+  it.each(['FIRING', 'PREPARED', 'REMAKE_REQUESTED'] as const)(
+    'requires an explicit wastage disposition before sending with a %s item',
+    (status) => {
+      const { fields, disposition, submit } = openCancellationWithItems('HELD', status);
+      expect(disposition).toBeRequired();
+      expect(disposition).toHaveValue('');
+      expect(
+        fields.getByText(/choose a wastage disposition for the prepared items/i)
+      ).toBeVisible();
+      fireEvent.click(submit);
+      expect(mocks.cancel).not.toHaveBeenCalled();
+      // Also guard direct submission when browser constraint validation is bypassed.
+      fireEvent.submit(submit.closest('form')!);
+      expect(mocks.cancel).not.toHaveBeenCalled();
+
+      fireEvent.change(disposition, { target: { value: 'WASTE' } });
+      fireEvent.click(submit);
+      expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ reason: 'Guest left', wastageDisposition: 'WASTE' })
+      );
+    }
+  );
+
+  it('keeps disposition optional when no active item is post-prep', () => {
+    const { disposition, submit } = openCancellationWithItems('HELD', 'QUEUED', 'SERVED', 'VOIDED');
+    expect(disposition).not.toBeRequired();
+    fireEvent.click(submit);
+    expect(mocks.cancel).toHaveBeenCalledTimes(1);
+    expect(mocks.cancel.mock.calls[0][0]).not.toHaveProperty('wastageDisposition');
   });
 
   it('cancels with session attribution, a verified approver credential, and a native idempotency key', () => {

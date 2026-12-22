@@ -6,7 +6,7 @@ import { RESERVED_PROVIDER_NAMES } from './contract';
 /**
  * DEV-743: the attempt states that hold a sale. While an attempt is in one of these, no second
  * terminal charge or other tender may start on the sale, and its business day cannot be closed.
- * The migrations' partial unique index, tender guard and day-close guard hold the same list.
+ * Late review holds further charges and day close but can coexist with an already active attempt.
  */
 export const OPEN_ATTEMPT_STATUSES: readonly PharmacyCardTerminalAttemptStatus[] = Object.freeze([
   'CREATED',
@@ -14,6 +14,7 @@ export const OPEN_ATTEMPT_STATUSES: readonly PharmacyCardTerminalAttemptStatus[]
   'UNKNOWN',
   'APPROVED',
   'MANUAL_REVIEW',
+  'LATE_APPROVAL_REVIEW',
 ]);
 
 /** How many terminal payments are still open on the branch's business day. */
@@ -21,6 +22,15 @@ export function countOpenCardTerminalAttempts(
   db: ScopedDb,
   scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
   businessDate: Date
+) {
+  return countOutstandingCardAttempts(db, scope, businessDate);
+}
+
+/** Outstanding attempts remain actionable even when their business day has passed. */
+export function countOutstandingCardAttempts(
+  db: ScopedDb,
+  scope: Pick<LedgerScope, 'organizationId' | 'branchId'>,
+  businessDate?: Date
 ) {
   return db.pharmacyCardTerminalAttempt.count({
     where: {

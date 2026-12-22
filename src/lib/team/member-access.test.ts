@@ -64,9 +64,14 @@ describe('what this person can do', () => {
       organizationRole: { name: 'Cashier', isSystem: true, permissions: template('cashier') },
     });
     const result = await readPharmacyMemberAccess(db, 'org_1', 'u_1');
-    expect(ticked(result)).toEqual(['customer-orders', 'do-procedures', 'take-payment']);
+    expect(ticked(result)).toEqual([
+      'close-cash-shift',
+      'customer-orders',
+      'do-procedures',
+      'take-payment',
+    ]);
     const all = result.groups.flatMap((group) => group.subRoles);
-    expect(all.filter((subRole) => subRole.state === 'off').length).toBe(all.length - 3);
+    expect(all.filter((subRole) => subRole.state === 'off').length).toBe(all.length - 4);
     expect(result.member).toEqual({
       id: 'u_1',
       name: 'Ayesha',
@@ -89,7 +94,12 @@ describe('what this person can do', () => {
       ],
     });
     const result = await readPharmacyMemberAccess(db, 'org_1', 'u_1');
-    expect(ticked(result)).toEqual(['do-procedures', 'give-discounts', 'take-payment']);
+    expect(ticked(result)).toEqual([
+      'close-cash-shift',
+      'do-procedures',
+      'give-discounts',
+      'take-payment',
+    ]);
     expect(result.member.exceptionCount).toBe(2);
   });
 

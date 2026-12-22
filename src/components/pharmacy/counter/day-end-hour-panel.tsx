@@ -4,6 +4,7 @@ import { useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
+import { SelectField } from '@/components/ui/select-field';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
 import {
@@ -127,9 +128,9 @@ export function DayEndHourPanel({ branchId }: { branchId: string }) {
           ) : null}
           <div className="space-y-2">
             <Label htmlFor={selectId}>The business day ends at</Label>
-            <select
+            <SelectField
               aria-describedby={helpId}
-              className="min-h-11 w-full max-w-xs rounded-control border border-border-default bg-surface-card px-3 text-sm text-text-strong focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-60"
+              className="min-h-11 w-full max-w-xs"
               disabled={disabled}
               id={selectId}
               onChange={(event) => {
@@ -143,7 +144,7 @@ export function DayEndHourPanel({ branchId }: { branchId: string }) {
                   {pharmacyDayEndLabel(hour)}
                 </option>
               ))}
-            </select>
+            </SelectField>
             <p className="text-sm text-text-muted" id={helpId}>
               A change starts with tomorrow&apos;s business day, {dayLabel(data.nextBusinessDay)}.
               Today and earlier days, their closes and reports stay as they are.

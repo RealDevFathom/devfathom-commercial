@@ -1,5 +1,7 @@
 import 'server-only';
 
+import { PharmacyRxReferenceError } from '../rx-prescription-reference';
+import { PharmacySaleBatchError } from '../sale-batch-safety';
 import { PharmacySettlementError } from '../settlement';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import type { LedgerScope } from '../stock-ledger';
@@ -19,6 +21,7 @@ import {
   type CardTerminalAttemptStore,
   type CardTerminalAuditDetail,
 } from './store';
+import { LATE_APPROVAL_WARNING } from './counter-view';
 import { CARD_TERMINAL_TIMEOUT_MS } from './timing';
 
 /**
@@ -261,6 +264,9 @@ export function nextAttemptPatch(
   }
 }
 
+export const LATE_APPROVAL_REVIEW_REASON =
+  'Terminal approved a payment already recorded as not charged';
+
 async function record(
   deps: CardTerminalDeps,
   scope: LedgerScope,
@@ -268,8 +274,53 @@ async function record(
   patch: CardTerminalAttemptPatch
 ) {
   const next = await deps.store.transition(scope, attempt, patch);
+  if (next) return next;
   // Lost the race (for example to a recovery run): the winner's state stands.
-  return next ?? requireAttempt(deps, scope, attempt.attemptKey);
+  const winner = await requireAttempt(deps, scope, attempt.attemptKey);
+  // P29: unless this answer is the terminal's approval and the winner a status check's "not
+  // charged". The customer paid, so the approval is never dropped: a person reviews it.
+  if (
+    patch.providerRef &&
+    (winner.status === 'DECLINED' || winner.status === 'MANUAL_REVIEW') &&
+    !winner.providerRef &&
+    !winner.resolvedById
+  ) {
+    settings(deps).log('card_terminal.late_approval', { attemptId: winner.id });
+    const alreadyInReview = winner.status === 'MANUAL_REVIEW';
+    const reviewed = await deps.store.transition(scope, winner, {
+      status: alreadyInReview ? 'LATE_APPROVAL_REVIEW' : 'MANUAL_REVIEW',
+      providerRef: patch.providerRef,
+      approvedAmountMinor: patch.approvedAmountMinor ?? null,
+      approvalCode: patch.approvalCode ?? null,
+      cardBrand: patch.cardBrand ?? null,
+      cardLast4: patch.cardLast4 ?? null,
+      // The answer's own review reason wins: "approved a different amount" is the marker that
+      // makes the reviewer verify the amount when the terminal confirmed none.
+      reviewReason: alreadyInReview
+        ? LATE_APPROVAL_WARNING
+        : patch.status === 'MANUAL_REVIEW' && patch.reviewReason
+          ? patch.reviewReason
+          : LATE_APPROVAL_REVIEW_REASON,
+      resolvedAt: null,
+    });
+    return reviewed ?? requireAttempt(deps, scope, attempt.attemptKey);
+  }
+  return winner;
+}
+
+/** A refusal that retrying cannot change: the approved charge must go to a person. */
+function permanentSettlementRefusal(error: unknown) {
+  if (error instanceof PharmacySettlementError && PERMANENT_SETTLEMENT_REFUSALS.has(error.reason))
+    return error.reason;
+  // A batch on the bill was recalled, quarantined or expired after the card was charged. The
+  // bill can never take this payment as it stands.
+  if (error instanceof PharmacySaleBatchError) return error.reason;
+  if (
+    error instanceof PharmacyRxReferenceError &&
+    (error.reason === 'PRESCRIPTION_REQUIRED' || error.reason === 'CONTROLLED_LINE_UNCHECKED')
+  )
+    return error.reason;
+  return null;
 }
 
 async function settleApproved(
@@ -282,10 +333,11 @@ async function settleApproved(
     await deps.store.settle(scope, attempt.id);
   } catch (error) {
     log('card_terminal.settle_failed', { attemptId: attempt.id, error });
-    if (error instanceof PharmacySettlementError && PERMANENT_SETTLEMENT_REFUSALS.has(error.reason))
+    const refusal = permanentSettlementRefusal(error);
+    if (refusal)
       return record(deps, scope, attempt, {
         status: 'MANUAL_REVIEW',
-        reviewReason: `Approved charge could not be recorded: ${error.reason}`,
+        reviewReason: `Approved charge could not be recorded: ${refusal}`,
       });
     // Anything else may pass on retry: the attempt stays APPROVED and recovery settles it.
   }
@@ -384,7 +436,7 @@ export async function recoverOpenCardTerminalAttempts(deps: CardTerminalDeps, sc
   const { log } = settings(deps);
   const results: CardTerminalAttempt[] = [];
   for (const attempt of await deps.store.listOpen(scope)) {
-    if (attempt.status === 'MANUAL_REVIEW') {
+    if (attempt.status === 'MANUAL_REVIEW' || attempt.status === 'LATE_APPROVAL_REVIEW') {
       results.push(attempt);
       continue;
     }
@@ -443,7 +495,8 @@ export async function resolveCardTerminalReview(
     throw new CardTerminalError('INVALID_INPUT');
   }
   const attempt = await requireAttempt(deps, scope, input.attemptKey);
-  if (attempt.status !== 'MANUAL_REVIEW') throw new CardTerminalError('REVIEW_NOT_OPEN');
+  if (attempt.status !== 'MANUAL_REVIEW' && attempt.status !== 'LATE_APPROVAL_REVIEW')
+    throw new CardTerminalError('REVIEW_NOT_OPEN');
   const ownCharge = attempt.actorId === scope.actorId;
   // The terminal reported a charge reference: it cannot be recorded as "nothing was charged".
   if (input.outcome === 'DECLINED' && attempt.providerRef)

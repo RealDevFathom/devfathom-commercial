@@ -206,6 +206,14 @@ export async function updateMarketingSendPolicy(
   raw: z.input<typeof marketingSendPolicySettings>
 ) {
   const settings = marketingSendPolicySettings.parse(raw);
+  // Serialize identical submissions even when this is the first policy for the organization.
+  const lock = 'marketing-policy:' + organizationId;
+  await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lock}, 0))`;
+  const prior = await db.pharmacyMarketingSendPolicy.findUnique({
+    where: { organizationId, ...settings },
+    select: { id: true },
+  });
+  if (prior) return readMarketingSendPolicy(db, organizationId);
   await db.pharmacyMarketingSendPolicy.upsert({
     where: { organizationId },
     create: { organizationId, ...settings, updatedByUserId: actorId },

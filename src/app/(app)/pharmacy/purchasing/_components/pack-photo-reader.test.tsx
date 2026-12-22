@@ -670,6 +670,35 @@ describe('PackPhotoReader printed price', () => {
     expect(screen.getByRole('status')).toHaveTextContent('MRP Rs 450.00');
   });
 
+  it('requires a choice when the scanned price matches the catalog but differs from the receipt line', async () => {
+    h.mutateAsync.mockResolvedValue(PRICED);
+    const { lineValue } = harness({ line: { printedMrp: '440' } });
+    await openAndRead();
+    expect(mrpField().value).toBe('');
+    countConfirmApply('10');
+    expect(lineValue('receivedPacks')).toBe('');
+    expect(lineValue('printedMrp')).toBe('440');
+    fireEvent.click(screen.getByLabelText('Entered on this line: Rs 440.00'));
+    countConfirmApply('10');
+    expect(lineValue('printedMrp')).toBe('440.00');
+    expect(lineValue('receivedPacks')).toBe('10');
+  });
+
+  it('leaves each low-confidence field empty for manual entry', async () => {
+    h.mutateAsync.mockResolvedValue({
+      ...PRICED,
+      batch: { ...PRICED.batch, confidence: 0.4 },
+      expiry: { ...PRICED.expiry, confidence: 0.4 },
+      price: { ...PRICED.price, confidence: 0.4 },
+    });
+    harness();
+    await openAndRead(() => screen.findByLabelText('Printed expiry'));
+    expect(screen.queryByDisplayValue('SYN-B2741')).toBeNull();
+    expect(screen.getByLabelText('Printed expiry')).toHaveValue('');
+    expect(mrpField()).toHaveValue('');
+    expect(screen.getAllByText(/40% sure.*type/i)).toHaveLength(3);
+  });
+
   it('receives ten packs of one batch from one scan and a typed count', async () => {
     h.mutateAsync.mockResolvedValue(PRICED);
     const { lineValue, onSubmit } = harness();

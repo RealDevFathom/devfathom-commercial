@@ -18,6 +18,8 @@
 import { createHmac, randomBytes } from 'node:crypto';
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { NO_PIN_SET_MESSAGE } from '@/lib/pharmacy/own-pin-policy';
+import { expectNoPersistedPin } from '@/lib/test-support/persisted-pin';
 
 const databaseUrl = process.env.TEST_DATABASE_URL ?? '';
 if (databaseUrl) {
@@ -41,6 +43,7 @@ const suffix = randomBytes(5).toString('hex');
 const ORG = `org_d961_modes_${suffix}`;
 const MANAGER = `user_d961_manager_${suffix}`;
 const CASHIER = `user_d961_cashier_${suffix}`;
+const OWNER = `user_d1059_owner_${suffix}`;
 const MANAGER_PIN = '4821';
 const CASHIER_PIN = '7310';
 
@@ -138,7 +141,8 @@ describeIfDatabase('DEV-961 approvals in each mode of the authenticator setting'
     ({ encryptSecret } = await import('@/lib/secret-crypto'));
     ({ generateTotpSecret } = await import('@/lib/totp'));
     const credentials = await import('@/lib/restaurant/operator-credentials');
-    const { seedDepartments, ensurePlatformModule } = await import('@/lib/test-support/departments');
+    const { seedDepartments, ensurePlatformModule } =
+      await import('@/lib/test-support/departments');
     const { assertRlsEnforcingRole } = await import('@/lib/testing/rls-role-guard');
     const { db } = await import('@/lib/db');
     disconnect = () => db.$disconnect();
@@ -169,11 +173,13 @@ describeIfDatabase('DEV-961 approvals in each mode of the authenticator setting'
       for (const [id, grants, pin] of [
         [MANAGER, ['pharmacy:manage', 'pharmacy:sell'], MANAGER_PIN],
         [CASHIER, ['pharmacy:sell'], CASHIER_PIN],
+        [OWNER, ['pharmacy:manage'], MANAGER_PIN],
       ] as const) {
         await tx.organizationRole.create({
           data: {
             id: `role_${id}`,
-            key: `role_${id}`,
+            key: id === OWNER ? 'owner' : `role_${id}`,
+            isSystem: id === OWNER,
             name: id,
             permissions: {
               create: grants.map((capability) => ({ capability, effect: 'ALLOW' as const })),
@@ -187,7 +193,7 @@ describeIfDatabase('DEV-961 approvals in each mode of the authenticator setting'
             email: `${id}@example.test`,
             department: 'LEADERSHIP',
             title: 'Pharmacy staff',
-            role: 'EMPLOYEE',
+            role: id === OWNER ? 'ADMIN' : 'EMPLOYEE',
             status: 'ACTIVE',
             organizationRoleId: `role_${id}`,
           },
@@ -220,6 +226,63 @@ describeIfDatabase('DEV-961 approvals in each mode of the authenticator setting'
       })
     );
     expect(organization.requireApprovalAuthenticator).toBe(true);
+  });
+
+  it.each([
+    ['manager', MANAGER],
+    ['owner', OWNER],
+  ])('DEV-769: the %s can create a first refund PIN in Your PIN', async (role, template) => {
+    const { hash } = await import('bcryptjs');
+    const { readOwnPinState, setOwnPinWithPassword } = await import('@/lib/pharmacy/own-pin');
+    const userId = `user_first_refund_${role}_${suffix}`;
+    const currentPassword = randomBytes(20).toString('hex');
+    const password = await hash(currentPassword, 4);
+    const input = {
+      organizationId: ORG,
+      actorId: userId,
+      action: 'pharmacySales.refundTender',
+      pin: MANAGER_PIN,
+    };
+    const check = () => tenant((db) => verifyRefundPin(db, input, nextStep()), userId);
+
+    await tenant((db) =>
+      db.user.create({
+        data: {
+          id: userId,
+          name: userId,
+          email: `${userId}@example.test`,
+          department: 'LEADERSHIP',
+          title: role,
+          role: template === OWNER ? 'ADMIN' : 'EMPLOYEE',
+          status: 'ACTIVE',
+          organizationRoleId: `role_${template}`,
+          password,
+        },
+      })
+    );
+    await setRequired(false);
+    try {
+      await expect(tenant((db) => readOwnPinState(db, ORG, userId), userId)).resolves.toMatchObject(
+        { state: 'NOT_SET' }
+      );
+      await expect(check()).resolves.toEqual({ blocked: expect.any(String) });
+      await expect(
+        tenant(
+          (db) =>
+            setOwnPinWithPassword(db, {
+              organizationId: ORG,
+              userId,
+              currentPassword,
+              pin: input.pin,
+              confirmPin: input.pin,
+            }),
+          userId
+        )
+      ).resolves.toMatchObject({ action: 'created' });
+      await expect(check()).resolves.toEqual({ verified: true });
+    } finally {
+      await setRequired(true);
+    }
   });
 
   it('ON: a cashier with no approver right redeems a voucher with their own PIN', async () => {
@@ -310,13 +373,137 @@ describeIfDatabase('DEV-961 approvals in each mode of the authenticator setting'
     }
   );
 
+  it('DEV-1059: an unenrolled manager is refused without a strike, then can reopen with a fresh code', async () => {
+    const { authenticateDayReopenPin } = await import('@/lib/pharmacy/day-reopen-authorization');
+    await setRequired(true);
+    await unlock(MANAGER);
+    await tenant((db) => db.approvalAuthenticator.deleteMany({ where: { userId: MANAGER } }));
+
+    const input = { organizationId: ORG, actorId: MANAGER };
+    const now = nextStep();
+    await expect(
+      authenticateDayReopenPin({ ...input, pin: codeAt(secret, now) }, now)
+    ).resolves.toEqual({
+      blocked: 'Set up your approval code first',
+    });
+    expect(await credential(MANAGER)).toMatchObject({ failedAttempts: 0, lockedUntil: null });
+
+    await enrol(MANAGER);
+    const enrolledAt = nextStep();
+    await expect(
+      authenticateDayReopenPin({ ...input, pin: codeAt(secret, enrolledAt) }, enrolledAt)
+    ).resolves.toEqual({ verified: true });
+    await setRequired(false);
+    await expect(
+      authenticateDayReopenPin({ ...input, pin: MANAGER_PIN }, nextStep())
+    ).resolves.toEqual({ verified: true });
+  });
+
+  const signedInCases = [false, true].flatMap((required) =>
+    [false, true].flatMap((hasPin) =>
+      [false, true].map((enabled) => ({ required, hasPin, enabled }))
+    )
+  );
+  it.each(signedInCases)(
+    'DEV-1059: signed-in reopen prerequisites (codes $required, PIN $hasPin, enrollment $enabled)',
+    async ({ required, hasPin, enabled }) => {
+      const { authenticateDayReopenPin } = await import('@/lib/pharmacy/day-reopen-authorization');
+      await setRequired(required);
+      await unlock(MANAGER);
+      const before = await credential(MANAGER);
+      await enrol(MANAGER);
+      if (!enabled)
+        await tenant((db) =>
+          db.approvalAuthenticator.updateMany({
+            where: { userId: MANAGER },
+            data: { enabledAt: null },
+          })
+        );
+      const setRevoked = (revokedAt: Date | null) =>
+        tenant((db) =>
+          db.restaurantOperatorCredential.update({ where: { id: before.id }, data: { revokedAt } })
+        );
+      try {
+        if (!hasPin) await setRevoked(nextStep());
+        const now = nextStep();
+        const pin = required ? codeAt(secret, now) : MANAGER_PIN;
+        await expect(
+          authenticateDayReopenPin({ organizationId: ORG, actorId: MANAGER, pin }, now)
+        ).resolves.toEqual(
+          !hasPin
+            ? { blocked: NO_PIN_SET_MESSAGE }
+            : required && !enabled
+              ? { blocked: 'Set up your approval code first' }
+              : { verified: true }
+        );
+        const state = await tenant((db) =>
+          db.restaurantOperatorCredential.findUniqueOrThrow({ where: { id: before.id } })
+        );
+        expect(state.failedAttempts).toBe(0);
+        expect(state.lockedUntil).toBeNull();
+        const enrollment = await tenant((db) =>
+          db.approvalAuthenticator.findFirstOrThrow({ where: { userId: MANAGER } })
+        );
+        expect(enrollment.lastUsedStep !== null).toBe(required && hasPin && enabled);
+      } finally {
+        if (!hasPin) await setRevoked(null);
+        await enrol(MANAGER);
+      }
+    }
+  );
+
+  it.each([
+    'pharmacy.ownerDataExport',
+    'pharmacy.rxSoloShiftPolicy',
+    'pharmacy.pharmacistCheckPolicy',
+  ])(
+    'DEV-1059: leaves a pending enrollment’s lockout counters unchanged for %s',
+    async (action) => {
+      const { verifyOwnerExportPin } = await import('@/lib/pharmacy/owner-data-export-pin');
+      await setRequired(true);
+      const original = await credential(OWNER);
+      await tenant(
+        (db) =>
+          db.restaurantOperatorCredential.update({
+            where: { id: original.id },
+            data: { failedAttempts: 4, lockedUntil: null },
+          }),
+        OWNER
+      );
+      await expect(
+        verifyOwnerExportPin(
+          {
+            organizationId: ORG,
+            userId: OWNER,
+            pin: '000000',
+            action,
+            reportSetupRequired: true,
+          },
+          nextStep()
+        )
+      ).resolves.toBe('SETUP_REQUIRED');
+      expect(await credential(OWNER)).toMatchObject({ failedAttempts: 4, lockedUntil: null });
+    }
+  );
+
   it('writes one uniform audit row per accepted approval, naming the method', async () => {
+    // Exercise both approval methods even when this audit test is run on its own.
+    const before = (await approvalRows()).length;
+    await setRequired(true);
+    const now = nextStep();
+    await expect(manager(codeAt(secret, now), now)).resolves.toEqual({ verified: true });
+    await setRequired(false);
+    await expect(manager(MANAGER_PIN, nextStep())).resolves.toEqual({ verified: true });
     const rows = await approvalRows();
+    expect(rows).toHaveLength(before + 2);
     const methods = rows.map((row) => (row.metadata as { approvalMethod: string }).approvalMethod);
     expect(methods).toContain('PIN');
     expect(methods).toContain('AUTHENTICATOR');
     const shape = (row: (typeof rows)[number]) => Object.keys(row.metadata as object).sort();
     for (const row of rows) expect(shape(row)).toEqual(shape(rows[0]!));
-    expect(JSON.stringify(rows)).not.toContain(MANAGER_PIN);
+    expectNoPersistedPin(rows, MANAGER_PIN, {
+      approverId: [MANAGER],
+      requestedById: [MANAGER],
+    });
   });
 });

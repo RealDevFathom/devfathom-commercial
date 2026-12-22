@@ -58,12 +58,16 @@ const SIGNED_FIELDS: readonly (keyof OfflineSnapshotEnvelope)[] = [
 ];
 
 /**
- * Deterministic JSON: object keys sorted, no whitespace, `undefined` dropped.
+ * Deterministic JSON: object keys sorted, no whitespace, `undefined` object
+ * fields dropped, and array holes serialized as `null`.
  * Two structurally equal values always produce the same string, on any engine.
  */
 export function canonicalJson(value: unknown): string {
   if (value === null) return 'null';
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (Array.isArray(value)) {
+    const entries = Array.from({ length: value.length }, (_, index) => canonicalJson(value[index]));
+    return `[${entries.join(',')}]`;
+  }
   if (typeof value === 'object') {
     const entries = Object.entries(value as Record<string, unknown>)
       .filter(([, child]) => child !== undefined)

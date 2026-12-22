@@ -109,8 +109,9 @@ export async function recordOfflineCommand(
   // One statement, so two concurrent replays of the same key cannot both pass a
   // read-then-write gap. The read-back afterwards is what turns "did nothing"
   // into either a legitimate replay or a conflict.
+  let inserted: Prisma.BatchPayload;
   try {
-    await db.pharmacyOfflineCommand.createMany({
+    inserted = await db.pharmacyOfflineCommand.createMany({
       data: [
         {
           organizationId: scope.organizationId,
@@ -151,8 +152,7 @@ export async function recordOfflineCommand(
     throw new PharmacyOfflineCommandError('IDEMPOTENCY_CONFLICT');
   }
 
-  const replayed = stored.attempts > 0 || stored.status !== 'PENDING';
-  return { command: stored, replayed };
+  return { command: stored, replayed: inserted.count === 0 };
 }
 
 /**

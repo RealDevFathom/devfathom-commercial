@@ -211,6 +211,7 @@ suite('DEV-925 legacy NARCOTICS class on PostgreSQL', () => {
     const result = await stage();
     expect(result).toEqual({
       controlledRows: 4,
+      reviewNames: [],
       medicineIds: [medicine.hypnotic, medicine.opioid, medicine.sedative].sort(),
       skippedCorrectedRows: 0,
     });
@@ -270,6 +271,7 @@ suite('DEV-925 legacy NARCOTICS class on PostgreSQL', () => {
     // Both rows naming the corrected opioid are skipped and counted; the others flag again.
     expect(again).toEqual({
       controlledRows: 4,
+      reviewNames: [],
       medicineIds: [medicine.hypnotic, medicine.sedative].sort(),
       skippedCorrectedRows: 2,
     });
@@ -431,6 +433,7 @@ suite('DEV-925 legacy NARCOTICS class on PostgreSQL', () => {
     // The same file staged again: the medicine stays not controlled and both rows are counted.
     expect(await stageSolo()).toEqual({
       controlledRows: 4,
+      reviewNames: [],
       medicineIds: [],
       skippedCorrectedRows: 2,
     });

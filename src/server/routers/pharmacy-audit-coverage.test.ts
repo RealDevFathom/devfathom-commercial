@@ -461,6 +461,11 @@ const REST_ROUTES: Readonly<
     | { exempt: string }
   >
 > = {
+  'counter/approval-proof/route.ts': {
+    audited: /pharmacyCounterRoute\('approval-proof'\)/,
+    delegate: { file: OFFLINE_ROUTER, writes: /'issueCounterApprovalProof'/ },
+    how: 'Records the cashier, branch and enrolled terminal that obtained a proof. The proof and credentials stay out of audit data.',
+  },
   'counter/bind/route.ts': {
     audited: /bindPharmacyCounterBrowser/,
     delegate: {
@@ -483,6 +488,16 @@ const REST_ROUTES: Readonly<
     audited: /pharmacyCounterRoute\('quota'\)/,
     delegate: { file: OFFLINE_ROUTER, writes: /'grantOfflineLotQuota'/ },
     how: 'pharmacyCounterRoute writes pharmacyOffline.grantOfflineLotQuota.',
+  },
+  'counter/quarantine/route.ts': {
+    audited: /pharmacyCounterRoute\('quarantine'\)/,
+    delegate: { file: OFFLINE_ROUTER, writes: /'pharmacyOffline.quarantineOfflineReceipt'/ },
+    how: 'A successful quarantine records the reviewer, counter, receipt and reason atomically.',
+  },
+  'counter/retry/route.ts': {
+    audited: /pharmacyCounterRoute\('retry'\)/,
+    delegate: { file: OFFLINE_ROUTER, writes: /'reviewAndRetryOfflineSale'/ },
+    how: 'The reviewed retry records who approved the original receipt.',
   },
   'counter/reject/route.ts': {
     audited: /pharmacyCounterRoute\('reject'\)/,
@@ -507,6 +522,14 @@ const REST_ROUTES: Readonly<
   'data-export/route.ts': {
     audited: /OwnerDataExportAuditAction|recordOwnerDataExport|auditOwnerDataExport/,
     how: 'Owner data export audits every list, request and download before releasing it.',
+  },
+  'payment-photo/upload/route.ts': {
+    audited: /savePaymentPhoto\(db, user, tenderId, name\)/,
+    delegate: {
+      file: 'src/lib/pharmacy/payment-photo.ts',
+      writes: /'pharmacySales\.paymentPhoto'[\s\S]*?recordAudit\(/,
+    },
+    how: 'Adding, replacing and removing a photo record the actor, tender and branch in the same transaction.',
   },
   'print/route.ts': {
     audited: /createCaller\(ctx\)\.pharmacySales\./,

@@ -60,6 +60,7 @@ function localPartsInTimeZone(instant: Date, timeZone: string): LocalParts {
     const formatter = new Intl.DateTimeFormat('en-US', {
       timeZone,
       hourCycle: 'h23',
+      era: 'short',
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -76,7 +77,10 @@ function localPartsInTimeZone(instant: Date, timeZone: string): LocalParts {
     const value = parts.find((part) => part.type === type)?.value;
     return value === undefined ? Number.NaN : Number(value);
   };
-  const year = lookup('year');
+  // Intl labels year zero as 1 BC when a zone crosses the start of 0001.
+  const yearOfEra = lookup('year');
+  const era = parts.find((part) => part.type === 'era')?.value;
+  const year = era === 'BC' ? 1 - yearOfEra : yearOfEra;
   const month = lookup('month');
   const day = lookup('day');
   // hourCycle 'h23' renders midnight as 00; guard the historical '24' quirk.
@@ -86,6 +90,13 @@ function localPartsInTimeZone(instant: Date, timeZone: string): LocalParts {
     throw new BusinessDateError(`Could not resolve branch-local time in timezone "${timeZone}".`);
   }
   return { year, month, day, minutesOfDay: hour * 60 + minute };
+}
+
+/** Date.UTC interprets years 0 through 99 as 1900 through 1999. */
+function utcMidnight(year: number, month: number, day: number): Date {
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  return date;
 }
 
 /** Format a `Date` as a UTC `YYYY-MM-DD` string. Used to name the calendar date
@@ -122,7 +133,7 @@ export function resolveBusinessDate(
   const local = localPartsInTimeZone(instant, timeZone);
   // Anchor the local calendar date in the UTC domain so date arithmetic (the
   // day rollback) is plain and DST-free — we are past timezone conversion now.
-  const anchor = new Date(Date.UTC(local.year, local.month - 1, local.day));
+  const anchor = utcMidnight(local.year, local.month, local.day);
   if (local.minutesOfDay < cutoffMinutes) {
     anchor.setUTCDate(anchor.getUTCDate() - 1);
   }
@@ -140,9 +151,10 @@ export function businessDateToUtcDate(businessDate: string): Date {
     throw new BusinessDateError(`Invalid business date "${businessDate}"; expected "YYYY-MM-DD".`);
   }
   const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
-  const date = new Date(Date.UTC(year, month - 1, day));
-  // Reject impossible calendar dates (e.g. 2026-02-30 normalises to March).
+  const date = utcMidnight(year, month, day);
+  // PostgreSQL has no year zero. Also reject dates that normalise to another day.
   if (
+    year === 0 ||
     date.getUTCFullYear() !== year ||
     date.getUTCMonth() !== month - 1 ||
     date.getUTCDate() !== day

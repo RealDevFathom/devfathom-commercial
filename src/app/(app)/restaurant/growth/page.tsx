@@ -18,6 +18,7 @@ export default async function RestaurantGrowthPage({
     <GrowthReviewPanel
       key={`${query.branch}:${query.insight}`}
       view={view}
+      locale={entries?.status === 'AVAILABLE' ? entries.locale : undefined}
       onReview={submitGrowthReview}
     >
       <GrowthEntries branchId={branch} entries={entries} onGenerate={generateGrowth} />

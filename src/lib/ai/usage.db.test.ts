@@ -62,26 +62,28 @@ async function ledger(
   tier: string,
   costUsd: string,
   createdAt: Date,
-  tokens = { input: 1_000, output: 100 }
+  tokens = { input: 1_000, output: 100 },
+  settled = true
 ) {
   const id = `dev576_usage_${suffix}_${ledgerIds.length}`;
   ledgerIds.push(id);
   await db.$executeRawUnsafe(
     `INSERT INTO "ai_provider_usage"
-       ("id", "provider", "tier", "model", "feature", "inputTokens", "outputTokens", "costUsd", "createdAt")
-     VALUES ($1, $2, $3, 'test-model', 'dev576.usage-db-test', $4, $5, $6::numeric, $7)`,
+       ("id", "provider", "tier", "model", "feature", "inputTokens", "outputTokens", "costUsd", "createdAt", "settled")
+     VALUES ($1, $2, $3, 'test-model', 'dev576.usage-db-test', $4, $5, $6::numeric, $7, $8)`,
     id,
     provider,
     tier,
     tokens.input,
     tokens.output,
     costUsd,
-    createdAt
+    createdAt,
+    settled
   );
 }
 
-/** USD with 8 decimals, as "costUsd" stores it. */
-const usdText = (value: number) => value.toFixed(8);
+/** USD with the same scale as the ledger. */
+const usdText = (value: number) => value.toFixed(12);
 
 const describeIfDatabase = TEST_DATABASE_URL ? describe : describe.skip;
 
@@ -141,6 +143,8 @@ describeIfDatabase('AI spend report and cap alerts on PostgreSQL', () => {
       await ledger(db, 'anthropic', 'deep', '10.00500000', REPORT_AT);
       await ledger(db, 'openai', 'standard', '0.00600000', REPORT_AT);
       await ledger(db, 'openai', 'deep', '0.00600000', REPORT_AT);
+      // An open reservation has not accrued any billed tokens, calls or cost.
+      await ledger(db, 'anthropic', 'cheap', '99.00000000', REPORT_AT, undefined, false);
       // The first instant of the month is in; the first instant of the next is out.
       await ledger(db, 'bedrock', 'cheap', '0.50000000', from);
       await ledger(db, 'bedrock', 'cheap', '99.00000000', to);
@@ -180,9 +184,19 @@ describeIfDatabase('AI spend report and cap alerts on PostgreSQL', () => {
   it('creates one claim and one notification per active SuperAdmin for two racing calls', async () => {
     expect(caps.anthropic).toBeGreaterThan(0);
     const { month } = usage.karachiMonth(ALERT_AT);
-    await withPlatformDb((db) =>
-      ledger(db, 'anthropic', 'standard', usdText(caps.anthropic * 0.85), ALERT_AT)
-    );
+    await withPlatformDb(async (db) => {
+      // The estimate must not turn a near-cap alert into a cap-reached notification.
+      await ledger(
+        db,
+        'anthropic',
+        'standard',
+        usdText(caps.anthropic * 0.15),
+        ALERT_AT,
+        undefined,
+        false
+      );
+      await ledger(db, 'anthropic', 'standard', usdText(caps.anthropic * 0.85), ALERT_AT);
+    });
 
     const results = await Promise.all([
       usage.maybeCreateAIBudgetAlert('anthropic', ALERT_AT),

@@ -451,6 +451,7 @@ describeDatabase('CAM-2 counter evidence on migrated PostgreSQL', () => {
         onFormatChange: () => undefined,
         onPrint: async () => false,
         onRetry: () => undefined,
+        onPaymentPhotoSaved: () => undefined,
         evidence: history,
       })
     );

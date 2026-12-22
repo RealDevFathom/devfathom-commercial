@@ -20,7 +20,7 @@ import { trpc } from '@/lib/trpc';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { batchNumberLabel } from '@/lib/pharmacy/unrecorded-batch';
-import { AccessDeniedState, WorkspaceState, isAccessDenied } from './field';
+import { AccessDeniedState, LoadFailedState, WorkspaceState, isAccessDenied } from './field';
 
 const cell = 'break-words px-2 py-1.5 align-top text-xs text-text-body';
 const head = 'px-2 py-1.5 text-left font-mono text-xs tracking-wide text-text-muted uppercase';
@@ -103,9 +103,7 @@ export function ControlledRegisterConsole() {
           heading="Controlled register"
           description="Append-only sales, purchases, supplier returns and corrections for this branch."
         />
-        <AccessDeniedState title="You do not have controlled-register access">
-          The controlled register is restricted to users holding the pharmacy safety permission.
-        </AccessDeniedState>
+        <AccessDeniedState title="You do not have controlled-register access" />
       </div>
     );
   }
@@ -117,7 +115,7 @@ export function ControlledRegisterConsole() {
           <Button
             type="button"
             variant="outline"
-            className="h-9"
+            size="touch"
             disabled={!register.data?.entries.length}
             onClick={printRegister}
           >
@@ -165,7 +163,7 @@ export function ControlledRegisterConsole() {
           Branch
           <StudioSelect
             id="register-branch"
-            className="mt-1 h-9 w-full max-w-sm rounded-md border border-border-subtle bg-surface-raised px-2 text-sm text-text-strong"
+            className="mt-1 h-11 w-full max-w-sm rounded-md border border-border-subtle bg-surface-raised px-2 text-sm text-text-strong"
             value={selected}
             onChange={(event) => setBranchId(event.target.value)}
           >
@@ -178,9 +176,10 @@ export function ControlledRegisterConsole() {
         </label>
       ) : null}
       {branches.error ? (
-        <p className="text-xs text-destructive" role="alert">
-          {branches.error.message}
-        </p>
+        <LoadFailedState
+          title="Branches could not be loaded"
+          onRetry={() => void branches.refetch()}
+        />
       ) : null}
       {register.data?.pendingLegalReview ? (
         <PendingLegalReviewNotice provinceName={register.data.provinceName} />
@@ -189,9 +188,10 @@ export function ControlledRegisterConsole() {
         <WorkspaceState title="Loading controlled register">Reading this branch.</WorkspaceState>
       ) : null}
       {register.error ? (
-        <WorkspaceState title="Controlled register could not be loaded" tone="danger">
-          {register.error.message}
-        </WorkspaceState>
+        <LoadFailedState
+          title="Controlled register could not be loaded"
+          onRetry={() => void register.refetch()}
+        />
       ) : null}
       {register.data ? (
         <SectionCard title="Register" titleLevel={2}>
@@ -367,7 +367,7 @@ export function ControlledRegisterConsole() {
                   Entry to correct
                   <StudioSelect
                     id="correct-entry"
-                    className="mt-1 h-9 w-full rounded-md border border-border-subtle bg-surface-raised px-2 text-sm text-text-strong"
+                    className="mt-1 h-11 w-full rounded-md border border-border-subtle bg-surface-raised px-2 text-sm text-text-strong"
                     value={correctsEntryId}
                     onChange={(event) => setCorrectsEntryId(event.target.value)}
                     required
@@ -390,7 +390,7 @@ export function ControlledRegisterConsole() {
                   Qualified person
                   <StudioSelect
                     id="correct-pharmacist"
-                    className="mt-1 h-9 w-full rounded-md border border-border-subtle bg-surface-raised px-2 text-sm text-text-strong"
+                    className="mt-1 h-11 w-full rounded-md border border-border-subtle bg-surface-raised px-2 text-sm text-text-strong"
                     value={staffProfileId}
                     onChange={(event) => setStaffProfileId(event.target.value)}
                     required
@@ -407,7 +407,7 @@ export function ControlledRegisterConsole() {
                   Reason
                   <input
                     id="correct-reason"
-                    className="mt-1 h-9 w-full rounded-md border border-border-subtle bg-surface-raised px-2 text-sm text-text-strong"
+                    className="mt-1 h-11 w-full rounded-md border border-border-subtle bg-surface-raised px-2 text-sm text-text-strong"
                     value={reason}
                     onChange={(event) => setReason(event.target.value)}
                     required
@@ -418,7 +418,7 @@ export function ControlledRegisterConsole() {
                   Corrected quantity
                   <input
                     id="correct-qty"
-                    className="mt-1 h-9 w-full rounded-md border border-border-subtle bg-surface-raised px-2 text-sm text-text-strong"
+                    className="mt-1 h-11 w-full rounded-md border border-border-subtle bg-surface-raised px-2 text-sm text-text-strong"
                     inputMode="numeric"
                     value={quantity}
                     onChange={(event) => setQuantity(event.target.value)}
@@ -432,7 +432,7 @@ export function ControlledRegisterConsole() {
                     type="password"
                     inputMode="numeric"
                     autoComplete="off"
-                    className="mt-1 h-9 w-full rounded-md border border-border-subtle bg-surface-raised px-2 text-sm text-text-strong"
+                    className="mt-1 h-11 w-full rounded-md border border-border-subtle bg-surface-raised px-2 text-sm text-text-strong"
                     value={pin}
                     onChange={(event) => setPin(event.target.value)}
                     required
@@ -447,7 +447,8 @@ export function ControlledRegisterConsole() {
               <Button
                 type="submit"
                 variant="outline"
-                className="h-9 w-fit"
+                size="touch"
+                className="w-fit"
                 disabled={correct.isPending}
               >
                 {correct.isPending ? 'Saving…' : 'Add correction'}

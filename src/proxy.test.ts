@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { unstable_doesMiddlewareMatch } from 'next/experimental/testing/server';
 import { config, proxy } from './proxy';
@@ -31,6 +31,31 @@ function authenticatedTenantRequest(path: string) {
 }
 
 describe('platform host routing', () => {
+  it('loads platform auth only on platform login after tenant pharmacy requests', async () => {
+    const getPlatformSession = vi.fn().mockResolvedValue(null);
+    const loadPlatformAuth = vi.fn(() => ({ getPlatformSession }));
+    vi.resetModules();
+    vi.doMock('@/lib/platform/auth', loadPlatformAuth);
+    try {
+      const { proxy: freshProxy } = await import('./proxy');
+      for (const path of ['/pharmacy/medicines', '/pharmacy/counter']) {
+        const response = await freshProxy(authenticatedTenantRequest(path));
+        expect(response.headers.get('x-middleware-next'), path).toBe('1');
+      }
+      await vi.dynamicImportSettled();
+      expect(loadPlatformAuth).not.toHaveBeenCalled();
+
+      const login = adminRequest('/platform/login');
+      const response = await freshProxy(login);
+      expect(loadPlatformAuth).toHaveBeenCalledOnce();
+      expect(getPlatformSession).toHaveBeenCalledWith(login);
+      expect(response.headers.get('x-middleware-next')).toBe('1');
+    } finally {
+      vi.doUnmock('@/lib/platform/auth');
+      vi.resetModules();
+    }
+  });
+
   it('sets a unique nonce policy on document requests without unsafe-inline scripts', async () => {
     const first = await proxy(tenantRequest('/login'));
     const second = await proxy(tenantRequest('/login'));
@@ -270,6 +295,14 @@ it('lets only the exact supplier document upload route use the bounded multipart
   expect(matches('/api/pharmacy/supplier-documents/upload-other')).toBe(true);
 });
 
+it('streams only the payment photo upload through the bounded multipart reader', () => {
+  const matches = (url: string) => unstable_doesMiddlewareMatch({ config, nextConfig: {}, url });
+  expect(matches('/api/pharmacy/payment-photo/upload?tender=t1')).toBe(false);
+  expect(matches('/api/pharmacy/payment-photo')).toBe(true);
+  expect(matches('/api/pharmacy/payment-photo/upload/other')).toBe(true);
+  expect(matches('/api/pharmacy/payment-photo/upload-other')).toBe(true);
+});
+
 it('streams exact tRPC and portal upload routes without exempting their siblings', () => {
   const matches = (url: string) => unstable_doesMiddlewareMatch({ config, nextConfig: {}, url });
   for (const route of [
@@ -287,4 +320,17 @@ it('streams exact tRPC and portal upload routes without exempting their siblings
   ]) {
     expect(matches(route), route).toBe(true);
   }
+});
+
+it('serves only the single supplier order page privately without a session', async () => {
+  for (const path of ['/supplier/po/unknown', '/supplier/po/synthetic.token.signature']) {
+    const response = await proxy(tenantRequest(path));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('location')).toBeNull();
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(response.headers.get('x-robots-tag')).toContain('noindex');
+  }
+  for (const path of ['/supplier', '/supplier/po', '/supplier/po/order/manage'])
+    expect((await proxy(tenantRequest(path))).status).toBe(307);
 });

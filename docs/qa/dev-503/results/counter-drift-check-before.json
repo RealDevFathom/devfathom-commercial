@@ -1,0 +1,1206 @@
+{
+  "label": "develop-before",
+  "note": "local, synthetic data, not staging",
+  "next": "16.4.6",
+  "runs": 7,
+  "summary": {
+    "cold": {
+      "fcp": {
+        "median": 2676,
+        "min": 2536,
+        "max": 2904
+      },
+      "lcp": {
+        "median": 4724,
+        "min": 4616,
+        "max": 5064
+      },
+      "real": {
+        "median": 4690,
+        "min": 4575,
+        "max": 5038
+      },
+      "typing": {
+        "median": 5011,
+        "min": 4977,
+        "max": 5412
+      },
+      "pay": {
+        "median": 5188,
+        "min": 5140,
+        "max": 5601
+      }
+    },
+    "started": {
+      "fcp": {
+        "median": 200,
+        "min": 180,
+        "max": 220
+      },
+      "lcp": {
+        "median": 868,
+        "min": 788,
+        "max": 888
+      },
+      "real": {
+        "median": 819,
+        "min": 751,
+        "max": 847
+      },
+      "typing": {
+        "median": 1145,
+        "min": 1044,
+        "max": 1163
+      },
+      "pay": {
+        "median": 1311,
+        "min": 1220,
+        "max": 1349
+      }
+    }
+  },
+  "queryMedianMs": {
+    "organizationAdmin.askFathomSettings": 45,
+    "team.getNotifications": 40,
+    "pharmacySafety.controlledPharmacists": 57,
+    "pharmacyAccess.navigation": 61,
+    "pharmacySales.counterBranches": 35,
+    "pharmacySales.settlementAccess": 41,
+    "pharmacySales.counterKeymap": 36,
+    "pharmacySales.billDiscountSetting": 41,
+    "approvalAuthenticator.mode": 36,
+    "pharmacySales.refundAccess": 37,
+    "pharmacySales.counterReceiptFormat": 46,
+    "pharmacySales.openBills": 45,
+    "pharmacySales.tradingDayStatus": 48,
+    "pharmacySales.drawerStatus": 42,
+    "pharmacySales.saleReadiness": 60,
+    "pharmacySales.manualPaymentSettings": 34,
+    "pharmacySales.counterCart": 55,
+    "pharmacyCardTerminal.availability": 50,
+    "pharmacySales.discountMaximum": 36,
+    "pharmacySales.drawerCashiers": 70,
+    "pharmacySales.upsellSuggestions": 51
+  },
+  "results": {
+    "cold": [
+      {
+        "fcp": 2676,
+        "lcp": 4724,
+        "real": 4689.600000000093,
+        "typing": 4987.600000000093,
+        "pay": 5140.300000000047,
+        "requests": [
+          {
+            "procedures": [
+              "organizationAdmin.askFathomSettings"
+            ],
+            "start": 1796778355582.9429,
+            "end": 1646.206
+          },
+          {
+            "procedures": [
+              "team.getNotifications",
+              "pharmacySafety.controlledPharmacists",
+              "pharmacyAccess.navigation",
+              "pharmacySales.counterBranches",
+              "pharmacySales.settlementAccess",
+              "pharmacySales.counterKeymap",
+              "pharmacySales.billDiscountSetting",
+              "approvalAuthenticator.mode"
+            ],
+            "start": 1796778355686.388,
+            "end": 1623.885
+          },
+          {
+            "procedures": [
+              "pharmacySales.refundAccess",
+              "pharmacySales.counterReceiptFormat",
+              "pharmacySales.openBills",
+              "pharmacySales.tradingDayStatus",
+              "pharmacySales.drawerStatus",
+              "pharmacySales.saleReadiness",
+              "pharmacySales.manualPaymentSettings",
+              "pharmacySales.billDiscountSetting",
+              "pharmacySales.counterCart",
+              "pharmacyCardTerminal.availability"
+            ],
+            "start": 1796778357397.273,
+            "end": 217.85
+          },
+          {
+            "procedures": [
+              "pharmacySales.discountMaximum",
+              "pharmacySales.counterCart",
+              "pharmacySales.drawerCashiers"
+            ],
+            "start": 1796778357693.2341,
+            "end": 106.106
+          },
+          {
+            "procedures": [
+              "pharmacySales.upsellSuggestions"
+            ],
+            "start": 1796778357848.146,
+            "end": 74.108
+          },
+          {
+            "procedures": [
+              "pharmacySales.counterSearch"
+            ],
+            "start": 1796778358137.796,
+            "end": 167.578
+          }
+        ]
+      },
+      {
+        "fcp": 2536,
+        "lcp": 4720,
+        "real": 4677.59999999986,
+        "typing": 5010.59999999986,
+        "pay": 5158.300000000047,
+        "requests": [
+          {
+            "procedures": [
+              "organizationAdmin.askFathomSettings"
+            ],
+            "start": 1796778362918.383,
+            "end": 1694.144
+          },
+          {
+            "procedures": [
+              "team.getNotifications",
+              "pharmacySafety.controlledPharmacists",
+              "pharmacyAccess.navigation",
+              "pharmacySales.counterBranches",
+              "pharmacySales.settlementAccess",
+              "pharmacySales.counterKeymap",
+              "pharmacySales.billDiscountSetting",
+              "approvalAuthenticator.mode"
+            ],
+            "start": 1796778363067.601,
+            "end": 1645.989
+          },
+          {
+            "procedures": [
+              "pharmacySales.refundAccess",
+              "pharmacySales.counterReceiptFormat",
+              "pharmacySales.openBills",
+              "pharmacySales.tradingDayStatus",
+              "pharmacySales.drawerStatus",
+              "pharmacySales.saleReadiness",
+              "pharmacySales.manualPaymentSettings",
+              "pharmacySales.billDiscountSetting",
+              "pharmacySales.counterCart",
+              "pharmacyCardTerminal.availability"
+            ],
+            "start": 1796778364807.1138,
+            "end": 236.362
+          },
+          {
+            "procedures": [
+              "pharmacySales.discountMaximum",
+              "pharmacySales.counterCart",
+              "pharmacySales.drawerCashiers"
+            ],
+            "start": 1796778365139.3918,
+            "end": 105.002
+          },
+          {
+            "procedures": [
+              "pharmacySales.upsellSuggestions"
+            ],
+            "start": 1796778365287.6602,
+            "end": 65.829
+          },
+          {
+            "procedures": [
+              "pharmacySales.counterSearch"
+            ],
+            "start": 1796778365583.805,
+            "end": 207.64
+          }
+        ]
+      },
+      {
+        "fcp": 2580,
+        "lcp": 4616,
+        "real": 4580.200000000186,
+        "typing": 4976.90000000014,
+        "pay": 5170.800000000047,
+        "requests": [
+          {
+            "procedures": [
+              "organizationAdmin.askFathomSettings"
+            ],
+            "start": 1796778370390.531,
+            "end": 1559.965
+          },
+          {
+            "procedures": [
+              "team.getNotifications",
+              "pharmacySafety.controlledPharmacists",
+              "pharmacyAccess.navigation",
+              "pharmacySales.counterBranches",
+              "pharmacySales.settlementAccess",
+              "pharmacySales.counterKeymap",
+              "pharmacySales.billDiscountSetting",
+              "approvalAuthenticator.mode"
+            ],
+            "start": 1796778370540.8489,
+            "end": 1492.132
+          },
+          {
+            "procedures": [
+              "pharmacySales.refundAccess",
+              "pharmacySales.counterReceiptFormat",
+              "pharmacySales.openBills",
+              "pharmacySales.tradingDayStatus",
+              "pharmacySales.drawerStatus",
+              "pharmacySales.saleReadiness",
+              "pharmacySales.manualPaymentSettings",
+              "pharmacySales.billDiscountSetting",
+              "pharmacySales.counterCart",
+              "pharmacyCardTerminal.availability"
+            ],
+            "start": 1796778372151.223,
+            "end": 295.492
+          },
+          {
+            "procedures": [
+              "pharmacySales.discountMaximum",
+              "pharmacySales.counterCart",
+              "pharmacySales.drawerCashiers"
+            ],
+            "start": 1796778372567.846,
+            "end": 120.756
+          },
+          {
+            "procedures": [
+              "pharmacySales.upsellSuggestions"
+            ],
+            "start": 1796778372735.948,
+            "end": 86.125
+          },
+          {
+            "procedures": [
+              "pharmacySales.counterSearch"
+            ],
+            "start": 1796778373027.905,
+            "end": 176.326
+          }
+        ]
+      },
+      {
+        "fcp": 2684,
+        "lcp": 4916,
+        "real": 4887.59999999986,
+        "typing": 5287.899999999907,
+        "pay": 5462.59999999986,
+        "requests": [
+          {
+            "procedures": [
+              "organizationAdmin.askFathomSettings"
+            ],
+            "start": 1796778378044.559,
+            "end": 1762.291
+          },
+          {
+            "procedures": [
+              "team.getNotifications",
+              "pharmacySafety.controlledPharmacists",
+              "pharmacyAccess.navigation",
+              "pharmacySales.counterBranches",
+              "pharmacySales.settlementAccess",
+              "pharmacySales.counterKeymap",
+              "pharmacySales.billDiscountSetting",
+              "approvalAuthenticator.mode"
+            ],
+            "start": 1796778378195.5217,
+            "end": 1713.101
+          },
+          {
+            "procedures": [
+              "pharmacySales.refundAccess",
+              "pharmacySales.counterReceiptFormat",
+              "pharmacySales.openBills",
+              "pharmacySales.tradingDayStatus",
+              "pharmacySales.drawerStatus",
+              "pharmacySales.saleReadiness",
+              "pharmacySales.manualPaymentSettings",
+              "pharmacySales.billDiscountSetting",
+              "pharmacySales.counterCart",
+              "pharmacyCardTerminal.availability"
+            ],
+            "start": 1796778380045.1702,
+            "end": 265.509
+          },
+          {
+            "procedures": [
+              "pharmacySales.discountMaximum",
+              "pharmacySales.counterCart",
+              "pharmacySales.drawerCashiers"
+            ],
+            "start": 1796778380417.9941,
+            "end": 116.665
+          },
+          {
+            "procedures": [
+              "pharmacySales.upsellSuggestions"
+            ],
+            "start": 1796778380594.872,
+            "end": 90.564
+          },
+          {
+            "procedures": [
+              "pharmacySales.counterSearch"
+            ],
+            "start": 1796778380888.611,
+            "end": 218.941
+          }
+        ]
+      },
+      {
+        "fcp": 2564,
+        "lcp": 4616,
+        "real": 4574.899999999907,
+        "typing": 5007.800000000047,
+        "pay": 5188,
+        "requests": [
+          {
+            "procedures": [
+              "organizationAdmin.askFathomSettings"
+            ],
+            "start": 1796778385587.7578,
+            "end": 1635.412
+          },
+          {
+            "procedures": [
+              "team.getNotifications",
+              "pharmacySafety.controlledPharmacists",
+              "pharmacyAccess.navigation",
+              "pharmacySales.counterBranches",
+              "pharmacySales.settlementAccess",
+              "pharmacySales.counterKeymap",
+              "pharmacySales.billDiscountSetting",
+              "approvalAuthenticator.mode"
+            ],
+            "start": 1796778385723.0178,
+            "end": 1601.934
+          },
+          {
+            "procedures": [
+              "pharmacySales.refundAccess",
+              "pharmacySales.counterReceiptFormat",
+              "pharmacySales.openBills",
+              "pharmacySales.tradingDayStatus",
+              "pharmacySales.drawerStatus",
+              "pharmacySales.saleReadiness",
+              "pharmacySales.manualPaymentSettings",
+              "pharmacySales.billDiscountSetting",
+              "pharmacySales.counterCart",
+              "pharmacyCardTerminal.availability"
+            ],
+            "start": 1796778387453.815,
+            "end": 282.883
+          },
+          {
+            "procedures": [
+              "pharmacySales.discountMaximum",
+              "pharmacySales.counterCart",
+              "pharmacySales.drawerCashiers"
+            ],
+            "start": 1796778387860.029,
+            "end": 132.213
+          },
+          {
+            "procedures": [
+              "pharmacySales.upsellSuggestions"
+            ],
+            "start": 1796778388040.6758,
+            "end": 102.381
+          },
+          {
+            "procedures": [
+              "pharmacySales.counterSearch"
+            ],
+            "start": 1796778388321.389,
+            "end": 235.74
+          }
+        ]
+      },
+      {
+        "fcp": 2808,
+        "lcp": 5012,
+        "real": 4977.09999999986,
+        "typing": 5386.199999999953,
+        "pay": 5601.199999999953,
+        "requests": [
+          {
+            "procedures": [
+              "organizationAdmin.askFathomSettings"
+            ],
+            "start": 1796778393375.8108,
+            "end": 1713.226
+          },
+          {
+            "procedures": [
+              "team.getNotifications",
+              "pharmacySafety.controlledPharmacists",
+              "pharmacyAccess.navigation",
+              "pharmacySales.counterBranches",
+              "pharmacySales.settlementAccess",
+              "pharmacySales.counterKeymap",
+              "pharmacySales.billDiscountSetting",
+              "approvalAuthenticator.mode"
+            ],
+            "start": 1796778393486.4202,
+            "end": 1700.123
+          },
+          {
+            "procedures": [
+              "pharmacySales.refundAccess",
+              "pharmacySales.counterReceiptFormat",
+              "pharmacySales.openBills",
+              "pharmacySales.tradingDayStatus",
+              "pharmacySales.drawerStatus",
+              "pharmacySales.saleReadiness",
+              "pharmacySales.manualPaymentSettings",
+              "pharmacySales.billDiscountSetting",
+              "pharmacySales.counterCart",
+              "pharmacyCardTerminal.availability"
+            ],
+            "start": 1796778395305.704,
+            "end": 307.32
+          },
+          {
+            "procedures": [
+              "pharmacySales.discountMaximum",
+              "pharmacySales.counterCart",
+              "pharmacySales.drawerCashiers"
+            ],
+            "start": 1796778395730.576,
+            "end": 127.375
+          },
+          {
+            "procedures": [
+              "pharmacySales.upsellSuggestions"
+            ],
+            "start": 1796778395923.515,
+            "end": 91.899
+          },
+          {
+            "procedures": [
+              "pharmacySales.counterSearch"
+            ],
+            "start": 1796778396193.6848,
+            "end": 180.168
+          }
+        ]
+      },
+      {
+        "fcp": 2904,
+        "lcp": 5064,
+        "real": 5037.800000000047,
+        "typing": 5412.399999999907,
+        "pay": 5592.800000000047,
+        "requests": [
+          {
+            "procedures": [
+              "organizationAdmin.askFathomSettings"
+            ],
+            "start": 1796778401368.0498,
+            "end": 1751.12
+          },
+          {
+            "procedures": [
+              "team.getNotifications",
+              "pharmacySafety.controlledPharmacists",
+              "pharmacyAccess.navigation",
+              "pharmacySales.counterBranches",
+              "pharmacySales.settlementAccess",
+              "pharmacySales.counterKeymap",
+              "pharmacySales.billDiscountSetting",
+              "approvalAuthenticator.mode"
+            ],
+            "start": 1796778401469.8027,
+            "end": 1722.853
+          },
+          {
+            "procedures": [
+              "pharmacySales.refundAccess",
+              "pharmacySales.counterReceiptFormat",
+              "pharmacySales.openBills",
+              "pharmacySales.tradingDayStatus",
+              "pharmacySales.drawerStatus",
+              "pharmacySales.saleReadiness",
+              "pharmacySales.manualPaymentSettings",
+              "pharmacySales.billDiscountSetting",
+              "pharmacySales.counterCart",
+              "pharmacyCardTerminal.availability"
+            ],
+            "start": 1796778403287.2178,
+            "end": 264.543
+          },
+          {
+            "procedures": [
+              "pharmacySales.discountMaximum",
+              "pharmacySales.counterCart",
+              "pharmacySales.drawerCashiers"
+            ],
+            "start": 1796778403659.95,
+            "end": 128.157
+          },
+          {
+            "procedures": [
+              "pharmacySales.upsellSuggestions"
+            ],
+            "start": 1796778403841.4412,
+            "end": 84.568
+          },
+          {
+            "procedures": [
+              "pharmacySales.counterSearch"
+            ],
+            "start": 1796778404115.876,
+            "end": 219.786
+          }
+        ]
+      }
+    ],
+    "started": [
+      {
+        "fcp": 216,
+        "lcp": 880,
+        "real": 834.9000000001397,
+        "typing": 1145.3000000000466,
+        "pay": 1349,
+        "requests": [
+          {
+            "procedures": [
+              "organizationAdmin.askFathomSettings"
+            ],
+            "start": 1796778425637.12,
+            "end": 57.14
+          },
+          {
+            "procedures": [
+              "team.getNotifications",
+              "pharmacySafety.controlledPharmacists",
+              "pharmacyAccess.navigation",
+              "pharmacySales.counterBranches",
+              "pharmacySales.settlementAccess",
+              "pharmacySales.counterKeymap",
+              "pharmacySales.billDiscountSetting",
+              "approvalAuthenticator.mode"
+            ],
+            "start": 1796778425753.287,
+            "end": 145.547
+          },
+          {
+            "procedures": [
+              "pharmacySales.refundAccess",
+              "pharmacySales.counterReceiptFormat",
+              "pharmacySales.openBills",
+              "pharmacySales.tradingDayStatus",
+              "pharmacySales.drawerStatus",
+              "pharmacySales.saleReadiness",
+              "pharmacySales.manualPaymentSettings",
+              "pharmacySales.billDiscountSetting",
+              "pharmacySales.counterCart",
+              "pharmacyCardTerminal.availability"
+            ],
+            "start": 1796778426008.915,
+            "end": 191.933
+          },
+          {
+            "procedures": [
+              "pharmacySales.discountMaximum",
+              "pharmacySales.counterCart",
+              "pharmacySales.drawerCashiers"
+            ],
+            "start": 1796778426338.072,
+            "end": 122.417
+          },
+          {
+            "procedures": [
+              "pharmacySales.upsellSuggestions"
+            ],
+            "start": 1796778426518.867,
+            "end": 72.936
+          },
+          {
+            "procedures": [
+              "pharmacySales.counterSearch"
+            ],
+            "start": 1796778426804.128,
+            "end": 183.886
+          }
+        ]
+      },
+      {
+        "fcp": 220,
+        "lcp": 852,
+        "real": 809.5999999998603,
+        "typing": 1147.8999999999069,
+        "pay": 1331.6999999999534,
+        "requests": [
+          {
+            "procedures": [
+              "organizationAdmin.askFathomSettings"
+            ],
+            "start": 1796778428793.555,
+            "end": 75.495
+          },
+          {
+            "procedures": [
+              "team.getNotifications",
+              "pharmacySafety.controlledPharmacists",
+              "pharmacyAccess.navigation",
+              "pharmacySales.counterBranches",
+              "pharmacySales.settlementAccess",
+              "pharmacySales.counterKeymap",
+              "pharmacySales.billDiscountSetting",
+              "approvalAuthenticator.mode"
+            ],
+            "start": 1796778428940.731,
+            "end": 124.143
+          },
+          {
+            "procedures": [
+              "pharmacySales.refundAccess",
+              "pharmacySales.counterReceiptFormat",
+              "pharmacySales.openBills",
+              "pharmacySales.tradingDayStatus",
+              "pharmacySales.drawerStatus",
+              "pharmacySales.saleReadiness",
+              "pharmacySales.manualPaymentSettings",
+              "pharmacySales.billDiscountSetting",
+              "pharmacySales.counterCart",
+              "pharmacyCardTerminal.availability"
+            ],
+            "start": 1796778429190.871,
+            "end": 217.806
+          },
+          {
+            "procedures": [
+              "pharmacySales.discountMaximum",
+              "pharmacySales.counterCart",
+              "pharmacySales.drawerCashiers"
+            ],
+            "start": 1796778429507.9949,
+            "end": 120.281
+          },
+          {
+            "procedures": [
+              "pharmacySales.upsellSuggestions"
+            ],
+            "start": 1796778429695.515,
+            "end": 83.944
+          },
+          {
+            "procedures": [
+              "pharmacySales.counterSearch"
+            ],
+            "start": 1796778429982.4587,
+            "end": 172.531
+          }
+        ]
+      },
+      {
+        "fcp": 200,
+        "lcp": 868,
+        "real": 819.1000000000931,
+        "typing": 1140,
+        "pay": 1310.9000000001397,
+        "requests": [
+          {
+            "procedures": [
+              "organizationAdmin.askFathomSettings"
+            ],
+            "start": 1796778431950.663,
+            "end": 49.359
+          },
+          {
+            "procedures": [
+              "team.getNotifications",
+              "pharmacySafety.controlledPharmacists",
+              "pharmacyAccess.navigation",
+              "pharmacySales.counterBranches",
+              "pharmacySales.settlementAccess",
+              "pharmacySales.counterKeymap",
+              "pharmacySales.billDiscountSetting",
+              "approvalAuthenticator.mode"
+            ],
+            "start": 1796778432073.82,
+            "end": 136.721
+          },
+          {
+            "procedures": [
+              "pharmacySales.refundAccess",
+              "pharmacySales.counterReceiptFormat",
+              "pharmacySales.openBills",
+              "pharmacySales.tradingDayStatus",
+              "pharmacySales.drawerStatus",
+              "pharmacySales.saleReadiness",
+              "pharmacySales.manualPaymentSettings",
+              "pharmacySales.billDiscountSetting",
+              "pharmacySales.counterCart",
+              "pharmacyCardTerminal.availability"
+            ],
+            "start": 1796778432334.972,
+            "end": 226.392
+          },
+          {
+            "procedures": [
+              "pharmacySales.discountMaximum",
+              "pharmacySales.counterCart",
+              "pharmacySales.drawerCashiers"
+            ],
+            "start": 1796778432650.7349,
+            "end": 115.719
+          },
+          {
+            "procedures": [
+              "pharmacySales.upsellSuggestions"
+            ],
+            "start": 1796778432822.2131,
+            "end": 71.397
+          },
+          {
+            "procedures": [
+              "pharmacySales.counterSearch"
+            ],
+            "start": 1796778433108.502,
+            "end": 191.996
+          }
+        ]
+      },
+      {
+        "fcp": 216,
+        "lcp": 888,
+        "real": 846.5,
+        "typing": 1147.1000000000931,
+        "pay": 1309.8000000000466,
+        "requests": [
+          {
+            "procedures": [
+              "organizationAdmin.askFathomSettings"
+            ],
+            "start": 1796778435132.869,
+            "end": 52.382
+          },
+          {
+            "procedures": [
+              "team.getNotifications",
+              "pharmacySafety.controlledPharmacists",
+              "pharmacyAccess.navigation",
+              "pharmacySales.counterBranches",
+              "pharmacySales.settlementAccess",
+              "pharmacySales.counterKeymap",
+              "pharmacySales.billDiscountSetting",
+              "approvalAuthenticator.mode"
+            ],
+            "start": 1796778435280.7231,
+            "end": 131.143
+          },
+          {
+            "procedures": [
+              "pharmacySales.refundAccess",
+              "pharmacySales.counterReceiptFormat",
+              "pharmacySales.openBills",
+              "pharmacySales.tradingDayStatus",
+              "pharmacySales.drawerStatus",
+              "pharmacySales.saleReadiness",
+              "pharmacySales.manualPaymentSettings",
+              "pharmacySales.billDiscountSetting",
+              "pharmacySales.counterCart",
+              "pharmacyCardTerminal.availability"
+            ],
+            "start": 1796778435544.364,
+            "end": 184.805
+          },
+          {
+            "procedures": [
+              "pharmacySales.discountMaximum",
+              "pharmacySales.counterCart",
+              "pharmacySales.drawerCashiers"
+            ],
+            "start": 1796778435821.775,
+            "end": 120.132
+          },
+          {
+            "procedures": [
+              "pharmacySales.upsellSuggestions"
+            ],
+            "start": 1796778435987.202,
+            "end": 57.139
+          },
+          {
+            "procedures": [
+              "pharmacySales.counterSearch"
+            ],
+            "start": 1796778436281.2668,
+            "end": 196.337
+          }
+        ]
+      },
+      {
+        "fcp": 180,
+        "lcp": 788,
+        "real": 751.1999999999534,
+        "typing": 1044.5999999998603,
+        "pay": 1224.3999999999069,
+        "requests": [
+          {
+            "procedures": [
+              "organizationAdmin.askFathomSettings"
+            ],
+            "start": 1796778438217.672,
+            "end": 41.852
+          },
+          {
+            "procedures": [
+              "team.getNotifications",
+              "pharmacySafety.controlledPharmacists",
+              "pharmacyAccess.navigation",
+              "pharmacySales.counterBranches",
+              "pharmacySales.settlementAccess",
+              "pharmacySales.counterKeymap",
+              "pharmacySales.billDiscountSetting",
+              "approvalAuthenticator.mode"
+            ],
+            "start": 1796778438353.1082,
+            "end": 121.894
+          },
+          {
+            "procedures": [
+              "pharmacySales.refundAccess",
+              "pharmacySales.counterReceiptFormat",
+              "pharmacySales.openBills",
+              "pharmacySales.tradingDayStatus",
+              "pharmacySales.drawerStatus",
+              "pharmacySales.saleReadiness",
+              "pharmacySales.manualPaymentSettings",
+              "pharmacySales.billDiscountSetting",
+              "pharmacySales.counterCart",
+              "pharmacyCardTerminal.availability"
+            ],
+            "start": 1796778438561.6719,
+            "end": 183.324
+          },
+          {
+            "procedures": [
+              "pharmacySales.discountMaximum",
+              "pharmacySales.counterCart",
+              "pharmacySales.drawerCashiers"
+            ],
+            "start": 1796778438852.363,
+            "end": 137.932
+          },
+          {
+            "procedures": [
+              "pharmacySales.upsellSuggestions"
+            ],
+            "start": 1796778439035.9248,
+            "end": 73.829
+          },
+          {
+            "procedures": [
+              "pharmacySales.counterSearch"
+            ],
+            "start": 1796778439329.946,
+            "end": 152.7
+          }
+        ]
+      },
+      {
+        "fcp": 200,
+        "lcp": 880,
+        "real": 836.9000000001397,
+        "typing": 1163,
+        "pay": 1330.6000000000931,
+        "requests": [
+          {
+            "procedures": [
+              "organizationAdmin.askFathomSettings"
+            ],
+            "start": 1796778441358.8472,
+            "end": 49.229
+          },
+          {
+            "procedures": [
+              "team.getNotifications",
+              "pharmacySafety.controlledPharmacists",
+              "pharmacyAccess.navigation",
+              "pharmacySales.counterBranches",
+              "pharmacySales.settlementAccess",
+              "pharmacySales.counterKeymap",
+              "pharmacySales.billDiscountSetting",
+              "approvalAuthenticator.mode"
+            ],
+            "start": 1796778441508.0828,
+            "end": 129.813
+          },
+          {
+            "procedures": [
+              "pharmacySales.refundAccess",
+              "pharmacySales.counterReceiptFormat",
+              "pharmacySales.openBills",
+              "pharmacySales.tradingDayStatus",
+              "pharmacySales.drawerStatus",
+              "pharmacySales.saleReadiness",
+              "pharmacySales.manualPaymentSettings",
+              "pharmacySales.billDiscountSetting",
+              "pharmacySales.counterCart",
+              "pharmacyCardTerminal.availability"
+            ],
+            "start": 1796778441757.767,
+            "end": 214.98
+          },
+          {
+            "procedures": [
+              "pharmacySales.discountMaximum",
+              "pharmacySales.counterCart",
+              "pharmacySales.drawerCashiers"
+            ],
+            "start": 1796778442061.2632,
+            "end": 118.942
+          },
+          {
+            "procedures": [
+              "pharmacySales.upsellSuggestions"
+            ],
+            "start": 1796778442233.113,
+            "end": 73.849
+          },
+          {
+            "procedures": [
+              "pharmacySales.counterSearch"
+            ],
+            "start": 1796778442544.961,
+            "end": 149.443
+          }
+        ]
+      },
+      {
+        "fcp": 200,
+        "lcp": 788,
+        "real": 750.8999999999069,
+        "typing": 1043.5999999998603,
+        "pay": 1219.5999999998603,
+        "requests": [
+          {
+            "procedures": [
+              "organizationAdmin.askFathomSettings"
+            ],
+            "start": 1796778444434.732,
+            "end": 38.262
+          },
+          {
+            "procedures": [
+              "team.getNotifications",
+              "pharmacySafety.controlledPharmacists",
+              "pharmacyAccess.navigation",
+              "pharmacySales.counterBranches",
+              "pharmacySales.settlementAccess",
+              "pharmacySales.counterKeymap",
+              "pharmacySales.billDiscountSetting",
+              "approvalAuthenticator.mode"
+            ],
+            "start": 1796778444574.809,
+            "end": 130.144
+          },
+          {
+            "procedures": [
+              "pharmacySales.refundAccess",
+              "pharmacySales.counterReceiptFormat",
+              "pharmacySales.openBills",
+              "pharmacySales.tradingDayStatus",
+              "pharmacySales.drawerStatus",
+              "pharmacySales.saleReadiness",
+              "pharmacySales.manualPaymentSettings",
+              "pharmacySales.billDiscountSetting",
+              "pharmacySales.counterCart",
+              "pharmacyCardTerminal.availability"
+            ],
+            "start": 1796778444827.569,
+            "end": 172.691
+          },
+          {
+            "procedures": [
+              "pharmacySales.discountMaximum",
+              "pharmacySales.counterCart",
+              "pharmacySales.drawerCashiers"
+            ],
+            "start": 1796778445105.545,
+            "end": 117.837
+          },
+          {
+            "procedures": [
+              "pharmacySales.upsellSuggestions"
+            ],
+            "start": 1796778445280.424,
+            "end": 69.929
+          },
+          {
+            "procedures": [
+              "pharmacySales.counterSearch"
+            ],
+            "start": 1796778445593.083,
+            "end": 201.106
+          }
+        ]
+      }
+    ]
+  },
+  "queryTimings": {
+    "organizationAdmin.askFathomSettings": [
+      44.700000000186265,
+      44.199999999953434,
+      45,
+      46.5999999998603,
+      43.699999999953434
+    ],
+    "team.getNotifications": [
+      38,
+      41.800000000046566,
+      40.0999999998603,
+      41.89999999990687,
+      36.699999999953434
+    ],
+    "pharmacySafety.controlledPharmacists": [
+      57.10000000009313,
+      57.89999999990687,
+      53.39999999990687,
+      57.300000000046566,
+      45.4000000001397
+    ],
+    "pharmacyAccess.navigation": [
+      92.69999999995343,
+      68.19999999995343,
+      55.60000000009313,
+      60.0999999998603,
+      61.39999999990687
+    ],
+    "pharmacySales.counterBranches": [
+      33.800000000046566,
+      31.299999999813735,
+      37.800000000046566,
+      35.199999999953434,
+      44.199999999953434
+    ],
+    "pharmacySales.settlementAccess": [
+      33,
+      36.800000000046566,
+      40.89999999990687,
+      42.800000000046566,
+      42.5
+    ],
+    "pharmacySales.counterKeymap": [
+      31,
+      36.39999999990687,
+      35.5,
+      39.9000000001397,
+      36.199999999953434
+    ],
+    "pharmacySales.billDiscountSetting": [
+      31.899999999906868,
+      38.60000000009313,
+      60.5999999998603,
+      40.60000000009313,
+      40.60000000009313
+    ],
+    "approvalAuthenticator.mode": [
+      39.89999999990687,
+      36.199999999953434,
+      34.89999999990687,
+      54.5,
+      31.600000000093132
+    ],
+    "pharmacySales.refundAccess": [
+      35.799999999813735,
+      39.60000000009313,
+      36.5,
+      31.899999999906868,
+      38.5
+    ],
+    "pharmacySales.counterReceiptFormat": [
+      42.700000000186265,
+      46.199999999953434,
+      49.800000000046566,
+      41.5999999998603,
+      50.4000000001397
+    ],
+    "pharmacySales.openBills": [
+      54.200000000186265,
+      39.0999999998603,
+      48.4000000001397,
+      41.5,
+      45.199999999953434
+    ],
+    "pharmacySales.tradingDayStatus": [
+      43.299999999813735,
+      48.200000000186265,
+      52.799999999813735,
+      46.700000000186265,
+      65.19999999995343
+    ],
+    "pharmacySales.drawerStatus": [
+      51.10000000009313,
+      41.699999999953434,
+      39.9000000001397,
+      33.89999999990687,
+      41.800000000046566
+    ],
+    "pharmacySales.saleReadiness": [
+      62.199999999953434,
+      60,
+      50.800000000046566,
+      55.89999999990687,
+      60.300000000046566
+    ],
+    "pharmacySales.manualPaymentSettings": [
+      36.4000000001397,
+      34.39999999990687,
+      30.399999999906868,
+      36.200000000186265,
+      33.199999999953434
+    ],
+    "pharmacySales.counterCart": [
+      61.4000000001397,
+      44.699999999953434,
+      48.5,
+      59.800000000046566,
+      54.5
+    ],
+    "pharmacyCardTerminal.availability": [
+      50.699999999953434,
+      49.800000000046566,
+      85.0999999998603,
+      50.10000000009313,
+      45.199999999953434
+    ],
+    "pharmacySales.discountMaximum": [
+      28.4000000001397,
+      35.5,
+      42.699999999953434,
+      33.699999999953434,
+      40.60000000009313
+    ],
+    "pharmacySales.drawerCashiers": [
+      66.30000000004657,
+      62.0999999998603,
+      80.80000000004657,
+      69.69999999995343,
+      71.5
+    ],
+    "pharmacySales.upsellSuggestions": [
+      51,
+      52.10000000009313,
+      43.89999999990687,
+      58.39999999990687,
+      51
+    ]
+  }
+}

@@ -54,15 +54,21 @@ const P = {
   safety: `perm_gaps_safety_${suffix}`, // pharmacy:safety only
   finance: `perm_gaps_finance_${suffix}`, // Finance template: reports:*
   granted: `perm_gaps_granted_${suffix}`, // Inventory + an explicit admin:access ALLOW
-  owner: `perm_gaps_owner_${suffix}`, // ADMIN, Owner template, no branch assignment
-  deniedOwner: `perm_gaps_denied_${suffix}`, // ADMIN, Owner template, admin:access DENY
+  owner: `perm_gaps_owner_${suffix}`, // ADMIN, the system owner role, no branch assignment
+  // ADMIN, Owner template, admin:access DENY; a DENY makes them no owner, so they reach every
+  // branch only through the personal all-branches grant (OW3).
+  deniedOwner: `perm_gaps_denied_${suffix}`,
+  mereAdmin: `perm_gaps_mere_${suffix}`, // ADMIN, safety + inventory, no assignment, no grant (OW3)
+  holder: `perm_gaps_holder_${suffix}`, // EMPLOYEE, safety + inventory, the all-branches grant, no assignment
 };
 type Role = 'ADMIN' | 'EMPLOYEE';
 const roleOf = (id: string): Role =>
-  id === P.owner || id === P.deniedOwner ? 'ADMIN' : 'EMPLOYEE';
+  id === P.owner || id === P.deniedOwner || id === P.mereAdmin ? 'ADMIN' : 'EMPLOYEE';
 
 const PERMISSION = { code: 'FORBIDDEN', message: 'You do not have permission for this action.' };
-const OUTSIDE = { code: 'FORBIDDEN', message: 'Branch is outside your scope.' };
+const OUTSIDE = { code: 'NOT_FOUND', message: 'NOT_FOUND' };
+/** A procedure outside the one-refusal change keeps the scope refusal. */
+const OUTSIDE_SCOPE_REFUSAL = { code: 'FORBIDDEN', message: 'Branch is outside your scope.' };
 const OWNER_REQUIRED = {
   code: 'FORBIDDEN',
   message: 'An owner account is required. Ask a workspace owner to open Marketing.',
@@ -78,15 +84,24 @@ let withPlatformDb: (typeof import('@/lib/tenancy/scoped-db'))['withPlatformDb']
 let routers: {
   sales: (typeof import('./pharmacy-sales'))['pharmacySalesRouter'];
   inventory: (typeof import('./pharmacy-inventory'))['pharmacyInventoryRouter'];
+  medicine: (typeof import('./pharmacy-medicine'))['pharmacyMedicineRouter'];
+  warehouse: (typeof import('./pharmacy-warehouse'))['pharmacyWarehouseRouter'];
   marketing: (typeof import('./pharmacy-marketing'))['pharmacyMarketingRouter'];
 };
 
-function context(db: ScopedDb, userId: string) {
+function context(db: ScopedDb, userId: string, procurementLicensed = false) {
   return {
     db,
     entitlements: {
       organizationId: ORG,
-      enabledModules: ['pharmacy-core', 'pharmacy-counter', 'pharmacy-inventory', 'pharmacy-crm'],
+      enabledModules: [
+        'pharmacy-core',
+        'pharmacy-counter',
+        'pharmacy-inventory',
+        'pharmacy-crm',
+        'pharmacy-finance',
+        ...(procurementLicensed ? ['pharmacy-procurement'] : []),
+      ],
       modules: [],
       limits: {},
       seatLimit: 20,
@@ -112,18 +127,26 @@ function context(db: ScopedDb, userId: string) {
 type Callers = {
   sales: ReturnType<(typeof routers)['sales']['createCaller']>;
   inventory: ReturnType<(typeof routers)['inventory']['createCaller']>;
+  medicine: ReturnType<(typeof routers)['medicine']['createCaller']>;
+  warehouse: ReturnType<(typeof routers)['warehouse']['createCaller']>;
   marketing: ReturnType<(typeof routers)['marketing']['createCaller']>;
 };
 
 /** One request by `userId`, in ORG's tenant transaction. */
-function as<T>(userId: string, run: (api: Callers) => Promise<T>): Promise<T> {
+function as<T>(
+  userId: string,
+  run: (api: Callers) => Promise<T>,
+  procurementLicensed = false
+): Promise<T> {
   return withTenantDb(
     ORG,
     (db) => {
-      const ctx = context(db, userId);
+      const ctx = context(db, userId, procurementLicensed);
       return run({
         sales: routers.sales.createCaller(ctx),
         inventory: routers.inventory.createCaller(ctx),
+        medicine: routers.medicine.createCaller(ctx),
+        warehouse: routers.warehouse.createCaller(ctx),
         marketing: routers.marketing.createCaller(ctx),
       });
     },
@@ -134,6 +157,7 @@ function as<T>(userId: string, run: (api: Callers) => Promise<T>): Promise<T> {
 const fixture = {
   customerId: '',
   noticeId: '',
+  medicineId: '',
   mainLotId: '',
   dhaLotId: '',
 };
@@ -157,6 +181,8 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
     routers = {
       sales: (await import('./pharmacy-sales')).pharmacySalesRouter,
       inventory: (await import('./pharmacy-inventory')).pharmacyInventoryRouter,
+      medicine: (await import('./pharmacy-medicine')).pharmacyMedicineRouter,
+      warehouse: (await import('./pharmacy-warehouse')).pharmacyWarehouseRouter,
       marketing: (await import('./pharmacy-marketing')).pharmacyMarketingRouter,
     };
     await assertRlsEnforcingRole(withPlatformDb);
@@ -184,6 +210,7 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
         pharmacist: ['pharmacy:dispense', 'pharmacy:catalogue-review', 'pharmacy:close'],
         inventory: ['pharmacy:inventory'],
         safety: ['pharmacy:safety'],
+        safetyInventory: ['pharmacy:safety', 'pharmacy:inventory'],
         finance: ['reports:operational', 'reports:financial'],
         owner: ['pharmacy:*', 'reports:operational', 'reports:financial', 'pharmacy:safety'],
       };
@@ -193,7 +220,9 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
         await db.organizationRole.create({
           data: {
             id: roleId[key],
-            key: `${key}-${suffix}`,
+            // OW3: the head-office owner holds the system `owner` role (the owner by definition).
+            key: key === 'owner' ? 'owner' : `${key}-${suffix}`,
+            isSystem: key === 'owner',
             name: key,
             permissions: {
               create: capabilities.map((capability) => ({ capability, effect: 'ALLOW' })),
@@ -210,6 +239,8 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
         [P.granted, 'inventory'],
         [P.owner, 'owner'],
         [P.deniedOwner, 'owner'],
+        [P.mereAdmin, 'safetyInventory'],
+        [P.holder, 'safetyInventory'],
       ];
       for (const [id, key] of people) {
         await db.user.create({
@@ -232,6 +263,12 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
             effect: 'DENY',
             reason: 'DEV-965 explicit deny',
           },
+          ...[P.deniedOwner, P.holder].map((userId) => ({
+            userId,
+            capability: 'pharmacy:all-branches',
+            effect: 'ALLOW' as const,
+            reason: 'OW3 personal all-branches grant',
+          })),
           {
             userId: P.granted,
             capability: 'admin:access',
@@ -272,6 +309,7 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
         },
         include: { presentations: true },
       });
+      fixture.medicineId = medicine.id;
       const packLevel = await db.packLevel.create({
         data: {
           organizationId: ORG,
@@ -364,7 +402,9 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
     });
 
     it('still refuses the cashier at a branch they are not assigned to', async () => {
-      await expect(as(P.cashier, (api) => snapshot(api, DHA))).rejects.toMatchObject(OUTSIDE);
+      await expect(as(P.cashier, (api) => snapshot(api, DHA))).rejects.toMatchObject(
+        OUTSIDE_SCOPE_REFUSAL
+      );
     });
 
     it('lets the owner (ADMIN, Owner template) read it at any branch', async () => {
@@ -401,17 +441,36 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
     const board = (userId: string) =>
       as(userId, (api) => api.inventory.nearExpiryBoard({ branchId: MAIN })) as Promise<Bucket[]>;
 
-    it('gives a branch member without financial reports the units but no value at risk', async () => {
-      for (const userId of [P.stock, P.cashier]) {
-        const buckets = await board(userId);
-        expect(buckets.map((bucket) => bucket.bucketDays)).toEqual([30, 60, 90, 180]);
-        expect(buckets.every((bucket) => bucket.valueAtRiskMinor === null)).toBe(true);
-        expect(buckets.find((bucket) => bucket.bucketDays === 30)!.units).toBe(20);
-      }
+    it('gives an inventory clerk without financial reports the units but no value at risk', async () => {
+      const buckets = await board(P.stock);
+      expect(buckets.map((bucket) => bucket.bucketDays)).toEqual([30, 60, 90, 180]);
+      expect(buckets.every((bucket) => bucket.valueAtRiskMinor === null)).toBe(true);
+      expect(buckets.find((bucket) => bucket.bucketDays === 30)!.units).toBe(20);
     });
 
-    it('still gives financial reports holders the PKR value at risk', async () => {
-      for (const userId of [P.finance, P.owner]) {
+    // J23: the inventory page's reads need pharmacy:inventory, not just a branch assignment.
+    it.each([
+      ['cashier', P.cashier],
+      ['finance user', P.finance],
+    ])('refuses a %s without inventory permission', async (_who, userId) => {
+      await expect(board(userId)).rejects.toMatchObject(PERMISSION);
+    });
+
+    // The safety officer releases safety quarantine from the inventory page, so reads it too.
+    it('gives a safety-only officer the near-expiry units without value at risk', async () => {
+      const buckets = await board(P.safety);
+      expect(buckets.find((bucket) => bucket.bucketDays === 30)!.units).toBe(20);
+      expect(buckets.every((bucket) => bucket.valueAtRiskMinor === null)).toBe(true);
+    });
+
+    it('still refuses a branch the clerk is not assigned to', async () => {
+      await expect(
+        as(P.stock, (api) => api.inventory.nearExpiryBoard({ branchId: DHA }))
+      ).rejects.toMatchObject(OUTSIDE);
+    });
+
+    it('still gives owners with financial reports the PKR value at risk', async () => {
+      for (const userId of [P.owner]) {
         const buckets = await board(userId);
         // Main Branch holds 20 units of the batch expiring in ten days, at 1,200 paisa each.
         expect(buckets.find((bucket) => bucket.bucketDays === 30)).toMatchObject({
@@ -422,12 +481,110 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
       }
     });
 
+    it('keeps the same near-expiry quantities and hides value at risk without a Finance licence', async () => {
+      const licensed = await board(P.owner);
+      const unlicensed = await withTenantDb(
+        ORG,
+        (db) => {
+          const ctx = context(db, P.owner) as import('../trpc').TRPCContext;
+          ctx.entitlements.enabledModules = ctx.entitlements.enabledModules.filter(
+            (module) => module !== 'pharmacy-finance'
+          );
+          return routers.inventory.createCaller(ctx).nearExpiryBoard({ branchId: MAIN });
+        },
+        { userId: P.owner }
+      );
+      expect(licensed[0]).toMatchObject({ units: 20, valueAtRiskMinor: 24_000 });
+      expect(unlicensed).toEqual(licensed.map((bucket) => ({ ...bucket, valueAtRiskMinor: null })));
+    });
+
     it('returns the same units with and without financial reports', async () => {
-      const withCost = await board(P.finance);
+      const withCost = await board(P.owner);
       const withoutCost = await board(P.stock);
       expect(withoutCost.map((bucket) => bucket.units)).toEqual(
         withCost.map((bucket) => bucket.units)
       );
+    });
+  });
+
+  // ── J23: the other reads the inventory page makes ────────────────────────
+  describe('inventoryLotPage and expiryBoardLots', () => {
+    const lotPage = (userId: string, branchId = MAIN) =>
+      as(userId, (api) => api.inventory.inventoryLotPage({ branchId, status: 'all' }));
+    const expiryBoard = (userId: string, branchId = MAIN) =>
+      as(userId, (api) => api.inventory.expiryBoardLots({ branchId, withinDays: 90 }));
+
+    it.each([
+      ['cashier', P.cashier],
+      ['finance user', P.finance],
+    ])('refuses a %s on both reads', async (_who, userId) => {
+      await expect(lotPage(userId)).rejects.toMatchObject(PERMISSION);
+      await expect(expiryBoard(userId)).rejects.toMatchObject(PERMISSION);
+    });
+
+    it.each([P.cashier, P.finance])(
+      'refuses direct valuation reads without stock access (%s)',
+      async (userId) => {
+        await expect(
+          as(userId, (api) => api.inventory.stockValuation({ branchId: MAIN }))
+        ).rejects.toMatchObject(PERMISSION);
+      }
+    );
+
+    it('allows an owner to combine branches without extending a staff assignment', async () => {
+      const rollup = (api: Callers) =>
+        api.inventory.stockValuation({ branchId: MAIN, allBranches: true });
+      await expect(as(P.owner, rollup)).resolves.toMatchObject({
+        businessTotal: true,
+        productCount: 1,
+        money: { sellingMinor: BigInt(10_000) },
+      });
+      await expect(as(P.stock, rollup)).resolves.toMatchObject({
+        businessTotal: false,
+        money: null,
+      });
+      await expect(as(P.mereAdmin, rollup)).rejects.toMatchObject(OUTSIDE);
+    });
+
+    it('lets a safety-only officer read the assigned branch on both reads', async () => {
+      const page = (await lotPage(P.safety)) as { rows: { id: string }[] };
+      expect(page.rows.map((row) => row.id)).toContain(fixture.mainLotId);
+      await expect(expiryBoard(P.safety)).resolves.toBeDefined();
+    });
+
+    it('lets the inventory clerk read the assigned branch', async () => {
+      const page = (await lotPage(P.stock)) as { rows: { id: string }[] };
+      expect(page.rows.map((row) => row.id)).toContain(fixture.mainLotId);
+      await expect(expiryBoard(P.stock)).resolves.toBeDefined();
+    });
+
+    it('still refuses the inventory clerk on a branch they are not assigned to', async () => {
+      await expect(lotPage(P.stock, DHA)).rejects.toMatchObject(OUTSIDE);
+      await expect(expiryBoard(P.stock, DHA)).rejects.toMatchObject(OUTSIDE);
+    });
+  });
+
+  // ── J23: cold-chain zone statuses, read by the inventory page ───────────
+  describe('temperatureZoneStatuses', () => {
+    const zones = (userId: string, branchId = MAIN) =>
+      as(userId, (api) => api.inventory.temperatureZoneStatuses({ branchId }));
+
+    it.each([
+      ['cashier', P.cashier],
+      ['finance user', P.finance],
+    ])('refuses a %s without a stock right', async (_who, userId) => {
+      await expect(zones(userId)).rejects.toMatchObject(PERMISSION);
+    });
+
+    it.each([
+      ['inventory clerk', P.stock],
+      ['safety-only officer', P.safety],
+    ])('lets the %s read the assigned branch', async (_who, userId) => {
+      await expect(zones(userId)).resolves.toBeDefined();
+    });
+
+    it('still refuses a branch the clerk is not assigned to', async () => {
+      await expect(zones(P.stock, DHA)).rejects.toMatchObject(OUTSIDE);
     });
   });
 
@@ -454,12 +611,203 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
       expect(rows.map((row) => row.inventoryLotId)).not.toContain(fixture.dhaLotId);
     });
 
-    it('shows the head-office owner every branch', async () => {
-      const rows = await trace(P.owner);
+    it.each([
+      ['head-office owner', P.owner],
+      ['holder of the all-branches grant', P.holder],
+    ])('shows the %s every branch', async (_who, userId) => {
+      const rows = await trace(userId);
       expect(new Set(rows.map((row) => row.branchId))).toEqual(new Set([MAIN, DHA]));
       expect(rows.map((row) => row.inventoryLotId)).toEqual(
         expect.arrayContaining([fixture.mainLotId, fixture.dhaLotId])
       );
+    });
+
+    it('shows a mere ADMIN with the safety permission and no assignment no branch', async () => {
+      const rows = await trace(P.mereAdmin);
+      expect(rows).toEqual([]);
+    });
+  });
+
+  describe('Warehouse safety scope', () => {
+    it('admits assigned safety reviewers to the quality desk while keeping inventory and other premises protected', async () => {
+      const orgMedicines = await withTenantDb(ORG, async (db) => {
+        const medicines = [];
+        for (const coldChain of [true, false]) {
+          medicines.push(
+            await db.medicine.create({
+              data: {
+                organizationId: ORG,
+                productFamily: 'PHARMACEUTICAL',
+                productName: `Desk lookup ${suffix} ${coldChain ? 'cold' : 'ambient'}`,
+                coldChain,
+                saleable: true,
+              },
+            })
+          );
+        }
+        for (const [branchId, lotId] of [
+          [MAIN, fixture.mainLotId],
+          [DHA, fixture.dhaLotId],
+        ]) {
+          const balance = await db.pharmacyStockBalance.findFirstOrThrow({
+            where: { organizationId: ORG, branchId, inventoryLotId: lotId },
+          });
+          await db.pharmacyWarehouseQualityIncident.create({
+            data: {
+              organizationId: ORG,
+              branchId,
+              inventoryLotId: lotId,
+              stockLocationId: balance.stockLocationId,
+              quantityUnits: 1,
+              reason: 'Inspection required',
+              sourceKey: `desk-${branchId}`,
+              createdById: P.safety,
+            },
+          });
+        }
+        return medicines;
+      });
+      await expect(as(P.cashier, (api) => api.warehouse.sites())).rejects.toMatchObject(PERMISSION);
+      const assigned = await as(P.safety, (api) => api.warehouse.sites());
+      expect(assigned).toEqual([
+        { id: MAIN, name: expect.any(String), warehouseEnabled: false, accessMode: 'quality' },
+      ]);
+      expect(
+        (await as(P.stock, (api) => api.warehouse.sites())).map((row) => row.accessMode)
+      ).toEqual(['inventory']);
+      expect(
+        (await as(P.owner, (api) => api.warehouse.sites())).map((row) => row.id).sort()
+      ).toEqual([MAIN, DHA].sort());
+      const incident = await as(P.safety, (api) => api.warehouse.quality({ branchId: MAIN }));
+      expect(incident.map((row) => row.inventoryLotId)).toEqual([fixture.mainLotId]);
+      expect(incident[0]).not.toHaveProperty('quarantineUnits');
+      const search = { branchId: MAIN, query: `Desk lookup ${suffix}` };
+      expect(
+        (await as(P.safety, (api) => api.warehouse.searchMedicines(search))).map((row) => row.id)
+      ).toEqual([orgMedicines[0]!.id]);
+      expect(
+        (await as(P.stock, (api) => api.warehouse.searchMedicines(search)))
+          .map((row) => row.id)
+          .sort()
+      ).toEqual(orgMedicines.map((row) => row.id).sort());
+      await expect(
+        as(P.safety, (api) => api.warehouse.quality({ branchId: DHA }))
+      ).rejects.toMatchObject(OUTSIDE);
+      await expect(
+        as(P.safety, (api) => api.warehouse.searchMedicines({ ...search, branchId: DHA }))
+      ).rejects.toMatchObject(OUTSIDE);
+      await expect(
+        as(P.safety, (api) => api.warehouse.setup({ branchId: MAIN }))
+      ).rejects.toMatchObject(PERMISSION);
+      await expect(
+        as(P.safety, (api) => api.warehouse.overview({ branchId: MAIN }))
+      ).rejects.toMatchObject(PERMISSION);
+      await expect(
+        as(P.safety, (api) => api.warehouse.requestQueue({ branchId: MAIN }))
+      ).rejects.toMatchObject(PERMISSION);
+    });
+
+    it('links warehouse staff to supplier returns only with licensed procurement and financial access', async () => {
+      const setup = (api: Callers) => api.warehouse.setup({ branchId: MAIN });
+      expect(await as(P.owner, setup)).toMatchObject({
+        canPurchase: false,
+        canSupplierReturn: false,
+      });
+      expect(await as(P.owner, setup, true)).toMatchObject({
+        canPurchase: true,
+        canSupplierReturn: true,
+      });
+      expect(await as(P.stock, setup, true)).toMatchObject({
+        canPurchase: false,
+        canSupplierReturn: false,
+      });
+      await withTenantDb(ORG, (db) =>
+        db.userPermissionOverride.create({
+          data: {
+            userId: P.granted,
+            capability: 'pharmacy:procurement',
+            effect: 'ALLOW',
+            reason: 'Warehouse procurement',
+          },
+        })
+      );
+      expect(await as(P.granted, setup, true)).toMatchObject({
+        canPurchase: true,
+        canSupplierReturn: false,
+      });
+    });
+
+    it('keeps a labelled storage change pending until an authorized catalogue reviewer approves', async () => {
+      const proposal = { branchId: MAIN, medicineId: fixture.medicineId, minimumC: 2, maximumC: 8 };
+      const live = () =>
+        withTenantDb(ORG, (db) =>
+          db.medicine.findUniqueOrThrow({
+            where: { id: fixture.medicineId },
+            select: { minimumStorageTemperatureC: true, maximumStorageTemperatureC: true },
+          })
+        );
+      await expect(
+        as(P.stock, (api) => api.warehouse.proposeProductTemperatures(proposal))
+      ).rejects.toMatchObject(PERMISSION);
+      await expect(
+        as(P.safety, (api) =>
+          api.warehouse.proposeProductTemperatures({ ...proposal, branchId: DHA })
+        )
+      ).rejects.toMatchObject(OUTSIDE);
+      await expect(
+        as(P.safety, (api) =>
+          api.warehouse.proposeProductTemperatures({ ...proposal, minimumC: 12 })
+        )
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      const [pending, retry] = await Promise.all([
+        as(P.safety, (api) => api.warehouse.proposeProductTemperatures(proposal)),
+        as(P.safety, (api) => api.warehouse.proposeProductTemperatures(proposal)),
+      ]);
+      expect(retry.proposalId).toBe(pending.proposalId);
+      const different = await as(P.safety, (api) =>
+        api.warehouse.proposeProductTemperatures({ ...proposal, minimumC: 3 })
+      );
+      expect(different.proposalId).not.toBe(pending.proposalId);
+      expect(pending.status).toBe('PENDING');
+      expect(await live()).toEqual({
+        minimumStorageTemperatureC: null,
+        maximumStorageTemperatureC: null,
+      });
+      const approve = { editId: pending.proposalId, decision: 'APPROVE' as const };
+      await expect(
+        as(P.safety, (api) => api.medicine.decideCatalogueEdit(approve))
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await as(P.pharmacist, (api) => api.medicine.decideCatalogueEdit(approve));
+      expect(await live()).toEqual({
+        minimumStorageTemperatureC: 2,
+        maximumStorageTemperatureC: 8,
+      });
+    });
+
+    it('keeps a closed premises in the head-office recall and consults assigned premises for branch staff', async () => {
+      const request = { branchId: MAIN, noticeId: fixture.noticeId };
+      await withTenantDb(ORG, (db) =>
+        db.pharmacyBranch.update({ where: { id: DHA }, data: { active: false } })
+      );
+      try {
+        await expect(
+          as(P.stock, (api) => api.warehouse.recallTrace(request))
+        ).rejects.toMatchObject(PERMISSION);
+        await expect(
+          as(P.mereAdmin, (api) => api.warehouse.recallTrace(request))
+        ).rejects.toMatchObject(OUTSIDE);
+        const local = await as(P.safety, (api) => api.warehouse.recallTrace(request));
+        expect(new Set(local.bins.map((row) => row.branchId))).toEqual(new Set([MAIN]));
+        const headOffice = await as(P.owner, (api) => api.warehouse.recallTrace(request));
+        expect(new Set(headOffice.bins.map((row) => row.branchId))).toEqual(new Set([MAIN, DHA]));
+        expect(headOffice.receipts.map((row) => row.inventoryLotId)).toContain(fixture.dhaLotId);
+        const holder = await as(P.holder, (api) => api.warehouse.recallTrace(request));
+        expect(new Set(holder.bins.map((row) => row.branchId))).toEqual(new Set([MAIN, DHA]));
+      } finally {
+        await withTenantDb(ORG, (db) =>
+          db.pharmacyBranch.update({ where: { id: DHA }, data: { active: true } })
+        );
+      }
     });
   });
 
@@ -479,12 +827,35 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
         await expect(history(userId)).rejects.toMatchObject(OWNER_REQUIRED);
     });
 
-    it('admits a member explicitly granted the admin permission', async () => {
+    it('admits a member explicitly granted the admin permission, at the branch they are assigned to', async () => {
       await expect(history(P.granted)).resolves.toBeDefined();
-      await expect(branches(P.granted)).resolves.toEqual([
+      // OW4: admin:access alone reaches no branch; they see the branch they are assigned to.
+      await expect(branches(P.granted)).resolves.toEqual([{ id: MAIN, name: 'Main Branch' }]);
+    });
+
+    it('shows every branch to the owner and to the holder of the all-branches grant', async () => {
+      const both = [
         { id: DHA, name: 'DHA Branch' },
         { id: MAIN, name: 'Main Branch' },
-      ]);
+      ];
+      await expect(branches(P.owner)).resolves.toEqual(both);
+      const grant = await withTenantDb(ORG, (db) =>
+        db.userPermissionOverride.create({
+          data: {
+            userId: P.granted,
+            capability: 'pharmacy:all-branches',
+            effect: 'ALLOW',
+            reason: 'OW4 owner-given all-branches access',
+          },
+        })
+      );
+      try {
+        await expect(branches(P.granted)).resolves.toEqual(both);
+      } finally {
+        await withTenantDb(ORG, (db) =>
+          db.userPermissionOverride.delete({ where: { id: grant.id } })
+        );
+      }
     });
 
     it('still admits the owner', async () => {
@@ -503,7 +874,7 @@ describeIfDatabase('DEV-965 pharmacy permission gaps, against PostgreSQL with RL
     });
 
     it('refuses an ADMIN whose admin permission is explicitly denied', async () => {
-      // No branch assignment: the inventory ADMIN exception admits them to the branch
+      // No branch assignment: the personal all-branches grant admits them to the branch
       // (pharmacy:* covers pharmacy:inventory); the digest rule then refuses.
       await expect(digest(P.deniedOwner, P.stock)).rejects.toMatchObject(DIGEST_REFUSAL);
     });

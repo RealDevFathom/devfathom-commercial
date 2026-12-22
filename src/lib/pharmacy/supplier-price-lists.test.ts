@@ -2,17 +2,23 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
 const approval = vi.hoisted(() => ({
-  verifyPurchaseApprover: vi.fn(
-    async (): Promise<{ blocked: string } | { verified: true }> => ({ verified: true })
-  ),
+  verifyPurchaseApprover: vi.fn(async (): Promise<{ blocked: string } | { verified: true }> => ({
+    verified: true,
+  })),
 }));
 // Only an ADMIN holds `admin:access` in these fixtures; the router test runs the real engine.
 const abac = vi.hoisted(() => ({
-  can: vi.fn(async (subject: { role: string }, action: string) => action === 'admin:access' && subject.role === 'ADMIN'),
+  can: vi.fn(
+    async (subject: { role: string }, action: string) =>
+      action === 'admin:access' && subject.role === 'ADMIN'
+  ),
 }));
 vi.mock('@/lib/abac', () => ({
   can: abac.can,
-  subjectFromSession: (user: { id: string; role?: string }) => ({ id: user.id, role: user.role ?? 'EMPLOYEE' }),
+  subjectFromSession: (user: { id: string; role?: string }) => ({
+    id: user.id,
+    role: user.role ?? 'EMPLOYEE',
+  }),
 }));
 vi.mock('./purchase-approval', () => ({
   APPROVAL_BLOCKED: 'An authorized approver must enter a valid PIN.',
@@ -80,6 +86,27 @@ describe('DEV-681 price-list reading', () => {
       /Row 2: give a trade price or an MRP/
     );
   });
+
+  it('refuses a decimal-comma price instead of reading it 100 times too large', () => {
+    expect(() =>
+      readPriceListRows({ headers: ['Product', 'TP'], rows: [['Fixture syrup', '12,50']] })
+    ).toThrow(/Row 2: trade price "12,50"/);
+    expect(() =>
+      readPriceListRows({ headers: ['Product', 'MRP'], rows: [['Fixture syrup', 'Rs 1,2.50']] })
+    ).toThrow(/Row 2: MRP "Rs 1,2.50"/);
+  });
+
+  it('reads thousands-grouped prices exactly', () => {
+    const rows = readPriceListRows({
+      headers: ['Product', 'TP', 'MRP'],
+      rows: [
+        ['Fixture tablet', '1,250', '1,250.50'],
+        ['Fixture injection', '1,25,000', '12,34,567.50'],
+      ],
+    });
+    expect(rows[0]).toMatchObject({ listTradePriceMinor: 125000, listMrpMinor: 125050 });
+    expect(rows[1]).toMatchObject({ listTradePriceMinor: 12500000, listMrpMinor: 123456750 });
+  });
 });
 
 describe('DEV-681 catalogue matching', () => {
@@ -99,7 +126,10 @@ describe('DEV-681 catalogue matching', () => {
   it('matches a pack barcode outright', async () => {
     const db = matchDb({
       medicineBarcode: {
-        findFirst: vi.fn(async () => ({ packLevelId: 'strip', presentation: { medicineId: 'med-9' } })),
+        findFirst: vi.fn(async () => ({
+          packLevelId: 'strip',
+          presentation: { medicineId: 'med-9' },
+        })),
       },
       packLevel: { findFirst: vi.fn(async () => ({ id: 'strip' })), findMany: vi.fn() },
     });
@@ -117,7 +147,11 @@ describe('DEV-681 catalogue matching', () => {
       medicineAlias: { findMany: vi.fn(async () => [{ medicineId: 'med-2' }]) },
     });
     await expect(
-      matchPriceListRow(ambiguous, 'org-a', { productText: 'Panadol', packText: null, barcode: null })
+      matchPriceListRow(ambiguous, 'org-a', {
+        productText: 'Panadol',
+        packText: null,
+        barcode: null,
+      })
     ).resolves.toMatchObject({ matchStatus: 'AMBIGUOUS', packLevelId: null });
     const packLevel = { findFirst: vi.fn(), findMany: vi.fn(async () => [{ id: 'box' }]) };
     await expect(
@@ -158,7 +192,11 @@ describe('DEV-681 import never changes a price', () => {
   }
   const bytes = Buffer.from('Product,TP,MRP\nPanadol,850,1000\n');
   const run = (db: ReturnType<typeof importDb>) =>
-    importSupplierPriceList(db as unknown as ScopedDb, scope, { supplierId: 'sup', fileName: 'list.csv', bytes });
+    importSupplierPriceList(db as unknown as ScopedDb, scope, {
+      supplierId: 'sup',
+      fileName: 'list.csv',
+      bytes,
+    });
 
   it('replays the same file while its comparison is current, and compares afresh once a price moved', async () => {
     const db = importDb();
@@ -190,7 +228,9 @@ describe('DEV-681 import never changes a price', () => {
         }),
       ],
     });
-    const sql = (db.$executeRaw.mock.calls[0] as unknown as [{ strings: string[] }])[0].strings.join('?');
+    const sql = (
+      db.$executeRaw.mock.calls[0] as unknown as [{ strings: string[] }]
+    )[0].strings.join('?');
     expect(sql).toContain('"invoicedPricePerPackMinor"');
     expect(sql).toContain("g.status = 'POSTED'");
     expect(sql).toContain('LEAST(d.cp_sell, l."listMrpMinor")');
@@ -255,7 +295,9 @@ describe('DEV-681 a person decides each draft', () => {
       message: expect.stringContaining('another owner or administrator'),
     });
     expect(db.user.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { organizationId: 'org-a', status: 'ACTIVE', id: { not: 'owner' } } })
+      expect.objectContaining({
+        where: { organizationId: 'org-a', status: 'ACTIVE', id: { not: 'owner' } },
+      })
     );
     expect(abac.can).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'admin-2' }),
@@ -330,7 +372,11 @@ describe('DEV-681 a person decides each draft', () => {
     });
     expect(db.pharmacySupplierPriceListLine.updateMany).toHaveBeenCalledWith({
       where: { organizationId: 'org-a', id: 'line-1', draftStatus: 'DRAFT' },
-      data: expect.objectContaining({ draftStatus: 'APPROVED', decidedById: 'owner', packPriceId: 'price-new' }),
+      data: expect.objectContaining({
+        draftStatus: 'APPROVED',
+        decidedById: 'owner',
+        packPriceId: 'price-new',
+      }),
     });
     expect(db.auditLog.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -345,7 +391,11 @@ describe('DEV-681 a person decides each draft', () => {
     expect(db.pharmacyPackPrice.create).not.toHaveBeenCalled();
     expect(db.pharmacySupplierPriceListLine.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ draftStatus: 'REJECTED', decidedById: 'owner', packPriceId: null }),
+        data: expect.objectContaining({
+          draftStatus: 'REJECTED',
+          decidedById: 'owner',
+          packPriceId: null,
+        }),
       })
     );
   });

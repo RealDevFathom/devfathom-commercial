@@ -18,7 +18,10 @@ import { invitationsRouter } from './invitations';
 
 const pendingInvitation = {
   id: 'invitation_a',
+  organizationId: 'org_a',
   userId: 'user_a',
+  invitedById: 'issuer_a',
+  email: 'invitee@example.test',
   tokenHash: hashInviteToken('raw-token'),
   acceptedAt: null,
   expiresAt: new Date(Date.now() + 60_000),
@@ -39,7 +42,17 @@ const transactionDb = {
     findUnique: mocks.invitationFindUnique,
     updateMany: mocks.invitationUpdateMany,
   },
-  user: { updateMany: mocks.userUpdateMany },
+  user: {
+    findUnique: async ({ where }: { where: { id: string } }) => ({
+      role: where.id === 'issuer_a' ? 'ADMIN' : 'EMPLOYEE',
+      status: where.id === 'issuer_a' ? 'ACTIVE' : 'INVITED',
+      email: pendingInvitation.email,
+      organizationRole: null,
+      permissionOverrides: [],
+    }),
+    updateMany: mocks.userUpdateMany,
+  },
+  $queryRaw: async () => [],
 };
 
 const db = {
@@ -72,6 +85,20 @@ describe('invitation acceptance status guard', () => {
     });
   });
 
+  it('rejects lookup at the exact withdrawal time, consistent with the claim', async () => {
+    const expiresAt = new Date();
+    mocks.invitationFindUnique.mockResolvedValue({ ...pendingInvitation, expiresAt });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(expiresAt.getTime());
+    try {
+      await expect(caller().get({ token: 'raw-token' })).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        message: INVITATION_GENERIC_MESSAGE,
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('cannot reactivate an invitee deactivated after the invitation was loaded', async () => {
     mocks.userUpdateMany.mockResolvedValue({ count: 0 });
 
@@ -84,7 +111,7 @@ describe('invitation acceptance status guard', () => {
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
 
     expect(mocks.userUpdateMany).toHaveBeenCalledWith({
-      where: { id: 'user_a', status: 'INVITED' },
+      where: { id: 'user_a', organizationId: 'org_a', status: 'INVITED' },
       data: expect.objectContaining({ status: 'ACTIVE' }),
     });
   });
@@ -99,6 +126,7 @@ describe('invitation acceptance status guard', () => {
     mocks.invitationUpdateMany.mockImplementation(async ({ where, data }) => {
       if (
         where.id !== row.id ||
+        where.organizationId !== row.organizationId ||
         (where.tokenHash !== undefined && where.tokenHash !== row.tokenHash) ||
         row.acceptedAt !== where.acceptedAt ||
         row.expiresAt <= where.expiresAt.gt
@@ -129,7 +157,7 @@ describe('invitation acceptance status guard', () => {
     });
     expect(row.acceptedAt).toBeInstanceOf(Date);
     expect(mocks.userUpdateMany).toHaveBeenCalledExactlyOnceWith({
-      where: { id: pendingInvitation.userId, status: 'INVITED' },
+      where: { id: pendingInvitation.userId, organizationId: 'org_a', status: 'INVITED' },
       data: expect.objectContaining({ password: 'hashed-password', status: 'ACTIVE' }),
     });
 
@@ -151,7 +179,7 @@ describe('invitation acceptance status guard', () => {
       })
     ).resolves.toEqual({ email: pendingInvitation.user.email });
     expect(mocks.userUpdateMany).toHaveBeenCalledWith({
-      where: { id: pendingInvitation.userId, status: 'INVITED' },
+      where: { id: pendingInvitation.userId, organizationId: 'org_a', status: 'INVITED' },
       data: {
         password: 'hashed-password',
         status: 'ACTIVE',

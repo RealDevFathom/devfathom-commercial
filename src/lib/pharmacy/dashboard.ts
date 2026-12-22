@@ -46,7 +46,7 @@ export const PHARMACY_WIDGET_REGISTRY: readonly PharmacyWidgetDefinition[] = [
       'expiryValueMinor90',
       'expiryValueMinor180',
     ],
-    permission: 'reports:operational',
+    permission: 'reports:financial',
     defaultSpan: 'wide',
   },
   {
@@ -113,4 +113,11 @@ export function pharmacyDashboardDefault(
       span: widget.defaultSpan,
     })),
   };
+}
+
+export const approvalReturnExclusions =
+  'Not included: returns waiting to be checked and unidentified returns.';
+
+export function dashboardApprovalCount(queues: readonly { value: number | null }[]) {
+  return queues.reduce((total, queue) => total + (queue.value ?? 0), 0);
 }

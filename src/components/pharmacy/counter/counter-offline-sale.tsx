@@ -8,7 +8,10 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { StatusPill } from '@/components/ui/status-pill';
 import { amountInputError, amountInputToMinor, amountInputUnit } from '@/lib/money-input';
-import { searchOfflineCatalogue } from '@/lib/pharmacy/counter-offline-catalogue';
+import {
+  offlineSaleUnitsLeft,
+  searchOfflineCatalogue,
+} from '@/lib/pharmacy/counter-offline-catalogue';
 import type { CounterDraft } from '@/lib/pharmacy/counter-offline-runtime';
 import {
   addToOfflineDraft,
@@ -23,6 +26,10 @@ import {
   formatReceiptIssuedAt,
   type CounterReceipt,
 } from '@/lib/pharmacy/counter-receipt';
+import {
+  canQuarantineOfflineReceipt,
+  canRetryOfflineReceipt,
+} from '@/lib/pharmacy/counter-replay-transport';
 import { buildCounterReceiptPreview } from '@/lib/pharmacy/counter-receipt-presentation';
 import type { CounterQueuedCommand } from '@/lib/pharmacy/counter-command-queue';
 
@@ -202,14 +209,30 @@ export function CounterOfflineSale({
                           type="button"
                           variant="outline"
                           className="min-h-11"
-                          disabled={option.canonicalUnitsPerSaleUnit > row.unitsLeft}
-                          onClick={() => void change(addToOfflineDraft(draft, row, option, new Date()))}
+                          disabled={
+                            offlineSaleUnitsLeft(row, option) < 1 ||
+                            Boolean(option.notSellableReason)
+                          }
+                          title={option.notSellableReason}
+                          onClick={() =>
+                            void change(addToOfflineDraft(draft, row, option, new Date()))
+                          }
                         >
                           Add {saleUnitLabel(option, row.dosageForm).toLowerCase()}
                         </Button>
                       ))
                     )}
                   </div>
+                  {row.saleUnits
+                    .filter((option) => option.notSellableReason)
+                    .map((option) => (
+                      <p
+                        key={`reason:${option.kind}:${option.packLevelId}:${option.canonicalUnitsPerSaleUnit}`}
+                        className="basis-full text-xs text-text-muted"
+                      >
+                        {saleUnitLabel(option, row.dosageForm)}: {option.notSellableReason}
+                      </p>
+                    ))}
                 </li>
               ))}
             </ul>
@@ -326,12 +349,7 @@ export function CounterOfflineSale({
           </p>
         ) : null}
         {draft.lines.length > 0 ? (
-          <Button
-            type="button"
-            variant="ghost"
-            className="min-h-11"
-            onClick={() => void discard()}
-          >
+          <Button type="button" variant="ghost" className="min-h-11" onClick={() => void discard()}>
             Discard this bill
           </Button>
         ) : null}
@@ -439,8 +457,10 @@ export function OfflinePaidCard({ paid, onNext }: { paid: OfflinePaid; onNext: (
       </div>
       {preview ? (
         <pre
+          role="region"
           aria-label={`Receipt ${paid.receipt.receiptNumber}`}
-          className="max-h-80 overflow-auto rounded-md border border-border-subtle bg-surface-raised p-3 font-mono text-xs text-text-body"
+          tabIndex={0}
+          className="max-h-80 overflow-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring rounded-md border border-border-subtle bg-surface-raised p-3 font-mono text-xs text-text-body"
         >
           {preview}
         </pre>
@@ -467,7 +487,11 @@ export function OfflineQueue({
   resolveConflict,
 }: {
   queued: readonly CounterQueuedCommand[];
-  resolveConflict?: (commandId: string, reason: string) => Promise<void>;
+  resolveConflict?: (
+    commandId: string,
+    reason: string,
+    action?: 'reject' | 'retry' | 'quarantine'
+  ) => Promise<void>;
 }) {
   return (
     <section
@@ -487,7 +511,12 @@ export function OfflineQueue({
       {queued.length === 0 ? (
         <p className="text-sm text-text-muted">No offline sale is waiting on this computer.</p>
       ) : (
-        <div className="overflow-x-auto">
+        <div
+          role="region"
+          aria-label="Offline sales waiting"
+          tabIndex={0}
+          className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        >
           <table className="w-full min-w-[28rem] text-sm">
             <thead>
               <tr className="border-b border-border-subtle text-left">
@@ -549,7 +578,11 @@ function OfflineReceiptReview({
   resolve,
 }: {
   sale: CounterQueuedCommand;
-  resolve?: (commandId: string, reason: string) => Promise<void>;
+  resolve?: (
+    commandId: string,
+    reason: string,
+    action?: 'reject' | 'retry' | 'quarantine'
+  ) => Promise<void>;
 }) {
   const [note, setNote] = useState('');
   const [pending, setPending] = useState(false);
@@ -575,7 +608,14 @@ function OfflineReceiptReview({
             setPending(true);
             setError('');
             try {
-              await resolve(sale.commandId, note.trim());
+              const submitter = (event.nativeEvent as SubmitEvent).submitter;
+              if (submitter?.getAttribute('value') === 'quarantine') {
+                await resolve(sale.commandId, note.trim(), 'quarantine');
+              } else if (submitter?.getAttribute('value') === 'retry') {
+                await resolve(sale.commandId, note.trim(), 'retry');
+              } else {
+                await resolve(sale.commandId, note.trim());
+              }
             } catch (failure) {
               setError(
                 failure instanceof Error
@@ -603,6 +643,27 @@ function OfflineReceiptReview({
             Record how you handled the cash. Confirming closes this receipt as rejected without
             booking a sale or issuing a refund.
           </p>
+          {canQuarantineOfflineReceipt(sale.refusalCode) && (
+            <Button
+              type="submit"
+              value="quarantine"
+              variant="outline"
+              className="min-h-11"
+              disabled={pending || !note.trim()}
+            >
+              Quarantine receipt
+            </Button>
+          )}
+          {canRetryOfflineReceipt(sale.refusalCode) && (
+            <Button
+              type="submit"
+              value="retry"
+              className="min-h-11"
+              disabled={pending || !note.trim()}
+            >
+              Try again
+            </Button>
+          )}
           <Button
             type="submit"
             variant="destructive"

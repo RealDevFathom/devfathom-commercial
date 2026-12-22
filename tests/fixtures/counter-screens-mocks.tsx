@@ -10,6 +10,7 @@ type Scenario = {
   search?: 'rows' | 'error';
   rows?: unknown[];
   loading?: string[];
+  addLine?: () => void;
 };
 
 declare global {
@@ -96,6 +97,14 @@ function procedure(path: string): unknown {
         return (input: unknown, options?: { enabled?: boolean }) => queryFor(path, input, options);
       if (prop === 'useInfiniteQuery')
         return () => ({ ...make({ pages: [], pageParams: [] }, 'ready'), hasNextPage: false });
+      if (prop === 'useMutation' && path === 'pharmacySales.addLine' && scenario().addLine)
+        return () => ({
+          ...mutation(),
+          mutateAsync: async () => {
+            scenario().addLine?.();
+            return {};
+          },
+        });
       if (prop === 'useMutation') return mutation;
       if (prop === 'then') return undefined;
       return procedure(`${path}.${prop}`);

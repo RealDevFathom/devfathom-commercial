@@ -10,11 +10,7 @@ import {
 
 type Party = Parameters<typeof passwordResetDenialFor>[0];
 
-function party(
-  id: string,
-  role: 'EMPLOYEE' | 'HR' | 'ADMIN',
-  extra: Partial<Party> = {}
-): Party {
+function party(id: string, role: 'EMPLOYEE' | 'HR' | 'ADMIN', extra: Partial<Party> = {}): Party {
   return { id, role, status: 'ACTIVE', organizationRole: null, permissionOverrides: [], ...extra };
 }
 const owner = (id = 'owner') =>

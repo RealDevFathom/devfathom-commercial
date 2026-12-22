@@ -1,0 +1,58 @@
+{
+  "agencyInvoice": {
+    "currency": "USD",
+    "initialTotal": "2500.00",
+    "editedTotal": "500.00",
+    "paid": "1000.00",
+    "balance": "-500.00",
+    "storedStatus": "SENT",
+    "displayedPaymentMessage": "Paid in full"
+  },
+  "agencyTaskSheet": {
+    "testedLayoutCombinations": 16,
+    "closeControlIntercepted": 16,
+    "mobileViewportWidthCssPx": 375,
+    "mobileSheetContentWidthCssPx": 496,
+    "dialogRoleCount": 0,
+    "escapeClosesSheet": false,
+    "tabEscapesSheet": true
+  },
+  "platformSignOut": {
+    "offlineErrorFeedbackCount": 0,
+    "simulatedSessionDeleteHttpStatus": 503,
+    "unavailableServiceErrorFeedbackCount": 0,
+    "protectedPageVisibleAfterReload": true,
+    "healthySignOutShowsLogin": true
+  },
+  "restaurantQuantity": {
+    "enteredQuantity": 0,
+    "clickItemRequests": 0,
+    "enterItemRequests": 1,
+    "enterRequestQuantity": 1,
+    "enterHttpStatus": 201,
+    "quantityOnSeparateTerminal": [1],
+    "ticketTotal": "14.00",
+    "testOrderCleanupHttpStatus": 200
+  },
+  "pharmacyCartNotice": {
+    "viewportWidthCssPx": 375,
+    "buttonHeightCssPx": 48,
+    "coveredHeightCssPx": 42.78125,
+    "buttonReceivesCenterTapDuringNotice": false,
+    "buttonReceivesCenterTapAfterNotice": true
+  },
+  "pharmacyFinanceTaxValidation": {
+    "enteredRatePercent": 101,
+    "populatedFieldsBefore": 7,
+    "populatedFieldsAfter": 0,
+    "errorTopCssPx": 4034.15625,
+    "viewportHeightCssPx": 900,
+    "focusedElementAfter": "BODY"
+  },
+  "pharmacyEnrollmentRetry": {
+    "activeDevicesBefore": 0,
+    "activeDevicesAfterFirstCall": 1,
+    "activeDevicesAfterRetry": 2,
+    "distinctDeviceIdsCount": 2
+  }
+}

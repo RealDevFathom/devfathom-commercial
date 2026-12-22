@@ -129,6 +129,27 @@ describe('resolveBusinessDate — input validation', () => {
   });
 });
 
+describe('early business dates', () => {
+  it.each(['0001-01-01', '0004-02-29', '0099-12-31'])('round-trips %s at UTC midnight', (day) => {
+    const date = businessDateToUtcDate(day);
+    expect(date.toISOString()).toBe(`${day}T00:00:00.000Z`);
+    expect(resolveBusinessDate(date, 'UTC')).toBe(day);
+  });
+
+  it('projects the day before 0001 but rejects year zero for storage', () => {
+    const first = new Date('0001-01-01T00:00:00Z');
+    expect(resolveBusinessDate(first, 'Etc/GMT+1')).toBe('0000-12-31');
+    expect(resolveBusinessDate(first, 'UTC', '01:00')).toBe('0000-12-31');
+    expect(() => businessDateToUtcDate('0000-12-31')).toThrow(BusinessDateError);
+  });
+
+  it('applies the cutoff across the upper year boundary', () => {
+    const last = new Date('9999-12-31T23:30:00Z');
+    expect(resolveBusinessDate(last, 'Etc/GMT-1')).toBe('10000-01-01');
+    expect(resolveBusinessDate(last, 'Etc/GMT-1', '01:00')).toBe('9999-12-31');
+  });
+});
+
 describe('businessDateToUtcDate', () => {
   it('produces the UTC-midnight Date for a YYYY-MM-DD string', () => {
     const date = businessDateToUtcDate('2026-08-19');

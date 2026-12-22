@@ -243,16 +243,19 @@ function AdviceCard({ card, branchId }: { card: LostDemandAdvice; branchId: stri
           ['On order', `${card.onOrderUnits} units`],
         ].map(([label, value]) => (
           <div key={label}>
-            <dt className="font-mono text-xs tracking-wide text-text-muted uppercase">
-              {label}
-            </dt>
+            <dt className="font-mono text-xs tracking-wide text-text-muted uppercase">{label}</dt>
             <dd className="mt-1 text-text-strong tabular-nums">{value}</dd>
           </div>
         ))}
       </dl>
 
       {card.distributors.length ? (
-        <div className="overflow-x-auto rounded-[var(--radius-sm)] border border-border-subtle">
+        <div
+          role="region"
+          aria-label="Distributor options"
+          tabIndex={0}
+          className="overflow-x-auto rounded-[var(--radius-sm)] border border-border-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        >
           <table className="w-full min-w-[40rem] text-sm">
             <caption className="sr-only">Distributor options for {card.label}</caption>
             <thead>

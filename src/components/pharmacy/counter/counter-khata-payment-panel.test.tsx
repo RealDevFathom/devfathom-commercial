@@ -7,13 +7,16 @@ const mocks = vi.hoisted(() => ({
   record: vi.fn(),
   refetch: vi.fn(),
   accounts: {} as Record<string, unknown>,
+  readAccounts: vi.fn(),
   drawer: {} as Record<string, unknown>,
+  manual: {} as Record<string, unknown>,
 }));
 vi.mock('@/lib/trpc', () => ({
   trpc: {
     pharmacySales: {
-      khataPaymentAccounts: { useQuery: () => mocks.accounts },
+      khataPaymentAccounts: { useQuery: mocks.readAccounts },
       drawerStatus: { useQuery: () => mocks.drawer },
+      manualPaymentSettings: { useQuery: () => mocks.manual },
       recordKhataPayment: { useMutation: () => ({ mutateAsync: mocks.record }) },
     },
   },
@@ -50,8 +53,10 @@ const submit = () => screen.getByRole('button', { name: 'Record payment' });
 beforeEach(() => {
   localStorage.clear();
   vi.clearAllMocks();
+  mocks.readAccounts.mockImplementation(() => mocks.accounts);
   mocks.refetch.mockResolvedValue({});
   mocks.record.mockResolvedValue(slip);
+  mocks.manual = { data: { settings: { RAAST: { allowReferenceSkip: false } } } };
   mocks.accounts = {
     isSuccess: true,
     refetch: mocks.refetch,
@@ -75,6 +80,40 @@ describe('counter khata payment (DEV-731)', () => {
     expect(screen.getByRole('dialog', { name: 'Khata payment' })).toBeTruthy();
   });
 
+  it('opens with the scoped family selected and keeps it on close and reopen', async () => {
+    render(<CounterKhataPaymentPanel {...props} initialFamilyAccountId="family-1" />);
+    expect(screen.getByRole('dialog', { name: 'Khata payment' })).toBeInTheDocument();
+    expect(mocks.readAccounts).toHaveBeenLastCalledWith({
+      branchId: 'b',
+      query: '',
+      familyAccountId: 'family-1',
+    });
+    expect(screen.getByRole('radio', { name: /Khan family/, checked: true })).toBeInTheDocument();
+    expect(screen.getByLabelText('Amount received (PKR)')).toHaveValue('');
+    expect(submit()).toBeDisabled();
+
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Khata payment' }));
+    expect(screen.getByRole('radio', { name: /Khan family/, checked: true })).toBeInTheDocument();
+    expect(mocks.record).not.toHaveBeenCalled();
+  });
+
+  it('does not select another family when the requested family is outside scope', () => {
+    mocks.readAccounts.mockImplementation(({ familyAccountId }) =>
+      familyAccountId ? { data: [], refetch: mocks.refetch } : mocks.accounts
+    );
+    render(<CounterKhataPaymentPanel {...props} initialFamilyAccountId="foreign-family" />);
+    expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+    expect(submit()).toBeDisabled();
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Find account' }), {
+      target: { value: 'Khan' },
+    });
+    expect(screen.getByRole('radio', { name: /Khan family/, checked: false })).toBeInTheDocument();
+    expect(submit()).toBeDisabled();
+  });
+
   it('records cash into the open drawer and shows a printable slip', async () => {
     render(<KhataPaymentForm {...props} />);
     chooseAccount();
@@ -95,6 +134,21 @@ describe('counter khata payment (DEV-731)', () => {
     expect(screen.getByText(/Balance still owed: PKR 5\.00/)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Print slip' })).toBeTruthy();
     expect(mocks.refetch).toHaveBeenCalled();
+  });
+
+  it('offers only the wallets this branch has set up', () => {
+    render(<KhataPaymentForm {...props} />);
+    const names = screen.getAllByRole('option').map((option) => option.textContent);
+    expect(names.some((name) => /Raast/.test(name ?? ''))).toBe(true);
+    expect(names.some((name) => /JazzCash|Easypaisa/.test(name ?? ''))).toBe(false);
+    expect(names.some((name) => /Cash/.test(name ?? ''))).toBe(true);
+  });
+
+  it('offers no wallet when the branch has set none up', () => {
+    mocks.manual = { data: { settings: {} } };
+    render(<KhataPaymentForm {...props} />);
+    const names = screen.getAllByRole('option').map((option) => option.textContent);
+    expect(names.some((name) => /Raast|JazzCash|Easypaisa/.test(name ?? ''))).toBe(false);
   });
 
   it('blocks cash when this counter has no open drawer', () => {

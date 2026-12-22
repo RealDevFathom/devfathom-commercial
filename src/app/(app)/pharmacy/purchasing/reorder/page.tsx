@@ -8,6 +8,7 @@ import { SectionCard } from '@/components/ui/section-card';
 import { Stat } from '@/components/ui/stat';
 import { StatusPill } from '@/components/ui/status-pill';
 import { hasModule } from '@/lib/entitlements';
+import { readBrandMixAccess } from '@/lib/pharmacy/brand-mix-access';
 import { actorCanProcure } from '@/lib/pharmacy/procurement-access';
 import type { PurchasingWorkspace } from '@/lib/pharmacy/purchasing-console';
 import {
@@ -57,7 +58,7 @@ const ROUTE = `${PURCHASING_ROUTE}/reorder`;
 const ORDERS_ROUTE = `${PURCHASING_ROUTE}/orders`;
 const HEADING = 'Reorder';
 const DESCRIPTION =
-  'Suggested orders worked out from recorded sales, stock and distributor lead times, one draft per distributor. Nothing is ordered or sent until you confirm it.';
+  'Review branch reorder levels and sales-based suggestions, grouped by distributor. Nothing is ordered or sent until you confirm it.';
 
 const LEAD_TIME_LABEL = {
   LAST_ORDER_TERMS: 'Last order terms',
@@ -92,6 +93,7 @@ export default async function PharmacyReorderPage({
   const query = await searchParams;
   const notice = noticeFrom(query);
   const ctx = await tenantContext();
+  const brandMix = await readBrandMixAccess(ctx);
   if (!ctx)
     return <AccessState heading={HEADING} description={DESCRIPTION} moduleEnabled={false} />;
   const moduleEnabled = hasModule(ctx.entitlements, 'pharmacy-procurement');
@@ -113,7 +115,7 @@ export default async function PharmacyReorderPage({
     workspace = await caller.workspace();
   } catch {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <LoadFailure detail="The reorder board could not load its pickers." retryHref={ROUTE} />
       </Frame>
     );
@@ -124,7 +126,7 @@ export default async function PharmacyReorderPage({
     : workspace.branches;
   if (workspace.branches.length > 0 && branches.length === 0) {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <UnassignedBranchState surface="Reorder" />
       </Frame>
     );
@@ -132,14 +134,14 @@ export default async function PharmacyReorderPage({
   const scope = resolveBranch(branches, param(query, 'branch'));
   if (scope.kind === 'none') {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <NoBranchState surface="Reorder" />
       </Frame>
     );
   }
   if (scope.kind === 'unchosen') {
     return (
-      <Frame notice={notice}>
+      <Frame brandMix={brandMix} notice={notice}>
         <ChooseBranchState branches={scope.branches} route={ROUTE} surface="Reorder" />
       </Frame>
     );
@@ -156,7 +158,7 @@ export default async function PharmacyReorderPage({
     plan = await caller.reorderDrafts({ branchId, windowDays, coverDays });
   } catch {
     return (
-      <Frame assignedOnly={assignedOnly} branch={scope} notice={notice}>
+      <Frame brandMix={brandMix} assignedOnly={assignedOnly} branch={scope} notice={notice}>
         <LoadFailure
           detail="Reorder suggestions for this branch could not be read. Nothing was ordered."
           retryHref={`${ROUTE}?${new URLSearchParams(keep)}`}
@@ -245,7 +247,13 @@ export default async function PharmacyReorderPage({
   const now = new Date();
 
   return (
-    <Frame assignedOnly={assignedOnly} branch={scope} keep={keep} notice={notice}>
+    <Frame
+      brandMix={brandMix}
+      assignedOnly={assignedOnly}
+      branch={scope}
+      keep={keep}
+      notice={notice}
+    >
       <SectionCard eyebrow="How it is worked out" title="Reorder settings" titleLevel={2}>
         <form action={ROUTE} className="flex flex-wrap items-end gap-3" method="get">
           <input name="branch" type="hidden" value={branchId} />
@@ -283,10 +291,11 @@ export default async function PharmacyReorderPage({
           </button>
         </form>
         <p className="mt-3 max-w-3xl text-sm text-text-muted">
-          For each medicine sold here: units needed = units sold ÷ {windowDays} days × (distributor
-          lead time + {coverDays} days), less available stock and units already on order, rounded up
-          to whole packs. Purchase prices are the distributor&rsquo;s last approved order; selling
-          prices are never changed.
+          The target is the higher of the branch reorder level and the stock needed for the
+          distributor&rsquo;s lead time plus {coverDays} days at the last {windowDays} days&rsquo;
+          sales rate. Available stock and units on open orders count toward that target. Any
+          remaining shortage rounds up to whole packs. Prices come from the distributor&rsquo;s last
+          approved order.
         </p>
       </SectionCard>
 
@@ -296,15 +305,24 @@ export default async function PharmacyReorderPage({
         <Stat
           label="No distributor on record"
           value={plan.unassigned.length}
-          sub="Short, but not drafted"
+          sub="Review distributor terms"
         />
       </div>
 
-      {plan.drafts.length === 0 ? (
+      {plan.truncated ? (
+        <SectionCard compact role="status">
+          <p className="text-sm text-text-body">
+            Too many medicines need reordering to show at once. The first 5,000 are listed. Order
+            these, then open this page again for the rest.
+          </p>
+        </SectionCard>
+      ) : null}
+
+      {plan.drafts.length === 0 && plan.unassigned.length === 0 ? (
         <SectionCard title="Nothing to reorder" titleLevel={2}>
           <EmptyState
             title="No medicine is running short"
-            detail={`Stock and open orders cover the last ${windowDays} days of sales for ${coverDays} days beyond each distributor's lead time.${plan.unassigned.length ? ' Medicines with no distributor on record are listed below.' : ''}`}
+            detail="Available stock and open orders cover every reorder target for this branch."
             steps={[{ label: 'Open requisitions & orders', href: ORDERS_ROUTE }]}
           />
         </SectionCard>
@@ -325,7 +343,12 @@ export default async function PharmacyReorderPage({
               <input name="supplierId" type="hidden" value={draft.supplierId} />
               <input name="days" type="hidden" value={windowDays} />
               <input name="cover" type="hidden" value={coverDays} />
-              <div className="overflow-x-auto">
+              <div
+                role="region"
+                aria-label="Suggested order lines"
+                tabIndex={0}
+                className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              >
                 <table className="w-full min-w-[44rem] text-sm">
                   <caption className="sr-only">Suggested lines for {draft.supplierName}</caption>
                   <thead>
@@ -445,12 +468,12 @@ export default async function PharmacyReorderPage({
       {plan.unassigned.length > 0 ? (
         <SectionCard
           eyebrow="Needs a distributor"
-          title="Short, with no distributor on record"
+          title="Reorder suggestions needing a distributor"
           titleLevel={2}
         >
           <p className="text-sm text-text-muted">
-            These medicines are running short, but no approved order from an active distributor
-            records their pack and price. Draft an ad-hoc order for them once.
+            Choose a distributor for these medicines. An approved order from an active distributor
+            supplies the pack size and price for future drafts.
           </p>
           <ul className="mt-4 space-y-2">
             {plan.unassigned.map((row) => (
@@ -461,7 +484,8 @@ export default async function PharmacyReorderPage({
                 <span className="min-w-0">
                   <span className="block font-medium text-text-strong">{row.medicineName}</span>
                   <span className="block text-xs text-text-muted">
-                    Short {row.shortfallUnits} units
+                    {row.stockReason && `${row.stockReason} · `}
+                    {row.shortfallUnits} units to replenish
                   </span>
                 </span>
                 <StatusPill
@@ -480,12 +504,14 @@ export default async function PharmacyReorderPage({
 }
 
 function Frame({
+  brandMix = false,
   assignedOnly = false,
   branch,
   keep,
   notice,
   children,
 }: {
+  brandMix?: boolean;
   assignedOnly?: boolean;
   branch?: ReturnType<typeof resolveBranch>;
   keep?: Record<string, string | undefined>;
@@ -495,7 +521,7 @@ function Frame({
   return (
     <PurchasingOutcomeScope>
       <PurchasingHeader heading={HEADING} description={DESCRIPTION} />
-      <PurchasingTabs active={ROUTE} />
+      <PurchasingTabs active={ROUTE} brandMix={brandMix} />
       {branch?.kind === 'resolved' ? (
         <div className="flex flex-wrap items-end justify-between gap-3">
           <p className="text-sm text-text-muted">

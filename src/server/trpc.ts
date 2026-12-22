@@ -1,3 +1,4 @@
+import { CounterApprovalChoice } from '@/lib/pharmacy/counter-approval-choice';
 import { initTRPC, TRPCError } from '@trpc/server';
 import type { Session } from 'next-auth';
 import type { Prisma } from '@/generated/prisma/client';
@@ -15,6 +16,12 @@ import { createTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 import type { TenantOrganization } from '@/lib/tenancy/host';
 import type { SupportIdentity } from '@/lib/tenancy/support-session';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
+import {
+  isSupportSessionActor,
+  SUPPORT_SESSION_CLINICAL_REFUSED_MESSAGE,
+  SUPPORT_SESSION_REFUSED_MESSAGE,
+  supportOperatorIdentity,
+} from '@/lib/tenancy/support-session-rule';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { alternativeModulesForProcedure, moduleForProcedure } from '@/lib/module-catalog';
 import { formatValidationError } from '@/lib/validation-error';
@@ -29,6 +36,34 @@ import { isPrismaError, mapPrismaError } from '@/server/trpc-database-errors';
 import { mapAccountingPeriodError } from '@/server/trpc-period-errors';
 import { refusalReasonOf } from '@/server/refusal-reason';
 import { tagProcedureGate, type ProcedureGateTag } from '@/server/procedure-gate-tag';
+import { runInBranchReachScope } from '@/lib/pharmacy/branch-reach-scope';
+
+// A preview batch shares one transaction-local branch setting. Serializing SQL
+// statements alone would let a sibling change that setting between reads.
+function branchQueryQueue(db: ScopedDb) {
+  let tail = Promise.resolve();
+  let restored = true;
+  return function runBranchQuery<T>(run: () => Promise<T>): Promise<T> {
+    const result = tail.then(async () => {
+      // A failed capture or restore leaves the scope unsafe for every later call.
+      if (!restored) throw new Error('Could not restore the transaction branch.');
+      restored = false;
+      const [{ previous }] = await db.$queryRaw<{ previous: string | null }[]>`
+        SELECT current_setting('app.current_branch_id', true) AS previous`;
+      try {
+        return await run();
+      } finally {
+        await db.$queryRaw`SELECT set_config('app.current_branch_id', ${previous ?? ''}, true)`;
+        restored = true;
+      }
+    });
+    tail = result.then(
+      () => undefined,
+      () => undefined
+    );
+    return result;
+  };
+}
 
 /**
  * The fetch adapter passes `{ req }` to createContext; the RSC SSR helper calls
@@ -39,6 +74,7 @@ export const createTRPCContext = async (opts?: {
   req?: Request;
   session?: Session | null;
   db?: ScopedDb;
+  serializeBranchReads?: boolean;
   /** Bind seed audit rows to the transaction that creates their actor. */
   auditDb?: ScopedDb;
   organization?: TenantOrganization;
@@ -59,6 +95,9 @@ export const createTRPCContext = async (opts?: {
   const session = explicitSession !== undefined ? explicitSession : (actor?.session ?? null);
   const organization = opts?.organization ?? actor?.organization ?? null;
   const headers = opts?.req?.headers ?? null;
+  const deviceId = headers?.get('x-pharmacy-approval-device');
+  const sessionToken = headers?.get('x-terminal-session');
+  const deviceProof = headers?.get('x-pharmacy-approval-proof');
   const organizationId = organization?.id ?? session?.user?.organizationId;
   if (!organizationId) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Workspace not found.' });
@@ -71,6 +110,7 @@ export const createTRPCContext = async (opts?: {
 
   return {
     db: scopedDb,
+    ...(opts?.serializeBranchReads && opts.db && { runBranchQuery: branchQueryQueue(opts.db) }),
     entitlements,
     session,
     organization,
@@ -79,6 +119,9 @@ export const createTRPCContext = async (opts?: {
       ip: ipFromHeaders(headers),
       userAgent: headers?.get('user-agent') ?? null,
     },
+    ...(deviceId && sessionToken && deviceProof
+      ? { approvalCounter: { deviceId, sessionToken, deviceProof } }
+      : {}),
     // Mutable per-request holder. A mutation can enrich its own audit entry via
     // `annotateAudit(ctx, {...})`; the audit middleware reads this after the
     // resolver runs. Stays a stable reference across middleware `ctx` spreads.
@@ -115,6 +158,18 @@ function isUnexpectedInternalError(error: TRPCError): boolean {
  */
 export type ProcedureMeta = {
   capabilities?: readonly Action[];
+  /**
+   * DEV-1053: `'refuse'` puts the procedure under the central support-session rule. Set it
+   * with `.meta(refuseSupportSession)` (from `@/lib/tenancy/support-session-rule`) on
+   * anything that creates or changes a credential, an identity or a privilege. `tests/support-session-mutation-policy.test.ts` makes every
+   * mutation declare a decision.
+   */
+  supportSession?: 'refuse';
+  /**
+   * DEV-1071: `'clinical'` refuses with the clinical-decision message
+   * (`.meta(refuseSupportSessionClinical)`): a pharmacist's signature, refusal or override.
+   */
+  supportRefusal?: 'clinical';
 };
 
 const t = initTRPC
@@ -156,6 +211,12 @@ const t = initTRPC
         ...shape.data,
         validation: validation?.fields ?? null,
         ...(reason ? { reason } : {}),
+        ...(error.code === 'FORBIDDEN' && error.cause instanceof CounterApprovalChoice
+          ? {
+              matchingStaffProfileIds: error.cause.staffProfileIds,
+              choiceProofs: error.cause.choiceProofs,
+            }
+          : {}),
       };
       delete data.stack;
       return {
@@ -185,15 +246,99 @@ function gated<M extends { _middlewares: readonly object[] }>(
  * DEV-877: a posting refused because its accounting period is closed becomes
  * BAD_REQUEST `PERIOD_CLOSED` on every router that can post a journal entry.
  */
-const mapDatabaseErrors = t.middleware(async ({ next }) => {
-  const result = await next();
+const mapDatabaseErrors = t.middleware(async ({ ctx, next }) => {
+  // OW3: one request scope per procedure call for the branch-reach memo.
+  // A nested createCaller already owns its parent's turn in the queue.
+  const result = await runInBranchReachScope(() =>
+    ctx.runBranchQuery
+      ? ctx.runBranchQuery(() => next({ ctx: { runBranchQuery: undefined } }))
+      : next()
+  );
   if (result.ok) return result;
   const mapped = mapAccountingPeriodError(result.error) ?? mapPrismaError(result.error);
   if (mapped) throw mapped;
   return result;
 });
 
-const baseProcedure = t.procedure.use(mapDatabaseErrors);
+/**
+ * DEV-1053: the one rule for what a platform support session may never do. A procedure
+ * whose meta says `supportSession: 'refuse'` is refused for every support session before
+ * anything else runs: before the session, permission and module checks, before input
+ * validation, and whatever role the session acts as. It sits on the base procedure, so no
+ * builder (public ones included) can be without it. The refusal is written to the audit log
+ * here, with the operator's identity, because it happens outside the audit middleware.
+ */
+const refuseSupportSessions = t.middleware(async ({ ctx, next, meta, path, type }) => {
+  if (meta?.supportSession !== 'refuse' || !isSupportSessionActor(ctx)) return next();
+  const operator = supportOperatorIdentity(ctx);
+  const clinical = meta.supportRefusal === 'clinical';
+  const error = new TRPCError({
+    code: 'FORBIDDEN',
+    message: clinical ? SUPPORT_SESSION_CLINICAL_REFUSED_MESSAGE : SUPPORT_SESSION_REFUSED_MESSAGE,
+  });
+  const user = ctx.session?.user;
+  await recordTrpcAudit({
+    ctx: {
+      requestMeta: ctx.requestMeta,
+      // The recorder names the operator from these three fields. A context built with
+      // `support` alone still names them.
+      session: user
+        ? {
+            user: {
+              ...user,
+              isSupportSession: true,
+              supportSessionId: operator?.supportSessionId ?? undefined,
+              platformUserId: operator?.platformUserId ?? undefined,
+            },
+          }
+        : null,
+      audit: {
+        ...(ctx.audit.db ? { db: ctx.audit.db } : {}),
+        detail: {
+          description: clinical
+            ? 'Refused: a support session may not make a pharmacist\u2019s clinical decision.'
+            : 'Refused: a support session may not create or change access.',
+          metadata: { supportSessionRefused: true },
+          // These requests carry passwords, PINs and keys, and nothing has validated or
+          // redacted this one yet: the entry names the action and the operator only.
+          skipInput: true,
+        },
+      },
+    },
+    path,
+    type: type === 'query' ? 'query' : 'mutation',
+    input: undefined,
+    outcome: 'FAILURE',
+    error,
+    durationMs: 0,
+  });
+  throw error;
+});
+
+/** The middleware functions that enforce the support-session rule. */
+const SUPPORT_RULE_MIDDLEWARES: ReadonlySet<unknown> = new Set(refuseSupportSessions._middlewares);
+
+/**
+ * DEV-1053: is this procedure refused for a support session? True when it runs the central
+ * rule and its meta says `supportSession: 'refuse'`. The mutation policy test asks this of
+ * every mutation.
+ */
+export function procedureRefusesSupportSession(procedure: {
+  _def: { middlewares: readonly unknown[]; meta?: ProcedureMeta };
+}): boolean {
+  return (
+    procedure._def.meta?.supportSession === 'refuse' && procedureRunsSupportSessionRule(procedure)
+  );
+}
+
+/** DEV-1053: does this procedure run the central rule at all? Every procedure must. */
+export function procedureRunsSupportSessionRule(procedure: {
+  _def: { middlewares: readonly unknown[] };
+}): boolean {
+  return procedure._def.middlewares.some((middleware) => SUPPORT_RULE_MIDDLEWARES.has(middleware));
+}
+
+const baseProcedure = t.procedure.use(mapDatabaseErrors).use(refuseSupportSessions);
 
 export const publicProcedure = baseProcedure;
 
@@ -352,7 +497,7 @@ export function assertModuleLicensed(
   });
 }
 
-const requireLicensedModule = t.middleware(async ({ ctx, next, path }) => {
+function assertProcedureModuleLicensed(ctx: TRPCContext, path: string) {
   const moduleKey = moduleForProcedure(path);
   if (
     moduleKey &&
@@ -363,15 +508,21 @@ const requireLicensedModule = t.middleware(async ({ ctx, next, path }) => {
   ) {
     assertModuleLicensed(ctx, moduleKey);
   }
+}
+
+const requireLicensedModule = t.middleware(async ({ ctx, next, path }) => {
+  assertProcedureModuleLicensed(ctx, path);
   return next();
 });
 
+type CapabilityRefusalMessage = string | ((action: Action) => string | undefined);
+
 /** The refusal for a missing capability, shared by every capability guard below. */
-function capabilityRefusal(action: Action, refusalMessage?: string) {
+function capabilityRefusal(action: Action, refusalMessage?: CapabilityRefusalMessage) {
   return new TRPCError({
     code: 'FORBIDDEN',
     message:
-      refusalMessage ??
+      (typeof refusalMessage === 'function' ? refusalMessage(action) : refusalMessage) ??
       (action === 'pharmacy:dispense'
         ? 'Selling a prescription-only or restricted medicine needs the pharmacist dispensing permission.'
         : 'You do not have permission for this action.'),
@@ -380,14 +531,17 @@ function capabilityRefusal(action: Action, refusalMessage?: string) {
 
 /**
  * Session, temporary-password and demo checks, then every action in `actions`
- * through the ABAC engine. All must allow; the first refusal wins.
+ * through the ABAC engine. With `mode: 'all'` (the default) all must allow and the first
+ * refusal wins; with `mode: 'any'` one allowing action is enough, and the caller is refused
+ * only when every action refuses.
  */
 async function assertCapabilities(
   ctx: TRPCContext,
   path: string,
   type: 'query' | 'mutation' | 'subscription',
   actions: readonly Action[],
-  refusalMessage?: string
+  refusalMessage?: CapabilityRefusalMessage,
+  mode: 'all' | 'any' = 'all'
 ): Promise<Session> {
   const session = ctx.session;
   if (!session?.user) {
@@ -414,9 +568,18 @@ async function assertCapabilities(
       source: 'TRPC',
       ip: ctx.requestMeta.ip,
     });
-    if (!allowed) throw capabilityRefusal(action, refusalMessage);
+    if (mode === 'any' && allowed) return session;
+    if (mode === 'all' && !allowed) throw capabilityRefusal(action, refusalMessage);
   }
+  // Either-of: no action allowed (an empty list allows nothing).
+  if (mode === 'any') throw capabilityRefusal(actions[0] ?? 'admin:access', refusalMessage);
   return session;
+}
+
+/** Use the adminProcedure authorization for a server-rendered query affordance, without running or auditing the query. */
+export async function assertAdminQueryAccess(ctx: TRPCContext, path: string) {
+  await assertCapabilities(ctx, path, 'query', ['admin:access']);
+  assertProcedureModuleLicensed(ctx, path);
 }
 
 // Capability guard — the ABAC engine is the single decision point. The role is
@@ -431,6 +594,23 @@ function requireCapability(action: Action, refusalMessage?: string) {
       return next({ ctx: { ...ctx, session } });
     }),
     { kind: 'capability', action }
+  );
+}
+
+/**
+ * Either-of guard: the caller must hold at least one of `actions`. Refused when none allows.
+ * Tagged with every action so the procedure gate map names the alternatives.
+ */
+function requireAnyCapability(
+  actions: readonly [Action, Action, ...Action[]],
+  refusalMessage?: string
+) {
+  return gated(
+    t.middleware(async ({ ctx, next, path, type }) => {
+      const session = await assertCapabilities(ctx, path, type, actions, refusalMessage, 'any');
+      return next({ ctx: { ...ctx, session } });
+    }),
+    { kind: 'any-capability', actions }
   );
 }
 
@@ -521,6 +701,22 @@ export function capabilityProcedure(action: Action, refusalMessage?: string) {
 }
 
 /**
+ * Like `capabilityProcedure`, but the caller needs only one of two or more actions. Use it
+ * where two roles legitimately share one step (P09: the expiry-board quarantine is open to
+ * `pharmacy:inventory` or `pharmacy:safety`); a resolver that must behave differently per
+ * permission re-checks with `can()` inside its transaction.
+ */
+export function anyCapabilityProcedure(
+  actions: readonly [Action, Action, ...Action[]],
+  refusalMessage?: string
+) {
+  return baseProcedure
+    .use(auditAll)
+    .use(requireAnyCapability(actions, refusalMessage))
+    .use(requireLicensedModule);
+}
+
+/**
  * Like `capabilityProcedure`, but the actions (all required) are chosen per call
  * from the context. DEV-19: a catalogue command needs the editor's capabilities to
  * submit, and the approver's authority when an approved edit replays it on the
@@ -528,7 +724,7 @@ export function capabilityProcedure(action: Action, refusalMessage?: string) {
  */
 export function contextualCapabilityProcedure(
   select: (ctx: TRPCContext) => readonly Action[],
-  refusalMessage?: string
+  refusalMessage?: CapabilityRefusalMessage
 ) {
   return baseProcedure
     .use(auditAll)

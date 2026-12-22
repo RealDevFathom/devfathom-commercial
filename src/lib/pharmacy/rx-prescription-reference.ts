@@ -3,6 +3,11 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { workspaceTimezone } from '@/lib/timezone';
 
 import type { LedgerScope } from './stock-ledger';
+import {
+  holdPrescriptionLines,
+  readPrescriptionLineRefusals,
+  readSaleLineReviews,
+} from './review-release';
 import { prescriptionIsCurrent } from './prescription-calendar';
 import { assertPharmacistApproved, PharmacyDispensingError } from './dispensing';
 import { PHARMACIST_CHECK_OFF_SIGNATURE_PREFIX } from './pharmacist-check';
@@ -46,15 +51,14 @@ export class PharmacyRxReferenceError extends Error {
  * non-controlled line unless a pharmacist attached a prescription reference to it AND a
  * pharmacist signed the RX-03 review of that sale line. A reference is only ever attached by a
  * pharmacist through `resolvePrescriptionReference`, which checks it is real, current and not
- * exhausted; attaching queues the review, and SIGN is the sole sale-release event. The review is
+ * exhausted; attaching queues the review, and its latest gating decision must carry a signature. The review is
  * queued with the pharmacist who rang up the line as its requester, and the database refuses a
  * decision by the requester (`pharmacy_review_no_self_approval`), so a different pharmacist signs
  * it from the pharmacist queue. DEV-950: only under the solo rule (nobody else at the branch could
  * sign it) may the requester sign it themselves, at the counter, by re-entering their own PIN;
  * that signature names its self-approved audit entry, without which the database refuses it
  * (`src/lib/pharmacy/rx-review-self-sign.ts`). Controlled lines
- * keep their own register gate (prescription or witnessed emergency supply), so they are not
- * judged here.
+ * keep their own register gate (prescription or witnessed emergency supply), and an explicit review refusal still holds.
  *
  * DEV-911: when the owner has switched the pharmacist check at each sale off, neither the
  * prescription nor the signed review is demanded. The setting is read only when this gate is
@@ -71,18 +75,48 @@ export async function assertRxLinesPrescribed(
   scope?: { organizationId: string }
 ): Promise<void> {
   await assertControlledLinesCheckedWhileOn(db, lines, scope);
+  // Controlled lines keep their register or emergency authorization. If a
+  // pharmacist explicitly refused their review, that refusal also holds.
+  // DEV-1071: a refusal binds the prescription line, so one given on any other bill or branch
+  // holds here too, whatever the owner's check setting, until a reasoned override clears it.
+  // The lines are held while they are read, so a refusal being written now is seen. Every
+  // prescription line of the bill is held in one pass, in id order, after the bill (the caller
+  // holds it): the order the decision trigger and controlled dispensing take them in.
+  const controlledLineIds = lines
+    .filter((line) => line.medicine?.controlled)
+    .map((line) => line.id);
+  const referenced = lines
+    .map((line) => line.prescriptionLineId)
+    .filter((id): id is string => Boolean(id));
+  const controlledItems = controlledLineIds.length
+    ? await db.pharmacyPharmacistReviewItem.findMany({
+        where: { organizationId: scope?.organizationId, saleLineId: { in: controlledLineIds } },
+        select: { prescriptionLineId: true },
+      })
+    : [];
+  await holdPrescriptionLines(db, scope?.organizationId, [
+    ...controlledItems.map((item) => item.prescriptionLineId),
+    ...referenced,
+  ]);
+  const controlledReviews = await readSaleLineReviews(db, scope?.organizationId, controlledLineIds);
+  if (controlledReviews.some((review) => review.refusal))
+    throw new PharmacyDispensingError('PHARMACIST_APPROVAL_REQUIRED', true);
+  const lineRefusals = await readPrescriptionLineRefusals(db, scope?.organizationId, referenced);
+  if (lineRefusals.size) throw new PharmacyDispensingError('PHARMACIST_APPROVAL_REQUIRED', true);
   const regulated = lines.filter((line) => needsRxSaleGrant(line.medicine));
-  try {
-    if (regulated.some((line) => !line.prescriptionLineId))
-      throw new PharmacyRxReferenceError('PRESCRIPTION_REQUIRED');
-    for (const line of regulated) await assertPharmacistApproved(db, line.id);
-  } catch (error) {
-    if (
-      (error instanceof PharmacyRxReferenceError || error instanceof PharmacyDispensingError) &&
-      !(await pharmacistCheckAtSaleEnabled(db, scope?.organizationId))
-    )
-      return;
-    throw error;
+  let checkEnabled: boolean | undefined;
+  for (const line of regulated) {
+    try {
+      if (!line.prescriptionLineId) {
+        checkEnabled ??= await pharmacistCheckAtSaleEnabled(db, scope?.organizationId);
+        if (checkEnabled) throw new PharmacyRxReferenceError('PRESCRIPTION_REQUIRED');
+      }
+      await assertPharmacistApproved(db, line.id);
+    } catch (error) {
+      if (!(error instanceof PharmacyDispensingError) || error.refused) throw error;
+      checkEnabled ??= await pharmacistCheckAtSaleEnabled(db, scope?.organizationId);
+      if (checkEnabled) throw error;
+    }
   }
 }
 
@@ -119,6 +153,26 @@ async function assertControlledLinesCheckedWhileOn(
   if (!unchecked) return;
   if (await pharmacistCheckAtSaleEnabled(db, scope?.organizationId))
     throw new PharmacyRxReferenceError('CONTROLLED_LINE_UNCHECKED');
+}
+
+/**
+ * A fill reversed by the void of its sale no longer uses up quantity or a repeat. Its sequence
+ * number stays an audit ordinal that is never reused, and the database trigger applies the same
+ * arithmetic when a fill is inserted.
+ */
+export function activeFillUsage(
+  fills: ReadonlyArray<{ quantityCanonicalUnits: number; reversedAt?: Date | null }>
+): { filled: number; events: number } {
+  const active = fills.filter((fill) => fill.reversedAt == null);
+  return {
+    filled: active.reduce((sum, fill) => sum + fill.quantityCanonicalUnits, 0),
+    events: active.length,
+  };
+}
+
+/** The next fill number: one above the highest ever recorded, reversed fills included. */
+export function nextFillSequence(fills: ReadonlyArray<{ fillSequence: number }>): number {
+  return fills.reduce((maximum, fill) => Math.max(maximum, fill.fillSequence), 0) + 1;
 }
 
 export type PrescriptionReference = { prescriptionLineId: string; patientId: string };
@@ -165,7 +219,7 @@ export async function resolvePrescriptionReference(
       prescription: {
         select: { patientId: true, validFrom: true, validUntil: true, authorizedRepeats: true },
       },
-      fills: { select: { quantityCanonicalUnits: true } },
+      fills: { select: { quantityCanonicalUnits: true, fillSequence: true, reversedAt: true } },
     },
   });
   if (!line) throw new PharmacyRxReferenceError('PRESCRIPTION_NOT_FOUND');
@@ -192,12 +246,12 @@ export async function resolvePrescriptionReference(
     )
   )
     throw new PharmacyRxReferenceError('PRESCRIPTION_NOT_IN_DATE');
-  const filled = line.fills.reduce((sum, fill) => sum + fill.quantityCanonicalUnits, 0);
+  const { filled, events } = activeFillUsage(line.fills);
   if (
     !Number.isSafeInteger(input.units) ||
     input.units <= 0 ||
     filled + input.units > line.authorizedCanonicalUnits ||
-    line.fills.length > line.prescription.authorizedRepeats
+    events > line.prescription.authorizedRepeats
   )
     throw new PharmacyRxReferenceError('PRESCRIPTION_EXHAUSTED');
   return { prescriptionLineId: line.id, patientId: line.prescription.patientId };
@@ -283,7 +337,7 @@ export async function recordCompletedPrescriptionReference(
       prescription: {
         select: { patientId: true, validFrom: true, validUntil: true, authorizedRepeats: true },
       },
-      fills: { select: { quantityCanonicalUnits: true } },
+      fills: { select: { quantityCanonicalUnits: true, fillSequence: true, reversedAt: true } },
     },
   });
   if (!line) throw new PharmacyRxReferenceError('PRESCRIPTION_NOT_FOUND');
@@ -311,12 +365,12 @@ export async function recordCompletedPrescriptionReference(
     )
   )
     throw new PharmacyRxReferenceError('PRESCRIPTION_NOT_IN_DATE');
-  const filled = line.fills.reduce((sum, fill) => sum + fill.quantityCanonicalUnits, 0);
+  const { filled, events } = activeFillUsage(line.fills);
   if (
     !Number.isSafeInteger(input.canonicalUnits) ||
     input.canonicalUnits <= 0 ||
     filled + input.canonicalUnits > line.authorizedCanonicalUnits ||
-    line.fills.length > line.prescription.authorizedRepeats
+    events > line.prescription.authorizedRepeats
   )
     throw new PharmacyRxReferenceError('PRESCRIPTION_EXHAUSTED');
   await db.prescriptionFill.create({
@@ -325,10 +379,35 @@ export async function recordCompletedPrescriptionReference(
       // DEV-962: the dispensing branch, so only it records this fill's refill reminder.
       branchId: scope.branchId,
       prescriptionLineId: input.prescriptionLineId,
-      fillSequence: line.fills.length + 1,
+      saleLineId: input.id,
+      fillSequence: nextFillSequence(line.fills),
       quantityCanonicalUnits: input.canonicalUnits,
       dispensedByUserId: scope.actorId,
       idempotencyKey,
     },
   });
+}
+
+/**
+ * A voided sale gives back the prescription quantity and repeats its fills held. Each fill bound
+ * to a line of the sale is marked reversed once; the row stays as the audit record. Call it
+ * after the sale's VOIDED event is written, in the same transaction: the database refuses the
+ * change for a sale that is not void, for a different actor than the VOIDED event's, or outside
+ * that transaction. Returns how many fills were released.
+ */
+export async function reverseSaleFills(
+  db: ScopedDb,
+  scope: { organizationId: string; branchId: string; actorId: string },
+  saleId: string
+): Promise<number> {
+  return db.$executeRaw(Prisma.sql`
+    UPDATE pharmacy_prescription_fills fill
+       SET "reversedAt" = now(), "reversedByUserId" = ${scope.actorId}
+      FROM pharmacy_sale_lines line
+     WHERE line."organizationId" = ${scope.organizationId}
+       AND line."branchId" = ${scope.branchId}
+       AND line."saleId" = ${saleId}
+       AND fill."organizationId" = line."organizationId"
+       AND fill."saleLineId" = line.id
+       AND fill."reversedAt" IS NULL`);
 }

@@ -61,11 +61,25 @@ describe('dark-mode tokens (DEV-51)', () => {
   });
 
   it('themes both error boundaries', () => {
-    for (const boundary of ['app/error.tsx', 'app/(app)/error.tsx']) {
+    const card = 'components/screen-error-card.tsx';
+    const boundaries = ['app/error.tsx', 'app/(app)/error.tsx'];
+    for (const boundary of boundaries) {
       const source = read(boundary);
-      expect(source, boundary).not.toMatch(/\[#[0-9a-f]{3,8}\]/i);
-      expect(source, boundary).not.toMatch(/\b(bg|text)-red-\d+/);
-      expect(source, boundary).toContain('hover:bg-primary-hover');
+      expect(source, boundary).toMatch(
+        /import \{[^}]*\bScreenErrorCard\b[^}]*\} from ['"]@\/components\/screen-error-card['"]/
+      );
+      expect(source, boundary).toMatch(/<ScreenErrorCard\b/);
+    }
+
+    const cardSource = read(card);
+    expect(cardSource).toMatch(/import \{ Button \} from ['"]@\/components\/ui\/button['"]/);
+    expect(cardSource).toMatch(/<Button\b/);
+    for (const path of [...boundaries, card]) {
+      const source = read(path);
+      expect(source, path).not.toMatch(/\[(?:#|(?:rgb|hsl|oklch|oklab|hwb)a?\()/i);
+      expect(source, path).not.toMatch(
+        /\b(?:bg|text|border|ring|outline|fill|stroke|shadow|from|via|to)-(?:black\b|white\b|[a-z]+-\d{2,3}\b)/
+      );
     }
   });
 });

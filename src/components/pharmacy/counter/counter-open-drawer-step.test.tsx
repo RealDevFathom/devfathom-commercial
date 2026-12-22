@@ -53,7 +53,7 @@ describe('DEV-933: one opening-count rule on a slow or fast access check', () =>
       );
       expect(screen.getByLabelText('Opening cash')).toBeDisabled();
       expect(screen.getByLabelText('Opening cash')).toHaveValue('');
-      expect(screen.getByRole('button', { name: 'Open drawer' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Open cash drawer' })).toBeDisabled();
       expect(screen.getByText('Checking your access…')).toBeInTheDocument();
       fireEvent.submit(form());
       expect(onOpen).not.toHaveBeenCalled();

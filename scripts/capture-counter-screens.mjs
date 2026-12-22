@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import postcss from 'postcss';
 import tailwind from '@tailwindcss/postcss';
-import { chromium } from '@playwright/test';
+import { chromium, expect } from '@playwright/test';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const artifacts = resolve(process.argv[2] ?? resolve(root, 'playwright-artifacts/counter-screens'));
@@ -76,6 +76,8 @@ const SHOTS = [
   ['a6-search-1366x768', 'search', 1366, 768, { type: 'amox' }],
   ['a6-staged-1366x768', 'staged', 1366, 768, { type: 'amox', stageWithKeyboard: true }],
   ['bill-1366x768', 'sale', 1366, 768, {}],
+  ['paid-1366x768', 'paid', 1366, 768, {}],
+  ['paid-375', 'paid', 375, 812, { theme: 'dark', reduced: true }],
   ['bill-1366x768-dark', 'sale', 1366, 768, { theme: 'dark' }],
   ['b5-search-error-1024', 'error', 1024, 768, { type: 'risek' }],
   ['b6-loading-1024', 'loading', 1024, 768, {}],
@@ -88,6 +90,9 @@ const SHOTS = [
   ['c3-search-375', 'search', 375, 812, { type: 'amox' }],
   ['c3-picked-375', 'search', 375, 812, { type: 'amox', pick: true }],
   ['c3-sale-375-dark', 'sale', 375, 812, { theme: 'dark' }],
+  ['repeat-one', 'search', 375, 812, { lines: 1 }],
+  ['repeat-twenty', 'search', 375, 812, { lines: 20, theme: 'dark', reduced: true }],
+  ['repeat-desktop', 'search', 1440, 900, { lines: 1 }],
   ['more-menu-1024', 'sale', 1024, 768, { more: true }],
   ['keyboard-focus-1440', 'sale', 1440, 900, { tabs: 3 }],
   ['reduced-motion-1440', 'search', 1440, 900, { type: 'amox', reduced: true }],
@@ -106,6 +111,7 @@ try {
     const context = await browser.newContext({
       viewport: { width, height },
       deviceScaleFactor: 2,
+      hasTouch: width === 375 && Boolean(options.lines),
       reducedMotion: options.reduced ? 'reduce' : 'no-preference',
       colorScheme: options.theme === 'dark' ? 'dark' : 'light',
     });
@@ -116,26 +122,50 @@ try {
       if (message.type() === 'error') errors.push(message.text());
     });
     await page.goto(
-      `http://127.0.0.1:${port}/?scenario=${scenario}&theme=${options.theme ?? 'light'}`
+      `http://127.0.0.1:${port}/?scenario=${scenario}&theme=${options.theme ?? 'light'}&lines=${options.lines ?? 0}`
     );
     await page.waitForTimeout(800);
-    if (options.type) {
+    if (scenario === 'sale' || scenario === 'paid') {
+      const cart = page.getByRole('table', { name: 'Cart lines' });
+      await expect(cart.getByRole('rowheader')).toContainText([
+        'PKR 34.50 per strip',
+        'PKR 520.00 per pack',
+        'PKR 210.00 per strip',
+        'PKR 95.00 per unit',
+      ]);
+      if (scenario === 'paid') {
+        await expect(page.getByLabel('Bill status')).toContainText('Receipt 419');
+        await expect(cart.locator('input, button')).toHaveCount(0);
+      } else {
+        const quantities = cart.getByRole('cell').getByLabel(/^Quantity:/);
+        await expect(quantities).toHaveCount(4);
+        await expect(quantities.first()).toHaveValue('2');
+        await expect(quantities.first()).toBeEditable();
+      }
+    }
+    if (options.type || options.lines) {
+      if (options.lines)
+        await expect(page.getByLabel('Bill status')).toContainText(`${options.lines} line`);
       const field = page.getByLabel('Scan or search');
-      await field.fill(options.type);
-      await page.waitForTimeout(600);
+      await field.fill(options.type ?? 'amox');
+      const results = page.getByRole('list', { name: 'Search results' });
+      if (scenario === 'error') {
+        await expect(page.locator('[data-counter-results]').getByRole('alert')).toBeVisible();
+      } else {
+        await expect(results).toBeVisible();
+      }
       if (options.pick) {
-        await page
-          .getByRole('list', { name: 'Search results' })
+        await results
           .getByRole('button', { name: /^Quantity or batch first/ })
           .first()
           .click();
-      }
-      if (options.stageWithKeyboard) {
+      } else if (options.stageWithKeyboard || options.lines) {
         await field.press('ArrowDown');
         await field.press('Shift+Enter');
       }
-      if (options.pick || options.stageWithKeyboard) {
-        await page.getByRole('region', { name: 'Next line' }).waitFor();
+      if (options.pick || options.stageWithKeyboard || options.lines) {
+        await expect(page.getByRole('region', { name: 'Next line' })).toBeVisible();
+        await expect(results).toBeHidden();
       }
     }
     if (options.more) {
@@ -148,6 +178,46 @@ try {
       for (let index = 0; index < options.tabs; index += 1) await page.keyboard.press('Tab');
       await page.waitForTimeout(200);
     }
+    if (options.lines) {
+      const bill = page.getByLabel('Bill status');
+      const add = page.getByRole('button', { name: /Add to cart/ });
+      await expect(add).toBeEnabled();
+      await page.keyboard.press('F6');
+      await expect(bill).toContainText(`${options.lines + 1} lines`);
+      const notice = page.getByRole('status').filter({ hasText: /Amoxicillin.*added/ });
+      await expect(notice).toBeVisible();
+      // Tap the center directly. Locator.tap() can retry or scroll away from an obstruction.
+      const point = await add.evaluate((button) => {
+        const rect = button.getBoundingClientRect();
+        const x = rect.left + rect.width / 2;
+        const y = rect.top + rect.height / 2;
+        return { x, y, receivesTap: button.contains(document.elementFromPoint(x, y)) };
+      });
+      expect(point.receivesTap).toBe(true);
+      if (width === 375) await page.touchscreen.tap(point.x, point.y);
+      else await page.mouse.click(point.x, point.y);
+      await expect(bill).toContainText(`${options.lines + 2} lines`);
+    }
+    if (width === 375) {
+      const status = page.locator('[data-counter-status-line]');
+      await expect(status).toBeVisible();
+      await expect(status).toContainText('Online');
+      const readable = () =>
+        status.evaluate(
+          (el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight
+        );
+      expect(await readable()).toBe(true);
+      if (options.lines) {
+        await context.setOffline(true);
+        await expect(status).toContainText('Offline');
+        expect(await readable()).toBe(true);
+        await context.setOffline(false);
+        await expect(status).toContainText('Online');
+        await page.keyboard.press('F2');
+        await expect(page.getByLabel('Scan or search')).toBeFocused();
+      }
+    }
+    await page.evaluate(() => document.fonts.ready);
     const facts = await page.evaluate(() => {
       const visible = (element) => {
         const box = element.getBoundingClientRect();
@@ -184,6 +254,18 @@ try {
     await page.screenshot({ path: resolve(artifacts, `${file}.png`) });
     report.push({ file, width, height, ...facts, errors: errors.slice(0, 3) });
     console.log(JSON.stringify(report.at(-1)));
+    if (file === 'a6-search-1366x768' || file === 'c3-search-375') {
+      const minimum = file === 'a6-search-1366x768' ? 5 : 3;
+      expect(
+        facts.resultsFullyVisible,
+        `${file} requires at least ${minimum} fully visible search results, saw ${facts.resultsFullyVisible}`
+      ).toBeGreaterThanOrEqual(minimum);
+    }
+    if (scenario === 'sale' || scenario === 'paid') {
+      expect(facts.pageOverflowX, file).toBe(false);
+      expect(facts.billCellsCut, file).toBe(0);
+      expect(errors, file).toEqual([]);
+    }
     await context.close();
   }
 } finally {

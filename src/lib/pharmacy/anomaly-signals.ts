@@ -135,6 +135,45 @@ const rateBps = (part: number, total: number) =>
   total <= 0 ? 0 : Math.round((abs(part) * 10_000) / total);
 const money = (minor: number) => `PKR ${(minor / 100).toFixed(2)}`;
 
+function cashExplanation(
+  fact: Pick<
+    AnomalyFactSet['cashVariance'][number],
+    'businessDate' | 'countedMinor' | 'expectedMinor' | 'varianceMinor'
+  >,
+  rate: number | null
+) {
+  const percentage = rate === null ? '' : ` (${(rate / 100).toFixed(2)}%)`;
+  return `The ${fact.businessDate} close counted ${money(fact.countedMinor)} against ${money(fact.expectedMinor)} expected, a ${money(fact.varianceMinor)} variance${percentage}. Review the close evidence; no posting is created by this signal.`;
+}
+
+// Older live signals can retain the detector's zero-rate sentence until their next refresh.
+// Match the entire original sentence and its recorded amounts before changing the display.
+export function anomalyExplanation(kind: string, facts: unknown, text: string) {
+  if (kind !== 'CASH_VARIANCE' || !facts || typeof facts !== 'object' || Array.isArray(facts)) {
+    return text;
+  }
+  const { expectedMinor, varianceRateBps, countedMinor, varianceMinor } = facts as Record<
+    string,
+    unknown
+  >;
+  // With zero expected cash, the signed variance must equal the counted amount.
+  if (
+    expectedMinor !== 0 ||
+    varianceRateBps !== 0 ||
+    typeof countedMinor !== 'number' ||
+    !Number.isSafeInteger(countedMinor) ||
+    typeof varianceMinor !== 'number' ||
+    varianceMinor !== countedMinor
+  ) {
+    return text;
+  }
+  const match = /^(Unusable until refreshed: )?The (\d{4}-\d{2}-\d{2}) close counted /.exec(text);
+  if (!match) return text;
+  const [, prefix = '', businessDate] = match;
+  const fact = { businessDate, countedMinor, expectedMinor, varianceMinor };
+  return text === prefix + cashExplanation(fact, 0) ? prefix + cashExplanation(fact, null) : text;
+}
+
 /**
  * DEV-1004: what the void count is made of. A bill line changed or removed counts once for each
  * person whose own changes took units off it; nothing on another line offsets it.
@@ -354,7 +393,7 @@ export function detectPharmacyAnomalies(
             varianceRateBps,
             materialityMinor,
           },
-          explanation: `The ${fact.businessDate} close counted ${money(fact.countedMinor)} against ${money(fact.expectedMinor)} expected, a ${money(fact.varianceMinor)} variance (${(varianceRateBps / 100).toFixed(2)}%). Review the close evidence; no posting is created by this signal.`,
+          explanation: cashExplanation(fact, fact.expectedMinor === 0 ? null : varianceRateBps),
           sourceObservedAt: fact.sourceObservedAt,
           estimateMethod: null,
           estimateWindow: null,

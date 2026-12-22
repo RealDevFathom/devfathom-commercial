@@ -27,7 +27,8 @@ vi.mock('./rx-sale-gate', () => ({ assertRxSaleAllowed: vi.fn() }));
 vi.mock('./sale-batch-safety', () => ({ assertSaleBatchesSellable: vi.fn() }));
 vi.mock('./finance-postings', () => ({ postTenderEntry: vi.fn() }));
 vi.mock('./counter-evidence', () => ({ requestCounterEvidence: vi.fn() }));
-vi.mock('./consent-writer', () => ({
+vi.mock('./consent-writer', async (actual) => ({
+  ...(await actual<typeof import('./consent-writer')>()),
   // The row lock itself is the database's; the fake only insists the customer is in this tenant.
   lockCustomerConsent: vi.fn(async (_db: unknown, organizationId: string, customerId: string) => {
     if (!store.customers.some((c) => c.organizationId === organizationId && c.id === customerId))
@@ -86,9 +87,12 @@ const db = {
       .map((c) => ({ id: c.id }));
   }),
   patientConsent: {
-    findFirst: vi.fn(async ({ where }: { where: Row }) => {
-      const rows = store.consents.filter((c) => matches(c, where));
-      return rows.at(-1) ?? null;
+    // Newest decision per channel, as the shared consent reader asks for.
+    findMany: vi.fn(async ({ where }: { where: Row }) => {
+      const latest = new Map<unknown, Row>();
+      for (const c of store.consents.filter((row) => matches(row, where)))
+        latest.set(c.channel, { recordedAt: new Date(0), ...c });
+      return [...latest.values()];
     }),
   },
   pharmacyCustomer: {

@@ -340,10 +340,14 @@ describe('owner command centre (reports.ts readPharmacyOwnerCommandCentre)', () 
     expect(lostDemand?.sql).toContain('"organizationId"=current_setting(');
     expect(lostDemand?.sql).toContain('"branchId" IN (?)');
     expect(lostDemand?.sql).toContain('"createdAt">=? AND "createdAt"<?');
+    expect(lostDemand?.sql).toContain('MKT_ORDER_RESERVATION');
+    expect(lostDemand?.sql).toContain('REFILL_SUBSCRIPTION_RESERVATION');
     expect(lostDemand?.values).toEqual([
       BRANCH,
       new Date('2026-03-01T00:00:00.000Z'),
       new Date('2026-03-02T00:00:00.000Z'),
+      'UNKNOWN',
+      JSON.stringify({ source: 'COUNTER_NO_MATCH_AUTOMATIC' }),
     ]);
     // Expiry and fiscal aging use the database clock, not the JS clock used for freshness.
     expect(calls[3]?.sql).toContain('CURRENT_TIMESTAMP');
@@ -364,6 +368,8 @@ describe('owner command centre (reports.ts readPharmacyOwnerCommandCentre)', () 
       BRANCH,
       new Date('2026-02-28T19:00:00.000Z'),
       new Date('2026-03-01T19:00:00.000Z'),
+      'UNKNOWN',
+      JSON.stringify({ source: 'COUNTER_NO_MATCH_AUTOMATIC' }),
     ]);
     expect(calls[0]?.sql).toContain('s."businessDate">=');
     expect(calls[0]?.sql).toContain('entry."occurredAt" >=');
@@ -407,7 +413,10 @@ describe('owner command centre (reports.ts readPharmacyOwnerCommandCentre)', () 
     expect(closeSql).toContain('newer."sequence">c."sequence"');
     expect(closeSql).not.toContain('newer."isFinal"');
     // DEV-733: no final close in the period means "not computed" (null), never a coalesced 0.
-    expect(closeSql).toContain('"sequence">c."sequence"))::int AS "cashVarianceMinor"');
+    // A reopened close is no longer final; a 32-bit cast would overflow on a big pharmacy.
+    expect(closeSql).toContain(
+      'NOT EXISTS (SELECT 1 FROM "pharmacy_day_reopens" reopen WHERE reopen."organizationId"=c."organizationId" AND reopen."closeId"=c."id"))::bigint AS "cashVarianceMinor"'
+    );
     expect(sql).not.toContain('COALESCE((SELECT SUM(c."cashVarianceMinor")');
     expect(values.slice(-3)).toEqual([
       BRANCH,

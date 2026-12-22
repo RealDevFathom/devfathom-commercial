@@ -242,6 +242,8 @@ Do not point `test:rls` at a database containing data you need.
 
 ### Running the database-backed test suites
 
+For the shared upload backfill test, set `UPLOAD_REGISTRY_TEST_OWNER_URL` to the migration-owner connection for a migrated PostgreSQL 16 test database. Use a loopback host and a database name ending in `_test`. The owner role must have both `NOSUPERUSER` and `NOBYPASSRLS`. Run `bunx vitest run tests/shared-upload-bindings.db.test.ts`.
+
 `bun run test` **skips** the eight suites that need a real PostgreSQL unless `TEST_DATABASE_URL` is
 set. They report themselves skipped rather than passing vacuously, so a green run without that
 variable has not exercised them.
@@ -541,3 +543,9 @@ It creates or alters the cluster-wide `devfathom_app` role and sets its password
 a disposable PostgreSQL server (the test refuses non-local hosts). It snapshots the role first and
 restores the previous password and attributes, or drops the role if it did not exist, when it ends.
 A crash mid-run can still leave the role changed; never use your normal development server.
+
+The test also creates a temporary non-login migration role in the disposable cluster. It checks
+that an ineffective grant on the medicine search function fails setup even when PUBLIC can call
+it. After the owner fallback, the application must still be able to call the function with PUBLIC
+execution revoked. See [the pg_trgm privilege report](operations/pg-trgm-privileges.md) for the
+read-only checks on an existing database.

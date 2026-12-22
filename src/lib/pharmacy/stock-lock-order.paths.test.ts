@@ -168,7 +168,14 @@ describe('transfers take stock locks in the global order', () => {
 
   it('locks every dispatched line, sorted, before the first line is read or written', async () => {
     const trace = recorder(() => [
-      { onHandUnits: 10, unitsPerPack: 1, state: 'ACTIVE', expiresAt: new Date('2100-01-01') },
+      {
+        onHandUnits: 10,
+        sealedPacks: 10,
+        looseUnits: 0,
+        unitsPerPack: 1,
+        state: 'ACTIVE',
+        expiresAt: new Date('2100-01-01'),
+      },
     ]);
     const db = {
       $queryRaw: trace.$queryRaw,
@@ -192,6 +199,9 @@ describe('transfers take stock locks in the global order', () => {
           ],
         })),
         update: vi.fn(async () => ({ id: 'transfer', dispatchedAt: new Date() })),
+      },
+      pharmacyStockBalance: {
+        findFirst: vi.fn(async () => ({ onHandUnits: 10, sealedPacks: 10, looseUnits: 10 })),
       },
       pharmacyStockMovement: { create: movementCreate(trace) },
     };
@@ -250,6 +260,14 @@ describe('count approval and quarantine release take stock locks in the global o
       pharmacyStockBalance: {
         findFirst: vi.fn(async () => ({ onHandUnits: 5, sealedPacks: 0, looseUnits: 5 })),
       },
+      // DEV-1052: the hold's owner is recorded after the movements, under the same locks.
+      pharmacyRecallQuarantineAction: {
+        aggregate: vi.fn(async () => ({ _sum: { quantityUnits: null } })),
+      },
+      pharmacyQuarantineHoldEntry: {
+        groupBy: vi.fn(async () => [{ authority: 'SAFETY', _sum: { quantityUnits: 5 } }]),
+        create: vi.fn(async () => ({})),
+      },
       pharmacyStockMovement: { create: movementCreate(trace) },
     };
     await quarantinePart(db as never, scope, {
@@ -274,8 +292,25 @@ describe('count approval and quarantine release take stock locks in the global o
       pharmacyStockBalance: {
         findFirst: vi.fn(async () => ({ onHandUnits: 5, sealedPacks: 0, looseUnits: 5 })),
       },
-      pharmacyRecallQuarantineAction: { findMany: vi.fn(async () => []) },
-      pharmacyStockMovement: { create: movementCreate(trace) },
+      pharmacyWarehouseQualityIncident: {
+        findMany: vi.fn(async () => {
+          trace.events.push({ kind: 'read', values: [], text: 'warehouse holds' });
+          return [];
+        }),
+      },
+      pharmacyRecallQuarantineAction: {
+        findMany: vi.fn(async () => {
+          trace.events.push({ kind: 'read', values: [], text: 'recall holds' });
+          return [];
+        }),
+        aggregate: vi.fn(async () => ({ _sum: { quantityUnits: null } })),
+      },
+      // DEV-1052: five units held under safety authority, released by safety.
+      pharmacyQuarantineHoldEntry: {
+        groupBy: vi.fn(async () => [{ authority: 'SAFETY', _sum: { quantityUnits: 5 } }]),
+        create: vi.fn(async () => ({})),
+      },
+      pharmacyStockMovement: { findMany: vi.fn(async () => []), create: movementCreate(trace) },
     };
     await releaseQuarantinedPart(db as never, scope, {
       inventoryLotId: 'lot-a',
@@ -283,8 +318,15 @@ describe('count approval and quarantine release take stock locks in the global o
       units: 1,
       reason: 'Inspected',
       idempotencyKeyPrefix: 'release',
+      rights: { safety: true, inventory: false },
     });
+    // Both hold checks share the ordered locks acquired before the replay check.
     expect(trace.balanceKeys()).toEqual(['lot-a/shelf/AVAILABLE', 'lot-a/shelf/QUARANTINE']);
+    for (const text of ['warehouse holds', 'recall holds']) {
+      const readAt = trace.events.findIndex((event) => event.text === text);
+      expect(readAt).toBeGreaterThan(trace.lastLock());
+      expect(readAt).toBeLessThan(trace.firstWrite());
+    }
     expectLockedBeforeWrites(trace);
   });
 });
@@ -381,6 +423,7 @@ describe('supplier claims and returns take stock locks in the global order', () 
     });
     return {
       $queryRaw: trace.$queryRaw,
+      pharmacyWarehouseQualityIncident: { findMany: vi.fn(async () => []) },
       pharmacyPurchaseReturn: {
         findFirst: vi.fn(async () => ({
           id: 'return',
@@ -389,7 +432,15 @@ describe('supplier claims and returns take stock locks in the global order', () 
         })),
         update: vi.fn(async () => ({ id: 'return' })),
       },
-      pharmacyInventoryLot: { findFirst: vi.fn(async () => ({ unitsPerPack: 1 })) },
+      pharmacyInventoryLot: {
+        findFirst: vi.fn(async () => ({ unitsPerPack: 1 })),
+        findMany: vi.fn(async () =>
+          ['lot-b', 'lot-a'].map(() => ({
+            supplierName: 'Supplier',
+            receiptLines: [{ goodsReceipt: { supplierId: 'supplier' } }],
+          }))
+        ),
+      },
       pharmacyStockBalance: {
         findFirst: vi.fn(async () => ({ onHandUnits: 5, sealedPacks: 0, looseUnits: 5 })),
       },
@@ -406,7 +457,11 @@ describe('supplier claims and returns take stock locks in the global order', () 
   }
 
   it('locks every returned lot up front; the per-line claim checks only re-enter it', async () => {
-    const trace = recorder(() => [{ onHandUnits: 5, unitsPerPack: 1 }]);
+    const trace = recorder((sql) =>
+      sql.includes('JOIN pharmacy_suppliers')
+        ? [{ id: 'supplier', name: 'Supplier' }]
+        : [{ onHandUnits: 5, unitsPerPack: 1 }]
+    );
     await submitPurchaseReturn(purchaseReturnDb(trace, 'DRAFT') as never, scope, {
       purchaseReturnId: 'return',
       at: new Date(),
@@ -483,7 +538,9 @@ describe('recall quarantine reversal takes stock locks in the global order', () 
       pharmacyRecallNotice: {
         findFirstOrThrow: vi.fn(async () => ({ id: 'recall', batchId: 'batch', medicineId: null })),
         update: vi.fn(async () => ({})),
+        count: vi.fn(async () => 0),
       },
+      pharmacyDrapIngest: { findMany: vi.fn(async () => []) },
       pharmacyStockMovement: {
         findMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
           Object.values(movements)
@@ -506,7 +563,7 @@ describe('recall quarantine reversal takes stock locks in the global order', () 
       'lot-b/shelf/AVAILABLE',
       'lot-b/shelf/QUARANTINE',
     ]);
-    // The batch release re-enters the batch lock it already holds; no new class follows a write.
+    // The explicit reversal still takes every stock lock before its first write.
     const firstWrite = trace.firstWrite();
     const newLocksAfterWrites = trace.events
       .slice(firstWrite)

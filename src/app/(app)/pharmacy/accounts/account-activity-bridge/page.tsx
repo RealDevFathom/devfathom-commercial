@@ -1,3 +1,5 @@
+import { canOpenPharmacyFinance } from '@/lib/pharmacy/finance-access';
+import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { SHOP_SCREEN_COPY as screenCopy } from '@/lib/pharmacy/plain-language';
 import { ReportDetails } from '@/components/pharmacy/report-details';
@@ -12,6 +14,7 @@ import {
   accountActivityBridgeCsv,
   assertAccountActivityScope,
 } from '@/lib/pharmacy/accounts/account-activity-bridge';
+import { financeAccountLabel } from '@/lib/finance/account-labels';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import { pharmacyFinanceRouter } from '@/server/routers/pharmacy-finance';
 import { createTRPCContext } from '@/server/trpc';
@@ -50,7 +53,7 @@ export default async function AccountActivityBridgePage({
         support: actor.support,
       })
     : null;
-  if (!ctx?.session?.user || ctx.session.user.role !== 'ADMIN')
+  if (!ctx?.session?.user || !(await canOpenPharmacyFinance(ctx)))
     return (
       <State title={screenCopy.accountActivity.permissionRequired}>
         {screenCopy.accountActivity.organizationAdministratorAccessIsRequired}
@@ -70,11 +73,17 @@ export default async function AccountActivityBridgePage({
     );
 
   const organizationId = ctx.entitlements.organizationId;
-  const branches = await ctx.db.pharmacyBranch.findMany({
-    where: { organizationId, active: true },
-    orderBy: { name: 'asc' },
-    select: { id: true, name: true },
+  const reaches = await reachedBranchFilter(ctx.db, {
+    organizationId,
+    actorId: ctx.session!.user.id,
   });
+  const branches = (
+    await ctx.db.pharmacyBranch.findMany({
+      where: { organizationId, active: true },
+      orderBy: { name: 'asc' },
+      select: { id: true, name: true },
+    })
+  ).filter((branch) => reaches(branch.id));
   const branch =
     query.branch === undefined
       ? branches[0]
@@ -179,11 +188,11 @@ export default async function AccountActivityBridgePage({
           </label>
           <label className="grid gap-2 text-sm">
             {screenCopy.dateWindow.from} ({zone})
-            <Input name="from" type="date" defaultValue={from} required />
+            <Input name="from" type="date" defaultValue={from} className="min-h-11" required />
           </label>
           <label className="grid gap-2 text-sm">
             {screenCopy.dateWindow.toExclusive} ({zone})
-            <Input name="to" type="date" defaultValue={to} required />
+            <Input name="to" type="date" defaultValue={to} className="min-h-11" required />
           </label>
           <label className="grid gap-2 text-sm">
             {screenCopy.accountActivity.accountCurrency}
@@ -199,12 +208,12 @@ export default async function AccountActivityBridgePage({
               )}
               {choices.map((choice) => (
                 <option key={choice.value} value={choice.value}>
-                  {choice.accountCode} / {choice.currency}
+                  {financeAccountLabel(choice.accountCode)} / {choice.currency}
                 </option>
               ))}
             </StudioSelect>
           </label>
-          <Button type="submit" size="lg">
+          <Button type="submit" size="touch">
             {screenCopy.accountActivity.readBridge}
           </Button>
         </form>
@@ -221,7 +230,12 @@ export default async function AccountActivityBridgePage({
                 {screenCopy.accountActivity.postedCoverageIsUnknownThisEvidenceIsNot}
               </p>
             </ReportDetails>
-            <div className="mt-4 overflow-x-auto">
+            <div
+              role="region"
+              aria-label="Account totals"
+              tabIndex={0}
+              className="mt-4 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            >
               <table className="w-full text-sm tabular-nums">
                 <thead className="font-mono text-xs uppercase">
                   <tr>
@@ -237,7 +251,7 @@ export default async function AccountActivityBridgePage({
                 <tbody>
                   <tr className="border-t border-border-subtle">
                     <td className="p-3">
-                      {bridge.accountCode} / {bridge.currency}
+                      {financeAccountLabel(bridge.accountCode)} / {bridge.currency}
                     </td>
                     {[
                       bridge.openingMinor,

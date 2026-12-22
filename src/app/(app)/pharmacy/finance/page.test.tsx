@@ -2,6 +2,13 @@ import { TRPCError } from '@trpc/server';
 import { Children, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+// OW4: these pages offer the branches the person reaches. The reach rule has its own tests; here
+// the person reaches every branch the page lists.
+const reachMock = vi.hoisted(() => ({ reaches: (_id: string): boolean => true }));
+vi.mock('@/lib/pharmacy/finance-branch-reach', async (original) => ({
+  ...(await original<typeof import('@/lib/pharmacy/finance-branch-reach')>()),
+  reachedBranchFilter: async () => (id: string) => reachMock.reaches(id),
+}));
 import PharmacyFinancePage from './page';
 import { MarginComparisonSection } from './margin-comparison';
 import { LedgerReportsSection } from './ledger-reports';
@@ -36,6 +43,7 @@ const mocks = vi.hoisted(() => ({
   post: vi.fn(),
   importBankLine: vi.fn(),
   reconcile: vi.fn(),
+  publishTaxProfile: vi.fn(),
 }));
 vi.mock('@/lib/tenancy/tenant-actor', () => ({
   resolveTenantActor: vi.fn().mockResolvedValue({ session: { user: { role: 'ADMIN' } } }),
@@ -87,6 +95,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-09-12T12:00:00Z'));
   vi.clearAllMocks();
+  reachMock.reaches = () => true;
   mocks.branches.mockResolvedValue([
     { id: 'branch_1', name: 'Main' },
     { id: 'branch_2', name: 'Second authorized branch' },
@@ -321,15 +330,118 @@ describe('DEV-103 native AP payments in recent transactions', () => {
   });
 });
 
+it('keeps one set of payment actions when an exact draft lookup also matches a recent row', async () => {
+  const pendingDraft = {
+    id: 'txn_pending',
+    reference: 'PAY-RECENT',
+    kind: 'SUPPLIER_PAYMENT',
+    amountMinor: 1000,
+    currency: 'PKR',
+    status: 'PENDING',
+    supplierDraftFunding: 'BANK',
+  };
+  mocks.workspace.mockResolvedValue({
+    ...(await mocks.workspace()),
+    pendingDraft,
+    transactions: [pendingDraft],
+  });
+  const html = renderToStaticMarkup(
+    await PharmacyFinancePage({
+      searchParams: Promise.resolve({ branch: 'branch_1', draftReference: 'PAY-RECENT' }),
+    })
+  );
+  expect(mocks.workspace).toHaveBeenLastCalledWith({
+    branchId: 'branch_1',
+    draftReference: 'PAY-RECENT',
+  });
+  expect(html).toContain('This draft is in Recent transactions below.');
+  expect(html.match(/>Post payment<\/button>/g)).toHaveLength(1);
+  expect(html.match(/>Cancel draft<\/button>/g)).toHaveLength(1);
+});
+
+describe('QA pack 02: finance page layout and labels', () => {
+  const render = async (query: Record<string, string> = {}) =>
+    renderToStaticMarkup(await PharmacyFinancePage({ searchParams: Promise.resolve(query) }));
+
+  it('puts Working branch straight under the header, with a jump-link row to the sections', async () => {
+    const html = await render();
+    const header = html.indexOf('Pharmacy operations');
+    const branch = html.indexOf('Working branch');
+    const jumps = html.indexOf('aria-label="Jump to a section"');
+    expect(header).toBeGreaterThan(-1);
+    expect(branch).toBeGreaterThan(header);
+    expect(jumps).toBeGreaterThan(branch);
+    for (const id of [
+      'finance-statements',
+      'finance-reports',
+      'finance-margin',
+      'finance-settings',
+    ])
+      expect(html).toContain(`href="#${id}"`);
+    for (const id of [
+      'finance-statements',
+      'finance-reports',
+      'finance-margin',
+      'finance-settings',
+    ])
+      expect(html).toContain(`id="${id}"`);
+  });
+
+  it('draws the Balance sheet header action as a secondary button', async () => {
+    const tree = await PharmacyFinancePage({ searchParams: Promise.resolve({}) });
+    const html = renderToStaticMarkup(sectionProps(tree, PageHeader).actions as ReactElement);
+    expect(html).toContain('bg-secondary');
+    expect(html).not.toMatch(/(^|\s)border-border(\s|")/);
+  });
+
+  it('shows the tender label, not the provider code, for an unsettled payment', async () => {
+    mocks.workspace.mockResolvedValue({
+      mayManageAccounts: true,
+      settlementCandidates: [
+        {
+          id: 't1',
+          type: 'RAAST',
+          provider: 'MANUAL_MERCHANT',
+          amountMinor: 1000,
+          sale: { receiptNumber: 7 },
+          payerName: null,
+          providerRef: null,
+          referenceSkipped: false,
+        },
+      ],
+      settlementBatches: [],
+      transactions: [],
+      bankLines: [],
+      taxProfiles: [],
+      periods: [],
+    });
+    const html = await render();
+    expect(html).not.toContain('MANUAL_MERCHANT');
+  });
+
+  it('asks for the tax rate as a percentage and gives touch-size buttons', async () => {
+    const html = await render();
+    expect(html).toContain('Tax rate (%)');
+    expect(html).not.toContain('Rate (0');
+    expect(html).toContain('placeholder="18"');
+    const buttons = html.match(/<button[^>]*>/g) ?? [];
+    // Every action button on the screen is touch size, not just the ones that always render.
+    expect(buttons.length).toBeGreaterThanOrEqual(4);
+    const small = buttons.filter((button) => !/class="[^"]*(^|[\s"])h-11/.test(button));
+    expect(small).toEqual([]);
+  });
+});
+
 describe('DEV-942 typed finance amounts', () => {
   async function performAction() {
     const tree = await PharmacyFinancePage({ searchParams: Promise.resolve({}) });
-    let perform: ((data: FormData) => Promise<void>) | undefined;
+    type Perform = (data: FormData, inline?: true) => Promise<void | { message: string }>;
+    let perform: Perform | undefined;
     function visit(node: ReactNode) {
       Children.forEach(node, (child) => {
         if (!isValidElement<{ children?: ReactNode; action?: unknown }>(child)) return;
         if (child.type === 'form' && typeof child.props.action === 'function')
-          perform = child.props.action as (data: FormData) => Promise<void>;
+          perform = child.props.action as Perform;
         else visit(child.props.children);
       });
     }
@@ -337,6 +449,35 @@ describe('DEV-942 typed finance amounts', () => {
     if (!perform) throw new Error('Expected the finance posting action');
     return perform;
   }
+
+  it('returns the invalid rate refusal in place instead of navigating away from the tax draft', async () => {
+    const perform = await performAction();
+    const data = new FormData();
+    data.set('branchId', 'branch_1');
+    data.set('action', 'tax');
+    data.set('rate', '101');
+
+    await expect(perform(data, true)).resolves.toEqual({
+      message: 'The tax rate must be between 0 and 100 percent.',
+    });
+    expect(mocks.publishTaxProfile).not.toHaveBeenCalled();
+  });
+
+  it('returns a safe refusal in place when the expense cannot post', async () => {
+    const perform = await performAction();
+    const data = new FormData();
+    data.set('branchId', 'branch_1');
+    data.set('action', 'post');
+    data.set('transactionKind', 'EXPENSE');
+    data.set('amount', '42');
+    data.set('occurredAt', '2026-09-03');
+    mocks.post.mockRejectedValueOnce(new Error('Synthetic duplicate reference detail'));
+
+    await expect(perform(data, true)).resolves.toEqual({
+      message: 'The finance action could not be completed. Review the fields and try again.',
+    });
+    expect(mocks.post).toHaveBeenCalledTimes(1);
+  });
 
   async function notice(fields: Record<string, string>) {
     const perform = await performAction();
@@ -388,6 +529,58 @@ describe('DEV-942 typed finance amounts', () => {
     });
     expect(mocks.post).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['18', '0.18'],
+    ['7.5', '0.075'],
+    ['0.0001', '0.000001'],
+    ['0.0125', '0.000125'],
+    ['0.5', '0.005'],
+    ['100', '1'],
+    ['0', '0'],
+    ['  12 ', '0.12'],
+  ])('saves a typed tax rate of %s%% as the fraction %s', async (typed, saved) => {
+    await notice({
+      branchId: 'branch_1',
+      action: 'tax',
+      priceMode: 'INCLUSIVE',
+      rate: typed,
+      profileName: 'Standard',
+      effectiveFrom: '2026-09-12',
+      approvalReference: 'APP-1',
+      medicineHs: '3004',
+      frontShopHs: '3304',
+    });
+    const [{ rules }] = mocks.publishTaxProfile.mock.calls[0];
+    expect(rules.map((rule: { rate: string }) => rule.rate)).toEqual([saved, saved]);
+  });
+
+  it.each([
+    ['0.00001', 'The tax rate can have at most 4 decimal places, for example 7.5 or 0.0001.'],
+    ['100.5', 'The tax rate must be between 0 and 100 percent.'],
+    ['101', 'The tax rate must be between 0 and 100 percent.'],
+    ['-5', 'Enter the tax rate as a percentage, for example 18 or 7.5.'],
+    ['1e-5', 'Enter the tax rate as a percentage, for example 18 or 7.5.'],
+    ['', 'Enter the tax rate as a percentage, for example 18 or 7.5.'],
+  ])(
+    'refuses a typed tax rate of "%s" in plain words and publishes nothing',
+    async (typed, message) => {
+      await expect(
+        notice({
+          branchId: 'branch_1',
+          action: 'tax',
+          priceMode: 'INCLUSIVE',
+          rate: typed,
+          profileName: 'Standard',
+          effectiveFrom: '2026-09-12',
+          approvalReference: 'APP-1',
+          medicineHs: '3004',
+          frontShopHs: '3304',
+        })
+      ).resolves.toEqual({ notice: message, kind: 'error' });
+      expect(mocks.publishTaxProfile).not.toHaveBeenCalled();
+    }
+  );
 
   it('posts a typed amount as exact paisa', async () => {
     await notice({
@@ -539,4 +732,38 @@ it('explains view-only finance and disables posting', async () => {
   visit(tree);
   expect(postingButton).toBeDefined();
   expect(postingButton!.props).toMatchObject({ disabled: true });
+});
+
+describe('OW4b: a person who reaches no branch', () => {
+  const emptyState = async () =>
+    renderToStaticMarkup(await PharmacyFinancePage({ searchParams: Promise.resolve({}) }));
+
+  it('is told to ask the owner for a branch when the organisation has active branches', async () => {
+    reachMock.reaches = () => false;
+    const html = await emptyState();
+    expect(html).toContain('No branch assigned to you');
+    expect(html).toContain('You are not assigned to any branch yet.');
+    expect(html).toContain('Branches');
+    expect(html).not.toContain('Create an active branch first');
+  });
+
+  it('keeps the create-a-branch message for an organisation with no active branch', async () => {
+    mocks.branches.mockResolvedValue([]);
+    const html = await emptyState();
+    expect(html).toContain('Create an active branch first');
+    expect(html).not.toContain('not assigned to any branch');
+  });
+});
+
+it('DEV-1044 opens Finance valuation at the exact instant sent from Inventory', async () => {
+  const instant = '2026-09-12T07:08:09.123Z';
+  const page = await PharmacyFinancePage({
+    searchParams: Promise.resolve({ branch: 'branch_2', ledgerInstant: instant }),
+  });
+  const view = await LedgerReportsSection(sectionProps(page, LedgerReportsSection));
+  expect(renderToStaticMarkup(view)).toContain('id="stock-valuation"');
+  expect(mocks.perpetualValuation).toHaveBeenCalledExactlyOnceWith({
+    branchId: 'branch_2',
+    at: instant,
+  });
 });

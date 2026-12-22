@@ -27,7 +27,7 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Skeleton } from '@/components/ui/skeleton';
-import { TimePicker } from '@/components/ui/time-picker';
+import { MeetingTimeFields, useMeetingTimes } from '@/components/meetings/meeting-time-fields';
 import { Stat } from '@/components/ui/stat';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
@@ -52,9 +52,7 @@ function NextMeetingBanner() {
   const [isLive, setIsLive] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [title, setTitle] = useState('');
-  const [date, setDate] = useState('');
-  const [startTime, setStartTime] = useState('');
-  const [endTime, setEndTime] = useState('');
+  const times = useMeetingTimes();
   const [location, setLocation] = useState('');
   const [recurrence, setRecurrence] = useState<'daily' | 'weekly' | 'biweekly' | 'monthly' | ''>(
     ''
@@ -66,9 +64,7 @@ function NextMeetingBanner() {
       utils.meetings.getUpcoming.invalidate();
       setShowCreate(false);
       setTitle('');
-      setDate('');
-      setStartTime('');
-      setEndTime('');
+      times.reset();
       setLocation('');
       setRecurrence('');
       setAttendeeIds([]);
@@ -76,12 +72,11 @@ function NextMeetingBanner() {
   });
 
   const handleCreate = () => {
-    if (!title.trim() || !date || !startTime || !endTime) return;
+    if (!title.trim() || !times.range) return;
     createMeeting.mutate({
       title: title.trim(),
       description: undefined,
-      startTime: new Date(`${date}T${startTime}`),
-      endTime: new Date(`${date}T${endTime}`),
+      ...times.range,
       location: location || undefined,
       recurrence: recurrence || null,
       attendeeIds,
@@ -157,8 +152,8 @@ function NextMeetingBanner() {
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="col-span-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
             <label className="block text-xs font-medium text-foreground mb-1">Title *</label>
             <input
               autoFocus
@@ -166,15 +161,6 @@ function NextMeetingBanner() {
               onChange={(e) => setTitle(e.target.value)}
               placeholder="e.g. Sprint Planning"
               className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Date *</label>
-            <input
-              type="date"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
             />
           </div>
           <div>
@@ -186,25 +172,8 @@ function NextMeetingBanner() {
               className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
             />
           </div>
-          <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Start *</label>
-            <TimePicker
-              value={startTime}
-              onChange={setStartTime}
-              aria-label="Start time"
-              className="rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-foreground mb-1">End *</label>
-            <TimePicker
-              value={endTime}
-              onChange={setEndTime}
-              aria-label="End time"
-              className="rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-            />
-          </div>
         </div>
+        <MeetingTimeFields {...times.fields} />
         {/* Recurrence */}
         <div>
           <label className="block text-xs font-medium text-foreground mb-1.5">Repeat</label>
@@ -267,7 +236,7 @@ function NextMeetingBanner() {
           </button>
           <button
             onClick={handleCreate}
-            disabled={!title.trim() || !date || !startTime || !endTime || createMeeting.isPending}
+            disabled={!title.trim() || !times.range || createMeeting.isPending}
             className="flex items-center gap-1.5 rounded-full bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary-hover disabled:opacity-40"
           >
             {createMeeting.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}{' '}

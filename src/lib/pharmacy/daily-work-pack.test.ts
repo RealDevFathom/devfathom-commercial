@@ -103,6 +103,17 @@ beforeEach(() => {
 });
 
 describe('daily Pharmacy work pack source composition', () => {
+  it('excludes cash and refund signals before counting or preparing Finance evidence', async () => {
+    mocks.anomalies.mockResolvedValue(
+      ['CASH_VARIANCE', 'GHOST_RETURN', 'TENDER_MISMATCH'].map((kind) => ({ ...anomaly(), kind }))
+    );
+    const pack = await readPharmacyDailyWorkPack(db, { ...input, cashRefundTotalsOnly: true }, at);
+    expect(pack.sources.find((s) => s.kind === 'anomalies')).toMatchObject({
+      status: 'available',
+      returnedRows: 0,
+    });
+    expect(allEvidence(pack).some((item) => item.reference.kind === 'anomaly')).toBe(false);
+  });
   it('exposes a typed read-only contract and never treats empty sources as all clear', async () => {
     const pack = await readPharmacyDailyWorkPack(db, input, at);
     expectTypeOf(pack).toEqualTypeOf<PharmacyDailyWorkPack>();
@@ -124,7 +135,7 @@ describe('daily Pharmacy work pack source composition', () => {
       expect(link.pathname).toBe(
         group.key === 'supplier-credit-review'
           ? '/pharmacy/purchasing/returns'
-          : '/pharmacy/reports'
+          : '/pharmacy/reports/operations'
       );
     }
     expect(
@@ -254,6 +265,9 @@ describe('daily Pharmacy work pack source composition', () => {
     const pack = await readPharmacyDailyWorkPack(db, input, at);
     const tasks = pack.groups.find((group) => group.key === 'inventory-review')!.tasks;
     expect(tasks).toHaveLength(1);
+    expect(tasks[0].nextActions[0].href).toBe(
+      '/pharmacy/reports/operations?branch=branch_1&from=2026-09-01&to=2026-09-10'
+    );
     expect(tasks[0].evidence).toHaveLength(3);
     expect(
       tasks[0].evidence.find((item) => item.reference.kind === 'lot')!.missingInputs

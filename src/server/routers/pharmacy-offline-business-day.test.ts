@@ -99,15 +99,16 @@ function envelope(
   };
 }
 
-
 /**
  * DEV-957 phase 2 (hardening 4): the counter seals each sale when it is taken; the route
  * checks that seal. This counter's first sale names no sale before it.
  */
 function command(originalSaleAt: string) {
-  return router.counterReplaySchema.parse(offlineSaleChain(SCOPE, DEVICE, 'pcd_secret').seal(unsealedCommand(originalSaleAt), {
-    previousHash: null,
-  }));
+  return router.counterReplaySchema.parse(
+    offlineSaleChain(SCOPE, DEVICE, 'pcd_secret').seal(unsealedCommand(originalSaleAt), {
+      previousHash: null,
+    })
+  );
 }
 
 function unsealedCommand(originalSaleAt: string) {
@@ -156,6 +157,8 @@ function db(timezone: string | null, businessDayEndsAtHistory = 0) {
     pharmacyBranch: { findFirst: vi.fn(async () => ({ businessDayEndsAtHistory })) },
     pharmacyInventoryLot: {
       findMany: vi.fn(async () => [{ id: 'lot_1', batch: { state: 'ACTIVE' } }]),
+      // T3e review 3: the replay's lot-size check reads the named lot; none is stored here.
+      findFirst: vi.fn(async () => null),
     },
     pharmacyOfflineCommand: { findFirst: vi.fn(async () => null) },
     pharmacySale: {
@@ -201,7 +204,7 @@ beforeEach(() => {
     command: { id: 'cmd_1', status: 'PENDING', serverRef: null, receiptNumber: 900 },
   });
   mocks.createSale.mockResolvedValue({ id: 'sale_1' });
-  mocks.addSaleLine.mockResolvedValue({ line: { id: 'line_1' } });
+  mocks.addSaleLine.mockResolvedValue({ line: { id: 'line_1', grossMinor: 100 } });
   mocks.openDeviceLotQuota.mockResolvedValue({ quotaUnits: 100, consumedUnits: 0 });
   mocks.consumeDeviceLotQuota.mockResolvedValue(undefined);
   mocks.applyPharmacyTender.mockResolvedValue({ settled: true, receiptNumber: 900 });
