@@ -1,3 +1,4 @@
+import { render } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -99,4 +100,17 @@ it('keeps a recognized tenant on its sign-in flow', async () => {
   vi.mocked(withTenantDb).mockResolvedValueOnce({ connections: [], enforced: false });
   expect(await LoginPage({ searchParams: Promise.resolve({}) })).toBeTruthy();
   expect(mocks.notFound).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['default', '/demo'],
+  ['agency', '/demo/agency'],
+  ['restaurant', '/demo/restaurant'],
+  ['pharmacy', '/demo/pharmacy'],
+  ['hospitality', '/demo/hotel'],
+])('links %s sign-in to an anonymous demo', async (vertical, href) => {
+  mocks.actor.mockResolvedValue(null);
+  const page = await LoginPage({ searchParams: Promise.resolve({ vertical }) });
+  const { getByRole } = render(page);
+  expect(getByRole('link', { name: /Try the demo/ })).toHaveAttribute('href', href);
 });

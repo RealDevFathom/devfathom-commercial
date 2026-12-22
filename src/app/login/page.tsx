@@ -147,12 +147,20 @@ export default async function LoginPage(props: LoginPageProps) {
       )}
       <div className="mt-8 border-t border-border-subtle pt-6 text-sm">
         <p className="text-text-muted">{copy.opening}</p>
-        <a
-          className="studio-auth-link mt-2 inline-block"
-          href={`/login/register${vertical === 'default' ? '' : `?vertical=${vertical}`}`}
-        >
-          {copy.setup} →
-        </a>
+        <div className="mt-2 flex flex-wrap items-center gap-x-6 gap-y-3">
+          <a
+            className="studio-auth-link"
+            href={`/login/register${vertical === 'default' ? '' : `?vertical=${vertical}`}`}
+          >
+            {copy.setup} →
+          </a>
+          <a
+            className="studio-auth-link"
+            href={vertical === 'default' ? '/demo' : `/demo/${vertical}`}
+          >
+            Try the demo →
+          </a>
+        </div>
       </div>
       <p className="mt-6 text-xs leading-6 text-muted-foreground">
         {vertical === 'pharmacy'

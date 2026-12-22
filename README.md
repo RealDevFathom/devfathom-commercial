@@ -22,6 +22,23 @@ and verticals it is licensed for. Around the vertical apps sits a general
 workspace (projects, clients, finance, notes, meetings, chat, HR) and a
 platform control desk used by DevFathom operators to onboard and run tenants.
 
+## Interactive demos
+
+Open `/demo` on the app host or choose **Try the demo** on the sign-in screen.
+Each walkthrough runs with fictional data in the browser. Visitors can turn on
+tour tips, revisit a step or restart. Reloading clears the sample work.
+
+| Workspace   | Public path        | What visitors can try                                       |
+| ----------- | ------------------ | ----------------------------------------------------------- |
+| Agency      | `/demo/agency`     | Assign a designer, review subtasks and draft an invoice.    |
+| Restaurant  | `/demo/restaurant` | Take an order, prepare individual dishes and settle a bill. |
+| Pharmacy    | `/demo/pharmacy`   | Check batch selection, take cash and trace stock changes.   |
+| Hospitality | `/demo/hotel`      | Release a room block, record cleaning and inspect the room. |
+
+These routes need no account, access code or database seed. The separate
+[restaurant sales demo](./docs/demo-restaurants.md) at `/demo/restaurants`
+still uses an access code and shared presentation seats.
+
 ## Verticals
 
 ### 💊 Pharmacy — `src/app/(app)/pharmacy`
