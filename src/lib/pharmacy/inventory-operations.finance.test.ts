@@ -18,7 +18,12 @@ vi.mock('./finance-postings', () => finance);
 
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
-import { approveCount, dispatchTransfer, receiveTransferLine } from './inventory-operations';
+import {
+  approveCount,
+  dispatchTransfer,
+  receiveTransferLine,
+  receiveTransferWithVariance,
+} from './inventory-operations';
 
 const scope = { organizationId: 'org_a', branchId: 'branch_a', actorId: 'user_a' };
 const APPROVED_AT = new Date('2026-11-01T10:00:00.000Z');
@@ -169,6 +174,83 @@ describe('inter-branch transfers journal dispatch and receipt', () => {
     ]);
   });
 
+  it.each([
+    [{ receivedUnits: 0 }, 'INVALID_UNITS'],
+    [{ receivedUnits: 1, damagedUnits: 1 }, 'INVALID_STATE'],
+    [{ receivedUnits: 1, productScan: 'code' }, 'INVALID_STATE'],
+  ] as const)(
+    'refuses an ordinary receipt with warehouse-only input %o before posting',
+    async (details, reason) => {
+      const db = {
+        pharmacyWarehouseReservation: { findFirst: vi.fn().mockResolvedValue(null) },
+        pharmacyBranch: { findFirst: vi.fn().mockResolvedValue({ warehouseEnabled: false }) },
+      };
+      await expect(
+        receiveTransferLine(db as unknown as ScopedDb, scope, {
+          transferId: 'transfer_1',
+          lineId: transferLine.id,
+          idempotencyKeyPrefix: 'receive',
+          ...details,
+        })
+      ).rejects.toMatchObject({ reason });
+      expect(finance.postInterbranchTransferReceiptEntry).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    [0, false, 'INVALID_STATE'],
+    [1, true, 'INVALID_STATE'],
+    [0, true, 'COAUTH_REQUIRED'],
+  ] as const)(
+    'allows only witnessed, previously reported shortages on dispatched warehouse lines (%i arriving, evidence %s)',
+    async (receivedUnits, reported, reason) => {
+      const transferId = 'transfer_1';
+      const db = {
+        $queryRaw: vi.fn().mockResolvedValue([{ id: transferId }]),
+        pharmacyInterbranchTransfer: {
+          findFirst: vi.fn().mockResolvedValue({
+            id: transferId,
+            status: 'EXCEPTION',
+            fromBranchId: 'branch_src',
+            toBranchId: scope.branchId,
+            lines: [transferLine, { ...transferLine, id: 'cancelled' }],
+          }),
+        },
+        pharmacyBranch: { findFirst: vi.fn().mockResolvedValue({ warehouseEnabled: false }) },
+        pharmacyWarehouseReservation: {
+          findFirst: vi.fn().mockResolvedValue({ id: 'reservation' }),
+          findMany: vi.fn().mockResolvedValue([
+            { state: 'DISPATCHED', transferLineId: transferLine.id },
+            { state: 'CANCELLED', transferLineId: 'cancelled' },
+          ]),
+        },
+        pharmacyWarehouseTransportEvidence: {
+          findMany: vi
+            .fn()
+            .mockResolvedValue(reported ? [{ transferLineId: transferLine.id }] : []),
+        },
+      };
+      await expect(
+        receiveTransferWithVariance(db as unknown as ScopedDb, scope, {
+          transferId,
+          lines: [{ lineId: transferLine.id, receivedUnits }],
+          idempotencyKeyPrefix: 'close',
+        })
+      ).rejects.toMatchObject({ reason });
+      expect(db.pharmacyWarehouseTransportEvidence.findMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: scope.organizationId,
+          branchId: scope.branchId,
+          transferId,
+          phase: 'RECEIPT',
+          shortageUnits: { gt: 0 },
+        },
+        select: { transferLineId: true },
+      });
+      expect(finance.postInterbranchTransferReceiptEntry).not.toHaveBeenCalled();
+    }
+  );
+
   it('brings what arrived out of transit at the destination', async () => {
     const destination = { ...scope, branchId: 'branch_dest' };
     const db = {
@@ -177,6 +259,8 @@ describe('inter-branch transfers journal dispatch and receipt', () => {
         .mockResolvedValue([
           { id: 'transfer_1', unitsPerPack: 10, onHandUnits: 20, sealedPacks: 1, looseUnits: 10 },
         ]),
+      pharmacyWarehouseReservation: { findFirst: vi.fn().mockResolvedValue(null) },
+      pharmacyBranch: { findFirst: vi.fn().mockResolvedValue({ warehouseEnabled: false }) },
       pharmacyInterbranchTransfer: {
         findFirst: vi.fn().mockResolvedValue({
           id: 'transfer_1',

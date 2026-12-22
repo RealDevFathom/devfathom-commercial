@@ -1,0 +1,4 @@
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+ALTER TYPE "PharmacyTransferStatus" ADD VALUE IF NOT EXISTS 'SUPERSEDED';
+COMMIT;

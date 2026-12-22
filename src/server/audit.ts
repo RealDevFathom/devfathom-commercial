@@ -495,6 +495,7 @@ function auditJson(
 // ---------------------------------------------------------------------------
 
 const ROUTER_CATEGORY: Record<string, string> = {
+  pharmacyWarehouse: 'PHARMACY_INVENTORY',
   projects: 'PROJECT',
   finance: 'FINANCE',
   clients: 'CLIENT',

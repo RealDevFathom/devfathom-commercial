@@ -256,6 +256,8 @@ export async function recordQuarantineRelease(
 export type QuarantineHoldView = QuarantineHoldSplit & {
   /** Units a DRAP recall reserves; released only by the recall reversal. */
   recallUnits: number;
+  /** Units left for manual release before applying the viewer's permissions. */
+  releaseLimitUnits: number;
   /** The most recent hold placed under each authority that still has units held. */
   placed: Array<{
     authority: QuarantineHoldAuthority;
@@ -265,19 +267,89 @@ export type QuarantineHoldView = QuarantineHoldSplit & {
   }>;
 };
 
-/** Read-only: every quarantined position of a branch with its owners, keyed `lot:location`. */
+function positionKey(row: HoldPosition) {
+  return `${row.inventoryLotId}:${row.stockLocationId}`;
+}
+
+/** Mirror planWarehouseHoldDebit for a QUARANTINE release across all positions in this read. */
+async function warehouseQuarantineReserves(
+  db: ScopedDb,
+  scope: { organizationId: string; branchId: string },
+  lotIds: string[]
+) {
+  const incidents = await db.pharmacyWarehouseQualityIncident.findMany({
+    where: {
+      ...scope,
+      inventoryLotId: { in: lotIds },
+      status: { in: ['OPEN', 'RETURN', 'DISPOSE'] },
+      NOT: { sourceKey: { startsWith: 'damage:' } },
+      quarantineUnits: { gt: 0 },
+    },
+    select: {
+      inventoryLotId: true,
+      stockLocationId: true,
+      status: true,
+      quarantineUnits: true,
+      disposedUnits: true,
+      supplierReturnLineId: true,
+    },
+  });
+  // A return still occupies its original position until the linked line has been sent.
+  const linked = incidents.flatMap((item) =>
+    item.status === 'RETURN' && item.supplierReturnLineId ? [item.supplierReturnLineId] : []
+  );
+  const sent = linked.length
+    ? await db.pharmacyPurchaseReturnLine.findMany({
+        where: {
+          ...scope,
+          id: { in: linked },
+          inventoryLotId: { in: lotIds },
+          purchaseReturn: { status: { in: ['DISPATCHED', 'SETTLED'] } },
+        },
+        select: { id: true, inventoryLotId: true, stockLocationId: true },
+      })
+    : [];
+  const sentPositions = new Map(sent.map((line) => [line.id, positionKey(line)]));
+  const reserved = new Map<string, number>();
+  for (const item of incidents) {
+    const at = positionKey(item);
+    if (
+      item.status === 'RETURN' &&
+      item.supplierReturnLineId &&
+      sentPositions.get(item.supplierReturnLineId) === at
+    )
+      continue;
+    const units =
+      item.status === 'DISPOSE'
+        ? Math.max(0, item.quarantineUnits - item.disposedUnits)
+        : item.quarantineUnits;
+    reserved.set(at, (reserved.get(at) ?? 0) + units);
+  }
+  return reserved;
+}
+
+/** Read-only: quarantined positions for the given lots or whole branch, keyed `lot:location`. */
 export async function listQuarantineHolds(
   db: ScopedDb,
-  scope: { organizationId: string; branchId: string }
+  scope: { organizationId: string; branchId: string; lotIds?: string[] }
 ): Promise<Map<string, QuarantineHoldView>> {
   const where = { organizationId: scope.organizationId, branchId: scope.branchId };
-  const balances = await db.pharmacyStockBalance.findMany({
-    where: { ...where, disposition: 'QUARANTINE', onHandUnits: { gt: 0 } },
-    select: { inventoryLotId: true, stockLocationId: true, onHandUnits: true },
-  });
-  if (!balances.length) return new Map();
-  const lotIds = [...new Set(balances.map((row) => row.inventoryLotId))];
-  const [recalls, sums, placements] = await Promise.all([
+  const readBalances = () =>
+    db.pharmacyStockBalance.findMany({
+      where: {
+        ...where,
+        ...(scope.lotIds ? { inventoryLotId: { in: scope.lotIds } } : {}),
+        disposition: 'QUARANTINE',
+        onHandUnits: { gt: 0 },
+      },
+      select: { inventoryLotId: true, stockLocationId: true, onHandUnits: true },
+    });
+  // A branch-wide read discovers lots from balances. The picker already knows its lots,
+  // so it can read balances last to catch a write-off or dispatch during the reserve reads.
+  const branchBalances = scope.lotIds ? undefined : await readBalances();
+  const lotIds = scope.lotIds ?? [...new Set(branchBalances?.map((row) => row.inventoryLotId))];
+  if (!lotIds.length) return new Map();
+  const [recalls, sums, placements, reserved] = await Promise.all([
     db.pharmacyRecallQuarantineAction.groupBy({
       by: ['inventoryLotId', 'stockLocationId'],
       where: { ...where, inventoryLotId: { in: lotIds }, reversedAt: null },
@@ -300,7 +372,10 @@ export async function listQuarantineHolds(
         createdAt: true,
       },
     }),
+    warehouseQuarantineReserves(db, where, lotIds),
   ]);
+  const balances = branchBalances ?? (await readBalances());
+  if (!balances.length) return new Map();
   const actorIds = [...new Set(placements.flatMap((row) => (row.actorId ? [row.actorId] : [])))];
   const actors = actorIds.length
     ? await db.user.findMany({
@@ -309,13 +384,13 @@ export async function listQuarantineHolds(
       })
     : [];
   const nameOf = new Map(actors.map((user) => [user.id, user.name]));
-  const key = (row: HoldPosition) => `${row.inventoryLotId}:${row.stockLocationId}`;
   const view = new Map<string, QuarantineHoldView>();
   for (const balance of balances) {
-    const at = key(balance);
-    const recallUnits = recalls.find((row) => key(row) === at)?._sum.quantityUnits ?? 0;
+    const at = positionKey(balance);
+    const recallUnits = recalls.find((row) => positionKey(row) === at)?._sum.quantityUnits ?? 0;
     const recorded = (authority: QuarantineHoldAuthority) =>
-      sums.find((row) => key(row) === at && row.authority === authority)?._sum.quantityUnits ?? 0;
+      sums.find((row) => positionKey(row) === at && row.authority === authority)?._sum
+        .quantityUnits ?? 0;
     const split = splitQuarantineHold({
       manualUnits: balance.onHandUnits - recallUnits,
       safetyRecorded: recorded('SAFETY'),
@@ -324,7 +399,9 @@ export async function listQuarantineHolds(
     const placed: QuarantineHoldView['placed'] = [];
     for (const authority of ['SAFETY', 'INVENTORY'] as const) {
       if (!(authority === 'SAFETY' ? split.safetyUnits : split.inventoryUnits)) continue;
-      const latest = placements.find((row) => key(row) === at && row.authority === authority);
+      const latest = placements.find(
+        (row) => positionKey(row) === at && row.authority === authority
+      );
       if (latest)
         placed.push({
           authority,
@@ -333,7 +410,12 @@ export async function listQuarantineHolds(
           at: latest.createdAt,
         });
     }
-    view.set(at, { ...split, recallUnits, placed });
+    // The reserve limits release without changing either authority's recorded share.
+    const releaseLimitUnits = Math.max(
+      0,
+      balance.onHandUnits - Math.max(0, recallUnits) - (reserved.get(at) ?? 0)
+    );
+    view.set(at, { ...split, recallUnits, releaseLimitUnits, placed });
   }
   return view;
 }

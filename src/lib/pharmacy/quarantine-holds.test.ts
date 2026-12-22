@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { PharmacyInventoryError } from './inventory';
 import {
+  listQuarantineHolds,
   planQuarantineRelease,
   QUARANTINE_SAFETY_RELEASE_REFUSED,
   splitQuarantineHold,
@@ -86,6 +89,126 @@ describe('DEV-1052 planQuarantineRelease', () => {
   it('releases nothing for someone holding neither permission', () => {
     expect(refused(1, { safety: false, inventory: false })).toBe(
       'You do not have permission to release held stock.'
+    );
+  });
+});
+
+describe('listQuarantineHolds manual release limit', () => {
+  const scope = { organizationId: 'org', branchId: 'branch' };
+  const rack = { inventoryLotId: 'lot', stockLocationId: 'rack' };
+  const bin = { ...rack, stockLocationId: 'bin' };
+  const disposal = {
+    ...rack,
+    status: 'DISPOSE',
+    quarantineUnits: 10,
+    disposedUnits: 4,
+    supplierReturnLineId: null,
+  };
+
+  function fixture() {
+    return {
+      pharmacyStockBalance: {
+        findMany: vi.fn().mockResolvedValue([
+          { ...rack, onHandUnits: 6 },
+          { ...bin, onHandUnits: 20 },
+        ]),
+      },
+      pharmacyRecallQuarantineAction: {
+        groupBy: vi.fn().mockResolvedValue([{ ...bin, _sum: { quantityUnits: 3 } }]),
+      },
+      pharmacyQuarantineHoldEntry: {
+        groupBy: vi
+          .fn()
+          .mockResolvedValue([{ ...bin, authority: 'INVENTORY', _sum: { quantityUnits: 7 } }]),
+        findMany: vi.fn().mockResolvedValue([]),
+      },
+      pharmacyWarehouseQualityIncident: { findMany: vi.fn() },
+      pharmacyPurchaseReturnLine: { findMany: vi.fn() },
+    };
+  }
+
+  it('protects the unwitnessed 6 of 10 and subtracts each incident after recall reserves', async () => {
+    const db = fixture();
+    db.pharmacyWarehouseQualityIncident.findMany.mockResolvedValue([
+      disposal,
+      { ...disposal, ...bin },
+      { ...disposal, ...bin, disposedUnits: 10 },
+      { ...bin, status: 'OPEN', quarantineUnits: 2 },
+      { ...bin, status: 'RETURN', quarantineUnits: 4, supplierReturnLineId: null },
+    ]);
+    const holds = await listQuarantineHolds(db as unknown as ScopedDb, scope);
+    expect(holds.get('lot:rack')).toMatchObject({ safetyUnits: 6, releaseLimitUnits: 0 });
+    expect(holds.get('lot:bin')).toMatchObject({
+      recallUnits: 3,
+      inventoryUnits: 7,
+      safetyUnits: 10,
+      releaseLimitUnits: 5,
+    });
+    expect(db.pharmacyWarehouseQualityIncident.findMany).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          ...scope,
+          inventoryLotId: { in: ['lot'] },
+          status: { in: ['OPEN', 'RETURN', 'DISPOSE'] },
+          NOT: { sourceKey: { startsWith: 'damage:' } },
+        }),
+      })
+    );
+    expect(db.pharmacyPurchaseReturnLine.findMany).not.toHaveBeenCalled();
+  });
+
+  it('observes a write-off committed while reading incidents for the visible lots', async () => {
+    const db = fixture();
+    let onHandUnits = 10;
+    db.pharmacyStockBalance.findMany.mockImplementation(async () => [{ ...rack, onHandUnits }]);
+    db.pharmacyWarehouseQualityIncident.findMany.mockImplementation(async () => {
+      onHandUnits -= disposal.disposedUnits;
+      return [disposal];
+    });
+    const holds = await listQuarantineHolds(db as unknown as ScopedDb, {
+      ...scope,
+      lotIds: ['lot'],
+    });
+    expect(holds.get('lot:rack')).toMatchObject({ safetyUnits: 6, releaseLimitUnits: 0 });
+    for (const read of [
+      db.pharmacyWarehouseQualityIncident.findMany,
+      db.pharmacyStockBalance.findMany,
+    ]) {
+      expect(read).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ ...scope, inventoryLotId: { in: ['lot'] } }),
+        })
+      );
+    }
+  });
+
+  it('frees only sent returns linked to the exact lot and location, in one scoped read', async () => {
+    const db = fixture();
+    const ids = ['sent', 'submitted', 'wrong-lot', 'wrong-location'];
+    db.pharmacyWarehouseQualityIncident.findMany.mockResolvedValue(
+      ids.map((supplierReturnLineId) => ({
+        ...rack,
+        status: 'RETURN',
+        quarantineUnits: 1,
+        supplierReturnLineId,
+      }))
+    );
+    db.pharmacyPurchaseReturnLine.findMany.mockResolvedValue([
+      { ...rack, id: 'sent' },
+      { ...rack, id: 'wrong-lot', inventoryLotId: 'other' },
+      { ...bin, id: 'wrong-location' },
+    ]);
+    const holds = await listQuarantineHolds(db as unknown as ScopedDb, scope);
+    expect(holds.get('lot:rack')).toMatchObject({ safetyUnits: 6, releaseLimitUnits: 3 });
+    expect(holds.get('lot:bin')?.releaseLimitUnits).toBe(17);
+    expect(db.pharmacyPurchaseReturnLine.findMany).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          ...scope,
+          id: { in: ids },
+          purchaseReturn: { status: { in: ['DISPATCHED', 'SETTLED'] } },
+        }),
+      })
     );
   });
 });

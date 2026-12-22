@@ -3075,7 +3075,10 @@ describeIfDatabase('PH-INV operations — INV-06/07/08/09', () => {
     );
     expect(blockedMs).toBeGreaterThanOrEqual(200);
     expect(claimOutcome.status).toBe('fulfilled');
-    expect(saleOutcome.status).toBe('rejected');
+    expect(saleOutcome).toMatchObject({
+      status: 'rejected',
+      reason: { reason: 'INSUFFICIENT_STOCK' },
+    });
     const claims = await inOrg(ORG_A, (db) =>
       db.pharmacySupplierClaim.count({ where: { inventoryLotId: lotId, status: 'RESERVED' } })
     );

@@ -155,6 +155,8 @@ function makeDb() {
     pharmacyRequisition: model(),
     pharmacyRequisitionLine: model(),
     pharmacyInterbranchTransfer: model(),
+    pharmacyWarehouseReservation: model(),
+    pharmacyWarehouseQualityIncident: model(),
     pharmacyPurchaseReturn: model(),
     pharmacyPurchaseReturnLine: model(),
     restaurantOperatorCredential: model(),
@@ -173,6 +175,7 @@ function makeDb() {
   return Object.assign(db, {
     $transaction: vi.fn(async (fn: (tx: typeof db) => unknown) => fn(db)),
     $queryRaw: vi.fn<(...args: unknown[]) => Promise<unknown[]>>(async () => []),
+    $executeRaw: vi.fn().mockResolvedValue(0),
   });
 }
 
@@ -3307,6 +3310,10 @@ describe('manual quarantine resolution authorization', () => {
       evidenceRef: 'photo-damaged-1',
       idempotencyKey: 'write-off-damaged-1',
     });
+    expect(db.$executeRaw).toHaveBeenCalledWith(
+      expect.arrayContaining([expect.stringContaining('pg_advisory_xact_lock_shared(')]),
+      'pharmacy-recall-authority:org_a'
+    );
     expect(db.pharmacyStockBalance.findFirst).toHaveBeenCalledWith({
       where: {
         organizationId: 'org_a',

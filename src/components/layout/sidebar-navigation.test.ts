@@ -288,6 +288,25 @@ describe('pharmacy navigation', () => {
       }
     );
 
+    it('shows Warehouse to inventory staff and keeps both stock links for safety reviewers', () => {
+      const warehouse = '/pharmacy/inventory/warehouse';
+      // Safety staff review warehouse incidents and release safety holds in Inventory.
+      const quality = hrefs('EMPLOYEE', ['pharmacy:safety']);
+      expect(quality).toContain(warehouse);
+      expect(quality).toContain('/pharmacy/inventory');
+      expect(hrefs('EMPLOYEE', ['pharmacy:inventory'])).toContain(warehouse);
+      expect(hrefs('EMPLOYEE', ['pharmacy:counter'])).not.toContain(warehouse);
+
+      const unlicensed = hrefs('EMPLOYEE', ['pharmacy:safety'], {
+        ...everyPharmacyModule,
+        enabledModules: everyPharmacyModule.enabledModules.filter(
+          (module) => module !== 'pharmacy-inventory'
+        ),
+      });
+      expect(unlicensed).not.toContain(warehouse);
+      expect(unlicensed).not.toContain('/pharmacy/inventory');
+    });
+
     it('shows Substitution to a Pharmacy Safety holder without dispensing (DEV-35)', () => {
       const visible = hrefs('EMPLOYEE', ['pharmacy:safety']);
       expect(visible).toContain('/pharmacy/substitution');

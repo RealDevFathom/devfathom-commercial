@@ -19,6 +19,10 @@ import {
   reachesBranch,
   SWITCHED_PATH_REACH,
 } from '@/lib/pharmacy/branch-admission';
+import {
+  dispatchWarehouseTransfer,
+  warehouseDispatchSource,
+} from '@/lib/pharmacy/warehouse-outbound';
 import { arrangementFor, PharmacyInventoryError } from '@/lib/pharmacy/inventory';
 import {
   INVENTORY_LOT_MAX_PAGE,
@@ -526,7 +530,7 @@ async function assertAdmittedInventoryScope(ctx: TRPCContext, scope: LedgerScope
   throw recordNotFound();
 }
 
-async function admittedScopeFor(ctx: TRPCContext, branch: string): Promise<LedgerScope> {
+export async function admittedScopeFor(ctx: TRPCContext, branch: string): Promise<LedgerScope> {
   // A branch the workspace does not have and one the caller is not admitted to are
   // refused alike, so the refusal cannot be used to probe which branch ids exist.
   const scope = await absentWhenOutOfScope(() => scopeFor(ctx, branch), RECORD_NOT_FOUND, [
@@ -711,6 +715,12 @@ export async function expiryQuarantineAllowed(ctx: TRPCContext): Promise<boolean
     if (await can(subject, action, undefined, options)) return true;
   }
   return false;
+}
+
+/** Head-office recall history includes inactive premises. Branch staff see only active assignments. */
+export async function admittedRecallBranchIds(ctx: TRPCContext): Promise<string[] | undefined> {
+  const { organizationId, actorId } = actorFor(ctx);
+  return recallBranchIds(ctx, organizationId, actorId);
 }
 
 // ── PH-A5 — expiry board actions ────────────────────────────────────────────
@@ -901,7 +911,7 @@ const expiryPosition = {
 // loss is a WRITE_OFF with INV-06 custody, posted once per line.
 
 async function transferBoard(db: ScopedDb, scope: LedgerScope) {
-  const transfers = await db.pharmacyInterbranchTransfer.findMany({
+  const documents = await db.pharmacyInterbranchTransfer.findMany({
     where: {
       organizationId: scope.organizationId,
       OR: [{ fromBranchId: scope.branchId }, { toBranchId: scope.branchId }],
@@ -928,6 +938,23 @@ async function transferBoard(db: ScopedDb, scope: LedgerScope) {
       },
     },
   });
+  const withdrawn = documents.length
+    ? await db.pharmacyWarehouseReservation.findMany({
+        where: {
+          organizationId: scope.organizationId,
+          transferId: { in: documents.map((t) => t.id) },
+          state: 'CANCELLED',
+        },
+        select: { transferLineId: true },
+      })
+    : [];
+  const withdrawnIds = new Set(withdrawn.map((row) => row.transferLineId));
+  const transfers = documents
+    .map((document) => ({
+      ...document,
+      lines: document.lines.filter((line) => !withdrawnIds.has(line.id)),
+    }))
+    .filter((document) => document.lines.length);
   const lines = transfers.flatMap((transfer) => transfer.lines);
   const locationIds = [
     ...new Set(
@@ -1488,8 +1515,17 @@ export const pharmacyInventoryRouter = router({
       try {
         // The lot and its opening RECEIPT are one fact: a committed lot with no
         // receipt is unreceived stock the ledger would then refuse to move.
-        return await ctx.db.$transaction(async (tx) =>
-          receiveLot(txDb(tx), scope, {
+        return await ctx.db.$transaction(async (tx) => {
+          const [branch] = await tx.$queryRaw<{ warehouseEnabled: boolean }[]>`
+            SELECT "warehouseEnabled" FROM pharmacy_branches
+            WHERE id=${scope.branchId} AND "organizationId"=${scope.organizationId} FOR SHARE`;
+          if (branch?.warehouseEnabled) {
+            throw new PharmacyInventoryError(
+              'INVALID_STATE',
+              'Record this warehouse delivery in Purchasing → Receiving so staff can confirm its put-away.'
+            );
+          }
+          return receiveLot(txDb(tx), scope, {
             manufacturingBatchId: input.manufacturingBatchId,
             packLevelId: input.packLevelId,
             stockLocationId: input.stockLocationId,
@@ -1503,8 +1539,8 @@ export const pharmacyInventoryRouter = router({
             quantityUnits: input.quantityUnits,
             idempotencyKey: input.idempotencyKey,
             receivedAt: input.received ? new Date() : undefined,
-          })
-        );
+          });
+        });
       } catch (error) {
         domainError(error);
       }
@@ -2047,6 +2083,14 @@ export const pharmacyInventoryRouter = router({
         const scope = await admittedScopeFor(ctx, input.branchId);
         return await ctx.db.$transaction(async (tx) => {
           const db = txDb(tx);
+          if (await warehouseDispatchSource(db, scope, input.transferId)) {
+            return dispatchWarehouseTransfer(
+              db,
+              scope,
+              input.transferId,
+              input.idempotencyKeyPrefix
+            );
+          }
           // DEV-908: stock leaves the premises now, so the drug and licence rules
           // are checked again for every transfer, whatever allocated it.
           const premises = await assertTransferRowAllowed(db, scope, input.transferId, false);
@@ -2077,7 +2121,19 @@ export const pharmacyInventoryRouter = router({
           branchId,
           transferId: z.string().min(1),
           lineId: z.string().min(1),
-          receivedUnits: z.number().int().positive(),
+          receivedUnits: z.number().int().nonnegative(),
+          damagedUnits: z.number().int().nonnegative().optional(),
+          productScan: z.string().trim().min(1).max(160).optional(),
+          lotScan: z.string().trim().min(1).max(160).optional(),
+          binScan: z.string().trim().min(1).max(160).optional(),
+          transportEvidence: z
+            .object({
+              minimumC: z.number().min(-100).max(100).nullish(),
+              maximumC: z.number().min(-100).max(100).nullish(),
+              evidenceRef: z.string().trim().min(1).max(500),
+            })
+            .strict()
+            .optional(),
           idempotencyKeyPrefix: z.string().trim().min(1).max(160),
         })
         .strict()

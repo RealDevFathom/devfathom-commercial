@@ -14,6 +14,7 @@ import { actorIsPharmacyOwner } from './procurement-access';
 import { can, subjectFromSession, ACTIVE_STATUSES } from '@/lib/abac';
 import type { AuthzDb } from '@/lib/authz';
 
+const storageTemperature = z.number().finite().min(-100).max(100).optional();
 const nullableText = (max: number) => z.string().trim().max(max).nullable().optional();
 // Neither product family nor saleability can be changed here. Publication retains
 // its registration, strength, presentation and reviewed-provenance requirements.
@@ -33,6 +34,8 @@ export const catalogueChanges = z
     highAlert: z.boolean().optional(),
     lasa: z.boolean().optional(),
     coldChain: z.boolean().optional(),
+    minimumStorageTemperatureC: storageTemperature,
+    maximumStorageTemperatureC: storageTemperature,
     retailPriceMinor: z.number().int().positive().max(2147483647).nullable().optional(),
     retailCategory: nullableText(200),
   })
@@ -40,6 +43,12 @@ export const catalogueChanges = z
   .refine(
     (value) => Object.values(value).some((field) => field !== undefined),
     'Supply at least one catalog edit.'
+  )
+  .refine(
+    ({ minimumStorageTemperatureC: minimum, maximumStorageTemperatureC: maximum }) =>
+      (minimum === undefined && maximum === undefined) ||
+      (minimum !== undefined && maximum !== undefined && minimum <= maximum),
+    'Supply both labelled temperatures. The minimum must be at or below the maximum.'
   );
 
 type Scope = {
@@ -351,9 +360,20 @@ export async function submitCatalogueEdit(
   db: ScopedDb,
   scope: Scope,
   medicineId: string,
-  rawChanges: unknown
+  rawChanges: unknown,
+  options: { reusePendingWarehouseTemperatures?: boolean } = {}
 ) {
   return db.$transaction(async (tx) => {
+    // Warehouse scan retries take the request lock before the medicine row lock.
+    if (options.reusePendingWarehouseTemperatures) {
+      const key = JSON.stringify([
+        'warehouse-product-temperatures',
+        scope.organizationId,
+        scope.actorId,
+        medicineId,
+      ]);
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
+    }
     // Serialize proposals for the same item so simultaneous retries cannot
     // both see an empty queue. Never reuse another editor's request.
     await lockStockRowsFrom(

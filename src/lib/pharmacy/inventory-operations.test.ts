@@ -9,6 +9,7 @@ import {
   CYCLE_COUNT_REASON_MAX,
   dailyCycleCountList,
   recallTrace,
+  releaseQuarantinedPart,
   writeOff,
 } from './inventory-operations';
 
@@ -32,6 +33,7 @@ function database(witness: { id: string } | null) {
   return {
     // DEV-825: the written-off balance is locked before it is read.
     $queryRaw: vi.fn().mockResolvedValue([]),
+    $executeRaw: vi.fn().mockResolvedValue(0),
     user: { findFirst: vi.fn().mockResolvedValue(witness) },
     pharmacyInventoryLot: {
       findFirst: vi.fn().mockResolvedValue({
@@ -46,6 +48,7 @@ function database(witness: { id: string } | null) {
         .fn()
         .mockResolvedValue({ state: 'ACTIVE', expiresAt: new Date('2099-01-01T00:00:00.000Z') }),
     },
+    pharmacyWarehouseQualityIncident: { findMany: vi.fn().mockResolvedValue([]) },
     pharmacyStockBalance: {
       findFirst: vi.fn().mockResolvedValue({ onHandUnits: 20, looseUnits: 5 }),
     },
@@ -183,6 +186,177 @@ describe('writeOff from a manual damaged hold', () => {
     ).rejects.toMatchObject({ reason: 'INSUFFICIENT_STOCK' });
     expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
     expect(db.pharmacyCustodyRecord.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('warehouse holds and quarantine release', () => {
+  it('replays a release only to its original destination bin', async () => {
+    const db = database(null);
+    const request = {
+      ...input,
+      destinationStockLocationId: 'shelf',
+      idempotencyKeyPrefix: 'review',
+      rights: { safety: true, inventory: false },
+    };
+    const leg = { ...scope, inventoryLotId: input.inventoryLotId, kind: 'ADJUSTMENT' };
+    const removed = {
+      ...leg,
+      idempotencyKey: 'review:out',
+      stockLocationId: input.stockLocationId,
+      disposition: 'QUARANTINE',
+      quantityUnits: -input.units,
+    };
+    const released = {
+      ...leg,
+      idempotencyKey: 'review:in',
+      stockLocationId: 'shelf',
+      disposition: 'AVAILABLE',
+      quantityUnits: input.units,
+    };
+    const client = {
+      ...db,
+      pharmacyStockMovement: {
+        ...db.pharmacyStockMovement,
+        findMany: vi.fn().mockResolvedValue([removed, released]),
+      },
+    } as unknown as ScopedDb;
+    await expect(releaseQuarantinedPart(client, scope, request)).resolves.toEqual({
+      removed,
+      released,
+    });
+    await expect(
+      releaseQuarantinedPart(client, scope, { ...request, destinationStockLocationId: 'other' })
+    ).rejects.toMatchObject({ reason: 'IDEMPOTENCY_CONFLICT' });
+    expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
+  });
+
+  it('protects the sum of a recall and a separate warehouse hold in one bin', async () => {
+    const db = database({ id: input.witnessId });
+    db.pharmacyStockBalance.findFirst.mockResolvedValue({
+      onHandUnits: 20,
+      sealedPacks: 1,
+      looseUnits: 10,
+    });
+    db.pharmacyWarehouseQualityIncident.findMany.mockResolvedValue([
+      { status: 'OPEN', quarantineUnits: 6 },
+    ]);
+    const client = {
+      ...db,
+      pharmacyRecallQuarantineAction: {
+        findMany: vi.fn().mockResolvedValue([{ quantityUnits: 10, heldMovementId: 'recall' }]),
+      },
+      pharmacyStockMovement: {
+        ...db.pharmacyStockMovement,
+        aggregate: vi.fn().mockResolvedValue({ _sum: { sealedPackDelta: 1, looseUnitDelta: 0 } }),
+      },
+    } as unknown as ScopedDb;
+    await expect(
+      writeOff(client, scope, { ...input, disposition: 'QUARANTINE' })
+    ).rejects.toMatchObject({ reason: 'BLOCKED_STOCK' });
+    expect(db.pharmacyStockMovement.create).not.toHaveBeenCalled();
+  });
+
+  it('keeps a supplier return on hold only until it has left the damaged balance', async () => {
+    const db = database({ id: input.witnessId });
+    db.pharmacyWarehouseQualityIncident.findMany.mockResolvedValue([
+      {
+        status: 'RETURN',
+        supplierReturnLineId: 'line',
+        sourceKey: 'damage:hold',
+        quantityUnits: 16,
+      },
+    ]);
+    const findMany = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 'line' }]);
+    const client = { ...db, pharmacyPurchaseReturnLine: { findMany } } as unknown as ScopedDb;
+    const request = { ...input, disposition: 'DAMAGED' as const };
+    await expect(writeOff(client, scope, request)).rejects.toMatchObject({
+      reason: 'BLOCKED_STOCK',
+    });
+    expect(findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: scope.organizationId,
+        branchId: scope.branchId,
+        inventoryLotId: input.inventoryLotId,
+        stockLocationId: input.stockLocationId,
+        id: { in: ['line'] },
+        purchaseReturn: { status: { in: ['DISPATCHED', 'SETTLED'] } },
+      },
+      select: { id: true },
+    });
+    await writeOff(client, scope, request);
+    expect(db.pharmacyStockMovement.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('charges only the unavoidable damaged stock to outstanding disposals in review order', async () => {
+    const db = database({ id: input.witnessId });
+    const position = {
+      organizationId: scope.organizationId,
+      branchId: scope.branchId,
+      inventoryLotId: input.inventoryLotId,
+      stockLocationId: input.stockLocationId,
+    };
+    db.pharmacyStockBalance.findFirst.mockResolvedValue({
+      onHandUnits: 20,
+      looseUnits: 20,
+      sealedPacks: 0,
+    });
+    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const findMany = db.pharmacyWarehouseQualityIncident.findMany.mockResolvedValue([
+      { status: 'OPEN', quantityUnits: 4 },
+      { status: 'RETURN', quantityUnits: 3 },
+      { id: 'first', status: 'DISPOSE', quantityUnits: 5, disposedUnits: 2 },
+      { id: 'second', status: 'DISPOSE', quantityUnits: 9, disposedUnits: 1 },
+    ]);
+    const client = {
+      ...db,
+      pharmacyWarehouseQualityIncident: { findMany, updateMany },
+    } as unknown as ScopedDb;
+    // Seven protected, eleven approved for destruction, two unlinked.
+    await writeOff(client, scope, { ...input, disposition: 'DAMAGED', units: 8 });
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ ...position, sourceKey: { startsWith: 'damage:' } }),
+        orderBy: [{ reviewedAt: 'asc' }, { id: 'asc' }],
+      })
+    );
+    expect(updateMany.mock.calls).toEqual([
+      [
+        {
+          where: { ...position, id: 'first', status: 'DISPOSE', disposedUnits: 2 },
+          data: { disposedUnits: { increment: 3 } },
+        },
+      ],
+      [
+        {
+          where: { ...position, id: 'second', status: 'DISPOSE', disposedUnits: 1 },
+          data: { disposedUnits: { increment: 3 } },
+        },
+      ],
+    ]);
+    expect(db.pharmacyCustodyRecord.create).toHaveBeenCalledBefore(updateMany);
+  });
+
+  it('refuses a stale disposal allocation and never credits a prior shortage', async () => {
+    const db = database({ id: input.witnessId });
+    const updateMany = vi.fn().mockResolvedValue({ count: 0 });
+    const findMany = db.pharmacyWarehouseQualityIncident.findMany.mockResolvedValue([
+      { id: 'prior', status: 'DISPOSE', quantityUnits: 30, disposedUnits: 0 },
+    ]);
+    const client = {
+      ...db,
+      pharmacyWarehouseQualityIncident: { findMany, updateMany },
+    } as unknown as ScopedDb;
+    await expect(
+      writeOff(client, scope, { ...input, disposition: 'DAMAGED' })
+    ).rejects.toMatchObject({
+      reason: 'BLOCKED_STOCK',
+    });
+    expect(updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { disposedUnits: { increment: input.units } } })
+    );
   });
 });
 

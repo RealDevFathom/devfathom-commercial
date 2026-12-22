@@ -643,7 +643,11 @@ export default async function PharmacyInventoryPage({
     timeZone: workspaceTimezone(ctx.organization?.timezone),
   });
   const quarantineHolds = quarantined.length
-    ? await listQuarantineHolds(ctx.db, { organizationId, branchId: branch.id })
+    ? await listQuarantineHolds(ctx.db, {
+        organizationId,
+        branchId: branch.id,
+        lotIds: [...new Set(quarantined.map(({ lot }) => lot.id))],
+      })
     : new Map<string, QuarantineHoldView>();
   const heldPositions = quarantined
     .filter(({ lot }) => lot.batch.state === 'ACTIVE')
@@ -652,10 +656,16 @@ export default async function PharmacyInventoryPage({
         safetyUnits: balance.onHandUnits,
         inventoryUnits: 0,
         recallUnits: 0,
+        releaseLimitUnits: 0,
         placed: [],
       };
-      const releasableUnits =
+      const authorizedUnits =
         (canControlInventory ? hold.inventoryUnits : 0) + (canReleaseSafety ? hold.safetyUnits : 0);
+      // The balance can change between the lot page and the hold read.
+      const releasableUnits =
+        balance.onHandUnits === hold.safetyUnits + hold.inventoryUnits + hold.recallUnits
+          ? Math.min(authorizedUnits, hold.releaseLimitUnits)
+          : 0;
       return { lot, balance, hold, releasableUnits };
     });
   const releasableQuarantined = heldPositions.filter((row) => row.releasableUnits > 0);

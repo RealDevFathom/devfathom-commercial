@@ -292,8 +292,17 @@ describe('count approval and quarantine release take stock locks in the global o
       pharmacyStockBalance: {
         findFirst: vi.fn(async () => ({ onHandUnits: 5, sealedPacks: 0, looseUnits: 5 })),
       },
+      pharmacyWarehouseQualityIncident: {
+        findMany: vi.fn(async () => {
+          trace.events.push({ kind: 'read', values: [], text: 'warehouse holds' });
+          return [];
+        }),
+      },
       pharmacyRecallQuarantineAction: {
-        findMany: vi.fn(async () => []),
+        findMany: vi.fn(async () => {
+          trace.events.push({ kind: 'read', values: [], text: 'recall holds' });
+          return [];
+        }),
         aggregate: vi.fn(async () => ({ _sum: { quantityUnits: null } })),
       },
       // DEV-1052: five units held under safety authority, released by safety.
@@ -311,7 +320,13 @@ describe('count approval and quarantine release take stock locks in the global o
       idempotencyKeyPrefix: 'release',
       rights: { safety: true, inventory: false },
     });
+    // Both hold checks share the ordered locks acquired before the replay check.
     expect(trace.balanceKeys()).toEqual(['lot-a/shelf/AVAILABLE', 'lot-a/shelf/QUARANTINE']);
+    for (const text of ['warehouse holds', 'recall holds']) {
+      const readAt = trace.events.findIndex((event) => event.text === text);
+      expect(readAt).toBeGreaterThan(trace.lastLock());
+      expect(readAt).toBeLessThan(trace.firstWrite());
+    }
     expectLockedBeforeWrites(trace);
   });
 });
@@ -408,6 +423,7 @@ describe('supplier claims and returns take stock locks in the global order', () 
     });
     return {
       $queryRaw: trace.$queryRaw,
+      pharmacyWarehouseQualityIncident: { findMany: vi.fn(async () => []) },
       pharmacyPurchaseReturn: {
         findFirst: vi.fn(async () => ({
           id: 'return',

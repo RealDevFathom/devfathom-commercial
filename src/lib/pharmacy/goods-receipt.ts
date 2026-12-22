@@ -72,8 +72,10 @@ import {
   normalizeExpiryBoundary,
   receiveLot,
   reverseMovements,
+  SALEABLE_TRANSFER_DESTINATIONS,
 } from './stock-ledger';
 import type { LedgerScope } from './stock-ledger';
+import { warehouseReceivingSite } from './warehouse-inbound';
 import { acceptedKey, goodsReceiptMovementKeys, quarantineKey } from './goods-receipt-keys';
 import {
   PharmacyFinanceError,
@@ -537,6 +539,14 @@ export async function postGoodsReceipt(
     await lockRegister(db, scope.organizationId, scope.branchId);
   }
 
+  const warehouse = await warehouseReceivingSite(db, scope, input.at);
+  // Put-away requires a batch scan. Rejected units go straight to quarantine.
+  if (
+    warehouse &&
+    receipt.lines.some((line) => line.untracked && line.acceptedCanonicalUnits > 0)
+  ) {
+    throw new PharmacyReceivingError('MISSING_BATCH');
+  }
   const lines: PostGoodsReceiptResult['lines'][number][] = [];
   const exceptions: PostGoodsReceiptResult['exceptions'][number][] = [];
   const debitNoteLines: Array<ReceiptDebitNoteLineDraft & { receivingExceptionId: string }> = [];
@@ -585,6 +595,27 @@ export async function postGoodsReceipt(
           expiryPrecision: line.expiryPrecision!,
         });
 
+    if (warehouse && line.acceptedCanonicalUnits > 0) {
+      const bin = await db.pharmacyStockLocation.findFirst({
+        where: {
+          id: line.stockLocationId,
+          organizationId: scope.organizationId,
+          branchId: scope.branchId,
+          active: true,
+        },
+        select: { kind: true },
+      });
+      if (
+        !bin ||
+        !SALEABLE_TRANSFER_DESTINATIONS.has(bin.kind) ||
+        (controlledIds.has(line.medicineId) && bin.kind !== 'SAFE')
+      ) {
+        throw new PharmacyInventoryError(
+          'UNSALEABLE_DESTINATION',
+          'Choose an active receiving bin compatible with this medicine. Controlled stock requires a safe.'
+        );
+      }
+    }
     const posted = await receiveLot(db, scope, {
       manufacturingBatchId: batch.id,
       packLevelId: line.packLevelId,
@@ -601,6 +632,7 @@ export async function postGoodsReceipt(
       receivedExpiryPrecision: line.untracked ? null : line.expiryPrecision,
       untracked: line.untracked,
       quantityUnits: line.acceptedCanonicalUnits,
+      acceptedDisposition: warehouse ? 'WAREHOUSE_RECEIVING' : 'AVAILABLE',
       idempotencyKey: acceptedKey(line.id),
       // The receipt keeps the calendar date keyed on it (UTC midnight). Stock being posted is
       // on hand now, so the lot is never received later than the posting instant: a GRN keyed
@@ -633,6 +665,22 @@ export async function postGoodsReceipt(
           : {}),
       },
     });
+    // An incoming recall has already moved these units into quarantine.
+    if (
+      warehouse &&
+      posted.movement &&
+      posted.recallReference === undefined &&
+      line.acceptedCanonicalUnits > 0
+    ) {
+      await db.pharmacyWarehousePutAway.create({
+        data: {
+          organizationId: scope.organizationId,
+          branchId: scope.branchId,
+          goodsReceiptLineId: line.id,
+          quantityUnits: line.acceptedCanonicalUnits,
+        },
+      });
+    }
     const lineBatchExpiryComparison: BatchExpiryComparison = line.untracked
       ? 'SKIPPED_UNTRACKED'
       : 'COMPARED';

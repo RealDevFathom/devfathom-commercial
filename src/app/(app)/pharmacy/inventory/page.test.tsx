@@ -814,6 +814,14 @@ describe('Quarantine resolution forms', () => {
 
   it('submits a manual hold release even when no available stock remains', async () => {
     lots.mockResolvedValue([{ ...lot, balances: [{ ...available, disposition: 'QUARANTINE' }] }]);
+    mocks.holds.mockResolvedValue(
+      new Map([
+        [
+          `${lot.id}:${location.id}`,
+          { safetyUnits: 34, inventoryUnits: 0, recallUnits: 0, releaseLimitUnits: 34, placed: [] },
+        ],
+      ])
+    );
     await show();
     const form = screen.getByRole('button', { name: 'Release manual hold' }).closest('form')!;
     fireEvent.change(within(form).getByLabelText('Units'), { target: { value: '10' } });
@@ -842,6 +850,7 @@ describe('Quarantine resolution forms', () => {
       safetyUnits: 34,
       inventoryUnits: 0,
       recallUnits: 0,
+      releaseLimitUnits: 34,
       placed: [{ authority: 'SAFETY', origin: 'MANUAL', actorName: 'Dr Ayesha', at: placedAt }],
     };
     const REFUSAL =
@@ -861,6 +870,52 @@ describe('Quarantine resolution forms', () => {
       fireEvent.submit(form);
     }
 
+    it('keeps the six remaining disposal units visible but offers no manual release with both permissions', async () => {
+      lots.mockResolvedValue([
+        {
+          ...held,
+          balances: [{ ...held.balances[0], onHandUnits: 6, sealedPacks: 0, looseUnits: 6 }],
+        },
+      ]);
+      mocks.holds.mockResolvedValue(
+        new Map([[at, { ...safetyHold, safetyUnits: 6, releaseLimitUnits: 0 }]])
+      );
+      await show();
+      expect(screen.getByText(/Safety hold · 6 units · Dr Ayesha/)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Release manual hold' })).not.toBeInTheDocument();
+    });
+
+    it('caps the inventory permission message and picker without reducing either ownership count', async () => {
+      viewerHolds('pharmacy:inventory');
+      lots.mockResolvedValue([held]);
+      mocks.holds.mockResolvedValue(
+        new Map([
+          [at, { ...safetyHold, safetyUnits: 24, inventoryUnits: 10, releaseLimitUnits: 5 }],
+        ])
+      );
+      await show();
+      expect(screen.getByText(/Safety hold · 24 units/)).toBeInTheDocument();
+      expect(screen.getByText(/Inventory hold · 10 units/)).toBeInTheDocument();
+      expect(screen.getByText(/You can release 5 units/)).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: /up to 5 units/, hidden: true })).toBeTruthy();
+    });
+
+    it('offers no release if the held balance disappeared from the later read', async () => {
+      lots.mockResolvedValue([held]);
+      await show();
+      expect(screen.getByText('Safety hold · 34 units · no recorded owner')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Release manual hold' })).not.toBeInTheDocument();
+    });
+
+    it('does not offer a larger balance observed after the lot page was read', async () => {
+      lots.mockResolvedValue([held]);
+      mocks.holds.mockResolvedValue(
+        new Map([[at, { ...safetyHold, safetyUnits: 35, releaseLimitUnits: 35 }]])
+      );
+      await show();
+      expect(screen.queryByRole('button', { name: 'Release manual hold' })).not.toBeInTheDocument();
+    });
+
     it('shows who placed each hold and under which authority', async () => {
       lots.mockResolvedValue([held]);
       mocks.holds.mockResolvedValue(
@@ -871,6 +926,7 @@ describe('Quarantine resolution forms', () => {
               safetyUnits: 20,
               inventoryUnits: 10,
               recallUnits: 4,
+              releaseLimitUnits: 30,
               placed: [
                 ...safetyHold.placed,
                 { authority: 'INVENTORY', origin: 'EXPIRY', actorName: 'Bilal', at: placedAt },
@@ -883,6 +939,7 @@ describe('Quarantine resolution forms', () => {
       expect(mocks.holds).toHaveBeenCalledWith(ctx.db, {
         organizationId: 'org',
         branchId: branch.id,
+        lotIds: [lot.id],
       });
       expect(
         screen.getByText('Safety hold · 20 units · Dr Ayesha, 2026-11-20 (placed by hand)')
