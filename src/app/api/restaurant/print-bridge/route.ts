@@ -35,6 +35,10 @@ function isBridgeRequest(request: Request) {
   return request.headers.get('authorization')?.startsWith('Bearer rdk_') ?? false;
 }
 
+// Raw-address jobs have no printer owner. Require a dedicated bridge for both
+// queue operations, even when there is no registered-printer link to check.
+const allowedDeviceKinds = ['PRINT_BRIDGE'] as const;
+
 const bridgeClaim = withDeviceAuth(
   async (ctx, request) => {
     const rawWait = new URL(request.url).searchParams.get('wait');
@@ -48,7 +52,7 @@ const bridgeClaim = withDeviceAuth(
     } while (true);
     return new NextResponse(null, { status: 204 });
   },
-  { allowedDeviceKinds: ['POS', 'KDS', 'PRINT_BRIDGE'] }
+  { allowedDeviceKinds }
 );
 
 const bridgeAck = withDeviceAuth(
@@ -72,7 +76,7 @@ const bridgeAck = withDeviceAuth(
     }
     return NextResponse.json(result);
   },
-  { allowedDeviceKinds: ['POS', 'KDS', 'PRINT_BRIDGE'] }
+  { allowedDeviceKinds }
 );
 
 function sameOrigin(request: Request) {
