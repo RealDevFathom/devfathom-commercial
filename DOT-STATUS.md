@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 22 December 2026 · 14:45 PKT — Offline recovery merged
+
+GitHub confirms five more develop merges (#2380, #58, #59, #2977, #2975), one issue closure (#2355), two new dependency PRs (#2988, #2989), and three dependency PRs closed without merging (#2970, #2972, #2973). Remaining: 36 issues and 34 PRs. Offline recovery #2380 merged from `9013822701b3f82bd8ab60bdbfd1069853317b88`; this does not authorize enabling offline selling. #58 and #59 are merged; separate CTO approval records were not checked in this run. Main is still running the same integration turn. No deployment or live messaging.
+
 ## 22 December 2026 · 14:35 PKT — Integration checkpoint
 
 GitHub confirms 17 additional PRs merged into `develop` since 14:25 PKT: #2952, #2392, #2987, #2955, #2938, #2981, #2980, #2958, #2957, #2954, #2951, #2947, #2946, #2945, #2942, #2937 and #2936. Eight issues closed: #2400, #2396, #2397, #2387, #2389, #2409, #2295 and #1276. Remaining: 37 open issues and 40 open PRs. Main remains sole integration coordinator; turn `01a29d01-5bfb-72f5-8096-ed931a5e3959` is running, with none of the 34 other checked turns active or queued. No duplicate dispatch.
