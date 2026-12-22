@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 22 December 2026 · 20:25 PKT — Main’s cross-vertical review
+
+Main’s completed turn `01a29e56-65ae-7068-82fd-fef43e45d2db` reports that #2991 and #2992 each merge cleanly alone but conflict when combined (seven conflicts across 16 shared files). Reuse the TypeScript correction in #2992 once, and retain the prior #2364/#964 supersession boundaries. Main reported two #2992 blockers: same-day checkout can omit accommodation charges; cancelled reservations can retain guest links staff cannot revoke. These are Main's findings, not independent rechecks. No published cross-vertical branch or PR was identified by Main. Keep corrections with the existing owners and shared integration with Main; no duplicate pharmacy dispatch. GitHub totals unchanged: 36 open issues, 33 open PRs.
+
 ## 22 December 2026 · B25 benchmark remains held
 
 Merged offline tooling (#2443 and #2939) does not establish paid parity or open the live CLI gate. No paid call or billing change was made in this check. OpenAI’s [API spend limits documentation](https://developers.openai.com/api/docs/guides/spend-limits) describes a monthly hard limit on an individual API key. If available on the billed project, a dedicated benchmark key can have a narrower secondary guard than a shared account or project cap. Enforcement can lag and resets monthly; it does not replace pre-dispatch cumulative reservation or make the full comparison fit $100. Project access, applicable rates and account-specific availability remain unverified; the owner handles billing. Do not start a paid run or change key or spend settings.
