@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 22 December 2026 · 21:05 PKT — Published cross-vertical PR
+
+#2996 `a7e404e1` targets `develop` and changes shared grants, Finance invoices and two migrations; its description excludes University. Treat it as separately owned shared work, not as the merge of #2995 or a verified release. Main should reconcile overlapping grants, Finance and schema against the combined branch before any integration. PR reports synthetic database/browser coverage, but no live external-service verification. Demo #2994 advanced to `ce95da8f` and reports a full TypeScript failure in `tests/pack4/pharmacy-offline.d14.db.test.ts:57`; exact-develop baseline not independently checked. No duplicate implementation, merges, issue closures or deployments. 36 issues and 37 PRs open.
+
 ## 22 December 2026 · 20:55 PKT — Cross-vertical draft published
 
 Main completed turn `01a29e60-c7a4-7085-a67c-550935bbed7d` and published draft #2995 at `2081949b466eaa96b1e510fa12694dfaef745341`, combining University and Hotel. Main reports seven conflicts resolved, 1,597 automated tests, 92 database checks, 453 migrations, 282 changed-file TypeScript checks and a passing production build. Full repository typecheck, Hotel corrections and wider acceptance remain pending. Do not merge the source PRs independently or dispatch duplicate cross-vertical implementation. This is outside the pharmacy queue. New public interactive demo PR #2994 is at `d234b8c0`; Hotel #2992 advanced separately to `dd537d90` without a verified exact-head verdict in this check. No merges or issue closures since the prior report. 36 issues and 36 PRs open.
