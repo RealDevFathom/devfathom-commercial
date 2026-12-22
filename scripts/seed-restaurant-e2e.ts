@@ -1836,8 +1836,7 @@ async function main() {
             updatedAt: FIXED_AT,
           },
         });
-        // Register and print bridge are one device here: `isBridgeRequest` only
-        // requires an `rdk_` bearer, so no bridge-specific enrolment exists.
+        // The register stays a POS. The receipt spec enrolls its own print bridge.
         await tx.restaurantRegisteredDevice.upsert({
           where: { id: IDS.asciiReceiptDevice },
           update: {
@@ -1984,7 +1983,7 @@ async function main() {
           update: {
             branchId: RESTAURANT_E2E.branchId,
             name: 'E2E Revoked Print Bridge',
-            kind: 'KDS',
+            kind: 'PRINT_BRIDGE',
             stationId: null,
             deviceSecretHash: deviceSecretHash(RESTAURANT_E2E_REVOKED_BRIDGE_DEVICE_SECRET),
             status: 'REVOKED',
@@ -1995,7 +1994,7 @@ async function main() {
             id: IDS.revokedBridgeDevice,
             branchId: RESTAURANT_E2E.branchId,
             name: 'E2E Revoked Print Bridge',
-            kind: 'KDS',
+            kind: 'PRINT_BRIDGE',
             deviceSecretHash: deviceSecretHash(RESTAURANT_E2E_REVOKED_BRIDGE_DEVICE_SECRET),
             status: 'REVOKED',
             revokedAt: FIXED_AT,

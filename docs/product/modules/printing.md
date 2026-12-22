@@ -56,7 +56,7 @@ Host configuration:
 | Variable                   | Meaning                                                                                                              |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | `PRINT_BRIDGE_BASE_URL`    | HTTPS application URL without embedded credentials, query or fragment; redirects rejected                            |
-| `PRINT_BRIDGE_TOKEN`       | Dedicated registered-device secret for the intended branch; inject through trusted local secret handling             |
+| `PRINT_BRIDGE_TOKEN`       | Dedicated `PRINT_BRIDGE` secret for the intended branch; inject through trusted local secret handling                |
 | `PRINT_BRIDGE_PRINTER_IDS` | Required JSON array of 1–100 exact allowed printer IDs, covering the branch's routed printers                        |
 | `PRINT_BRIDGE_STATE_DIR`   | Required persistent absolute local directory; keep it private to the bridge operator and preserve it across restarts |
 | `PRINT_BRIDGE_PRINTER_ID`  | One allowlisted ID for `--dry-run` only                                                                              |
@@ -127,8 +127,8 @@ the device secret. Receipt bytes go through stdin, not command arguments or temp
    `9100`.
 2. In **Settings → Printing**, select the branch and add an enabled **Kitchen printer (KOT)** route
    for the station. Use a printer ID such as `tcp://192.168.1.50:9100`.
-3. Issue a dedicated registered-device secret for the same branch through restaurant device
-   management. Device secrets are shown once; do not place the secret in source control or logs.
+3. Use **Enroll print bridge** in **Restaurant → Devices** for the same branch.
+   Keep the one-use code and resulting device secret out of source control and logs.
 4. On the supported bridge host, use the same ID in the host allowlist, inject the device secret,
    and set a persistent state directory as above. Validate before starting polling:
 
@@ -206,10 +206,29 @@ rotation/revocation workflow for recovery; do not delete files or retry codes bl
 valid token file may be reused after the operator verifies the outcome. Codes, tokens, and hashes
 are excluded from device lists, audit details, and bridge error output.
 
-PRINT_BRIDGE credentials can claim and acknowledge print jobs but cannot create or use terminal
-sessions. Existing POS/KDS printing remains supported. Printer inventory, ownership records and
-printer-ID foreign keys are not part of this source integration: route IDs remain explicit transport
-addresses. Application schema now records this separately from the fixed initializer profile.
+Only active `PRINT_BRIDGE` devices in an active branch can claim and acknowledge that
+branch's jobs. POS and KDS terminals continue to request printing through their authorized
+restaurant workflows. Their credentials cannot read the queue or acknowledge delivery.
+Bridge credentials cannot create or use terminal sessions.
+
+### Transition hosts using POS or KDS credentials
+
+Hold deployment until operators confirm each legacy host has a dedicated bridge for the
+correct branch. Device changes require separate operational approval. A POS or KDS token
+will receive HTTP 403 on both polling and acknowledgement after the change.
+
+1. Inventory each host, branch, printer allowlist and persistent state directory. Check
+   registered-device capacity before enrolling a new bridge.
+2. Once authorized, stop the legacy poller after pending acknowledgements finish. Reconcile
+   uncertain deliveries against the printer and the local attempt log. Preserve that log.
+   A replacement device cannot acknowledge another device's claim. Never automatically
+   resend a job that may have reached paper.
+3. Use the enrollment process above for a separate `PRINT_BRIDGE` in that branch. Replace
+   the host's legacy credential through its secure configuration. Keep the terminal's own
+   credential on the terminal. Verify any registered printers belong to the selected bridge.
+4. Verify branch, routes and allowlist, run the dry check, then use one authorized test
+   print to confirm a single claim and acknowledgement before returning the host to service.
+   Leave polling stopped if ownership or the previous delivery outcome is uncertain.
 
 Source checks use mocked exchanges and synthetic files. Enrollment migrations, database locking/RLS,
 authenticated browser behavior, native spoolers and physical output still require separately authorized
@@ -250,8 +269,8 @@ still clears routes. Initial OFFLINE inventory telemetry does not disable routin
 
 New queued jobs snapshot both fields; idempotent replays retain the persisted snapshot.
 Only the owning active print bridge can claim a registered job. Ownership is checked before
-the bounded selection and again when holding or claiming it. Raw-only legacy jobs retain
-branch device compatibility. The CLI still receives a raw address and unchanged HMAC claim
+the bounded selection and again when holding or claiming it. Raw-only jobs can be claimed by a dedicated
+print bridge in the same branch. The CLI still receives a raw address and unchanged HMAC claim
 token. Fresh-only dispatch, acknowledgement lease and replay protections are retained.
 Synchronous adapters without authenticated bridge identity reject registered routing,
 including a prior registered job after the configuration changes to a raw-only route.
