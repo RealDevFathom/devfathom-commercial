@@ -386,6 +386,25 @@ async function serveInTenantScope(
       })
     );
   }
+  // Nested report transactions reuse this one. Choose the snapshot before
+  // the first tenant statement, including when the report is a batch sibling.
+  const paths = actor.session && req.method === 'GET' ? procedurePaths(req) : [];
+  const batch = paths.length > 1 && new URL(req.url).searchParams.get('batch') === '1';
+  // visualChart can reconcile three Purchasing groupings in a single request.
+  const visualChart =
+    paths.includes('pharmacyReports.visualChart') && (paths.length === 1 || batch);
+  const preview = paths.includes('pharmacyReports.winBackPreview') && (paths.length === 1 || batch);
+  // Offline review, late cash reports and catalog reads can bind the transaction's branch.
+  // Serialize their batches independently of the report snapshot requirement.
+  const serializeBranchReads =
+    batch &&
+    (preview ||
+      paths.includes('pharmacyOffline.refusedReceipts') ||
+      paths.includes('pharmacyOffline.matchingUnpaidSales') ||
+      paths.includes('pharmacySales.closePreview') ||
+      paths.includes('pharmacySales.shiftReport') ||
+      paths.includes('pharmacySales.counterSearch') ||
+      paths.includes('pharmacyInventory.shelfLabels'));
   return withTenantDb(
     organization.id,
     async (scopedDb) => {
@@ -401,6 +420,7 @@ async function serveInTenantScope(
             db: scopedDb,
             organization,
             support: actor.support,
+            ...(serializeBranchReads && { serializeBranchReads: true }),
           }),
         onError: ({ error, path }) => {
           procedureFailed = true;
@@ -414,7 +434,11 @@ async function serveInTenantScope(
       if (procedureFailed) throw new TransactionAborted(response);
       return response;
     },
-    { timeout: 60_000, userId: actor.session?.user?.id }
+    {
+      timeout: 60_000,
+      userId: actor.session?.user?.id,
+      ...((preview || visualChart) && { isolationLevel: 'RepeatableRead' }),
+    }
   ).catch((error: unknown) => {
     if (!(error instanceof TransactionAborted)) throw error;
     return req.method === 'POST' ? withoutDiscardedResults(req, error.response) : error.response;

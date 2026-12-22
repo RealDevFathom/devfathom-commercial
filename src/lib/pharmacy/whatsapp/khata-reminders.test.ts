@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import urduDraft from '../../../../docs/pharmacy/templates/khata-reminder-ur.draft.json';
+import * as smsFallback from '../sms/fallback';
+import { MockSmsProvider, readSmsConfig } from '../sms/provider';
 import { lintWhatsAppMessage } from './compliance-linter';
 
 type LogRow = { id: string; organizationId: string; dedupeKey: string; [key: string]: unknown };
@@ -10,6 +12,7 @@ const store = vi.hoisted(() => ({
   customers: [] as Array<Record<string, unknown>>,
   consents: [] as Array<Record<string, unknown>>,
   logs: [] as LogRow[],
+  conditionalUpdates: [] as unknown[],
   /** DEDUPE_ALIAS placeholder rows: another key format's claim, never a message. */
   aliases: [] as LogRow[],
   /** Runs once, just before the next claim: another worker's insert landing first. */
@@ -69,12 +72,13 @@ vi.mock('@/lib/tenancy/scoped-db', () => {
         store.consents.find((consent) => consent.patientId === where.patientId) ?? null,
     },
     pharmacyMessageLog: {
-      updateMany: async (args: never) =>
-        (store as { denyAuthority?: boolean }).denyAuthority
-          ? { count: 0 }
-          : (
-              await import('../../../../tests/support/whatsapp-message-log-store')
-            ).applySendAuthorityUpdate(store.logs, args),
+      updateMany: async (args: never) => {
+        store.conditionalUpdates.push(args);
+        if ((store as { denyAuthority?: boolean }).denyAuthority) return { count: 0 };
+        const { applySendAuthorityUpdate } =
+          await import('../../../../tests/support/whatsapp-message-log-store');
+        return applySendAuthorityUpdate(store.logs, args);
+      },
       findFirst: async ({
         where,
       }: {
@@ -183,6 +187,7 @@ beforeEach(() => {
   store.customers = [];
   store.consents = [];
   store.logs = [];
+  store.conditionalUpdates = [];
   store.aliases = [];
   store.beforeClaim = null;
   store.catalog = [];
@@ -569,6 +574,94 @@ describe('processDueWhatsAppKhataReminders', () => {
       language: 'ur',
       parameters: ['500.00', 'Khan household'],
     });
+  });
+
+  describe('immediate send after a language change', () => {
+    const bilingual = readWhatsAppConfig({
+      PHARMACY_WHATSAPP_ORGANIZATION_ID: 'org_a',
+      PHARMACY_WHATSAPP_PHONE_NUMBER_ID: 'sandbox-owner',
+      PHARMACY_WHATSAPP_TEMPLATE_KHATA_REMINDER_EN: 'khata_due_en',
+      PHARMACY_WHATSAPP_TEMPLATE_KHATA_REMINDER_UR: 'khata_due_ur',
+      PHARMACY_WHATSAPP_TEMPLATE_KHATA_REMINDER_UR_PARAMETERS: 'balance,name',
+    });
+    const smsConfig = readSmsConfig({
+      PHARMACY_SMS_PROVIDER: 'mock',
+      PHARMACY_SMS_ORGANIZATION_ID: 'org_a',
+    });
+
+    beforeEach(({ onTestFinished }) => {
+      const fallback = vi.spyOn(smsFallback, 'sendUtilitySmsFallback');
+      onTestFinished(() => fallback.mockRestore());
+      store.accounts = [account()];
+      store.consents = [
+        { patientId: 'patient-1', granted: true, revokedAt: null, recordedAt: NOW },
+      ];
+    });
+
+    it.each([
+      ['en', 'ur', true],
+      ['ur', 'en', true],
+      ['en', 'fr', true],
+      ['ur', 'en', false],
+    ] as const)(
+      'rechecks %s to %s before delivery, with WhatsApp opt-in now %s',
+      async (initial, current, optedIn) => {
+        const provider = new MockWhatsAppProvider(bilingual);
+        const smsProvider = new MockSmsProvider(smsConfig);
+        const run = () =>
+          processDueWhatsAppKhataReminders({
+            now: NOW,
+            config: bilingual,
+            provider,
+            smsConfig,
+            smsProvider,
+          });
+        store.customers = [customer(true, initial)];
+        // The claim already has the chosen template. Replace the stored row before send.
+        store.beforeClaim = () => {
+          store.customers = [{ ...customer(optedIn), preferredLanguage: current }];
+        };
+        const first = await run();
+        // STOP takes precedence. The mock reports an ignored opt-out as PREPARED.
+        const cancellation = optedIn
+          ? { status: 'CANCELLED_STALE', error: 'LANGUAGE_CHANGED_BEFORE_SEND' }
+          : { status: 'IGNORED', error: 'OPTED_OUT_BEFORE_SEND' };
+        expect(first).toMatchObject({
+          scanned: 1,
+          sent: 0,
+          prepared: optedIn ? 0 : 1,
+          failed: optedIn ? 1 : 0,
+          duplicate: 0,
+          skippedConfiguration: 0,
+          sms: smsFallback.emptySmsFallbackCounts(),
+        });
+        expect(store.logs).toMatchObject([
+          {
+            dedupeKey: 'khata:family-1:w2026-43',
+            templateName: bilingual.khataTemplates[initial],
+            ...cancellation,
+          },
+        ]);
+        expect(store.conditionalUpdates).toContainEqual({
+          where: {
+            id: store.logs[0]!.id,
+            organizationId: 'org_a',
+            status: 'PENDING',
+            error: 'UNKNOWN_PROVIDER_OUTCOME',
+          },
+          data: cancellation,
+        });
+
+        // Even restoring the original preference and opt-in cannot reopen this week's claim.
+        store.customers = [customer(true, initial)];
+        expect(await run()).toMatchObject({ duplicate: 1, failed: 0, prepared: 0, sent: 0 });
+        expect(store.logs).toMatchObject([cancellation]);
+        expect(store.conditionalUpdates).toHaveLength(2);
+        expect(provider.calls).toEqual([]);
+        expect(smsFallback.sendUtilitySmsFallback).not.toHaveBeenCalled();
+        expect(smsProvider.calls).toEqual([]);
+      }
+    );
   });
 
   it('keeps the Urdu review draft compatible with the reminder job without enabling it', async () => {

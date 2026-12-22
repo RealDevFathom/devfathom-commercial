@@ -1,4 +1,5 @@
 import 'server-only';
+import { savedGrowthEvidence } from './reports/insight-evidence/saved-growth';
 import { growthReceiptMoney } from './growth-evidence';
 import { readPharmacyMarketingReportWindow } from './marketing-report';
 import { localCalendarDays, localDayStart, shiftDay } from './marketing-dates';
@@ -377,7 +378,7 @@ export async function listGrowthInsights(db: ScopedDb, scope: MarketingScope) {
         Prisma.sql`SELECT "insightId",recommendation,decision,settings,"campaignId","createdAt" FROM pharmacy_growth_reviews WHERE "organizationId"=${scope.organizationId} AND "branchId"=${scope.branchId} AND "insightId" IN (${Prisma.join(insights.map((i) => i.id))}) ORDER BY "createdAt" DESC,id DESC`
       )
     : [];
-  return { insights, reviews };
+  return { insights: insights.map(savedGrowthEvidence), reviews };
 }
 /** Caller rechecks current owner/package/branch in the SAME transaction. Row lock serializes review replay. */
 export async function reviewGrowthInsight(

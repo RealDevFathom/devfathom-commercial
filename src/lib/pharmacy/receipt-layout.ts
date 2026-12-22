@@ -44,19 +44,22 @@ const prohibitedClaims = [
   'govt approved', // Also matches “govt. approved” and other punctuation variants.
 ] as const;
 
-const prohibitedClaimPatterns = prohibitedClaims.map((phrase) => {
+function compileClaimPattern(phrase: (typeof prohibitedClaims)[number]) {
   const letters = phrase.toLowerCase().replaceAll(' ', '');
   const pattern = [...letters].join(String.raw`[\s\p{P}\p{S}\p{Cf}]*`);
   return {
     phrase,
     pattern: new RegExp(String.raw`(?<![\p{L}\p{N}])${pattern}(?![\p{L}\p{N}])`, 'u'),
   };
-});
+}
+
+let claimPatterns: ReturnType<typeof compileClaimPattern>[] | undefined;
 
 export function receiptClaimIssues(layout: Pick<ReceiptDesign, (typeof textBlocks)[number]>) {
+  const patterns = (claimPatterns ??= prohibitedClaims.map(compileClaimPattern));
   return textBlocks.flatMap((field) => {
     const text = layout[field].normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
-    const claim = prohibitedClaimPatterns.find(({ pattern }) => pattern.test(text));
+    const claim = patterns.find(({ pattern }) => pattern.test(text));
     if (claim)
       return [{ field, message: `Remove “${claim.phrase}” from the receipt text before saving.` }];
 

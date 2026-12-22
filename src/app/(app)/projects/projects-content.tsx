@@ -2,7 +2,7 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { memo, useState, useMemo } from 'react';
+import { memo, useId, useState, useMemo } from 'react';
 import Link from 'next/link';
 import {
   Search,
@@ -307,6 +307,8 @@ export function ProjectsContent() {
    Create Project Modal
    ============================================ */
 function CreateProjectModal({ onClose }: { onClose: () => void }) {
+  const statusId = useId();
+  const clientFieldId = useId();
   const utils = trpc.useUtils();
   const { data: clients } = trpc.clients.getAll.useQuery();
   const { data: team } = trpc.team.getAll.useQuery();
@@ -420,8 +422,14 @@ function CreateProjectModal({ onClose }: { onClose: () => void }) {
                 </div>
               </div>
               <div>
-                <label className="block text-sm font-medium text-foreground mb-1.5">Status</label>
+                <label
+                  htmlFor={statusId}
+                  className="block text-sm font-medium text-foreground mb-1.5"
+                >
+                  Status
+                </label>
                 <StudioSelect
+                  id={statusId}
                   value={status}
                   onChange={(e) => setStatus(e.target.value as typeof status)}
                   className="w-full rounded-xl border border-border bg-card px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
@@ -436,8 +444,14 @@ function CreateProjectModal({ onClose }: { onClose: () => void }) {
             {/* Client selector */}
             {type === 'CLIENT' && (
               <div>
-                <label className="block text-sm font-medium text-foreground mb-1.5">Client</label>
+                <label
+                  htmlFor={clientFieldId}
+                  className="block text-sm font-medium text-foreground mb-1.5"
+                >
+                  Client
+                </label>
                 <StudioSelect
+                  id={clientFieldId}
                   value={clientId}
                   onChange={(e) => setClientId(e.target.value)}
                   className="w-full rounded-xl border border-border bg-card px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"

@@ -106,6 +106,39 @@ it('requires the documented phone-ID namespace when a lookup returns a LID', asy
   }
 });
 
+it.each([
+  {
+    body: { error: 'Internal Server Error', exception: { message: 'server returned error 463' } },
+    code: 463,
+  },
+  {
+    body: { error: { message: 'Send failed' }, message: 'server returned error 475' },
+    code: 475,
+  },
+  {
+    body: { error: null, exception: { message: 'server returned error 475' } },
+    code: 475,
+  },
+  {
+    body: { error: 'Send failed', request: { body: { text: 'server returned error 463' } } },
+    code: undefined,
+  },
+])('checks WAHA restriction signals in $body', async ({ body, code }) => {
+  const transport = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ numberExists: true, chatId: recipient + '@c.us' }))
+    .mockResolvedValueOnce(Response.json(body, { status: 500 }));
+  try {
+    await expect(client.send(recipient, { text: 'Synthetic notice' })).rejects.toMatchObject(
+      code
+        ? { reason: 'RESTRICTED', definitive: true, restriction: code }
+        : { reason: 'UNKNOWN', definitive: false }
+    );
+  } finally {
+    transport.mockRestore();
+  }
+});
+
 it('keeps request bodies, API keys and upstream response details out of errors and console logs', async () => {
   const payload = randomBytes(20).toString('hex');
   const transport = vi

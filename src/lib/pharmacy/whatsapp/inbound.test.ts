@@ -16,19 +16,35 @@ const store = vi.hoisted(() => ({
 
 vi.mock('@/lib/tenancy/scoped-db', () => {
   const db = {
-    $queryRaw: async () => [{ id: 'patient-a', patientId: 'patient-a' }],
+    $queryRaw: async (
+      query: { sql?: string } | TemplateStringsArray,
+      orgId: string,
+      numbers: string[]
+    ) => {
+      if (Array.isArray(query) && query.join('').includes('FROM pharmacy_customers c')) {
+        return store.customers
+          .filter(
+            (row) =>
+              row.organizationId === orgId &&
+              row.active &&
+              numbers.includes(String(row.phone).replace(/\D/g, ''))
+          )
+          .map(({ id, userId, active, whatsappOptIn }) => ({
+            id,
+            userId,
+            active,
+            whatsappOptIn,
+            patientId: 'patient-a',
+          }));
+      }
+      return [{ id: 'patient-a', patientId: 'patient-a' }];
+    },
     pharmacyCustomer: {
       findFirst: async () => ({
         ...store.customers[0],
         patientId: 'patient-a',
         patient: { dateOfBirth: null },
       }),
-      findMany: async () =>
-        store.customers.map((customer) => ({
-          ...customer,
-          patientId: 'patient-a',
-          patient: { phone: customer.phone },
-        })),
       updateMany: async ({
         where,
         data,
@@ -431,6 +447,39 @@ describe('handleInboundWhatsAppMessage consent gate', () => {
     ).resolves.toBe('UNKNOWN_SENDER');
     expect(provider.calls).toEqual([]);
   });
+
+  it.each([
+    ['STOP', 'OPT_OUT'],
+    ['START', 'OPT_IN'],
+  ])(
+    'ignores an unknown %s exactly once, even if the sender later becomes known',
+    async (keyword, kind) => {
+      const incoming = message(keyword);
+      await expect(handleInboundWhatsAppMessage('org_a', provider, incoming)).resolves.toBe(
+        'UNKNOWN_SENDER'
+      );
+      expect(store.customers).toEqual([]);
+      knownCustomer(keyword === 'STOP');
+      await expect(handleInboundWhatsAppMessage('org_a', provider, incoming)).resolves.toBe(
+        'DUPLICATE'
+      );
+      expect(store.logs).toEqual([
+        expect.objectContaining({
+          organizationId: 'org_a',
+          customerId: null,
+          status: 'IGNORED',
+          kind,
+          dedupeKey: `in:${incoming.providerMessageId}`,
+        }),
+      ]);
+      expect(store.customers[0]).toMatchObject({
+        whatsappOptIn: keyword === 'STOP',
+        whatsappOptInChangedAt: null,
+      });
+      expect(store.consents).toEqual([]);
+      expect(provider.calls).toEqual([]);
+    }
+  );
 
   it('STOP opts the customer out and later orders are not answered', async () => {
     knownCustomer(true);

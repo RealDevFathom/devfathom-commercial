@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { ChevronRight } from 'lucide-react';
 import { useBreadcrumbStore } from '@/lib/breadcrumb-store';
-import { pharmacyPageTitles } from '@/lib/pharmacy/plain-language';
+import { pharmacyPageTitles } from '@/lib/pharmacy/navigation-titles';
 import { cn } from '@/lib/utils';
 import { navigation } from './sidebar';
 

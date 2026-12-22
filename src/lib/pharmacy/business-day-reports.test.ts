@@ -6,6 +6,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 
+import type { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { pharmacyBusinessDayRange, pharmacyDayEndField } from './business-day';
@@ -18,22 +19,22 @@ const BEFORE: unknown[] = [];
 const AFTER = [{ from: '2026-11-20', hour: 5, actorId: 'owner_1', at: '2026-11-18T18:30:00Z' }];
 
 async function lostSalesWindow(dayEnd: unknown, from: string, to: string) {
-  const findMany = vi.fn(async () => []);
+  const $queryRaw = vi.fn<(sql: Prisma.Sql) => Promise<unknown[]>>().mockResolvedValue([]);
   const db = {
     pharmacyBranch: { findMany: vi.fn(async () => []) },
-    unfulfilledDemandEvent: { findMany },
-    pharmacySaleLine: { findMany: vi.fn(async () => []) },
-    pharmacyGoodsReceiptLine: { findMany: vi.fn(async () => []) },
-    pharmacyBackInStockPolicy: { findFirst: vi.fn(async () => null) },
+    $queryRaw,
   } as unknown as ScopedDb;
   await readLostSalesRecovery(
     db,
     'org_a',
-    { branchIds: ['branch_a'], from, to, ...pharmacyDayEndField(dayEnd) },
+    { branchIds: ['branch_a'], from, to, dayEnds: { branch_a: dayEnd } },
     KARACHI
-  ).catch(() => undefined);
-  return (findMany.mock.calls[0] as unknown as [{ where: { createdAt: unknown } }])[0].where
-    .createdAt;
+  );
+  expect($queryRaw).toHaveBeenCalledTimes(1);
+  const [{ sql, values }] = $queryRaw.mock.calls[0]!;
+  expect(sql).toContain('"createdAt">=? AND "createdAt"<?');
+  expect(values.slice(0, 2)).toEqual(['org_a', 'branch_a']);
+  return { gte: values[2], lt: values[3] };
 }
 
 describe('DEV-958A past days read the same after the day-end hour changes', () => {
@@ -47,6 +48,13 @@ describe('DEV-958A past days read the same after the day-end hour changes', () =
     expect(before).toEqual({
       gte: pharmacyBusinessDayRange(from, from, { timeZone: KARACHI }).from,
       lt: pharmacyBusinessDayRange(to, to, { timeZone: KARACHI }).to,
+    });
+  });
+
+  it('lost sales switch to the new branch hour on the effective day', async () => {
+    expect(await lostSalesWindow(AFTER, '2026-11-20', '2026-11-20')).toEqual({
+      gte: new Date('2026-11-20T00:00:00.000Z'),
+      lt: new Date('2026-11-21T00:00:00.000Z'),
     });
   });
 

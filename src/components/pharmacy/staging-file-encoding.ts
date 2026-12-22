@@ -1,4 +1,4 @@
-import { STAGING_MAX_UPLOAD_BYTES } from '@/lib/pharmacy/migration/staging-input';
+import { STAGING_MAX_UPLOAD_BYTES } from '@/lib/pharmacy/migration/staging-fields';
 
 export type EncodedStagingFile = { content: string; encoding: 'identity' | 'gzip' };
 

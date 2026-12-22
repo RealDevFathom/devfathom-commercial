@@ -426,6 +426,39 @@ const placeFor = (caller: Caller, customerId?: string) =>
     lines: [ORDER_LINE],
   });
 
+describe('pharmacyOrdering.place pack quotes', () => {
+  const order = {
+    branchId: 'branch-a',
+    fulfillment: 'COLLECT',
+    intendedPaymentMethod: 'CASH',
+    clientRequestKey: 'request-key-0001',
+  } as const;
+
+  it('forwards the quoted pack size and price on the order line', async () => {
+    const { caller } = fixture({ role: 'EMPLOYEE', rules: [], assigned: [] });
+    const lines = [{ ...ORDER_LINE, quotedPack: { unitsPerPack: 30, unitPriceMinor: 45000 } }];
+    await caller.place({ ...order, lines });
+    expect(placeCustomerOrder).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ lines })
+    );
+  });
+
+  it.each([
+    { unitsPerPack: 0, unitPriceMinor: 45000 },
+    { unitsPerPack: 1.5, unitPriceMinor: 45000 },
+    { unitsPerPack: 30, unitPriceMinor: -1 },
+    { unitsPerPack: 30, unitPriceMinor: 1.5 },
+  ])('rejects an invalid pack quote %o before placing the order', async (quotedPack) => {
+    const { caller } = fixture({ role: 'EMPLOYEE', rules: [], assigned: [] });
+    await expect(
+      caller.place({ ...order, lines: [{ ...ORDER_LINE, quotedPack }] })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(placeCustomerOrder).not.toHaveBeenCalled();
+  });
+});
+
 describe('DEV-845 pharmacyOrdering.place on behalf of a customer', () => {
   it('refuses a staff member ordering for a customer at a branch they are not assigned to', async () => {
     const { caller } = fixture({ role: 'EMPLOYEE', rules: [ORDERS], assigned: ['branch-b'] });
@@ -586,6 +619,13 @@ describe('DEV-845 runners and customers are scoped to assigned branches', () => 
     const { caller, db } = fixture({ role: 'EMPLOYEE', rules: [ORDERS], assigned: ['branch-a'] });
     await caller.runners();
     await caller.customers();
+    expect(db.pharmacyCustomer.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({ take: 200 })
+    );
+    await caller.customers({ query: '' });
+    expect(db.pharmacyCustomer.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({ take: 10 })
+    );
     const atBranch = { some: { organizationId: 'org-a', branchId: { in: ['branch-a'] } } };
     expect(db.user.findMany).toHaveBeenCalledWith(
       expect.objectContaining({

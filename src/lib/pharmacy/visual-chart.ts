@@ -16,6 +16,7 @@ export const CHARTS = {
   stockout: 'Out of stock',
   importedDay: 'Imported sales and refunds by day',
   importedRate: 'Imported refund rate',
+  importedWeekday: 'Imported sales and refunds by weekday',
   profitDay: 'Gross profit by day',
   marginDay: 'Gross margin by day',
   profitCategory: 'Gross profit by category',
@@ -53,8 +54,19 @@ export const REPORT_CHARTS = {
   Stock: ['stockDay', 'stockCategory', 'stockExpiry', 'slowUnits', 'stockout'],
   'Customers and credit': ['creditDay', 'creditCustomer', 'creditAge'],
   'Cash and shifts': ['cashDay', 'cashShift', 'cashCashier'],
-  'Imported history': ['importedDay', 'importedRate'],
+  'Imported history': ['importedDay', 'importedRate', 'importedWeekday'],
 } as const satisfies Record<string, readonly ChartId[]>;
+export function cashOrRefundChart(chart: ChartId) {
+  return (
+    liveCashOrRefundChart(chart) || REPORT_CHARTS['Imported history'].some((id) => id === chart)
+  );
+}
+export function liveCashOrRefundChart(chart: ChartId) {
+  return (
+    REPORT_CHARTS.Returns.some((id) => id === chart) ||
+    REPORT_CHARTS['Cash and shifts'].some((id) => id === chart)
+  );
+}
 export type ChartRow = {
   key: string;
   label: string;

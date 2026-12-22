@@ -156,6 +156,68 @@ describe('CounterUnitToggle (POS-03)', () => {
     expect(screen.getByLabelText('Quantity').getAttribute('aria-invalid')).toBe('true');
   });
 
+  it('counts missing boxes separately from the capsules available across the branch', () => {
+    renderToggle({
+      selected: 'PACK',
+      quantity: '3',
+      dosageForm: 'Capsule',
+      onHandUnits: 100,
+      preview: previewFor('PACK', 3, 100),
+      branchShortfallUnits: 151,
+      inline: true,
+      deferPrice: true,
+    });
+    const alert = screen.getByRole('alert');
+    expect(within(alert).getByText('Short by 2 boxes')).toHaveAttribute('data-tone', 'warning');
+    expect(alert).toHaveTextContent(
+      'Only 1 box on hand. 300 capsules requested, 149 available across the branch.'
+    );
+    expect(screen.getByLabelText('Quantity')).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByText('Check in Cart')).toBeInTheDocument();
+  });
+
+  it('uses strips for the selected size and generic units for an unknown dosage form', () => {
+    renderToggle({
+      selected: 'STRIP',
+      quantity: '4',
+      onHandUnits: 22,
+      preview: previewFor('STRIP', 4, 20),
+      branchShortfallUnits: 18,
+    });
+    const alert = screen.getByRole('alert');
+    expect(within(alert).getByText('Short by 2 strips')).toBeInTheDocument();
+    expect(alert).toHaveTextContent(
+      'Only 2 strips on hand. 40 units requested, 22 available across the branch.'
+    );
+  });
+
+  it('keeps the canonical count when the pack and branch shortfalls agree', () => {
+    renderToggle({
+      selected: 'PACK',
+      quantity: '3',
+      onHandUnits: 100,
+      preview: previewFor('PACK', 3, 100),
+      branchShortfallUnits: 200,
+    });
+    const alert = screen.getByRole('alert');
+    expect(within(alert).getByText('Short by 200 units')).toBeInTheDocument();
+    expect(alert).toHaveTextContent(
+      'Only 1 box on hand. Reduce the quantity or record the shortage.'
+    );
+    expect(alert).not.toHaveTextContent('across the branch');
+  });
+
+  it('uses the singular for a one-unit shortage', () => {
+    renderToggle({
+      selected: 'UNIT',
+      quantity: '2',
+      onHandUnits: 1,
+      preview: previewFor('UNIT', 2, 1),
+      branchShortfallUnits: 1,
+    });
+    expect(within(screen.getByRole('alert')).getByText('Short by 1 unit')).toBeInTheDocument();
+  });
+
   it('confirms coverage when the branch can fill the line', () => {
     renderToggle({ selected: 'STRIP', quantity: '2', preview: previewFor('STRIP', 2, 500) });
     expect(screen.queryByRole('alert')).toBeNull();

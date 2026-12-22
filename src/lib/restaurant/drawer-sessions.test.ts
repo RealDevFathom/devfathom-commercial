@@ -369,9 +369,7 @@ describeIfDatabase('drawer session command layer (real DB)', () => {
     const writerReady = new Promise<void>((resolve) => (writerHasDayLock = resolve));
     const writerRelease = new Promise<void>((resolve) => (releaseWriter = resolve));
     const writing = deps.withTenantDb(orgId, async (tx) => {
-      const [backend] = await tx.$queryRaw<
-        Array<{ pid: number }>
-      >`SELECT pg_backend_pid() AS pid`;
+      const [backend] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
       writerPid = backend.pid;
       await deps.moneyDayGuard.assertMoneyDayOpen(tx, ids.branch, opened.businessDate);
       writerHasDayLock();
@@ -397,8 +395,9 @@ describeIfDatabase('drawer session command layer (real DB)', () => {
     // fails this NOWAIT probe because close held the row while waiting here.
     let closeIsWaiting = false;
     for (let attempt = 0; attempt < 100 && !closeIsWaiting; attempt += 1) {
-      const [locks] = await read((tx) =>
-        tx.$queryRaw<Array<{ count: bigint }>>`
+      const [locks] = await read(
+        (tx) =>
+          tx.$queryRaw<Array<{ count: bigint }>>`
           SELECT count(*)::bigint AS count
           FROM pg_locks waiting
           JOIN pg_locks held

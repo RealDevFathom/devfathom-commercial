@@ -13,6 +13,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
+import { overlappingStockTransactions } from '@/lib/test-support/overlapping-stock-transactions';
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
 if (TEST_DATABASE_URL) process.env.DATABASE_URL = TEST_DATABASE_URL;
@@ -114,20 +115,26 @@ async function issueVoucher(maxUses: number) {
   );
 }
 
+type FrontShopItem = Awaited<ReturnType<typeof frontShopItem>>;
+
+function addVoucherLine(db: ScopedDb, saleId: string, item: FrontShopItem, voucherId: string) {
+  return deps.sales.addSaleLine(db, scope, {
+    saleId,
+    ...item,
+    saleUnit: 'UNIT',
+    quantity: 1,
+    canonicalUnitsPerSaleUnit: 1,
+    voucherId,
+    voucherCashierPinVerified: true,
+    idempotencyKey: randomUUID(),
+  });
+}
+
 /** One counter: opens its own bill and redeems the voucher on one front-shop unit. */
-async function redeem(item: Awaited<ReturnType<typeof frontShopItem>>, voucherId: string) {
+async function redeem(item: FrontShopItem, voucherId: string) {
   return tenant(async (db) => {
     const sale = await deps.sales.createSale(db, scope);
-    return deps.sales.addSaleLine(db, scope, {
-      saleId: sale.id,
-      ...item,
-      saleUnit: 'UNIT',
-      quantity: 1,
-      canonicalUnitsPerSaleUnit: 1,
-      voucherId,
-      voucherCashierPinVerified: true,
-      idempotencyKey: randomUUID(),
-    });
+    return addVoucherLine(db, sale.id, item, voucherId);
   });
 }
 
@@ -270,6 +277,58 @@ describeIfDatabase('DEV-780 voucher use limit (database)', () => {
     await expect(redeem(item, voucher.id)).rejects.toThrow('VOUCHER_INVALID');
     expect(await counts()).toEqual({ used: limit, lines: limit });
   });
+
+  it.each(['addition', 'removal'] as const)(
+    'releases exactly the voucher uses on the bill when void waits for a line %s',
+    async (change) => {
+      const item = await frontShopItem(3);
+      const voucher = await issueVoucher(3);
+      // A second bill keeps one use, so an extra release cannot hide behind the zero floor.
+      const { line: other } = await redeem(item, voucher.id);
+      const { line } = await redeem(item, voucher.id);
+      const { saleId } = line;
+      if (change === 'removal') await tenant((db) => addVoucherLine(db, saleId, item, voucher.id));
+
+      const { outcomes, blockedMs } = await overlappingStockTransactions(
+        (hold) =>
+          tenant(async (db) => {
+            if (change === 'addition') await addVoucherLine(db, saleId, item, voucher.id);
+            else
+              await deps.sales.removeSaleLine(db, scope, {
+                saleId,
+                saleLineId: line.id,
+                idempotencyKey: randomUUID(),
+                actorIsManager: false,
+                cashShift: async () => null,
+              });
+            await hold(db);
+          }),
+        (announce) =>
+          tenant(async (db) => {
+            await announce(db);
+            return deps.sales.changeSaleStatus(db, scope, saleId, 'void', {
+              kind: 'COUNTER',
+              actorIsManager: false,
+            });
+          })
+      );
+      const [edit, voidBill] = outcomes;
+      if (edit.status === 'rejected') throw edit.reason;
+      if (voidBill.status === 'rejected') throw voidBill.reason;
+      expect(blockedMs).toBeGreaterThanOrEqual(200);
+      expect(voidBill.value.status).toBe('VOID');
+      expect(voidBill.value.lines).toHaveLength(change === 'addition' ? 2 : 1);
+      await tenant(async (db) => {
+        const remaining = await db.pharmacySaleLine.findMany({
+          where: { voucherId: voucher.id, sale: { status: { not: 'VOID' } } },
+          select: { id: true },
+        });
+        expect(remaining).toEqual([{ id: other.id }]);
+        const stored = await db.pharmacyVoucher.findFirstOrThrow({ where: { id: voucher.id } });
+        expect(stored.usedCount).toBe(remaining.length);
+      });
+    }
+  );
 });
 
 describeIfOwner('DEV-951 voucher use count correction (database)', () => {

@@ -16,6 +16,7 @@ import {
   validateNonDrugOffer,
   type ReviewedNonDrugOffer,
   type RfmCustomerFacts,
+  type RfmCustomerResult,
   type RfmSegment,
   type RfmWinBackConfig,
 } from './rfm-winback';
@@ -25,12 +26,12 @@ export const WINBACK_PREVIEW_PAGE_SIZE = 50;
 
 /**
  * DEFAULTS, not policy. Recency, frequency and monetary cut-offs come from the existing churn
- * scoring policy; only the two values it does not carry are named here.
+ * scoring policy. The projection horizon changes only the displayed estimate.
  */
 export const WINBACK_PREVIEW_DEFAULTS = {
   /** Default: contact customers whose churn score is at least 60 out of 100. */
   winBackChurnScore: 0.6,
-  /** Default: project observed sales over three further periods (shown to nobody, estimate only). */
+  /** Default: project observed sales over three further months. */
   clvProjectionPeriods: 3,
   /** The churn window in 30-day periods; the observed sales cover this many. */
   observedPeriods: Math.round(CHURN_SCORING_POLICY.windowDays / 30),
@@ -67,11 +68,15 @@ export type WinBackPreviewItem = {
   includesOffer: boolean;
   churnScore: number;
   /** Completed-receipt tendered value in the churn window, integer paisa. */
-  observedValueMinor: number;
+  observedValueMinor: number | null;
+  /** Observed spend plus the projection, or null when it cannot be represented exactly. */
+  estimatedClvMinor: number | null;
+  clvIsEstimate: true;
 };
 
 export type WinBackPreview = {
   branchId: string;
+  projectionMonths: number;
   pageSize: number;
   page: number;
   pageCount: number;
@@ -209,7 +214,9 @@ export function buildWinBackList(
   });
 }
 
-function rfmConfig(): RfmWinBackConfig {
+function rfmConfig(
+  clvProjectionPeriods: number = WINBACK_PREVIEW_DEFAULTS.clvProjectionPeriods
+): RfmWinBackConfig {
   return {
     recencyDays: CHURN_SCORING_POLICY.recencyDays as unknown as RfmWinBackConfig['recencyDays'],
     frequencyReceipts:
@@ -217,9 +224,17 @@ function rfmConfig(): RfmWinBackConfig {
     monetaryMinor:
       CHURN_SCORING_POLICY.monetaryMinor as unknown as RfmWinBackConfig['monetaryMinor'],
     winBackChurnScore: WINBACK_PREVIEW_DEFAULTS.winBackChurnScore,
-    clvProjectionPeriods: WINBACK_PREVIEW_DEFAULTS.clvProjectionPeriods,
+    clvProjectionPeriods,
   };
 }
+
+type WinBackPreviewInput = {
+  branchId: string;
+  page: number;
+  projectionMonths?: number;
+  now?: Date;
+  timeZone?: string | null;
+};
 
 /**
  * Read-only win-back preview for one branch. Reads only; creates no message row and calls no
@@ -228,7 +243,7 @@ function rfmConfig(): RfmWinBackConfig {
 export async function readWinBackPreview(
   db: ScopedDb,
   organizationId: string,
-  input: { branchId: string; page: number; now?: Date; timeZone?: string | null }
+  input: WinBackPreviewInput
 ): Promise<WinBackPreview> {
   // Refill subscriptions are branch-owned: their row security admits only the bound branch.
   // Bind the already-authorized branch for this read, then put back whatever was bound before.
@@ -273,8 +288,8 @@ function consentSql(purpose: 'REMINDERS' | 'MARKETING', now: Date) {
 /**
  * Customers who would be contacted, as a SQL relation of (customerId, kind, score): above the
  * churn threshold, active, not opted out, with current consent for the message they would get.
- * The drug history (any sale line in any branch of the organisation that is not a front-shop
- * item) and the due refill decide the kind. Ordered by score then id so pages are stable.
+ * Drug purchases anywhere in the organisation and active medicine refills in this branch
+ * exclude offers. Ordered by score then id so pages are stable.
  */
 function eligibleSql(
   organizationId: string,
@@ -284,13 +299,18 @@ function eligibleSql(
   birthDateCutoff: string,
   now: Date
 ) {
+  const medicine = Prisma.sql`(m."productFamily" <> 'FRONT_SHOP' OR m.rx OR m.restricted OR m.controlled)`;
+  const due = Prisma.sql`rs."nextDueAt" - rs."reminderLeadDays" * interval '1 day' <= ${now}`;
   return Prisma.sql`
     SELECT e."customerId", e.score, e.kind
     FROM (
       SELECT c."customerId", c.score,
         CASE
-          WHEN d."hasDrug" THEN
-            CASE WHEN r."refillDue" AND ${consentSql('REMINDERS', now)}
+          WHEN d."hasDrug" OR COALESCE(r."blocksMarketing", false) THEN
+            CASE WHEN (
+              COALESCE(r."medicineDue", false)
+              OR (d."hasDrug" AND COALESCE(r."refillDue", false))
+            ) AND ${consentSql('REMINDERS', now)}
               THEN 'REFILL_DUE_UTILITY' END
           WHEN ${offerAvailable} AND (p."dateOfBirth" IS NULL OR p."dateOfBirth" <= ${birthDateCutoff}::date)
             AND ${consentSql('MARKETING', now)}
@@ -311,20 +331,22 @@ function eligibleSql(
             ON m."organizationId" = l."organizationId" AND m.id = l."medicineId"
           WHERE s."organizationId" = c."organizationId"
             AND s."customerId" = c."customerId"
-            AND (m."productFamily" <> 'FRONT_SHOP' OR m.rx OR m.restricted OR m.controlled)
+            AND ${medicine}
         ) AS "hasDrug"
       ) d
-      CROSS JOIN LATERAL (
-        SELECT EXISTS (
-          SELECT 1
-          FROM pharmacy_refill_subscriptions rs
-          WHERE rs."organizationId" = c."organizationId"
-            AND rs."branchId" = c."branchId"
-            AND rs."customerId" = c."customerId"
-            AND rs.status = 'ACTIVE'
-            AND rs."nextDueAt" - rs."reminderLeadDays" * interval '1 day' <= ${now}
-        ) AS "refillDue"
-      ) r
+      LEFT JOIN (
+        SELECT rs."customerId",
+          BOOL_OR(m.id IS NULL OR ${medicine}) AS "blocksMarketing",
+          BOOL_OR(m.id IS NOT NULL AND ${due}) AS "refillDue",
+          BOOL_OR(m.id IS NOT NULL AND ${medicine} AND ${due}) AS "medicineDue"
+        FROM pharmacy_refill_subscriptions rs
+        LEFT JOIN pharmacy_medicines m
+          ON m."organizationId" = rs."organizationId" AND m.id = rs."medicineId"
+        WHERE rs."organizationId" = ${organizationId}
+          AND rs."branchId" = ${branchId}
+          AND rs.status = 'ACTIVE'
+        GROUP BY rs."customerId"
+      ) r ON r."customerId" = c."customerId"
       WHERE c."organizationId" = ${organizationId}
         AND c."branchId" = ${branchId}
         AND c.score >= ${minimumScore}
@@ -337,10 +359,10 @@ function eligibleSql(
 async function readBoundWinBackPreview(
   db: ScopedDb,
   organizationId: string,
-  input: { branchId: string; page: number; now?: Date; timeZone?: string | null }
+  input: WinBackPreviewInput
 ): Promise<WinBackPreview> {
   const now = input.now ?? new Date();
-  const config = rfmConfig();
+  const config = rfmConfig(input.projectionMonths);
   // Segment counts cover every scored customer, so this narrow scan (no joins, no consent, no
   // message text) stays in memory; the candidate work below is paged in the database.
   const churnRows: ChurnRow[] = await db.pharmacyCustomerChurnScore.findMany({
@@ -373,10 +395,10 @@ async function readBoundWinBackPreview(
   const segmentCounts = Object.fromEntries(
     WINBACK_RFM_SEGMENTS.map((segment) => [segment, 0])
   ) as Record<RfmSegment, number>;
-  const segmentOf = new Map<string, RfmSegment>();
+  const resultById = new Map<string, RfmCustomerResult>();
   for (const result of segments) {
     segmentCounts[result.segment] += 1;
-    segmentOf.set(result.customerId, result.segment);
+    resultById.set(result.customerId, result);
   }
 
   const templates = await db.pharmacyMarketingTemplate.findMany({
@@ -466,6 +488,7 @@ async function readBoundWinBackPreview(
       })
     : [];
   const drugCustomers = new Set<string>();
+  const refillBlocksMarketing = new Set<string>();
   const refillDue = new Set<string>();
   if (pageIds.length) {
     const drug = await db.$queryRaw<{ customerId: string }[]>(Prisma.sql`
@@ -487,18 +510,42 @@ async function readBoundWinBackPreview(
         customerId: { in: pageIds },
         status: 'ACTIVE',
       },
-      select: { customerId: true, nextDueAt: true, reminderLeadDays: true },
+      select: { customerId: true, medicineId: true, nextDueAt: true, reminderLeadDays: true },
     });
-    for (const subscription of subscriptions)
+    const medicineIds = [...new Set(subscriptions.map((row) => row.medicineId))];
+    const products = medicineIds.length
+      ? await db.medicine.findMany({
+          where: { organizationId, id: { in: medicineIds } },
+          select: { id: true, productFamily: true, rx: true, restricted: true, controlled: true },
+        })
+      : [];
+    const byId = new Map(products.map((product) => [product.id, product]));
+    for (const subscription of subscriptions) {
+      const { customerId, medicineId, nextDueAt, reminderLeadDays } = subscription;
+      const product = byId.get(medicineId);
+      if (!product) {
+        // Unknown items prevent offers but never supply evidence of a due refill.
+        refillBlocksMarketing.add(customerId);
+        continue;
+      }
+      const medicine =
+        product.productFamily !== 'FRONT_SHOP' ||
+        product.rx ||
+        product.restricted ||
+        product.controlled;
+      if (medicine) refillBlocksMarketing.add(customerId);
+      // With no drug purchase, the medicine subscription itself must be due.
       if (
-        subscription.nextDueAt.getTime() - subscription.reminderLeadDays * DAY_MS <=
-        now.getTime()
+        (drugCustomers.has(customerId) || medicine) &&
+        nextDueAt.getTime() - reminderLeadDays * DAY_MS <= now.getTime()
       )
-        refillDue.add(subscription.customerId);
+        refillDue.add(customerId);
+    }
   }
 
   const customerById = new Map(customerRows.map((customer) => [customer.id, customer]));
   const inputs: WinBackCustomerInput[] = pageIds.flatMap((id) => {
+    if (refillBlocksMarketing.has(id) && !refillDue.has(id)) return [];
     const customer = customerById.get(id);
     const churn = churnById.get(id);
     return customer && churn
@@ -511,7 +558,8 @@ async function readBoundWinBackPreview(
             whatsappOptIn: customer.whatsappOptIn,
             dateOfBirth: customer.patient?.dateOfBirth,
             churn,
-            hasDrugPurchase: drugCustomers.has(customer.id),
+            // Route a due medicine subscriber through the planner's utility-only path.
+            hasDrugPurchase: drugCustomers.has(id) || refillDue.has(id),
             refillDue: refillDue.has(customer.id),
           },
         ]
@@ -535,22 +583,26 @@ async function readBoundWinBackPreview(
   const inputById = new Map(inputs.map((entry) => [entry.customerId, entry]));
   const items: WinBackPreviewItem[] = pageActions.map((action) => {
     const entry = inputById.get(action.customerId)!;
+    const result = resultById.get(action.customerId)!;
     const last = lastPurchase.get(action.customerId);
     return {
       customerId: action.customerId,
       displayName: entry.displayName,
-      segment: segmentOf.get(action.customerId)!,
+      segment: result.segment,
       lastPurchaseDate: last ? pharmacyCalendarDay(input.timeZone, last) : null,
       kind: action.kind,
       text: action.text,
       includesOffer: action.includesOffer,
       churnScore: entry.churn.score,
-      observedValueMinor: Number(entry.churn.monetaryMinor),
+      observedValueMinor: result.observedValueMinor,
+      estimatedClvMinor: result.estimatedClvMinor,
+      clvIsEstimate: result.clvIsEstimate,
     };
   });
 
   return {
     branchId: input.branchId,
+    projectionMonths: config.clvProjectionPeriods,
     pageSize: WINBACK_PREVIEW_PAGE_SIZE,
     page,
     pageCount,

@@ -22,6 +22,7 @@ vi.mock('@/lib/abac', async () => ({
 
 function toolExecute(timeZone = 'Asia/Karachi') {
   const db = {
+    user: { findUnique: async () => ({ organizationRole: null }) },
     organization: { findUnique: vi.fn().mockResolvedValue({ timezone: timeZone }) },
     pharmacyBranch: { findMany: branchFindMany },
     $queryRaw: queryRaw,
@@ -257,6 +258,8 @@ describe('Ask Fathom pharmacy reports', () => {
       'branch_1',
       new Date('2026-11-02T19:00:00.000Z'),
       new Date('2026-11-03T19:00:00.000Z'),
+      'UNKNOWN',
+      JSON.stringify({ source: 'COUNTER_NO_MATCH_AUTOMATIC' }),
     ]);
   });
 

@@ -1,6 +1,6 @@
 # DevFathom for agencies: a plain-language guide
 
-> **Who this is for:** agency owners, managers and staff.
+> **Internal draft for CTO review.** For agency owners, managers and staff.
 > **Status: IMPLEMENTED (repository scope).** Source-checked against code at `6e425380` (see [repository evidence](#repository-evidence)). This is not a deployment or plan-availability claim. Anything marked **TODO(confirm)** still needs checking in the running app.
 > **TODO(confirm):** language. This guide is in English only. Do we also need Urdu or Roman Urdu? (Open question 6 in the docs survey.)
 
@@ -22,7 +22,7 @@ DevFathom gives an agency one place to run the business:
 
 DevFathom also has products for pharmacies and restaurants. They run on the same platform, but this guide covers only the agency product. Hotel features are not covered.
 
-**Who can see your data?** Access to your agency’s clients, projects and invoices depends on permissions in your organization. Membership in another organization does not grant access. Authorized DevFathom staff can use an audited [support session](#5-roles-who-can-do-what) for up to 60 minutes. Your administrators receive an in-app notification when access starts. The current process does not ask for prior approval from your agency.
+**Who can see your data?** Your access to clients, projects and invoices depends on your permissions and project membership in this organization. Authorized platform staff can open a limited [support session](#5-roles-who-can-do-what). See section 5 for the notification, timing and restrictions.
 
 ---
 
@@ -30,20 +30,20 @@ DevFathom also has products for pharmacies and restaurants. They run on the same
 
 | Area | What it is for | Notes |
 |---|---|---|
-| **Dashboard** | A quick view of what is going on | Active projects, tasks, work finished this week, pending leave and upcoming deadlines. Admins also see this month's income and expenses, unpaid invoices and a revenue chart. |
-| **Clients** | Your list of clients, their contacts and contracts | Only Admins can add or change clients |
-| **Projects** | Projects, *boards* and *tasks* | You can import boards from Trello |
-| **Finance** | *Invoices*, *payments*, income and expenses, recurring expenses, budget vs actual, and a profit-and-loss report | Admins only |
-| **Team** | Your staff list and team statistics | The team-wide statistics are for Admins; everyone can see their own |
+| **Dashboard** | A quick view of assignments and activity | Figures vary with access |
+| **Clients** | Your list of clients, their contacts and contracts | Changes require administrative access |
+| **Projects** | Projects, *boards* and *tasks* | Check project membership if a board is missing |
+| **Finance** | *Invoices*, *payments*, income and expenses, recurring expenses, budget vs actual, and a profit-and-loss report | Requires administrative access |
+| **Team** | Your staff list and team statistics | The team-wide view requires additional access |
 | **HR** | *Leave requests*, performance *reviews*, *resignations* | |
 | **Meetings** | Schedule meetings and track attendance | Audio/video recording is deferred |
 | **Notes** | Written notes, with version history and sharing | A note can be linked to a client or a project |
 | **Chat** | Team *channels* and messages, updated live | |
 | **Email** | Connect your own Gmail or Outlook mailbox and read, send and reply from inside DevFathom | Each person connects their own mailbox |
-| **Reviews** | Staff performance reviews | HR or Admins run review cycles; staff fill in the reviews they are given. These are not client reviews. |
+| **Reviews** | Staff performance reviews | Staff fill in the reviews assigned to them |
 | **Organization** | Settings for the whole organization, roles and permissions | Usually for admins |
 | **Settings** | Your own profile and preferences, plus your organization's plan details | TODO(confirm): exactly which settings each role sees |
-| **Audit logs** | A record of who did what, and when | Admins only |
+| **Audit logs** | A history of recorded actions | Restricted access |
 | **API docs** | For technical staff who connect other tools | Admins manage *API tokens* and *webhooks* |
 
 ---
@@ -53,27 +53,27 @@ DevFathom also has products for pharmacies and restaurants. They run on the same
 ### Step 1: Get your organization created
 The DevFathom platform team creates organizations and decides which *modules* each organization has, and any limits that apply.
 - **TODO(confirm):** whether agencies can sign up on their own.
-- The agency-specific catalog has four modules: **Agency Core** (required), plus **Projects**, **Clients** and **Finance**, which can be switched on or off. Shared features such as Chat, Meetings, HR, Email, API access and Audit logs have separate module controls, so the areas below depend on your organization's enabled modules. Agency plans count users (seats) for the whole organization; the catalog defines no additional agency-specific numeric limits. TODO(confirm): prices and seat numbers per package.
+- **Agency Core** is required. **Projects**, **Clients** and **Finance** have separate controls. Shared features such as Chat, Meetings, HR, Email, API access and Audit logs also depend on enabled modules. **TODO(confirm)** Check pricing and seat limits before quoting a package.
 
 ### Step 2: The first admin signs in
 - The platform team creates the first admin with a temporary password. The admin must change it on first sign-in. **TODO(confirm):** the approved way to deliver that temporary password.
 - Never share a login with anyone, and never write a password in a document or chat.
 
 ### Step 3: Turn on two-step sign-in
-DevFathom supports *two-step sign-in (2FA)* with an authenticator app and backup recovery codes. Each person turns it on for their own account; it is off until they do.
+Follow your organization’s sign-in requirements. DevFathom supports *two-step sign-in (2FA)* with an authenticator app and recovery codes. Keep your recovery codes private.
 - **TODO(confirm):** where the option sits on screen, and whether an admin can require it for everyone.
 
 ### Step 4: Invite your team
 1. An Admin sends each person an *invitation*.
-2. Give each person a role: **Admin**, **HR** or **Employee** (see [section 5](#5-roles-who-can-do-what)), and an active department from your organization's list. Agencies start with Leadership, Engineering, Product, Quality, Marketing and Design; Admins can manage that list.
-3. If someone forgets their password, they can reset it themselves.
+2. Choose the role and active department for each person. Check [section 5](#5-roles-who-can-do-what) before granting administrative access.
+3. If someone forgets their password, use the approved recovery process for that person’s sign-in method.
 
 Larger agencies may be able to use *SSO* (sign in with your company account) and *SCIM* (add and remove users automatically). **TODO(confirm):** which plans include SSO and SCIM.
 
 ### Step 5: Add your work
-1. Add your clients (Admins only).
+1. Ask someone with administrative access to add your clients.
 2. Create a project for each piece of client work.
-3. Already using Trello? Import your Trello boards instead of building them again.
+3. Check that each person can open the right project and find their assignments. Confirm access before importing any existing boards.
 
 ### Step 6 (optional): Connect other tools
 An Admin can create *API tokens* and *webhooks* so other systems can talk to DevFathom, when those modules are enabled. The **API docs** area explains how.
@@ -84,7 +84,7 @@ An Admin can create *API tokens* and *webhooks* so other systems can talk to Dev
 - [ ] Two-step sign-in set up
 - [ ] Team invited, each person with the right role
 - [ ] Clients added
-- [ ] Projects created, or imported from Trello
+- [ ] Projects created and membership checked
 
 ---
 
@@ -97,15 +97,15 @@ These are the everyday jobs in the agency product. Exact button and screen names
 2. Check **Chat** for messages from your team.
 
 ### Run a project
-1. Open the client, then the project.
+1. Open the project and check the client.
 2. On the project *board*, add *tasks* and give each one to a team member.
 3. Move tasks across the board as the work moves forward.
-4. Record time spent as *time entries*. Time is typed in by hand as hours; there is no timer.
+4. Record the date and hours worked as a *time entry*. If you identify a task, choose one from that same project.
 
 ### Bill a client
-Billing is for Admins.
-1. In **Finance**, create an *invoice* for the client. You can also create one from a client's contract. Invoices are **not** built from time entries.
-2. Email the invoice to the client from DevFathom.
+Billing requires administrative access.
+1. In **Finance**, create an *invoice* for the client. You can also generate a draft from a contract with a positive value. The draft uses the contract value and currency. Check both against the agreement even if you have logged time.
+2. Check for an existing invoice for the same work. Review the recipient, amount and due date before sending. Creating the draft alone does not send the bill.
 3. When the client pays, record the *payment* against the invoice. Unpaid invoices past their due date can be marked overdue.
 
 ### Meetings and notes
@@ -113,12 +113,12 @@ Billing is for Admins.
 2. Write down what was decided in **Notes**.
 
 ### Talk to the team
-Use **Chat** *channels* for team conversations. New messages appear live, with no page refresh needed.
+Use **Chat** *channels* for team conversations. Check the audience before sharing client material.
 
 ### Leave and other HR tasks
 1. An employee asks for time off with a *leave request*.
 2. HR or an Admin approves or declines it. Staff can see their leave balance and a team leave calendar.
-3. Performance *reviews* and *resignations* are also handled in the HR area. Any active staff member can hand in a resignation; HR or an Admin reviews it (HR cannot review an Admin's resignation).
+3. Staff can complete assigned performance *reviews*. Resignation review requires the appropriate HR or administrative access.
 
 ### Find anything
 Use **search** to find projects, tasks, clients and notes.
@@ -130,39 +130,41 @@ An Admin can open **Audit logs**, when that module is enabled, to see who change
 
 ## 5. Roles: who can do what
 
-Every user in your organization has one of three basic roles:
+These are common starting points for agency staff.
 
-The table describes baseline access when the relevant modules are enabled. Custom roles and permission overrides can change capability-based access; a person's basic role alone does not guarantee their effective permissions.
+The table assumes the relevant modules are enabled. Project membership, custom roles and permission overrides can change the actions available to a particular person.
 
 | Role | What they can do |
 |---|---|
-| **Admin** | Everything in the organization: settings, inviting people and changing roles, clients and contracts, all of Finance, the team-wide statistics and the revenue figures on the dashboard. Also everything HR can do. |
-| **HR** | People matters: see and approve leave, set leave balances, run performance review cycles, see and review resignations, and lay off staff (but not an Admin). HR does **not** see Finance. |
-| **Employee** | Day-to-day work: projects, boards and tasks, time entries, chat, notes, meetings and their own email. Request leave, fill in their own reviews, hand in a resignation, and see their own statistics. |
+| **Admin** | Manage staff access, client records, contracts and billing where authorized. |
+| **HR** | Review leave and handle staff matters. The default HR role alone does not grant access to Finance. |
+| **Employee** | Work on assigned projects, record time, request leave and complete assigned reviews. |
 
-**Ready-made organization roles.** On top of the three basic roles, a newly provisioned agency starts with an **Organization administrator** role granting all agency capabilities. The catalog also defines **Administrator** and **Member** templates, but agency provisioning does not instantiate those templates or create a Member role. There are no agency-specific job roles (such as "designer" or "account manager") in the product today.
+Check the individual’s permissions before changing their role. An agency job title such as designer or account manager does not determine project access.
 
 **Fine-tuning access.** Your organization can also:
 - create **custom roles** with their own list of *permissions*, and
 - give or remove a permission for **one person** with a *permission override*.
 
-**Support access.** DevFathom staff use separate platform accounts. An authorized support operator must give a reason before opening a *support session*. During the session, the operator can act as an administrator in your organization. Access lasts at most 60 minutes.
+**Support access.** DevFathom staff use separate platform accounts. An authorized operator must give a reason before opening a *support session* as an eligible agency administrator. The window lasts 5 to 60 minutes and can allow changes to agency data.
 
 Administrators who are active or on leave receive an in-app notification with the operator’s name, reason and expiry time. The notification informs them that access has started. It does not ask them to approve access. The platform audit log records when a session starts, when it is launched and when it is explicitly ended or revoked.
+
+The [support rules](../../src/lib/tenancy/support-session-rule.ts) restrict changes to identities, permissions, sign-in details, device enrollment and integration secrets. They also restrict access to connected mailboxes and whole-business exports. If a notice is unexpected, contact the agency owner through a known channel and include the time and stated reason.
 
 ---
 
 ## 6. Reports and growth features
 
-**What exists today:**
-- **Dashboard**: projects, tasks, deadlines and pending leave; Admins also see income, expenses, unpaid invoices and a revenue chart.
-- **Team statistics** (Admins): per person, open and overdue tasks, tasks finished this week and last week, how long tasks take, meetings attended, notes, projects, comments and a daily activity trend. Each person can see their own figures.
-- **Finance** (Admins): invoices, payments, budget vs actual and a profit-and-loss report.
-- **Audit logs** (Admins): a record of changes, when the module is enabled.
+Use the reports available to you and check the period before comparing figures.
+- **Dashboard** gives an overview of work and upcoming deadlines.
+- **Team statistics** summarize recorded activity such as open and completed tasks.
+- **Finance** includes invoices, payments, budget comparisons and a profit-and-loss report.
+- **Audit logs** show recorded actions for users with access.
 
 **Still to confirm:**
 - **TODO(confirm):** whether reports can be exported (for example, to a spreadsheet).
-- **Growth features:** there are none for agencies today. The growth and marketing tools belong to the pharmacy and restaurant products. TODO(confirm): whether any are planned.
+- **TODO(confirm)** Check the [living status ledger](../status-ledger.md) and confirm availability with the product owner before promising growth or marketing features.
 - DevFathom's own sales CRM (leads, opportunities) belongs to the DevFathom platform team and lives in the separate platform area, not in your agency workspace.
 
 ---
@@ -171,14 +173,14 @@ Administrators who are active or on leave receive an in-app notification with th
 
 - The guide omits screenshots until a demonstration workspace is approved. Keep customer records and sign-in details out of screenshots.
 - **Not covered here:** hotel features (out of scope), and the pharmacy and restaurant products (they have their own guides).
-- Confirm the contact for agency support before distributing this guide to customers.
+- **TODO(confirm)** Verify the approved support contact and any contractual consent requirements before customer distribution.
 
 ---
 
 ## Related docs
 
 - [Docs index](../README.md)
-- [DevFathom technical overview](../technical-overview.md)
+- [Developer handbook](../dev/README.md)
 - [Agency glossary](agency-glossary.md)
 - [Restaurant administrator guide](restaurant-administrator-guide.md)
 - [Identity, authentication and authorization](../admin-platform/identity-access.md) (technical)
@@ -186,7 +188,7 @@ Administrators who are active or on leave receive an in-app notification with th
 
 ## Repository evidence
 
-These are code references for the implemented behavior described here, not evidence of a live customer deployment:
+The original source check is recorded above. Access, support and billing guidance was revisited against source snapshot `00ae190570cf`. These references describe repository behavior only.
 
 - [Agency modules, departments, role templates and limit keys](../../src/lib/vertical-catalog.ts), [shared module controls](../../src/lib/module-catalog.ts) and [entitlement resolution](../../src/lib/entitlements.ts).
 - [Organization provisioning and first-admin access](../../src/lib/platform/commands.ts), with coverage in [agency onboarding regression tests](../../tests/agency-onboarding-regression.test.ts) and [organization creation tests](../../src/lib/platform/commands.organization-create.test.ts).

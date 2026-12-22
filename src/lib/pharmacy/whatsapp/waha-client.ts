@@ -19,22 +19,25 @@ export class WahaFailure extends Error {
 export function wahaMessageId(id: string) {
   return 'waha:' + createHash('sha256').update(id).digest('hex');
 }
+const errorDetail = z.object({ message: z.string() });
+const errorResponse = z.object({
+  exception: errorDetail.optional().catch(undefined),
+  error: z.union([z.string(), errorDetail]).optional().catch(undefined),
+  message: z.string().optional().catch(undefined),
+});
 const restriction = (value: unknown): 463 | 475 | undefined => {
-  const data = z
-    .object({
-      exception: z.object({ message: z.string() }).optional(),
-      error: z.union([z.string(), z.object({ message: z.string() })]).optional(),
-      message: z.string().optional(),
-    })
-    .safeParse(value);
-  if (!data.success) return;
-  const error = data.data.error;
-  const match = /\bserver returned error (463|475)\b/i.exec(
-    typeof error === 'string'
-      ? error
-      : (error?.message ?? data.data.exception?.message ?? data.data.message ?? '')
-  );
-  return match?.[1] === '463' ? 463 : match?.[1] === '475' ? 475 : undefined;
+  const parsed = errorResponse.safeParse(value);
+  if (!parsed.success) return;
+  const { error, exception, message } = parsed.data;
+  // A generic HTTP error can accompany the engine's restriction. Never scan echoed requests.
+  for (const detail of [
+    typeof error === 'string' ? error : error?.message,
+    exception?.message,
+    message,
+  ]) {
+    const match = detail && /\bserver returned error (463|475)\b/i.exec(detail);
+    if (match) return match[1] === '463' ? 463 : 475;
+  }
 };
 
 export class WahaClient {

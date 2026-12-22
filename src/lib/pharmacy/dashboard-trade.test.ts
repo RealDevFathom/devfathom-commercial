@@ -80,6 +80,42 @@ describe('dashboard combined trade', () => {
     expect(result.points).toHaveLength(14);
     expect(result.rows[0]).toMatchObject({ salesMinor: 11000, refundsMinor: 1050 });
   });
+  it('keeps imported sales and native margin independent of the Finance assignment scope', async () => {
+    vi.mocked(readImportedTrade).mockResolvedValue({
+      version: 1,
+      organizationId: 'synthetic-org',
+      branchId: 'synthetic-main',
+      lastImportedDay: '2026-11-30',
+      days: [
+        { date: '2026-11-29', salesMinor: 4000, refundsMinor: 300 },
+        { date: '2026-11-30', salesMinor: 6000, refundsMinor: 700 },
+      ],
+    });
+    const input = { view: 'all-time' as const };
+    const full = await readDashboardTrade(db, 'synthetic-org', branches, input);
+    const limited = await readDashboardTrade(db, 'synthetic-org', branches, input, [
+      'synthetic-east',
+    ]);
+    expect(limited.total).toMatchObject({
+      salesMinor: full.total.salesMinor,
+      marginMinor: full.total.marginMinor,
+      refundsMinor: 150,
+      cashVarianceMinor: 0,
+    });
+    expect(limited.sources?.imported?.salesMinor).toBe(10000);
+    expect(limited.sources?.devFathom?.salesMinor).toBe(4000);
+    expect(JSON.stringify([limited.sources, limited.points, limited.rows])).not.toMatch(
+      /refundsMinor|cashVarianceMinor|closedBranches|shortBranches|overBranches/
+    );
+    expect(full.sources?.imported?.refundsMinor).toBe(1000);
+    const revoked = await readDashboardTrade(db, 'synthetic-org', branches, input, []);
+    expect(revoked.total).toMatchObject({
+      salesMinor: 14000,
+      cashVarianceMinor: null,
+      refundsMinor: null,
+    });
+  });
+
   it('sums a short and a balanced close while the third branch is open', async () => {
     vi.mocked(readTradeWindows)
       .mockResolvedValueOnce([
@@ -183,6 +219,31 @@ describe('dashboard combined trade', () => {
     expect(result.total.salesMinor).toBe(120000);
     expect(result.points.reduce((sum, p) => sum + p.salesMinor, 0)).toBe(result.total.salesMinor);
   });
+  it('keeps every business day contiguous across a native leap year', async () => {
+    const selected = [{ ...branches[0]!, today: '2028-12-31' }];
+    const result = await readDashboardTrade(db, 'synthetic-org', selected, {
+      view: 'live',
+      preset: 'year',
+    });
+    expect(readImportedTrade).not.toHaveBeenCalled();
+    const windows = vi.mocked(readTradeWindows).mock.calls.flatMap((call) => call[3]);
+    expect(windows).toHaveLength(366);
+    expect(windows[59]).toMatchObject({ date: '2028-02-29', offset: 59 });
+    // Karachi's 05:00 business boundary is midnight UTC throughout 2028.
+    for (const [offset, window] of windows.entries()) {
+      const from = new Date(Date.UTC(2028, 0, offset + 1));
+      expect(window).toMatchObject({
+        offset,
+        date: from.toISOString().slice(0, 10),
+        from,
+        to: new Date(Date.UTC(2028, 0, offset + 2)),
+      });
+    }
+    expect(result.chartUnit).toBe('month');
+    expect(result.points).toHaveLength(12);
+    expect(result.total).toMatchObject({ salesMinor: 366000, marginMinor: 91500 });
+    expect(result.closedDays).toBe(366);
+  });
   it('does not invent unknown margin or cash as zero', async () => {
     vi.mocked(readTradeWindows).mockResolvedValue([
       { ...point, marginMinor: null, cashVarianceMinor: null },
@@ -202,6 +263,60 @@ describe('dashboard combined trade', () => {
         { date: '2026-11-30', salesMinor: 6000, refundsMinor: 700 },
       ],
     };
+    it('extends the archive window for chart context without adding those days to custom totals', async () => {
+      vi.mocked(readImportedTrade).mockResolvedValue(archive);
+      const selected = branches.map((branch) => ({ ...branch, today: '2026-12-05' }));
+      const result = await readDashboardTrade(db, 'synthetic-org', selected, {
+        view: 'all-time',
+        preset: 'custom',
+        from: '2026-11-30',
+        to: '2026-12-01',
+      });
+      expect(readImportedTrade).toHaveBeenCalledTimes(1);
+      expect(readImportedTrade).toHaveBeenCalledWith(
+        'synthetic-org',
+        ['synthetic-main', 'synthetic-east'],
+        { first: '2026-11-18', last: '2026-12-01' }
+      );
+      expect(result.points.at(-3)).toMatchObject({ date: '2026-11-29', salesMinor: 5000 });
+      expect(result.total).toMatchObject({ salesMinor: 9000, refundsMinor: 850 });
+    });
+    it('recomputes the archive window for a stale year link through day 366', async () => {
+      vi.mocked(readImportedTrade).mockResolvedValue({
+        ...archive,
+        lastImportedDay: '2028-12-31',
+        days: [{ date: '2028-02-29', salesMinor: 4200, refundsMinor: 0 }],
+      });
+      const selected = [{ ...branches[0]!, today: '2028-12-31' }];
+      const result = await readDashboardTrade(db, 'synthetic-org', selected, {
+        view: 'all-time',
+        preset: 'year',
+        from: '2027-01-01',
+        to: '2027-03-01',
+      });
+      expect(readImportedTrade).toHaveBeenCalledTimes(1);
+      expect(readImportedTrade).toHaveBeenCalledWith('synthetic-org', ['synthetic-main'], {
+        first: '2028-01-01',
+        last: '2028-12-31',
+      });
+      expect(result.total.salesMinor).toBe(4200);
+    });
+    it('leaves the archive window unbounded for lifetime sales spanning multiple years', async () => {
+      vi.mocked(readImportedTrade).mockResolvedValue({
+        ...archive,
+        days: [{ date: '2024-02-29', salesMinor: 2000, refundsMinor: 0 }, ...archive.days],
+      });
+      const result = await readDashboardTrade(db, 'synthetic-org', [branches[0]!], {
+        view: 'all-time',
+        preset: 'all',
+        from: '2026-11-29',
+        to: '2026-12-01',
+      });
+      expect(readImportedTrade).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(readImportedTrade).mock.calls[0]!.at(2)).toBeUndefined();
+      expect(result.period.from).toBe('2024-02-29');
+      expect(result.total.salesMinor).toBe(13000);
+    });
     it('hands over to DevFathom the business day after the last imported day', () => {
       expect(devFathomSalesStartDay('2026-11-30')).toBe('2026-12-01');
       expect(devFathomSalesStartDay('2026-12-31')).toBe('2027-01-01');

@@ -23,12 +23,18 @@ describe('migration target keys', () => {
     expect(isMigrationTargetKey(key)).toBe(true);
   });
 
-  it.each(['', 'PRODUCT', 'Med.product', 'med.product ', ' med.product', 'med.unknown', 'party:example', '__proto__'])(
-    'refuses non-contract identifier %j',
-    (key) => {
-      expect(isMigrationTargetKey(key)).toBe(false);
-    }
-  );
+  it.each([
+    '',
+    'PRODUCT',
+    'Med.product',
+    'med.product ',
+    ' med.product',
+    'med.unknown',
+    'party:example',
+    '__proto__',
+  ])('refuses non-contract identifier %j', (key) => {
+    expect(isMigrationTargetKey(key)).toBe(false);
+  });
 });
 
 describe('migration natural keys', () => {
@@ -49,7 +55,9 @@ describe('migration natural keys', () => {
   it('skips empty and whitespace-only parts, including when no parts remain', () => {
     expect(naturalKey(targets.PRODUCT)).toBe('med.product:');
     expect(naturalKey(targets.PRODUCT, '', ' \t\n ', '\u00a0')).toBe('med.product:');
-    expect(naturalKey(targets.PRODUCT, '', 'Sample', ' ', 'Box', '')).toBe('med.product:sample|box');
+    expect(naturalKey(targets.PRODUCT, '', 'Sample', ' ', 'Box', '')).toBe(
+      'med.product:sample|box'
+    );
   });
 
   it('keeps accents, punctuation, signs and barcode leading zeroes', () => {

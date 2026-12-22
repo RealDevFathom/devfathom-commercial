@@ -71,9 +71,75 @@ function props(overrides: Partial<CounterReceiptViewProps> = {}): CounterReceipt
     onFormatChange: vi.fn(),
     onPrint: vi.fn(async () => true),
     onRetry: vi.fn(),
+    onPaymentPhotoSaved: vi.fn(),
     ...overrides,
   };
 }
+
+it('#2396 refreshes only the saved photo’s tender without retrying or printing the receipt', async () => {
+  const input = props();
+  input.receipt!.tenders = [
+    {
+      tenderId: 'card-1',
+      type: 'CARD',
+      amountMinor: 100,
+      changeGivenMinor: null,
+      paymentDetails: 'No slip details',
+    },
+  ];
+  const request = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ attached: false, editable: true }))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+  try {
+    render(<CounterReceiptView {...input} />);
+    fireEvent.click(screen.getByText('Payment photo (optional)'));
+    const file = new File(['sample'], 'proof.jpg', { type: 'image/jpeg' });
+    fireEvent.change(await screen.findByLabelText('Add photo'), { target: { files: [file] } });
+    await waitFor(() =>
+      expect(input.onPaymentPhotoSaved).toHaveBeenCalledExactlyOnceWith('card-1')
+    );
+    expect(input.onRetry).not.toHaveBeenCalled();
+    expect(input.onPrint).not.toHaveBeenCalled();
+  } finally {
+    request.mockRestore();
+  }
+});
+
+it('keeps payment photos separate from playback of the settled sale', async () => {
+  const input = props({ branchId: 'branch-1' });
+  input.receipt!.tenders = [
+    {
+      tenderId: 'card-1',
+      type: 'CARD',
+      amountMinor: 100,
+      changeGivenMinor: null,
+      paymentDetails: 'Synthetic slip',
+    },
+  ];
+  const request = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ branches: ['branch-1'] }))
+    .mockResolvedValue(new Response(null, { status: 403 }));
+  try {
+    render(<CounterReceiptView {...input} />);
+    expect(screen.getByText('Payment photo (optional)')).toBeVisible();
+    const watch = await screen.findByRole('button', { name: 'Watch recording' });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0][0]).toBe('/api/cameras/playback?source=sale');
+    fireEvent.click(watch);
+    expect(await screen.findByText(/do not have access/)).toBeVisible();
+    expect(request).toHaveBeenLastCalledWith(
+      '/api/cameras/playback',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ source: 'sale', id: 'sale-1' }),
+      })
+    );
+  } finally {
+    request.mockRestore();
+  }
+});
 
 it('offers labeled paper selection and routes printing through the provided handler', () => {
   const input = props();

@@ -131,20 +131,24 @@ export async function processNextFiscalDocument(
     payloadHash: row.payloadHash,
     payload: row.payload,
   };
+  let result: Parameters<typeof settleFiscalAttempt>[1];
   try {
-    const result = await integrator.submit(submission);
-    const settled = settleFiscalAttempt(active, result, now, config.baseRetrySeconds);
-    await recordTransition(db, { ...row, ...active }, settled, now, settled.lastError);
+    result = await integrator.submit(submission);
   } catch (error) {
     const reason = error instanceof Error ? error.message.slice(0, 500) : 'Integrator unavailable.';
-    const settled = settleFiscalAttempt(
-      active,
-      { outcome: 'TRANSIENT_ERROR', reason },
-      now,
-      config.baseRetrySeconds
-    );
-    await recordTransition(db, { ...row, ...active }, settled, now, reason);
+    result = { outcome: 'TRANSIENT_ERROR', reason };
   }
+
+  // A local write failure must abort the tenant transaction, including the claim.
+  const settled = settleFiscalAttempt(active, result, now, config.baseRetrySeconds);
+  const recorded = await recordTransition(
+    db,
+    { ...row, ...active },
+    settled,
+    now,
+    settled.lastError
+  );
+  if (!recorded) throw new Error('Fiscal settlement was not recorded.');
   return 'PROCESSED';
 }
 

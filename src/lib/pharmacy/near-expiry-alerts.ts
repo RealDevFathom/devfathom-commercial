@@ -16,6 +16,13 @@ import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
 /** Days ahead of today a batch is flagged near expiry, on every screen. */
 export const NEAR_EXPIRY_WINDOW_DAYS = 90;
 
+const NEAR_EXPIRY_BANDS = [30, 60, NEAR_EXPIRY_WINDOW_DAYS] as const;
+
+/** Name the smallest standard window containing an already eligible lot. Today is day zero. */
+export function nearExpiryAlertBand(daysLeft: number) {
+  return NEAR_EXPIRY_BANDS.find((limit) => daysLeft >= 0 && daysLeft <= limit);
+}
+
 const DAY_MS = 86_400_000;
 
 function civilDayNumber(day: string): number {

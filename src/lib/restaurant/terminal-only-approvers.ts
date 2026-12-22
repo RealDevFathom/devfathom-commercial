@@ -84,7 +84,10 @@ async function staffRulesGrantApproverRight(
 }
 
 /** The ACTIVE profiles with no web login that hold an approver right. */
-export async function terminalOnlyApproverIds(db: ScopedDb, now = new Date()): Promise<Set<string>> {
+export async function terminalOnlyApproverIds(
+  db: ScopedDb,
+  now = new Date()
+): Promise<Set<string>> {
   const profiles = await db.restaurantStaffProfile.findMany({
     where: { userId: null, status: 'ACTIVE' },
     select: { id: true },

@@ -219,18 +219,15 @@ it.each(['STOP', ' stop ', 'StOp', 'بند', ' بند '])(
       { branchId: 'b', customerId: 'c1', eventId: input.requestId, text },
       policy
     );
-    expect(mocks.consent).toHaveBeenCalledExactlyOnceWith(
-      h.db,
-      {
-        customerId: 'c1',
-        channel: 'WHATSAPP',
-        granted: false,
-        source: 'TEST_SANDBOX_STOP',
-        actorId: 'u',
-        policyVersion: policy.policyVersion,
-        idempotencyKey: 'restaurant-growth-stop:' + input.requestId,
-      }
-    );
+    expect(mocks.consent).toHaveBeenCalledExactlyOnceWith(h.db, {
+      customerId: 'c1',
+      channel: 'WHATSAPP',
+      granted: false,
+      source: 'TEST_SANDBOX_STOP',
+      actorId: 'u',
+      policyVersion: policy.policyVersion,
+      idempotencyKey: 'restaurant-growth-stop:' + input.requestId,
+    });
     expect(result).toEqual({
       ...stored,
       confirmation:

@@ -172,6 +172,83 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('lost-sale recovery attribution'
     });
   });
 
+  it('ignores an earlier automatic miss when crediting the oldest genuine ask', async () => {
+    await withFixture(async ({ tx, organizationId, branchId, ask }) => {
+      // The two genuine asks on 1 and 2 November already share this completed line.
+      const line = await tx.pharmacySaleLine.findFirstOrThrow({
+        where: { organizationId, branchId },
+      });
+      await tx.unfulfilledDemandEvent.create({
+        data: {
+          organizationId,
+          branchId,
+          saleId: line.saleId,
+          capturedByUserId: ask.capturedByUserId,
+          requestedText: 'Synthetic miss',
+          saleUnit: 'UNIT',
+          quantity: 1,
+          reason: 'NOT_CARRIED',
+          outcome: 'UNKNOWN',
+          inventoryRuleSnapshot: { source: 'COUNTER_NO_MATCH_AUTOMATIC' },
+          createdAt: new Date('2026-10-31'),
+          status: 'RECOVERED',
+          recoveredAt: new Date('2026-11-03'),
+          recoveredSaleLineId: line.id,
+        },
+      });
+      const day = (date: string) =>
+        readLostSalesRecovery(tx, organizationId, { branchIds: [branchId], from: date, to: date });
+      expect
+        .soft((await day('2026-10-31')).totals)
+        .toMatchObject({ events: 0, recoveredEvents: 0, recoveredMinor: 0 });
+      expect
+        .soft((await day('2026-11-01')).totals)
+        .toMatchObject({ events: 1, recoveredEvents: 1, recoveredMinor: 100 });
+      expect
+        .soft((await day('2026-11-02')).totals)
+        .toMatchObject({ events: 1, recoveredEvents: 0, recoveredMinor: 0 });
+    });
+  });
+
+  it('counts 20,000 eligible requests before truncating, even behind automatic misses', async () => {
+    await withFixture(async ({ tx, organizationId, branchId, ask, report }) => {
+      await tx.$executeRaw`
+        INSERT INTO pharmacy_unfulfilled_demand_events
+          (id, "organizationId", "branchId", "capturedByUserId", "requestedText",
+           "saleUnit", quantity, reason, outcome, "inventoryRuleSnapshot", "createdAt")
+        SELECT ${branchId}::text || '-miss-' || n, ${organizationId}, ${branchId},
+               ${ask.capturedByUserId}, 'Synthetic miss', 'UNIT', 1, 'NOT_CARRIED', 'UNKNOWN',
+               '{"source":"COUNTER_NO_MATCH_AUTOMATIC"}'::jsonb, TIMESTAMP '2026-10-31'
+        FROM generate_series(1, 20001) AS n`;
+      expect(await report([branchId], '2026-10-31')).toMatchObject({
+        truncated: false,
+        missingEstimates: 0,
+        totals: { events: 2, estimatedLostMinor: 200, recoveredEvents: 1, recoveredMinor: 100 },
+      });
+
+      // After the two seeded asks, only 19,998 more fit. Insert the highest id first
+      // at a shared timestamp so the tie-breaker must exclude its distinct estimate.
+      await tx.$executeRaw`
+        INSERT INTO pharmacy_unfulfilled_demand_events
+          (id, "organizationId", "branchId", "capturedByUserId", "requestedText",
+           "saleUnit", quantity, reason, "inventoryRuleSnapshot", "estimatedValueMinor", "createdAt")
+        SELECT ${branchId}::text || '-ask-' || lpad(n::text, 5, '0'), ${organizationId}, ${branchId},
+               ${ask.capturedByUserId}, 'Synthetic ask', 'UNIT', 1, 'NOT_CARRIED', '{}'::jsonb,
+               CASE WHEN n = 19999 THEN 500 ELSE 1 END, TIMESTAMP '2026-11-03'
+        FROM generate_series(19999, 1, -1) AS n`;
+      expect(await report([branchId], '2026-10-31')).toMatchObject({
+        truncated: true,
+        missingEstimates: 0,
+        totals: {
+          events: 20_000,
+          estimatedLostMinor: 200 + 19_998,
+          recoveredEvents: 1,
+          recoveredMinor: 100,
+        },
+      });
+    });
+  });
+
   it('attributes lines from both branches in the same report', async () => {
     await withFixture(
       async ({ tx, organizationId, branchId, otherBranch, ask, completedLine, report }) => {

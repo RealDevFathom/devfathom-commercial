@@ -36,12 +36,12 @@ const row = {
   exceptions: [{ bucket: 'MISSING_MRP', status: 'OPEN', severity: 'BLOCKING' }],
 };
 
-function mockDb() {
+function mockDb(total = 1) {
   const calls = {
     pharmacyBranch: { findFirst: vi.fn().mockResolvedValue({ id: input.branchId }) },
     pharmacyMigrationBatch: { findFirst: vi.fn().mockResolvedValue(batch) },
     pharmacyMigrationRow: {
-      count: vi.fn().mockResolvedValueOnce(1).mockResolvedValueOnce(26),
+      count: vi.fn().mockResolvedValueOnce(total).mockResolvedValueOnce(26),
       findMany: vi.fn().mockResolvedValue([row]),
       findFirst: vi.fn().mockResolvedValue(row),
     },
@@ -146,6 +146,30 @@ describe('staged review queries', () => {
     expect(calls.pharmacyMigrationRow.findMany).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { page: 1, query: undefined },
+    { page: 2, query: '   ' },
+  ])('uses one batch count for unfiltered page $page', async ({ page, query }) => {
+    const { db, calls } = mockDb(26);
+    const result = await listStagedMedicines(
+      db,
+      org,
+      reviewListInput.parse({ ...input, page, query })
+    );
+
+    expect(calls.pharmacyMigrationRow.count).toHaveBeenCalledExactlyOnceWith({ where: base });
+    expect(calls.pharmacyStagedMedicineLink.findMany).toHaveBeenCalledExactlyOnceWith({
+      where: { organizationId: org, outcome: 'NOT_CREATED', sourceKey: { in: [row.sourceKey] } },
+      select: { sourceKey: true, notCreatedReason: true },
+    });
+    expect(result).toMatchObject({
+      total: 26,
+      candidateCount: 26,
+      page,
+      rows: [{ id: row.id, notCreatedReason: null }],
+    });
+  });
+
   it('separates filtered totals, batch totals and open exception counts and preserves source evidence', async () => {
     const { db, calls } = mockDb();
     calls.pharmacyStagedMedicineLink.findMany.mockResolvedValue([
@@ -169,6 +193,7 @@ describe('staged review queries', () => {
         { rawPayload: { path: ['Name'], string_contains: '00A', mode: 'insensitive' } },
       ],
     };
+    expect(calls.pharmacyMigrationRow.count).toHaveBeenCalledTimes(2);
     expect(calls.pharmacyMigrationRow.count).toHaveBeenNthCalledWith(1, { where });
     expect(calls.pharmacyMigrationRow.count).toHaveBeenNthCalledWith(2, { where: base });
     expect(calls.pharmacyMigrationRow.findMany).toHaveBeenCalledExactlyOnceWith({
@@ -281,8 +306,37 @@ describe('staged review queries', () => {
     }
   );
 
+  it.each(['stock', 'price', 'collision', 'not-created', 'codes-not-added'] as const)(
+    'keeps both counts and skips refusal enrichment on an empty %s page',
+    async (filter) => {
+      const { db, calls } = mockDb();
+      calls.pharmacyMigrationRow.findMany.mockResolvedValue([]);
+      calls.pharmacyStagedMedicineLink.findMany.mockResolvedValue([{ sourceKey: row.sourceKey }]);
+      const result = await listStagedMedicines(
+        db,
+        org,
+        reviewListInput.parse({ ...input, filter, page: 2 })
+      );
+
+      expect(calls.pharmacyMigrationRow.count).toHaveBeenCalledTimes(2);
+      expect(calls.pharmacyMigrationRow.count).not.toHaveBeenNthCalledWith(1, { where: base });
+      expect(calls.pharmacyMigrationRow.count).toHaveBeenNthCalledWith(2, { where: base });
+      const selectsKeys = filter === 'not-created' || filter === 'codes-not-added';
+      expect(calls.pharmacyStagedMedicineLink.findMany).toHaveBeenCalledTimes(selectsKeys ? 1 : 0);
+      expect(result).toEqual({
+        batch,
+        total: 1,
+        candidateCount: 26,
+        page: 2,
+        pageSize: 25,
+        exceptions: [{ bucket: 'MISSING_MRP', count: 2, workflow: 'Verified price' }],
+        rows: [],
+      });
+    }
+  );
+
   it('returns an empty page at the maximum offset without changing the candidate total', async () => {
-    const { db, calls } = mockDb();
+    const { db, calls } = mockDb(26);
     calls.pharmacyMigrationRow.findMany.mockResolvedValue([]);
     const result = await listStagedMedicines(
       db,
@@ -292,7 +346,15 @@ describe('staged review queries', () => {
     expect(calls.pharmacyMigrationRow.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ skip: 249975, take: 25 })
     );
-    expect(result).toMatchObject({ candidateCount: 26, page: 10000, rows: [] });
+    expect(calls.pharmacyMigrationRow.count).toHaveBeenCalledExactlyOnceWith({ where: base });
+    expect(calls.pharmacyStagedMedicineLink.findMany).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      total: 26,
+      candidateCount: 26,
+      page: 10000,
+      exceptions: [{ bucket: 'MISSING_MRP', count: 2, workflow: 'Verified price' }],
+      rows: [],
+    });
   });
 
   it('refuses missing or mismatched rows without looking up a catalogue link', async () => {

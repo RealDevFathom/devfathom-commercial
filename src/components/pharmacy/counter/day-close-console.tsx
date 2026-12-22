@@ -1,5 +1,7 @@
 'use client';
+import { CounterPaymentPhoto } from './counter-payment-photo';
 
+import { LateOfflineCashLines } from './cash-shift-report-view';
 import { tenderTotalsSchema } from '@/lib/pharmacy/manual-payments';
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
@@ -59,6 +61,7 @@ export function drawerOpenedLabel(
 }
 
 const DRAWER_MOVEMENT_LABELS: Record<string, string> = {
+  REJECTED_OFFLINE_CASH: 'Cash from a rejected offline sale',
   CASH_SALE: 'Cash sale',
   CASH_REFUND: 'Cash refund',
   PAID_IN: 'Paid in',
@@ -377,6 +380,13 @@ function DayCloseForm({
   const [printMessage, setPrintMessage] = useState('');
   const reopened = close.data ? null : (preview.data?.close?.reopen ?? null);
   const report = close.data ?? (reopened ? null : preview.data?.close);
+  // Keep an expanded photo visible on close. A refresh may skip straight to a
+  // new reopen, which needs fresh status and a fresh removal confirmation.
+  const photoPeriod = report ? null : reopened?.id;
+  const [photoSession, setPhotoSession] = useState({ period: photoPeriod, key: 0 });
+  if (photoSession.period !== photoPeriod) {
+    setPhotoSession({ period: photoPeriod, key: photoSession.key + (report ? 0 : 1) });
+  }
   useEffect(() => {
     if (report) clearDayCloseDraft(draftKey);
   }, [draftKey, report]);
@@ -520,6 +530,24 @@ function DayCloseForm({
                 {formatMinor(row.amountMinor)} · Refunds {formatMinor(row.refundMinor)} · Net{' '}
                 {formatMinor(row.netMinor)} {currency}
               </p>
+              {row.details?.length ? (
+                <ul
+                  aria-label={`${row.type} payment details`}
+                  className="ps-4 text-sm text-text-body"
+                >
+                  {row.details.map((payment) => (
+                    <li key={payment.id}>
+                      {payment.label} · {formatMinor(payment.amountMinor)} {currency}
+                      <CounterPaymentPhoto
+                        key={photoSession.key}
+                        dayClosed={Boolean(report)}
+                        onSaved={() => void preview.refetch()}
+                        tenderId={payment.id}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
               {row.confirmers?.length ? (
                 <ul
                   className="ps-4 text-sm text-text-muted"
@@ -865,6 +893,13 @@ function DayCloseForm({
         )}
       </SectionCard>
       {/* DEV-958B: shift close, then day close. The day's shifts, and what they add up to. */}
+      {data.lateOfflineCash?.length ? (
+        <LateOfflineCashLines
+          rows={data.lateOfflineCash}
+          currency={currency}
+          timeZone={data.timezone}
+        />
+      ) : null}
       {data.shifts?.length && data.shiftTotals ? (
         <SectionCard title="Shifts on this day" titleLevel={2}>
           <div className="space-y-4">

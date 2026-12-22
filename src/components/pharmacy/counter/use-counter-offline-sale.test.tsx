@@ -269,6 +269,7 @@ describe('DEV-957 phase 2 (review B1): with the owner switch off the counter che
         'Offline cash selling is off. It becomes available when sending offline sales to the server is ready; until then this counter checks prices only.',
     });
     render(<CounterOfflinePanel offline={view.result.current} />);
+    expect(screen.getByText('To change cashier, reconnect first.')).toBeVisible();
     expect(screen.getByText(/Offline cash selling is off:/)).toBeInTheDocument();
     expect(screen.getByLabelText('Offline price check')).toBeInTheDocument();
     expect(screen.queryByLabelText('Add a medicine to the offline bill')).toBeNull();
@@ -395,6 +396,72 @@ describe('DEV-957 replay on reconnect', () => {
     });
     offline.unmount();
   }
+
+  it('quarantines a refused seal with its fingerprint before sending the next receipt', async () => {
+    await waitingSales();
+    const order: string[] = [];
+    let reviewed: Record<string, unknown> | undefined;
+    let acknowledgeNext!: () => void;
+    const nextReceipt = new Promise<void>((resolve) => {
+      acknowledgeNext = resolve;
+    });
+    const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async (path, options) => {
+      const body = JSON.parse(String(options?.body));
+      order.push(String(path));
+      if (String(path).endsWith('/lease')) {
+        expect(body.size).toBe(100);
+        return Response.json({
+          id: 'lease_after_reconnect',
+          deviceId: FIXTURE_SCOPE.deviceId,
+          blockStart: 511,
+          blockEnd: 610,
+          nextNumber: 511,
+        });
+      }
+      if (String(path).endsWith('/quarantine')) {
+        reviewed = body;
+        return Response.json({ status: 'QUARANTINED', commandId: 'quarantined-1' });
+      }
+      if (body.sequence === 2) {
+        await nextReceipt;
+        return Response.json({ saleId: 'booked-2' });
+      }
+      return Response.json({ error: 'offline_chain_broken' }, { status: 409 });
+    });
+    try {
+      const back = renderHook(() => useCounterOffline(props(true)));
+      await waitFor(() => expect(back.result.current.queued[0]?.status).toBe('QUARANTINED'));
+      await waitFor(() => expect(back.result.current.readiness?.receiptNumbersLeft).toBe(108));
+      const head = back.result.current.queued[0]!;
+      await act(async () =>
+        back.result.current.actions!.resolveConflict!(
+          head.commandId,
+          'Damaged seal verified',
+          'quarantine'
+        )
+      );
+      await waitFor(() => expect(order).toHaveLength(4));
+      expect(back.result.current.queued.map((command) => command.sequence)).toEqual([2]);
+      acknowledgeNext();
+      await waitFor(() => expect(back.result.current.queued).toHaveLength(0));
+      expect(reviewed).toMatchObject({
+        action: 'quarantine',
+        command: { sequence: 1 },
+        originalHash: head.sealHash,
+        reason: 'Damaged seal verified',
+      });
+      expect(order).toEqual([
+        '/api/pharmacy/counter/replay',
+        '/api/pharmacy/counter/lease',
+        '/api/pharmacy/counter/quarantine',
+        '/api/pharmacy/counter/replay',
+      ]);
+      back.unmount();
+    } finally {
+      acknowledgeNext();
+      send.mockRestore();
+    }
+  });
 
   it('sends the sealed sales in order and keeps a refused head visible across a reload until a manager settles it', async () => {
     await waitingSales();

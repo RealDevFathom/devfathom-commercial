@@ -1,3 +1,5 @@
+import { Prisma } from '@/generated/prisma/client';
+import { ELIGIBLE_DEMAND_EVENT } from '@/lib/pharmacy/demand-event-eligibility';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { readPharmacyOwnerCommandCentre } from '@/lib/pharmacy/reports';
 import {
@@ -17,6 +19,13 @@ export type PharmacyBranchComparisonInput = {
   /** Workspace zone: demand-event timestamps are bounded by its midnights (UTC when absent). */
   timeZone?: string | null;
 };
+
+function safeDemandTotal(value: bigint): number {
+  const total = Number(value);
+  if (!Number.isSafeInteger(total))
+    throw new RangeError('Report total exceeds supported precision.');
+  return total;
+}
 
 /**
  * Owner-only branch comparison. Each branch is read independently because the khata ledger's
@@ -46,21 +55,24 @@ export async function readPharmacyBranchComparison(
       timeZone: input.timeZone,
       ...pharmacyBranchDayEndsField([{ id: branch.id, dayEnd: branch.businessDayEndsAtHistory }]),
     });
-    const demand = await db.unfulfilledDemandEvent.aggregate({
-      where: {
-        branchId: branch.id,
-        createdAt: { gte: eventWindow.from, lt: eventWindow.to },
-      },
-      _sum: { estimatedValueMinor: true },
-      _count: { _all: true },
-    });
+    const [demand] = await db.$queryRaw<
+      Array<{ events: bigint; estimatedValueMinor: bigint | null }>
+    >(Prisma.sql`
+      SELECT COUNT(*) AS events, SUM("estimatedValueMinor") AS "estimatedValueMinor"
+      FROM pharmacy_unfulfilled_demand_events
+      WHERE "organizationId" = current_setting('app.current_organization_id', true)
+        AND "branchId" = ${branch.id}
+        AND "createdAt" >= ${eventWindow.from}::timestamp
+        AND "createdAt" < ${eventWindow.to}::timestamp
+        AND ${ELIGIBLE_DEMAND_EVENT}`);
     rows.push({
       branchId: branch.id,
       branchName: branch.name,
       salesMinor: report.metrics.salesMinor,
       marginMinor: report.metrics.marginMinor,
-      lostDemandEstimateMinor: demand._sum.estimatedValueMinor,
-      lostDemandRecordedEvents: demand._count._all,
+      lostDemandEstimateMinor:
+        demand.estimatedValueMinor === null ? null : safeDemandTotal(demand.estimatedValueMinor),
+      lostDemandRecordedEvents: safeDemandTotal(demand.events),
       expiryAtRiskMinor: report.metrics.expiryValueMinor30,
       khataAgingMinor: report.metrics.khataAgingMinor,
     });

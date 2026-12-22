@@ -139,6 +139,7 @@ async function playbackEvent(
   const row = await db.auditLog.findFirst({
     where,
     select: {
+      action: true,
       createdAt: true,
       metadata: true,
       input: true,
@@ -155,6 +156,16 @@ async function playbackEvent(
     field(row.metadata, 'counterDeviceId') ??
     field(row.input, 'deviceId') ??
     field(row.input, 'terminalId');
+  // A return can use a different till from the original sale. Grouped returns
+  // skip the raw input, so older rows without a till use the branch counter.
+  if (
+    actorIsPharmacy &&
+    (row.action === 'pharmacySales.returnAndRefund' || row.action === 'pharmacySales.returnLines')
+  ) {
+    if (row.input && typeof row.input === 'object' && 'refund' in row.input)
+      deviceId ??= field(row.input.refund, 'deviceId');
+    return { branchId, at: row.createdAt, deviceId };
+  }
   const saleId =
     (row.targetType === 'PharmacySale' ? row.targetId : null) ??
     field(row.metadata, 'saleId') ??

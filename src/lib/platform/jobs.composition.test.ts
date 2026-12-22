@@ -1,5 +1,6 @@
 // @vitest-environment node
 import https from 'node:https';
+import type { SDKOptions } from '@vercel/sdk/lib/config.js';
 import pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -29,16 +30,21 @@ const m = vi.hoisted(() => ({
   exportJobs: vi.fn(),
   ownerExport: null as null | ((...args: unknown[]) => Promise<unknown>),
 }));
-vi.mock('@vercel/sdk/sdk/deployments.js', () => ({
-  Deployments: class {
-    createDeployment = m.createDeployment;
-    getDeployment = m.getDeployment;
-  },
-}));
-vi.mock('@vercel/sdk/sdk/projects.js', () => ({
-  Projects: class {
-    getProject = async () => ({ id: 'project' });
-    createProjectEnv = vi.fn();
+vi.mock('./vercel-job-client', () => ({
+  createVercelJobClient(options: SDKOptions) {
+    void options;
+    return {
+      deployments: {
+        createDeployment: m.createDeployment,
+        getDeployment: m.getDeployment,
+      },
+      projects: {
+        getProject: async () => ({ id: 'project' }),
+        createProject: vi.fn(),
+        createProjectEnv: vi.fn(),
+        addProjectDomain: vi.fn(),
+      },
+    };
   },
 }));
 vi.mock('@/lib/tenancy/scoped-db', async (original) => ({

@@ -1173,6 +1173,8 @@ function ClientContractsTab({
   projects: Array<{ id: string; name: string }>;
 }) {
   const utils = trpc.useUtils();
+  const statusSelectId = useId();
+  const projectSelectId = useId();
 
   // IMP-CLI-05: per-client total contracted value, grouped by currency.
   const { data: contractedValue } = trpc.clients.contractedValue.useQuery({ id: clientId });
@@ -1438,8 +1440,14 @@ function ClientContractsTab({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Status</label>
+                <label
+                  htmlFor={statusSelectId}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Status
+                </label>
                 <StudioSelect
+                  id={statusSelectId}
                   value={status}
                   onChange={(e) => setStatus(e.target.value as (typeof CONTRACT_STATUSES)[number])}
                   className={inputClass}
@@ -1455,6 +1463,7 @@ function ClientContractsTab({
                 <label className="block text-xs font-medium text-foreground mb-1">Value</label>
                 <div className="flex gap-2">
                   <StudioSelect
+                    aria-label="Contract value currency"
                     value={currency}
                     onChange={(e) => setCurrency(e.target.value as 'USD' | 'PKR')}
                     className={cn(inputClass, 'w-20 shrink-0')}
@@ -1473,10 +1482,14 @@ function ClientContractsTab({
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">
+                <label
+                  htmlFor={projectSelectId}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
                   Linked Project
                 </label>
                 <StudioSelect
+                  id={projectSelectId}
                   value={projectId}
                   onChange={(e) => setProjectId(e.target.value)}
                   className={inputClass}

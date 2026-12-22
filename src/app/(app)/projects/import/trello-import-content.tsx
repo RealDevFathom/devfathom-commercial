@@ -2,7 +2,7 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { useState, useCallback, useMemo, useRef } from 'react';
+import { useState, useCallback, useId, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -37,6 +37,7 @@ type Step = 'upload' | 'preview' | 'importing' | 'done';
 
 export function TrelloImportContent() {
   const router = useRouter();
+  const projectFieldId = useId();
   const fileInput = useRef<HTMLInputElement>(null);
   const [step, setStep] = useState<Step>('upload');
   const [error, setError] = useState('');
@@ -295,7 +296,10 @@ export function TrelloImportContent() {
 
           {/* Target project — existing or brand-new (IMP-TRELLO-01) */}
           <div>
-            <label className="block text-sm font-medium text-foreground mb-2">
+            <label
+              htmlFor={projectFieldId}
+              className="block text-sm font-medium text-foreground mb-2"
+            >
               Import to Project
             </label>
             <div className="mb-3 inline-flex rounded-xl border border-border bg-card p-1">
@@ -317,6 +321,7 @@ export function TrelloImportContent() {
             </div>
             {targetMode === 'existing' ? (
               <StudioSelect
+                id={projectFieldId}
                 value={selectedProjectId}
                 onChange={(e) => setSelectedProjectId(e.target.value)}
                 className="w-full rounded-xl border border-border bg-card px-4 py-2.5 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
@@ -332,6 +337,7 @@ export function TrelloImportContent() {
               <>
                 <input
                   type="text"
+                  id={projectFieldId}
                   value={newProjectName}
                   onChange={(e) => setNewProjectName(e.target.value)}
                   placeholder={trelloData.name}
@@ -352,9 +358,10 @@ export function TrelloImportContent() {
                 Map Trello Members
               </label>
               <div className="space-y-2">
-                {trelloData.members.map((member) => (
+                {trelloData.members.map((member, index) => (
                   <MemberMappingRow
                     key={member.id}
+                    memberNumber={index + 1}
                     trelloMember={member}
                     hubMembers={teamMembers || []}
                     value={memberMapping[member.id] || ''}
@@ -484,24 +491,31 @@ function StatBadge({
 }
 
 function MemberMappingRow({
+  memberNumber,
   trelloMember,
   hubMembers,
   value,
   onChange,
 }: {
+  memberNumber: number;
   trelloMember: TrelloMember;
   hubMembers: Array<{ id: string; name: string; email: string; avatar: string | null }>;
   value: string;
   onChange: (hubId: string) => void;
 }) {
   return (
-    <div className="flex items-center gap-3 rounded-xl border border-border/60 bg-card p-3">
+    <div className="flex flex-col gap-3 rounded-xl border border-border/60 bg-card p-3 sm:flex-row sm:items-center">
       <div className="flex-1 min-w-0">
-        <p className="text-sm font-medium text-foreground truncate">{trelloMember.fullName}</p>
-        <p className="text-xs text-muted-foreground">@{trelloMember.username}</p>
+        <p className="text-sm font-medium text-foreground wrap-anywhere sm:truncate">
+          {trelloMember.fullName}
+        </p>
+        <p className="text-xs text-muted-foreground wrap-anywhere">@{trelloMember.username}</p>
       </div>
-      <span className="text-xs text-muted-foreground">&rarr;</span>
+      <span aria-hidden="true" className="hidden text-xs text-muted-foreground sm:inline">
+        &rarr;
+      </span>
       <StudioSelect
+        aria-label={`Workspace user for Trello member ${memberNumber}, ${trelloMember.fullName} (@${trelloMember.username})`}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         className="w-full sm:w-44 rounded-lg border border-border bg-secondary px-3 py-1.5 text-sm text-foreground focus:border-primary focus:outline-none"

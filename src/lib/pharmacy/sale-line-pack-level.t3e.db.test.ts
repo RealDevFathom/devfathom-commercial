@@ -497,12 +497,8 @@ test('a customer order reserves only correctly sized strips when they cover it',
   expect(held).toEqual([{ inventoryLotId: correct.id, reservedUnits: 20 }]);
 });
 
-test('a refill cycle never reserves a mis-sized strip to make up correctly sized strips', async () => {
-  const made = await medicineWith([
-    { level: 'STRIP', unitsPerPack: 10, quantityUnits: 10, expiresAt: '2030-01-01' },
-    { level: 'STRIP', unitsPerPack: 100, quantityUnits: 100, expiresAt: '2031-01-01' },
-  ]);
-  const subscription = await tenant((db) =>
+function subscribeToTwoStrips(made: Made) {
+  return tenant((db) =>
     createRefillSubscription(db, scope, {
       customerId,
       medicineId: made.medicine.id,
@@ -514,8 +510,33 @@ test('a refill cycle never reserves a mis-sized strip to make up correctly sized
       fulfillment: 'COLLECT',
       paymentMode: 'PREPAY',
       firstDueAt: new Date(Date.now() + 86_400_000),
-    } as never)
+    })
   );
+}
+
+test('a refill cycle sizes its two strips from the first eligible lot after an expired lot', async () => {
+  const made = await medicineWith([
+    { level: 'STRIP', unitsPerPack: 100, quantityUnits: 100, expiresAt: '2020-06-01' },
+    { level: 'STRIP', unitsPerPack: 10, quantityUnits: 20, expiresAt: '2031-01-01' },
+  ]);
+  const subscription = await subscribeToTwoStrips(made);
+  const cycle = await tenant((db) => openRefillCycle(db, scope, subscription.id));
+  expect(cycle.canonicalUnits).toBe(20);
+  const held = await tenant((db) =>
+    db.pharmacyRestockReservation.findMany({
+      where: { organizationId: org, inventoryLotId: { in: made.lots.map((lot) => lot.id) } },
+      select: { inventoryLotId: true, reservedUnits: true },
+    })
+  );
+  expect(held).toEqual([{ inventoryLotId: made.lots[1]!.id, reservedUnits: 20 }]);
+});
+
+test('a refill cycle never reserves a mis-sized strip to make up correctly sized strips', async () => {
+  const made = await medicineWith([
+    { level: 'STRIP', unitsPerPack: 10, quantityUnits: 10, expiresAt: '2030-01-01' },
+    { level: 'STRIP', unitsPerPack: 100, quantityUnits: 100, expiresAt: '2031-01-01' },
+  ]);
+  const subscription = await subscribeToTwoStrips(made);
   const before = await written(made);
   await expect(tenant((db) => openRefillCycle(db, scope, subscription.id))).rejects.toMatchObject({
     reason: 'INSUFFICIENT_STOCK',

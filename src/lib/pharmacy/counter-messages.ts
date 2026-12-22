@@ -111,7 +111,7 @@ export const COUNTER_ERROR_MESSAGES: Record<string, string> = {
   // sentence names both remedies rather than misdirecting the operator to
   // Inventory when the fix is to sell the open units first.
   INVALID_ARRANGEMENT:
-    'This quantity does not match how the batch sits on the shelf. Sell the open loose units first, or break a pack in Inventory before selling strips or loose units.',
+    'The available stock cannot be sold in this pack size. Choose an available sale unit.',
   INSUFFICIENT_STOCK: 'There is not enough safe stock on hand for this quantity.',
   // T3e: only a batch received at the wrong pack size could have served this line.
   MIS_SIZED_LOT: MIS_SIZED_LOT_REASON,
@@ -137,6 +137,8 @@ export const COUNTER_ERROR_MESSAGES: Record<string, string> = {
     'That unit does not match how this item is packed. Search for it again and choose the unit from the list.',
   // Sale aggregate (POS).
   PRICE_ABOVE_MRP: 'That price is above the printed MRP, which is not allowed.',
+  LINE_PRICE_CHANGED:
+    'The price changed. The item was not added. Search again and review the price before retrying. Your percentage discount is still held.',
   MARGIN_GUARDRAIL:
     "This discount would take the item below its cost or the branch's minimum margin. Give a smaller discount.",
   // DEV-66: the owner's maximum discount applies to everyone.

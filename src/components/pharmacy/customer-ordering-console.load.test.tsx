@@ -100,6 +100,7 @@ describe('customer orders loading and wording', () => {
           brandName: null,
           presentation: 'Tablet',
           packLabel: 'Box',
+          unitsPerPack: 1,
           unitPriceMinor: 1000,
           availablePacks: 1,
         },
@@ -108,5 +109,6 @@ describe('customer orders loading and wording', () => {
     render(<PharmacyCustomerOrderingConsole />);
     expect(screen.getByText('1 pack')).toBeVisible();
     expect(screen.queryByText('1 packs')).toBeNull();
+    expect(screen.getByText(/1 unit per pack/)).toBeVisible();
   });
 });

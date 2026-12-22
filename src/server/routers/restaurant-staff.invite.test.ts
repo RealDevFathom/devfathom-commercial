@@ -25,7 +25,7 @@ const mocks = vi.hoisted(() => ({
   userCreate: vi.fn(),
   userUpdate: vi.fn(),
   userCount: vi.fn(),
-  invitationUpsert: vi.fn(),
+  invitationCreate: vi.fn(),
   roleFindMany: vi.fn(),
   organizationFindUnique: vi.fn(),
   departmentFindMany: vi.fn(),
@@ -85,7 +85,7 @@ function makeClient() {
       update: mocks.userUpdate,
       count: mocks.userCount,
     },
-    invitation: { upsert: mocks.invitationUpsert },
+    invitation: { create: mocks.invitationCreate },
     organizationRole: { findMany: mocks.roleFindMany },
     organization: { findUnique: mocks.organizationFindUnique },
     organizationDepartment: { findMany: mocks.departmentFindMany },
@@ -183,6 +183,8 @@ beforeEach(() => {
   // DEV-974: the acting administrator and the pending invitees are ordinary members.
   mocks.userFindUnique.mockImplementation(async ({ where }: { where: { id: string } }) => ({
     role: where.id === 'user_actor' ? 'ADMIN' : 'EMPLOYEE',
+    email: 'pending@example.com',
+    invitation: null,
     status: 'ACTIVE',
     organizationRole: null,
     permissionOverrides: [],
@@ -211,7 +213,7 @@ beforeEach(() => {
     id: 'user_invited',
     ...data,
   }));
-  mocks.invitationUpsert.mockResolvedValue({});
+  mocks.invitationCreate.mockResolvedValue({});
   mocks.roleFindMany.mockResolvedValue(ROLES);
   // The vertical's default department is absent from this tenant's catalog, so
   // the invitee is filed under the tenant's first active department.
@@ -251,9 +253,9 @@ describe('restaurantStaff.invite', () => {
         status: 'INVITED',
       }),
     });
-    expect(mocks.invitationUpsert).toHaveBeenCalledWith(
+    expect(mocks.invitationCreate).toHaveBeenCalledWith(
       expect.objectContaining({
-        create: expect.objectContaining({ userId: 'user_invited', invitedById: 'user_actor' }),
+        data: expect.objectContaining({ userId: 'user_invited', invitedById: 'user_actor' }),
       })
     );
     // The profile links the still-INVITED account — the ordinary link path refuses it.
@@ -305,7 +307,7 @@ describe('restaurantStaff.invite', () => {
     expect(transactions).toHaveLength(1);
     const [tx] = transactions;
     expect(mocks.userCreate.mock.contexts).toEqual([tx!.user]);
-    expect(mocks.invitationUpsert.mock.contexts).toEqual([tx!.invitation]);
+    expect(mocks.invitationCreate.mock.contexts).toEqual([tx!.invitation]);
     expect(mocks.staffCreate.mock.contexts).toEqual([tx!.restaurantStaffProfile]);
   });
 
@@ -324,7 +326,7 @@ describe('restaurantStaff.invite', () => {
       })
     ).rejects.toMatchObject({ code: 'CONFLICT' });
     expect(mocks.userUpdate).not.toHaveBeenCalled();
-    expect(mocks.invitationUpsert).not.toHaveBeenCalled();
+    expect(mocks.invitationCreate).not.toHaveBeenCalled();
     expect(mocks.staffCreate).not.toHaveBeenCalled();
   });
 
@@ -350,7 +352,7 @@ describe('restaurantStaff.invite', () => {
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(mocks.userUpdate).not.toHaveBeenCalled();
-    expect(mocks.invitationUpsert).not.toHaveBeenCalled();
+    expect(mocks.invitationCreate).not.toHaveBeenCalled();
   });
 
   it('lets an administrator re-send a pending invitation as a staff invite', async () => {
@@ -376,7 +378,7 @@ describe('restaurantStaff.invite', () => {
       })
     ).resolves.toMatchObject({ userId: 'user_pending' });
     expect(mocks.userUpdate).toHaveBeenCalledWith({
-      where: { id: 'user_pending' },
+      where: { id: 'user_pending', status: 'INVITED', email: 'pending@example.com' },
       data: expect.objectContaining({ organizationRoleId: 'role_server', status: 'INVITED' }),
     });
     expect(mocks.userCreate).not.toHaveBeenCalled();

@@ -6,8 +6,7 @@ import { trpc } from '@/lib/trpc';
 import { Button } from '@/components/ui/button';
 import { SectionCard } from '@/components/ui/section-card';
 import { Field, fieldClass } from './field';
-
-export const PRESCRIPTION_DIRECTORY_ID = 'prescription-directory';
+import { PRESCRIPTION_DIRECTORY_ID } from './prescription-client';
 
 function text(data: FormData, name: string) {
   return String(data.get(name) ?? '').trim();

@@ -48,16 +48,9 @@ vi.mock('@/lib/tenancy/scoped-db', () => ({
 import { executePlatformCommand } from './commands';
 import { PlatformSecurityError } from './security';
 
-type TestPlatformRole =
-  | 'SUPER_ADMIN'
-  | 'OPERATIONS'
-  | 'SALES'
-  | 'FINANCE'
-  | 'SUPPORT'
-  | 'AUDITOR';
+type TestPlatformRole = 'SUPER_ADMIN' | 'OPERATIONS' | 'SALES' | 'FINANCE' | 'SUPPORT' | 'AUDITOR';
 
-const actor = (role: TestPlatformRole = 'SUPER_ADMIN') =>
-  ({ id: 'operator_1', role }) as never;
+const actor = (role: TestPlatformRole = 'SUPER_ADMIN') => ({ id: 'operator_1', role }) as never;
 const request = (requestId = 'req_failure_1') =>
   new Request('https://admin.devfathom.test/api/platform/control', {
     method: 'POST',

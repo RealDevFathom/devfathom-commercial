@@ -9,7 +9,6 @@ This is the starting point for all DevFathom documentation. Find the row that de
 | A pharmacy owner or manager                  | [Product overview](product/overview.md)     | [Pharmacy guide](product/pharmacy-guide.md)                                                      |
 | A pharmacist or counter staff member         | [Pharmacy guide](product/pharmacy-guide.md) | [Glossary](product/glossary.md)                                                                  |
 | In sales, or running a pilot with a customer | [Product overview](product/overview.md)     | [Pharmacy guide](product/pharmacy-guide.md)                                                      |
-| An agency owner, manager or staff member     | [Agency guide](product/agency-guide.md)     | [Agency glossary](product/agency-glossary.md)                                                    |
 | New to the words we use                      | [Glossary](product/glossary.md)             |                                                                                                  |
 | An engineer or coding agent                  | [Developer handbook](dev/README.md)         | [Local setup](LOCAL_SETUP.md), then [auth and permissions](dev/auth-and-permissions.md)          |
 
@@ -18,14 +17,16 @@ This is the starting point for all DevFathom documentation. Find the row that de
 - **[product/overview.md](product/overview.md)**: what DevFathom is and what it does, in plain words.
 - **[product/pharmacy-guide.md](product/pharmacy-guide.md)**: a feature-by-feature guide for pharmacy owners and counter staff, including who is allowed to do what.
 - **[product/glossary.md](product/glossary.md)**: short meanings of the words you will see in the app and in these guides.
-- The [agency guide](product/agency-guide.md) covers clients, projects, finance and team workflows. The [agency glossary](product/agency-glossary.md) explains the terms used in the guide.
 - **[dev/README.md](dev/README.md)**: the developer handbook (architecture, repo map, setup, data model, auth and permissions, branching, migrations and seeds, testing and CI, known issues).
 - Compare the [business guide](features/devfathom-all-features-plain.md) with its [technical edition](features/devfathom-all-features.md), and the [SuperAdmin guide](features/devfathom-superadmin-features-plain.md) with its [technical edition](features/devfathom-superadmin-features.md). Check the snapshot date before relying on feature status.
 - The [CTO handover](handover/README.md) covers infrastructure, access, running costs and security.
 
-## Coming next
+## Guides awaiting review
 
-The operations and security guides await CTO approval.
+These drafts are for internal review. Each guide needs a recorded CTO decision on its exact text before publication.
+
+- [Agency guide](product/agency-guide.md) and [agency glossary](product/agency-glossary.md) for owners and staff.
+- **Operations and security guides** await CTO approval.
 
 The historical feature inventories include hotel work. Confirm product availability with the owner before making commitments.
 

@@ -228,9 +228,11 @@ describe('DEV-927 — Marg stock with no batch or expiry is "not recorded", not 
 
   it('still refuses a row whose known expiry has passed, as BLOCKING', () => {
     const result = profileText(
-      [header, 'Panadol,10x10,P1,10/26,5,250.00,200.00', 'Panadol,10x10,P2,11/26,5,250.00,200.00'].join(
-        '\n'
-      )
+      [
+        header,
+        'Panadol,10x10,P1,10/26,5,250.00,200.00',
+        'Panadol,10x10,P2,11/26,5,250.00,200.00',
+      ].join('\n')
     );
 
     expect(result.exceptions).toEqual([

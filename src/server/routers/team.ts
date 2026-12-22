@@ -56,6 +56,7 @@ import {
   tooManyAttemptsMessage,
 } from '@/lib/password-reauthentication';
 import { createMemberInvitation } from '@/lib/member-invitation';
+import { assertSeatAvailableUnderLock, occupiesSeat } from '@/lib/organization-seat';
 import { inviteRoleRefusal } from '@/lib/vertical-catalog';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { guardMemberEdit, isPharmacyContext, verifyMemberEditPin } from '../pharmacy-access';
@@ -1313,6 +1314,10 @@ export const teamRouter = router({
               message: 'Cannot demote or deactivate the last active admin.',
             });
           }
+        }
+        // withAdminRosterLock already locked the organization before reading this member.
+        if (before && input.status && occupiesSeat(input.status) && !occupiesSeat(before.status)) {
+          await assertSeatAvailableUnderLock(tx, organizationId, ctx.entitlements.seatLimit);
         }
         // Return only the member profile needed by callers. Prisma returns every
         // scalar column when `select` is omitted, which would expose credential

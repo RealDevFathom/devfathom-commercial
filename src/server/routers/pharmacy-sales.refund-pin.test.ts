@@ -41,6 +41,7 @@ vi.mock('@/lib/pharmacy/settlement', async (original) => ({
 vi.mock('@/lib/pharmacy/sales', async (original) => ({
   ...(await original<typeof import('@/lib/pharmacy/sales')>()),
   returnSaleLine: vi.fn(),
+  returnSaleLines: vi.fn(async () => ({ returnId: 'return-1', returnedMinor: 500 })),
 }));
 
 import { refundPharmacyTender } from '@/lib/pharmacy/settlement';
@@ -595,6 +596,29 @@ describe('DEV-501 one confirm records the return and refunds it', () => {
       });
     }
   );
+
+  it('records only the payout device for playback without storing the multi-line return input', async () => {
+    const f = fixture(ROLES.manager!);
+    await f.caller.returnLines({
+      branchId: saleReturn.branchId,
+      saleId: 'sale-a',
+      requestId: '10000000-0000-4000-8000-000000000001',
+      reason: saleReturn.reason,
+      managerPin: PIN,
+      lines: ['line-a', 'line-b'].map((saleLineId) => ({
+        saleLineId,
+        canonicalUnits: 1,
+        disposition: 'RESTOCK' as const,
+        integrityDecision: saleReturn.integrityDecision,
+      })),
+      refund: { ...returnAndRefund.refund, manualCashFallback: false },
+    });
+    expect(f.audit.detail).toMatchObject({
+      skipInput: true,
+      metadata: { counterDeviceId: returnAndRefund.refund.deviceId, pinVerified: true },
+    });
+    expect(JSON.stringify(f.audit.detail)).not.toContain(PIN);
+  });
 
   it('refuses a tender from another receipt before recording the return', async () => {
     const f = fixture(ROLES.owner!);
