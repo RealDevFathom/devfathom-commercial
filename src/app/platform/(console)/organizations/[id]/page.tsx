@@ -212,7 +212,9 @@ export default async function OrganizationDetailPage({
   const vertical: OrganizationVertical = organization.vertical;
   const verticalDefinition = VERTICALS[vertical];
   const assigned = new Map(organization.modules.map((item) => [item.moduleId, item]));
-  const targets = transitionTargets[organization.status] ?? [];
+  const targets = (transitionTargets[organization.status] ?? []).filter(
+    (status) => organization.vertical !== 'UNIVERSITY' || status !== 'PURGING'
+  );
   // WHA-1180 — the same base preflight conditions `assertActivationReady`
   // enforces, evaluated against the rows this page already loaded. The
   // predicates below mirror that command's `include` filters exactly; the
@@ -298,11 +300,14 @@ export default async function OrganizationDetailPage({
   // §2.2 — a vertical correction is an early-onboarding-only repair. Lane B
   // requires all four conditions server-side; the affordance mirrors them exactly
   // so the console never shows an action the command would reject.
-  const correctionTarget = ALL_VERTICALS.find((option) => option !== vertical);
+  const correctionTarget = ALL_VERTICALS.find(
+    (option) => option !== vertical && option !== 'UNIVERSITY'
+  );
   const correctionPackages = correctionTarget
     ? data.packages.filter((item) => item.vertical === correctionTarget)
     : [];
   const correctionAllowed =
+    vertical !== 'UNIVERSITY' &&
     organization.status === 'ONBOARDING' &&
     organization.activatedAt === null &&
     data.branchCount === 0 &&
@@ -2348,7 +2353,7 @@ export default async function OrganizationDetailPage({
             </dl>
           </section>
 
-          {organization.status === 'TERMINATED' ? (
+          {organization.status === 'TERMINATED' && vertical !== 'UNIVERSITY' ? (
             <section className="border border-destructive bg-destructive/10 p-5">
               <h2 className="text-sm font-semibold text-destructive">Destructive lifecycle</h2>
               <p className="mt-2 text-xs leading-5 text-text-body">

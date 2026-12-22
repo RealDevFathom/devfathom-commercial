@@ -289,6 +289,25 @@ describe('Restaurant desktop navigation groups', () => {
   });
 });
 
+it('identifies the university workspace in the mobile drawer', () => {
+  render(
+    <EntitlementsProvider
+      value={{
+        organizationId: 'uni',
+        vertical: 'UNIVERSITY',
+        seatLimit: 10,
+        activeSeats: 1,
+        enabledModules: ['university-core'],
+        modules: [],
+        limits: {},
+      }}
+    >
+      <Sidebar collapsible={false} />
+    </EntitlementsProvider>
+  );
+  expect(screen.getByText('University workspace')).toBeInTheDocument();
+  expect(screen.queryByText('Company workspace')).not.toBeInTheDocument();
+});
 describe.each(['ltr', 'rtl'])('%s mobile drawer placement', (dir) => {
   it('anchors the visible sidebar and its inner border to the workspace direction', () => {
     render(

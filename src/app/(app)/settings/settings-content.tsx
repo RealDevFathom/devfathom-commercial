@@ -1,5 +1,6 @@
 'use client';
 
+import { AVAILABLE_SCOPES } from '@/lib/api-scopes';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
 import { useRef, useState } from 'react';
@@ -1460,21 +1461,6 @@ function TwoFactorSection() {
   );
 }
 
-const AVAILABLE_SCOPES = [
-  { value: '*', label: 'Full Access' },
-  { value: 'tasks:read', label: 'Tasks (read)' },
-  { value: 'tasks:write', label: 'Tasks (write)' },
-  { value: 'projects:read', label: 'Projects (read)' },
-  { value: 'projects:write', label: 'Projects (write)' },
-  { value: 'clients:read', label: 'Clients (read)' },
-  { value: 'clients:write', label: 'Clients (write)' },
-  { value: 'team:read', label: 'Team (read)' },
-  { value: 'finance:read', label: 'Finance (read)' },
-  { value: 'finance:write', label: 'Finance (write)' },
-  { value: 'meetings:read', label: 'Meetings (read)' },
-  { value: 'meetings:write', label: 'Meetings (write)' },
-];
-
 export function ApiTokensSection() {
   const utils = trpc.useUtils();
   const { data: session } = useSession();
@@ -1484,7 +1470,9 @@ export function ApiTokensSection() {
   const noticeId = 'api-entitlement-notice';
   const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState('');
-  const [selectedScopes, setSelectedScopes] = useState<string[]>(['*']);
+  const university = entitlements.vertical === 'UNIVERSITY';
+  const defaultScopes = () => (university ? ['university:integrations:read'] : ['*']);
+  const [selectedScopes, setSelectedScopes] = useState<string[]>(defaultScopes);
   const [boundUserId, setBoundUserId] = useState<string>('');
   const [formError, setFormError] = useState('');
   const [newToken, setNewToken] = useState<string | null>(null);
@@ -1505,7 +1493,7 @@ export function ApiTokensSection() {
       setNewTokenBoundUser(result.boundUser?.name ?? null);
       setShowCreate(false);
       setName('');
-      setSelectedScopes(['*']);
+      setSelectedScopes(defaultScopes());
       setBoundUserId('');
       setFormError('');
     },
@@ -1816,13 +1804,18 @@ export function ApiTokensSection() {
                 aria-labelledby="api-token-scopes-label"
                 className="flex flex-wrap gap-1.5"
               >
-                {AVAILABLE_SCOPES.map((s) => {
+                {AVAILABLE_SCOPES.filter((s) =>
+                  university
+                    ? s.value.startsWith('university:')
+                    : !s.value.startsWith('university:')
+                ).map((s) => {
                   const isFinance = s.value.startsWith('finance:');
                   const isBlocked = isEmployeeBinding && isFinance;
                   return (
                     <button
                       key={s.value}
                       disabled={isBlocked}
+                      aria-pressed={selectedScopes.includes(s.value)}
                       onClick={() =>
                         setSelectedScopes((prev) =>
                           prev.includes(s.value)
@@ -1857,7 +1850,7 @@ export function ApiTokensSection() {
                 onClick={() => {
                   setShowCreate(false);
                   setName('');
-                  setSelectedScopes(['*']);
+                  setSelectedScopes(defaultScopes());
                   setBoundUserId('');
                 }}
                 className="rounded-lg px-3 py-1.5 text-[11px] font-medium text-muted-foreground hover:text-foreground"

@@ -22,6 +22,7 @@ import { ActivationPreflightError, PlatformSecurityError } from '@/lib/platform/
 import { sharedDeploymentUrl, unmetActivationGates } from '@/lib/platform/activation-gates';
 import { decryptSecret, encryptSecret } from '@/lib/secret-crypto';
 import { verifyTotp } from '@/lib/totp';
+import { universityReadiness } from '@/lib/university/readiness';
 import { type ScopedDb, withOrganizationDefaults, withPlatformDb } from '@/lib/tenancy/scoped-db';
 import { revokeOperatorSessions } from '@/lib/platform/capabilities';
 import type { DemoSeatIdentity } from '@/lib/platform/command-types';
@@ -559,6 +560,17 @@ async function assertActivationReady(db: PrismaClient, organizationId: string) {
     readyProductionDeploymentCount: organization.deployments.length,
   });
   if (gates.length) throw new ActivationPreflightError(gates);
+  if (organization.vertical === 'UNIVERSITY') {
+    const { blocking } = await withOrganizationDefaults(db, organizationId, (tenant) =>
+      universityReadiness(tenant, organizationId)
+    );
+    if (blocking.length)
+      throw new PlatformSecurityError(
+        'Complete University setup first. ' + blocking.join('. '),
+        400
+      );
+    return;
+  }
 
   if (organization.vertical === 'PHARMACY') {
     const now = new Date();
@@ -779,9 +791,9 @@ const organizationInput = z
     displayName: requiredText,
     deploymentMode: z.enum(['SHARED', 'DEDICATED']).default('SHARED'),
     packageId: id,
-    timezone: z.string().trim().min(1).max(100).default('UTC'),
+    timezone: z.string().trim().min(1).max(100).optional(),
     locale: z.string().trim().min(2).max(20).default('en'),
-    currency: currency.default('USD'),
+    currency: currency.optional(),
     // Only a platform super admin may use this untrusted override.
     seatLimit: z.unknown().optional(),
     gracePeriodDays: z.coerce.number().int().min(0).max(365).default(0),
@@ -804,6 +816,11 @@ const organizationInput = z
     firstBranchCity: z.string().trim().min(1).max(120).optional(),
     firstBranchProvinceCode: z.string().trim().min(2).max(16).optional(),
   })
+  .transform((input) => ({
+    ...input,
+    timezone: input.timezone ?? (input.vertical === 'UNIVERSITY' ? 'Asia/Karachi' : 'UTC'),
+    currency: input.currency ?? (input.vertical === 'UNIVERSITY' ? 'PKR' : 'USD'),
+  }))
   .superRefine((input, ctx) => {
     // WHA-1206 — a vertical that is provisioned with a first branch has to be
     // given that branch's own required columns at creation. Which columns those
@@ -811,6 +828,7 @@ const organizationInput = z
     // than as one shared set. AGENCY provisions no branch and asks for nothing.
     const branchFields: Record<OrganizationVertical, readonly (keyof typeof input)[]> = {
       AGENCY: [],
+      UNIVERSITY: [],
       RESTAURANT: ['firstBranchName', 'firstBranchAddress', 'businessDayCutoff'],
       HOSPITALITY: ['firstBranchName', 'firstBranchAddress', 'firstBranchCity'],
       PHARMACY: [
@@ -821,7 +839,7 @@ const organizationInput = z
       ],
     };
     const required = branchFields[input.vertical];
-    if (required.length === 0) return;
+    if (required.length === 0 && input.vertical !== 'UNIVERSITY') return;
     for (const field of required) {
       if (!input[field])
         ctx.addIssue({
@@ -1110,7 +1128,7 @@ async function bootstrapOrganization(
   const adminRole = await db.organizationRole.create({
     data: {
       organizationId: organization.id,
-      key: demo ? 'owner' : 'admin',
+      key: demo ? 'owner' : input.vertical === 'UNIVERSITY' ? 'university-admin' : 'admin',
       name: demo ? 'Owner / Administrator' : 'Organization administrator',
       description: 'Full organization administration',
       isSystem: true,
@@ -1286,7 +1304,11 @@ async function bootstrapOrganization(
   const hospitalityRoleIds = new Map<string, string>();
   if (input.vertical !== 'AGENCY') {
     for (const template of roleTemplatesForVertical(input.vertical)) {
-      if (demo && template.key === 'owner') continue;
+      if (
+        (demo && template.key === 'owner') ||
+        (input.vertical === 'UNIVERSITY' && template.key === 'university-admin')
+      )
+        continue;
       const role = await db.organizationRole.create({
         data: {
           organizationId: organization.id,
@@ -2399,6 +2421,11 @@ async function runCommand(
       // required in the same command so the organization can never commit a
       // vertical/package mismatch between requests.
       if (changesVertical) {
+        if (before.vertical === 'UNIVERSITY' || data.vertical === 'UNIVERSITY')
+          throw new PlatformSecurityError(
+            'University role and record boundaries require a new organization.',
+            400
+          );
         assertPlatformCapability(actor, 'organizations:security:write');
         correctionReason = z.object({ reason: sensitiveReason }).parse(payload).reason;
         if (before.status !== 'ONBOARDING' || before.activatedAt !== null) {
@@ -2505,6 +2532,14 @@ async function runCommand(
         .parse(payload);
       const before = await db.organization.findUnique({ where: { id: input.id } });
       if (!before) throw new PlatformSecurityError('Organization not found.', 400);
+      if (
+        before.vertical === 'UNIVERSITY' &&
+        (input.status === 'PURGING' || input.status === 'PURGED')
+      )
+        throw new PlatformSecurityError(
+          'University records are preserved under the retention policy.',
+          400
+        );
       if (!TRANSITIONS[before.status].includes(input.status)) {
         throw new PlatformSecurityError(
           `A ${before.status} organization cannot move directly to ${input.status}.`,

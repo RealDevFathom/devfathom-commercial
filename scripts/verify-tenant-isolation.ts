@@ -132,7 +132,8 @@ async function main() {
        JOIN pg_class relation ON relation.relname = tables.table_name
        JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
        WHERE columns.table_schema = 'public'
-         AND columns.column_name = 'organizationId'
+         AND (columns.column_name = 'organizationId' OR
+              (columns.column_name = 'organization_id' AND starts_with(tables.table_name, 'university_') AND tables.table_type='BASE TABLE'))
          AND namespace.nspname = 'public'
          AND (NOT relation.relrowsecurity OR NOT relation.relforcerowsecurity)`
     );
@@ -142,6 +143,15 @@ async function main() {
       `every organization-scoped table must FORCE RLS (${missingRls.rows
         .map((row) => row.tableName)
         .join(', ')})`
+    );
+
+    const unsafeViews = await client.query<{ name: string }>(`SELECT relname AS name FROM pg_class
+       WHERE relnamespace='public'::regnamespace AND relkind='v' AND starts_with(relname,'university_')
+       AND NOT coalesce(reloptions @> ARRAY['security_invoker=true'],false)`);
+    assertEqual(
+      unsafeViews.rows.length,
+      0,
+      `University views must apply the caller's RLS policies (${unsafeViews.rows.map((v) => v.name).join(', ')})`
     );
 
     await client.query(`CREATE ROLE "${runtimeRole}" NOLOGIN`);
