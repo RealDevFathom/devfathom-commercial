@@ -7,7 +7,7 @@ import { buildFinanceTools } from './finance';
 
 // DEV-258: the assistant numbers invoices the same way as the routers, inside
 // one transaction that holds the organization's numbering lock.
-function setup() {
+function setup(enabledModules = ['finance', 'clients']) {
   const tx = {
     $queryRaw: vi.fn(async (query: { sql: string }) => {
       if (query.sql.includes('current_setting')) return [{ organizationId: 'org-1' }];
@@ -15,14 +15,21 @@ function setup() {
       return [{ sequence: BigInt(11) }];
     }),
     invoice: {
-      create: vi.fn(async ({ data }: { data: { invoiceNumber: string } }) => ({
-        id: 'invoice-1',
-        invoiceNumber: data.invoiceNumber,
-        total: 300,
-        status: 'DRAFT',
-        dueDate: new Date('2026-12-31T00:00:00Z'),
-        client: { name: 'Acme' },
-      })),
+      create: vi.fn(
+        async ({
+          data,
+        }: {
+          data: { invoiceNumber: string; billingName?: string; clientId: string | null };
+        }) => ({
+          id: 'invoice-1',
+          invoiceNumber: data.invoiceNumber,
+          total: 300,
+          status: 'DRAFT',
+          dueDate: new Date('2026-12-31T00:00:00Z'),
+          billingName: data.billingName,
+          client: data.clientId ? { name: 'Acme' } : null,
+        })
+      ),
     },
   };
   const db = {
@@ -34,7 +41,7 @@ function setup() {
   const helpers = {
     db,
     isAdmin: true,
-    ctx: { userId: 'admin-1' },
+    ctx: { userId: 'admin-1', vertical: 'HOSPITALITY', enabledModules },
     now: () => new Date('2026-10-21T00:00:00Z'),
     resolveNamed: (_query: string, rows: { id: string; name: string }[]) => ({
       kind: 'resolved',
@@ -123,5 +130,57 @@ describe('assistant invoice adjustments', () => {
     expect(tx.invoice.create).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ discount: 0, total: 10 }) })
     );
+  });
+});
+
+describe('assistant standalone invoice recipients', () => {
+  const draft = {
+    items: [{ description: 'Room hire', quantity: 1, unitPrice: 300 }],
+    dueDate: '2026-12-31',
+  };
+
+  it('creates a draft using the billing recipient without querying Clients', async () => {
+    const { db, tx, tool } = setup(['finance']);
+    const result = await tool.execute({
+      ...draft,
+      billingName: '  Desk hire  ',
+      billingEmail: 'bookings@example.com',
+    });
+    expect(result).toMatchObject({ client: 'Desk hire', status: 'DRAFT', total: 300 });
+    expect(tx.invoice.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          clientId: null,
+          billingName: 'Desk hire',
+          billingEmail: 'bookings@example.com',
+        }),
+        include: { client: false },
+      })
+    );
+    expect(db.client.findMany).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { clientName: 'Acme' },
+    { billingName: 'Desk hire', projectName: 'Forbidden' },
+    { billingName: 'Desk hire', billingEmail: 'bad' },
+    { billingName: '   ' },
+    {},
+  ])(
+    'refuses invalid or unlicensed recipient references %j before creating a draft',
+    async (recipient) => {
+      const { db, tx, tool } = setup(['finance']);
+      expect(await tool.execute({ ...draft, ...recipient })).toHaveProperty('error');
+      expect(db.client.findMany).not.toHaveBeenCalled();
+      expect(tx.invoice.create).not.toHaveBeenCalled();
+    }
+  );
+
+  it('rejects mixed linked and standalone recipients', async () => {
+    const { tool, tx } = setup();
+    expect(
+      await tool.execute({ ...draft, clientName: 'Acme', billingName: 'Somebody else' })
+    ).toHaveProperty('error');
+    expect(tx.invoice.create).not.toHaveBeenCalled();
   });
 });

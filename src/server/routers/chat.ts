@@ -1,3 +1,4 @@
+import { memberOptionsProcedure } from './member-options';
 import { claimUploadOrThrow } from '../upload-claims';
 import { uploadNameFromRef } from '@/lib/uploads/registry';
 import { z } from 'zod';
@@ -77,6 +78,7 @@ const attachmentInput = z.object({
 });
 
 export const chatRouter = router({
+  memberOptions: memberOptionsProcedure,
   // ===== Queries ===========================================================
   getChannels: protectedProcedure.query(async ({ ctx }) => {
     const me = ctx.session.user.id;

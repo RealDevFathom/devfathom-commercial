@@ -35,6 +35,7 @@ import { PageHeader } from '@/components/ui/page-header';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { useEntitlements } from '@/components/entitlements-provider';
 import { trpc } from '@/lib/trpc';
 import { useBreadcrumbLabel } from '@/lib/breadcrumb-store';
 import { cn } from '@/lib/utils';
@@ -62,6 +63,9 @@ export function ProjectDetailContent({ projectId }: { projectId: string }) {
   const statusId = useId();
   const utils = trpc.useUtils();
   const { data: session } = useSession();
+  const { enabledModules } = useEntitlements();
+  const notes = enabledModules.includes('notes');
+  const clients = enabledModules.includes('clients');
   const { data: project, isLoading } = trpc.projects.getById.useQuery({ id: projectId });
 
   const [isEditing, setIsEditing] = useState(false);
@@ -138,7 +142,7 @@ export function ProjectDetailContent({ projectId }: { projectId: string }) {
             </span>
           }
           description={
-            project.client ? (
+            clients && project.client ? (
               <span className="inline-flex max-w-full items-center gap-1.5">
                 <Building2 className="h-4 w-4 shrink-0" />
                 <span className="truncate">{project.client.name}</span>
@@ -411,7 +415,7 @@ export function ProjectDetailContent({ projectId }: { projectId: string }) {
             <TabsTrigger value="board">Board</TabsTrigger>
             <TabsTrigger value="team">Team</TabsTrigger>
             <TabsTrigger value="milestones">Milestones</TabsTrigger>
-            <TabsTrigger value="notes">Notes</TabsTrigger>
+            {notes && <TabsTrigger value="notes">Notes</TabsTrigger>}
             <TabsTrigger value="files">Files</TabsTrigger>
           </TabsList>
         </div>
@@ -457,7 +461,7 @@ export function ProjectDetailContent({ projectId }: { projectId: string }) {
                     label="Type"
                     value={project.type === 'CLIENT' ? 'Client Project' : 'Internal Product'}
                   />
-                  {project.client && <Fact label="Client" value={project.client.name} />}
+                  {clients && project.client && <Fact label="Client" value={project.client.name} />}
                   {project.startDate && (
                     <Fact
                       label="Started"
@@ -550,9 +554,11 @@ export function ProjectDetailContent({ projectId }: { projectId: string }) {
         </TabsContent>
 
         {/* NOTES */}
-        <TabsContent value="notes">
-          <NotesContent projectId={projectId} embedded />
-        </TabsContent>
+        {notes && (
+          <TabsContent value="notes">
+            <NotesContent projectId={projectId} embedded />
+          </TabsContent>
+        )}
 
         {/* FILES */}
         <TabsContent value="files">
@@ -1405,10 +1411,8 @@ type ProjectMemberShape = {
   user: {
     id: string;
     name: string;
-    email?: string | null;
     avatar: string | null;
     title: string | null;
-    department?: string;
   };
   role: string;
 };
@@ -1433,7 +1437,7 @@ function ProjectTeamTab({
   const [picker, setPicker] = useState('');
   const [removingId, setRemovingId] = useState<string | null>(null);
 
-  const team = trpc.team.getAll.useQuery(undefined, { enabled: showAdd });
+  const team = trpc.projects.memberOptions.useQuery(undefined, { enabled: showAdd });
 
   const addMember = trpc.projects.addMember.useMutation({
     // Optimistic: drop the member into the cache immediately so the team list
@@ -1442,16 +1446,7 @@ function ProjectTeamTab({
       setPicker('');
       await utils.projects.getById.cancel({ id: projectId });
       const prev = utils.projects.getById.getData({ id: projectId });
-      const candidate = (team.data ?? []).find((u) => u.id === vars.userId) as
-        | {
-            id: string;
-            name: string;
-            avatar: string | null;
-            title: string | null;
-            email?: string;
-            department?: string | null;
-          }
-        | undefined;
+      const candidate = team.data?.find((u) => u.id === vars.userId);
       utils.projects.getById.setData({ id: projectId }, (old) => {
         if (!old || !candidate) return old;
         if (old.members.some((m) => m.user.id === vars.userId)) return old;
@@ -1460,14 +1455,7 @@ function ProjectTeamTab({
           projectId,
           userId: vars.userId,
           role: vars.role ?? 'MEMBER',
-          user: {
-            id: candidate.id,
-            name: candidate.name,
-            email: candidate.email ?? '',
-            avatar: candidate.avatar ?? null,
-            title: candidate.title ?? null,
-            department: candidate.department ?? null,
-          },
+          user: candidate,
         } as (typeof old.members)[number];
         return { ...old, members: [...old.members, optimistic] };
       });

@@ -236,13 +236,19 @@ describe('command palette navigation access', () => {
     render(<Topbar />);
     const nav = openNavigation();
 
-    for (const label of ['Dashboard', 'Counter', 'Medicine catalog', 'Settings']) {
+    for (const label of [
+      'Dashboard',
+      'Counter',
+      'Medicine catalog',
+      'Settings',
+      'Projects',
+      'Clients',
+      'Workspace finance',
+    ]) {
       expect(nav.getByRole('button', { name: label })).toBeInTheDocument();
     }
     for (const label of [
-      'Projects',
       'Import',
-      'Clients',
       'Finance',
       'HR',
       'HR & Leave',
@@ -401,31 +407,31 @@ describe('command palette category search licensing', () => {
     expectSearchGroups(groups);
   });
 
-  it('keeps pharmacy team search while hiding mis-provisioned agency categories', () => {
+  it('includes licensed business records in pharmacy search', () => {
     mocks.vertical = 'PHARMACY';
     mocks.enabledModules = ['hr', 'projects', 'clients'];
     render(<Topbar />);
     search();
-    expectSearchGroups(['Team']);
+    expectSearchGroups(['Projects', 'Tasks', 'Clients', 'Team']);
     fireEvent.click(screen.getByRole('button', { name: 'Matching colleague' }));
     expect(mocks.push).toHaveBeenCalledWith('/team/u1');
   });
 
   it.each([...ALL_VERTICALS.filter((vertical) => vertical !== 'AGENCY'), undefined])(
-    'allows licensed shared groups but hides agency records for %s',
+    'allows all licensed shared groups for %s',
     (vertical) => {
       mocks.vertical = vertical;
       render(<Topbar />);
       search();
-      expectSearchGroups(['Notes', 'Team']);
+      expectSearchGroups(GROUPS);
     }
   );
 
   it.each([
     { vertical: 'AGENCY', modules: [] },
     { vertical: 'AGENCY', modules: ['dashboard'] },
-    { vertical: 'PHARMACY', modules: ['projects', 'clients'] },
-    { vertical: undefined, modules: ['projects', 'clients'] },
+    { vertical: 'PHARMACY', modules: ['pharmacy-core'] },
+    { vertical: undefined, modules: [] },
   ])(
     'does not request records when $vertical has no licensed compatible groups: $modules',
     ({ vertical, modules }) => {
@@ -478,18 +484,19 @@ describe('command palette category search licensing', () => {
     expectSearchGroups([]);
   });
 
-  it('hides cached agency groups immediately after a vertical change', () => {
+  it('hides cached groups when switching to a workspace without their licenses', () => {
     const view = render(<Topbar />);
     search();
     expectSearchGroups(GROUPS);
     mocks.vertical = 'PHARMACY';
+    mocks.enabledModules = ['notes', 'hr'];
     view.rerender(<Topbar />);
     expectSearchGroups(['Notes', 'Team']);
   });
 
   it('does not show a loading state when no category can be requested', () => {
     mocks.vertical = 'PHARMACY';
-    mocks.enabledModules = ['projects', 'clients'];
+    mocks.enabledModules = ['pharmacy-core'];
     mocks.searchQuery.mockReturnValue({ data: cachedResults, isLoading: true });
     render(<Topbar />);
     search();

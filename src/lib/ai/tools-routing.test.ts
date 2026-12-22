@@ -5,6 +5,7 @@ import { assistantToolChoice, buildAssistantTools, type AssistantContext } from 
 import { assistantSystemPrompt } from '@/lib/ai/prompt';
 import { can } from '@/lib/abac';
 import { MODULE_CATALOG } from '@/lib/module-catalog';
+import { ALL_VERTICALS } from '@/lib/vertical-catalog';
 
 vi.mock('@/lib/tenancy/scoped-db', () => ({
   createTenantDb: () => ({
@@ -43,8 +44,8 @@ describe('assistant tool routing', () => {
     expect(buildAssistantTools(ctx)).not.toHaveProperty('askPharmacyReports');
   });
 
-  it.each(['RESTAURANT', 'PHARMACY'] as const)(
-    'fences agency tools for %s even with forged agency entitlements',
+  it.each(ALL_VERTICALS)(
+    'offers licensed shared tools and only the matching operational reports for %s',
     (vertical) => {
       const tools = buildAssistantTools({ ...adminCtx, vertical });
       for (const name of [
@@ -62,7 +63,7 @@ describe('assistant tool routing', () => {
         'deleteNote',
         'setNoteShares',
       ])
-        expect(tools).not.toHaveProperty(name);
+        expect(tools).toHaveProperty(name);
       expect(tools).toHaveProperty('requestLeave');
       expect(tools).toHaveProperty('listChannels');
       expect('askPharmacyReports' in tools).toBe(vertical === 'PHARMACY');
@@ -85,7 +86,7 @@ describe('assistant tool routing', () => {
   );
 
   it('removes disabled modules from core, full continuation', () => {
-    for (const vertical of ['AGENCY', 'RESTAURANT', 'PHARMACY'] as const) {
+    for (const vertical of ALL_VERTICALS) {
       const scope = { ...adminCtx, vertical, enabledModules: [] };
       expect(buildAssistantTools(scope)).toEqual({});
       expect(buildAssistantTools(scope, { hint: 'tasks staff chat pharmacy leave' })).toEqual({});
@@ -109,21 +110,54 @@ describe('assistant tool routing', () => {
     ['full-set routing', '', noteToolNames],
     ['client-aware Notes routing', 'find the Acme note', noteToolNames],
     ['core-tool routing', 'show my tasks', ['searchNotes']],
-  ])('requires every Notes dependency through %s', (_route, hint, expectedNoteTools) => {
-    const noteDependencies = ['notes', 'projects', 'clients'];
-
-    for (const missingModule of noteDependencies) {
-      const tools = buildAssistantTools(
-        { ...ctx, enabledModules: ctx.enabledModules.filter((module) => module !== missingModule) },
-        { hint }
-      );
-      for (const name of noteToolNames) expect(tools).not.toHaveProperty(name);
-    }
-
-    const entitledTools = buildAssistantTools(ctx, { hint });
+  ])('supports standalone Notes through %s', (_route, hint, expectedNoteTools) => {
+    const disabled = buildAssistantTools(
+      { ...ctx, enabledModules: ['projects', 'clients'] },
+      { hint }
+    );
+    for (const name of noteToolNames) expect(disabled).not.toHaveProperty(name);
+    const entitledTools = buildAssistantTools({ ...ctx, enabledModules: ['notes'] }, { hint });
     expect(Object.keys(entitledTools).filter((name) => noteToolNames.includes(name))).toEqual(
       expectedNoteTools
     );
+  });
+
+  it.each(ALL_VERTICALS)(
+    'routes each standalone license in %s without enabling mixed reads',
+    (vertical) => {
+      const domains = [
+        ['finance', 'getFinanceSummary'],
+        ['projects', 'listProjects'],
+        ['clients', 'listClients'],
+        ['meetings', 'listMeetings'],
+        ['notes', 'searchNotes'],
+      ] as const;
+      for (const [key] of domains) {
+        const tools = buildAssistantTools({ ...adminCtx, vertical, enabledModules: [key] });
+        for (const [module, name] of domains) expect(name in tools).toBe(module === key);
+        expect(tools).not.toHaveProperty('globalSearch');
+        expect(tools).not.toHaveProperty('getOverview');
+      }
+      const employee = buildAssistantTools({ ...ctx, vertical, enabledModules: ['finance'] });
+      expect(employee).not.toHaveProperty('getFinanceSummary');
+      expect(employee).not.toHaveProperty('createInvoice');
+    }
+  );
+
+  it('rechecks live administrator access on finance and mixed queries before reading data', async () => {
+    const tools = buildAssistantTools({ ...adminCtx, vertical: 'RESTAURANT' });
+    const options = { toolCallId: 'test', messages: [], context: {} };
+    for (const name of [
+      'getFinanceSummary',
+      'createInvoice',
+      'getClient',
+      'getOverview',
+      'createClient',
+    ]) {
+      await expect(tools[name].execute!({}, options)).resolves.toEqual({
+        error: 'Administrator access is required.',
+      });
+    }
   });
 
   it('retains execute authorization on pharmacy reports', async () => {
@@ -206,7 +240,7 @@ describe('assistant tool routing', () => {
   it.each(['margin', 'retention', 'Catering', 'do it', ''])(
     'cannot restore disabled vertical reports through hint or full continuation %j',
     (hint) => {
-      for (const vertical of ['AGENCY', 'RESTAURANT', 'PHARMACY'] as const) {
+      for (const vertical of ALL_VERTICALS) {
         const tools = buildAssistantTools(
           { ...adminCtx, vertical, enabledModules: ['chat'] },
           { hint }
@@ -261,7 +295,7 @@ describe('assistant tool routing', () => {
   });
 
   it('describes actual type and only exposed capabilities without broad role promises', () => {
-    for (const vertical of ['AGENCY', 'RESTAURANT', 'PHARMACY'] as const) {
+    for (const vertical of ALL_VERTICALS) {
       const scope = { ...adminCtx, vertical, enabledModules: ['chat'] };
       const tools = buildAssistantTools(scope);
       const prompt = assistantSystemPrompt(scope, Object.keys(tools));

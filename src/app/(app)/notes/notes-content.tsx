@@ -784,7 +784,7 @@ function SharePanel({
   onClose: () => void;
 }) {
   const utils = trpc.useUtils();
-  const team = trpc.team.getAll.useQuery();
+  const team = trpc.notes.memberOptions.useQuery();
   const [picker, setPicker] = useState('');
 
   const refreshNote = () => utils.notes.getById.invalidate({ id: noteId });

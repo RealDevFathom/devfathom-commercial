@@ -14,7 +14,7 @@ import {
 import { z } from 'zod';
 import { Prisma } from '@/generated/prisma/client';
 import { format } from 'date-fns';
-import { router, adminProcedure } from '../trpc';
+import { router, adminProcedure, assertModuleLicensed, type TRPCContext } from '../trpc';
 import { logActivity } from '../activity';
 import { emitEvent } from '@/lib/webhooks';
 import { TRPCError } from '@trpc/server';
@@ -34,27 +34,38 @@ import { invoiceStatusTransitionError, invoiceStatusUpdate } from '@/lib/finance
 import { paymentLedgerDeleteError, paymentLedgerUpdateError } from '@/lib/finance/payment-ledger';
 import { isPersistableMoney, multiplyMoney, roundMoney, sumMoney } from '@/lib/finance/money';
 
-type OutstandingInvoiceGroup = {
-  currency: string;
-  amount: unknown;
-  count: bigint | number;
-};
+import { hasModule } from '@/lib/entitlements';
+import {
+  invoiceBillingError,
+  invoiceBillingFields,
+  validInvoiceBilling,
+} from '@/lib/finance/invoice-billing';
+import { invoiceRecipientName, invoiceTotalLabel } from '@/lib/finance/invoice-display';
+import {
+  financeLinks,
+  invoiceClientWithPrimaryContact,
+  invoicePrimaryContact,
+} from '@/lib/finance/links';
+import { getOutstandingInvoiceGroups } from '@/lib/finance/outstanding';
 
-export function getOutstandingInvoiceGroups(db: { $queryRaw<T>(query: Prisma.Sql): Promise<T> }) {
-  return db.$queryRaw<OutstandingInvoiceGroup[]>(Prisma.sql`
-    SELECT i.currency::text AS currency,
-           SUM(GREATEST(i.total - COALESCE(p.paid, 0), 0)) AS amount,
-           COUNT(*) AS count
-      FROM invoices AS i
-      LEFT JOIN (
-        SELECT "invoiceId", SUM(amount) AS paid
-          FROM payments
-         GROUP BY "invoiceId"
-      ) AS p ON p."invoiceId" = i.id
-     WHERE i.status IN ('SENT', 'OVERDUE')
-     GROUP BY i.currency
-     ORDER BY i.currency
-  `);
+export { getOutstandingInvoiceGroups };
+
+function links(ctx: Pick<TRPCContext, 'entitlements'>) {
+  return financeLinks(
+    hasModule(ctx.entitlements, 'clients'),
+    hasModule(ctx.entitlements, 'projects')
+  );
+}
+
+async function assertLinks(
+  ctx: TRPCContext,
+  data: { clientId?: string | null; projectId?: string | null }
+) {
+  if (data.clientId !== undefined) assertModuleLicensed(ctx, 'clients');
+  if (data.projectId !== undefined) assertModuleLicensed(ctx, 'projects');
+  const orgId = workspaceId(ctx);
+  await assertInOrganization(ctx.db.client, orgId, [data.clientId]);
+  await assertInOrganization(ctx.db.project, orgId, [data.projectId]);
 }
 
 function assertDerivedInvoiceMoney(
@@ -74,28 +85,29 @@ function assertDerivedInvoiceMoney(
   }
 }
 
-export const createInvoiceInputSchema = z.object({
-  clientId: z.string(),
-  projectId: z.string().optional(),
-  items: z
-    .array(
-      z.object({
-        description: z.string(),
-        quantity: z.number().positive().max(1_000_000),
-        rate: positiveMoney(),
-        amount: nonNegativeMoney(),
-      })
-    )
-    .min(1, 'Invoice must have at least one line item')
-    .max(1_000, 'Invoice must have 1,000 line items or fewer'),
-  subtotal: nonNegativeMoney(),
-  tax: nonNegativeMoney().default(0),
-  discount: nonNegativeMoney().default(0),
-  total: nonNegativeMoney(),
-  currency: z.enum(['USD', 'PKR']).default('USD'),
-  dueDate: z.date(),
-  notes: z.string().optional(),
-});
+export const createInvoiceInputSchema = invoiceBillingFields
+  .extend({
+    projectId: z.string().trim().min(1).optional(),
+    items: z
+      .array(
+        z.object({
+          description: z.string(),
+          quantity: z.number().positive().max(1_000_000),
+          rate: positiveMoney(),
+          amount: nonNegativeMoney(),
+        })
+      )
+      .min(1, 'Invoice must have at least one line item')
+      .max(1_000, 'Invoice must have 1,000 line items or fewer'),
+    subtotal: nonNegativeMoney(),
+    tax: nonNegativeMoney().default(0),
+    discount: nonNegativeMoney().default(0),
+    total: nonNegativeMoney(),
+    currency: z.enum(['USD', 'PKR']).default('USD'),
+    dueDate: z.date(),
+    notes: z.string().optional(),
+  })
+  .refine(validInvoiceBilling, invoiceBillingError);
 
 // Round to 2 decimal places (cents). Used to derive invoice money server-side so
 // caller-supplied subtotal/total are never trusted (FIN-01).
@@ -139,10 +151,7 @@ export const financeRouter = router({
 
       return ctx.db.transaction.findMany({
         where,
-        include: {
-          project: { select: { id: true, name: true } },
-          client: { select: { id: true, name: true } },
-        },
+        ...links(ctx),
         orderBy: { date: 'desc' },
         take: input.limit,
         ...(input.cursor && { cursor: { id: input.cursor }, skip: 1 }),
@@ -170,15 +179,13 @@ export const financeRouter = router({
           ])
           .optional(),
         description: z.string().min(1),
-        projectId: z.string().optional(),
-        clientId: z.string().optional(),
+        projectId: z.string().trim().min(1).optional(),
+        clientId: z.string().trim().min(1).optional(),
         date: z.date(),
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const orgId = workspaceId(ctx);
-      await assertInOrganization(ctx.db.client, orgId, [input.clientId]);
-      await assertInOrganization(ctx.db.project, orgId, [input.projectId]);
+      await assertLinks(ctx, input);
       return ctx.db.transaction.create({
         data: {
           ...input,
@@ -211,8 +218,8 @@ export const financeRouter = router({
           ])
           .nullable()
           .optional(),
-        projectId: z.string().nullable().optional(),
-        clientId: z.string().nullable().optional(),
+        projectId: z.string().trim().min(1).nullable().optional(),
+        clientId: z.string().trim().min(1).nullable().optional(),
         date: z.date().optional(),
       })
     )
@@ -226,10 +233,8 @@ export const financeRouter = router({
       // DEV-166: a payment-posted INCOME row only changes through its payment.
       const lockedError = paymentLedgerUpdateError(existing, data);
       if (lockedError) throw new TRPCError({ code: 'BAD_REQUEST', message: lockedError });
-      const orgId = workspaceId(ctx);
-      await assertInOrganization(ctx.db.client, orgId, [data.clientId]);
-      await assertInOrganization(ctx.db.project, orgId, [data.projectId]);
-      return ctx.db.transaction.update({ where: { id }, data });
+      await assertLinks(ctx, data);
+      return ctx.db.transaction.update({ where: { id }, data, omit: links(ctx).omit });
     }),
 
   deleteTransaction: adminProcedure
@@ -242,7 +247,7 @@ export const financeRouter = router({
       if (!existing) throw new TRPCError({ code: 'NOT_FOUND', message: 'Transaction not found' });
       const lockedError = paymentLedgerDeleteError(existing);
       if (lockedError) throw new TRPCError({ code: 'BAD_REQUEST', message: lockedError });
-      return ctx.db.transaction.delete({ where: { id: input.id } });
+      return ctx.db.transaction.delete({ where: { id: input.id }, omit: links(ctx).omit });
     }),
 
   getInvoices: adminProcedure
@@ -255,10 +260,12 @@ export const financeRouter = router({
         .optional()
     )
     .query(async ({ ctx, input }) => {
+      const { include, omit } = links(ctx);
       const invoices = await ctx.db.invoice.findMany({
+        omit: { projectId: omit.projectId },
         include: {
-          client: { select: { id: true, name: true, logo: true } },
-          project: { select: { id: true, name: true } },
+          ...include,
+          client: include.client ? { select: { id: true, name: true, logo: true } } : undefined,
           // IMP-FIN-04: ship the payments alongside each invoice so the list can
           // show paid/balance without an N+1 of per-row fetches.
           payments: { orderBy: { paidAt: 'desc' } },
@@ -271,18 +278,26 @@ export const financeRouter = router({
       // Derive paid/balance server-side (round2) so the client never re-sums money.
       return invoices.map((inv) => {
         const amountPaid = round2(inv.payments.reduce((s, p) => s + Number(p.amount), 0));
-        return { ...inv, amountPaid, balance: round2(Number(inv.total) - amountPaid) };
+        return {
+          ...inv,
+          clientId: omit.clientId ? undefined : inv.clientId,
+          standalone: inv.clientId === null,
+          amountPaid,
+          balance: round2(Number(inv.total) - amountPaid),
+        };
       });
     }),
 
   getInvoiceById: adminProcedure
     .input(z.object({ id: z.string() }))
     .query(async ({ ctx, input }) => {
+      const { include, omit } = links(ctx);
       const invoice = await ctx.db.invoice.findUnique({
         where: { id: input.id },
+        omit,
         include: {
-          client: { include: { contacts: { where: { isPrimary: true }, take: 1 } } },
-          project: { select: { id: true, name: true } },
+          client: include.client ? invoiceClientWithPrimaryContact : undefined,
+          project: include.project,
           // IMP-FIN-04: payments + computed paid/balance for the invoice detail view.
           payments: { orderBy: { paidAt: 'desc' } },
         },
@@ -291,6 +306,7 @@ export const financeRouter = router({
       // DEV-148: the printed invoice names the tenant that issued it, never the
       // platform. Resolve the seller from the invoice's own organization so the
       // header always matches the workspace whose ledger holds the invoice.
+      const branding = hasModule(ctx.entitlements, 'branding');
       const organization = await ctx.db.organization.findUnique({
         where: { id: invoice.organizationId },
         select: {
@@ -298,15 +314,15 @@ export const financeRouter = router({
           displayName: true,
           invoiceAddress: true,
           taxId: true,
-          brand: { select: { logoUrl: true, supportEmail: true } },
+          brand: branding && { select: { logoUrl: true, supportEmail: true } },
         },
       });
       if (!organization) return null;
       const issuer = {
         legalName: organization.legalName,
         displayName: organization.displayName,
-        logoUrl: organization.brand?.logoUrl ?? null,
-        supportEmail: organization.brand?.supportEmail ?? null,
+        logoUrl: branding ? (organization.brand?.logoUrl ?? null) : null,
+        supportEmail: branding ? (organization.brand?.supportEmail ?? null) : null,
         address: organization.invoiceAddress ?? null,
         taxId: organization.taxId ?? null,
       };
@@ -320,9 +336,7 @@ export const financeRouter = router({
     }),
 
   createInvoice: adminProcedure.input(createInvoiceInputSchema).mutation(async ({ ctx, input }) => {
-    const orgId = workspaceId(ctx);
-    await assertInOrganization(ctx.db.client, orgId, [input.clientId]);
-    await assertInOrganization(ctx.db.project, orgId, [input.projectId]);
+    await assertLinks(ctx, input);
     // FIN-01: never trust client-sent money. Derive every line `amount`, the
     // `subtotal` and the `total` from quantity × rate (− discount + tax) on the server, so
     // a request claiming subtotal/total = 0 (or a negative) cannot corrupt the
@@ -349,7 +363,9 @@ export const financeRouter = router({
       tx.invoice.create({
         data: {
           invoiceNumber,
-          clientId: input.clientId,
+          clientId: input.clientId ?? null,
+          billingName: input.billingName,
+          billingEmail: input.billingEmail,
           projectId: input.projectId || null,
           items: lineItems,
           subtotal,
@@ -361,13 +377,13 @@ export const financeRouter = router({
           dueDate: input.dueDate,
           notes: input.notes,
         },
-        include: { client: { select: { name: true } } },
+        include: { client: input.clientId ? { select: { name: true } } : undefined },
       })
     );
 
     logActivity(ctx.db, ctx.session.user.id, {
       type: 'invoice_created',
-      message: `created invoice ${invoice.invoiceNumber} for ${invoice.client.name} (${moneyLabel(Number(invoice.total), invoice.currency)})`,
+      message: `created invoice ${invoice.invoiceNumber} for ${invoiceRecipientName(invoice)} (${moneyLabel(Number(invoice.total), invoice.currency)})`,
       entityType: 'Invoice',
       entityId: invoice.id,
     });
@@ -384,6 +400,8 @@ export const financeRouter = router({
     .input(
       z.object({
         id: z.string(),
+        billingName: invoiceBillingFields.shape.billingName,
+        billingEmail: invoiceBillingFields.shape.billingEmail.nullable(),
         items: z
           .array(
             z.object({
@@ -418,7 +436,7 @@ export const financeRouter = router({
         await tx.$queryRaw`SELECT id FROM invoices WHERE id = ${input.id} FOR UPDATE`;
         const current = await tx.invoice.findUnique({
           where: { id: input.id },
-          select: { status: true, tax: true, discount: true },
+          select: { status: true, tax: true, discount: true, clientId: true },
         });
         if (!current) throw new TRPCError({ code: 'NOT_FOUND', message: 'Invoice not found' });
         if (current.status !== 'DRAFT' && current.status !== 'SENT') {
@@ -452,6 +470,16 @@ export const financeRouter = router({
         }
 
         const data: Record<string, unknown> = { items: lineItems, ...totals };
+        if (input.billingName !== undefined || input.billingEmail !== undefined) {
+          if (current.clientId !== null) {
+            throw new TRPCError({
+              code: 'BAD_REQUEST',
+              message: 'This invoice uses a saved client.',
+            });
+          }
+          if (input.billingName !== undefined) data.billingName = input.billingName;
+          if (input.billingEmail !== undefined) data.billingEmail = input.billingEmail;
+        }
         if (input.dueDate) data.dueDate = input.dueDate;
         if (input.notes !== undefined) data.notes = input.notes.trim() || null;
         if (input.status && input.status !== current.status) {
@@ -461,12 +489,14 @@ export const financeRouter = router({
           if (input.status === 'DRAFT') data.sentAt = null;
         }
 
+        const { include, omit } = links(ctx);
         const invoice = await tx.invoice.update({
           where: { id: input.id },
           data,
+          omit,
           include: {
-            client: { include: { contacts: { where: { isPrimary: true }, take: 1 } } },
-            project: { select: { id: true, name: true } },
+            client: include.client ? invoiceClientWithPrimaryContact : undefined,
+            project: include.project,
             payments: { orderBy: { paidAt: 'desc' } },
           },
         });
@@ -483,30 +513,42 @@ export const financeRouter = router({
       const invoice = await ctx.db.invoice.findUnique({
         where: { id: input.id },
         include: {
-          client: { include: { contacts: { where: { isPrimary: true }, take: 1 } } },
+          client: hasModule(ctx.entitlements, 'clients')
+            ? invoiceClientWithPrimaryContact
+            : undefined,
         },
       });
       if (!invoice) throw new TRPCError({ code: 'NOT_FOUND', message: 'Invoice not found' });
 
-      // Prefer the primary contact; otherwise any contact on the client with an email.
-      let recipient = invoice.client.contacts[0];
-      if (!recipient?.email) {
+      // Standalone billing never reaches into the CRM, even for an empty email.
+      if (invoice.clientId) assertModuleLicensed(ctx, 'clients');
+      let recipient = invoice.clientId
+        ? invoicePrimaryContact(invoice.client)
+        : { name: invoiceRecipientName(invoice), email: invoice.billingEmail };
+      if (invoice.clientId && !recipient?.email) {
         const fallback = await ctx.db.clientContact.findFirst({
-          where: { clientId: invoice.clientId, email: { not: null } },
+          where: {
+            clientId: invoice.clientId,
+            organizationId: workspaceId(ctx),
+            email: { not: null },
+          },
+          select: { name: true, email: true },
         });
         if (fallback) recipient = fallback;
       }
       if (!recipient?.email) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
-          message: `No contact email on file for ${invoice.client.name}. Add a contact with an email address first.`,
+          message: invoice.clientId
+            ? 'Add an email address to the client contact first.'
+            : 'Edit the invoice to add a billing email first.',
         });
       }
 
       const mail = templates.invoiceIssued({
         recipientName: recipient.name,
         invoiceNumber: invoice.invoiceNumber,
-        clientName: invoice.client.name,
+        clientName: invoiceRecipientName(invoice),
         amountLabel: moneyLabel(Number(invoice.total), invoice.currency),
         dueDate: format(new Date(invoice.dueDate), 'MMM d, yyyy'),
         url: `${appUrl()}/finance/invoices/${invoice.id}/print`,
@@ -537,7 +579,7 @@ export const financeRouter = router({
 
       logActivity(ctx.db, ctx.session.user.id, {
         type: 'invoice_sent',
-        message: `emailed invoice ${invoice.invoiceNumber} to ${recipient.email} (${invoice.client.name})`,
+        message: `emailed invoice ${invoice.invoiceNumber} to ${recipient.email} (${invoiceRecipientName(invoice)})`,
         entityType: 'Invoice',
         entityId: invoice.id,
       });
@@ -575,11 +617,13 @@ export const financeRouter = router({
         });
       }
 
+      const { include, omit } = links(ctx);
       // No-op: don't overwrite paidAt/sentAt or re-emit activity/notifications.
       if (prior === next) {
         return ctx.db.invoice.findUniqueOrThrow({
           where: { id: input.id },
-          include: { client: { select: { name: true } } },
+          omit,
+          include: { client: include.client },
         });
       }
 
@@ -595,13 +639,14 @@ export const financeRouter = router({
       }
       const invoice = await ctx.db.invoice.findUniqueOrThrow({
         where: { id: input.id },
-        include: { client: { select: { name: true } } },
+        omit,
+        include: { client: include.client },
       });
 
       if (next === 'SENT') {
         logActivity(ctx.db, ctx.session.user.id, {
           type: 'invoice_sent',
-          message: `sent invoice ${invoice.invoiceNumber} to ${invoice.client.name} ($${Number(invoice.total).toLocaleString()})`,
+          message: `sent invoice ${invoice.invoiceNumber} to ${invoiceRecipientName(invoice)} (${invoiceTotalLabel(invoice)})`,
           entityType: 'Invoice',
           entityId: invoice.id,
         });
@@ -783,7 +828,7 @@ export const financeRouter = router({
                 invoiceNumber: invoice.invoiceNumber,
                 total,
                 currency: invoice.currency,
-                clientId: invoice.clientId,
+                clientId: hasModule(ctx.entitlements, 'clients') ? invoice.clientId : null,
               }
             : null,
         };
@@ -933,6 +978,7 @@ export const financeRouter = router({
   // own; different currencies are never added together (N9.4). A cross-currency
   // total and percentage exist only when the project spent in one currency.
   getBudgetVsActuals: adminProcedure.query(async ({ ctx }) => {
+    assertModuleLicensed(ctx, 'projects');
     const projects = await ctx.db.project.findMany({
       where: { budget: { not: null } },
       select: { id: true, name: true, budget: true },

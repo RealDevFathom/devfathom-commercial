@@ -165,7 +165,7 @@ describeIfDatabase('team directory, against PostgreSQL', () => {
         db: createTenantDb(ORG, userId),
         entitlements: {
           organizationId: ORG,
-          enabledModules: ['hr'],
+          enabledModules: ['hr', 'projects'],
           modules: [{ key: 'hr', name: 'HR', enabled: true }],
           activeSeats: 5,
           seatLimit: 50,

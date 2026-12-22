@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/api-auth', () => ({
+  canIncludeAdminResource: () => true,
   withApiAuth:
     (_scope: string, handler: (...args: never[]) => unknown) =>
     (request: Request, context: unknown) =>
@@ -77,6 +78,7 @@ describe('PATCH /api/v1/transactions/:id organization references', () => {
 
     expect(response.status).toBe(200);
     expect(mocks.transactionUpdate).toHaveBeenCalledWith({
+      omit: { clientId: false, projectId: false },
       where: { id: 'transaction-owned' },
       data: { projectId: 'project-owned', clientId: 'client-owned' },
     });
@@ -89,6 +91,7 @@ describe('PATCH /api/v1/transactions/:id organization references', () => {
     expect(mocks.projectFindFirst).not.toHaveBeenCalled();
     expect(mocks.clientFindFirst).not.toHaveBeenCalled();
     expect(mocks.transactionUpdate).toHaveBeenCalledWith({
+      omit: { clientId: false, projectId: false },
       where: { id: 'transaction-owned' },
       data: { projectId: null, clientId: null },
     });
@@ -142,6 +145,7 @@ describe('/api/v1/transactions/:id payment-posted income (DEV-166)', () => {
 
     expect(response.status).toBe(200);
     expect(mocks.transactionUpdate).toHaveBeenCalledWith({
+      omit: { clientId: false, projectId: false },
       where: { id: 'transaction-owned' },
       data: { description: 'Acme retainer' },
     });

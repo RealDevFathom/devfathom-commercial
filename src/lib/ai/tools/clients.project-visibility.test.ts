@@ -51,7 +51,12 @@ function harness(actor: { userId: string; isAdmin: boolean }) {
   const helpers = {
     db: { client: { findMany, findUnique } },
     isAdmin: actor.isAdmin,
-    ctx: { userId: actor.userId, name: actor.userId },
+    ctx: {
+      userId: actor.userId,
+      name: actor.userId,
+      vertical: 'PHARMACY',
+      enabledModules: ['clients', 'projects'],
+    },
     resolveNamed: vi.fn((name: string, candidates: { id: string; name: string }[]) => {
       const value = candidates.find((c) => c.name === name);
       return value ? { kind: 'resolved', value } : { kind: 'notfound' };

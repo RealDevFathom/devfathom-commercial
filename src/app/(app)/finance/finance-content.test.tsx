@@ -2,8 +2,14 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { FinanceContent } from './finance-content';
 
+vi.mock('./operational-finance', () => ({ OperationalFinance: () => null }));
+
 const saveTransaction = vi.hoisted(() => vi.fn<(onSuccess: () => void) => void>());
 
+vi.mock('@/components/entitlements-provider', () => ({
+  useEntitlements: () => ({ enabledModules: ['finance', 'projects', 'clients'] }),
+  useWorkspaceTimeZone: () => 'UTC',
+}));
 vi.mock('./invoices-tab', () => ({ InvoicesTab: () => null }));
 vi.mock('@/components/finance/invoice-manage-panel', () => ({ InvoiceManagePanel: () => null }));
 vi.mock('@/lib/trpc', () => {

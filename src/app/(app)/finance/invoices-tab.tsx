@@ -21,7 +21,19 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { allowedInvoiceStatuses, type InvoiceStatusValue } from '@/lib/finance/invoice-status';
-import { invoiceTotalLabel, type InvoiceTotal } from '@/lib/finance/invoice-display';
+import { useEntitlements } from '@/components/entitlements-provider';
+import { useFinanceLinks } from '@/components/finance/use-finance-links';
+import {
+  BillingFields,
+  validBillingEmail,
+  CurrencyField,
+  type BillingCurrency,
+} from '@/components/finance/billing-fields';
+import {
+  invoiceRecipientName,
+  invoiceTotalLabel,
+  type InvoiceTotal,
+} from '@/lib/finance/invoice-display';
 import { format } from 'date-fns';
 
 const statusConfig: Record<string, { bg: string; label: string }> = {
@@ -33,8 +45,10 @@ const statusConfig: Record<string, { bg: string; label: string }> = {
 };
 
 // Share the desktop tracks so every virtual row aligns with the headings.
-const invoiceColumns =
-  'md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)_minmax(0,2fr)_minmax(9rem,1fr)_minmax(6rem,2fr)_minmax(6rem,2fr)]';
+const invoiceColumns = (showProject: boolean) =>
+  showProject
+    ? 'md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)_minmax(0,2fr)_minmax(9rem,1fr)_minmax(6rem,2fr)_minmax(6rem,2fr)]'
+    : 'md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)_minmax(9rem,1fr)_minmax(6rem,2fr)_minmax(6rem,2fr)]';
 const mobileLabel = 'mb-1 block text-[11px] font-medium text-muted-foreground md:hidden';
 
 type InvoiceRowData = InvoiceTotal & {
@@ -42,11 +56,13 @@ type InvoiceRowData = InvoiceTotal & {
   invoiceNumber: string;
   status: InvoiceStatusValue;
   dueDate: Date | string;
-  client: { name: string };
+  client?: { name: string } | null;
+  billingName: string | null;
   project: { name: string } | null;
 };
 
 export function InvoicesTab() {
+  const showProject = useEntitlements().enabledModules.includes('projects');
   const utils = trpc.useUtils();
   const { data: invoices, isLoading } = trpc.finance.getInvoices.useQuery();
   const [showCreate, setShowCreate] = useState(false);
@@ -159,12 +175,12 @@ export function InvoicesTab() {
                 aria-rowindex={1}
                 className={cn(
                   'sr-only gap-3 text-[11px] font-medium uppercase tracking-wider text-muted-foreground md:not-sr-only md:grid md:px-6 md:py-3',
-                  invoiceColumns
+                  invoiceColumns(showProject)
                 )}
               >
                 <div role="columnheader">Invoice</div>
-                <div role="columnheader">Client</div>
-                <div role="columnheader">Project</div>
+                <div role="columnheader">Bill to</div>
+                {showProject && <div role="columnheader">Project</div>}
                 <div role="columnheader" className="text-right">
                   Amount
                 </div>
@@ -195,6 +211,7 @@ export function InvoicesTab() {
                     >
                       <InvoiceRow
                         inv={inv}
+                        showProject={showProject}
                         rowIndex={vi.index + 2}
                         onUpdateStatus={handleUpdateStatus}
                       />
@@ -212,10 +229,12 @@ export function InvoicesTab() {
 
 const InvoiceRow = memo(function InvoiceRow({
   inv,
+  showProject,
   rowIndex,
   onUpdateStatus,
 }: {
   inv: InvoiceRowData;
+  showProject: boolean;
   rowIndex: number;
   onUpdateStatus: (id: string, status: InvoiceStatusValue) => void;
 }) {
@@ -227,7 +246,7 @@ const InvoiceRow = memo(function InvoiceRow({
       aria-rowindex={rowIndex}
       className={cn(
         'grid grid-cols-[minmax(0,1fr)_minmax(6rem,0.65fr)] items-center gap-3 border-b border-border/60 bg-card px-4 py-3.5 transition-colors hover:bg-secondary/30 md:px-6',
-        invoiceColumns
+        invoiceColumns(showProject)
       )}
     >
       <div role="cell" className="min-w-0">
@@ -236,11 +255,13 @@ const InvoiceRow = memo(function InvoiceRow({
         </p>
       </div>
       <div role="cell" className="min-w-0">
-        <p className="truncate text-sm text-foreground">{inv.client.name}</p>
+        <p className="truncate text-sm text-foreground">{invoiceRecipientName(inv)}</p>
       </div>
-      <div role="cell" className="col-span-2 min-w-0 md:col-span-1">
-        <p className="truncate text-sm text-muted-foreground">{inv.project?.name || '—'}</p>
-      </div>
+      {showProject && (
+        <div role="cell" className="col-span-2 min-w-0 md:col-span-1">
+          <p className="truncate text-sm text-muted-foreground">{inv.project?.name || '—'}</p>
+        </div>
+      )}
       <div role="cell" className="col-start-1 min-w-0 md:col-start-auto md:text-right">
         <span aria-hidden className={mobileLabel}>
           Amount
@@ -314,8 +335,7 @@ const InvoiceRow = memo(function InvoiceRow({
 export function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
   const fieldId = useId();
   const utils = trpc.useUtils();
-  const { data: clients } = trpc.clients.getAll.useQuery();
-  const { data: projects } = trpc.projects.getAll.useQuery();
+  const { canLinkClients, canLinkProjects, clients, projects } = useFinanceLinks();
 
   const createInvoice = trpc.finance.createInvoice.useMutation({
     onSuccess: () => {
@@ -324,7 +344,13 @@ export function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
     },
   });
 
-  const [clientId, setClientId] = useState('');
+  const [selectedClient, setClientId] = useState('');
+  const clientId = canLinkClients ? selectedClient : '';
+  const [billing, setBilling] = useState({ billingName: '', billingEmail: '' });
+  const [currency, setCurrency] = useState<BillingCurrency>('USD');
+  const hasRecipient = Boolean(
+    clientId || (billing.billingName.trim() && validBillingEmail(billing.billingEmail))
+  );
   const [projectId, setProjectId] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [notes, setNotes] = useState('');
@@ -353,7 +379,7 @@ export function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
 
   const handleSubmit = () => {
     if (
-      !clientId ||
+      !hasRecipient ||
       !dueDate ||
       items.length === 0 ||
       items.some((i) => !i.description) ||
@@ -361,8 +387,14 @@ export function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
     )
       return;
     createInvoice.mutate({
-      clientId,
-      projectId: projectId || undefined,
+      ...(clientId
+        ? { clientId }
+        : {
+            billingName: billing.billingName.trim(),
+            billingEmail: billing.billingEmail.trim() || undefined,
+          }),
+      currency,
+      projectId: (canLinkProjects && projectId) || undefined,
       items: items.map((item, index) => ({ ...item, amount: amounts[index] })),
       subtotal,
       tax: totals.tax,
@@ -387,49 +419,61 @@ export function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div>
-            <label
-              htmlFor={`${fieldId}-client`}
-              className="block text-xs font-medium text-foreground mb-1"
-            >
-              Client *
-            </label>
-            <StudioSelect
-              id={`${fieldId}-client`}
-              value={clientId}
-              onChange={(e) => setClientId(e.target.value)}
-              className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
-            >
-              <option value="">Select...</option>
-              {clients?.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </StudioSelect>
-          </div>
-          <div>
-            <label
-              htmlFor={`${fieldId}-project`}
-              className="block text-xs font-medium text-foreground mb-1"
-            >
-              Project
-            </label>
-            <StudioSelect
-              id={`${fieldId}-project`}
-              value={projectId}
-              onChange={(e) => setProjectId(e.target.value)}
-              className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
-            >
-              <option value="">None</option>
-              {projects?.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </StudioSelect>
-          </div>
+        <div
+          className={cn(
+            'grid grid-cols-1 gap-3 sm:grid-cols-2',
+            canLinkClients && canLinkProjects
+              ? 'lg:grid-cols-4'
+              : (canLinkClients || canLinkProjects) && 'sm:grid-cols-3'
+          )}
+        >
+          {canLinkClients && (
+            <div>
+              <label
+                htmlFor={`${fieldId}-client`}
+                className="block text-xs font-medium text-foreground mb-1"
+              >
+                Saved client
+              </label>
+              <StudioSelect
+                id={`${fieldId}-client`}
+                value={clientId}
+                onChange={(e) => setClientId(e.target.value)}
+                className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
+              >
+                <option value="">Enter billing details</option>
+                {clients?.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </StudioSelect>
+            </div>
+          )}
+          {canLinkProjects && (
+            <div>
+              <label
+                htmlFor={`${fieldId}-project`}
+                className="block text-xs font-medium text-foreground mb-1"
+              >
+                Project
+              </label>
+              <StudioSelect
+                id={`${fieldId}-project`}
+                value={projectId}
+                onChange={(e) => setProjectId(e.target.value)}
+                className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
+              >
+                <option value="">None</option>
+                {projects?.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </StudioSelect>
+            </div>
+          )}
+          <CurrencyField value={currency} onChange={setCurrency} />
           <div>
             <label
               htmlFor={`${fieldId}-due-date`}
@@ -447,6 +491,7 @@ export function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
           </div>
         </div>
 
+        {!clientId && <BillingFields value={billing} onChange={setBilling} />}
         {/* Line items */}
         <div>
           <label className="block text-xs font-medium text-foreground mb-2">Line Items</label>
@@ -475,7 +520,7 @@ export function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
                   className="col-span-4 sm:col-span-2 rounded-lg border border-border bg-background px-3 py-1.5 text-sm text-foreground text-right focus:border-primary focus:outline-none"
                 />
                 <span className="col-span-3 sm:col-span-2 text-sm font-medium text-foreground text-right tabular-nums">
-                  {moneyLabel(amounts[i], 'USD')}
+                  {moneyLabel(amounts[i], currency)}
                 </span>
                 <button
                   onClick={() => removeItem(i)}
@@ -504,7 +549,7 @@ export function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
         <InvoiceAdjustments
           tax={tax}
           discount={discount}
-          currency="USD"
+          currency={currency}
           onTaxChange={setTax}
           onDiscountChange={setDiscount}
           error={adjustmentError}
@@ -513,14 +558,16 @@ export function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
         {/* Total */}
         <div className="flex justify-end border-t border-border/60 pt-3">
           <div className="text-right">
-            <p className="text-xs text-muted-foreground">Subtotal: {moneyLabel(subtotal, 'USD')}</p>
             <p className="text-xs text-muted-foreground">
-              Discount: {moneyLabel(-totals.discount, 'USD')}
+              Subtotal: {moneyLabel(subtotal, currency)}
             </p>
-            <p className="text-xs text-muted-foreground">Tax: {moneyLabel(totals.tax, 'USD')}</p>
+            <p className="text-xs text-muted-foreground">
+              Discount: {moneyLabel(-totals.discount, currency)}
+            </p>
+            <p className="text-xs text-muted-foreground">Tax: {moneyLabel(totals.tax, currency)}</p>
             <p className="text-xs text-muted-foreground">Total</p>
             <p className="font-display text-xl font-bold text-foreground">
-              {moneyLabel(total, 'USD')}
+              {moneyLabel(total, currency)}
             </p>
           </div>
         </div>
@@ -557,7 +604,7 @@ export function CreateInvoiceForm({ onClose }: { onClose: () => void }) {
           <button
             onClick={handleSubmit}
             disabled={
-              !clientId ||
+              !hasRecipient ||
               !dueDate ||
               items.length === 0 ||
               !!adjustmentError ||

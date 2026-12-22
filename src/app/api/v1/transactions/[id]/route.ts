@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { financeApiLinks, validateFinanceApiLinks } from '@/lib/finance/api-links';
 import { withApiAuth } from '@/lib/api-auth';
 import { readJson } from '@/lib/api-json';
 import { paymentLedgerDeleteError, paymentLedgerUpdateError } from '@/lib/finance/payment-ledger';
@@ -23,8 +24,8 @@ const updateSchema = z.object({
     ])
     .nullable()
     .optional(),
-  projectId: z.string().nullable().optional(),
-  clientId: z.string().nullable().optional(),
+  projectId: z.string().trim().min(1).nullable().optional(),
+  clientId: z.string().trim().min(1).nullable().optional(),
   date: z.string().datetime().optional(),
 });
 
@@ -58,29 +59,11 @@ export const PATCH = withApiAuth(
     });
     if (lockedError) return NextResponse.json({ error: lockedError }, { status: 409 });
 
-    // Foreign-key constraints only prove that a referenced row exists; they do
-    // not prove that it belongs to the token's workspace. Keep nullable fields
-    // clearable, but explicitly scope every supplied reference before updating.
-    if (
-      data.projectId &&
-      !(await authCtx.db.project.findFirst({
-        where: { id: data.projectId, organizationId: authCtx.organizationId },
-        select: { id: true },
-      }))
-    ) {
-      return NextResponse.json({ error: 'projectId does not exist.' }, { status: 400 });
-    }
-    if (
-      data.clientId &&
-      !(await authCtx.db.client.findFirst({
-        where: { id: data.clientId, organizationId: authCtx.organizationId },
-        select: { id: true },
-      }))
-    ) {
-      return NextResponse.json({ error: 'clientId does not exist.' }, { status: 400 });
-    }
+    const refusal = await validateFinanceApiLinks(authCtx, data);
+    if (refusal) return refusal;
 
     const transaction = await authCtx.db.transaction.update({
+      omit: financeApiLinks(authCtx).omit,
       where: { id },
       data: { ...data, ...(date && { date: new Date(date) }) },
     });

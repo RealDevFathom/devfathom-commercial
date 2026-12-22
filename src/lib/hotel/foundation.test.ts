@@ -21,7 +21,7 @@ import {
 } from './onboarding-checklist';
 
 const priorCatalogDigests = {
-  AGENCY: '54e0ca2cb112bd14c7bde79c1aba7ceeb7875fc51c5a0e5dd05c0db326440769',
+  AGENCY: '07fb67c7c9e96c070e7e01a14ca35eb332b00f172f89e4f7241c977fa4ee86ba',
   RESTAURANT: '94d6616c691e680b51b340e75547478e5fdd98e9aa208efc12ce64670dc950a7',
   // QA-130: canonical capability names and explicit Owner report grants.
   // DEV-751: generic sop:* actions in the pharmacy capability catalog and the

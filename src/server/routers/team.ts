@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { hasModule } from '@/lib/entitlements';
 import { hash, compare } from 'bcryptjs';
 import { TRPCError } from '@trpc/server';
 import { Prisma } from '@/generated/prisma/client';
@@ -259,7 +260,9 @@ export const teamRouter = router({
         startDate: true,
         status: true,
         lastActiveAt: true,
-        _count: { select: { assignedTasks: true, projectMembers: true } },
+        _count: hasModule(ctx.entitlements, 'projects') && {
+          select: { assignedTasks: true, projectMembers: true },
+        },
       },
       orderBy: { name: 'asc' },
     });
@@ -500,6 +503,7 @@ export const teamRouter = router({
     // project list to the same privileged readers (Ask Fathom's AI-03 rule),
     // otherwise only the projects the viewer is on too; their tasks only where
     // the viewer may see the task, unless the viewer is the person or an Admin.
+    const projects = hasModule(ctx.entitlements, 'projects');
     const workScope = {
       projects: privileged ? 'ALL' : 'SHARED',
       tasks: isSelf || isAdmin ? 'ALL' : 'VISIBLE',
@@ -542,6 +546,7 @@ export const teamRouter = router({
         status: true,
         lastActiveAt: true,
         projectMembers: {
+          take: projects ? undefined : 0,
           ...(workScope.projects === 'ALL'
             ? {}
             : { where: { project: { members: { some: { userId: viewerId } } } } }),
@@ -560,10 +565,12 @@ export const teamRouter = router({
               },
             },
           },
-          take: 10,
+          take: projects ? 10 : 0,
         },
         leaveRequests:
-          isSelf || isAdmin ? { orderBy: { createdAt: 'desc' as const }, take: 10 } : false,
+          hasModule(ctx.entitlements, 'hr') && (isSelf || isAdmin)
+            ? { orderBy: { createdAt: 'desc' as const }, take: 10 }
+            : false,
       },
     });
     if (!member) return member;

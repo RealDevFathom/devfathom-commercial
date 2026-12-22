@@ -111,8 +111,11 @@ function PharmacyMemberAccessCard({ memberId }: { memberId: string }) {
 export function MemberDetailContent({ memberId }: { memberId: string }) {
   const { data: session } = useSession();
   const isAdmin = session?.user?.role === 'ADMIN';
-  // A pharmacy has no projects or performance reviews, so those blocks are not shown.
-  const pharmacy = useEntitlements().vertical === 'PHARMACY';
+  const { vertical, enabledModules } = useEntitlements();
+  const pharmacy = vertical === 'PHARMACY';
+  const projects = enabledModules.includes('projects');
+  const showStats =
+    projects || enabledModules.includes('notes') || enabledModules.includes('meetings');
   const { data: member, isLoading } = trpc.team.getById.useQuery({ id: memberId });
 
   // Hoisted so they batch with getById on mount instead of waterfalling behind
@@ -122,7 +125,7 @@ export function MemberDetailContent({ memberId }: { memberId: string }) {
   const canViewPersonal = isSelf || isAdmin;
   const statsQuery = trpc.teamStats.getForUser.useQuery(
     { userId: memberId },
-    { staleTime: 60_000, enabled: canViewPersonal }
+    { staleTime: 60_000, enabled: canViewPersonal && showStats }
   );
   const notesQuery = trpc.team.listPerformanceNotes.useQuery(
     { userId: memberId },
@@ -298,7 +301,7 @@ export function MemberDetailContent({ memberId }: { memberId: string }) {
       )}
 
       {/* Personal stats — visible to self or admin */}
-      {canViewPersonal && (
+      {canViewPersonal && showStats && (
         <PersonalStatsBlock
           data={statsQuery.data}
           isLoading={statsQuery.isLoading}
@@ -314,9 +317,9 @@ export function MemberDetailContent({ memberId }: { memberId: string }) {
       {/* DEV-959A: read-only sub-roles, for the administrators who manage members */}
       {isAdmin && <PharmacyMemberAccessCard memberId={memberId} />}
 
-      <div className={cn('grid grid-cols-1 gap-5', !pharmacy && 'lg:grid-cols-3')}>
+      <div className={cn('grid grid-cols-1 gap-5', projects && 'lg:grid-cols-3')}>
         {/* Projects */}
-        {!pharmacy && (
+        {projects && (
           <Card className="lg:col-span-2 border-border/60">
             <CardHeader className="pb-2">
               <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
@@ -423,40 +426,45 @@ export function MemberDetailContent({ memberId }: { memberId: string }) {
             </CardContent>
           </Card>
 
-          <Card className="border-border/60">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
-                <div className="flex h-6 w-6 items-center justify-center rounded-md bg-primary/10">
-                  <CheckSquare className="h-3.5 w-3.5 text-primary" />
-                </div>
-                {member.workScope.tasks === 'VISIBLE' ? 'Tasks you can see' : 'Tasks'}
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              {member.assignedTasks.length === 0 ? (
-                <p className="py-4 text-center text-sm text-muted-foreground">
-                  {member.workScope.tasks === 'VISIBLE'
-                    ? 'No tasks you can see'
-                    : 'No tasks assigned'}
-                </p>
-              ) : (
-                <div className="divide-y divide-border/60">
-                  {member.assignedTasks.map((at) => (
-                    <div key={at.task.id} className="flex items-center gap-2 py-2.5">
-                      <Circle
-                        className={cn('h-3 w-3 shrink-0', priorityConfig[at.task.priority]?.color)}
-                        fill="currentColor"
-                      />
-                      <div className="flex-1 min-w-0">
-                        <p className="text-sm text-foreground truncate">{at.task.title}</p>
-                        <p className="text-[11px] text-muted-foreground">{at.task.column.name}</p>
+          {projects && (
+            <Card className="border-border/60">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-[15px] font-semibold flex items-center gap-2 text-foreground">
+                  <div className="flex h-6 w-6 items-center justify-center rounded-md bg-primary/10">
+                    <CheckSquare className="h-3.5 w-3.5 text-primary" />
+                  </div>
+                  {member.workScope.tasks === 'VISIBLE' ? 'Tasks you can see' : 'Tasks'}
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                {member.assignedTasks.length === 0 ? (
+                  <p className="py-4 text-center text-sm text-muted-foreground">
+                    {member.workScope.tasks === 'VISIBLE'
+                      ? 'No tasks you can see'
+                      : 'No tasks assigned'}
+                  </p>
+                ) : (
+                  <div className="divide-y divide-border/60">
+                    {member.assignedTasks.map((at) => (
+                      <div key={at.task.id} className="flex items-center gap-2 py-2.5">
+                        <Circle
+                          className={cn(
+                            'h-3 w-3 shrink-0',
+                            priorityConfig[at.task.priority]?.color
+                          )}
+                          fill="currentColor"
+                        />
+                        <div className="flex-1 min-w-0">
+                          <p className="text-sm text-foreground truncate">{at.task.title}</p>
+                          <p className="text-[11px] text-muted-foreground">{at.task.column.name}</p>
+                        </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </CardContent>
-          </Card>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )}
         </div>
       </div>
 
@@ -469,7 +477,7 @@ export function MemberDetailContent({ memberId }: { memberId: string }) {
       )}
 
       {/* Performance notes — visible to self or admins; admins can write */}
-      {canViewPersonal && !pharmacy && (
+      {canViewPersonal && (
         <PerformanceNotesBlock
           userId={memberId}
           canWrite={isAdmin}
@@ -992,6 +1000,8 @@ const PersonalStatsBlock = memo(function PersonalStatsBlock({
   isLoading: boolean;
   isError: boolean;
 }) {
+  const { enabledModules } = useEntitlements();
+  const projects = enabledModules.includes('projects');
   if (isLoading) {
     return (
       <Card className="border-border/60">
@@ -1056,111 +1066,126 @@ const PersonalStatsBlock = memo(function PersonalStatsBlock({
             </div>
             Personal stats · this week
           </CardTitle>
-          <div
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium',
-              health.bg,
-              health.text
-            )}
-          >
-            {health.icon}
-            <div className={cn('h-1.5 w-1.5 rounded-full', health.dot)} />
-            {health.label}
-          </div>
+          {projects && (
+            <div
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium',
+                health.bg,
+                health.text
+              )}
+            >
+              {health.icon}
+              <div className={cn('h-1.5 w-1.5 rounded-full', health.dot)} />
+              {health.label}
+            </div>
+          )}
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
-        {/* Primary metrics */}
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <StatTile icon={Activity} label="Open tasks" value={s.openTasks} tone="blue" />
-          <StatTile
-            icon={CheckCircle2}
-            label="Completed"
-            value={s.completedThisWeek}
-            delta={delta}
-            tone="emerald"
-          />
-          <StatTile
-            icon={ClockIcon}
-            label="Overdue"
-            value={s.overdueTasks}
-            tone={s.overdueTasks > 0 ? 'amber' : 'muted'}
-          />
-          <StatTile
-            icon={Timer}
-            label="Avg cycle"
-            value={s.avgCycleTimeDays !== null ? `${s.avgCycleTimeDays}d` : '—'}
-            tone="violet"
-          />
-        </div>
+        {projects && (
+          <>
+            {/* Primary metrics */}
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <StatTile icon={Activity} label="Open tasks" value={s.openTasks} tone="blue" />
+              <StatTile
+                icon={CheckCircle2}
+                label="Completed"
+                value={s.completedThisWeek}
+                delta={delta}
+                tone="emerald"
+              />
+              <StatTile
+                icon={ClockIcon}
+                label="Overdue"
+                value={s.overdueTasks}
+                tone={s.overdueTasks > 0 ? 'amber' : 'muted'}
+              />
+              <StatTile
+                icon={Timer}
+                label="Avg cycle"
+                value={s.avgCycleTimeDays !== null ? `${s.avgCycleTimeDays}d` : '—'}
+                tone="violet"
+              />
+            </div>
 
-        {/* 7-day sparkline */}
-        <div>
-          <div className="flex items-end gap-1 h-10">
-            {s.tasksDoneSparkline.map((count, i) => (
-              <div key={i} className="flex-1 flex flex-col items-center justify-end gap-1">
-                <div
-                  className={cn(
-                    'w-full rounded-sm transition-all',
-                    count === 0 ? 'bg-secondary' : 'bg-emerald-500/60'
-                  )}
-                  style={{ height: `${Math.max(8, (count / maxSpark) * 100)}%` }}
-                />
+            {/* 7-day sparkline */}
+            <div>
+              <div className="flex items-end gap-1 h-10">
+                {s.tasksDoneSparkline.map((count, i) => (
+                  <div key={i} className="flex-1 flex flex-col items-center justify-end gap-1">
+                    <div
+                      className={cn(
+                        'w-full rounded-sm transition-all',
+                        count === 0 ? 'bg-secondary' : 'bg-emerald-500/60'
+                      )}
+                      style={{ height: `${Math.max(8, (count / maxSpark) * 100)}%` }}
+                    />
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-          <div className="mt-1 flex justify-between text-[9px] text-muted-foreground/60 uppercase tracking-wider">
-            {['6d', '5d', '4d', '3d', '2d', 'yest', 'today'].map((lbl) => (
-              <span key={lbl} className="flex-1 text-center">
-                {lbl}
-              </span>
-            ))}
-          </div>
-        </div>
-
+              <div className="mt-1 flex justify-between text-[9px] text-muted-foreground/60 uppercase tracking-wider">
+                {['6d', '5d', '4d', '3d', '2d', 'yest', 'today'].map((lbl) => (
+                  <span key={lbl} className="flex-1 text-center">
+                    {lbl}
+                  </span>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
         {/* Secondary metrics strip */}
         <div className="pt-3 border-t border-border/60 grid grid-cols-2 gap-4 sm:grid-cols-4 text-[12px]">
-          <div>
-            <div className="flex items-center gap-1.5 text-muted-foreground">
-              <Timer className="h-3 w-3" />
-              <span className="uppercase tracking-wider text-[10px] font-medium">Meetings</span>
+          {enabledModules.includes('meetings') && (
+            <>
+              <div>
+                <div className="flex items-center gap-1.5 text-muted-foreground">
+                  <Timer className="h-3 w-3" />
+                  <span className="uppercase tracking-wider text-[10px] font-medium">Meetings</span>
+                </div>
+                <p className="mt-0.5 font-semibold text-foreground tabular-nums">
+                  {s.meetingsAttended}
+                  <span className="text-muted-foreground font-normal">/{s.meetingsInvited}</span>
+                </p>
+                {s.onTimePercent !== null && (
+                  <p className="text-[10px] text-emerald-500">{s.onTimePercent}% on time</p>
+                )}
+              </div>
+              <div>
+                <div className="flex items-center gap-1.5 text-muted-foreground">
+                  <ClockIcon className="h-3 w-3" />
+                  <span className="uppercase tracking-wider text-[10px] font-medium">
+                    Punctuality
+                  </span>
+                </div>
+                <p className="mt-0.5 font-semibold text-foreground tabular-nums">
+                  {s.avgMinutesLate !== null ? `${s.avgMinutesLate}m` : '—'}
+                </p>
+                <p className="text-[10px] text-muted-foreground">avg late</p>
+              </div>
+            </>
+          )}
+          {projects && (
+            <div>
+              <div className="flex items-center gap-1.5 text-muted-foreground">
+                <MessageSquare className="h-3 w-3" />
+                <span className="uppercase tracking-wider text-[10px] font-medium">Comments</span>
+              </div>
+              <p className="mt-0.5 font-semibold text-foreground tabular-nums">
+                {s.commentsThisWeek}
+              </p>
+              <p className="text-[10px] text-muted-foreground">this week</p>
             </div>
-            <p className="mt-0.5 font-semibold text-foreground tabular-nums">
-              {s.meetingsAttended}
-              <span className="text-muted-foreground font-normal">/{s.meetingsInvited}</span>
-            </p>
-            {s.onTimePercent !== null && (
-              <p className="text-[10px] text-emerald-500">{s.onTimePercent}% on time</p>
-            )}
-          </div>
-          <div>
-            <div className="flex items-center gap-1.5 text-muted-foreground">
-              <ClockIcon className="h-3 w-3" />
-              <span className="uppercase tracking-wider text-[10px] font-medium">Punctuality</span>
+          )}
+          {enabledModules.includes('notes') && (
+            <div>
+              <div className="flex items-center gap-1.5 text-muted-foreground">
+                <FolderKanban className="h-3 w-3" />
+                <span className="uppercase tracking-wider text-[10px] font-medium">Notes</span>
+              </div>
+              <p className="mt-0.5 font-semibold text-foreground tabular-nums">{s.notesAuthored}</p>
+              <p className="text-[10px] text-muted-foreground">authored</p>
             </div>
-            <p className="mt-0.5 font-semibold text-foreground tabular-nums">
-              {s.avgMinutesLate !== null ? `${s.avgMinutesLate}m` : '—'}
-            </p>
-            <p className="text-[10px] text-muted-foreground">avg late</p>
-          </div>
-          <div>
-            <div className="flex items-center gap-1.5 text-muted-foreground">
-              <MessageSquare className="h-3 w-3" />
-              <span className="uppercase tracking-wider text-[10px] font-medium">Comments</span>
-            </div>
-            <p className="mt-0.5 font-semibold text-foreground tabular-nums">
-              {s.commentsThisWeek}
-            </p>
-            <p className="text-[10px] text-muted-foreground">this week</p>
-          </div>
-          <div>
-            <div className="flex items-center gap-1.5 text-muted-foreground">
-              <FolderKanban className="h-3 w-3" />
-              <span className="uppercase tracking-wider text-[10px] font-medium">Notes</span>
-            </div>
-            <p className="mt-0.5 font-semibold text-foreground tabular-nums">{s.notesAuthored}</p>
-            <p className="text-[10px] text-muted-foreground">authored</p>
-          </div>
+          )}
         </div>
       </CardContent>
     </Card>

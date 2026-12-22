@@ -10,6 +10,7 @@ import { pharmacyOfflineRouter } from './pharmacy-offline';
 import { dashboardRouter } from './dashboard';
 import { projectsRouter } from './projects';
 import { financeRouter } from './finance';
+import { operationalFinanceRouter } from './operational-finance';
 import { clientsRouter } from './clients';
 import { chatRouter } from './chat';
 import { teamRouter } from './team';
@@ -102,6 +103,7 @@ export const appRouter = router({
   dashboard: dashboardRouter,
   projects: projectsRouter,
   finance: financeRouter,
+  operationalFinance: operationalFinanceRouter,
   clients: clientsRouter,
   chat: chatRouter,
   team: teamRouter,

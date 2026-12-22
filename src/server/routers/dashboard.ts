@@ -1,7 +1,9 @@
 import { workspaceMonthRange, workspaceTimezone } from '@/lib/timezone';
 import { z } from 'zod';
+import { hasModule } from '@/lib/entitlements';
+import { visibleActivityTypes } from '@/lib/activity-access';
 import { resolveNoteAccess } from './notes';
-import { router, protectedProcedure, adminProcedure } from '../trpc';
+import { router, protectedProcedure, adminProcedure, assertModuleLicensed } from '../trpc';
 import { fromCurrencyGroups, currenciesPresent, type CurrencyAmount } from '@/lib/finance/currency';
 
 // IMP-DASH-02: stable keys for the dashboard widgets a user may hide. The Next
@@ -106,37 +108,46 @@ export const dashboardRouter = router({
     const isAdmin = ctx.session.user.role === 'ADMIN';
     const userId = ctx.session.user.id;
 
+    const projectsEnabled = hasModule(ctx.entitlements, 'projects');
     const [activeProjects, totalTasks, completedTasksThisWeek, pendingLeaves] = await Promise.all([
-      ctx.db.project.count({
-        where: isAdmin
-          ? { status: 'ACTIVE' }
-          : {
-              members: { some: { userId } },
-              status: 'ACTIVE',
+      projectsEnabled
+        ? ctx.db.project.count({
+            where: isAdmin
+              ? { status: 'ACTIVE' }
+              : {
+                  members: { some: { userId } },
+                  status: 'ACTIVE',
+                },
+          })
+        : 0,
+      projectsEnabled
+        ? ctx.db.task.count({
+            where: isAdmin
+              ? {}
+              : {
+                  assignees: { some: { userId } },
+                },
+          })
+        : 0,
+      projectsEnabled
+        ? ctx.db.task.count({
+            where: {
+              ...(isAdmin ? {} : { assignees: { some: { userId } } }),
+              column: { name: 'Done' },
+              updatedAt: {
+                gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000),
+              },
             },
-      }),
-      ctx.db.task.count({
-        where: isAdmin
-          ? {}
-          : {
-              assignees: { some: { userId } },
-            },
-      }),
-      ctx.db.task.count({
-        where: {
-          ...(isAdmin ? {} : { assignees: { some: { userId } } }),
-          column: { name: 'Done' },
-          updatedAt: {
-            gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000),
-          },
-        },
-      }),
+          })
+        : 0,
       // DASH-02: non-admins must not receive the company-wide pending-leave count
       // (it shipped to every client even though only the admin card renders it).
       // Admins get the company total; everyone else gets their OWN pending count.
-      ctx.db.leaveRequest.count({
-        where: { status: 'PENDING', ...(isAdmin ? {} : { userId }) },
-      }),
+      hasModule(ctx.entitlements, 'hr')
+        ? ctx.db.leaveRequest.count({
+            where: { status: 'PENDING', ...(isAdmin ? {} : { userId }) },
+          })
+        : 0,
     ]);
 
     // Admin-only financial stats. FIN-02: revenue/expenses are per-currency
@@ -145,7 +156,7 @@ export const dashboardRouter = router({
     let expenses: CurrencyAmount[] = [];
     let outstandingInvoices = 0;
 
-    if (isAdmin) {
+    if (isAdmin && hasModule(ctx.entitlements, 'finance')) {
       const now = new Date();
       const startOfMonth = workspaceMonthRange(ctx.organization?.timezone, now).from;
 
@@ -191,20 +202,12 @@ export const dashboardRouter = router({
 
     // Every note activity follows the current note read policy, including old
     // messages recorded while the note was shared and the viewer's own actions.
-    const financeTypes = [
-      'invoice_created',
-      'invoice_sent',
-      'invoice_paid',
-      'transaction_created',
-      'contract_created',
-      'contract_updated',
-      'contract_deleted',
-      'client_created',
-      'client_deleted',
-    ];
-
+    const projects = hasModule(ctx.entitlements, 'projects');
+    const notes = hasModule(ctx.entitlements, 'notes');
+    const types = visibleActivityTypes(isAdmin, (key) => hasModule(ctx.entitlements, key));
+    if (!types.length) return [];
     const recent = await ctx.db.activity.findMany({
-      where: isAdmin ? {} : { type: { notIn: financeTypes } },
+      where: { type: { in: types } },
       take: 80,
       orderBy: { createdAt: 'desc' },
       include: { user: { select: userSelect } },
@@ -213,12 +216,13 @@ export const dashboardRouter = router({
     const recentNoteIds = recent.flatMap((entry) =>
       entry.entityType === 'Note' && entry.entityId ? [entry.entityId] : []
     );
-    const accessibleNotes = recentNoteIds.length
-      ? await ctx.db.note.findMany({
-          where: { id: { in: recentNoteIds }, ...(await resolveNoteAccess(ctx)).where },
-          select: { id: true },
-        })
-      : [];
+    const accessibleNotes =
+      notes && recentNoteIds.length
+        ? await ctx.db.note.findMany({
+            where: { id: { in: recentNoteIds }, ...(await resolveNoteAccess(ctx)).where },
+            select: { id: true },
+          })
+        : [];
     const noteIds = new Set(accessibleNotes.map((note) => note.id));
     const visibleActivity = recent.filter(
       (entry) =>
@@ -226,10 +230,12 @@ export const dashboardRouter = router({
     );
     if (isAdmin) return visibleActivity.slice(0, 20);
 
-    const memberProjects = await ctx.db.projectMember.findMany({
-      where: { userId },
-      select: { projectId: true },
-    });
+    const memberProjects = projects
+      ? await ctx.db.projectMember.findMany({
+          where: { userId },
+          select: { projectId: true },
+        })
+      : [];
     const projectIds = new Set(memberProjects.map((m) => m.projectId));
 
     // Resolve each Task activity to its parent project so we can membership-check.
@@ -263,6 +269,7 @@ export const dashboardRouter = router({
   }),
 
   getUpcomingDeadlines: protectedProcedure.query(async ({ ctx }) => {
+    if (!hasModule(ctx.entitlements, 'projects')) return [];
     const isAdmin = ctx.session.user.role === 'ADMIN';
     const userId = ctx.session.user.id;
 
@@ -287,16 +294,18 @@ export const dashboardRouter = router({
   }),
 
   getProjectCards: protectedProcedure.query(async ({ ctx }) => {
+    if (!hasModule(ctx.entitlements, 'projects')) return [];
     const isAdmin = ctx.session.user.role === 'ADMIN';
     const userId = ctx.session.user.id;
 
+    const clients = hasModule(ctx.entitlements, 'clients');
     const projects = await ctx.db.project.findMany({
       where: {
         status: { in: ['ACTIVE', 'IN_DEVELOPMENT'] },
         ...(isAdmin ? {} : { members: { some: { userId } } }),
       },
       include: {
-        client: { select: { id: true, name: true } },
+        client: clients && { select: { id: true, name: true } },
         members: {
           include: {
             user: { select: { id: true, name: true, avatar: true } },
@@ -313,10 +322,16 @@ export const dashboardRouter = router({
 
     // Prisma Decimal is not serializable across the RSC boundary (SSR prefetch →
     // HydrationBoundary). Convert budget to a plain number, like getStats does.
-    return projects.map((p) => ({ ...p, budget: p.budget == null ? null : Number(p.budget) }));
+    return projects.map((p) => ({
+      ...p,
+      client: clients ? p.client : null,
+      clientId: clients ? p.clientId : null,
+      budget: p.budget == null ? null : Number(p.budget),
+    }));
   }),
 
   getMyTasks: protectedProcedure.query(async ({ ctx }) => {
+    if (!hasModule(ctx.entitlements, 'projects')) return [];
     const isAdmin = ctx.session.user.role === 'ADMIN';
     const userId = ctx.session.user.id;
 
@@ -353,6 +368,7 @@ export const dashboardRouter = router({
   }),
 
   getRevenueChart: adminProcedure.query(async ({ ctx }) => {
+    assertModuleLicensed(ctx, 'finance');
     const months = 6;
 
     const now = new Date();

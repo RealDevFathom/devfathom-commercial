@@ -81,7 +81,7 @@ export function buildMeetingsTools(h: AssistantHelpers): ToolSet {
     // ─────────────────────────────────── READS ──────────────────────────────
     listMeetings: tool({
       description:
-        'List upcoming meetings (title, time, location, recurrence, attendees). Use for "my meetings", "what meetings do I have", "the schedule", "any meetings this week". Employees see meetings they created or are invited to; admins see all.',
+        'List upcoming meetings (title, time, location, recurrence, attendees). Use for "my meetings", "what meetings do I have", "the schedule", "any meetings this week". Shows only meetings you attend.',
       inputSchema: z.object({
         withinDays: z.number().int().nullish().describe('Only meetings starting within N days'),
       }),
@@ -93,7 +93,7 @@ export function buildMeetingsTools(h: AssistantHelpers): ToolSet {
         // enforced (a flat object would let later OR keys clobber the scope).
         const where: Prisma.MeetingWhereInput = {
           AND: [
-            meetingScope(),
+            { attendees: { some: { userId: h.ctx.userId } } },
             // WHA-235: `recurrenceRule`, not the deprecated `recurrence`. Both
             // describe the same series, but the rule is what the materialiser
             // and every occurrence path expand, so selecting on it keeps this

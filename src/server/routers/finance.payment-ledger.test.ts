@@ -87,6 +87,7 @@ describe('finance transaction mutations on payment-posted income (DEV-166)', () 
     await caller().updateTransaction({ id: 'transaction-6', description: 'Acme retainer' });
 
     expect(mocks.transactionUpdate).toHaveBeenCalledWith({
+      omit: { clientId: false, projectId: false },
       where: { id: 'transaction-6' },
       data: { description: 'Acme retainer' },
     });
@@ -104,10 +105,14 @@ describe('finance transaction mutations on payment-posted income (DEV-166)', () 
     await caller().deleteTransaction({ id: 'transaction-1' });
 
     expect(mocks.transactionUpdate).toHaveBeenCalledWith({
+      omit: { clientId: false, projectId: false },
       where: { id: 'transaction-1' },
       data: { amount: 75 },
     });
-    expect(mocks.transactionDelete).toHaveBeenCalledWith({ where: { id: 'transaction-1' } });
+    expect(mocks.transactionDelete).toHaveBeenCalledWith({
+      omit: { clientId: false, projectId: false },
+      where: { id: 'transaction-1' },
+    });
   });
 
   it('reports a missing transaction as not found', async () => {

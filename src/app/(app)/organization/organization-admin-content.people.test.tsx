@@ -1,4 +1,5 @@
 import { selectFieldControl } from '@/lib/testing/select-field';
+import { ALL_VERTICALS } from '@/lib/vertical-catalog';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -95,6 +96,7 @@ beforeEach(() => {
       domains: [],
       identityConnections: [],
       scimTokens: [],
+      revocableScimTokens: [],
       departments: PHARMACY_DEPARTMENTS,
       roles: [
         {
@@ -131,7 +133,12 @@ beforeEach(() => {
       ],
       usageCounters: [],
     },
-    entitlements: { activeSeats: 1, seatLimit: 10, modules: [] },
+    entitlements: {
+      activeSeats: 1,
+      seatLimit: 10,
+      modules: [],
+      enabledModules: ['branding', 'domains', 'identity', 'scim'],
+    },
     pharmacyBranches: [
       { id: 'branch_clifton', name: 'Clifton', code: 'CLF' },
       { id: 'branch_dha', name: 'DHA', code: 'DHA' },
@@ -415,6 +422,42 @@ it('lets domain and SCIM controls fit narrow screens', () => {
     'sm:grid-cols-[minmax(0,1fr)_120px_auto]'
   );
   expect(scimForm).toHaveClass('flex-col', 'sm:flex-row');
+});
+
+describe.each(ALL_VERTICALS)('%s optional configuration', (vertical) => {
+  it.each([
+    ['branding', 'Workspace brand'],
+    ['domains', 'Domains'],
+    ['identity', 'Enterprise SSO'],
+    ['scim', 'SCIM provisioning'],
+  ] as const)('shows only the licensed settings with %s', (grant, title) => {
+    useVertical(vertical);
+    const data = overviewData.current as { entitlements: { enabledModules: string[] } };
+    data.entitlements.enabledModules = [grant];
+    render(<OrganizationAdminContent />);
+    const visible = screen.getAllByRole('heading', {
+      name: /^(Workspace brand|Domains|Enterprise SSO|SCIM provisioning|Identity and SCIM)$/,
+    });
+    expect(visible.map((heading) => heading.textContent)).toEqual([title]);
+    expect(Boolean(screen.queryByPlaceholderText('Directory sync'))).toBe(grant === 'scim');
+    expect(Boolean(screen.queryByText('No enterprise identity connection.'))).toBe(
+      grant === 'identity'
+    );
+  });
+});
+
+it('allows cleanup after SCIM is disabled without showing token creation', () => {
+  const data = overviewData.current as {
+    organization: { revocableScimTokens: { id: string; name: string }[] };
+    entitlements: { enabledModules: string[] };
+  };
+  data.entitlements.enabledModules = [];
+  data.organization.revocableScimTokens = [{ id: 'legacy', name: 'Old directory' }];
+  render(<OrganizationAdminContent />);
+  expect(screen.queryByPlaceholderText('Directory sync')).not.toBeInTheDocument();
+  expect(screen.getByText('Old directory')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
+  expect(mutationFor('revokeScimToken').mutate).toHaveBeenCalledWith({ id: 'legacy' });
 });
 
 it('names the domain host and kind inputs for assistive technology (#1233)', () => {

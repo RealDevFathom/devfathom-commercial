@@ -1474,7 +1474,7 @@ export function TaskDetailSheet({
     { boardId: taskBoardId ?? '' },
     { enabled: !!taskBoardId }
   );
-  const { data: teamMembers } = trpc.team.getRoster.useQuery();
+  const { data: teamMembers } = trpc.projects.memberOptions.useQuery();
 
   // IMP-PROJ-06: the board's tasks power the subtask/blocker pickers. Shares the
   // same query key as the kanban board, so this is normally a cache hit.

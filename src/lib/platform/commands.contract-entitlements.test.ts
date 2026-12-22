@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const db = vi.hoisted(() => ({
+  $queryRawUnsafe: vi.fn(async () => [{ id: 'org_1' }]),
   platformContract: {
     create: vi.fn(async ({ data }: any) => ({ id: 'contract_1', ...data })),
     findUnique: vi.fn(),
@@ -11,9 +12,9 @@ const db = vi.hoisted(() => ({
       ...data,
     })),
   },
-  platformModule: { findMany: vi.fn(async () => []) },
+  platformModule: { findMany: vi.fn() },
   organizationModule: { upsert: vi.fn(), updateMany: vi.fn() },
-  organization: { update: vi.fn() },
+  organization: { update: vi.fn(), findUnique: vi.fn() },
   platformAuditLog: { create: vi.fn(async ({ data }: any) => data) },
 }));
 
@@ -42,6 +43,42 @@ const common = {
 
 describe('contract seat entitlements', () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it('adds selected shared modules without replacing package features or manual overrides', async () => {
+    db.organization.findUnique.mockResolvedValue({ vertical: 'PHARMACY' });
+    db.platformModule.findMany.mockResolvedValue([{ key: 'finance', vertical: 'AGENCY' }]);
+    await executePlatformCommand(
+      actor,
+      'commercial.contract.create',
+      { ...common, status: 'ACTIVE', moduleIds: ['finance_id'] },
+      request
+    );
+    expect(db.platformContract.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ modules: { create: [{ moduleId: 'finance_id' }] } }),
+      })
+    );
+    expect(db.organizationModule.upsert).not.toHaveBeenCalled();
+    expect(db.organizationModule.updateMany).not.toHaveBeenCalled();
+  });
+
+  it.each([[], [{ key: 'agency-core', vertical: null }]].map((modules) => ({ modules })))(
+    'rejects missing, inactive or foreign specialist modules ($modules)',
+    async ({ modules }) => {
+      db.organization.findUnique.mockResolvedValue({ vertical: 'PHARMACY' });
+      db.platformModule.findMany.mockResolvedValue(modules);
+      await expect(
+        executePlatformCommand(
+          actor,
+          'commercial.contract.create',
+          { ...common, status: 'ACTIVE', moduleIds: ['invalid_id'] },
+          request
+        )
+      ).rejects.toThrow(/compatible/);
+      expect(db.platformContract.create).not.toHaveBeenCalled();
+      expect(db.organizationModule.upsert).not.toHaveBeenCalled();
+    }
+  );
 
   it('keeps the durable organization limit when creating a live contract', async () => {
     await executePlatformCommand(

@@ -20,7 +20,7 @@
 import { tool } from 'ai';
 import { z } from 'zod';
 import { Prisma } from '@/generated/prisma/client';
-import { matchScore, norm } from '@/lib/ai/context';
+import { assistantModuleGranted, matchScore, norm } from '@/lib/ai/context';
 import type { AssistantHelpers, ToolSet } from '@/lib/ai/context';
 import { lockProjectMembership } from '@/lib/projects/membership-lock';
 
@@ -29,6 +29,7 @@ export function buildProjectsTools(h: AssistantHelpers): ToolSet {
   const tools: ToolSet = {};
   const now = h.now();
   const isAdmin = h.isAdmin;
+  const clientsEnabled = assistantModuleGranted(h.ctx, 'clients');
   const userId = h.ctx.userId;
 
   // ───────────────────────────── local resolvers ─────────────────────────────
@@ -116,7 +117,7 @@ export function buildProjectsTools(h: AssistantHelpers): ToolSet {
           status: true,
           type: true,
           endDate: true,
-          client: { select: { name: true } },
+          client: clientsEnabled ? { select: { name: true } } : false,
         },
       });
       const filtered = query ? projects.filter((p) => matchScore(query, p.name) > 0) : projects;
@@ -159,7 +160,7 @@ export function buildProjectsTools(h: AssistantHelpers): ToolSet {
           startDate: true,
           endDate: true,
           budget: true,
-          client: { select: { name: true } },
+          client: clientsEnabled ? { select: { name: true } } : false,
           members: { select: { role: true, user: { select: { name: true, title: true } } } },
           milestones: {
             orderBy: { dueDate: 'asc' },
@@ -237,7 +238,7 @@ export function buildProjectsTools(h: AssistantHelpers): ToolSet {
           name: true,
           status: true,
           endDate: true,
-          client: { select: { name: true } },
+          client: clientsEnabled ? { select: { name: true } } : false,
           milestones: {
             where: { dueDate: { lt: now }, completedAt: null },
             select: { name: true, dueDate: true },
@@ -289,6 +290,7 @@ export function buildProjectsTools(h: AssistantHelpers): ToolSet {
       let clientId: string | null = null;
       let resolvedClient: string | undefined;
       if (clientName) {
+        if (!clientsEnabled) return { error: 'Clients are not enabled in this workspace.' };
         const clients = await db.client.findMany({ select: { id: true, name: true } });
         const cr = h.resolveNamed(clientName, clients);
         if (cr.kind === 'notfound') return { error: `No client matches "${clientName}".` };
@@ -686,8 +688,7 @@ export function buildProjectsTools(h: AssistantHelpers): ToolSet {
           }),
           tx.projectMember.count({ where: { projectId: pr.id, role: 'LEAD' } }),
         ]);
-        if (!currentTarget)
-          return { error: `"${person}" is not a member of that project.` };
+        if (!currentTarget) return { error: `"${person}" is not a member of that project.` };
         if (role === 'MEMBER' && currentTarget.role === 'LEAD' && leadCount <= 1) {
           return { error: 'Cannot demote the last lead. Promote another member first.' };
         }

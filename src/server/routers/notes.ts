@@ -1,10 +1,12 @@
+import { memberOptionsProcedure } from './member-options';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { Prisma } from '@/generated/prisma/client';
 import { can, subjectFromSession } from '@/lib/abac';
-import { verticalForModuleKey } from '@/lib/module-catalog';
-import { isBranchOwner } from '@/lib/pharmacy/branch-admission';
-import { router, protectedProcedure, type TRPCContext } from '../trpc';
+import { canEditNote, noteAccess, visibleNoteLinks, type NoteLinks } from '@/lib/notes/access';
+import { hasModule } from '@/lib/entitlements';
+import { assertProjectAccess } from '../authz';
+import { router, protectedProcedure, assertModuleLicensed, type TRPCContext } from '../trpc';
 import { logActivity } from '../activity';
 import { notify } from '@/lib/notifications';
 import { assertInOrganization, workspaceId } from '../org-refs';
@@ -185,49 +187,13 @@ export async function resolveNoteAccess(ctx: TRPCContext) {
         select: { vertical: true },
       })
     ).vertical;
-  let teamWide: boolean;
-  switch (vertical) {
-    case 'PHARMACY':
-      teamWide = await isBranchOwner(ctx.db, { organizationId: orgId, actorId: user.id });
-      break;
-    case verticalForModuleKey('restaurant-core'):
-      teamWide = await can(subjectFromSession(user), 'restaurant:configure', undefined, {
-        db: ctx.db,
-        source: 'TRPC',
-        ip: ctx.requestMeta.ip,
-      });
-      break;
-    default:
-      teamWide = vertical === 'AGENCY' || vertical === 'HOSPITALITY';
-  }
-  const where: Prisma.NoteWhereInput = {
-    OR: [
-      { authorId: user.id },
-      ...(teamWide ? [{ visibility: 'TEAM' as const }] : []),
-      {
-        visibility: teamWide ? 'SHARED' : { in: ['SHARED', 'TEAM'] },
-        shares: { some: { userId: user.id } },
-      },
-    ],
-  };
-  return { teamWide, where };
-}
-
-function canEdit(
-  note: {
-    authorId: string;
-    visibility: string;
-    shares: Array<{ userId: string; permission: string }>;
-  },
-  userId: string,
-  teamWide: boolean
-): boolean {
-  if (note.authorId === userId) return true;
-  if (note.visibility === 'TEAM' && teamWide) return true; // team notes are collaboratively editable
-  if (note.visibility === 'SHARED' || note.visibility === 'TEAM') {
-    return note.shares.some((s) => s.userId === userId && s.permission === 'EDIT');
-  }
-  return false;
+  return noteAccess(ctx.db, orgId, user.id, vertical, () =>
+    can(subjectFromSession(user), 'restaurant:configure', undefined, {
+      db: ctx.db,
+      source: 'TRPC',
+      ip: ctx.requestMeta.ip,
+    })
+  );
 }
 
 /**
@@ -306,11 +272,33 @@ const noteListSelect = {
   updatedAt: true,
   createdAt: true,
   author: { select: { id: true, name: true, avatar: true } },
-  project: { select: { id: true, name: true } },
-  client: { select: { id: true, name: true } },
 } satisfies Prisma.NoteSelect;
 
+type NoteContext = TRPCContext & { session: NonNullable<TRPCContext['session']> };
+
+async function authorizeLinks(ctx: NoteContext, links?: Partial<NoteLinks>) {
+  if (links?.clientId !== undefined) assertModuleLicensed(ctx, 'clients');
+  if (links?.projectId !== undefined) {
+    assertModuleLicensed(ctx, 'projects');
+    if (links.projectId) await assertProjectAccess(ctx, links.projectId);
+  }
+}
+
+function visibleLinks<T extends NoteLinks>(
+  ctx: NoteContext,
+  rows: T[],
+  db: Prisma.TransactionClient = ctx.db
+) {
+  return visibleNoteLinks(db, rows, {
+    userId: ctx.session.user.id,
+    admin: ctx.session.user.role === 'ADMIN',
+    projectsEnabled: hasModule(ctx.entitlements, 'projects'),
+    clientsEnabled: hasModule(ctx.entitlements, 'clients'),
+  });
+}
+
 export const notesRouter = router({
+  memberOptions: memberOptionsProcedure,
   /**
    * List notes the current user can see, with optional filters.
    * - scope=mine        → only authored by me
@@ -334,6 +322,7 @@ export const notesRouter = router({
     .query(async ({ ctx, input }) => {
       const userId = ctx.session.user.id;
       const access = await resolveNoteAccess(ctx);
+      await authorizeLinks(ctx, input);
       const scope = input?.scope ?? 'all';
       const take = input?.limit ? Math.min(input.limit, 1000) : undefined;
 
@@ -357,13 +346,16 @@ export const notesRouter = router({
         ],
       };
 
-      return ctx.db.note.findMany({
-        where,
-        orderBy: { updatedAt: 'desc' },
-        take,
-        ...(input?.cursor ? { cursor: { id: input.cursor }, skip: 1 } : {}),
-        select: noteListSelect,
-      });
+      return visibleLinks(
+        ctx,
+        await ctx.db.note.findMany({
+          where,
+          orderBy: { updatedAt: 'desc' },
+          take,
+          ...(input?.cursor ? { cursor: { id: input.cursor }, skip: 1 } : {}),
+          select: noteListSelect,
+        })
+      );
     }),
 
   /**
@@ -375,13 +367,16 @@ export const notesRouter = router({
   notesMentioningMe: protectedProcedure.query(async ({ ctx }) => {
     const userId = ctx.session.user.id;
     const access = await resolveNoteAccess(ctx);
-    return ctx.db.note.findMany({
-      where: {
-        AND: [access.where, { mentions: { some: { userId } } }],
-      },
-      orderBy: { updatedAt: 'desc' },
-      select: noteListSelect,
-    });
+    return visibleLinks(
+      ctx,
+      await ctx.db.note.findMany({
+        where: {
+          AND: [access.where, { mentions: { some: { userId } } }],
+        },
+        orderBy: { updatedAt: 'desc' },
+        select: noteListSelect,
+      })
+    );
   }),
 
   /**
@@ -396,8 +391,6 @@ export const notesRouter = router({
       where: { id: input.id, ...access.where },
       include: {
         author: { select: { id: true, name: true, avatar: true } },
-        project: { select: { id: true, name: true } },
-        client: { select: { id: true, name: true } },
         shares: {
           include: { user: { select: { id: true, name: true, avatar: true } } },
         },
@@ -445,7 +438,10 @@ export const notesRouter = router({
 
     return withReadableLinkTitles(
       ctx.db,
-      { ...note, editable: canEdit(note, userId, access.teamWide) },
+      {
+        ...(await visibleLinks(ctx, [note]))[0],
+        editable: canEditNote(note, userId, access.teamWide),
+      },
       access.where
     );
   }),
@@ -489,6 +485,7 @@ export const notesRouter = router({
       const userId = ctx.session.user.id;
       const access = await resolveNoteAccess(ctx);
       const orgId = workspaceId(ctx);
+      await authorizeLinks(ctx, input);
       await assertInOrganization(ctx.db.project, orgId, [input.projectId]);
       await assertInOrganization(ctx.db.client, orgId, [input.clientId]);
       const contentJson = input.contentJson ?? { type: 'doc', content: [{ type: 'paragraph' }] };
@@ -565,6 +562,7 @@ export const notesRouter = router({
       const userId = ctx.session.user.id;
       const access = await resolveNoteAccess(ctx);
       const orgId = workspaceId(ctx);
+      await authorizeLinks(ctx, input);
       await assertInOrganization(ctx.db.project, orgId, [input.projectId]);
       await assertInOrganization(ctx.db.client, orgId, [input.clientId]);
 
@@ -577,7 +575,8 @@ export const notesRouter = router({
           include: { shares: true, mentions: true },
         });
         if (!existing) throw new TRPCError({ code: 'NOT_FOUND' });
-        if (!canEdit(existing, userId, access.teamWide)) throw new TRPCError({ code: 'FORBIDDEN' });
+        if (!canEditNote(existing, userId, access.teamWide))
+          throw new TRPCError({ code: 'FORBIDDEN' });
 
         const isAuthorOrAdmin = existing.authorId === userId || ctx.session.user.role === 'ADMIN';
         const changesVisibility =
@@ -697,7 +696,7 @@ export const notesRouter = router({
         });
       }
 
-      return withReadableLinkTitles(ctx.db, updated, access.where);
+      return withReadableLinkTitles(ctx.db, (await visibleLinks(ctx, [updated]))[0], access.where);
     }),
 
   /**
@@ -844,7 +843,7 @@ export const notesRouter = router({
           });
         }
 
-        return withReadableLinkTitles(tx, next, access.where);
+        return withReadableLinkTitles(tx, (await visibleLinks(ctx, [next], tx))[0], access.where);
       });
     }),
 

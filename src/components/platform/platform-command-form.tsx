@@ -1,5 +1,6 @@
 'use client';
 
+import { Checkbox } from '@/components/ui/checkbox';
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
 import { useId, useMemo, useState } from 'react';
@@ -32,6 +33,7 @@ export type CommandField = {
     | 'textarea'
     | 'select'
     | 'searchable-select'
+    | 'checkboxes'
     | 'checkbox'
     | 'json'
     | 'hidden';
@@ -48,6 +50,7 @@ export type CommandField = {
   step?: number;
   disabled?: boolean;
   filterBy?: string;
+  filterValues?: Record<string, string>;
   defaultFrom?: { field: string; values: Record<string, number> };
   format?: 'time24';
   options?: Array<{ label: string; value: string; filterValue?: string }>;
@@ -130,9 +133,10 @@ function SearchableSelectField({
 }
 
 function optionsFor(field: CommandField, values: Record<string, string>) {
-  return field.filterBy
-    ? field.options?.filter((option) => option.filterValue === values[field.filterBy!])
-    : field.options;
+  if (!field.filterBy) return field.options;
+  const selected = values[field.filterBy];
+  const filter = field.filterValues?.[selected] ?? selected;
+  return field.options?.filter((option) => option.filterValue === filter);
 }
 
 function initialSelectValues(fields: CommandField[]) {
@@ -153,6 +157,10 @@ function payloadFromForm(form: HTMLFormElement, fields: CommandField[]) {
   const formData = new FormData(form);
   const payload: Record<string, unknown> = {};
   for (const field of fields) {
+    if (field.type === 'checkboxes') {
+      payload[field.name] = formData.getAll(field.name);
+      continue;
+    }
     if (field.type === 'checkbox') {
       payload[field.name] = formData.has(field.name);
       continue;
@@ -251,7 +259,7 @@ export function PlatformCommandForm({
     setSelectState((current) => {
       const next = { ...current.values, [name]: value };
       for (const field of fields) {
-        if (field.filterBy !== name) continue;
+        if (field.filterBy !== name || field.type === 'checkboxes') continue;
         const options = optionsFor(field, next);
         if (!options?.some((option) => option.value === next[field.name])) {
           next[field.name] = options?.[0]?.value ?? '';
@@ -395,6 +403,33 @@ export function PlatformCommandForm({
                 name={field.name}
                 value={String(field.defaultValue ?? '')}
               />
+            );
+          }
+          if (field.type === 'checkboxes') {
+            return (
+              <fieldset
+                key={field.name + ':' + (field.filterBy ? selectValues[field.filterBy] : '')}
+                className="min-w-0 sm:col-span-2"
+              >
+                <legend className="text-xs font-semibold text-text-strong">{field.label}</legend>
+                {field.help && <p className="my-2 text-xs text-text-muted">{field.help}</p>}
+                <div className="max-h-64 overflow-y-auto rounded-sm border border-border-default p-2">
+                  {optionsFor(field, selectValues)?.map((option) => (
+                    <label
+                      key={option.value}
+                      className="flex min-h-11 cursor-pointer items-center gap-3 px-2 text-sm hover:bg-surface-sunken"
+                    >
+                      <Checkbox name={field.name} value={option.value} disabled={field.disabled} />
+                      {option.label}
+                    </label>
+                  ))}
+                </div>
+                {fieldErrors[field.name] && (
+                  <p role="alert" className="mt-1 text-xs text-destructive">
+                    {fieldErrors[field.name]}
+                  </p>
+                )}
+              </fieldset>
             );
           }
           const wide = field.type === 'textarea' || field.type === 'json';

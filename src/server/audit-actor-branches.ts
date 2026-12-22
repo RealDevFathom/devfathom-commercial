@@ -1,3 +1,4 @@
+import { Prisma } from '@/generated/prisma/client';
 import { branchReach, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
 import { hasAllCapabilityAccess } from '@/lib/abac/owner-access';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
@@ -54,5 +55,32 @@ export async function auditActorBranches(
     all: false,
     anyBranch: reach.organisationWide,
     branchIds: [...new Set(assignments.map((row) => row.branchId))],
+  };
+}
+
+/**
+ * Rows recorded at one of `branchIds`: the recorded branch, the branches the
+ * person works at for an entry recorded away from the branch it named
+ * (DEV-937), then the raw request of an entry that recorded no branch at all
+ * (written before the recorder kept one). A raw request branch is only what the
+ * person named, so it never places a refusal, an entry the recorder moved away
+ * from it (`requestedBranchId`), or an entry recorded at another branch.
+ */
+export function auditAtBranches(branchIds: readonly string[]): Prisma.AuditLogWhereInput {
+  if (branchIds.length === 0) return { id: { in: [] } };
+  const unrecorded: Prisma.AuditLogWhereInput = {
+    AND: [
+      { outcome: 'SUCCESS' },
+      { metadata: { path: ['branchId'], equals: Prisma.AnyNull } },
+      { metadata: { path: ['requestedBranchId'], equals: Prisma.AnyNull } },
+    ],
+  };
+  return {
+    OR: branchIds.flatMap((branchId): Prisma.AuditLogWhereInput[] => [
+      { metadata: { path: ['branchId'], equals: branchId } },
+      { metadata: { path: ['actorBranchIds'], array_contains: [branchId] } },
+      { AND: [unrecorded, { input: { path: ['branchId'], equals: branchId } }] },
+      { AND: [unrecorded, { input: { path: ['pharmacyBranchId'], equals: branchId } }] },
+    ]),
   };
 }

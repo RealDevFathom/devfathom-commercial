@@ -1,16 +1,16 @@
-import { isModuleGranted, verticalForModuleKey, type EntitlementView } from '@/lib/module-catalog';
+import {
+  isModuleCompatibleWithVertical,
+  isModuleGranted,
+  type EntitlementView,
+} from '@/lib/module-catalog';
 
 export function getSearchCategoryAccess({
   vertical,
   enabledModules,
 }: Pick<EntitlementView, 'vertical' | 'enabledModules'>) {
-  const allowed = (moduleKey: string) => {
-    const moduleVertical = verticalForModuleKey(moduleKey);
-    return (
-      isModuleGranted(moduleKey, enabledModules, vertical) &&
-      (!moduleVertical || moduleVertical === vertical)
-    );
-  };
+  const allowed = (key: string) =>
+    isModuleCompatibleWithVertical({ key }, vertical) &&
+    isModuleGranted(key, enabledModules, vertical);
   const projects = allowed('projects');
 
   return {

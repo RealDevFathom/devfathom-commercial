@@ -25,11 +25,15 @@ export const generalEntitlements: EntitlementView = {
   vertical: 'AGENCY',
   seatLimit: 10,
   activeSeats: 2,
-  enabledModules: ['admin', 'hr', 'projects', 'notes', 'api'],
+  enabledModules: ['admin', 'hr', 'reviews', 'projects', 'clients', 'finance', 'notes', 'api'],
   modules: [],
   limits: {},
 };
 
+const memberOptions = [
+  { id: 'fixture-user', name: 'Fixture Owner', avatar: null, title: null },
+  { id: 'fixture-member-1', name: 'Amina Example', avatar: null, title: null },
+];
 const departments = [
   { id: 'fixture-dept-a', key: 'ENGINEERING', name: 'Engineering', active: true },
   { id: 'fixture-dept-b', key: 'DESIGN', name: 'Design', active: true },
@@ -71,10 +75,10 @@ export const generalQueryData: Record<string, unknown> = {
   },
   'clients.getActivity': [],
   'clients.contractedValue': [],
-  'team.getRoster': [
-    { id: 'fixture-user', name: 'Fixture Owner', avatar: null },
-    { id: 'fixture-member-1', name: 'Amina Example', avatar: null },
-  ],
+  'team.getRoster': memberOptions,
+  'projects.memberOptions': memberOptions,
+  'reviews.memberOptions': memberOptions,
+  'notes.memberOptions': memberOptions,
   'team.getHrOverview': {
     outToday: [],
     pendingLeaveTotal: 0,

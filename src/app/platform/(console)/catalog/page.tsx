@@ -7,6 +7,7 @@ import {
 import { PlatformPageHeading, PlatformStatus } from '@/components/platform/platform-ui';
 import { withPlatformDb } from '@/lib/tenancy/scoped-db';
 import { requirePlatformRead } from '@/lib/platform/page-access';
+import { isModuleCompatibleWithVertical, isVerticalBaselineModule } from '@/lib/module-catalog';
 import { VERTICALS } from '@/lib/vertical-catalog';
 import { medicineConnectorHealth } from '@/lib/pharmacy/licensed-reference-connectors';
 
@@ -411,7 +412,8 @@ export default async function CatalogPage() {
                         .filter(
                           (module) =>
                             module.band !== 'BASELINE' &&
-                            (!module.vertical || module.vertical === item.vertical)
+                            !isVerticalBaselineModule(item.vertical, module.key) &&
+                            isModuleCompatibleWithVertical(module, item.vertical)
                         )
                         .map((module) => {
                           const link = linked.get(module.id);
@@ -694,6 +696,16 @@ export default async function CatalogPage() {
                 action="catalog.package.upsert"
                 submitLabel="Create package"
                 fields={[
+                  {
+                    name: 'vertical',
+                    label: 'Organization type',
+                    required: true,
+                    type: 'select',
+                    options: Object.values(VERTICALS).map(({ vertical, label }) => ({
+                      value: vertical,
+                      label,
+                    })),
+                  },
                   {
                     name: 'key',
                     minLength: 2,

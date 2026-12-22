@@ -1,13 +1,12 @@
-import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { EntitlementView } from '@/lib/module-catalog';
 import { ALL_VERTICALS } from '@/lib/vertical-catalog';
 
 type Vertical = (typeof ALL_VERTICALS)[number];
 
-// Regression (#980): agency/HR notification categories (Tasks, Meetings, Time off, Invoices,
-// Projects, Clients, Resignations, Notes) leaked into pharmacy Settings.
+const prefs = vi.hoisted(() => ({ read: vi.fn(), update: vi.fn() }));
 vi.mock('next-auth/react', () => ({
   useSession: () => ({ data: null, status: 'authenticated' }),
   signOut: vi.fn(),
@@ -26,8 +25,8 @@ vi.mock('@/lib/trpc', () => ({
       },
     }),
     team: {
-      getNotificationPrefs: { useQuery: () => ({ data: {}, isLoading: false }) },
-      updateNotificationPrefs: { useMutation: () => ({ mutate: vi.fn() }) },
+      getNotificationPrefs: { useQuery: prefs.read },
+      updateNotificationPrefs: { useMutation: () => ({ mutate: prefs.update }) },
     },
   },
 }));
@@ -35,69 +34,88 @@ vi.mock('@/lib/trpc', () => ({
 import { EntitlementsProvider } from '@/components/entitlements-provider';
 import { WorkspaceNotificationsSection } from './settings-content';
 
-function entitlements(vertical: Vertical): EntitlementView {
+function entitlements(vertical: Vertical, enabledModules: string[]): EntitlementView {
   return {
     organizationId: 'org_1',
     vertical,
     seatLimit: 10,
     activeSeats: 1,
-    enabledModules: [],
+    enabledModules,
     modules: [],
     limits: {},
   };
 }
 
-function renderFor(vertical: Vertical) {
+function renderFor(vertical: Vertical, enabledModules: string[]) {
   return render(
-    <EntitlementsProvider value={entitlements(vertical)}>
+    <EntitlementsProvider value={entitlements(vertical, enabledModules)}>
       <WorkspaceNotificationsSection />
     </EntitlementsProvider>
   );
 }
 
 afterEach(cleanup);
+beforeEach(() => {
+  vi.clearAllMocks();
+  prefs.read.mockReturnValue({ data: null, isLoading: false });
+});
 
-const AGENCY_CATEGORIES = [
-  'Tasks',
-  'Meetings',
-  'Time off',
-  'Invoices',
-  'Projects',
-  'Clients',
-  'Resignations',
-  'Notes',
-];
+const categories = {
+  projects: ['Tasks', 'Projects'],
+  chat: ['Mentions'],
+  meetings: ['Meetings'],
+  hr: ['Time off', 'Resignations'],
+  finance: ['Invoices'],
+  clients: ['Clients'],
+  notes: ['Notes'],
+};
+const labels = Object.values(categories).flat();
 
-describe('Settings notification preferences vertical gate', () => {
-  it('hides the agency and HR notification categories for pharmacy members', () => {
-    renderFor('PHARMACY');
+describe.each(ALL_VERTICALS)('Settings notification preferences for %s', (vertical) => {
+  it('skips the preferences query when no category is licensed', () => {
+    renderFor(vertical, ['notifications', 'audit']);
     expect(screen.queryByText('Notifications')).not.toBeInTheDocument();
-    for (const label of AGENCY_CATEGORIES) {
-      expect(screen.queryByText(label)).not.toBeInTheDocument();
+    expect(prefs.read).not.toHaveBeenCalled();
+  });
+
+  it.each(Object.entries(categories))('shows only %s categories with one grant', (key, enabled) => {
+    renderFor(vertical, [key]);
+    for (const label of labels) {
+      expect(!!screen.queryByText(label)).toBe(enabled.includes(label));
     }
   });
 
-  it.each(ALL_VERTICALS.filter((vertical) => vertical !== 'PHARMACY'))(
-    'keeps the notification preferences for the %s vertical',
-    (vertical) => {
-      renderFor(vertical);
-      expect(screen.getByText('Notifications')).toBeInTheDocument();
-      for (const label of AGENCY_CATEGORIES) {
-        expect(screen.getByText(label)).toBeInTheDocument();
-      }
-    }
-  );
+  it('saves only the changed preference while preserving hidden opt-outs', () => {
+    prefs.read.mockReturnValue({ data: { task: { email: false }, invoice: { inApp: false } } });
+    renderFor(vertical, ['notes', 'finance']);
+    expect(screen.queryByText('Tasks')).not.toBeInTheDocument();
+    expect(screen.getByText('Notes')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('switch', { name: 'Invoices email notifications' }));
+    expect(prefs.update).toHaveBeenCalledWith({
+      task: { email: false },
+      invoice: { inApp: false, email: false },
+    });
+  });
+});
+
+it('prevents replacing unknown settings when preferences fail to load', () => {
+  const refetch = vi.fn();
+  prefs.read.mockReturnValue({ isError: true, refetch });
+  renderFor('PHARMACY', ['finance']);
+  expect(screen.queryByRole('switch')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(refetch).toHaveBeenCalledOnce();
 });
 
 describe('Settings notification switches accessible names (#1233)', () => {
   it('names every switch with its category and channel', () => {
-    renderFor('AGENCY');
+    renderFor('AGENCY', Object.keys(categories));
     const switches = screen.getAllByRole('switch');
     expect(switches.length).toBeGreaterThan(0);
     for (const control of switches) {
       expect(control).toHaveAccessibleName(/ (in-app|email) notifications$/);
     }
-    for (const label of AGENCY_CATEGORIES) {
+    for (const label of labels) {
       expect(
         screen.getByRole('switch', { name: `${label} in-app notifications` })
       ).toBeInTheDocument();

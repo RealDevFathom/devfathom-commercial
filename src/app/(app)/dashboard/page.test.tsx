@@ -68,7 +68,7 @@ function helpers() {
       getProjectCards: { prefetch: vi.fn() },
       getMyTasks: { prefetch: vi.fn() },
     },
-    meetings: { getUpcoming: { prefetch: vi.fn() } },
+    meetings: { getUpcoming: { prefetch: vi.fn() }, memberOptions: { prefetch: vi.fn() } },
     team: { getAll: { prefetch: vi.fn() } },
     dehydrate: vi.fn(),
   };
@@ -182,18 +182,27 @@ describe('DashboardPage vertical dispatch', () => {
     });
   });
 
-  it('retains the Agency dashboard prefetch path', async () => {
-    const agencyHelpers = helpers();
-    mocks.createSSRHelpers.mockResolvedValue({
-      helpers: agencyHelpers,
-      entitlements: { vertical: 'AGENCY', enabledModules: ['dashboard'] },
-    });
+  it.each([false, true])(
+    'only prefetches enabled Agency widgets (grants = %s)',
+    async (enabled) => {
+      const agencyHelpers = helpers();
+      mocks.createSSRHelpers.mockResolvedValue({
+        helpers: agencyHelpers,
+        entitlements: {
+          vertical: 'AGENCY',
+          enabledModules: enabled ? ['dashboard', 'meetings', 'projects'] : ['dashboard'],
+        },
+      });
 
-    await DashboardPage({});
+      await DashboardPage({});
 
-    expect(agencyHelpers.dashboard.getStats.prefetch).toHaveBeenCalledOnce();
-    expect(agencyHelpers.meetings.getUpcoming.prefetch).toHaveBeenCalledOnce();
-  });
+      expect(agencyHelpers.dashboard.getStats.prefetch).toHaveBeenCalledOnce();
+      expect(agencyHelpers.meetings.getUpcoming.prefetch).toHaveBeenCalledTimes(Number(enabled));
+      expect(agencyHelpers.meetings.memberOptions.prefetch).toHaveBeenCalledTimes(Number(enabled));
+      expect(agencyHelpers.dashboard.getMyTasks.prefetch).toHaveBeenCalledTimes(Number(enabled));
+      expect(agencyHelpers.team.getAll.prefetch).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('PHARMACY first-run capability gate', () => {

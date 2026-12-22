@@ -66,7 +66,7 @@ export function TrelloImportContent() {
   } | null>(null);
 
   const { data: projects } = trpc.projects.getAll.useQuery();
-  const { data: teamMembers } = trpc.team.getAll.useQuery();
+  const { data: teamMembers } = trpc.projects.memberOptions.useQuery();
   const importMutation = trpc.trelloImport.importBoard.useMutation({
     onSuccess: (result) => {
       setImportResult(result);
@@ -499,7 +499,7 @@ function MemberMappingRow({
 }: {
   memberNumber: number;
   trelloMember: TrelloMember;
-  hubMembers: Array<{ id: string; name: string; email: string; avatar: string | null }>;
+  hubMembers: Array<{ id: string; name: string; avatar: string | null }>;
   value: string;
   onChange: (hubId: string) => void;
 }) {

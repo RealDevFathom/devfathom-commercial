@@ -180,7 +180,7 @@ export function SelectField(allProps: SelectFieldProps) {
           label: option.label,
           accessibleLabel: option.getAttribute('aria-label') || undefined,
           disabled: option.disabled || (inGroup && group.disabled),
-          hidden: option.hidden || (inGroup && group.hidden),
+          hidden: Boolean(option.hidden || (inGroup && group.hidden)),
           group: inGroup ? group.label : null,
         };
       });

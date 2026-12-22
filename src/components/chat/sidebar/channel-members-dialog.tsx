@@ -38,7 +38,7 @@ export function ChannelMembersDialog({
     { enabled: open }
   );
 
-  const { data: team } = trpc.team.getAll.useQuery(undefined, {
+  const { data: team } = trpc.chat.memberOptions.useQuery(undefined, {
     enabled: open && showAdd,
   });
 

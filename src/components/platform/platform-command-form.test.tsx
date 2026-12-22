@@ -15,6 +15,54 @@ vi.mock('sonner', () => ({
 }));
 
 describe('PlatformCommandForm', () => {
+  it('submits only modules checked for the current organization, clearing old selections on switch', async () => {
+    const send = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    vi.stubGlobal('fetch', send);
+    render(
+      <PlatformCommandForm
+        action="commercial.contract.create"
+        fields={[
+          {
+            name: 'organizationId',
+            type: 'select',
+            label: 'Contract organization',
+            required: true,
+            options: [
+              { value: 'one', label: 'First' },
+              { value: 'two', label: 'Second' },
+            ],
+          },
+          {
+            name: 'moduleIds',
+            type: 'checkboxes',
+            label: 'Modules',
+            filterBy: 'organizationId',
+            filterValues: { one: 'AGENCY', two: 'PHARMACY' },
+            options: [
+              { value: 'f', label: 'Finance', filterValue: 'AGENCY' },
+              { value: 'f', label: 'Finance', filterValue: 'PHARMACY' },
+              { value: 'p', label: 'Dispensing', filterValue: 'PHARMACY' },
+            ],
+          },
+        ]}
+      />
+    );
+    const organization = screen.getByLabelText('Contract organization', { selector: 'select' });
+    expect(screen.queryByText('Dispensing')).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Finance' }));
+    expect(screen.getByRole('checkbox', { name: 'Finance' })).toBeChecked();
+    fireEvent.change(organization, { target: { value: 'two' } });
+    expect(screen.getByRole('checkbox', { name: 'Finance' })).not.toBeChecked();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Dispensing' }));
+    fireEvent.submit(organization.closest('form')!);
+    await waitFor(() => expect(send).toHaveBeenCalledOnce());
+    expect(JSON.parse(send.mock.calls[0][1].body).payload).toEqual({
+      organizationId: 'two',
+      moduleIds: ['p'],
+    });
+    vi.unstubAllGlobals();
+  });
+
   it('renders nullable textareas as empty rather than the string null', () => {
     render(
       <PlatformCommandForm

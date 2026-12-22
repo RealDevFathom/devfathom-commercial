@@ -125,7 +125,7 @@ function context(db: ScopedDb, actor: Actor): TRPCContext {
     db,
     entitlements: {
       organizationId,
-      enabledModules: ['admin', 'hr', 'identity', 'api'],
+      enabledModules: ['admin', 'hr', 'identity', 'scim', 'api'],
       modules: [],
       activeSeats: 2,
       seatLimit: 20,

@@ -4,7 +4,13 @@ import { withApiAuth } from '@/lib/api-auth';
 import { logActivity } from '@/server/activity';
 import { readJson } from '@/lib/api-json';
 import { createWithNextInvoiceNumber } from '@/lib/finance/invoice-number';
-import { invoiceTotalLabel } from '@/lib/finance/invoice-display';
+import {
+  invoiceBillingError,
+  invoiceBillingFields,
+  validInvoiceBilling,
+} from '@/lib/finance/invoice-billing';
+import { financeApiLinks, validateFinanceApiLinks } from '@/lib/finance/api-links';
+import { invoiceRecipientName, invoiceTotalLabel } from '@/lib/finance/invoice-display';
 import { invoiceTotals, invoiceTotalsError } from '@/lib/finance/invoice-totals';
 import { isPersistableMoney, MAX_MONEY, multiplyMoney } from '@/lib/finance/money';
 
@@ -16,6 +22,10 @@ export const GET = withApiAuth('finance:read', async (ctx, request) => {
   const limitParam = url.searchParams.get('limit');
   const limit = limitParam ? Math.min(Math.max(parseInt(limitParam, 10) || 1, 1), 1000) : undefined;
 
+  const links = financeApiLinks(ctx);
+  if (clientId && links.omit.clientId) {
+    return NextResponse.json({ error: 'Clients access is required.' }, { status: 403 });
+  }
   const where: Record<string, unknown> = {};
   if (status) where.status = status;
   if (clientId) where.clientId = clientId;
@@ -24,10 +34,7 @@ export const GET = withApiAuth('finance:read', async (ctx, request) => {
     where,
     take: limit,
     ...(cursor && { cursor: { id: cursor }, skip: 1 }),
-    include: {
-      client: { select: { id: true, name: true } },
-      project: { select: { id: true, name: true } },
-    },
+    ...links,
     orderBy: { createdAt: 'desc' },
   });
   return NextResponse.json({ data: invoices });
@@ -45,17 +52,18 @@ const lineItemSchema = z.object({
   amount: z.number().optional(),
 });
 
-const createInvoiceSchema = z.object({
-  clientId: z.string(),
-  projectId: z.string().optional(),
-  items: z.array(lineItemSchema).min(1).max(1_000),
-  // subtotal/total are intentionally NOT accepted — they are derived server-side.
-  discount: z.number().nonnegative().max(MAX_MONEY).default(0),
-  tax: z.number().nonnegative().max(MAX_MONEY).default(0),
-  currency: z.enum(['USD', 'PKR']).default('USD'),
-  dueDate: z.string().datetime(),
-  notes: z.string().optional(),
-});
+const createInvoiceSchema = invoiceBillingFields
+  .extend({
+    projectId: z.string().trim().min(1).optional(),
+    items: z.array(lineItemSchema).min(1).max(1_000),
+    // subtotal/total are intentionally NOT accepted — they are derived server-side.
+    discount: z.number().nonnegative().max(MAX_MONEY).default(0),
+    tax: z.number().nonnegative().max(MAX_MONEY).default(0),
+    currency: z.enum(['USD', 'PKR']).default('USD'),
+    dueDate: z.string().datetime(),
+    notes: z.string().optional(),
+  })
+  .refine(validInvoiceBilling, invoiceBillingError);
 
 export const POST = withApiAuth('finance:write', async (ctx, request) => {
   const json = await readJson(request); // REST-05: malformed JSON → 400, not 500
@@ -90,33 +98,18 @@ export const POST = withApiAuth('finance:write', async (ctx, request) => {
     return NextResponse.json({ error: 'Invalid input', details: [detail] }, { status: 400 });
   }
 
-  // As in finance.createInvoice, check ownership before assigning a number.
-  // A foreign key alone can reference another tenant's row despite RLS.
-  const { clientId, projectId } = parsed.data;
-  if (
-    !(await ctx.db.client.findFirst({
-      where: { id: clientId, organizationId: ctx.organizationId },
-      select: { id: true },
-    }))
-  ) {
-    return NextResponse.json({ error: 'clientId does not exist.' }, { status: 400 });
-  }
-  if (
-    projectId &&
-    !(await ctx.db.project.findFirst({
-      where: { id: projectId, organizationId: ctx.organizationId },
-      select: { id: true },
-    }))
-  ) {
-    return NextResponse.json({ error: 'projectId does not exist.' }, { status: 400 });
-  }
+  const { clientId, projectId, billingName, billingEmail } = parsed.data;
+  const refusal = await validateFinanceApiLinks(ctx, parsed.data);
+  if (refusal) return refusal;
 
   // Same per-organization, per-year INV sequence as finance.createInvoice.
   const invoice = await createWithNextInvoiceNumber(ctx.db, (tx, invoiceNumber) =>
     tx.invoice.create({
       data: {
         invoiceNumber,
-        clientId,
+        clientId: clientId ?? null,
+        billingName,
+        billingEmail,
         projectId: projectId || null,
         items,
         ...totals,
@@ -125,13 +118,13 @@ export const POST = withApiAuth('finance:write', async (ctx, request) => {
         dueDate: new Date(parsed.data.dueDate),
         notes: parsed.data.notes,
       },
-      include: { client: { select: { name: true } } },
+      include: { client: clientId ? { select: { name: true } } : undefined },
     })
   );
 
   logActivity(ctx.db, ctx.userId, {
     type: 'invoice_created',
-    message: `created invoice ${invoice.invoiceNumber} for ${invoice.client.name} (${invoiceTotalLabel(invoice)})`,
+    message: `created invoice ${invoice.invoiceNumber} for ${invoiceRecipientName(invoice)} (${invoiceTotalLabel(invoice)})`,
     entityType: 'Invoice',
     entityId: invoice.id,
   });
