@@ -306,7 +306,7 @@ async function seatExam(ctx: UniversityContext, input: Form) {
   const seats = z
     .string()
     .regex(/^\d+$/)
-    .pipe(z.coerce.number().int().min(1).max(10000))
+    .pipe(z.coerce.number<string>().int().min(1).max(10000))
     .safeParse(input.capacity);
   if (!seats.success) throw new Error('Enter a room capacity from 1 to 10000.');
   await lock(ctx);

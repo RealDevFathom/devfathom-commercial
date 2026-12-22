@@ -15,7 +15,7 @@ const examiners = [...registrar, 'university-examinations-officer'];
 const faculty = ['university-instructor', ...examiners];
 const word = z.string().trim().min(1).max(100);
 const number = (max: number, min = 1) =>
-  z.string().regex(/^\d+$/).pipe(z.coerce.number().int().min(min).max(max));
+  z.string().regex(/^\d+$/).pipe(z.coerce.number<string>().int().min(min).max(max));
 const day = z.iso.date();
 const field = (name: string, label: string, type: UniversityField['type'] = 'text') => ({
   name,
