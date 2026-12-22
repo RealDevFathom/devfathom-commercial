@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => {
   const hasModule = vi.fn<(view: { enabledModules: string[] }, key: string) => boolean>();
@@ -21,6 +21,7 @@ vi.mock('@/server/audit', () => ({
   recordTrpcAudit: vi.fn(),
 }));
 
+import { isAuditExcludedPath, recordTrpcAudit } from '@/server/audit';
 import { pharmacyMedicineRouter } from './pharmacy-medicine';
 import type { TRPCContext } from '../trpc';
 import { moduleForProcedure } from '@/lib/module-catalog';
@@ -627,6 +628,87 @@ describe('catalogue-edit capability, queue access and solo owner (DEV-19)', () =
       expect(db.medicine.create).not.toHaveBeenCalled();
     }
   );
+
+  describe('staged creation progress', () => {
+    afterEach(() => {
+      vi.mocked(isAuditExcludedPath).mockReset().mockReturnValue(true);
+      vi.mocked(recordTrpcAudit).mockClear();
+    });
+
+    it.each([
+      ['assigned admin without edit access', 'ADMIN', managerTemplate, null],
+      [
+        'reviewer with a personal denial',
+        'EMPLOYEE',
+        {
+          ...pharmacistTemplate,
+          permissionOverrides: [{ capability: 'pharmacy:catalogue-review', effect: 'DENY' }],
+        },
+        null,
+      ],
+      ['pharmacist reviewer', 'EMPLOYEE', pharmacistTemplate, false],
+      [
+        'owner with edit access only',
+        'ADMIN',
+        {
+          organizationRole: {
+            key: 'owner',
+            isSystem: true,
+            permissions: [{ capability: 'pharmacy:catalogue-edit', effect: 'ALLOW' }],
+          },
+          permissionOverrides: [],
+        },
+        true,
+      ],
+    ] as const)('checks %s without classifying owners', async (_, role, member, canRequest) => {
+      db.user.findUnique.mockResolvedValue({ role, status: 'ACTIVE', ...member });
+      const input = { batchId: 'batch_a' };
+      const request = { id: 'edit', status: 'PENDING', editorId: 'user_b', reviewerId: null };
+      db.pharmacyCatalogueEdit.findMany.mockResolvedValue([request]);
+      db.$queryRaw.mockResolvedValueOnce([{ candidates: BigInt(3), linked: BigInt(1) }]);
+      vi.mocked(isAuditExcludedPath).mockReturnValueOnce(false);
+      const read = caller(['pharmacy-core'], role, 'user_a', 'org_a').stagedMedicineCreation(input);
+
+      if (canRequest === null) {
+        await expect(read).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect(db.pharmacyCatalogueEdit.findMany).not.toHaveBeenCalled();
+        expect(db.$queryRaw).not.toHaveBeenCalled();
+      } else {
+        await expect(read).resolves.toMatchObject({ request, canRequest, remaining: 2 });
+        expect(db.pharmacyCatalogueEdit.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: {
+              operation: 'createStagedMedicines',
+              changes: { path: ['json', 'batchId'], equals: input.batchId },
+            },
+          })
+        );
+        expect(db.$queryRaw).toHaveBeenCalledTimes(2);
+        for (const args of db.$queryRaw.mock.calls) {
+          expect(args).toEqual(expect.arrayContaining(['org_a', input.batchId]));
+        }
+      }
+      expect(recordTrpcAudit).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          path: 'stagedMedicineCreation',
+          type: 'query',
+          input,
+          outcome: canRequest === null ? 'FAILURE' : 'SUCCESS',
+        })
+      );
+      // can() reads projected rules by user ID. Owner classification loads the entire grant.
+      expect(db.user.findUnique).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'user_a', organizationId: 'org_a', status: 'ACTIVE' },
+          select: expect.objectContaining({
+            organizationRole: { select: { key: true, isSystem: true, permissions: true } },
+            permissionOverrides: expect.anything(),
+          }),
+        })
+      );
+      expect(db.user.findMany).not.toHaveBeenCalled();
+    });
+  });
 
   it('lets the Owner template submit an edit for review', async () => {
     db.user.findUnique.mockResolvedValue({
