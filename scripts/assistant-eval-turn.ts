@@ -75,7 +75,7 @@ export async function runEvalTurn(input: {
     ASK_FATHOM_MAX_TOOL_CALLS
   );
   const names = Object.keys(tools);
-  const toolChoice = continuation ? 'auto' : assistantToolChoice(hint, tools);
+  const toolChoice = assistantToolChoice();
   const turn = createTurnBudget();
   const ai = input.select({
     feature: 'ask-fathom',

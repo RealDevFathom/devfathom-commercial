@@ -236,7 +236,7 @@ async function respond(req: Request) {
   // failovers included) and 6 tool calls.
   const turn = createTurnBudget();
   const tools = limitToolCalls(assembled, ASK_FATHOM_MAX_TOOL_CALLS);
-  const toolChoice = isApprovalContinuation ? 'auto' : assistantToolChoice(hint, tools);
+  const toolChoice = assistantToolChoice();
   const tier = assistantTurnTier({
     latestUserText: recentUserText(messages, 1),
     isApprovalContinuation,

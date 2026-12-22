@@ -97,8 +97,6 @@ const CORE_TOOLS = new Set([
 
 const UNSUPPORTED_TOOL_INTENT =
   /\b(?:company )?(?:logo|branding|theme)\b|\bexport\b.{0,80}\b(?:database|csv|download)\b/i;
-const SELF_LEAVE_REQUEST =
-  /\b(?:i (?:want|need|would like|plan) to )?(?:take|book|request|submit|put in for)\b.{0,40}\b(?:leave|time off|vacation|pto)\b/i;
 const FINANCE_INTENT =
   /invoic|revenue|profit|expense|transaction|p&l|pnl|budget|\bpaid\b|owe|financ|money|billing|\bbill\b|payment|cash|margin/i;
 const PHARMACY_REPORT_INTENT =
@@ -111,10 +109,10 @@ const PHARMACY_WORK_PACK_INTENT =
 const PHARMACY_CASH_CLOSE_INTENT =
   /\b(?:cash[ -]?close|day[ -]?close|daily[ -]?close|close[ -]?variance|cash[ -]?variance|drawers?|z[ -]?reports?|voids?|voided|refunds?)\b/i;
 
-export function assistantToolChoice(hint: string, tools?: ToolSet) {
-  return SELF_LEAVE_REQUEST.test(hint) && (!tools || Object.hasOwn(tools, 'requestLeave'))
-    ? ({ type: 'tool', toolName: 'requestLeave' } as const)
-    : ('auto' as const);
+// Leave-related questions may be informational. Offer requestLeave only to
+// entitled users and keep its approval step, without forcing an action.
+export function assistantToolChoice() {
+  return 'auto' as const;
 }
 
 // Keyword → domain(s) whose FULL toolset (incl. writes) to load. Generous on
