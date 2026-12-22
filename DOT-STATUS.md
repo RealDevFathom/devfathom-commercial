@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 23 December 2026 · 03:45 PKT — Purchasing pack search merged
+
+[PR #2998](https://github.com/RealDevFathom/devfathom-commercial/pull/2998), head `812b0bfcfc7739bfbdf6da7a8ac7793ce3a661a1`, merged at `e90e2659f3fa40ddeeffe846baf61c8fd7dd548f`. Requisitions, purchase orders and direct Goods in now combine medicine search and exact pack selection in one field. The PR reports 369 focused tests, a production build and 18 successful Chromium searches against a disposable 19,000-medicine database. It did not run the complete multi-role journeys or post transactions. Full repository typecheck not claimed. Main turn `01a29fe0-4f4f-723b-b921-c3c55ea28ca6` was still running at the check; no listed child turns were active. No issue closures; 36 issues and 37 PRs open.
+
 ## 23 December 2026 · 03:25 PKT — Orders, Goods in and Counter fix merged
 
 [PR #2997](https://github.com/RealDevFathom/devfathom-commercial/pull/2997) merged into `develop` at `cd8ed6917140c3b2b772d2bc54ae22ce971cd54c`, per GitHub and Main turn `01a29fd9-670a-732e-86ad-8db82da85d30`. Orders and Goods in now load a 24-medicine preview and search/page the rest; Counter uses distinct keys for the two panels. The PR reports 1,016 purchasing tests, 218 restricted PostgreSQL checks in the D23 suite, and 33 successful production-Chromium medicine lookups on synthetic data. It does not claim a full repository typecheck; the production build predates the final typed router export, and baseline Warehouse gate failures and the original Mac demo recheck remain. No deployment or issue closures. 36 issues and 37 PRs open; Main and the 31 currently listed child turns have finished.
