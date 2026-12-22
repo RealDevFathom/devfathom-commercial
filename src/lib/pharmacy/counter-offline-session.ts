@@ -80,7 +80,7 @@ export type OpenedCounter = {
   renewalFailed?: boolean;
 };
 
-/** True when this counter's stored queue holds a sale the server has not acknowledged. */
+/** Defer renewal if a sale is unacknowledged or the stored queue cannot be checked. */
 async function holdsUnsentSales(
   enrolment: CounterEnrolment,
   driver: TerminalStorageDriver
@@ -91,10 +91,10 @@ async function holdsUnsentSales(
       scopeOf(enrolment),
       COUNTER_STORE_SCHEMA_VERSION
     );
-    return (
-      stored.status === 'ok' &&
-      !!stored.state.queue?.commands.some((command) => command.status !== 'ACKNOWLEDGED')
-    );
+    // A failed read is reported as unrecoverable, even if hydration succeeds on the next read.
+    if (stored.status === 'unrecoverable') return true;
+    if (stored.status === 'empty') return false;
+    return !!stored.state.queue?.commands.some((command) => command.status !== 'ACKNOWLEDGED');
   } catch {
     // Unreadable: do not risk renewing under sales that may be there.
     return true;

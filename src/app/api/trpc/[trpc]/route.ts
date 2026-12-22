@@ -394,12 +394,15 @@ async function serveInTenantScope(
   const visualChart =
     paths.includes('pharmacyReports.visualChart') && (paths.length === 1 || batch);
   const preview = paths.includes('pharmacyReports.winBackPreview') && (paths.length === 1 || batch);
-  // Receipt history and both catalog callers can bind the transaction's branch.
-  // Shelf labels use the same catalog for a search. Only win-back needs RepeatableRead.
+  // Offline review, late cash reports and catalog reads can bind the transaction's branch.
+  // Serialize their batches independently of the report snapshot requirement.
   const serializeBranchReads =
     batch &&
     (preview ||
       paths.includes('pharmacyOffline.refusedReceipts') ||
+      paths.includes('pharmacyOffline.matchingUnpaidSales') ||
+      paths.includes('pharmacySales.closePreview') ||
+      paths.includes('pharmacySales.shiftReport') ||
       paths.includes('pharmacySales.counterSearch') ||
       paths.includes('pharmacyInventory.shelfLabels'));
   return withTenantDb(

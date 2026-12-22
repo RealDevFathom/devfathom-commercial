@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { StatusPill } from '@/components/ui/status-pill';
@@ -25,6 +25,10 @@ function receiptReason(reason: string) {
   switch (reason) {
     case 'MANAGER_REJECTED':
       return 'Rejected by a manager';
+    case 'MANAGER_RETRIED':
+      return 'A manager retried the sale successfully.';
+    case 'MANAGER_QUARANTINED':
+      return 'A manager set the receipt aside for review.';
     case 'DRAWER_NOT_OPEN':
       return 'The drawer was closed.';
     case 'DAY_CLOSED':
@@ -47,9 +51,11 @@ function receiptReason(reason: string) {
 export function OfflineReceiptHistory({
   branchId,
   timeZone,
+  renderHeldCash,
 }: {
   branchId: string;
   timeZone: string | null | undefined;
+  renderHeldCash?: (eventId: string, onResolved: () => void) => ReactNode;
 }) {
   const [pages, setPages] = useState<{ at: string; id: string }[]>([]);
   const history = trpc.pharmacyOffline.refusedReceipts.useQuery(
@@ -77,8 +83,8 @@ export function OfflineReceiptHistory({
           Loading receipt history…
         </p>
       ) : history.isError ? (
-        <p role="alert" className="text-sm text-destructive">
-          Receipt history could not be loaded.{' '}
+        <p role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">
+          Receipt history could not be loaded.
           <Button size="touch" variant="outline" onClick={() => void history.refetch()}>
             Reload
           </Button>
@@ -97,12 +103,20 @@ export function OfflineReceiptHistory({
                   <StatusPill status="refused" label="Refused" tone="warning" />
                 ) : row.kind === 'REJECTED' ? (
                   <StatusPill status="rejected" label="Rejected" tone="danger" />
+                ) : row.kind === 'RETRIED' ? (
+                  <StatusPill status="retried" label="Booked after review" tone="success" />
+                ) : row.kind === 'QUARANTINED' ? (
+                  <StatusPill status="quarantined" label="Quarantined" tone="warning" />
                 ) : (
                   <StatusPill status="event" label="Receipt event" tone="neutral" />
                 )}{' '}
-                · {formatCounterTime(row.createdAt, 'Unknown time', timeZone)}
+                <span className="inline-block">
+                  · {formatCounterTime(row.createdAt, 'Unknown time', timeZone)}
+                </span>
               </p>
               <p>{receiptReason(row.reason)}</p>
+              {row.cashState === 'held' && renderHeldCash?.(row.id, () => void history.refetch())}
+              {row.cashState === 'resolved' && <p>Cash resolved</p>}
             </li>
           ))}
         </ul>

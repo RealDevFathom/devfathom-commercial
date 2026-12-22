@@ -2,13 +2,14 @@
 
 import { SelectField as StudioSelect } from '@/components/ui/select-field';
 
-import { useCallback, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useId, useRef, useState, type FormEvent } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
+import { OWN_APPROVAL_INPUT } from '@/lib/approval-secret-input';
 import { unsettledCommands } from '@/lib/pharmacy/counter-command-queue';
 import {
   forgetCounterEnrolment,
@@ -35,6 +36,7 @@ import { clearCounterShell } from '@/lib/pharmacy/counter-shell';
 import { BRANCH_NOT_ASSIGNED } from '@/lib/pharmacy/counter-setup';
 import { ed25519Supported } from '@/lib/pharmacy/counter-snapshot-verifier';
 import { trpc } from '@/lib/trpc';
+import { useApprovalSecretKind } from './own-approval-copy';
 import { Switch } from '@/components/ui/switch';
 
 import { browserCounterOfflineDeps, useCounterEnrolment } from './counter/use-counter-offline';
@@ -821,15 +823,17 @@ function BranchCounters({
             From the moment you revoke, the server refuses everything that counter sends and the
             units set aside for it go back to the branch. The next time it reaches the server it
             deletes its price lists, receipt numbers, unfinished bills and stored page. Once its
-            signed price list ends (at most 8 hours) it cannot sell offline, even if it never
-            reconnects. Offline sales it never sent are not deleted: that computer keeps them,
-            read-only, under Sales to reconcile on the counter page, for a manager to export and
-            record what was done with each one. Sales it sent before the revoke stay booked.
+            signed price list expires or the reconnect limit is reached, it cannot sell offline,
+            even if it never reconnects. Offline sales it never sent are not deleted: that computer
+            keeps them, read-only, under Sales to reconcile on the counter page, for a manager to
+            export and record what was done with each one. Sales it sent before the revoke stay
+            booked.
           </p>
         </details>
       </div>
       <NoticeLine notice={notice} />
       <OfflineCashSellingSwitch branchId={branchId} />
+      <ReconnectLimit branchId={branchId} />
       <ReceiptNumberGaps branchId={branchId} timeZone={timeZone} />
     </div>
   );
@@ -889,6 +893,283 @@ function OfflineCashSellingSwitch({ branchId }: { branchId: string }) {
           : 'When on, a prepared counter takes cash sales while the connection is down.'}
       </p>
     </div>
+  );
+}
+
+function ReconnectLimit({ branchId }: { branchId: string }) {
+  const limit = trpc.pharmacyOffline.reconnectLimit.useQuery({ branchId }, { retry: false });
+  const save = trpc.pharmacyOffline.setReconnectLimit.useMutation({ retry: false });
+  const [edit, setEdit] = useState<string | null>(null);
+  const value = edit ?? String(limit.data?.hours ?? '');
+  return (
+    <section className="space-y-2 border-t border-border-subtle pt-4">
+      <h3 className="text-sm font-semibold text-text-strong">Time before reconnecting</h3>
+      {limit.isLoading ? (
+        <p role="status">Loading reconnect limit…</p>
+      ) : !limit.data ? (
+        <p role="alert">Reconnect limit could not be loaded.</p>
+      ) : (
+        <form
+          className="space-y-2"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            await save
+              .mutateAsync({ branchId, hours: Number(value) })
+              .then(async () => {
+                await limit.refetch();
+                setEdit(null);
+              })
+              .catch(() => undefined);
+          }}
+        >
+          <Label htmlFor="offline-reconnect-hours">Maximum hours offline</Label>
+          <Input
+            id="offline-reconnect-hours"
+            className="min-h-11 max-w-32"
+            type="number"
+            min={1}
+            max={72}
+            step={1}
+            required
+            value={value}
+            disabled={!limit.data.canChange || save.isPending}
+            onChange={(e) => setEdit(e.target.value)}
+          />
+          <p className="text-sm text-text-muted">
+            Applies when the counter next connects. An earlier stock safety or price list expiry
+            still stops sales.
+          </p>
+          {limit.data.canChange && (
+            <Button
+              className="min-h-11"
+              variant="outline"
+              type="submit"
+              disabled={save.isPending || edit === null}
+            >
+              {save.isPending ? 'Saving…' : 'Save limit'}
+            </Button>
+          )}
+          {save.isError && (
+            <p role="alert" className="text-destructive">
+              The limit could not be saved. Your entry is kept here.
+            </p>
+          )}
+          {save.isSuccess && edit === null && <p role="status">Reconnect limit saved.</p>}
+        </form>
+      )}
+    </section>
+  );
+}
+
+function ResolveOfflineCashForm({
+  branchId,
+  eventId,
+  timeZone,
+  onResolved,
+}: {
+  branchId: string;
+  eventId: string;
+  timeZone: string | null | undefined;
+  onResolved: () => void;
+}) {
+  const [outcome, setOutcome] = useState<'REBOOK' | 'REFUND' | 'WRITE_OFF'>('REBOOK');
+  const [problem, setProblem] = useState('');
+  const [expanded, setExpanded] = useState(false);
+  const [pages, setPages] = useState<{ at: string; id: string }[]>([]);
+  const [saleId, setSaleId] = useState('');
+  const matches = trpc.pharmacyOffline.matchingUnpaidSales.useQuery(
+    { branchId, eventId, after: pages.at(-1) },
+    { enabled: expanded && outcome === 'REBOOK', retry: false, gcTime: 0 }
+  );
+  const loadingSales = matches.isLoading || matches.isFetching || matches.isPlaceholderData;
+  const available = loadingSales || matches.isError || matches.isPaused ? null : matches.data;
+  const approvalKind = useApprovalSecretKind();
+  const approval = OWN_APPROVAL_INPUT[approvalKind];
+  const helpId = useId();
+  const resolve = trpc.pharmacyOffline.resolveCash.useMutation({ retry: false, gcTime: 0 });
+  const owner = trpc.pharmacyOffline.reconnectLimit.useQuery({ branchId }, { retry: false });
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const managerPin = String(data.get('managerPin') ?? '');
+    const pin = form.elements.namedItem('managerPin') as HTMLInputElement;
+    pin.value = '';
+    setProblem('');
+    try {
+      await resolve.mutateAsync({
+        branchId,
+        eventId,
+        outcome,
+        reason: String(data.get('reason') ?? ''),
+        managerPin,
+        ...(outcome === 'REBOOK' ? { saleId: String(data.get('saleId') ?? '') } : {}),
+      });
+      onResolved();
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : 'Resolution could not be recorded.');
+    }
+  }
+  return (
+    <details onToggle={(event) => setExpanded(event.currentTarget.open)}>
+      <summary className="min-h-11 cursor-pointer py-2 font-medium text-text-body">
+        Resolve held cash
+      </summary>
+      <form onSubmit={submit} className="space-y-3">
+        <Label className="flex-col items-stretch">
+          Outcome
+          <StudioSelect
+            className="min-h-11 w-full"
+            value={outcome}
+            onChange={(e) => setOutcome(e.target.value as typeof outcome)}
+          >
+            <option value="REBOOK">Pay a re-booked sale</option>
+            <option value="REFUND">Refund the customer</option>
+            {owner.data?.canChange && (
+              <option value="WRITE_OFF">Write off as cash over/short</option>
+            )}
+          </StudioSelect>
+        </Label>
+        {outcome === 'REBOOK' && (
+          <div className="space-y-2">
+            <Label className="flex-col items-stretch">
+              Matching unpaid sale
+              <StudioSelect
+                className="min-h-11 w-full"
+                wrapLabels
+                name="saleId"
+                value={saleId}
+                onChange={(e) => setSaleId(e.target.value)}
+                required
+                disabled={!available?.rows.length}
+              >
+                <option value="">Choose an unpaid sale</option>
+                {available?.rows.map((sale) => (
+                  <option key={sale.id} value={sale.id}>
+                    {sale.item}
+                    {sale.lineCount > 1 ? ' + ' + (sale.lineCount - 1) : ''} ·{' '}
+                    {when(sale.createdAt, 'Unknown time', timeZone)} · {available.currency}{' '}
+                    {formatMinor(available.amountMinor)} · {sale.id.slice(-8)}
+                  </option>
+                ))}
+              </StudioSelect>
+            </Label>
+            {matches.isPaused ? (
+              <p role="status">Unpaid sales will load when you reconnect.</p>
+            ) : loadingSales ? (
+              <p role="status">Looking for unpaid sales…</p>
+            ) : matches.isError ? (
+              <p role="alert">
+                Unpaid sales could not be loaded.{' '}
+                <Button
+                  size="touch"
+                  type="button"
+                  variant="outline"
+                  onClick={() => void matches.refetch()}
+                >
+                  Reload sales
+                </Button>
+              </p>
+            ) : (
+              !available?.rows.length && (
+                <p>No unpaid sale in this branch matches the held amount.</p>
+              )
+            )}
+            {(pages.length > 0 || available?.nextCursor) && (
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="touch"
+                  type="button"
+                  variant="outline"
+                  disabled={!pages.length}
+                  onClick={() => {
+                    setSaleId('');
+                    setPages((p) => p.slice(0, -1));
+                  }}
+                >
+                  Previous sales
+                </Button>
+                <Button
+                  size="touch"
+                  type="button"
+                  variant="outline"
+                  disabled={!available?.nextCursor}
+                  onClick={() => {
+                    const cursor = available?.nextCursor;
+                    if (cursor) {
+                      setSaleId('');
+                      setPages((p) => [...p, cursor]);
+                    }
+                  }}
+                >
+                  More sales
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+        <Label className="flex-col items-stretch">
+          Reason
+          <Input className="min-h-11" name="reason" required maxLength={500} />
+        </Label>
+        <Label className="flex-col items-stretch">
+          {approvalKind === 'CODE' ? 'Your authenticator code' : 'Your PIN'}
+          <Input
+            type="password"
+            name="managerPin"
+            inputMode="numeric"
+            autoComplete="off"
+            required
+            className="min-h-11"
+            aria-describedby={helpId}
+            pattern={approval.pattern}
+            maxLength={approval.maxLength}
+          />
+        </Label>
+        <p id={helpId} className="text-sm text-text-muted">
+          {approval.description}
+        </p>
+        {problem && (
+          <p role="alert" className="text-destructive">
+            {problem}
+          </p>
+        )}
+        <Button
+          type="submit"
+          className="min-h-11"
+          disabled={
+            resolve.isPending ||
+            (outcome === 'WRITE_OFF' && !owner.data?.canChange) ||
+            (outcome === 'REBOOK' && !available?.rows.some((s) => s.id === saleId))
+          }
+        >
+          {resolve.isPending ? 'Recording…' : 'Confirm resolution'}
+        </Button>
+      </form>
+    </details>
+  );
+}
+
+export function RefusedReceipts({
+  branchId,
+  timeZone,
+}: {
+  branchId: string;
+  timeZone?: string | null;
+}) {
+  return (
+    <OfflineReceiptHistory
+      branchId={branchId}
+      timeZone={timeZone}
+      renderHeldCash={(eventId, onResolved) => (
+        <ResolveOfflineCashForm
+          branchId={branchId}
+          eventId={eventId}
+          timeZone={timeZone}
+          onResolved={onResolved}
+        />
+      )}
+    />
   );
 }
 
@@ -1034,7 +1315,7 @@ export function PharmacyCounterComputersConsole({
     </div>
   );
   const history = canReadHistory ? (
-    <OfflineReceiptHistory
+    <RefusedReceipts
       key={`history-${branchId}`}
       branchId={branchId}
       timeZone={branchesQuery.data?.timezone}

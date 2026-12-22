@@ -183,12 +183,15 @@ vi.mock('@/server/routers/_app', async () => {
       read: t.procedure.query(() => ({ read: true })),
       pharmacySales: t.router({
         counterSearch: t.procedure.query(() => []),
+        closePreview: t.procedure.query(() => ({})),
+        shiftReport: t.procedure.query(() => ({})),
       }),
       pharmacyInventory: t.router({
         shelfLabels: t.procedure.query(() => []),
       }),
       pharmacyOffline: t.router({
         refusedReceipts: t.procedure.query(() => []),
+        matchingUnpaidSales: t.procedure.query(() => []),
       }),
       pharmacyReports: t.router({
         visualChart: t.procedure.query(() => ({ chart: true })),
@@ -512,17 +515,25 @@ describe('the server-side record of a failure', () => {
 
 describe('branch read serialization and preview snapshot', () => {
   const catalog = 'pharmacySales.counterSearch';
+  const close = 'pharmacySales.closePreview';
+  const shift = 'pharmacySales.shiftReport';
   const labels = 'pharmacyInventory.shelfLabels';
   const history = 'pharmacyOffline.refusedReceipts';
+  const matches = 'pharmacyOffline.matchingUnpaidSales';
   const preview = 'pharmacyReports.winBackPreview';
   const previewResult = { result: { data: { json: { preview: true } } } };
 
   it.each([
     [`${catalog},read`, undefined],
     [`${catalog},${catalog}`, undefined],
+    [`${close},${close}`, undefined],
+    [`read,${shift}`, undefined],
+    ['pharmacySales%2EshiftReport%2CpharmacyReports.visualChart', 'RepeatableRead'],
     ['read%2CpharmacyInventory%2EshelfLabels', undefined],
     [`${labels},${preview}`, 'RepeatableRead'],
     [`${history},${history}`, undefined],
+    [`${matches},${matches}`, undefined],
+    [`read,${matches}`, undefined],
     [`read,${history}`, undefined],
     [`${history},${preview}`, 'RepeatableRead'],
   ] as const)('serializes branch reads for GET batch %s', async (paths, isolation) => {
@@ -582,8 +593,11 @@ describe('branch read serialization and preview snapshot', () => {
 
   it.each([
     [catalog, 200],
+    [close, 200],
+    [`${shift}?batch=1`, 200],
     [`${labels}?batch=1`, 200],
     [history, 200],
+    [matches, 200],
     [`read,${history}`, 404],
     ['pharmacyReports.winBackPreviewHistory', 200],
     ['read,read?batch=1', 200],

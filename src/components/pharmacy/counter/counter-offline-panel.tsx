@@ -86,6 +86,14 @@ export function CounterOfflineBannerDetail({
  * prepared, and ready (with the offline price check).
  */
 export function CounterOfflinePanel({ offline }: { offline: CounterOfflineView }) {
+  return (
+    <div className="space-y-2">
+      <p className="text-sm text-text-body">To change cashier, reconnect first.</p>
+      <OfflinePanelBody offline={offline} />
+    </div>
+  );
+}
+function OfflinePanelBody({ offline }: { offline: CounterOfflineView }) {
   const { status, readiness, nowMs } = offline;
   // DEV-957 phase 2: the last offline sale's receipt and change stay on screen even when
   // that sale used the last receipt number or unit and no further sale can be taken.

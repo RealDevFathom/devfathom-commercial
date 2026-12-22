@@ -5,6 +5,8 @@ const mocks = vi.hoisted(() => ({
   counters: vi.fn(),
   gaps: vi.fn(),
   history: vi.fn(),
+  matches: vi.fn(),
+  reconnect: vi.fn(() => ({ data: { hours: 8, canChange: false } })),
   branches: vi.fn(),
   enroll: vi.fn(),
   bind: vi.fn(),
@@ -16,10 +18,15 @@ vi.mock('@/lib/trpc', () => ({
   trpc: {
     useUtils: () => ({ pharmacyOffline: { counters: { invalidate: vi.fn() } } }),
     pharmacySales: { counterBranches: { useQuery: mocks.branches } },
+    approvalAuthenticator: { mode: { useQuery: () => ({ data: { required: true } }) } },
     pharmacyOffline: {
       counters: { useQuery: mocks.counters },
       receiptNumberGaps: { useQuery: mocks.gaps },
       refusedReceipts: { useQuery: mocks.history },
+      reconnectLimit: { useQuery: mocks.reconnect },
+      setReconnectLimit: { useMutation: () => ({ isPending: false }) },
+      matchingUnpaidSales: { useQuery: mocks.matches },
+      resolveCash: { useMutation: () => ({ isPending: false }) },
       offlineCashSelling: { useQuery: () => ({ data: { enabled: false } }) },
       rotate: { useMutation: () => ({ isPending: false, reset: vi.fn() }) },
       revoke: { useMutation: () => ({ isPending: false, mutateAsync: mocks.revoke }) },
@@ -129,6 +136,10 @@ describe('counter computers screen', () => {
     expect(screen.getByRole('button', { name: 'Enrol this computer' })).toBeVisible();
     expect(mocks.history).not.toHaveBeenCalled();
     expect(screen.queryByText('Offline receipt history')).not.toBeInTheDocument();
+    const selling = screen.getByRole('switch', { name: 'Offline cash selling' });
+    expect(selling).toHaveAttribute('aria-checked', 'false');
+    expect(selling).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByRole('spinbutton', { name: 'Maximum hours offline' })).toBeDisabled();
     expect(screen.queryByText(/add or activate a branch/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/ask the owner to assign you/i)).not.toBeInTheDocument();
   });
@@ -333,6 +344,40 @@ describe('offline receipt history', () => {
     ).not.toBeInTheDocument();
     expect(mocks.counters).not.toHaveBeenCalled();
     expect(mocks.gaps).not.toHaveBeenCalled();
+    expect(mocks.matches).not.toHaveBeenCalled();
+    expect(mocks.reconnect).not.toHaveBeenCalled();
+  });
+
+  it('offers the assigned supervisor a single review for held cash without enrolment controls', () => {
+    mocks.matches.mockReturnValue({ data: { rows: [] } });
+    mocks.history.mockReturnValue({
+      data: {
+        rows: [
+          { ...rejected, cashState: 'held' },
+          { ...refused, kind: 'RETRIED', reason: 'MANAGER_RETRIED', cashState: null },
+          {
+            ...refused,
+            id: 'quarantined',
+            kind: 'QUARANTINED',
+            reason: 'MANAGER_QUARANTINED',
+            cashState: 'resolved',
+          },
+        ],
+        nextCursor: null,
+      },
+    });
+    const { container } = render(reader());
+    expect(screen.getByText('Resolve held cash')).toBeVisible();
+    expect(screen.getByText('Cash resolved')).toBeVisible();
+    expect(screen.getByText('Booked after review')).toBeVisible();
+    expect(screen.getByText('Quarantined')).toBeVisible();
+    expect(container).not.toHaveTextContent(/MANAGER_|Write off as cash/);
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument();
+    expect(mocks.counters).not.toHaveBeenCalled();
+    expect(mocks.matches).toHaveBeenCalledWith(
+      { branchId: 'b1', eventId: rejected.id, after: undefined },
+      expect.objectContaining({ enabled: false })
+    );
   });
 
   it('uses the server cursor after 25 rows and starts a new branch on its first page', () => {

@@ -10,7 +10,7 @@
  * and the central rule in `src/server/trpc.ts` refuses them.
  *
  * Support sessions can generally read and fix the data a ticket is about. The central
- * rule blocks access to connected mailboxes and offline receipt refusals. The test
+ * rule blocks access to connected mailboxes and offline receipt reviews. The test
  * checks that `SUPPORT_MAY_NOT_QUERIES` matches the queries the rule refuses.
  */
 
@@ -145,6 +145,11 @@ export const SUPPORT_MAY_NOT: ReadonlyArray<{
     mutations: ['email.refresh', 'email.sendMessage', 'email.markRead'],
   },
   {
+    reason:
+      'Offline cash disposition and offline limits require the branch supervisor or owner in their own session.',
+    mutations: ['pharmacyOffline.resolveCash', 'pharmacyOffline.setReconnectLimit'],
+  },
+  {
     reason: 'Device enrolment and device credentials.',
     mutations: [
       'restaurantDevices.initiateEnrollment',
@@ -201,8 +206,8 @@ export const SUPPORT_MAY_NOT_QUERIES: ReadonlyArray<{
   },
   {
     reason:
-      'Offline receipt refusals include receipt numbers, device identifiers and reasons for refusal. Branch supervisors review these records outside support sessions.',
-    queries: ['pharmacyOffline.refusedReceipts'],
+      'Reviewing offline receipts and matching held cash to unpaid sales require a branch supervisor’s own session.',
+    queries: ['pharmacyOffline.refusedReceipts', 'pharmacyOffline.matchingUnpaidSales'],
   },
 ];
 
