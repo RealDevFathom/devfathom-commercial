@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 22 December 2026 · Physical printer acceptance stays with #1698
+
+Keep three separate evidence rows on existing #1698 when hardware QA resumes: Canon PIXMA G3416 A4 browser print; USB thermal browser print; and one synthetic settled Pharmacy receipt sent through an enrolled Pharmacy bridge with one acknowledgement, the matching receipt on paper, and the existing retry check. The [Pharmacy Epson guide](https://github.com/RealDevFathom/devfathom-commercial/blob/develop/docs/pharmacy/printer-setup-epson-tm-t88iv.md#L9-L12) distinguishes the browser test page from the direct receipt path. Restaurant queue PR #2987 and code-only #1399 are not Pharmacy physical evidence. No hardware action or duplicate assignment started. Confirm thermal model, width, connection, OS and driver only when hardware acceptance is resumed.
+
 ## 22 December 2026 · Shared checks for the two non-pharmacy drafts
 
 - #2991 (University), checked at `25d6c8fc`: 24 migrations, including all 18 #2364 migration suffixes with different timestamps. Treat them as alternative histories, not cumulative. Synthetic cutover at 25,000 records is not evidence for Sales-assigned lower seat limits. If resumed, retain B26-01 invitation, matriculation, import-finalization and prior-limit audit checks; do not assume the old failures persist.
