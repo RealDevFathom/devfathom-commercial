@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 22 December 2026 · 14:55 PKT — Main integration pass complete
+
+GitHub confirms four additional develop merges (#2424, #2365, #2990, #1007) and no further issue closures this interval. Main’s completed turn `01a29d01-5bfb-72f5-8096-ed931a5e3959` reports 27 merges and nine closures for its pass, leaving 36 issues and 31 PRs. It identifies 24 conflicting PRs and seven dependency/workflow checks. Main reports a passing 289-page production build, 1,799 Warehouse tests and three upgrades, 577 Counter tests plus mobile regression; full repository typecheck remains constrained by Cloud memory. These are Main’s receipts, not independent re-runs. #1276 and #2355 are closed on GitHub with acceptance requirements outstanding. Deployment, offline enablement, live messaging, and catalogue/import ownership holds remain. No duplicate dispatch.
+
 ## 22 December 2026 · Finance #1755 review evidence
 
 **Merged, targeted regression tests present; release acceptance pending.** Verified in [Finance merge `c7d1e830`](https://github.com/RealDevFathom/devfathom-commercial/blob/c7d1e8304e1a5a08bd2718a7809ce95cc3c825dc/src/app/(app)/pharmacy/reports/visual-reports.refresh.test.tsx#L425-L452) from #2952 head `b26c03c8`: tests cover a late comparison denial after comparison is turned off and a retry whose current-period response succeeds before the comparison. Their presence does not establish a passing run. Reuse Main’s exact-head results if available. Keep #1755 open and preserve E03’s reserved signed-in cases, formal approval and deployment holds. No duplicate fix or test run.
