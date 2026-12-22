@@ -4488,6 +4488,9 @@ export const pharmacySalesRouter = router({
             },
             true
           );
+          // Keep skipInput and record only the till identifier accepted by the camera gateway.
+          if (/^[a-zA-Z0-9_-]{1,128}$/.test(refund.deviceId))
+            annotateAudit(ctx, { metadata: { counterDeviceId: refund.deviceId } });
           return { ...result, refund: paid };
         });
       } catch (e) {
