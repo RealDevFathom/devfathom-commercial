@@ -1,5 +1,12 @@
 # Dot · DevFathom work tracker
 
+## 22 December 2026 · Shared checks for the two non-pharmacy drafts
+
+- #2991 (University), checked at `25d6c8fc`: 24 migrations, including all 18 #2364 migration suffixes with different timestamps. Treat them as alternative histories, not cumulative. Synthetic cutover at 25,000 records is not evidence for Sales-assigned lower seat limits. If resumed, retain B26-01 invitation, matriculation, import-finalization and prior-limit audit checks; do not assume the old failures persist.
+- #2992 (hospitality), checked at `8d662e8c`: the diff touches `src/lib/pharmacy/accounts/profit-loss.ts`, `src/lib/pharmacy/ledger-lock.ts` and the shared Prisma schema. If nominated for integration, require shared journal and typecheck evidence, plus exact-head evidence for the previously failed #964 fixture cases (housekeeping state, USD rate plan on a PKR property, over-limit tax fixture).
+
+Both drafts stay outside pharmacy dispatch. This is a merge-boundary note, not a review verdict or approval. No duplicate work, merges or deployment.
+
 ## 22 December 2026 · 16:35 PKT — New PRs outside pharmacy scope
 
 GitHub shows 36 issues and 33 PRs open. Two new PRs target `develop`: University #2991 `e3d91b93` (builds on #2364; do not duplicate or independently integrate either) and hospitality #2992 `0e58c060` (ports the foundation from draft #964). Both remain outside this pharmacy dispatch; leave them with their owners and Main. No new pharmacy fix, merge or issue closure verified. Main and 33 listed turns are complete; no running or queued turns found.
