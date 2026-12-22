@@ -108,6 +108,7 @@ it.each([
   ['restaurant', '/demo/restaurant'],
   ['pharmacy', '/demo/pharmacy'],
   ['hospitality', '/demo/hotel'],
+  ['university', '/demo/university'],
 ])('links %s sign-in to an anonymous demo', async (vertical, href) => {
   mocks.actor.mockResolvedValue(null);
   const page = await LoginPage({ searchParams: Promise.resolve({ vertical }) });

@@ -127,6 +127,7 @@ describe('platform host routing', () => {
       '/demo/restaurant',
       '/demo/pharmacy',
       '/demo/hotel',
+      '/demo/university',
       '/demo/restaurants',
       '/demo/restaurants/seats',
     ]) {

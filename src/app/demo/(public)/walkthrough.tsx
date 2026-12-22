@@ -189,7 +189,11 @@ export function Walkthrough({
                 <Link href="/demo" className={cn(buttonVariants({ size: 'touch' }), 'w-full')}>
                   <ListRestart aria-hidden /> Try another demo
                 </Link>
-                {vertical === 'agency' ? (
+                {vertical === 'university' ? (
+                  <p className="text-sm leading-relaxed">
+                    This sample statement is for the demo only. No fees are due.
+                  </p>
+                ) : vertical === 'agency' ? (
                   <p className="text-sm leading-relaxed">
                     Contact your workspace admin for an agency invitation.
                   </p>

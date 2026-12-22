@@ -1,27 +1,33 @@
 import type { LoginVertical } from '@/app/login/vertical';
 
-export type DemoVertical = Exclude<LoginVertical, 'default'>;
+// The University preview works independently of live tenant provisioning.
+export type DemoVertical = Exclude<LoginVertical, 'default'> | 'university';
 
 export const demos = {
-  agency: {
-    name: 'Agency',
-    workspace: 'Bluepeak App',
-    description: 'Assign a design task, review the work and prepare a client invoice.',
+  pharmacy: {
+    name: 'Pharmacy',
+    workspace: 'Sehat Pharmacy',
+    description: 'Check batches, ring up a sale and see the stock change.',
   },
   restaurant: {
     name: 'Restaurant',
     workspace: 'Karahi Khaas',
-    description: 'Take a table order, run the kitchen ticket and settle the bill.',
-  },
-  pharmacy: {
-    name: 'Pharmacy',
-    workspace: 'Sehat Pharmacy',
-    description: 'Ring up a sale, check the batches and see what’s left on the shelf.',
+    description: 'Take a table order, prepare each dish and settle the bill.',
   },
   hotel: {
-    name: 'Hospitality',
+    name: 'Hotel',
     workspace: 'Cedar House',
-    description: 'Release a room after repairs, record cleaning and inspect it for guests.',
+    description: 'Release a room after repairs, clean it and inspect it for guests.',
+  },
+  university: {
+    name: 'University',
+    workspace: 'Pilot University',
+    description: 'Register for a course, manage a waitlist and issue tuition challans.',
+  },
+  agency: {
+    name: 'Agency',
+    workspace: 'Bluepeak',
+    description: 'Assign a software or marketing project, review the work and invoice the client.',
   },
 } satisfies Record<DemoVertical, { name: string; workspace: string; description: string }>;
 

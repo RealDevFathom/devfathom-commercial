@@ -4,10 +4,12 @@ import { demos, isDemoVertical } from '@/lib/demo/public-demos';
 import { HotelDemo } from '../hotel';
 import { PharmacyDemo } from '../pharmacy';
 import { RestaurantDemo } from '../restaurant';
+import { UniversityDemo } from '../university';
 
 const workflows = {
   agency: AgencyDemo,
   restaurant: RestaurantDemo,
+  university: UniversityDemo,
   pharmacy: PharmacyDemo,
   hotel: HotelDemo,
 };

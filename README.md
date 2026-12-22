@@ -28,16 +28,22 @@ Open `/demo` on the app host or choose **Try the demo** on the sign-in screen.
 Each walkthrough runs with fictional data in the browser. Visitors can turn on
 tour tips, revisit a step or restart. Reloading clears the sample work.
 
-| Workspace   | Public path        | What visitors can try                                       |
-| ----------- | ------------------ | ----------------------------------------------------------- |
-| Agency      | `/demo/agency`     | Assign a designer, review subtasks and draft an invoice.    |
-| Restaurant  | `/demo/restaurant` | Take an order, prepare individual dishes and settle a bill. |
-| Pharmacy    | `/demo/pharmacy`   | Check batch selection, take cash and trace stock changes.   |
-| Hospitality | `/demo/hotel`      | Release a room block, record cleaning and inspect the room. |
+| Workspace  | Public path        | What visitors can try                                        |
+| ---------- | ------------------ | ------------------------------------------------------------ |
+| Agency     | `/demo/agency`     | Manage a software or marketing project and draft an invoice. |
+| Restaurant | `/demo/restaurant` | Take an order, prepare individual dishes and settle a bill.  |
+| Pharmacy   | `/demo/pharmacy`   | Check batch selection, take cash and trace stock changes.    |
+| Hotel      | `/demo/hotel`      | Release a room block, record cleaning and inspect the room.  |
+| University | `/demo/university` | Try course registration, waitlists and tuition installments. |
 
 These routes need no account, access code or database seed. The separate
 [restaurant sales demo](./docs/demo-restaurants.md) at `/demo/restaurants`
 still uses an access code and shared presentation seats.
+
+For a local preview in a clean checkout, use Node 22.20 or later and Bun 1.4.2.
+Run `bun install --frozen-lockfile` and `bun run dev --hostname 127.0.0.1 --port 3100`,
+then visit [the gallery](http://127.0.0.1:3100/demo). The samples use no database,
+including the University preview, which runs independently of tenant provisioning.
 
 ## Verticals
 

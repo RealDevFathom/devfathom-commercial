@@ -51,7 +51,7 @@ function Planter({ x, y }: { x: number; y: number }) {
 }
 
 export function Storefront({ vertical }: { vertical: DemoVertical }) {
-  const height = { agency: 76, restaurant: 60, pharmacy: 66, hotel: 96 }[vertical];
+  const height = { agency: 76, restaurant: 60, pharmacy: 66, hotel: 96, university: 67 }[vertical];
   return (
     <svg
       aria-hidden
@@ -68,6 +68,20 @@ export function Storefront({ vertical }: { vertical: DemoVertical }) {
       <g transform="matrix(1 .35 0 1 24 112.5)">
         <rect y={-height} width="90" height={height} />
         <path d="M0 -4h90" />
+        {vertical === 'university' && (
+          <>
+            <path d="M0 -61h90v52H0Z" fill={shade} />
+            <path d="M36 -9v-27a9 9 0 0 1 18 0v27Z" fill={ink} />
+            <path d="M37 -35h16m-8 0v25" stroke={paper} />
+            {[10, 31, 59, 80].map((x) => (
+              <g key={x} transform={`translate(${x} 0)`}>
+                <path d="M-4 -57h8v44h-8Z" />
+                <path d="M-7 -61H7v4H-7Zm0 48H7v4H-7Z" />
+              </g>
+            ))}
+            <path d="M0 -9h90M21 -9h48v4H21Zm-4 4h56v5H17Z" />
+          </>
+        )}
         {vertical === 'agency' && (
           <>
             <path d="M6 -70h78v29H6Z" fill={shade} />
@@ -136,6 +150,17 @@ export function Storefront({ vertical }: { vertical: DemoVertical }) {
       <g transform={`translate(0 ${-height})`}>
         <path d="M24 112.5 84 91.5 174 123 114 144Z" />
         <path d="M36 112.5 84 96 162 123 114 140Z" fill={shade} />
+        {vertical === 'university' && (
+          <>
+            <path d="M69 96.75 129 75.75 174 123 114 144Z" fill={coral} />
+            <g transform="matrix(1 .35 0 1 24 112.5)">
+              <path d="M0 0 45 -31.5 90 0Z" />
+              <path d="M14 -4 45 -25 76 -4Z" fill={shade} />
+              <circle cx="45" cy="-13" r="8" />
+              <path d="M45 -18v5l4 2" fill="none" />
+            </g>
+          </>
+        )}
         {vertical === 'agency' &&
           [0, 1, 2].map((i) => (
             <g key={i} transform={`translate(${i * 22} ${i * 7.7})`}>

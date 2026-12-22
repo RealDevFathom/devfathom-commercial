@@ -60,6 +60,52 @@ test('agency tour keeps the selected designer and bills only the chosen work', a
   await finish();
 });
 
+test('marketing agency invoices the campaign without the social ads', async ({ page }) => {
+  const finish = await openDemo(page, 'agency');
+  await button(page, 'Marketing').click();
+  await page.getByRole('button', { name: /Sam Patel/ }).click();
+  await button(page, 'Assign task').click();
+  await page.getByRole('checkbox', { name: 'Test the booking link' }).click();
+  await button(page, 'Mark task done').click();
+  await page.getByRole('checkbox', { name: /Social ad set/ }).click();
+  await button(page, 'Create draft invoice').click();
+  await expect(page.getByRole('heading', { name: 'Invoice INV-2026-018' })).toBeVisible();
+  await expect(page.getByText('Sam Patel', { exact: true })).toBeVisible();
+  const invoice = page.locator('dl').filter({ hasText: 'Total due' });
+  await expect(invoice).toContainText('Summer email campaign');
+  await expect(invoice).toContainText('$4,500');
+  await expect(invoice).not.toContainText('Social ad set');
+  await finish();
+});
+
+test('university charges enrolled credits only and updates challans when a seat opens', async ({
+  page,
+}) => {
+  const finish = await openDemo(page, 'university');
+  const main = page.getByRole('main');
+  await page.getByRole('button', { name: /Section C/ }).click();
+  await expect(button(page, 'Register section')).toBeDisabled();
+  await page.getByRole('button', { name: /Section B/ }).click();
+  await button(page, 'Join waitlist').click();
+  await expect(main).toContainText('Waitlisted');
+  await expect(main).toContainText('3 of 18');
+  await button(page, 'Preview tuition').click();
+  await expect(main).toContainText('PKR 36,000');
+  await button(page, 'Two installments').click();
+  await button(page, 'Issue challans').click();
+  await expect(page.getByText('PKR 18,000', { exact: true })).toHaveCount(2);
+  await expect(page.locator('a[href^="/login/register"]')).toHaveCount(0);
+
+  await button(page, 'Schedule').click();
+  await button(page, 'Open a seat').click();
+  await expect(main).toContainText('6 of 18');
+  await button(page, 'Preview tuition').click();
+  await button(page, 'One payment').click();
+  await button(page, 'Issue challan').click();
+  await expect(main).toContainText('PKR 60,000');
+  await finish();
+});
+
 test('restaurant requires ready dishes and enough cash before posting the sample bill', async ({
   page,
 }) => {

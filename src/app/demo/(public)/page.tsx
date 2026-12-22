@@ -8,7 +8,7 @@ import { Storefront } from './storefront';
 export const metadata = {
   title: 'Interactive demos',
   description:
-    'Try the DevFathom workspaces for agencies, restaurants, pharmacies and hotels with sample data.',
+    'Try DevFathom for pharmacies, restaurants, hotels, universities and agencies with sample data.',
 };
 
 export default function DemoDirectory() {
@@ -21,20 +21,20 @@ export default function DemoDirectory() {
         showMarker={false}
         className="mb-6 border-0 pb-0 sm:mb-8"
       />
-      <div className="grid gap-4 lg:grid-cols-2 lg:gap-5">
+      <div className="grid gap-4 md:grid-cols-2 lg:gap-5 xl:grid-cols-6">
         {(Object.keys(demos) as DemoVertical[]).map((vertical) => {
           const { name, description } = demos[vertical];
           return (
             <Link
               key={vertical}
               href={`/demo/${vertical}`}
-              className="group min-w-0 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+              className="group min-w-0 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background md:max-xl:last:col-span-2 xl:col-span-2 xl:nth-last-[-n+2]:col-span-3"
             >
-              <SectionCard className="grid h-full grid-cols-[32%_1fr] items-center gap-4 p-4 transition-colors group-hover:border-border-strong group-active:bg-surface-sunken sm:grid-cols-[38%_1fr] sm:gap-7 sm:p-6 xl:p-8">
+              <SectionCard className="grid h-full grid-cols-[32%_1fr] items-center gap-4 p-4 transition-colors group-hover:border-border-strong group-active:bg-surface-sunken lg:gap-5 lg:p-6 xl:grid-cols-[36%_1fr]">
                 <Storefront vertical={vertical} />
                 <div>
-                  <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">{name}</h2>
-                  <p className="mt-2 max-w-sm text-sm leading-relaxed text-text-muted sm:text-base">
+                  <h2 className="text-2xl font-semibold tracking-tight lg:text-3xl">{name}</h2>
+                  <p className="mt-2 max-w-sm text-sm leading-relaxed text-text-muted lg:text-base">
                     {description}
                   </p>
                   <span className="mt-5 inline-flex items-center gap-2 text-sm font-semibold text-accent-brand group-hover:text-accent-brand-hover">
