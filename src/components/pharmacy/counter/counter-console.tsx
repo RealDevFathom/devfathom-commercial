@@ -5470,7 +5470,7 @@ function ScopedPharmacyCounterConsole({
         >
           {actionsOpen && branchAuthorized && (
             <CounterBranchUnitSetting
-              key={branchId}
+              key={`unit:${branchId}`}
               branchId={branchId}
               value={branchDefault}
               requirePaymentDetails={configuredBranch?.requirePaymentDetails ?? false}
@@ -5485,7 +5485,7 @@ function ScopedPharmacyCounterConsole({
             refresh={refreshCart}
           />
           <CounterDemandSheet
-            key={branchId}
+            key={`demand:${branchId}`}
             branchId={branchId}
             saleId={demandSaleId}
             query={activeRow?.displayName ?? query}
