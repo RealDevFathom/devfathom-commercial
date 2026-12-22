@@ -11,11 +11,17 @@ import { encryptSecret } from '@/lib/secret-crypto';
 import { sendEmail } from '@/lib/email';
 import { clientIp, rateLimit } from '@/lib/rate-limit';
 import type { UniversityContext } from './office-types';
-import { listOpenIntakes, readStudentApplications, readStudentAcademics } from './academics';
+import {
+  listOpenIntakes,
+  readStudentApplications,
+  readStudentAcademics,
+  registerStudent,
+} from './academics';
 import { readLearnerCommunity } from './community';
 import { readLearnerResearch } from './research';
 import { readLearnerSupport } from './academic-support';
 import { readStudentFinance } from './finance';
+import { queueAcademicAccess } from './academic-access';
 import { resolveLearnerEmail } from './account-recovery';
 
 export class PortalError extends Error {
@@ -43,7 +49,10 @@ function codeHash(id: string, code: string) {
     .digest('hex');
 }
 export async function portalTenant(request: Request) {
-  const org = await resolveExplicitOrganizationByHost(requestHost(request));
+  return universityHost(requestHost(request));
+}
+async function universityHost(host: string) {
+  const org = await resolveExplicitOrganizationByHost(host);
   if (!org || org.vertical !== 'UNIVERSITY' || !['ACTIVE', 'GRACE'].includes(org.status))
     throw new PortalError(404, 'University portal unavailable.');
   return org;
@@ -53,11 +62,25 @@ type PortalWork<T> = (
   organizationId: string,
   entitlements: EntitlementView
 ) => Promise<T>;
+const academicAccess = queueAcademicAccess(async (host) => {
+  const org = await universityHost(host);
+  const entitlements = await resolveCurrentOrganizationEntitlements(org.id);
+  return { org, entitlements };
+});
 export async function inPortal<T>(request: Request, module: string, run: PortalWork<T>) {
+  if (module === 'university-academics') {
+    const { org, entitlements } = await academicAccess(requestHost(request));
+    return inUniversity(org, module, run, entitlements);
+  }
   return inUniversity(await portalTenant(request), module, run);
 }
-async function inUniversity<T>(org: TenantOrganization, module: string, run: PortalWork<T>) {
-  const ent = await resolveCurrentOrganizationEntitlements(org.id);
+async function inUniversity<T>(
+  org: TenantOrganization,
+  module: string,
+  run: PortalWork<T>,
+  current?: EntitlementView
+) {
+  const ent = current ?? (await resolveCurrentOrganizationEntitlements(org.id));
   if (
     ent.vertical !== 'UNIVERSITY' ||
     !hasModule(ent, 'university-core') ||
@@ -164,6 +187,21 @@ export async function readPerson(db: ScopedDb, org: string, token: string | unde
     WHERE s.organization_id=${org} AND s.token_hash=${portalHash(token)} AND s.expires_at>now()`;
   return person ?? null;
 }
+/** This path needs only the current session owner. The session's composite
+ * foreign key excludes detached accounts. Never read identity evidence here. */
+export async function registerLearner(request: Request, rawSection: unknown) {
+  const token = (await cookies()).get(portalCookie)?.value;
+  return inPortal(request, 'university-academics', async (db, organizationId) => {
+    if (!token || !/^[\w-]{43}$/.test(token)) throw new PortalError(401, 'Sign in to continue.');
+    const [session] = await db.$queryRaw<{ person_id: string }[]>`
+      SELECT person_id FROM university_portal_sessions WHERE organization_id=${organizationId}
+        AND token_hash=${portalHash(token)} AND expires_at>now()`;
+    if (!session) throw new PortalError(401, 'Sign in to continue.');
+    const section = z.string().trim().min(1).max(128).parse(rawSection);
+    return registerStudent({ db, organizationId }, session.person_id, section);
+  });
+}
+
 export async function withLearner<T>(
   request: Request,
   module: string,

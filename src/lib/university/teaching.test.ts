@@ -114,6 +114,7 @@ beforeAll(async () => {
     '01000_university_academic_support',
     '02200_university_teaching',
     '02500_university_moderation',
+    '02600_university_registration_plan',
   ]) {
     await engine.exec(
       readFileSync('prisma/migrations/202701110' + migration + '/migration.sql', 'utf8')

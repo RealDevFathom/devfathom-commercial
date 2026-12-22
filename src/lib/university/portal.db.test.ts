@@ -10,6 +10,8 @@ const doubles = vi.hoisted(() => ({
   deliver: vi.fn(),
   transaction: vi.fn(),
   staff: vi.fn(),
+  session: '',
+  register: vi.fn(),
   licensed: true,
   status: 'ACTIVE',
 }));
@@ -18,7 +20,13 @@ vi.mock('@/lib/tenancy/scoped-db', () => ({
   withTenantDb: doubles.transaction,
   withPlatformDb: async () => [{ id: 'university', name: 'Trial' }],
 }));
-vi.mock('@/lib/university/academics', () => ({ admissionsOffice: {} }));
+vi.mock('next/headers', () => ({
+  cookies: async () => ({ get: () => ({ value: doubles.session }) }),
+}));
+vi.mock('@/lib/university/academics', () => ({
+  admissionsOffice: {},
+  registerStudent: doubles.register,
+}));
 vi.mock('@/lib/university/access', () => ({
   withUniversityStaff: doubles.staff,
   canAccessOffice: () => true,
@@ -47,6 +55,7 @@ import { scopesOffice } from './scopes';
 import { requireMatriculationEvidence } from './evidence';
 import { claimNotices, queueFeeReminders, deliverUniversityNotices } from './notices-worker';
 import {
+  registerLearner,
   portalTenant,
   portalHash,
   readPerson,
@@ -379,6 +388,26 @@ run('learner account and private documents on PostgreSQL', () => {
       await db.$executeRaw`INSERT INTO university_student_programs(organization_id,person_id,intake_id)
         VALUES('university',${person},'intake')`;
     });
+    const register = () =>
+      registerLearner(new Request('https://university.example/apply/portal/register'), 'section');
+    doubles.session = session;
+    await register();
+    expect(doubles.register).toHaveBeenCalledWith(
+      expect.objectContaining({ organizationId: 'university' }),
+      person,
+      'section'
+    );
+    doubles.session = 'x'.repeat(43);
+    await expect(register()).rejects.toMatchObject({ status: 401 });
+    doubles.session = session;
+    doubles.licensed = false;
+    try {
+      await expect(register()).rejects.toMatchObject({ status: 404 });
+    } finally {
+      doubles.licensed = true;
+      doubles.session = '';
+    }
+    expect(doubles.register).toHaveBeenCalledTimes(1);
     const record = await currentPerson();
     expect(record).toMatchObject({ matriculated: true, identity_status: 'VERIFIED' });
     const edit = async () =>

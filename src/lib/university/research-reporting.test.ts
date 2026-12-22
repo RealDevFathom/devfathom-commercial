@@ -69,6 +69,7 @@ beforeAll(async () => {
   await engine.exec(migration('20270111001000_university_academic_support'));
   await engine.exec(migration('20270111002200_university_teaching'));
   await engine.exec(migration('20270111002500_university_moderation'));
+  await engine.exec(migration('20270111002600_university_registration_plan'));
   await engine.exec(`
     INSERT INTO university_terms(organization_id,term,starts_on,ends_on,register_from,register_until,drop_until,max_credits)
       VALUES ('uni','Fall','2024-03-15',CURRENT_DATE+100,'2024-03-01',CURRENT_DATE+5,CURRENT_DATE+10,18);

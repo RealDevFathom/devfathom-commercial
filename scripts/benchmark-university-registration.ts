@@ -52,6 +52,7 @@ async function prepare(setup: Pool) {
       '20270111000500_university_academics',
       '20270111001000_university_academic_support',
       '20270111002200_university_teaching',
+      '20270111002600_university_registration_plan',
     ])
       await client.query(
         await readFile('prisma/migrations/' + migration + '/migration.sql', 'utf8')

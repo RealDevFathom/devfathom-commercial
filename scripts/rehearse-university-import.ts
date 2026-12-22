@@ -6,6 +6,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from 'pg';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
@@ -380,6 +381,17 @@ async function main() {
         await db.$disconnect();
       }
     } finally {
+      // The application supplies its own pg.Pool. Prisma disconnects its
+      // adapter before that pool retires idle sessions (10 seconds by default).
+      const deadline = Date.now() + 30_000;
+      while (Date.now() < deadline) {
+        const clients = await admin.query(
+          'SELECT 1 FROM pg_stat_activity WHERE datname=$1 LIMIT 1',
+          [database]
+        );
+        if (!clients.rowCount) break;
+        await delay(500);
+      }
       await admin.query('DROP DATABASE ' + database);
       console.log('Removed the disposable rehearsal database.');
     }

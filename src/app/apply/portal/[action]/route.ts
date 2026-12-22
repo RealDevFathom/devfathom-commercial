@@ -7,6 +7,7 @@ import { runLearnerCommunityAction, learnerCommunityActions } from '@/lib/univer
 import {
   PortalError,
   withLearner,
+  registerLearner,
   sendPortalCode,
   verifyPortalCode,
   portalCookie,
@@ -23,7 +24,6 @@ import {
   acceptStudentOffer,
   appealGrade,
   appealAdmissionDecision,
-  registerStudent,
   withdrawStudent,
   listOpenIntakes,
 } from '@/lib/university/academics';
@@ -72,10 +72,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ act
       });
       return response;
     }
+    if (action === 'register') return json(await registerLearner(request, body.id));
     const communityAction = learnerCommunityActions.some((item) => item.key === action);
     const moduleKey = communityAction
       ? 'university-services'
-      : ['register', 'withdraw', 'appeal'].includes(action)
+      : ['withdraw', 'appeal'].includes(action)
         ? 'university-academics'
         : ['sign-out', 'sign-out-all', 'mark-read'].includes(action)
           ? 'university-core'
@@ -145,7 +146,6 @@ export async function POST(request: Request, { params }: { params: Promise<{ act
           z.string().trim().min(1).max(1200).parse(body.reason)
         );
       if (action === 'accept') return acceptStudentOffer(ctx, person.id, id);
-      if (action === 'register') return registerStudent(ctx, person.id, id);
       if (action === 'withdraw') return withdrawStudent(ctx, person.id, id);
       if (action === 'appeal')
         return appealGrade(
