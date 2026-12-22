@@ -725,6 +725,7 @@ function RoomTypeForm({
           min={1}
           max={100}
           step={1}
+          key={kind === 'BED' ? 'bed' : 'room'}
           defaultValue={kind === 'BED' ? 1 : 2}
           {...fieldProps('baseAdults')}
           required
@@ -739,6 +740,7 @@ function RoomTypeForm({
           min={1}
           max={100}
           step={1}
+          key={kind === 'BED' ? 'bed' : 'room'}
           defaultValue={kind === 'BED' ? 1 : 2}
           {...fieldProps('maxAdults', false)}
           required

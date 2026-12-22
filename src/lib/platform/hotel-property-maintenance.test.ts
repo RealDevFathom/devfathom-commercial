@@ -1,5 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
+vi.mock('@/lib/entitlements', () => ({
+  resolvePlatformOrganizationEntitlements: vi.fn(async () => ({
+    vertical: 'HOSPITALITY',
+    enabledModules: ['hotel-core'],
+    limits: { 'hotel.properties.max': 2, 'hotel.rooms.max': 50 },
+    activeSeats: 1,
+    seatLimit: 10,
+  })),
+}));
 vi.mock('server-only', () => ({}));
 const security = vi.hoisted(() => ({ assert: vi.fn() }));
 vi.mock('@/lib/platform/auth', () => ({ assertPlatformCapability: security.assert }));
@@ -32,15 +41,41 @@ const facts = {
   checkOutTime: '12:00',
   auditTime: '03:00',
   taxProfileId: 'tax_1',
-  businessDatePolicy: { rollover: 'audit' },
+  taxConfiguration: {
+    productClass: 'HOTEL',
+    province: 'PUNJAB',
+    priceMode: 'EXCLUSIVE',
+    roomServicesTaxBps: 1250,
+    levies: [],
+  },
+  businessDatePolicy: { rollover: 'audit' as const },
 };
 const db = {
+  $queryRaw: vi.fn(async () => [
+    {
+      branchId: 'created_property',
+      name: 'Example Property',
+      timezone: 'Asia/Karachi',
+      auditTime: '03:00',
+      businessDate: null,
+    },
+  ]),
+  hotelRoom: { count: vi.fn(async () => 0) },
+  hotelBed: { count: vi.fn(async () => 0) },
+  hotelReservation: { count: vi.fn(async () => 0) },
+  hotelFolio: { count: vi.fn(async () => 0) },
+  hotelSpaceBooking: { count: vi.fn(async () => 0) },
   platformAuditLog: { create: vi.fn() },
   $queryRawUnsafe: vi.fn(),
   organization: { findUnique: vi.fn() },
   user: { findFirst: vi.fn() },
   organizationRole: { findFirst: vi.fn(), count: vi.fn() },
-  hotelProperty: { update: vi.fn(), findUniqueOrThrow: vi.fn() },
+  hotelProperty: {
+    count: vi.fn(async () => 1),
+    updateMany: vi.fn(),
+    update: vi.fn(),
+    findUniqueOrThrow: vi.fn(),
+  },
   hotelPropertyAssignment: { findFirst: vi.fn(), upsert: vi.fn(), count: vi.fn() },
   hotelRoomType: { count: vi.fn() },
   hotelFunctionSpace: { count: vi.fn() },
@@ -146,6 +181,20 @@ describe('platform Hotel property maintenance', () => {
       db.organizationRole.findFirst.mockResolvedValue({ key: 'foreign-template' });
     await expect(recoverHotelPropertyManager(client, tuple)).rejects.toThrow();
     expect(db.hotelPropertyAssignment.upsert).not.toHaveBeenCalled();
+  });
+  it('preserves an active property with open bookings and an inactive property at capacity', async () => {
+    db.$queryRawUnsafe.mockResolvedValueOnce([
+      { branchId: 'property_1', active: true, name: 'Synthetic' },
+    ]);
+    db.hotelReservation.count.mockResolvedValueOnce(1);
+    await expect(deactivateHotelProperty(client, 'org_1', 'property_1')).rejects.toThrow(
+      'open bookings'
+    );
+    db.hotelProperty.count.mockResolvedValueOnce(2);
+    await expect(reactivateHotelProperty(client, 'org_1', 'property_1')).rejects.toThrow(
+      'property limit'
+    );
+    expect(db.hotelProperty.update).not.toHaveBeenCalled();
   });
   it('deactivates the locked property without deleting its assignments', async () => {
     db.$queryRawUnsafe.mockResolvedValue([
@@ -257,7 +306,7 @@ describe('platform Hotel property maintenance', () => {
 
 describe('Hotel maintenance command policy', () => {
   const request = new Request('https://synthetic.invalid/api/platform/control', { method: 'POST' });
-  it.each(['recover', 'deactivate', 'reactivate'])(
+  it.each(['create', 'recover', 'deactivate', 'reactivate'])(
     'requires the accepted security-write capability for %s',
     async (action) => {
       await expect(

@@ -1,6 +1,9 @@
 import type { FinanceSourceKind } from '@/generated/prisma/client';
 
 const FINANCE_SOURCE_LABELS = {
+  HOTEL_FOLIO: 'Guest folio',
+  HOTEL_PAYMENT: 'Hotel payment',
+  HOTEL_EVENT: 'Banquet or event',
   PHARMACY_OFFLINE_CASH_RESOLUTION: 'Offline cash resolution',
   PHARMACY_REJECTED_OFFLINE_CASH: 'Rejected offline receipt',
   PHARMACY_TERMINAL_REFUND: 'Card provider refund',

@@ -65,6 +65,23 @@ it('requires property facts and sensible room counts', () => {
 
 afterEach(() => vi.useRealTimers());
 
+it('accepts venue requests without rooms or guest times and keeps lodging checks intact', () => {
+  const venue = { ...restaurant, vertical: 'hotel', propertyMode: 'Venue', city: 'Lahore' };
+  expect(workspaceRequestSchema.parse(venue).rooms).toBe('0');
+  expect(workspaceRequestSchema.parse({ ...venue, rooms: '0' }).rooms).toBe('0');
+  expect(workspaceRequestSchema.safeParse({ ...venue, rooms: '1' }).success).toBe(false);
+  expect(workspaceRequestSchema.safeParse({ ...venue, city: '' }).success).toBe(false);
+  expect(
+    workspaceRequestSchema.safeParse({
+      ...venue,
+      propertyMode: 'Hotel',
+      rooms: '0',
+      checkIn: '14:00',
+      checkOut: '12:00',
+    }).success
+  ).toBe(false);
+});
+
 it.each([
   ['2099-02-31', false],
   ['2099-02-29', false],

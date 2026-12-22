@@ -7,10 +7,46 @@ vi.mock('@/lib/tenancy/scoped-db', () => mocks);
 import {
   resolveCurrentOrganizationEntitlements,
   resolveOrganizationEntitlements,
+  resolvePlatformOrganizationEntitlements,
 } from './entitlements';
 
 describe('baseline entitlement resolution', () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it.each([
+    ['HOSPITALITY', 2],
+    ['UNIVERSITY', 10],
+    ['AGENCY', 10],
+  ] as const)(
+    'applies the hotel seat ceiling only to hospitality (%s)',
+    async (vertical, expected) => {
+      const db = {
+        organization: {
+          findUnique: vi
+            .fn()
+            .mockResolvedValue({ id: 'org_1', seatLimit: 10, packageId: null, vertical }),
+        },
+        organizationModule: { findMany: vi.fn().mockResolvedValue([]) },
+        organizationLimit: {
+          findMany: vi.fn().mockResolvedValue([{ key: 'hotel.users.max', value: 2 }]),
+        },
+        user: { count: vi.fn().mockResolvedValue(1) },
+        platformModule: { findMany: vi.fn().mockResolvedValue([]) },
+        platformContract: { findMany: vi.fn().mockResolvedValue([]) },
+      };
+      const snapshot = await resolvePlatformOrganizationEntitlements('org_1', db as never);
+      expect(snapshot.seatLimit).toBe(expected);
+      expect(mocks.withPlatformDb).not.toHaveBeenCalled();
+      expect(mocks.withTenantDb).not.toHaveBeenCalled();
+      expect(snapshot.enabledModules).toEqual(vertical === 'UNIVERSITY' ? ['audit'] : []);
+
+      mocks.withTenantDb.mockImplementationOnce((_id, run) => run(db));
+      mocks.withPlatformDb.mockImplementationOnce((run) => run(db));
+      const current = await resolveCurrentOrganizationEntitlements('org_1');
+      expect(current).toEqual(snapshot);
+      expect(mocks.withPlatformDb).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('always enables baseline modules and ignores package or override plumbing', async () => {
     const now = new Date('2026-09-02T00:00:00.000Z');

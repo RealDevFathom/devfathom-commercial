@@ -1,3 +1,4 @@
+import { hotelGuestSearches } from '@/lib/hotel/private-queries';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import {
   getTRPCErrorShape,
@@ -354,9 +355,9 @@ async function withoutDiscardedResults(req: Request, response: Response): Promis
  *
  * The unit of atomicity is the HTTP request, because the transaction is: a
  * batch commits only when every procedure in it succeeded. tRPC binds a batch to
- * a single procedure type — with `allowMethodOverride` off, a mutation runs
- * only on POST and a query only on GET — so the method decides what the
- * rollback can have discarded:
+ * a single procedure type. Guest searches travel as a single authenticated
+ * POST to avoid exposing private terms in URLs. All other reads use GET.
+ * The method determines what the rollback can have discarded:
  *
  *   - GET (queries): the response goes back UNTOUCHED. A query's result is what
  *     it read, and a rollback does not unread it, so a failing query must not
@@ -413,6 +414,9 @@ async function serveInTenantScope(
         endpoint: TRPC_ENDPOINT,
         req,
         router: appRouter,
+        allowMethodOverride: Boolean(
+          actor.session && req.method === 'POST' && hotelGuestSearches.has(procedurePaths(req)[0])
+        ),
         createContext: () =>
           createTRPCContext({
             req,

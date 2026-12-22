@@ -84,17 +84,16 @@ of live gateway authorization. Printing supports browser output and a local ESC/
 bridge running on the till PC. Physical hardware has not been validated, and cash
 drawer kick is not implemented. See [printing operations](./docs/product/modules/printing.md).
 
-### 🏨 Hotel — `src/app/(app)/hotel` _(in progress)_
+### 🏨 Hotel — `src/app/(app)/hotel`
 
-Currently setup/configuration only, under **Hotel settings**:
+- Property setup, roles, inventory, pricing, extras and meal plans
+- Availability, group reservations, waitlists, front desk and housekeeping
+- Folios, recorded payments and refunds, daily close and reporting
+- Direct booking, guest links, agencies, maintenance, events and chain search
+- Consent-based guest messaging in a sandbox, partner availability and GL exports
 
-- **Property** profile and staff property assignments
-- **Rooms** — room types, rooms, beds, room blocks and room status events
-- **Meal plans**, **extras**
-- **Function spaces** and space bookings
-- **Guest journey** templates
-
-Front-desk operations (reservations, check-in/out, folios) are not built yet.
+See [Hotel operations](docs/dev/hotel-operations.md) for package boundaries and
+external integration limits. Try a synthetic shift in [Harbour Light](docs/demo-hotel.md).
 
 ### University — Pakistan
 

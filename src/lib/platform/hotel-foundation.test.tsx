@@ -21,6 +21,15 @@ const mocks = vi.hoisted(() => ({
   journeyCreateMany: vi.fn(),
   orgCreate: vi.fn(),
 }));
+vi.mock('@/lib/entitlements', () => ({
+  resolvePlatformOrganizationEntitlements: vi.fn(async () => ({
+    vertical: 'HOSPITALITY',
+    enabledModules: ['hotel-core'],
+    limits: { 'hotel.properties.max': 2, 'hotel.rooms.max': 50 },
+    activeSeats: 1,
+    seatLimit: 10,
+  })),
+}));
 vi.mock('server-only', () => ({}));
 vi.mock('bcryptjs', () => ({ hash: vi.fn(async () => 'synthetic-hash'), compare: vi.fn() }));
 vi.mock('@/lib/secret-crypto', () => ({ encryptSecret: vi.fn() }));
@@ -41,9 +50,24 @@ vi.mock('@/components/platform/platform-command-form', () => ({
 
 const record = () => vi.fn(async () => ({ id: 'synthetic' }));
 const db = {
+  $queryRaw: vi.fn(async () => [
+    {
+      branchId: 'created_property',
+      name: 'Example Property',
+      timezone: 'Asia/Karachi',
+      auditTime: '03:00',
+      businessDate: null,
+    },
+  ]),
+  hotelRoom: { count: vi.fn(async () => 0) },
+  hotelBed: { count: vi.fn(async () => 0) },
+  hotelReservation: { count: vi.fn(async () => 0) },
+  hotelFolio: { count: vi.fn(async () => 0) },
+  hotelSpaceBooking: { count: vi.fn(async () => 0) },
   platformPackage: {
     findUnique: vi.fn(async () => ({
       id: 'package_1',
+      key: 'hotel-essentials',
       active: true,
       vertical: 'HOSPITALITY',
       defaultSeats: 10,
@@ -51,12 +75,25 @@ const db = {
     })),
     findMany: mocks.packageFindMany,
   },
-  organization: { create: mocks.orgCreate, findUnique: vi.fn(), update: record() },
-  organizationRole: { create: mocks.roleCreate, count: vi.fn() },
+  organization: {
+    create: mocks.orgCreate,
+    findFirst: vi.fn(),
+    findUnique: vi.fn(),
+    update: record(),
+  },
+  organizationRole: { create: mocks.roleCreate, findFirst: vi.fn(), count: vi.fn() },
   organizationDepartment: { createMany: record() },
-  user: { findFirst: vi.fn(async () => null), create: vi.fn(async () => ({ id: 'named_admin' })) },
-  hotelProperty: { create: mocks.propertyCreate, findFirst: vi.fn() },
-  hotelPropertyAssignment: { create: mocks.assignmentCreate },
+  user: {
+    findFirst: vi.fn().mockResolvedValue(null),
+    create: vi.fn(async () => ({ id: 'named_admin' })),
+  },
+  hotelProperty: {
+    count: vi.fn(async () => 1),
+    updateMany: vi.fn(),
+    create: mocks.propertyCreate,
+    findFirst: vi.fn(),
+  },
+  hotelPropertyAssignment: { count: vi.fn(async () => 1), create: mocks.assignmentCreate },
   hotelMealPlan: { createMany: mocks.mealPlanCreateMany },
   hotelJourneyTemplate: { createMany: mocks.journeyCreateMany },
   hotelRoomType: { count: vi.fn(async () => 0) },
@@ -68,6 +105,7 @@ const db = {
   organizationLifecycleEvent: { create: record() },
   platformAuditLog: { create: record() },
 };
+import { addHotelProperty } from './hotel-provisioning';
 import { executePlatformCommand } from './commands';
 import NewOrganizationPage from '@/app/platform/(console)/organizations/new/page';
 const actor = { id: 'operator_1', role: 'SUPER_ADMIN' } as never;
@@ -110,6 +148,52 @@ beforeEach(() => {
 });
 
 describe('Hospitality provisioning foundation', () => {
+  it('provisions venue organizations with the zero-room mode selected', async () => {
+    db.platformPackage.findUnique.mockResolvedValueOnce({
+      id: 'package_1',
+      key: 'hotel-venue',
+      active: true,
+      vertical: 'HOSPITALITY',
+      defaultSeats: 10,
+      moduleLinks: [],
+    });
+    await executePlatformCommand(actor, 'organization.create', payload, request);
+    expect(mocks.propertyCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ mode: 'VENUE' }) })
+    );
+    expect(mocks.assignmentCreate).toHaveBeenCalledOnce();
+  });
+  it('adds a second scoped property and refuses the next one at the active ceiling', async () => {
+    const input = {
+      organizationId: 'org_new',
+      userId: 'named_admin',
+      name: 'Second property',
+      addressLine: 'Second street',
+      timezone: 'Asia/Karachi',
+      city: 'Lahore',
+      bookingEngineSlug: 'second-property',
+      reason: 'Opening a second property',
+    };
+    db.organization.findFirst.mockResolvedValue({ id: 'org_new' });
+    db.user.findFirst.mockResolvedValueOnce({ id: 'named_admin' });
+    db.organizationRole.findFirst.mockResolvedValue({ id: 'owner_1' });
+    db.hotelProperty.findFirst.mockResolvedValueOnce(null);
+    await executePlatformCommand(actor, 'organization.hotelproperty.create', input, request);
+    expect(mocks.assignmentCreate).toHaveBeenCalledWith({
+      data: {
+        organizationId: 'org_new',
+        userId: 'named_admin',
+        organizationRoleId: 'owner_1',
+        branchId: 'created_property',
+        active: true,
+      },
+    });
+    expect(mocks.mealPlanCreateMany).toHaveBeenCalledOnce();
+    expect(mocks.journeyCreateMany).toHaveBeenCalledOnce();
+    db.hotelProperty.count.mockResolvedValueOnce(2);
+    await expect(addHotelProperty(db as never, input)).rejects.toThrow('property limit');
+    expect(mocks.propertyCreate).toHaveBeenCalledOnce();
+  });
   it('rejects activation at the command boundary despite complete other evidence and a stored readiness claim', async () => {
     db.organization.findUnique.mockResolvedValue({
       id: 'org_new',
@@ -133,7 +217,14 @@ describe('Hospitality provisioning foundation', () => {
       checkOutTime: '12:00',
       auditTime: '03:00',
       taxProfileId: 'tax_1',
-      businessDatePolicy: { rollover: 'audit' },
+      taxConfiguration: {
+        productClass: 'HOTEL',
+        province: 'PUNJAB',
+        priceMode: 'EXCLUSIVE',
+        roomServicesTaxBps: 1250,
+        levies: [],
+      },
+      businessDatePolicy: { rollover: 'audit' as const },
     });
     await expect(
       executePlatformCommand(
@@ -144,7 +235,9 @@ describe('Hospitality provisioning foundation', () => {
       )
     ).rejects.toThrow('ROOM_TYPES');
     expect(db.hotelProperty.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { organizationId: 'org_new', active: true } })
+      expect.objectContaining({
+        where: { organizationId: 'org_new', branchId: 'created_property', active: true },
+      })
     );
     expect(db.organization.update).not.toHaveBeenCalled();
     expect(db.organizationLifecycleEvent.create).not.toHaveBeenCalled();
@@ -174,7 +267,14 @@ describe('Hospitality provisioning foundation', () => {
       checkOutTime: '12:00',
       auditTime: '03:00',
       taxProfileId: 'tax_1',
-      businessDatePolicy: { rollover: 'audit' },
+      taxConfiguration: {
+        productClass: 'HOTEL',
+        province: 'PUNJAB',
+        priceMode: 'EXCLUSIVE',
+        roomServicesTaxBps: 1250,
+        levies: [],
+      },
+      businessDatePolicy: { rollover: 'audit' as const },
     });
     db.hotelRoomType.count.mockResolvedValue(1);
     await executePlatformCommand(
@@ -193,6 +293,15 @@ describe('Hospitality provisioning foundation', () => {
       })
     );
     expect(db.organizationLifecycleEvent.create).toHaveBeenCalledTimes(1);
+    expect(db.hotelProperty.updateMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org_new',
+        branchId: 'created_property',
+        active: true,
+        businessDate: null,
+      },
+      data: { businessDate: expect.any(Date) },
+    });
   });
 
   describe('a venue, whose configuration sells no room inventory', () => {
@@ -219,7 +328,14 @@ describe('Hospitality provisioning foundation', () => {
       checkOutTime: '12:00',
       auditTime: '03:00',
       taxProfileId: 'tax_1',
-      businessDatePolicy: { rollover: 'audit' },
+      taxConfiguration: {
+        productClass: 'HOTEL',
+        province: 'PUNJAB',
+        priceMode: 'EXCLUSIVE',
+        roomServicesTaxBps: 1250,
+        levies: [],
+      },
+      businessDatePolicy: { rollover: 'audit' as const },
     };
 
     it('refuses activation without an active function space, naming that step, even with room types', async () => {
@@ -263,9 +379,35 @@ describe('Hospitality provisioning foundation', () => {
         })
       );
       expect(db.organizationLifecycleEvent.create).toHaveBeenCalledTimes(1);
+      expect(db.hotelProperty.updateMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org_new',
+          branchId: 'created_property',
+          active: true,
+          businessDate: null,
+        },
+        data: { businessDate: expect.any(Date) },
+      });
     });
   });
 
+  it('creates a venue package with no room setup prerequisite', async () => {
+    db.platformPackage.findUnique.mockResolvedValueOnce({
+      id: 'package_1',
+      key: 'hotel-venue',
+      active: true,
+      vertical: 'HOSPITALITY',
+      defaultSeats: 25,
+      moduleLinks: [],
+    });
+    await executePlatformCommand(actor, 'organization.create', payload, request);
+    expect(mocks.propertyCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({ mode: 'VENUE' }),
+    });
+    expect(mocks.assignmentCreate).toHaveBeenCalledOnce();
+    expect(mocks.mealPlanCreateMany).toHaveBeenCalledOnce();
+    expect(mocks.journeyCreateMany).toHaveBeenCalledOnce();
+  });
   it('assigns only the named administrator to the created property using this organization Owner role', async () => {
     await executePlatformCommand(actor, 'organization.create', payload, request);
     expect(mocks.assignmentCreate).toHaveBeenCalledExactlyOnceWith({

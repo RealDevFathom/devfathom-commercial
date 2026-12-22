@@ -385,7 +385,7 @@ export function PlatformCommandForm({
           ) : null}
         </div>
       ) : null}
-      <div className={cn('grid gap-4 sm:grid-cols-2', compact ? 'py-4' : 'p-5')}>
+      <div className={cn('grid grid-cols-1 gap-4 sm:grid-cols-2', compact ? 'py-4' : 'p-5')}>
         {fields.map((field) => {
           if (field.type === 'hidden') {
             return (
@@ -402,7 +402,7 @@ export function PlatformCommandForm({
           const fieldId = `${fieldIdPrefix}-${field.name}`;
           const errorId = `${fieldId}-error`;
           return (
-            <div key={field.name} className={cn('block', wide && 'sm:col-span-2')}>
+            <div key={field.name} className={cn('block min-w-0', wide && 'sm:col-span-2')}>
               <label
                 htmlFor={fieldId}
                 className="mb-1.5 block text-xs font-semibold text-text-strong"

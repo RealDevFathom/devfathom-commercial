@@ -301,10 +301,11 @@ export default async function NewOrganizationPage({
                 maxLength: 3,
                 label: 'Currency',
                 required: true,
-                // A pharmacy launches in the Pakistan market (its province list is
-                // Pakistan), so it starts on PKR rather than the commercial USD
-                // default the operator would otherwise have to override by hand.
-                defaultValue: vertical === 'PHARMACY' || vertical === 'UNIVERSITY' ? 'PKR' : 'USD',
+                // Pharmacies, universities and hotels launch in the Pakistan market.
+                defaultValue:
+                  vertical === 'PHARMACY' || vertical === 'UNIVERSITY' || vertical === 'HOSPITALITY'
+                    ? 'PKR'
+                    : 'USD',
               },
               {
                 name: 'timezone',

@@ -118,14 +118,10 @@ function view(templates = [row()], canApprove = true): View {
 const mount = (initial = view()) =>
   render(<HotelJourneyTemplatesEditor initial={initial} selection={selection} />);
 function change(label: string, value: string) {
-  fireEvent.change(
-    selectFieldControl(
-      screen.getByLabelText(label, {
-        selector: ':not([data-select-field-native][aria-hidden="true"])',
-      })
-    ),
-    { target: { value } }
-  );
+  const control = ['Channel', 'Language', 'Journey moment'].includes(label)
+    ? selectFieldControl(screen.getByRole('combobox', { name: label }))
+    : screen.getByLabelText(label);
+  fireEvent.change(control, { target: { value } });
 }
 function click(name: string) {
   fireEvent.click(screen.getByRole('button', { name }));

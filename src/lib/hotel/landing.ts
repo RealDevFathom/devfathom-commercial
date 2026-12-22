@@ -10,8 +10,7 @@
  * follows the walk the router chose — a room-type step for a property that
  * sells room inventory, a function-space step for one that sells none (a venue).
  *
- * Reservations and folios are not shipped in this build; the landing says so
- * instead of rendering the agency widgets.
+ * Operating tasks are resolved separately for staff without property administration.
  */
 import { TRPCError } from '@trpc/server';
 

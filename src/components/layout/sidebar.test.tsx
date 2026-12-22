@@ -1135,8 +1135,10 @@ describe.each(['mobile', 'desktop'] as const)('%s Hospitality navigation', (surf
   const hotelModules = ['hotel-core', 'hotel-banquets', 'hotel-upsell'];
   const everyRailCapability = ['hotel:property-admin', 'hotel:rates', 'hotel:marketing'];
   const entries = [
+    ['Guest journey', '/hotel/upsell'],
     ['Property', '/hotel/settings/property'],
     ['Rooms', '/hotel/settings/rooms'],
+    ['Rates', '/hotel/settings/rates'],
     ['Meal plans', '/hotel/settings/meal-plans'],
     ['Function spaces', '/hotel/settings/spaces'],
     ['Extras', '/hotel/settings/extras'],
@@ -1208,8 +1210,8 @@ describe.each(['mobile', 'desktop'] as const)('%s Hospitality navigation', (surf
   });
 
   it.each([
-    [['hotel:rates'], ['/hotel/settings/meal-plans']],
-    [['hotel:marketing'], ['/hotel/settings/journey']],
+    [['hotel:rates'], ['/hotel/settings/rates', '/hotel/settings/meal-plans']],
+    [['hotel:marketing'], ['/hotel/upsell', '/hotel/settings/journey']],
     [
       ['hotel:property-admin'],
       [
@@ -1228,9 +1230,31 @@ describe.each(['mobile', 'desktop'] as const)('%s Hospitality navigation', (surf
     expect(renderRail({ capabilities: everyRailCapability, granted: ['hotel-core'] })).toEqual([
       '/hotel/settings/property',
       '/hotel/settings/rooms',
+      '/hotel/settings/rates',
       '/hotel/settings/meal-plans',
       '/hotel/settings/extras',
     ]);
+  });
+
+  it('groups stays and shows only enabled, authorized destinations', () => {
+    const hrefs = renderRail({
+      capabilities: ['hotel:reservations', 'hotel:front-desk', 'hotel:payments'],
+      granted: ['hotel-core', 'hotel-reservations', 'hotel-front-desk'],
+      pathname: '/hotel/front-desk',
+    });
+    expect(hrefs).toEqual(['/hotel/reservations', '/hotel/availability', '/hotel/front-desk']);
+    if (surface === 'desktop') {
+      const trigger = screen.getByRole('button', { name: 'Stays' });
+      fireEvent.click(trigger);
+      expect(trigger).toHaveAttribute('aria-expanded', 'true');
+      fireEvent.keyDown(trigger, { key: 'Escape' });
+      expect(trigger).toHaveAttribute('aria-expanded', 'false');
+      expect(trigger).toHaveFocus();
+    }
+    expect(screen.getByRole('link', { name: 'Front desk' })).toHaveAttribute(
+      'aria-current',
+      'page'
+    );
   });
 
   it('marks only Guest messages current on its page', () => {

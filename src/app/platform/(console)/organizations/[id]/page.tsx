@@ -1,4 +1,9 @@
 import Link from 'next/link';
+import {
+  HotelOrganizationProperties,
+  loadHotelProperties,
+} from '@/components/platform/hotel-organization-properties';
+import { canPlatformRole } from '@/lib/platform/capabilities';
 import { notFound } from 'next/navigation';
 import { CircleDashed } from 'lucide-react';
 import {
@@ -59,7 +64,7 @@ export default async function OrganizationDetailPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  await requirePlatformRead('/platform/organizations');
+  const actor = await requirePlatformRead('/platform/organizations');
   const timezoneOptions = ianaTimezoneOptions();
   const { id } = await params;
   const now = new Date();
@@ -196,6 +201,7 @@ export default async function OrganizationDetailPage({
       : null;
     return {
       pharmacyReadiness,
+      hotels: organization?.vertical === 'HOSPITALITY' ? await loadHotelProperties(db, id) : null,
       approver,
       organization,
       modules,
@@ -311,6 +317,7 @@ export default async function OrganizationDetailPage({
     organization.status === 'ONBOARDING' &&
     organization.activatedAt === null &&
     data.branchCount === 0 &&
+    !data.hotels?.properties.length &&
     organization.modules.length === 0;
 
   return (
@@ -426,7 +433,13 @@ export default async function OrganizationDetailPage({
               >
                 Review lifecycle requirements
               </Link>
-              {data.pharmacyReadiness ? (
+              {data.hotels ? (
+                <HotelOrganizationProperties
+                  organization={organization}
+                  data={data.hotels}
+                  canManage={canPlatformRole(actor.role, 'organizations:security:write')}
+                />
+              ) : data.pharmacyReadiness ? (
                 <ul className="mt-4 divide-y divide-border-subtle">
                   {data.pharmacyReadiness.gates.map((gate) => (
                     <li

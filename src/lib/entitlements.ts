@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { HOTEL_USERS_LIMIT, resolveEntitlementLimit } from '@/lib/entitlement-limits';
 import type { Prisma } from '@/generated/prisma/client';
 import {
   isVerticalBaselineModule,
@@ -85,16 +86,31 @@ export async function resolveOrganizationEntitlements(
   );
 }
 
+/** Already inside a control-plane command. Reuse its transaction and locks. */
+export async function resolvePlatformOrganizationEntitlements(
+  organizationId: string,
+  db: Prisma.TransactionClient,
+  now = new Date()
+): Promise<EntitlementView> {
+  return resolveFromTenantState(
+    organizationId,
+    await readTenantState(db, organizationId, now),
+    now,
+    (run) => run(db)
+  );
+}
+
 async function resolveFromTenantState(
   organizationId: string,
   tenantState: Awaited<ReturnType<typeof readTenantState>>,
-  now: Date
+  now: Date,
+  readCatalog: <T>(run: (db: Prisma.TransactionClient) => Promise<T>) => Promise<T> = withPlatformDb
 ): Promise<EntitlementView> {
   const [organization, overrides, limits, activeSeats] = tenantState;
   if (!organization) throw new Error('Organization not found.');
 
   // The catalog, packages and contracts require control-plane RLS.
-  const { catalog, packageRecord, contracts } = await withPlatformDb(async (platformDb) => {
+  const { catalog, packageRecord, contracts } = await readCatalog(async (platformDb) => {
     const [catalog, packageRecord, contracts] = await Promise.all([
       platformDb.platformModule.findMany({
         where: { active: true },
@@ -142,7 +158,7 @@ async function resolveFromTenantState(
 
   const states = new Map<string, ModuleState>();
   for (const catalogModule of catalog) {
-    // DEV-913: a vertical's core shared modules (the pharmacy audit log) are
+    // DEV-913: a vertical's core shared modules (such as audit logs) are
     // baseline for that vertical, so no package, contract or override drops them.
     const baseline =
       catalogModule.band === 'BASELINE' ||
@@ -219,6 +235,12 @@ async function resolveFromTenantState(
     for (const [key, value] of Object.entries(state.limits)) {
       effectiveLimits[`${state.key}.${key}`] = value;
     }
+  }
+
+  if (organization.vertical === 'HOSPITALITY') {
+    const users = resolveEntitlementLimit(effectiveLimits, HOTEL_USERS_LIMIT);
+    if (users.status === 'configured')
+      effectiveSeatLimit = Math.min(effectiveSeatLimit, users.value);
   }
 
   const serializedModules = [...states.values()].map((state) => ({

@@ -764,12 +764,6 @@ describeIfDatabase('function spaces: the onboarding walk at a venue', () => {
         where: { organizationId: venue.organizationId },
         data: { mode: 'VENUE' },
       });
-      // The walk reads the organization's first active property; both were
-      // created in one transaction, so make that order explicit.
-      await tx.hotelProperty.update({
-        where: { branchId: venue.secondBranchId },
-        data: { createdAt: new Date(Date.now() + 60_000) },
-      });
     });
   }, 60_000);
   afterAll(async () => {
@@ -780,7 +774,7 @@ describeIfDatabase('function spaces: the onboarding walk at a venue', () => {
     withTenantDb(venue.organizationId, (tx) => work(tx), { userId: venue.userId });
   const stepSix = () =>
     asVenue(async (tx) => {
-      const checklist = await evaluateHotelReadiness(tx, venue.organizationId);
+      const checklist = await evaluateHotelReadiness(tx, venue.organizationId, venue.branchId);
       const step = checklist.items.find((item) => item.step === 6)!;
       return {
         keys: checklist.items.map((item) => item.key),

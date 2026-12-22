@@ -19,6 +19,7 @@ const publicPaths = [
   '/kds',
   '/meet/',
   '/api/auth',
+  '/api/hotel/availability',
   '/brand',
   '/wallet',
   // DEV-15: customer PWA; its own portal session, never a staff session.
@@ -27,6 +28,8 @@ const publicPaths = [
   '/student',
   // DEV-16: tokenized hosted receipts; the token, not a session, grants access.
   '/receipt',
+  // Published hotels use host-bound, rate-limited public booking endpoints.
+  '/book',
 ];
 
 /**
@@ -91,7 +94,12 @@ export async function proxy(request: Request) {
     if (pathname === '/demo' || pathname.startsWith('/demo/')) {
       response.headers.set('X-Robots-Tag', 'noindex, nofollow');
     }
-    if (supplierOrderPage || pathname === '/receipt' || pathname.startsWith('/receipt/')) {
+    if (
+      supplierOrderPage ||
+      pathname.startsWith('/book/') ||
+      pathname === '/receipt' ||
+      pathname.startsWith('/receipt/')
+    ) {
       // A bearer link is private: never indexed, cached, or leaked as a referrer.
       response.headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
       response.headers.set('Referrer-Policy', 'no-referrer');

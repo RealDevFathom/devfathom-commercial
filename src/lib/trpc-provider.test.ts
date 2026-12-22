@@ -87,6 +87,20 @@ describe('trpcLinks', () => {
     }
   });
 
+  it('keeps private hotel searches out of GET URLs and batches', async () => {
+    const { client, sent } = clientRecording();
+    await Promise.all([
+      client.query('hotelReservations.search', { query: 'private-guest' }),
+      client.query('hotelFrontDesk.board', { search: 'private-guest' }),
+    ]);
+    expect(sent).toHaveLength(2);
+    for (const request of sent) {
+      expect(request.method).toBe('POST');
+      expect(request.url.toString()).not.toContain('private-guest');
+      expect(request.url.searchParams.has('batch')).toBe(false);
+    }
+  });
+
   it('still batches concurrent queries into one GET request', async () => {
     const { client, sent } = clientRecording();
     await Promise.all([client.query('a.list'), client.query('b.list')]);

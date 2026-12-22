@@ -81,9 +81,8 @@ describe('TopbarBreadcrumbs hydration', () => {
     await act(async () => root.unmount());
   });
 
-  it('names each hospitality settings page as the hospitality menu does', async () => {
-    const pages = menu.filter((item) => item.href.startsWith('/hotel/settings/'));
-    // The six pages the menu offers today, so a renamed or added page is a decision here too.
+  it('names each hospitality page as the hospitality menu does', async () => {
+    const pages = menu.filter((item) => item.href.startsWith('/hotel/'));
     expect(pages.map((item) => item.label)).toEqual([
       'Property',
       'Rooms',
@@ -91,6 +90,23 @@ describe('TopbarBreadcrumbs hydration', () => {
       'Function spaces',
       'Extras',
       'Guest messages',
+      'Reservations',
+      'Availability',
+      'Front desk',
+      'Housekeeping',
+      'Banquets and events',
+      'Maintenance',
+      'Folios',
+      'Payments',
+      'Night audit',
+      'Booking channels',
+      'Travel agents',
+      'Guest journey',
+      'Campaigns',
+      'Partner API and GL',
+      'Central reservations',
+      'Hotel reports',
+      'Rates',
     ]);
     const container = document.createElement('nav');
     container.innerHTML = renderToString(<TopbarBreadcrumbs />);

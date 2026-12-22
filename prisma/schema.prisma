@@ -3654,6 +3654,7 @@ enum FinanceJournalSide {
 /// query rather than a special case — there is no account here that no adapter
 /// posts to.
 enum FinanceAccountCode {
+  HOTEL_TAX_PAYABLE
   OFFLINE_CASH_SUSPENSE
   CARD_REFUNDS_PAYABLE
   CUSTOMER_PREPAID
@@ -3694,6 +3695,9 @@ enum FinanceAccountCode {
 /// FIN-01 traceability: the operational table an entry accounts for. `sourceId`
 /// is a row id in that table.
 enum FinanceSourceKind {
+  HOTEL_EVENT
+  HOTEL_FOLIO
+  HOTEL_PAYMENT
   PHARMACY_REJECTED_OFFLINE_CASH
   PHARMACY_OFFLINE_CASH_RESOLUTION
   PHARMACY_PREPAID
@@ -17117,6 +17121,13 @@ enum HotelPropertyMode {
 /// Money is PKR minor units across the vertical, so `currency` defaults to PKR and
 /// is recorded here rather than inferred from the organization.
 model HotelProperty {
+  partners             HotelPartner[]
+  /// Publishing grants the public site access to the selected rate plans only
+  /// while this staff member retains active channel access at this property.
+  bookingPublishedById String?
+  bookingRatePlanIds   String[]          @default([])
+  taxConfiguration     Json?
+  businessDate         DateTime?         @db.Date
   /// The property's identity. Named `branchId` because every branch-scoped hotel
   /// table references it as its branch, and no id is generated twice.
   branchId             String            @id @default(cuid())
@@ -17159,16 +17170,29 @@ model HotelProperty {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  extras           HotelExtra[]
-  assignments      HotelPropertyAssignment[]
-  roomTypes        HotelRoomType[]
-  rooms            HotelRoom[]
-  beds             HotelBed[]
-  roomStatusEvents HotelRoomStatusEvent[]
-  roomBlocks       HotelRoomBlock[]
-  mealPlans        HotelMealPlan[]
-  functionSpaces   HotelFunctionSpace[]
-  journeyTemplates HotelJourneyTemplate[]
+  extras               HotelExtra[]
+  assignments          HotelPropertyAssignment[]
+  roomTypes            HotelRoomType[]
+  rooms                HotelRoom[]
+  beds                 HotelBed[]
+  roomStatusEvents     HotelRoomStatusEvent[]
+  roomBlocks           HotelRoomBlock[]
+  mealPlans            HotelMealPlan[]
+  functionSpaces       HotelFunctionSpace[]
+  journeyTemplates     HotelJourneyTemplate[]
+  guests               HotelGuest[]
+  confirmationSequence HotelConfirmationSequence?
+  ratePlans            HotelRatePlan[]
+  ratePlanPrices       HotelRatePlanPrice[]
+  reservations         HotelReservation[]
+  stayUnits            HotelReservationStayUnit[]
+  folios               HotelFolio[]
+  folioEntries         HotelFolioEntry[]
+  folioPayments        HotelFolioPayment[]
+  idempotencyKeys      HotelOperationIdempotencyKey[]
+  housekeepingTasks    HotelHousekeepingTask[]
+  auditCloses          HotelAuditClose[]
+  serviceOrders        HotelServiceOrder[]
 
   @@unique([organizationId, branchId], map: "hotel_properties_org_branch_key")
   @@unique([organizationId, bookingEngineSlug], map: "hotel_properties_org_slug_key")
@@ -17252,6 +17276,7 @@ enum HotelExtraRecurrence {
 /// refuses it on an item that is not `upsellable` at all, so a catalog cannot
 /// carry an offer price nothing can ever offer.
 model HotelExtra {
+  stayExtras       HotelStayExtra[]
   id               String               @id @default(cuid())
   organizationId   String               @default(dbgenerated("current_setting('app.current_organization_id', true)"))
   /// The property this catalog belongs to — `hotel_properties.branchId`.
@@ -17281,9 +17306,13 @@ model HotelExtra {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  property HotelProperty @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Cascade, map: "hotel_extras_property_fkey")
+  property     HotelProperty     @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Cascade, map: "hotel_extras_property_fkey")
+  folioEntries HotelFolioEntry[]
+
+  offers HotelGuestOffer[]
 
   @@unique([organizationId, id], map: "hotel_extras_org_id_key")
+  @@unique([organizationId, branchId, id], map: "hotel_extras_scope_key")
   @@unique([organizationId, branchId, code], map: "hotel_extras_org_branch_code_key")
   @@index([organizationId, branchId, active], map: "hotel_extras_org_branch_active_idx")
   @@index([organizationId, branchId, department], map: "hotel_extras_org_branch_department_idx")
@@ -17367,9 +17396,10 @@ model HotelRoomType {
   createdAt      DateTime           @default(now())
   updatedAt      DateTime           @updatedAt
 
-  property    HotelProperty @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Restrict, map: "hotel_room_types_property_fkey")
-  rooms       HotelRoom[]   @relation("HotelRoomTypeScoped")
-  roomsByKind HotelRoom[]   @relation("HotelRoomTypeKind")
+  property    HotelProperty   @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Restrict, map: "hotel_room_types_property_fkey")
+  rooms       HotelRoom[]     @relation("HotelRoomTypeScoped")
+  roomsByKind HotelRoom[]     @relation("HotelRoomTypeKind")
+  ratePlans   HotelRatePlan[]
 
   @@unique([organizationId, branchId, id], map: "hotel_room_types_scope_key")
   @@unique([organizationId, branchId, code], map: "hotel_room_types_org_branch_code_key")
@@ -17387,6 +17417,7 @@ model HotelRoomType {
 /// and the transition matrix (`hotel_inventory_transition_allowed`) is enforced
 /// in SQL as well as in `src/lib/hotel/inventory.ts`.
 model HotelRoom {
+  reservations     HotelReservation[] @relation("HotelReservationRoom")
   id               String             @id @default(cuid())
   organizationId   String             @default(dbgenerated("current_setting('app.current_organization_id', true)"))
   branchId         String
@@ -17409,16 +17440,18 @@ model HotelRoom {
   createdAt        DateTime           @default(now())
   updatedAt        DateTime           @updatedAt
 
-  property       HotelProperty          @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Restrict, map: "hotel_rooms_property_fkey")
-  roomType       HotelRoomType          @relation("HotelRoomTypeScoped", fields: [organizationId, branchId, roomTypeId], references: [organizationId, branchId, id], onDelete: Restrict, map: "hotel_rooms_type_fkey")
+  property          HotelProperty           @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Restrict, map: "hotel_rooms_property_fkey")
+  roomType          HotelRoomType           @relation("HotelRoomTypeScoped", fields: [organizationId, branchId, roomTypeId], references: [organizationId, branchId, id], onDelete: Restrict, map: "hotel_rooms_type_fkey")
   /// The kind pin: `(roomTypeId, inventoryKind)` must be a real type row.
-  roomTypeKind   HotelRoomType          @relation("HotelRoomTypeKind", fields: [roomTypeId, inventoryKind], references: [id, inventoryKind], onDelete: Restrict, map: "hotel_rooms_type_kind_fkey")
-  connectingRoom HotelRoom?             @relation("HotelConnectingRooms", fields: [organizationId, branchId, connectingRoomId], references: [organizationId, branchId, id], onDelete: Restrict, map: "hotel_rooms_connecting_fkey")
-  connectedRooms HotelRoom[]            @relation("HotelConnectingRooms")
-  beds           HotelBed[]             @relation("HotelBedRoomScoped")
-  bedsByKind     HotelBed[]             @relation("HotelBedRoomKind")
-  statusEvents   HotelRoomStatusEvent[]
-  blocks         HotelRoomBlock[]
+  roomTypeKind      HotelRoomType           @relation("HotelRoomTypeKind", fields: [roomTypeId, inventoryKind], references: [id, inventoryKind], onDelete: Restrict, map: "hotel_rooms_type_kind_fkey")
+  connectingRoom    HotelRoom?              @relation("HotelConnectingRooms", fields: [organizationId, branchId, connectingRoomId], references: [organizationId, branchId, id], onDelete: Restrict, map: "hotel_rooms_connecting_fkey")
+  connectedRooms    HotelRoom[]             @relation("HotelConnectingRooms")
+  beds              HotelBed[]              @relation("HotelBedRoomScoped")
+  bedsByKind        HotelBed[]              @relation("HotelBedRoomKind")
+  statusEvents      HotelRoomStatusEvent[]
+  blocks            HotelRoomBlock[]
+  housekeepingTasks HotelHousekeepingTask[]
+  serviceOrders     HotelServiceOrder[]
 
   @@unique([organizationId, branchId, id], map: "hotel_rooms_scope_key")
   @@unique([organizationId, branchId, number], map: "hotel_rooms_org_branch_number_key")
@@ -17434,6 +17467,7 @@ model HotelRoom {
 /// beyond the type's `bedsPerRoom` (the structure guard counts under the room's
 /// lock). A room's occupancy is **derived** by counting these (invariant 22).
 model HotelBed {
+  reservations      HotelReservation[] @relation("HotelReservationBed")
   id                String             @id @default(cuid())
   organizationId    String             @default(dbgenerated("current_setting('app.current_organization_id', true)"))
   branchId          String
@@ -17550,9 +17584,11 @@ model HotelMealPlan {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  property HotelProperty @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Cascade, map: "hotel_meal_plans_property_fkey")
+  property  HotelProperty   @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Cascade, map: "hotel_meal_plans_property_fkey")
+  ratePlans HotelRatePlan[]
 
   @@unique([organizationId, id], map: "hotel_meal_plans_org_id_key")
+  @@unique([organizationId, branchId, id], map: "hotel_meal_plan_property_key")
   @@unique([organizationId, branchId, code], map: "hotel_meal_plans_org_branch_code_key")
   @@index([organizationId, branchId, active], map: "hotel_meal_plans_org_branch_active_idx")
   @@map("hotel_meal_plans")
@@ -17604,6 +17640,7 @@ model HotelFunctionSpace {
 
   property HotelProperty       @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Restrict, map: "hotel_function_spaces_org_branch_fkey")
   bookings HotelSpaceBooking[]
+  events   HotelEvent[]
 
   @@unique([organizationId, id], map: "hotel_function_spaces_org_id_key")
   @@unique([organizationId, branchId, id], map: "hotel_function_spaces_org_branch_id_key")
@@ -17656,7 +17693,9 @@ model HotelSpaceBooking {
 
   /// Pinned to the space AND its property: a booking's branch is its space's branch.
   space HotelFunctionSpace @relation(fields: [organizationId, branchId, spaceId], references: [organizationId, branchId, id], onDelete: Restrict, map: "hotel_space_bookings_space_fkey")
+  event HotelEvent?
 
+  @@unique([organizationId, branchId, spaceId, id], map: "hotel_space_bookings_scope_key")
   @@index([organizationId, spaceId, startsAt], map: "hotel_space_bookings_org_space_start_idx")
   @@index([organizationId, branchId, startsAt], map: "hotel_space_bookings_org_branch_start_idx")
   @@map("hotel_space_bookings")
@@ -17730,6 +17769,9 @@ model HotelJourneyTemplate {
 
   property HotelProperty @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Restrict, map: "hotel_journey_templates_property_fkey")
 
+  messages HotelJourneyMessage[]
+
+  @@unique([organizationId, branchId, id], map: "hotel_journey_templates_scope_key")
   @@unique([organizationId, id], map: "hotel_journey_templates_org_id_key")
   @@unique([organizationId, branchId, moment, channel, language, version], map: "hotel_journey_templates_version_key")
   @@index([organizationId, branchId, moment, status], map: "hotel_journey_templates_board_idx")
@@ -18368,6 +18410,633 @@ model PharmacyWarehouseCommand {
   @@unique([organizationId, branchId, key])
   @@index([organizationId, branchId, orderId])
   @@map("pharmacy_warehouse_commands")
+}
+
+// ============================================
+// HOSPITALITY — Hotel MVP reservations, folio and housekeeping
+// (migration 20261223100000_hotel_mvp_reservations_folio)
+// ============================================
+//
+// Every table below is RLS-forced on the organization (the standard hotel
+// policy); the property is enforced by the explicit `(organizationId,
+// branchId)` predicate on every query. Money is BigInt minor units, never
+// negative; recorded money (stay units, folio entries, payments) is
+// append-only by trigger, and a folio correction is a positive copy naming the
+// entry it reverses.
+
+enum HotelReservationStatus {
+  HOLD
+  CONFIRMED
+  CHECKED_IN
+  CHECKED_OUT
+  CANCELLED
+  NO_SHOW
+}
+
+enum HotelReservationSource {
+  WALK_IN
+  PHONE
+  EMAIL
+  DIRECT
+}
+
+enum HotelFolioStatus {
+  OPEN
+  CLOSED
+}
+
+enum HotelFolioEntryKind {
+  ADJUSTMENT
+  ROOM_NIGHT
+  EXTRA
+}
+
+enum HotelPaymentDirection {
+  COLLECTION
+  REFUND
+}
+
+enum HotelHousekeepingTaskStatus {
+  OPEN
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+/// A guest of one property. PII: read only behind `hotel:reservations`.
+model HotelGuest {
+  waitlistEntries      HotelWaitlistEntry[]
+  identityCiphertext   String?
+  identityDocumentType String?
+  identityLast4        String?
+  id                   String               @id @default(cuid())
+  organizationId       String
+  branchId             String
+  firstName            String
+  lastName             String
+  email                String?
+  phone                String?
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @default(now()) @updatedAt
+
+  property     HotelProperty      @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Restrict, onUpdate: Cascade, map: "hotel_guests_property_fkey")
+  reservations HotelReservation[]
+
+  consentEvents HotelGuestConsent[]
+
+  @@unique([organizationId, branchId, id], map: "hotel_guests_scope_key")
+  @@index([organizationId, branchId, lastName], map: "hotel_guests_last_name_idx")
+  @@map("hotel_guests")
+}
+
+/// The property's confirmation-number counter; allocated under the property lock.
+model HotelConfirmationSequence {
+  id             String   @id @default(cuid())
+  organizationId String
+  branchId       String
+  nextNumber     Int      @default(1)
+  updatedAt      DateTime @default(now()) @updatedAt
+
+  property HotelProperty @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Restrict, onUpdate: Cascade, map: "hotel_confirmation_sequences_property_fkey")
+
+  @@unique([organizationId, branchId], map: "hotel_confirmation_sequences_property_key")
+  @@map("hotel_confirmation_sequences")
+}
+
+/// RATE-01. A plan's terms (room type, code, currency, tax) are immutable by
+/// trigger; prices are effective-dated `HotelRatePlanPrice` rows. The currency
+/// is the property's (insert trigger) and tax is at most 10,000 bp (CHECK).
+model HotelRatePlan {
+  waitlistEntries HotelWaitlistEntry[]
+  billingCycle    String               @default("NIGHTLY")
+  mealPlanId      String?
+  minimumNights   Int                  @default(1)
+  extraAdultMinor Int                  @default(0)
+  id              String               @id @default(cuid())
+  organizationId  String
+  branchId        String
+  roomTypeId      String
+  code            String
+  name            String
+  currency        String
+  taxBasisPoints  Int                  @default(0)
+  active          Boolean              @default(true)
+  createdById     String
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @default(now()) @updatedAt
+
+  property  HotelProperty              @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Restrict, onUpdate: Cascade, map: "hotel_rate_plans_property_fkey")
+  roomType  HotelRoomType              @relation(fields: [organizationId, branchId, roomTypeId], references: [organizationId, branchId, id], onDelete: Restrict, onUpdate: Cascade, map: "hotel_rate_plans_room_type_fkey")
+  mealPlan  HotelMealPlan?             @relation(fields: [organizationId, branchId, mealPlanId], references: [organizationId, branchId, id], onDelete: Restrict, onUpdate: NoAction)
+  prices    HotelRatePlanPrice[]
+  stayUnits HotelReservationStayUnit[]
+
+  @@unique([organizationId, branchId, id], map: "hotel_rate_plans_scope_key")
+  @@unique([organizationId, branchId, id, roomTypeId], map: "hotel_rate_plans_scope_room_type_key")
+  @@unique([organizationId, branchId, code], map: "hotel_rate_plans_code_key")
+  @@map("hotel_rate_plans")
+}
+
+/// RATE-01. One effective-dated net price; immutable once published or used.
+model HotelRatePlanPrice {
+  id             String    @id @default(cuid())
+  organizationId String
+  branchId       String
+  roomTypeId     String
+  ratePlanId     String
+  validFrom      DateTime  @db.Date
+  validTo        DateTime  @db.Date
+  netMinor       BigInt
+  published      Boolean   @default(false)
+  usedAt         DateTime?
+  createdById    String
+  createdAt      DateTime  @default(now())
+
+  property HotelProperty @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Restrict, onUpdate: Cascade, map: "hotel_rate_plan_prices_property_fkey")
+  ratePlan HotelRatePlan @relation(fields: [organizationId, branchId, ratePlanId, roomTypeId], references: [organizationId, branchId, id, roomTypeId], onDelete: Restrict, onUpdate: Cascade, map: "hotel_rate_plan_prices_rate_plan_fkey")
+
+  @@unique([organizationId, branchId, id], map: "hotel_rate_plan_prices_scope_key")
+  @@index([organizationId, branchId, ratePlanId, roomTypeId, validFrom], map: "hotel_rate_plan_prices_lookup_idx")
+  @@map("hotel_rate_plan_prices")
+}
+
+model HotelReservation {
+  referrals           HotelReferral[]
+  /// Opaque one-stay bearer links are revocable. The secret is never stored.
+  guestTokenHash      String?                @unique(map: "hotel_reservations_guest_token_key")
+  guestTokenExpiresAt DateTime?
+  groupId             String?
+  messages            HotelJourneyMessage[]
+  offers              HotelGuestOffer[]
+  waitlistEntries     HotelWaitlistEntry[]
+  holdExpiresAt       DateTime?
+  roomId              String?
+  bedId               String?
+  checkedInAt         DateTime?
+  checkedOutAt        DateTime?
+  slotStart           String?
+  slotEnd             String?
+  gender              String?
+  /// Trigger-derived property-local intervals, protected by a GiST exclusion.
+  inventoryStart      DateTime?              @db.Timestamp(3)
+  inventoryEnd        DateTime?              @db.Timestamp(3)
+  room                HotelRoom?             @relation("HotelReservationRoom", fields: [organizationId, branchId, roomId], references: [organizationId, branchId, id], onDelete: Restrict, map: "hotel_reservations_room_fkey")
+  bed                 HotelBed?              @relation("HotelReservationBed", fields: [organizationId, branchId, roomId, bedId], references: [organizationId, branchId, roomId, id], onDelete: Restrict, map: "hotel_reservations_bed_fkey")
+  id                  String                 @id @default(cuid())
+  organizationId      String
+  branchId            String
+  confirmationNumber  String
+  status              HotelReservationStatus @default(HOLD)
+  source              HotelReservationSource
+  primaryGuestId      String
+  arrivalDate         DateTime               @db.Date
+  departureDate       DateTime               @db.Date
+  adults              Int
+  children            Int                    @default(0)
+  specialRequests     String?
+  currency            String
+  version             Int                    @default(1)
+  createdById         String
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @default(now()) @updatedAt
+
+  property     HotelProperty              @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Restrict, onUpdate: Cascade, map: "hotel_reservations_property_fkey")
+  primaryGuest HotelGuest                 @relation(fields: [organizationId, branchId, primaryGuestId], references: [organizationId, branchId, id], onDelete: Restrict, onUpdate: Cascade, map: "hotel_reservations_primary_guest_fkey")
+  stayUnits    HotelReservationStayUnit[]
+  folio        HotelFolio?
+
+  @@unique([organizationId, branchId, id], map: "hotel_reservations_scope_key")
+  @@unique([organizationId, branchId, confirmationNumber], map: "hotel_reservations_confirmation_key")
+  @@index([organizationId, branchId, groupId], map: "hotel_reservations_group_idx")
+  @@index([organizationId, branchId, arrivalDate], map: "hotel_reservations_arrival_idx")
+  @@map("hotel_reservations")
+}
+
+/// The availability-consuming row, with the server-computed price snapshot.
+model HotelReservationStayUnit {
+  mealSnapshot   Json?
+  id             String   @id @default(cuid())
+  organizationId String
+  branchId       String
+  reservationId  String
+  roomTypeId     String
+  ratePlanId     String
+  quantity       Int      @default(1)
+  adults         Int
+  children       Int      @default(0)
+  arrivalDate    DateTime @db.Date
+  departureDate  DateTime @db.Date
+  netMinor       BigInt
+  taxMinor       BigInt
+  totalMinor     BigInt
+  taxBasisPoints Int
+  nightlyRates   Json
+  currency       String
+  createdAt      DateTime @default(now())
+
+  property    HotelProperty    @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Restrict, onUpdate: Cascade, map: "hotel_reservation_stay_units_property_fkey")
+  reservation HotelReservation @relation(fields: [organizationId, branchId, reservationId], references: [organizationId, branchId, id], onDelete: Restrict, onUpdate: Cascade, map: "hotel_reservation_stay_units_reservation_fkey")
+  ratePlan    HotelRatePlan    @relation(fields: [organizationId, branchId, ratePlanId, roomTypeId], references: [organizationId, branchId, id, roomTypeId], onDelete: Restrict, onUpdate: Cascade, map: "hotel_reservation_stay_units_rate_plan_fkey")
+
+  @@unique([organizationId, branchId, id], map: "hotel_reservation_stay_units_scope_key")
+  @@index([organizationId, branchId, reservationId], map: "hotel_reservation_stay_units_reservation_idx")
+  @@index([organizationId, branchId, roomTypeId, arrivalDate], map: "hotel_reservation_stay_units_availability_idx")
+  @@map("hotel_reservation_stay_units")
+}
+
+/// FOL-01. One folio per reservation.
+model HotelFolio {
+  stayExtras     HotelStayExtra[]
+  id             String           @id @default(cuid())
+  organizationId String
+  branchId       String
+  reservationId  String
+  folioNumber    String
+  status         HotelFolioStatus @default(OPEN)
+  currency       String
+  version        Int              @default(1)
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @default(now()) @updatedAt
+
+  property    HotelProperty       @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Restrict, onUpdate: Cascade, map: "hotel_folios_property_fkey")
+  reservation HotelReservation    @relation(fields: [organizationId, branchId, reservationId], references: [organizationId, branchId, id], onDelete: Restrict, onUpdate: Cascade, map: "hotel_folios_reservation_fkey")
+  entries     HotelFolioEntry[]
+  payments    HotelFolioPayment[]
+
+  @@unique([organizationId, branchId, id], map: "hotel_folios_scope_key")
+  @@unique([organizationId, branchId, reservationId], map: "hotel_folios_reservation_key")
+  @@unique([organizationId, branchId, folioNumber], map: "hotel_folios_number_key")
+  @@map("hotel_folios")
+}
+
+/// FOL-01. The single, append-only charge ledger. A reversal is a positive copy
+/// of the original with `reversesEntryId` set; balances subtract reversals.
+model HotelFolioEntry {
+  businessDate    DateTime?           @db.Date
+  sourceKey       String?
+  id              String              @id @default(cuid())
+  organizationId  String
+  branchId        String
+  folioId         String
+  kind            HotelFolioEntryKind
+  catalogItemId   String?
+  serviceDate     DateTime?           @db.Date
+  description     String
+  quantity        Int
+  unitMinor       BigInt
+  netMinor        BigInt
+  taxMinor        BigInt
+  grossMinor      BigInt
+  currency        String
+  reversesEntryId String?
+  reason          String?
+  createdById     String
+  createdAt       DateTime            @default(now())
+
+  property    HotelProperty    @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Restrict, onUpdate: Cascade, map: "hotel_folio_entries_property_fkey")
+  folio       HotelFolio       @relation(fields: [organizationId, branchId, folioId], references: [organizationId, branchId, id], onDelete: Restrict, onUpdate: Cascade, map: "hotel_folio_entries_folio_fkey")
+  catalogItem HotelExtra?      @relation(fields: [organizationId, branchId, catalogItemId], references: [organizationId, branchId, id], onDelete: Restrict, onUpdate: Cascade, map: "hotel_folio_entries_catalog_item_fkey")
+  reverses    HotelFolioEntry? @relation("HotelFolioEntryReversal", fields: [organizationId, branchId, reversesEntryId], references: [organizationId, branchId, id], onDelete: Restrict, onUpdate: Cascade, map: "hotel_folio_entries_reverses_fkey")
+  reversal    HotelFolioEntry? @relation("HotelFolioEntryReversal")
+
+  guestOffers HotelGuestOffer[]
+
+  @@unique([organizationId, branchId, id], map: "hotel_folio_entries_scope_key")
+  @@unique([organizationId, branchId, reversesEntryId], map: "hotel_folio_entries_reversal_key")
+  @@unique([organizationId, branchId, folioId, sourceKey], map: "hotel_folio_entries_source_key")
+  @@index([organizationId, branchId, folioId], map: "hotel_folio_entries_folio_idx")
+  @@map("hotel_folio_entries")
+}
+
+/// Append-only collections and refunds. A refund names the payment it refunds.
+model HotelFolioPayment {
+  businessDate     DateTime?             @db.Date
+  tender           String                @default("CASH")
+  reason           String?
+  id               String                @id @default(cuid())
+  organizationId   String
+  branchId         String
+  folioId          String
+  direction        HotelPaymentDirection
+  amountMinor      BigInt
+  currency         String
+  refundsPaymentId String?
+  reference        String?
+  createdById      String
+  createdAt        DateTime              @default(now())
+
+  property   HotelProperty       @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Restrict, onUpdate: Cascade, map: "hotel_folio_payments_property_fkey")
+  folio      HotelFolio          @relation(fields: [organizationId, branchId, folioId], references: [organizationId, branchId, id], onDelete: Restrict, onUpdate: Cascade, map: "hotel_folio_payments_folio_fkey")
+  refunds    HotelFolioPayment?  @relation("HotelFolioPaymentRefund", fields: [organizationId, branchId, refundsPaymentId], references: [organizationId, branchId, id], onDelete: Restrict, onUpdate: Cascade, map: "hotel_folio_payments_refunds_fkey")
+  refundedBy HotelFolioPayment[] @relation("HotelFolioPaymentRefund")
+
+  @@unique([organizationId, branchId, id], map: "hotel_folio_payments_scope_key")
+  @@index([organizationId, branchId, folioId], map: "hotel_folio_payments_folio_idx")
+  @@index([organizationId, branchId, refundsPaymentId], map: "hotel_folio_payments_refunds_idx")
+  @@map("hotel_folio_payments")
+}
+
+/// A property-scoped operation key bound to the canonical request hash.
+model HotelOperationIdempotencyKey {
+  id             String   @id @default(cuid())
+  organizationId String
+  branchId       String
+  scope          String
+  key            String
+  requestHash    String
+  resultType     String?
+  resultId       String?
+  response       Json?
+  createdAt      DateTime @default(now())
+
+  property HotelProperty @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Restrict, onUpdate: Cascade, map: "hotel_operation_idempotency_keys_property_fkey")
+
+  @@unique([organizationId, branchId, scope, key], map: "hotel_operation_idempotency_keys_key")
+  @@map("hotel_operation_idempotency_keys")
+}
+
+/// HK-02. The housekeeping work queue.
+model HotelHousekeepingTask {
+  id             String                      @id @default(cuid())
+  organizationId String
+  branchId       String
+  roomId         String
+  title          String
+  notes          String?
+  status         HotelHousekeepingTaskStatus @default(OPEN)
+  assignedToId   String?
+  createdById    String
+  completedById  String?
+  completedAt    DateTime?
+  createdAt      DateTime                    @default(now())
+  updatedAt      DateTime                    @default(now()) @updatedAt
+
+  property HotelProperty @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Restrict, onUpdate: Cascade, map: "hotel_housekeeping_tasks_property_fkey")
+  room     HotelRoom     @relation(fields: [organizationId, branchId, roomId], references: [organizationId, branchId, id], onDelete: Cascade, onUpdate: Cascade, map: "hotel_housekeeping_tasks_room_fkey")
+
+  @@unique([organizationId, branchId, id], map: "hotel_housekeeping_tasks_scope_key")
+  @@index([organizationId, branchId, status], map: "hotel_housekeeping_tasks_branch_status_idx")
+  @@map("hotel_housekeeping_tasks")
+}
+
+model HotelAuditClose {
+  id             String        @id @default(cuid())
+  organizationId String
+  branchId       String
+  businessDate   DateTime      @db.Date
+  snapshot       Json
+  createdById    String
+  createdAt      DateTime      @default(now())
+  property       HotelProperty @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Restrict)
+
+  @@unique([organizationId, branchId, businessDate], map: "hotel_audit_closes_day_key")
+  @@map("hotel_audit_closes")
+}
+
+model HotelServiceOrder {
+  id             String        @id @default(cuid())
+  organizationId String
+  branchId       String
+  roomId         String?
+  category       String
+  title          String
+  status         String        @default("OPEN")
+  assignedToId   String?
+  resolution     String?
+  createdById    String
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  property       HotelProperty @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Restrict)
+  room           HotelRoom?    @relation(fields: [organizationId, branchId, roomId], references: [organizationId, branchId, id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([organizationId, branchId, status], map: "hotel_service_orders_queue_idx")
+  @@map("hotel_service_orders")
+}
+
+
+/// A non-consuming request. Promotion re-quotes and allocates under the property lock.
+model HotelWaitlistEntry {
+  id              String                 @id @default(cuid())
+  organizationId  String
+  branchId        String
+  guestId         String
+  roomTypeId      String
+  ratePlanId      String
+  quantity        Int
+  arrivalDate     DateTime               @db.Date
+  departureDate   DateTime               @db.Date
+  slotStart       String?
+  slotEnd         String?
+  gender          String?
+  adults          Int
+  children        Int
+  source          HotelReservationSource
+  specialRequests String?
+  reservationId   String?
+  cancelledAt     DateTime?
+  createdById     String
+  createdAt       DateTime               @default(now())
+  guest           HotelGuest             @relation(fields: [organizationId, branchId, guestId], references: [organizationId, branchId, id], onDelete: Restrict, map: "hotel_waitlist_guest_fkey")
+  ratePlan        HotelRatePlan          @relation(fields: [organizationId, branchId, ratePlanId, roomTypeId], references: [organizationId, branchId, id, roomTypeId], onDelete: Restrict, map: "hotel_waitlist_rate_fkey")
+  reservation     HotelReservation?      @relation(fields: [organizationId, branchId, reservationId], references: [organizationId, branchId, id], onDelete: Restrict, map: "hotel_waitlist_reservation_fkey")
+
+  @@index([organizationId, branchId, createdAt], map: "hotel_waitlist_queue_idx")
+  @@map("hotel_waitlist_entries")
+}
+
+/// Service and marketing decisions remain separate for every channel.
+/// Highest version is current, withdrawal never erases earlier evidence.
+model HotelGuestConsent {
+  id             String               @id @default(cuid())
+  organizationId String
+  branchId       String
+  guestId        String
+  purpose        String
+  channel        HotelJourneyChannel
+  language       HotelJourneyLanguage
+  version        Int
+  granted        Boolean
+  revokedAt      DateTime?
+  evidence       String
+  createdById    String
+  createdAt      DateTime             @default(now())
+
+  guest HotelGuest @relation(fields: [organizationId, branchId, guestId], references: [organizationId, branchId, id], onDelete: Restrict, map: "hotel_consent_guest_fkey")
+
+  @@unique([organizationId, branchId, guestId, purpose, channel, version], map: "hotel_consent_version_key")
+  @@map("hotel_guest_consents")
+}
+
+/// An approved message rendered into the local sandbox. No provider or destination.
+model HotelJourneyMessage {
+  id             String   @id @default(cuid())
+  organizationId String
+  branchId       String
+  reservationId  String
+  templateId     String
+  dispatchKey    String
+  consentVersion Int
+  subject        String?
+  body           String
+  createdById    String
+  createdAt      DateTime @default(now())
+
+  reservation HotelReservation     @relation(fields: [organizationId, branchId, reservationId], references: [organizationId, branchId, id], onDelete: Restrict, map: "hotel_message_reservation_fkey")
+  template    HotelJourneyTemplate @relation(fields: [organizationId, branchId, templateId], references: [organizationId, branchId, id], onDelete: Restrict, map: "hotel_message_template_fkey")
+
+  @@unique([organizationId, branchId, reservationId, dispatchKey], map: "hotel_message_dispatch_key")
+  @@index([organizationId, branchId, createdAt], map: "hotel_message_outbox_idx")
+  @@map("hotel_journey_messages")
+}
+
+/// One fixed price for a single additional service, including the recorded tax.
+model HotelGuestOffer {
+  id             String    @id @default(cuid())
+  organizationId String
+  branchId       String
+  reservationId  String
+  extraId        String
+  name           String
+  currency       String
+  netMinor       Int
+  taxMinor       Int
+  expiresAt      DateTime
+  createdById    String
+  createdAt      DateTime  @default(now())
+  decidedById    String?
+  decidedAt      DateTime?
+  folioEntryId   String?
+
+  reservation HotelReservation @relation(fields: [organizationId, branchId, reservationId], references: [organizationId, branchId, id], onDelete: Restrict, map: "hotel_offer_reservation_fkey")
+  extra       HotelExtra       @relation(fields: [organizationId, branchId, extraId], references: [organizationId, branchId, id], onDelete: Restrict, map: "hotel_offer_extra_fkey")
+  entry       HotelFolioEntry? @relation(fields: [organizationId, branchId, folioEntryId], references: [organizationId, branchId, id], onDelete: Restrict, map: "hotel_offer_charge_fkey")
+
+  @@unique([organizationId, branchId, reservationId, extraId], map: "hotel_offer_unique_key")
+  @@unique([organizationId, branchId, folioEntryId], map: "hotel_offer_entry_key")
+  @@map("hotel_guest_offers")
+}
+
+/// A confirmed function holds exactly one buffered space booking. Cancellation
+/// releases the booking but leaves the contract and deposit history intact.
+model HotelEvent {
+  id                 String    @id @default(cuid())
+  organizationId     String
+  branchId           String
+  spaceId            String
+  bookingId          String?
+  title              String
+  organizer          String
+  eventDate          DateTime  @db.Date
+  startsAt           DateTime  @db.Timestamptz(3)
+  endsAt             DateTime  @db.Timestamptz(3)
+  layout             String
+  attendance         Int
+  status             String    @default("CONFIRMED")
+  quote              Json
+  netMinor           Int
+  taxMinor           Int
+  totalMinor         Int
+  currency           String
+  cancellationReason String?
+  completedOn        DateTime? @db.Date
+  version            Int       @default(1)
+  createdById        String
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  space    HotelFunctionSpace  @relation(fields: [organizationId, branchId, spaceId], references: [organizationId, branchId, id], onDelete: Restrict, map: "hotel_event_space_fk")
+  booking  HotelSpaceBooking?  @relation(fields: [organizationId, branchId, spaceId, bookingId], references: [organizationId, branchId, spaceId, id], onDelete: Restrict, map: "hotel_event_booking_fk")
+  payments HotelEventPayment[]
+
+  @@unique([organizationId, branchId, id], map: "hotel_event_scope_key")
+  @@unique([organizationId, branchId, spaceId, bookingId], map: "hotel_event_booking_key")
+  @@index([organizationId, branchId, eventDate], map: "hotel_event_diary_idx")
+  @@index([organizationId, branchId, completedOn], map: "hotel_event_close_idx")
+  @@map("hotel_events")
+}
+
+/// Each settlement is an immutable receipt or refund, journalled on creation.
+model HotelEventPayment {
+  id               String   @id @default(cuid())
+  organizationId   String
+  branchId         String
+  eventId          String
+  businessDate     DateTime @db.Date
+  amountMinor      Int
+  tender           String
+  reference        String?
+  refundsPaymentId String?
+  reason           String?
+  createdById      String
+  createdAt        DateTime @default(now())
+
+  event    HotelEvent          @relation(fields: [organizationId, branchId, eventId], references: [organizationId, branchId, id], onDelete: Restrict, map: "hotel_event_payment_event_fk")
+  original HotelEventPayment?  @relation("EventRefunds", fields: [organizationId, branchId, eventId, refundsPaymentId], references: [organizationId, branchId, eventId, id], onDelete: Restrict, map: "hotel_event_payment_original_fk")
+  refunds  HotelEventPayment[] @relation("EventRefunds")
+
+  @@unique([organizationId, branchId, eventId, id], map: "hotel_event_payment_scope_key")
+  @@unique([organizationId, branchId, tender, reference], map: "hotel_event_payment_ref_key")
+  @@index([organizationId, branchId, businessDate], map: "hotel_event_payment_register_idx")
+  @@map("hotel_event_payments")
+}
+
+model HotelPartner {
+  id             String          @id @default(cuid())
+  organizationId String
+  branchId       String
+  name           String
+  kind           String
+  commissionBps  Int             @default(0)
+  active         Boolean         @default(true)
+  keyHash        String?
+  expiresAt      DateTime?
+  createdById    String
+  createdAt      DateTime        @default(now())
+  property       HotelProperty   @relation(fields: [organizationId, branchId], references: [organizationId, branchId], onDelete: Restrict)
+  referrals      HotelReferral[]
+
+  @@unique([organizationId, branchId, id], map: "hotel_partners_scope_key")
+  @@unique([organizationId, branchId, kind, name], map: "hotel_partners_name_key")
+  @@map("hotel_partners")
+}
+
+model HotelReferral {
+  id             String           @id @default(cuid())
+  organizationId String
+  branchId       String
+  partnerId      String
+  reservationId  String
+  reference      String
+  commissionBps  Int
+  createdById    String
+  createdAt      DateTime         @default(now())
+  partner        HotelPartner     @relation(fields: [organizationId, branchId, partnerId], references: [organizationId, branchId, id], onDelete: Restrict)
+  reservation    HotelReservation @relation(fields: [organizationId, branchId, reservationId], references: [organizationId, branchId, id], onDelete: Restrict)
+
+  @@unique([organizationId, branchId, reservationId], map: "hotel_referrals_reservation_key")
+  @@unique([organizationId, branchId, partnerId, reference], map: "hotel_referrals_external_key")
+  @@map("hotel_referrals")
+}
+
+model HotelStayExtra {
+  id             String               @id @default(cuid())
+  organizationId String
+  branchId       String
+  folioId        String
+  catalogItemId  String
+  recurrence     HotelExtraRecurrence
+  description    String
+  unitMinor      Int
+  taxBasisPoints Int
+  startDate      DateTime             @db.Date
+  stopDate       DateTime?            @db.Date
+  createdById    String
+  createdAt      DateTime             @default(now())
+  folio          HotelFolio           @relation(fields: [organizationId, branchId, folioId], references: [organizationId, branchId, id], onDelete: Restrict)
+  catalogItem    HotelExtra           @relation(fields: [organizationId, branchId, catalogItemId], references: [organizationId, branchId, id], onDelete: Restrict)
+
+  @@unique([organizationId, branchId, folioId, catalogItemId], map: "hotel_stay_extras_key")
+  @@map("hotel_stay_extras")
 }
 
 // University domain. SQL migrations maintain row-level security, partial indexes, accounting controls and reporting views.

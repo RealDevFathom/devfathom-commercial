@@ -1,3 +1,4 @@
+import { hotelGuestSearches } from '@/lib/hotel/private-queries';
 import { createHash } from 'node:crypto';
 
 import { afterTenantTransaction } from '@/lib/side-effects/scope';
@@ -936,6 +937,17 @@ export function auditRequestBranchIds(input: unknown): string[] {
  * validation, a rate limit). Their input is never recorded, whatever the outcome.
  */
 const SECRET_INPUT_PATHS: ReadonlySet<string> = new Set([
+  'hotelPayments.collect',
+  'hotelEvents.collect',
+  'hotelEvents.cancel',
+  'hotelEvents.book',
+  'hotelPayments.refund',
+  'hotelEvents.refund',
+  ...hotelGuestSearches,
+  'hotelFrontDesk.captureIdentity',
+  'hotelReservations.create',
+  'hotelReservations.waitlist',
+  'hotelJourneys.consent',
   'team.changePassword',
   'twoFactor.beginEnrollment',
   'twoFactor.confirmEnrollment',
