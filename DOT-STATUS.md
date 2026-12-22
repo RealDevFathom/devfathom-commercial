@@ -1,5 +1,9 @@
 # Dot · DevFathom work tracker
 
+## 22 December 2026 · B25 benchmark remains held
+
+Merged offline tooling (#2443 and #2939) does not establish paid parity or open the live CLI gate. No paid call or billing change was made in this check. OpenAI’s [API spend limits documentation](https://developers.openai.com/api/docs/guides/spend-limits) describes a monthly hard limit on an individual API key. If available on the billed project, a dedicated benchmark key can have a narrower secondary guard than a shared account or project cap. Enforcement can lag and resets monthly; it does not replace pre-dispatch cumulative reservation or make the full comparison fit $100. Project access, applicable rates and account-specific availability remain unverified; the owner handles billing. Do not start a paid run or change key or spend settings.
+
 ## 22 December 2026 · Physical printer acceptance stays with #1698
 
 Keep three separate evidence rows on existing #1698 when hardware QA resumes: Canon PIXMA G3416 A4 browser print; USB thermal browser print; and one synthetic settled Pharmacy receipt sent through an enrolled Pharmacy bridge with one acknowledgement, the matching receipt on paper, and the existing retry check. The [Pharmacy Epson guide](https://github.com/RealDevFathom/devfathom-commercial/blob/develop/docs/pharmacy/printer-setup-epson-tm-t88iv.md#L9-L12) distinguishes the browser test page from the direct receipt path. Restaurant queue PR #2987 and code-only #1399 are not Pharmacy physical evidence. No hardware action or duplicate assignment started. Confirm thermal model, width, connection, OS and driver only when hardware acceptance is resumed.
