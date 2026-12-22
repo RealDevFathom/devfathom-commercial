@@ -364,6 +364,7 @@ export const PHARMACY_PROCEDURE_ENFORCED_GATES: Readonly<Record<string, readonly
   'pharmacyPurchasing.lostDemandAdvice': ['pharmacy:procurement'],
   'pharmacyPurchasing.lostDemandTriggerSettings': ['pharmacy:procurement'],
   'pharmacyPurchasing.lotsFromReceipt': ['pharmacy:procurement'],
+  'pharmacyPurchasing.medicineOptions': ['pharmacy:procurement'],
   'pharmacyPurchasing.officialPriceAlerts': ['pharmacy:procurement'],
   'pharmacyPurchasing.postGoodsReceipt': ['pharmacy:procurement'],
   'pharmacyPurchasing.provisionMyPurchasePin': [

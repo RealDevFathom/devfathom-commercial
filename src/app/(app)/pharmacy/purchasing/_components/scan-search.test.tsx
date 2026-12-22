@@ -16,7 +16,16 @@ const MEDICINES = [
   { id: 'med-brufen', productName: 'Ibuprofen 400', brandName: 'Brufen' },
 ];
 
-function harness(defaultValue = '') {
+const medicineOptions = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/trpc', () => ({
+  trpc: {
+    useUtils: () => ({
+      client: { pharmacyPurchasing: { medicineOptions: { query: medicineOptions } } },
+    }),
+  },
+}));
+
+function harness(defaultValue = '', hasMoreMedicines = false) {
   const submitted: string[] = [];
   const onSubmit = vi.fn((event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -24,7 +33,11 @@ function harness(defaultValue = '') {
   });
   render(
     <form onSubmit={onSubmit}>
-      <ScanSearch defaultValue={defaultValue} medicines={MEDICINES} />
+      <ScanSearch
+        defaultValue={defaultValue}
+        medicines={hasMoreMedicines ? [] : MEDICINES}
+        hasMoreMedicines={hasMoreMedicines}
+      />
       <button type="submit">Find line</button>
     </form>
   );
@@ -48,6 +61,7 @@ const nativeRequestSubmit = HTMLFormElement.prototype.requestSubmit;
 describe('ScanSearch', () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    medicineOptions.mockReset();
     // jsdom has no requestSubmit; route it through a real submit event.
     HTMLFormElement.prototype.requestSubmit = function requestSubmit(this: HTMLFormElement) {
       this.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
@@ -158,6 +172,69 @@ describe('ScanSearch', () => {
     expect(announcement(input)).toHaveTextContent(
       'No product name matches “zzz”. Press Enter to look it up as a code.'
     );
+  });
+
+  it('debounces a trimmed catalog query and submits a brand match only on selection', async () => {
+    const { input, submitted } = harness('', true);
+    medicineOptions.mockResolvedValue({ medicines: MEDICINES, hasMore: false });
+    type(input, 'br');
+    act(() => vi.advanceTimersByTime(SCAN_SEARCH_DEBOUNCE_MS - 1));
+    type(input, ' bru ');
+    act(() => vi.advanceTimersByTime(SCAN_SEARCH_DEBOUNCE_MS - 1));
+    expect(medicineOptions).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(medicineOptions).toHaveBeenCalledExactlyOnceWith({ term: 'bru' });
+    expect(screen.getAllByRole('option')).toHaveLength(1);
+    expect(input).not.toHaveAttribute('aria-activedescendant');
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(submitted).toEqual(['Ibuprofen 400']);
+  });
+
+  it('keeps scans and out-of-bounds terms out of remote suggestions', () => {
+    const { input } = harness('', true);
+    for (const value of [
+      ' a ',
+      'x'.repeat(161),
+      ']d201089612345678941727123110ABCD1234',
+      '1234567890123',
+    ]) {
+      type(input, value);
+      act(() => vi.advanceTimersByTime(SCAN_SEARCH_DEBOUNCE_MS));
+    }
+    type(input, 'ABC123XYZ');
+    expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(true);
+    act(() => vi.advanceTimersByTime(SCAN_SEARCH_DEBOUNCE_MS));
+    expect(medicineOptions).not.toHaveBeenCalled();
+    expect(input).toHaveValue('ABC123XYZ');
+  });
+
+  it('ignores a late result and keeps native submission available after a lookup failure', async () => {
+    const { input } = harness('', true);
+    let finish!: (result: { medicines: typeof MEDICINES; hasMore: boolean }) => void;
+    medicineOptions
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        })
+      )
+      .mockRejectedValueOnce(new Error('offline'));
+    type(input, 'pan');
+    act(() => vi.advanceTimersByTime(SCAN_SEARCH_DEBOUNCE_MS));
+    expect(announcement(input)).toHaveTextContent('Searching products');
+    type(input, 'amox');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SCAN_SEARCH_DEBOUNCE_MS);
+    });
+    await act(async () => {
+      finish({ medicines: MEDICINES, hasMore: false });
+    });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(announcement(input)).toHaveTextContent('Suggestions unavailable');
+    expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(true);
+    expect(input).toHaveValue('amox');
   });
 
   it('keeps the last scanned term in the box', () => {

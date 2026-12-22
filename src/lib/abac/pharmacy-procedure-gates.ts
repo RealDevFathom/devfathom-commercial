@@ -1781,6 +1781,10 @@ export const PHARMACY_PROCEDURE_GATES: Readonly<Record<string, PharmacyProcedure
     gate: 'meta PROCUREMENT -> pharmacy:procurement (assigned branch)',
     lines: ['receive-stock/open-purchasing-screens-read'],
   },
+  'pharmacyPurchasing.medicineOptions': {
+    gate: 'meta PROCUREMENT -> pharmacy:procurement',
+    lines: ['receive-stock/open-purchasing-screens-read'],
+  },
   'pharmacyPurchasing.officialPriceAlerts': {
     gate: 'meta PROCUREMENT -> pharmacy:procurement; returns [] unless inline can(pharmacy:safety)',
     lines: ['receive-stock/official-price-alerts', 'controlled-medicines/order-receive-stock-see'],

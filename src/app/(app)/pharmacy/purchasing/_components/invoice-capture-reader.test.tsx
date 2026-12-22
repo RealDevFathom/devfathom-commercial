@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({ mutateAsync: vi.fn() }));
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    useUtils: () => ({ client: {} }),
     pharmacyInvoiceCapture: {
       read: { useMutation: () => ({ mutateAsync: h.mutateAsync, isPending: false }) },
     },
@@ -11,6 +12,7 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 import { InvoiceCaptureReader } from './invoice-capture-reader';
+import { MedicinePackField } from './medicine-pack-field';
 import { ProgressiveLines } from './progressive-lines';
 
 const line = (index: number, overrides: Record<string, unknown> = {}) => ({
@@ -87,9 +89,18 @@ const FIELDS = [
   'tax',
 ];
 
-function harness() {
+function harness(paged = false) {
   const lines = [0, 1, 2].map((slot) => ({
-    selector: (
+    selector: paged ? (
+      <MedicinePackField
+        name={`directPack-${slot}`}
+        label={`Line ${slot + 1}`}
+        notice={null}
+        options={[]}
+        hasMoreMedicines
+        initialCount={24}
+      />
+    ) : (
       <label>
         Line {slot + 1}
         <select defaultValue="" name={`directPack-${slot}`}>
@@ -155,6 +166,27 @@ beforeEach(() => {
 });
 
 describe('InvoiceCaptureReader', () => {
+  it('copies exact off-page pack matches into newly mounted and existing paged lines', async () => {
+    h.mutateAsync.mockResolvedValue({
+      ...PROPOSAL,
+      lines: [
+        line(0),
+        line(1, { medicine: { medicineId: 'med-b', productName: 'Other medicine' } }),
+      ],
+    });
+    const values = harness(true);
+    await upload();
+    expect(values().get('directPack-0')).toBe('');
+    fireEvent.click(
+      screen.getByRole('checkbox', {
+        name: 'I have checked these values against the paper invoice.',
+      })
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Copy into the direct purchase form' }));
+    expect(values().get('directPack-0')).toBe('med-a|pack-box|100');
+    expect(values().get('directPack-1')).toBe('med-b|pack-box|100');
+  });
+
   it('sends the PDF and shows the server-computed price differences for review', async () => {
     harness();
     await upload();
