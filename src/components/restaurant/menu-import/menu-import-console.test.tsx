@@ -1,7 +1,13 @@
-import { fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { selectFieldControl } from '@/lib/testing/select-field';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { inferRouterOutputs } from '@trpc/server';
 
+import {
+  MAX_UPLOAD_BYTES,
+  MENU_IMPORT_SIZE_MESSAGE,
+  MENU_IMPORT_UPLOAD_URL,
+} from '@/lib/restaurant/menu-import-upload-contract';
 import type { EntitlementView } from '@/lib/module-catalog';
 import type { AppRouter } from '@/server/routers/_app';
 import type { MenuImportSnapshot } from './menu-import-console';
@@ -16,7 +22,7 @@ const mocks = vi.hoisted(() => ({
   uploadLimits: vi.fn(),
   get: vi.fn(),
   summary: vi.fn(),
-  upload: vi.fn(),
+  upload: vi.fn<typeof fetch>(),
   reviewLine: vi.fn(),
   commit: vi.fn(),
   discard: vi.fn(),
@@ -30,7 +36,6 @@ vi.mock('@/lib/trpc', () => ({
       uploadLimits: { useQuery: mocks.uploadLimits },
       get: { useQuery: mocks.get },
       summary: { useQuery: mocks.summary },
-      upload: { useMutation: () => ({ mutate: mocks.upload, isPending: false }) },
       reviewLine: { useMutation: () => ({ mutate: mocks.reviewLine, isPending: false }) },
       commit: { useMutation: () => ({ mutate: mocks.commit, isPending: false }) },
       discard: { useMutation: () => ({ mutate: mocks.discard, isPending: false }) },
@@ -71,6 +76,7 @@ function line(overrides: Partial<ImportLine> = {}): ImportLine {
     reviewedDescription: null,
     reviewedPriceAmount: null,
     reviewedCurrency: null,
+    reviewedVariants: null,
     reviewNote: null,
     mergeProductId: null,
     mergeVariantId: null,
@@ -161,6 +167,7 @@ function summary(overrides: Partial<ImportSummary> = {}): ImportSummary {
     MERGED: 0,
     total: 3,
     flagged: 2,
+    sizesUnconfirmed: 0,
     readyToCommit: false,
     lowConfidenceThreshold: 0.6,
     ...overrides,
@@ -231,11 +238,12 @@ function renderConsole(
 describe('Restaurant menu-import console', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubGlobal('fetch', mocks.upload);
     mocks.uploadLimits.mockReturnValue({
       data: {
         available: true,
         explanation: null,
-        maxBytes: 10 * 1024 * 1024,
+        maxBytes: MAX_UPLOAD_BYTES,
         allowedMimeTypes: ['application/pdf', 'image/png'],
       },
       error: null,
@@ -255,6 +263,8 @@ describe('Restaurant menu-import console', () => {
       refetch: vi.fn(),
     });
   });
+
+  afterEach(() => vi.unstubAllGlobals());
 
   describe('gating', () => {
     it('shows the module gate and no upload control when restaurant-menu is disabled', () => {
@@ -287,6 +297,189 @@ describe('Restaurant menu-import console', () => {
       renderConsole({ snapshot: { imports: [], mergeCandidates: [] } });
 
       expect(screen.getByText('No menu imports yet')).toBeInTheDocument();
+    });
+  });
+
+  describe('extracted sizes (DEV-175)', () => {
+    const sizes = [
+      { name: 'Small 9"', price: { amount: '1200.00', currency: null, raw: 'Rs. 1,200' } },
+      { name: 'Large 15"', price: { amount: '2600.00', currency: null, raw: 'Rs. 2,600' } },
+    ];
+
+    beforeEach(() => {
+      const base = detail();
+      mocks.get.mockReturnValue({
+        data: {
+          ...base,
+          pages: [
+            {
+              ...base.pages[0]!,
+              lines: [line({ extractedProductName: 'Fajita Pizza', extractedVariants: sizes })],
+            },
+          ],
+        } as ImportDetail,
+        error: null,
+        isLoading: false,
+        refetch: vi.fn(),
+      });
+    });
+
+    it('shows every extracted size price on the review row', () => {
+      renderConsole();
+
+      const list = screen.getByRole('list', { name: 'Extracted sizes' });
+      expect(list).toHaveTextContent('Small 9": 1200.00 PKR');
+      expect(list).toHaveTextContent('Large 15": 2600.00 PKR');
+    });
+
+    it('confirms the displayed sizes with an accept', () => {
+      renderConsole();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Accept Fajita Pizza' }));
+
+      expect(mocks.reviewLine).toHaveBeenCalledWith(
+        expect.objectContaining({
+          decision: 'ACCEPTED',
+          variants: [
+            { name: 'Small 9"', priceAmount: '1200.00' },
+            { name: 'Large 15"', priceAmount: '2600.00' },
+          ],
+        })
+      );
+    });
+
+    it('does not report an unchanged size confirmation as a correction', () => {
+      const base = detail();
+      mocks.get.mockReturnValue({
+        data: {
+          ...base,
+          pages: [
+            {
+              ...base.pages[0]!,
+              lines: [
+                line({
+                  extractedProductName: 'Fajita Pizza',
+                  extractedVariants: sizes,
+                  reviewStatus: 'ACCEPTED',
+                  reviewedVariants: [
+                    { name: 'Small 9"', price: { amount: '1200.00', currency: null, raw: null } },
+                    { name: 'Large 15"', price: { amount: '2600.00', currency: null, raw: null } },
+                  ],
+                }),
+                line({
+                  id: 'line_9',
+                  extractedProductName: 'Naan',
+                  reviewStatus: 'ACCEPTED',
+                  reviewedVariants: [],
+                }),
+              ],
+            },
+          ],
+        } as ImportDetail,
+        error: null,
+        isLoading: false,
+        refetch: vi.fn(),
+      });
+      renderConsole();
+
+      expect(screen.getAllByText('No correction')).toHaveLength(2);
+      expect(screen.queryByRole('list', { name: 'Confirmed sizes' })).not.toBeInTheDocument();
+    });
+
+    it('shows when the reviewer removed every extracted size', () => {
+      const base = detail();
+      mocks.get.mockReturnValue({
+        data: {
+          ...base,
+          pages: [
+            {
+              ...base.pages[0]!,
+              lines: [
+                line({
+                  extractedProductName: 'Fajita Pizza',
+                  extractedVariants: sizes,
+                  reviewStatus: 'ACCEPTED',
+                  reviewedVariants: [],
+                }),
+              ],
+            },
+          ],
+        } as ImportDetail,
+        error: null,
+        isLoading: false,
+        refetch: vi.fn(),
+      });
+      renderConsole();
+
+      expect(screen.getByText('All sizes removed')).toBeInTheDocument();
+    });
+
+    it('keeps the printed text on a size whose name the reviewer corrected', () => {
+      const base = detail();
+      mocks.get.mockReturnValue({
+        data: {
+          ...base,
+          pages: [
+            {
+              ...base.pages[0]!,
+              lines: [
+                line({
+                  extractedProductName: 'Fajita Pizza',
+                  extractedVariants: [
+                    {
+                      name: 'Lagre',
+                      price: { amount: '2600.00', currency: null, raw: 'Rs. 2,600' },
+                    },
+                  ],
+                  reviewStatus: 'ACCEPTED',
+                  reviewedVariants: [
+                    { name: 'Large', price: { amount: '2600.00', currency: null, raw: null } },
+                  ],
+                }),
+              ],
+            },
+          ],
+        } as ImportDetail,
+        error: null,
+        isLoading: false,
+        refetch: vi.fn(),
+      });
+      renderConsole();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Edit Fajita Pizza' }));
+      expect(screen.getByText('Printed: Lagre Rs. 2,600')).toBeInTheDocument();
+    });
+
+    it('explains why an import with unconfirmed sizes is not ready', () => {
+      mocks.summary.mockReturnValue({
+        data: summary({ PENDING: 0, ACCEPTED: 1, sizesUnconfirmed: 1, readyToCommit: false }),
+        error: null,
+        isLoading: false,
+        refetch: vi.fn(),
+      });
+      renderConsole();
+
+      expect(
+        screen.getByText(/1 accepted line\(s\) have sizes nobody confirmed/)
+      ).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Import reviewed menu' })).toBeDisabled();
+    });
+
+    it('lets the reviewer correct or remove a size before accepting', () => {
+      renderConsole();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Edit Fajita Pizza' }));
+      expect(screen.getByText('Printed: Small 9" Rs. 1,200')).toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText('Size 1 price'), { target: { value: '1250' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Remove size 2' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Accept with edits' }));
+
+      expect(mocks.reviewLine).toHaveBeenCalledWith(
+        expect.objectContaining({
+          decision: 'ACCEPTED',
+          variants: [{ name: 'Small 9"', priceAmount: '1250' }],
+        })
+      );
     });
   });
 
@@ -368,6 +561,28 @@ describe('Restaurant menu-import console', () => {
       );
     });
 
+    it('describes both merge selectors with the current row’s hints, even while disabled', () => {
+      renderConsole();
+      const hintIds = new Set<string>();
+      for (const name of ['Edit Grilled Chicken', 'Edit Mutton Karahi']) {
+        fireEvent.click(screen.getByRole('button', { name }));
+        const product = screen.getByRole('combobox', { name: 'Merge into existing product' });
+        const variant = screen.getByRole('combobox', { name: 'Merge into variant' });
+        expect(product).toHaveAccessibleDescription(
+          'Required for a merge; ignored when accepting as new.'
+        );
+        expect(variant).toBeDisabled();
+        expect(variant).toHaveAccessibleDescription('Optional. Only when a product is selected.');
+        for (const field of [product, variant]) {
+          const hintId = field.getAttribute('aria-describedby')!;
+          expect(document.getElementById(hintId)).toBeVisible();
+          expect(selectFieldControl(field)).toHaveAttribute('aria-describedby', hintId);
+          hintIds.add(hintId);
+        }
+      }
+      expect(hintIds.size).toBe(4);
+    });
+
     it('blocks a merge until a target product is chosen, then sends it', () => {
       renderConsole();
 
@@ -375,12 +590,26 @@ describe('Restaurant menu-import console', () => {
       const mergeButton = screen.getByRole('button', { name: 'Merge into selected product' });
       expect(mergeButton).toBeDisabled();
 
-      fireEvent.change(screen.getByLabelText('Merge into existing product'), {
-        target: { value: 'product_1' },
-      });
-      fireEvent.change(screen.getByLabelText('Merge into variant'), {
-        target: { value: 'variant_1' },
-      });
+      fireEvent.change(
+        selectFieldControl(
+          screen.getByLabelText('Merge into existing product', {
+            selector: ':not([data-select-field-native][aria-hidden="true"])',
+          })
+        ),
+        {
+          target: { value: 'product_1' },
+        }
+      );
+      fireEvent.change(
+        selectFieldControl(
+          screen.getByLabelText('Merge into variant', {
+            selector: ':not([data-select-field-native][aria-hidden="true"])',
+          })
+        ),
+        {
+          target: { value: 'variant_1' },
+        }
+      );
       fireEvent.click(screen.getByRole('button', { name: 'Merge into selected product' }));
 
       expect(mocks.reviewLine).toHaveBeenCalledWith(
@@ -546,7 +775,7 @@ describe('Restaurant menu-import console', () => {
         data: {
           available: true,
           explanation: null,
-          maxBytes: 16,
+          maxBytes: MAX_UPLOAD_BYTES,
           allowedMimeTypes: ['application/pdf'],
         },
         error: null,
@@ -555,11 +784,58 @@ describe('Restaurant menu-import console', () => {
       });
       renderConsole();
 
-      const file = new File(['x'.repeat(64)], 'big-menu.pdf', { type: 'application/pdf' });
+      const file = new File([new Uint8Array(MAX_UPLOAD_BYTES + 1)], 'big-menu.pdf', {
+        type: 'application/pdf',
+      });
       fireEvent.change(screen.getByLabelText('Menu file'), { target: { files: [file] } });
 
-      expect(screen.getByText(/maximum upload size/i)).toBeInTheDocument();
+      expect(screen.getByText(/maximum upload size/i)).toHaveTextContent(MENU_IMPORT_SIZE_MESSAGE);
+      expect(screen.getByText('Max 25 MB')).toBeInTheDocument();
       expect(mocks.upload).not.toHaveBeenCalled();
+    });
+
+    it('sends the original file as multipart and opens the queued import on success', async () => {
+      let finish!: (response: Response) => void;
+      mocks.upload.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        })
+      );
+      renderConsole();
+      const file = new File(['synthetic menu'], 'menu.png', { type: 'image/png' });
+      const input = screen.getByLabelText('Menu file');
+      fireEvent.change(input, { target: { files: [file] } });
+
+      expect(mocks.upload).toHaveBeenCalledWith(MENU_IMPORT_UPLOAD_URL, {
+        method: 'POST',
+        body: expect.any(FormData),
+      });
+      expect((mocks.upload.mock.calls[0]![1]!.body as FormData).get('file')).toBe(file);
+      expect(input).toBeDisabled();
+      expect(screen.getByText('Uploading…')).toBeInTheDocument();
+      fireEvent.drop(screen.getByText('Drop a menu file here'), {
+        dataTransfer: { files: [file] },
+      });
+      expect(mocks.upload).toHaveBeenCalledTimes(1);
+
+      finish(Response.json({ importId: 'new-import', pageCount: 1, deduplicated: false }));
+      await waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(1));
+      expect(mocks.get).toHaveBeenLastCalledWith({ importId: 'new-import' }, { enabled: true });
+      expect(screen.getByText('Uploaded 1 page(s). Extraction is queued.')).toBeInTheDocument();
+      expect(input).toBeEnabled();
+    });
+
+    it('shows the server size refusal and re-enables the file input', async () => {
+      mocks.upload.mockResolvedValueOnce(new Response(MENU_IMPORT_SIZE_MESSAGE, { status: 413 }));
+      renderConsole();
+      const input = screen.getByLabelText('Menu file');
+      const file = new File(['synthetic menu'], 'menu.png', { type: 'image/png' });
+      fireEvent.change(input, { target: { files: [file] } });
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(MENU_IMPORT_SIZE_MESSAGE);
+      expect(input).toHaveAccessibleDescription(MENU_IMPORT_SIZE_MESSAGE);
+      expect(input).toBeEnabled();
+      expect(mocks.refresh).not.toHaveBeenCalled();
     });
 
     it('rejects a disallowed file type client-side without calling upload', () => {

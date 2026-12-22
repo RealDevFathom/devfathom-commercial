@@ -107,15 +107,18 @@ async function main() {
       if (missing.length > 0) {
         throw new Error(`Catalog is missing ${missing.join(', ')} after a sync.`);
       }
-      for (const module of modules) {
+      for (const catalogModule of modules) {
         await tx.organizationModule.upsert({
           where: {
-            organizationId_moduleId: { organizationId: organization.id, moduleId: module.id },
+            organizationId_moduleId: {
+              organizationId: organization.id,
+              moduleId: catalogModule.id,
+            },
           },
           update: { status: 'ENABLED', startsAt: day(-1), expiresAt: null },
           create: {
             organizationId: organization.id,
-            moduleId: module.id,
+            moduleId: catalogModule.id,
             status: 'ENABLED',
             startsAt: day(-1),
           },
@@ -128,7 +131,7 @@ async function main() {
 
     // Everything below is tenant data, so it runs with the organization GUC set
     // and under the same forced RLS the application runs under.
-    await prisma.$transaction(async (tx) => {
+    const { supplierOrder, expiryOrderId } = await prisma.$transaction(async (tx) => {
       await tx.$executeRawUnsafe(
         `SELECT set_config('app.current_organization_id', '${organizationId}', true)`
       );
@@ -159,8 +162,8 @@ async function main() {
               password: passwordHash,
               department: 'pharmacy',
               title: index === 0 ? 'Receiving pharmacist' : 'Branch manager',
-              // The receiver is an ADMIN so the whole console is reachable; the
-              // approver only has to be somebody else for PUR-02 to be satisfied.
+              // Coarse ADMIN is not a procurement grant. Explicit capabilities
+              // and branch assignments are provisioned below for both people.
               role: index === 0 ? 'ADMIN' : 'EMPLOYEE',
               status: 'ACTIVE',
             },
@@ -183,6 +186,69 @@ async function main() {
         },
         select: { id: true },
       });
+
+      for (const person of [receiver, approver]) {
+        await tx.pharmacyBranchAssignment.upsert({
+          where: {
+            organizationId_branchId_userId: {
+              organizationId,
+              branchId: branch.id,
+              userId: person.id,
+            },
+          },
+          update: { active: true },
+          create: { organizationId, branchId: branch.id, userId: person.id },
+        });
+        for (const capability of [
+          'pharmacy:procurement',
+          'reports:financial',
+          ...(person.id === approver.id ? ['pharmacy:procurement-approve'] : []),
+        ]) {
+          await tx.userPermissionOverride.upsert({
+            where: { userId_capability: { userId: person.id, capability } },
+            update: { effect: 'ALLOW', expiresAt: null },
+            create: {
+              organizationId,
+              userId: person.id,
+              capability,
+              effect: 'ALLOW',
+              reason: 'Purchasing acceptance fixture',
+            },
+          });
+        }
+        const profile =
+          (await tx.restaurantStaffProfile.findFirst({
+            where: { organizationId, userId: person.id, status: 'ACTIVE' },
+          })) ??
+          (await tx.restaurantStaffProfile.create({
+            data: {
+              organizationId,
+              userId: person.id,
+              displayName:
+                person.id === receiver.id ? FIXTURE.receiver.name : FIXTURE.approver.name,
+            },
+          }));
+        if (
+          !(await tx.restaurantOperatorCredential.findFirst({
+            where: {
+              organizationId,
+              staffProfileId: profile.id,
+              type: 'PIN',
+              revokedAt: null,
+              deviceId: null,
+            },
+          }))
+        ) {
+          await tx.restaurantOperatorCredential.create({
+            data: {
+              organizationId,
+              staffProfileId: profile.id,
+              type: 'PIN',
+              credentialHash: await bcrypt.hash('1234', 10),
+            },
+          });
+        }
+      }
 
       const [shelf, quarantine] = await Promise.all(
         [
@@ -300,8 +366,9 @@ async function main() {
       // against a part-received order would see 30 units outstanding where the
       // first saw 100, and the spec would fail for a reason that is the fixture's
       // rather than the product's. The reference is handed to the spec below.
+      let purchaseOrderId: string;
       {
-        await tx.pharmacyPurchaseOrder.create({
+        const order = await tx.pharmacyPurchaseOrder.create({
           data: {
             organizationId,
             branchId: branch.id,
@@ -343,17 +410,46 @@ async function main() {
             },
           },
         });
+        purchaseOrderId = order.id;
       }
 
       // Quarantine is referenced by the capture form even when nothing is
       // rejected, so fail loudly here rather than in the browser.
       if (!quarantine) throw new Error('Quarantine location was not provisioned.');
+      const relationship = await tx.pharmacySupplierRelationship.upsert({
+        where: {
+          organizationId_branchId_supplierId: {
+            organizationId,
+            branchId: branch.id,
+            supplierId: supplier.id,
+          },
+        },
+        create: { organizationId, branchId: branch.id, supplierId: supplier.id },
+        update: {},
+        select: { id: true },
+      });
+      // A relationship has one link per order. Expiry and revocation use separate fixtures.
+      const expiryOrder = await tx.pharmacyPurchaseOrder.create({
+        data: {
+          organizationId,
+          branchId: branch.id,
+          reference: purchaseOrderReference + '-expiry',
+          status: 'APPROVED',
+          supplierId: supplier.id,
+          createdByUserId: receiver!.id,
+        },
+        select: { id: true },
+      });
+      return {
+        supplierOrder: { branchId: branch.id, relationshipId: relationship.id, purchaseOrderId },
+        expiryOrderId: expiryOrder.id,
+      };
     });
 
     mkdirSync(path.dirname(HANDLE_PATH), { recursive: true });
     writeFileSync(
       HANDLE_PATH,
-      `${JSON.stringify({ organizationId, purchaseOrderReference }, null, 2)}\n`
+      `${JSON.stringify({ organizationId, purchaseOrderReference, supplierOrder, expiryOrderId }, null, 2)}\n`
     );
     process.stdout.write(
       `PH-PUR fixture ready: organization ${organizationId}, order ${purchaseOrderReference}\n`

@@ -10,7 +10,7 @@ DevFathom separates each business's information and uses tenant and branch acces
 limit what staff can reach. These controls still need correct setup and ongoing security testing.
 
 DevFathom includes products for **pharmacies**, **restaurants** and **agencies**. This overview
-focuses on pharmacy; restaurant and agency customer guides have not been written yet.
+focuses on pharmacy. Restaurant owners and staff can use the [restaurant guide](restaurant-guide.md).
 
 > TODO(confirm): When DevFathom will be generally available to customers, and whether it is currently offered only as a pilot.
 
@@ -40,7 +40,7 @@ Go from "we need this" to "it has arrived": make a request, get quotes, raise a 
 
 ### Keep a clean medicine list
 
-Keep a catalogue of medicines with their ingredients, forms, pack sizes, printed retail price (MRP) and barcodes. Regulated changes proposed by connected sources are reviewed before they go live. TODO(confirm): which kinds of edits made directly by staff also go through review.
+Keep a catalog of medicines with their ingredients, forms, pack sizes, printed retail price (MRP) and barcodes. Regulated changes proposed by connected sources are reviewed before they go live. TODO(confirm): which kinds of edits made directly by staff also go through review.
 
 ### Handle prescriptions properly
 

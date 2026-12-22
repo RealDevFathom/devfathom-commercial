@@ -1,3 +1,9 @@
+import { branchReach, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
+import {
+  isPharmacyActionForbidden,
+  PHARMACY_FINANCE_ACCESS_DENIED_MESSAGE,
+} from '@/lib/pharmacy/action-error-message';
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import {
@@ -22,22 +28,51 @@ export default async function TaxProfileReviewPage({
 }) {
   const query = await searchParams;
   const ctx = await reviewContext();
-  if (!ctx || !(await canReview(ctx))) return <Denied />;
+  if (!ctx?.session?.user || !(await canReview(ctx))) return <Denied />;
   const organizationId = ctx.entitlements.organizationId;
-  const branches = await ctx.db.pharmacyBranch.findMany({
-    where: { organizationId, active: true },
+  const user = ctx.session.user;
+  const reach = await branchReach(
+    ctx.db,
+    { organizationId, actorId: user.id },
+    undefined,
+    SWITCHED_PATH_REACH
+  );
+  const assignedOnly = user.role !== 'ADMIN' && !reach.organisationWide;
+  const active = { organizationId, active: true };
+  const activeBranches = await ctx.db.pharmacyBranch.findMany({
+    // Keep unassigned branch names out of this picker query for assignment-only employees.
+    // The live reach decision still controls which branches can be offered.
+    where: assignedOnly
+      ? {
+          ...active,
+          branchAssignments: { some: { organizationId, active: true, userId: user.id } },
+        }
+      : active,
     orderBy: { name: 'asc' },
     select: { id: true, name: true },
   });
+  const reachedIds = new Set(reach.branchIds);
+  const branches = activeBranches.filter((branch) => reachedIds.has(branch.id));
   const branch = branches.find(({ id }) => id === query.branch) ?? branches[0];
-  if (!branch)
+  if (!branch) {
+    const hasActiveBranch =
+      activeBranches.length > 0 ||
+      (assignedOnly && (await ctx.db.pharmacyBranch.count({ where: active })) > 0);
     return (
       <Shell>
-        <SectionCard title="No active branch">
-          Create a branch before reviewing recorded tax configuration.
-        </SectionCard>
+        {hasActiveBranch ? (
+          <SectionCard title="No branch assigned to you">
+            You are not assigned to any branch yet. Ask the owner to assign you to one in Settings{' '}
+            {'>'} Branches.
+          </SectionCard>
+        ) : (
+          <SectionCard title="No active branch">
+            Create a branch before reviewing recorded tax configuration.
+          </SectionCard>
+        )}
       </Shell>
     );
+  }
 
   let profiles: TaxProfileReviewDto[] = [];
   let loadFailed = false;
@@ -46,7 +81,15 @@ export default async function TaxProfileReviewPage({
       .createCaller(ctx)
       .workspace({ branchId: branch.id });
     profiles = workspace.taxProfiles;
-  } catch {
+  } catch (error) {
+    if (isPharmacyActionForbidden(error))
+      return (
+        <Shell>
+          <SectionCard title="Finance access required">
+            <p className="text-sm text-text-muted">{PHARMACY_FINANCE_ACCESS_DENIED_MESSAGE}</p>
+          </SectionCard>
+        </Shell>
+      );
     loadFailed = true;
   }
   const approved = profiles.filter(
@@ -75,7 +118,7 @@ export default async function TaxProfileReviewPage({
 
   return (
     <Shell>
-      <SectionCard title="Compare recorded versions" eyebrow="PHARM-ACCOUNTS-TAX-PROFILE-REVIEW">
+      <SectionCard title="Compare recorded versions" eyebrow="Tax profile review">
         <p className="mb-5 text-sm text-text-muted">
           Recorded configuration evidence only. This does not validate statutory returns or rates,
           sale eligibility, or compliance.
@@ -92,13 +135,13 @@ export default async function TaxProfileReviewPage({
           >
             <label className="text-sm">
               Branch
-              <select className={selectClass} name="branch" defaultValue={branch.id}>
+              <StudioSelect className={selectClass} name="branch" defaultValue={branch.id}>
                 {branches.map((item) => (
                   <option key={item.id} value={item.id}>
                     {item.name}
                   </option>
                 ))}
-              </select>
+              </StudioSelect>
             </label>
             <VersionSelect
               name="before"
@@ -211,28 +254,28 @@ function VersionSelect({
   return (
     <label className="text-sm">
       {label}
-      <select className={selectClass} name={name} defaultValue={selected ?? ''} required>
+      <StudioSelect className={selectClass} name={name} defaultValue={selected ?? ''} required>
         <option value="">Select version</option>
         {profiles.map((profile) => (
           <option key={profile.id} value={profile.id}>
             v{profile.versionNumber} · {profile.name}
           </option>
         ))}
-      </select>
+      </StudioSelect>
     </label>
   );
 }
 
 function Shell({ children }: { children: ReactNode }) {
   return (
-    <main className="space-y-6">
+    <div className="space-y-6">
       <PageHeader
         eyebrow="Pharmacy accounts"
         heading="Tax profile review"
         description="Compare two approved, recorded branch tax configurations and export their evidence."
       />
       {children}
-    </main>
+    </div>
   );
 }
 

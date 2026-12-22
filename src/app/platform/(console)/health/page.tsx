@@ -1,9 +1,11 @@
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import Link from 'next/link';
 import { PlatformPageHeading, PlatformStatus } from '@/components/platform/platform-ui';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill, type StatusTone } from '@/components/ui/status-pill';
 import { Button } from '@/components/ui/button';
 import { requirePlatformRead } from '@/lib/platform/page-access';
+import { ALL_VERTICALS, VERTICALS } from '@/lib/vertical-catalog';
 import {
   healthFilters,
   readPlatformHealth,
@@ -72,21 +74,23 @@ export default async function HealthPage({
         >
           <label className="space-y-2 text-sm font-semibold">
             Vertical
-            <select
+            <StudioSelect
               aria-label="Vertical"
               name="vertical"
               defaultValue={data.filters.vertical ?? ''}
               className={control}
             >
               <option value="">All verticals</option>
-              <option value="AGENCY">Agency</option>
-              <option value="PHARMACY">Pharmacy</option>
-              <option value="RESTAURANT">Restaurant</option>
-            </select>
+              {ALL_VERTICALS.map((vertical) => (
+                <option key={vertical} value={vertical}>
+                  {VERTICALS[vertical].label}
+                </option>
+              ))}
+            </StudioSelect>
           </label>
           <label className="space-y-2 text-sm font-semibold">
             Organization
-            <select
+            <StudioSelect
               name="organizationId"
               defaultValue={data.filters.organizationId ?? ''}
               className={control}
@@ -97,7 +101,7 @@ export default async function HealthPage({
                   {org.displayName}
                 </option>
               ))}
-            </select>
+            </StudioSelect>
           </label>
           <Button type="submit" className="min-h-11">
             Apply filters

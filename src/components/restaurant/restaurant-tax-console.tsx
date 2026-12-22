@@ -1,5 +1,7 @@
 'use client';
 
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
 import { browserUuid } from '@/lib/browser-uuid';
 
 import { useMemo, useRef, useState, type FormEvent } from 'react';
@@ -58,9 +60,76 @@ function parsePercentage(value: string): { decimal?: string; error?: string } {
   return { decimal: decimalFraction ? `${decimalWhole}.${decimalFraction}` : decimalWhole };
 }
 
+function ScheduleProfileEnd({
+  branchId,
+  profileVersionId,
+  version,
+}: {
+  branchId: string;
+  profileVersionId: string;
+  version: number;
+}) {
+  const utils = trpc.useUtils();
+  const [date, setDate] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
+  const end = trpc.restaurantTax.scheduleEnd.useMutation({
+    onSuccess: async () => {
+      toast.success('Profile end scheduled.');
+      await utils.restaurantTax.configuration.invalidate();
+    },
+    onError: (error) => toast.error(error.message),
+  });
+  return (
+    <form
+      className="mt-4 space-y-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (date && confirmed) end.mutate({ branchId, profileVersionId, effectiveTo: date });
+      }}
+    >
+      <label className={labelClass}>
+        End date for version {version}
+        <Input
+          type="date"
+          required
+          className="mt-1 min-h-11"
+          value={date}
+          onChange={(event) => {
+            setDate(event.target.value);
+            setConfirmed(false);
+          }}
+        />
+      </label>
+      <label className="flex items-center gap-2 text-sm text-text-body">
+        <input
+          type="checkbox"
+          checked={confirmed}
+          disabled={!date}
+          onChange={(event) => setConfirmed(event.target.checked)}
+        />
+        I confirm this version should end at branch-local midnight on the selected date.
+      </label>
+      <Button
+        type="submit"
+        variant="outline"
+        size="touch"
+        disabled={!date || !confirmed || end.isPending}
+      >
+        Schedule profile end
+      </Button>
+    </form>
+  );
+}
+
 export function RestaurantTaxConsole() {
   const utils = trpc.useUtils();
   const configuration = trpc.restaurantTax.configuration.useQuery();
+  const [historyBranchId, setHistoryBranchId] = useState('');
+  const branchConfiguration = trpc.restaurantTax.configuration.useQuery(
+    historyBranchId ? { branchId: historyBranchId } : undefined,
+    { enabled: Boolean(historyBranchId) }
+  );
+  const history = historyBranchId ? branchConfiguration : configuration;
   const [selectedId, setSelectedId] = useState('');
   const [customMode, setCustomMode] = useState<'EXCLUSIVE' | 'INCLUSIVE'>('EXCLUSIVE');
   const [previewAmount, setPreviewAmount] = useState('1000.00');
@@ -187,7 +256,7 @@ export function RestaurantTaxConsole() {
               <div className="grid gap-4 md:grid-cols-2">
                 <label className={labelClass}>
                   Preset branch
-                  <select className={selectClass} name="branchId" required defaultValue="">
+                  <StudioSelect className={selectClass} name="branchId" required defaultValue="">
                     <option value="" disabled>
                       Select a branch
                     </option>
@@ -196,11 +265,11 @@ export function RestaurantTaxConsole() {
                         {branch.name}
                       </option>
                     ))}
-                  </select>
+                  </StudioSelect>
                 </label>
                 <label className={labelClass}>
                   Jurisdiction and profile
-                  <select
+                  <StudioSelect
                     aria-label="Jurisdiction and profile"
                     aria-describedby="unavailable-tax-profiles"
                     className={selectClass}
@@ -218,7 +287,7 @@ export function RestaurantTaxConsole() {
                         {profile.enabled ? '' : ' (unavailable)'}
                       </option>
                     ))}
-                  </select>
+                  </StudioSelect>
                   {unavailableProfiles.length ? (
                     <span
                       id="unavailable-tax-profiles"
@@ -305,11 +374,7 @@ export function RestaurantTaxConsole() {
               ) : null}
 
               <label className="flex items-start gap-3 text-sm text-text-strong">
-                <input
-                  className="mt-1 size-4"
-                  type="checkbox"
-                  name="replaceOpenPresetProfile"
-                />
+                <input className="mt-1 size-4" type="checkbox" name="replaceOpenPresetProfile" />
                 End the currently open tax profile when this profile starts.
               </label>
               <label className="flex items-start gap-3 text-sm text-text-strong">
@@ -344,7 +409,12 @@ export function RestaurantTaxConsole() {
                 </label>
                 <label className={labelClass}>
                   Branch
-                  <select className={selectClass} name="customBranchId" required defaultValue="">
+                  <StudioSelect
+                    className={selectClass}
+                    name="customBranchId"
+                    required
+                    defaultValue=""
+                  >
                     <option value="" disabled>
                       Select a branch
                     </option>
@@ -353,11 +423,16 @@ export function RestaurantTaxConsole() {
                         {branch.name}
                       </option>
                     ))}
-                  </select>
+                  </StudioSelect>
                 </label>
                 <label className={labelClass}>
                   Pakistan jurisdiction
-                  <select className={selectClass} name="jurisdictionCode" required defaultValue="">
+                  <StudioSelect
+                    className={selectClass}
+                    name="jurisdictionCode"
+                    required
+                    defaultValue=""
+                  >
                     <option value="" disabled>
                       Select jurisdiction
                     </option>
@@ -366,11 +441,11 @@ export function RestaurantTaxConsole() {
                     <option value="PK-KP">Khyber Pakhtunkhwa</option>
                     <option value="PK-ICT">Islamabad Capital Territory</option>
                     <option value="PK-BA">Balochistan</option>
-                  </select>
+                  </StudioSelect>
                 </label>
                 <label className={labelClass}>
                   Price mode
-                  <select
+                  <StudioSelect
                     className={selectClass}
                     name="priceMode"
                     value={customMode}
@@ -380,7 +455,7 @@ export function RestaurantTaxConsole() {
                   >
                     <option value="EXCLUSIVE">Exclusive — add tax</option>
                     <option value="INCLUSIVE">Inclusive — extract tax</option>
-                  </select>
+                  </StudioSelect>
                 </label>
                 <label className={labelClass}>
                   Effective date (branch local)
@@ -491,9 +566,34 @@ export function RestaurantTaxConsole() {
           </SectionCard>
 
           <SectionCard eyebrow="Published evidence" title="Active and scheduled profiles">
-            {configuration.data?.activeProfiles.length ? (
+            {configuration.data?.branches.length ? (
+              <label className={`mb-4 ${labelClass}`}>
+                Profile history branch
+                <StudioSelect
+                  className={selectClass}
+                  value={historyBranchId || configuration.data.branches[0]?.id}
+                  onChange={(event) => setHistoryBranchId(event.target.value)}
+                >
+                  {configuration.data.branches.map((branch) => (
+                    <option key={branch.id} value={branch.id}>
+                      {branch.name}
+                    </option>
+                  ))}
+                </StudioSelect>
+              </label>
+            ) : null}
+            {history.isLoading ? (
+              <p role="status">Loading profiles…</p>
+            ) : history.error ? (
+              <div role="alert">
+                <p>{history.error.message}</p>
+                <Button variant="outline" onClick={() => void history.refetch()}>
+                  Try again
+                </Button>
+              </div>
+            ) : history.data?.activeProfiles.length ? (
               <div className="space-y-3">
-                {configuration.data.activeProfiles.map((profile) => (
+                {history.data.activeProfiles.map((profile) => (
                   <div key={profile.id} className="rounded-md border border-border-default p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-medium text-text-strong">{profile.branch.name}</span>
@@ -504,11 +604,22 @@ export function RestaurantTaxConsole() {
                       {formatDate(new Date(profile.effectiveFrom), profile.branch.timezone)} ·{' '}
                       {profile.approvalReference}
                     </p>
-                    <p className="mt-1 font-mono text-xs text-text-faint">
+                    <p className="mt-1 font-mono text-xs text-text-muted">
                       {profile.rules
                         .map((rule) => `${rule.paymentCategory} ${Number(rule.rate) * 100}%`)
                         .join(' · ')}
                     </p>
+                    {profile.effectiveTo ? (
+                      <p className="mt-2 text-sm text-text-muted">
+                        Ends {formatDate(new Date(profile.effectiveTo), profile.branch.timezone)}
+                      </p>
+                    ) : profile.effectiveTo === null ? (
+                      <ScheduleProfileEnd
+                        branchId={profile.branchId}
+                        profileVersionId={profile.id}
+                        version={profile.versionNumber}
+                      />
+                    ) : null}
                   </div>
                 ))}
               </div>

@@ -1,18 +1,92 @@
 import 'server-only';
 
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { CacheProvider } from '@node-saml/node-saml';
 import type { OrganizationIdentityConnection } from '@/generated/prisma/client';
 import { resolveProvisionedDepartmentKey } from '@/lib/department-provisioning';
 import { publicRequestOrigin } from '@/lib/http-origin';
 import { decryptSecret } from '@/lib/secret-crypto';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
+import { lockOrganizationSeat, OrganizationSeatLimitError } from '@/lib/organization-seat';
+import { SSO_TRANSACTION_TTL_MS } from '@/lib/sso-limits';
 import { normalizeEmail } from '@/lib/email-address';
 import { requireOrganizationForRequest } from '@/lib/tenancy/host';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { withTenantDb } from '@/lib/tenancy/scoped-db';
+import {
+  guardPharmacyAccessChanges,
+  isPharmacyOrganization,
+} from '@/lib/team/pharmacy-access-guard';
 
-export const SSO_TICKET_COOKIE = 'df_sso_ticket';
+export { SSO_TICKET_COOKIE } from '@/lib/sso-ticket-cookie';
+
+/**
+ * F10 / DEV-833 — login CSRF. Every SSO start sets an unpredictable value in
+ * this cookie and stores only its hash with the server-side transaction (the
+ * OIDC state, the SAML RelayState and the SAML AuthnRequest ID). A callback is
+ * honored only in the browser holding the matching value, so an unused IdP
+ * response transferred to another browser can no longer sign that browser into
+ * the sender's account.
+ */
+export const SSO_BROWSER_BINDING_COOKIE = 'df_sso_binding';
+
+export function createSsoBrowserBinding() {
+  const value = randomBytes(32).toString('base64url');
+  return { value, hash: hashSsoBrowserBinding(value) };
+}
+
+export function hashSsoBrowserBinding(value: string) {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+/**
+ * The SAML response is a cross-site form POST from the IdP, which a
+ * `SameSite=Lax` cookie never accompanies, so the binding cookie is
+ * `SameSite=None; Secure` in production and on any other deployment the
+ * browser reaches over HTTPS (staging, previews). Only plain-HTTP local
+ * development, where browsers reject `SameSite=None` without `Secure`, falls
+ * back to `SameSite=Lax`. It is scoped to the SSO routes only.
+ */
+export function ssoBrowserBindingCookieOptions(request: Request) {
+  const secure = process.env.NODE_ENV === 'production' || isSecureRequest(request);
+  return {
+    httpOnly: true,
+    secure,
+    sameSite: secure ? ('none' as const) : ('lax' as const),
+    path: '/api/sso',
+    maxAge: SSO_TRANSACTION_TTL_MS / 1000,
+  };
+}
+
+/** Whether the browser reached this request over HTTPS (proxy-aware). */
+function isSecureRequest(request: Request): boolean {
+  try {
+    return publicRequestOrigin(request).startsWith('https://');
+  } catch {
+    return new URL(request.url).protocol === 'https:';
+  }
+}
+
+/** The binding value this browser presented, or null when it holds none. */
+export function readSsoBrowserBinding(request: Request): string | null {
+  const header = request.headers.get('cookie');
+  if (!header) return null;
+  for (const part of header.split(';')) {
+    const index = part.indexOf('=');
+    if (index < 0) continue;
+    if (part.slice(0, index).trim() !== SSO_BROWSER_BINDING_COOKIE) continue;
+    const value = part.slice(index + 1).trim();
+    return value || null;
+  }
+  return null;
+}
+
+function matchesBrowserBinding(expectedHash: unknown, presented: string | null): boolean {
+  if (typeof expectedHash !== 'string' || !expectedHash || !presented) return false;
+  const actual = Buffer.from(hashSsoBrowserBinding(presented));
+  const expected = Buffer.from(expectedHash);
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
 
 export type ActiveIdentityConnection = OrganizationIdentityConnection & {
   organization: { id: string; slug: string; status: string };
@@ -24,15 +98,23 @@ export async function requireIdentityConnection(
   protocol: 'OIDC' | 'SAML'
 ): Promise<ActiveIdentityConnection> {
   const organization = await requireOrganizationForRequest(request);
-  return withTenantDb(organization.id, async (db) => {
-    const entitlements = await resolveOrganizationEntitlements(organization.id, db);
+  return identityConnectionForOrganization(organization.id, connectionId, protocol);
+}
+
+export async function identityConnectionForOrganization(
+  organizationId: string,
+  connectionId: string,
+  protocol: 'OIDC' | 'SAML'
+): Promise<ActiveIdentityConnection> {
+  return withTenantDb(organizationId, async (db) => {
+    const entitlements = await resolveOrganizationEntitlements(organizationId, db);
     if (!hasModule(entitlements, 'identity')) {
       throw new Error('Enterprise identity is not licensed for this organization.');
     }
     const connection = await db.organizationIdentityConnection.findFirst({
       where: {
         id: connectionId,
-        organizationId: organization.id,
+        organizationId,
         protocol,
         status: 'ACTIVE',
       },
@@ -133,8 +215,14 @@ export async function provisionIdentityUser(
     }
     if (!connection.allowJit) throw new Error('No provisioned account matches this identity.');
     const entitlements = await resolveOrganizationEntitlements(connection.organizationId, db);
-    if (entitlements.activeSeats >= entitlements.seatLimit) {
-      throw new Error('The organization seat limit has been reached.');
+    // withTenantDb holds the lock through the duplicate check and user creation.
+    try {
+      await lockOrganizationSeat(db, connection.organizationId, entitlements.seatLimit);
+    } catch (error) {
+      if (error instanceof OrganizationSeatLimitError) {
+        throw new Error('The organization seat limit has been reached.');
+      }
+      throw error;
     }
     // D20: never let the composite unique index surface as a raw Prisma error.
     // The lookup above already normalizes, so reaching here with a duplicate
@@ -148,19 +236,40 @@ export async function provisionIdentityUser(
     // foreign key for every restaurant tenant. Derive the key from this
     // organization's own active catalog instead.
     const department = await resolveProvisionedDepartmentKey(db, connection.organizationId, role);
-    return db.user.create({
-      data: {
+    const create = () =>
+      db.user.create({
+        data: {
+          organizationId: connection.organizationId,
+          name,
+          email,
+          password: null,
+          role,
+          department,
+          title: role === 'ADMIN' ? 'Organization administrator' : 'Team member',
+          status: 'ACTIVE',
+          lastActiveAt: new Date(),
+        },
+      });
+    if (!(await isPharmacyOrganization(db, connection.organizationId))) return create();
+    // DEV-959B: in a pharmacy, sign-in provisioning passes the access guard like every other
+    // path that sets a role: it never makes an administrator or gives a weighty sub-role.
+    const { value } = await guardPharmacyAccessChanges(
+      db,
+      {
         organizationId: connection.organizationId,
-        name,
-        email,
-        password: null,
-        role,
-        department,
-        title: role === 'ADMIN' ? 'Organization administrator' : 'Team member',
-        status: 'ACTIVE',
-        lastActiveAt: new Date(),
+        actor: { kind: 'system', source: 'SSO' },
+        targetIds: null,
+        pinVerified: false,
+        mode: 'role',
+        action: 'sso.provisionUser',
+        describe: (person) => `Single sign-on provisioned ${person}`,
       },
-    });
+      async () => {
+        const user = await create();
+        return { targetIds: [user.id], value: user };
+      }
+    );
+    return value;
   });
 }
 
@@ -196,6 +305,7 @@ export async function createAuthorizationState(
     organizationId: string;
     identityConnectionId: string;
     kind: string;
+    sourceKey: string;
     payload: Record<string, unknown>;
     ttlMs?: number;
   }
@@ -207,8 +317,8 @@ export async function createAuthorizationState(
       identityConnectionId: input.identityConnectionId,
       key,
       kind: input.kind,
-      payload: JSON.parse(JSON.stringify(input.payload)),
-      expiresAt: new Date(Date.now() + (input.ttlMs ?? 10 * 60_000)),
+      payload: JSON.parse(JSON.stringify({ ...input.payload, sourceKey: input.sourceKey })),
+      expiresAt: new Date(Date.now() + (input.ttlMs ?? SSO_TRANSACTION_TTL_MS)),
     },
   });
   return key;
@@ -218,7 +328,8 @@ export async function consumeAuthorizationState(
   db: ScopedDb,
   connectionId: string,
   key: string,
-  kind: string
+  kind: string,
+  browserBinding: string | null
 ): Promise<Record<string, unknown>> {
   const state = await db.organizationSsoState.findFirst({
     where: {
@@ -230,12 +341,18 @@ export async function consumeAuthorizationState(
     },
   });
   if (!state) throw new Error('The identity authorization state is invalid or expired.');
+  const payload = state.payload as Record<string, unknown>;
+  // F10: the transaction must belong to the browser that started it. Checked
+  // before the state is consumed so a transferred callback changes nothing.
+  if (!matchesBrowserBinding(payload.browserBindingHash, browserBinding)) {
+    throw new Error('The identity authorization state was started in a different browser.');
+  }
   const consumed = await db.organizationSsoState.updateMany({
     where: { id: state.id, usedAt: null },
     data: { usedAt: new Date() },
   });
   if (consumed.count !== 1) throw new Error('The identity authorization state was already used.');
-  return state.payload as Record<string, unknown>;
+  return payload;
 }
 
 export function oidcClientSecret(connection: OrganizationIdentityConnection): string | undefined {
@@ -244,22 +361,38 @@ export function oidcClientSecret(connection: OrganizationIdentityConnection): st
     : undefined;
 }
 
+/**
+ * node-saml's InResponseTo cache. `browserBinding` (F10) is the start
+ * browser's binding hash when saving, and the callback browser's presented
+ * binding value when reading: an AuthnRequest ID is only "known" to the browser
+ * that issued it, so a response transferred to another browser fails
+ * InResponseTo validation.
+ */
 export class PrismaSamlCache implements CacheProvider {
   constructor(
     private readonly db: ScopedDb,
     private readonly organizationId: string,
-    private readonly connectionId: string
+    private readonly connectionId: string,
+    private readonly browserBinding:
+      { hash: string; sourceKey: string } | { presented: string | null } | null = null
   ) {}
 
   async saveAsync(key: string, value: string) {
+    if (!this.browserBinding || !('hash' in this.browserBinding)) {
+      throw new Error('A SAML request must be bound to the browser that starts it.');
+    }
     await this.db.organizationSsoState.create({
       data: {
         organizationId: this.organizationId,
         identityConnectionId: this.connectionId,
         key,
         kind: 'SAML_REQUEST',
-        payload: { value },
-        expiresAt: new Date(Date.now() + 10 * 60_000),
+        payload: {
+          value,
+          browserBindingHash: this.browserBinding.hash,
+          sourceKey: this.browserBinding.sourceKey,
+        },
+        expiresAt: new Date(Date.now() + SSO_TRANSACTION_TTL_MS),
       },
     });
     return { value, createdAt: Date.now() };
@@ -275,12 +408,21 @@ export class PrismaSamlCache implements CacheProvider {
         expiresAt: { gt: new Date() },
       },
     });
-    return state ? claimString((state.payload as Record<string, unknown>).value) : null;
+    if (!state) return null;
+    const payload = state.payload as Record<string, unknown>;
+    const presented =
+      this.browserBinding && 'presented' in this.browserBinding
+        ? this.browserBinding.presented
+        : null;
+    if (!matchesBrowserBinding(payload.browserBindingHash, presented)) return null;
+    return claimString(payload.value);
   }
 
   async removeAsync(key: string | null) {
     if (!key) return null;
     const value = await this.getAsync(key);
+    // A request this browser cannot see is left untouched.
+    if (value === null) return null;
     await this.db.organizationSsoState.updateMany({
       where: { key, identityConnectionId: this.connectionId, usedAt: null },
       data: { usedAt: new Date() },

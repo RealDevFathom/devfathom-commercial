@@ -7,6 +7,7 @@ import { compile } from 'tailwindcss';
 
 const mocks = vi.hoisted(() => ({ pathname: vi.fn(() => '/dashboard') }));
 
+vi.mock('@/components/theme-provider', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }));
 vi.mock('next/dynamic', () => ({ default: () => () => null }));
 vi.mock('next/navigation', () => ({ usePathname: mocks.pathname }));
 vi.mock('next-auth/react', () => ({ useSession: () => ({ data: null }) }));
@@ -36,7 +37,7 @@ vi.mock('@/components/restaurant/administrator-staff-profile-callout', () => ({
   AdministratorStaffProfileCallout: () => null,
 }));
 
-import { AppShell, isPathModuleEnabled } from './app-shell';
+import { AppShell, isPathModuleEnabled, moduleDisplayName } from './app-shell';
 
 describe('AppShell module guard', () => {
   beforeEach(() => {
@@ -49,7 +50,7 @@ describe('AppShell module guard', () => {
       'utf8'
     );
     expect(topbar).toContain('href="/dashboard"');
-    expect(topbar).toContain('aria-label="Open dashboard"');
+    expect(topbar).toContain('<span className="sr-only">Open dashboard</span>');
     expect(topbar).toContain('text-text-body xl:inline-flex');
   });
 
@@ -167,4 +168,48 @@ describe('AppShell module guard', () => {
       'Licence details are PLACEHOLDER – not a real licence'
     );
   });
+  it('names a disabled module without leaking its internal key (DEV-502)', () => {
+    mocks.pathname.mockReturnValue('/pharmacy/reports');
+    const props: ComponentProps<typeof AppShell> = {
+      brand: {
+        organizationId: 'org_test',
+        displayName: 'Test pharmacy',
+        logoUrl: null,
+        markUrl: null,
+        faviconUrl: null,
+        primaryColor: null,
+        accentColor: null,
+      },
+      children: createElement('p', null, 'Reports content'),
+    };
+    render(createElement(AppShell, props));
+
+    const main = screen.getByRole('main');
+    expect(screen.getByRole('heading', { name: 'This module is not enabled' })).toBeInTheDocument();
+    expect(main).toHaveTextContent('does not include Pharmacy Reports.');
+    expect(main).not.toHaveTextContent('pharmacy-reports');
+    expect(screen.queryByText('Reports content')).not.toBeInTheDocument();
+    expect(moduleDisplayName('restaurant-insights')).not.toContain('-');
+    expect(moduleDisplayName('no-such-module')).toBe('this module');
+    expect(moduleDisplayName(null)).toBe('this module');
+  });
+});
+
+it('DEV-61 admits licensed pharmacy reports and keeps unlicensed routes locked', () => {
+  for (const pathname of [
+    '/pharmacy/reports',
+    '/pharmacy/reports/replenishment',
+    '/pharmacy/reports/repeat-purchasing',
+  ]) {
+    expect(
+      isPathModuleEnabled(pathname, { vertical: 'PHARMACY', enabledModules: ['pharmacy-reports'] })
+    ).toBe(true);
+    expect(
+      isPathModuleEnabled(pathname, {
+        vertical: 'PHARMACY',
+        enabledModules: ['pharmacy-inventory'],
+      })
+    ).toBe(false);
+  }
+  expect(moduleDisplayName('pharmacy-reports')).toBe('Pharmacy Reports');
 });

@@ -21,7 +21,7 @@ const mocks = vi.hoisted(() => ({
     .mockResolvedValue(undefined),
 }));
 
-// #633: the batch re-check has its own PostgreSQL suite (sale-batch-safety.db.test.ts); here
+// #659: the batch re-check has its own PostgreSQL suite (sale-batch-safety.db.test.ts); here
 // it records its place in the order and hands back the batch facts it checked under lock.
 const safety = vi.hoisted(() => ({
   checked: new Map<string, { batchNumber: string; expiresAt: Date }>(),
@@ -104,6 +104,8 @@ function sale() {
 let order: string[];
 function makeDb() {
   return {
+    organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'Asia/Karachi' }) },
+    branchRegulatoryProfile: { findFirst: vi.fn().mockResolvedValue(null) },
     $queryRaw: vi.fn<(sql: unknown) => Promise<{ receipt_number: number }[]>>(async () => {
       order.push('sequence');
       return [{ receipt_number: 41 }];
@@ -208,10 +210,17 @@ describe('R1 receipt identity carries every batch fact', () => {
     for (const [, , entry] of mocks.post.mock.calls) expect(entry.at).toBe(event.data.occurredAt);
   });
 
-  it('numbers receipts per organisation, scope branch and device, never from sale data', async () => {
+  it('numbers receipts from the scope branch sequence, never from sale data or the device (DEV-637)', async () => {
     await complete(sale());
-    const sql = db.$queryRaw.mock.calls[0]![0] as unknown as { values: unknown[] };
-    expect(sql.values.slice(1)).toEqual(['org_a', 'branch_a', 'counter-a']);
+    const sql = db.$queryRaw.mock.calls[0]![0] as unknown as {
+      strings: string[];
+      values: unknown[];
+    };
+    // One sequence per branch: the counter device does not key the draw, so a second
+    // counter of the branch continues the same numbering instead of restarting at 1.
+    expect(sql.strings.join('?')).toContain('pharmacy_allocate_branch_receipt_numbers(');
+    expect(sql.values).toEqual(['org_a', 'branch_a', 1]);
+    expect(sql.values).not.toContain('counter-a');
     expect(db.pharmacySale.update).toHaveBeenCalledWith({
       where: { organizationId_id: { organizationId: 'org_a', id: 'sale_1' } },
       data: expect.objectContaining({
@@ -295,7 +304,7 @@ describe('R2 a foreign fact anywhere refuses the receipt', () => {
     expect(order).toEqual(['batch-safety', 'sequence', 'sale-completed']);
   });
 
-  it('#633: re-checks the batches before drawing a number and prints the facts it checked', async () => {
+  it('#659: re-checks the batches before drawing a number and prints the facts it checked', async () => {
     safety.checked.set('lot_al_2', {
       batchNumber: 'B-002',
       expiresAt: new Date('2027-05-31T19:00:00.000Z'),
@@ -312,7 +321,7 @@ describe('R2 a foreign fact anywhere refuses the receipt', () => {
     ]);
   });
 
-  it('#633: an unsafe batch refuses before any number, update, event or posting', async () => {
+  it('#659: an unsafe batch refuses before any number, update, event or posting', async () => {
     safety.assert.mockImplementationOnce(async () => {
       order.push('batch-safety');
       throw new Error('SALE_BATCH_RECALLED');

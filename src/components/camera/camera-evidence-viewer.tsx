@@ -31,6 +31,10 @@ function when(value: string | Date | null): string {
     : `${date.toISOString().slice(0, 10)} ${date.toISOString().slice(11, 16)} UTC`;
 }
 
+function focusViewer(section: HTMLElement | null) {
+  section?.focus();
+}
+
 /**
  * Neutral private evidence list. The caller owns the viewer grant and the read;
  * this view never keeps stills of its own, so withholding `items` clears them.
@@ -60,8 +64,16 @@ export function CameraEvidenceViewer({
   const pending = visible.some((item) => item.status === 'PENDING');
   return (
     <section
+      ref={focusViewer}
       aria-label={`Private evidence for ${cameraName}`}
-      className="space-y-3 rounded-md border border-border-subtle p-3"
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || event.defaultPrevented) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }}
+      className="space-y-3 rounded-md border border-border-subtle p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm font-semibold text-text-strong">Private evidence stills</p>

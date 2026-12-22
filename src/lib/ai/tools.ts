@@ -28,6 +28,7 @@ import {
   type AssistantContext,
   type ToolSet,
 } from '@/lib/ai/context';
+import type { AssistantReplyLocale } from './reply-locale';
 import { buildPeopleTools } from '@/lib/ai/tools/people';
 import { buildResignationsTools } from '@/lib/ai/tools/resignations';
 import { buildProjectsTools } from '@/lib/ai/tools/projects';
@@ -40,6 +41,12 @@ import { buildMeetingsTools } from '@/lib/ai/tools/meetings';
 import { buildInsightsTools } from '@/lib/ai/tools/insights';
 import { buildPharmacyReportTools } from '@/lib/ai/tools/pharmacy-reports';
 import { buildRestaurantReportTools } from '@/lib/ai/tools/restaurant-reports';
+import { withActionLedger, type ActionLedgerContext } from '@/lib/ai/action-ledger';
+import {
+  SUPPORT_REFUSED_ASSISTANT_TOOLS,
+  SUPPORT_SESSION_REFUSED_MESSAGE,
+} from '@/lib/tenancy/support-session-rule';
+import { recordSupportSessionRefusal } from '@/server/support-session-refusal';
 
 export type { AssistantContext } from '@/lib/ai/context';
 
@@ -67,6 +74,9 @@ const CORE_TOOLS = new Set([
   'askPharmacyBusinessInsights',
   'askPharmacyFinanceInsights',
   'askPharmacyOwnerQuestion',
+  // Hint-gated below; listed here so a close/void/refund question finds it
+  // without adding a route that would displace the default write domains.
+  'askPharmacyCashCloseCheck',
   'getOverview',
   'globalSearch',
   'getRecentActivity',
@@ -94,9 +104,13 @@ const PHARMACY_REPORT_INTENT =
 const PHARMACY_WORK_PACK_INTENT =
   /\bwork[ -]?packs?\b|\bsupplier[ -]+(?:credit[ -]+)?follow[ -]?up\b|\bfollow[ -]?up\b.{0,40}\bsupplier(?:s|[ -]+credits?)?\b|\b(?:outstanding|unmatched)[ -]+supplier[ -]+credits?\b/i;
 
-// The model always picks its own tool. Forcing a specific tool from a keyword
-// match made unrelated or mixed questions (e.g. "how do I take leave?") skip
-// the answer and jump straight into a leave approval card.
+// #728: the owner cash-close check is offered only on an explicit close/variance/
+// refund/void question, so ordinary Pharmacy hints keep their existing tool set.
+const PHARMACY_CASH_CLOSE_INTENT =
+  /\b(?:cash[ -]?close|day[ -]?close|daily[ -]?close|close[ -]?variance|cash[ -]?variance|drawers?|z[ -]?reports?|voids?|voided|refunds?)\b/i;
+
+// Leave-related questions may be informational. Offer requestLeave only to
+// entitled users and keep its approval step, without forcing an action.
 export function assistantToolChoice() {
   return 'auto' as const;
 }
@@ -150,11 +164,38 @@ function selectDomains(hint: string): Set<Domain> {
   return picked;
 }
 
+function withReplyLocale(tool: ToolSet[string], locale?: AssistantReplyLocale): ToolSet[string] {
+  // The SDK forbids overriding descriptions on provider-defined tools.
+  if (!locale || tool.type === 'provider') return tool;
+  const suffix =
+    locale === 'ur'
+      ? ' Summarize results in Urdu script.'
+      : ' Summarize results in Latin script (English or Roman Urdu).';
+  const { description } = tool;
+  return {
+    ...tool,
+    description:
+      typeof description === 'function'
+        ? (options) => description(options) + suffix
+        : (description ?? '') + suffix,
+  };
+}
+
 /**
  * Build the toolset for one request. `opts.hint` is the recent user text used to
  * route which domains to load; omit it (or pass empty) to get the full set.
+ * `opts.ledger` puts every approval-gated write behind the confirmed-write ledger
+ * (see action-ledger.ts); the assistant route always passes it.
  */
-export function buildAssistantTools(ctx: AssistantContext, opts: { hint?: string } = {}): ToolSet {
+export function buildAssistantTools(
+  ctx: AssistantContext,
+  opts: {
+    hint?: string;
+    locale?: AssistantReplyLocale;
+    ledger?: ActionLedgerContext;
+    req?: Request;
+  } = {}
+): ToolSet {
   const hint = (opts.hint ?? '').trim();
   if (hint && UNSUPPORTED_TOOL_INTENT.test(hint)) return {};
   if (
@@ -181,7 +222,7 @@ export function buildAssistantTools(ctx: AssistantContext, opts: { hint?: string
   const perDomain: Record<Domain, ToolSet> = {
     insights: insightsEnabled ? buildInsightsTools(h) : {},
     people: granted('hr') ? buildPeopleTools(h) : {},
-    resignations: granted('hr') ? buildResignationsTools(h) : {},
+    resignations: granted('hr') ? buildResignationsTools(h, opts.req) : {},
     projects: agency && granted('projects') ? buildProjectsTools(h) : {},
     // Tasks belong to projects in the existing catalog, not a shared task module.
     tasks: agency && granted('projects') ? buildTasksTools(h) : {},
@@ -207,8 +248,47 @@ export function buildAssistantTools(ctx: AssistantContext, opts: { hint?: string
   // Read-only preparation needs an explicit relevant hint, even in the full
   // approval-continuation set. Broad Pharmacy/finance hints keep their existing tools.
   if (!PHARMACY_WORK_PACK_INTENT.test(hint)) delete perDomain.pharmacyReports.askPharmacyWorkPacks;
+  // Owner-only, explicit-intent read of the cash-close anomaly check (#728).
+  if (ctx.role !== 'ADMIN' || !PHARMACY_CASH_CLOSE_INTENT.test(hint))
+    delete perDomain.pharmacyReports.askPharmacyCashCloseCheck;
   // WHA-1544 future hook: bind the accepted replenishment-report service here
   // under pharmacyReports only after its contract is accepted; no handler yet.
+
+  // DEV-1053: the central support-session rule. A tool that reaches a member, role or
+  // password change answers a support session with the refusal, records it, and runs
+  // nothing: no approval card, no ledger row, whatever the client's history claims.
+  if (ctx.supportSession === true) {
+    for (const set of Object.values(perDomain)) {
+      for (const name of Object.keys(set)) {
+        if (!SUPPORT_REFUSED_ASSISTANT_TOOLS.has(name)) continue;
+        set[name] = {
+          ...set[name],
+          needsApproval: false,
+          execute: async () => {
+            await recordSupportSessionRefusal({
+              actor: {
+                organizationId: ctx.organizationId,
+                user: { id: ctx.userId, name: ctx.name, email: ctx.email, role: ctx.role },
+                session: {
+                  user: {
+                    id: ctx.userId,
+                    isSupportSession: true,
+                    supportSessionId: ctx.supportOperator?.supportSessionId ?? undefined,
+                    platformUserId: ctx.supportOperator?.platformUserId ?? undefined,
+                  },
+                },
+              },
+              source: 'SYSTEM',
+              category: 'TEAM',
+              action: `assistant.${name}`,
+              metadata: { via: 'assistant' },
+            });
+            return { error: SUPPORT_SESSION_REFUSED_MESSAGE };
+          },
+        } as ToolSet[string];
+      }
+    }
+  }
 
   const selectAll = hint.length === 0;
   const domains = selectAll ? null : selectDomains(hint);
@@ -217,7 +297,9 @@ export function buildAssistantTools(ctx: AssistantContext, opts: { hint?: string
   for (const [domain, set] of Object.entries(perDomain) as [Domain, ToolSet][]) {
     const wholeDomain = selectAll || domains!.has(domain);
     for (const [name, t] of Object.entries(set)) {
-      if (wholeDomain || CORE_TOOLS.has(name)) tools[name] = t;
+      if (wholeDomain || CORE_TOOLS.has(name)) {
+        tools[name] = withReplyLocale(t, opts.locale);
+      }
     }
   }
 
@@ -239,5 +321,7 @@ export function buildAssistantTools(ctx: AssistantContext, opts: { hint?: string
     };
   }
 
-  return tools;
+  // The ledger wraps outside the try/catch above, so a thrown write is recorded
+  // as FAILED with the same clean { error } the model sees.
+  return opts.ledger ? withActionLedger(tools, opts.ledger) : tools;
 }

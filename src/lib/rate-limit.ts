@@ -15,6 +15,13 @@ export interface RateLimitResult {
   /** Seconds until the window resets (when blocked). */
   retryAfter: number;
   remaining: number;
+  /**
+   * When the window this attempt was counted in opened, by the store's clock.
+   * Pass the complete reservation to `refundRateLimit` to preserve store precision.
+   */
+  windowStartedAt?: Date;
+  /** PostgreSQL timestamps may include microseconds that a Date cannot represent. */
+  exactWindowStart?: string;
 }
 
 type Bucket = { count: number; resetAt: number };
@@ -22,7 +29,7 @@ type Bucket = { count: number; resetAt: number };
 const buckets = new Map<string, Bucket>();
 let calls = 0;
 
-const UPSERT_SQL = `
+const UPSERT_BUCKET = `
 INSERT INTO rate_limit_buckets (key, count, "resetAt")
 VALUES ($1, 1, NOW() + ($2::int * INTERVAL '1 millisecond'))
 ON CONFLICT (key) DO UPDATE SET
@@ -34,11 +41,27 @@ ON CONFLICT (key) DO UPDATE SET
   "resetAt" = CASE
     WHEN rate_limit_buckets."resetAt" <= NOW() THEN EXCLUDED."resetAt"
     ELSE rate_limit_buckets."resetAt"
-  END
-RETURNING count, "resetAt"
+  END`;
+const RETURN_BUCKET = `RETURNING count, "resetAt",
+  ("resetAt" - ($2::int * INTERVAL '1 millisecond'))::text AS "exactWindowStart"
 `;
 
+const UPSERT_SQL = `${UPSERT_BUCKET}
+${RETURN_BUCKET}`;
+// A refused reservation must not increment the stored count: an in-flight
+// successful request can still refund its slot in this window.
+const RESERVE_SQL = `${UPSERT_BUCKET}
+WHERE rate_limit_buckets."resetAt" <= NOW() OR rate_limit_buckets.count < $3::int
+${RETURN_BUCKET}`;
+
 const CLEAR_SQL = `DELETE FROM rate_limit_buckets WHERE key = $1`;
+const REFUND_SQL = `
+UPDATE rate_limit_buckets SET count = count - 1
+WHERE key = $1
+  AND count > 0
+  AND "resetAt" > NOW()
+  AND "resetAt" - ($2::int * INTERVAL '1 millisecond') <= $3::timestamptz
+`;
 const SWEEP_SQL = `DELETE FROM rate_limit_buckets WHERE "resetAt" <= NOW()`;
 
 type RateLimitEnv = {
@@ -86,13 +109,18 @@ function memoryRateLimit(key: string, limit: number, windowMs: number): RateLimi
   const bucket = buckets.get(key);
   if (!bucket || bucket.resetAt <= now) {
     buckets.set(key, { count: 1, resetAt: now + windowMs });
-    return { ok: true, retryAfter: 0, remaining: limit - 1 };
+    return { ok: true, retryAfter: 0, remaining: limit - 1, windowStartedAt: new Date(now) };
   }
   if (bucket.count >= limit) {
     return { ok: false, retryAfter: Math.ceil((bucket.resetAt - now) / 1000), remaining: 0 };
   }
   bucket.count += 1;
-  return { ok: true, retryAfter: 0, remaining: limit - bucket.count };
+  return {
+    ok: true,
+    retryAfter: 0,
+    remaining: limit - bucket.count,
+    windowStartedAt: new Date(bucket.resetAt - windowMs),
+  };
 }
 
 export function interpretRateLimitRow(
@@ -109,7 +137,7 @@ export function interpretRateLimitRow(
 type Query = (
   sql: string,
   params: unknown[]
-) => Promise<Array<{ count: number; resetAt: Date | string }>>;
+) => Promise<Array<{ count: number; resetAt: Date | string; exactWindowStart?: string }>>;
 
 let postgresCalls = 0;
 
@@ -124,18 +152,26 @@ export const rateLimitQuery: { current: Query | null } = { current: null };
 async function postgresRateLimit(
   key: string,
   limit: number,
-  windowMs: number
+  windowMs: number,
+  sql = UPSERT_SQL
 ): Promise<RateLimitResult> {
   const query = rateLimitQuery.current ?? defaultQuery;
   try {
-    const rows = await query(UPSERT_SQL, [key, windowMs, limit]);
+    const rows = await query(sql, [key, windowMs, limit]);
     const row = rows[0];
     if (!row) return { ok: false, retryAfter: 1, remaining: 0 };
     const resetAt = row.resetAt instanceof Date ? row.resetAt : new Date(row.resetAt);
     if (++postgresCalls % 1000 === 0) {
       void query(SWEEP_SQL, []).catch(() => undefined);
     }
-    return interpretRateLimitRow(Number(row.count), resetAt, limit);
+    const result = interpretRateLimitRow(Number(row.count), resetAt, limit);
+    return result.ok
+      ? {
+          ...result,
+          windowStartedAt: new Date(resetAt.getTime() - windowMs),
+          exactWindowStart: row.exactWindowStart,
+        }
+      : result;
   } catch (error) {
     console.error('[rate-limit] store unavailable', error instanceof Error ? error.name : 'error');
     return { ok: false, retryAfter: 1, remaining: 0 };
@@ -181,6 +217,36 @@ export async function rateLimit(
   return postgresRateLimit(stored, limit, windowMs);
 }
 
+/** Reserve one refundable slot, leaving a full bucket untouched when denied. */
+export async function reserveRateLimit(
+  key: string,
+  limit: number,
+  windowMs: number
+): Promise<RateLimitResult> {
+  const stored = rateLimitStorageKey(key);
+  if (rateLimitBackend() === 'memory') return memoryRateLimit(stored, limit, windowMs);
+  return postgresRateLimit(stored, limit, windowMs, RESERVE_SQL);
+}
+
+/** Read eligibility without charging an attempt to an unidentified person. */
+export async function rateLimitHasCapacity(key: string, limit: number): Promise<boolean> {
+  const stored = rateLimitStorageKey(key);
+  if (rateLimitBackend() === 'memory') {
+    const bucket = buckets.get(stored);
+    return !bucket || bucket.resetAt <= Date.now() || bucket.count < limit;
+  }
+  const query = rateLimitQuery.current ?? defaultQuery;
+  try {
+    const rows = await query(
+      'SELECT count FROM rate_limit_buckets WHERE key = $1 AND "resetAt" > NOW()',
+      [stored]
+    );
+    return !rows.length || Number(rows[0]!.count) < limit;
+  } catch {
+    return false;
+  }
+}
+
 export async function clearRateLimit(key: string): Promise<void> {
   const stored = rateLimitStorageKey(key);
   if (rateLimitBackend() === 'memory') {
@@ -192,6 +258,46 @@ export async function clearRateLimit(key: string): Promise<void> {
     await query(CLEAR_SQL, [stored]);
   } catch (error) {
     console.error('[rate-limit] clear failed', error instanceof Error ? error.name : 'error');
+  }
+}
+
+/**
+ * Give back ONE unit, unlike `clearRateLimit`, which forgets the whole window.
+ *
+ * Use it when the attempt that spent the unit turned out to be legitimate and
+ * every other attempt in the window must keep counting — e.g. a fully verified
+ * sign-in refunds only its own unit, so failures from the same address stay
+ * counted. The refund is skipped when the window has rolled over since
+ * `spentAt`, because the unit being returned was never spent in the new window.
+ * There is no clock tolerance: pass the complete charging result, or
+ * a time recorded by the same store after the charge. A skewed clock can only
+ * cause a refund to be skipped, never to reach a later window.
+ */
+export async function refundRateLimit(
+  key: string,
+  windowMs: number,
+  reservation: RateLimitResult | Date
+): Promise<void> {
+  const spentAt = reservation instanceof Date ? reservation : reservation.windowStartedAt;
+  if (!spentAt) return;
+  const stored = rateLimitStorageKey(key);
+  if (rateLimitBackend() === 'memory') {
+    const bucket = buckets.get(stored);
+    if (!bucket || bucket.count <= 0) return;
+    if (bucket.resetAt <= Date.now()) return;
+    if (bucket.resetAt - windowMs > spentAt.getTime()) return;
+    bucket.count -= 1;
+    return;
+  }
+  const query = rateLimitQuery.current ?? defaultQuery;
+  try {
+    const stamp =
+      reservation instanceof Date
+        ? spentAt.toISOString()
+        : (reservation.exactWindowStart ?? spentAt.toISOString());
+    await query(REFUND_SQL, [stored, windowMs, stamp]);
+  } catch (error) {
+    console.error('[rate-limit] refund failed', error instanceof Error ? error.name : 'error');
   }
 }
 

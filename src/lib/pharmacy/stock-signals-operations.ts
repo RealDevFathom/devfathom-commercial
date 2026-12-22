@@ -29,6 +29,7 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import type { LedgerScope } from './stock-ledger';
 import { packConversions } from './pack-conversion';
 import { loadTemperatureZoneStatuses } from './temperature-log';
+import { hasKnownExpiryPassed } from './unrecorded-batch';
 import {
   DEFAULT_SIGNAL_POLICY,
   evaluateStockSignals,
@@ -53,7 +54,7 @@ type LotRow = {
   inventoryLotId: string;
   medicineId: string;
   stockLocationId: string;
-  expiresAt: Date;
+  expiresAt: Date | null;
   receivedAt: Date | null;
   disposition: LotFact['disposition'];
   batchState: LotFact['batchState'];
@@ -262,10 +263,16 @@ export async function loadSignalFacts(
     observedAt: row.observedAt,
   }));
 
+  const organization = await db.organization.findUnique({
+    where: { id: scope.organizationId },
+    select: { timezone: true },
+  });
+
   return {
     organizationId: scope.organizationId,
     branchId: scope.branchId,
     at,
+    timeZone: organization?.timezone ?? null,
     sourceObservedAt: observed._max.occurredAt ?? at,
     lots: lots.map((row) => ({
       ...row,
@@ -327,7 +334,16 @@ export async function refreshStockSignals(
   db: ScopedDb,
   scope: LedgerScope,
   at: Date,
-  policy: SignalPolicy = DEFAULT_SIGNAL_POLICY
+  policy: SignalPolicy = DEFAULT_SIGNAL_POLICY,
+  options: {
+    /**
+     * DEV-82: a refresh triggered by one zone's sensor push may close only that
+     * zone's COLD_CHAIN alerts. Another zone's alert stays live until its own
+     * readings recover (or a person refreshes): a zone that merely went quiet
+     * is UNMONITORED, which is not evidence that its excursion ended.
+     */
+    closeColdChainOnlyAt?: string;
+  } = {}
 ): Promise<RefreshResult> {
   const facts = await loadSignalFacts(db, scope, at, policy);
   const drafts = evaluateStockSignals(facts, policy);
@@ -387,6 +403,13 @@ export async function refreshStockSignals(
   const produced = new Set(drafts.map((draft) => draft.dedupKey));
   for (const signal of live) {
     if (produced.has(signal.dedupKey)) continue;
+    if (
+      options.closeColdChainOnlyAt !== undefined &&
+      signal.kind === 'COLD_CHAIN' &&
+      signal.stockLocationId !== options.closeColdChainOnlyAt
+    ) {
+      continue;
+    }
     await db.pharmacyStockSignal.update({
       where: { id: signal.id },
       data: { status: 'CLOSED', closedAt: at, markedStaleAt: null },
@@ -872,7 +895,7 @@ async function assertDraftEligible(
       if (
         !destination ||
         lot.batch.state !== 'ACTIVE' ||
-        lot.batch.expiresAt <= at ||
+        hasKnownExpiryPassed(lot.batch.expiresAt, at) ||
         recall ||
         (medicine.coldChain && (!location.coldChain || !destination.coldChain))
       ) {

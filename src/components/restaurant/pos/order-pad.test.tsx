@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { selectFieldControl } from '@/lib/testing/select-field';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -69,7 +70,11 @@ function menu(publicationId: string, itemName: string) {
   return {
     version: `version-${publicationId}`,
     branchId: 'branch-1',
-    channel: publicationId.includes('TAKEAWAY') ? 'TAKEAWAY' : 'DINE_IN',
+    channel: publicationId.includes('DELIVERY')
+      ? 'DELIVERY'
+      : publicationId.includes('TAKEAWAY')
+        ? 'TAKEAWAY'
+        : 'DINE_IN',
     publicationId,
     channelOpen: true,
     menu: { id: 'menu-1', name: 'Dinner' },
@@ -109,6 +114,7 @@ function menu(publicationId: string, itemName: string) {
 }
 
 function transport({
+  terms = commercialTerms,
   failedOpenAttempts = 0,
   openErrors = [],
   detailResponse = detail,
@@ -122,6 +128,7 @@ function transport({
   checkoutSettled = false,
   closeError,
 }: {
+  terms?: typeof commercialTerms;
   failedOpenAttempts?: number;
   openErrors?: { status: number; error: string }[];
   detailResponse?: OrderDetail;
@@ -243,7 +250,7 @@ function transport({
       return json({ fulfillmentId: 'fulfillment-1' }, 201);
     }
     if (path.endsWith('/orders/commercial-terms')) {
-      return json(commercialTerms);
+      return json(terms);
     }
     if (path.includes('/orders/effective-menu')) {
       const publicationId = new URL(path, 'http://localhost').searchParams.get('publicationId');
@@ -330,10 +337,17 @@ async function unlock(fetch: ReturnType<typeof transport>) {
   await screen.findByRole('heading', { name: 'Terminal locked' });
   expect(screen.getByText('Front register · Clifton Flagship')).toBeVisible();
   expect(screen.queryByText(/branch-1/)).not.toBeInTheDocument();
-  await screen.findByRole('option', { name: 'Amina Rahman — Shift lead' });
-  fireEvent.change(screen.getByLabelText('Operator'), {
-    target: { value: 'staff-1' },
-  });
+  await screen.findByRole('option', { hidden: true, name: 'Amina Rahman — Shift lead' });
+  fireEvent.change(
+    selectFieldControl(
+      screen.getByLabelText('Operator', {
+        selector: ':not([data-select-field-native][aria-hidden="true"])',
+      })
+    ),
+    {
+      target: { value: 'staff-1' },
+    }
+  );
   fireEvent.change(screen.getByLabelText('Operator PIN'), { target: { value: '1234' } });
   fireEvent.click(screen.getByRole('button', { name: 'Unlock terminal' }));
   await screen.findByRole('heading', { name: 'Order pad' });
@@ -509,14 +523,28 @@ describe('OrderPad transport', () => {
     });
     await unlock(fetch);
     fireEvent.click(screen.getByRole('button', { name: 'Refund' }));
-    await screen.findByRole('option', { name: /R-0042/ });
-    fireEvent.change(screen.getByLabelText('Settled receipt'), {
-      target: { value: 'tender-1' },
-    });
+    await screen.findByRole('option', { hidden: true, name: /R-0042/ });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Settled receipt', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      {
+        target: { value: 'tender-1' },
+      }
+    );
     fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Guest request' } });
-    fireEvent.change(screen.getByLabelText('Approving manager'), {
-      target: { value: 'staff-2' },
-    });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Approving manager', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      {
+        target: { value: 'staff-2' },
+      }
+    );
     fireEvent.change(screen.getByLabelText('Manager PIN'), { target: { value: '0000' } });
     fireEvent.click(screen.getByRole('button', { name: 'Review refund' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm refund' }));
@@ -530,14 +558,28 @@ describe('OrderPad transport', () => {
     const fetch = transport();
     await unlock(fetch);
 
-    fireEvent.change(screen.getByLabelText('Channel'), { target: { value: 'DELIVERY' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Channel', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'DELIVERY' } }
+    );
     const instructions = await screen.findByLabelText('Delivery instructions');
     fireEvent.change(instructions, { target: { value: 'Private gate code 9876' } });
     expect(instructions).toHaveValue('Private gate code 9876');
 
     fireEvent.click(screen.getByRole('button', { name: 'Lock terminal' }));
     await screen.findByRole('heading', { name: 'Terminal locked' });
-    fireEvent.change(screen.getByLabelText('Operator'), { target: { value: 'staff-1' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Operator', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'staff-1' } }
+    );
     fireEvent.change(screen.getByLabelText('Operator PIN'), { target: { value: '1234' } });
     fireEvent.click(screen.getByRole('button', { name: 'Unlock terminal' }));
     await screen.findByRole('heading', { name: 'Order pad' });
@@ -549,7 +591,14 @@ describe('OrderPad transport', () => {
     const gate = new Promise<void>((resolve) => (release = resolve));
     const fetch = transport({ customerSearchGates: [gate] });
     await unlock(fetch);
-    fireEvent.change(screen.getByLabelText('Channel'), { target: { value: 'DELIVERY' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Channel', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'DELIVERY' } }
+    );
     fireEvent.change(await screen.findByLabelText('Customer name'), {
       target: { value: 'Private' },
     });
@@ -566,7 +615,14 @@ describe('OrderPad transport', () => {
     const gate = new Promise<void>((resolve) => (release = resolve));
     const fetch = transport({ customerSearchGates: [gate] });
     await unlock(fetch);
-    fireEvent.change(screen.getByLabelText('Channel'), { target: { value: 'DELIVERY' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Channel', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'DELIVERY' } }
+    );
     fireEvent.change(await screen.findByLabelText('Customer name'), {
       target: { value: 'Private' },
     });
@@ -594,12 +650,27 @@ describe('OrderPad transport', () => {
       openErrors: [{ status: 403, error: 'This device has been revoked.' }],
     });
     await unlock(fetch);
-    fireEvent.change(screen.getByLabelText('Channel'), { target: { value: 'DELIVERY' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Channel', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'DELIVERY' } }
+    );
     const customerName = await screen.findByLabelText('Customer name');
     fireEvent.change(customerName, { target: { value: 'Private' } });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Private Guest' }));
-    await waitFor(() => expect(screen.getByLabelText('Saved address')).toHaveValue('address-1'));
+    await waitFor(() =>
+      expect(
+        selectFieldControl(
+          screen.getByLabelText('Saved address', {
+            selector: ':not([data-select-field-native][aria-hidden="true"])',
+          })
+        )
+      ).toHaveValue('address-1')
+    );
     fireEvent.click(screen.getByRole('button', { name: /Coffee4\.00/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Add to order' }));
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
@@ -616,12 +687,27 @@ describe('OrderPad transport', () => {
     const gate = new Promise<void>((resolve) => (release = resolve));
     const fetch = transport({ customerSearchGates: [Promise.resolve(), gate] });
     await unlock(fetch);
-    fireEvent.change(screen.getByLabelText('Channel'), { target: { value: 'DELIVERY' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Channel', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'DELIVERY' } }
+    );
     const customerName = await screen.findByLabelText('Customer name');
     fireEvent.change(customerName, { target: { value: 'Private' } });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Private Guest' }));
-    await waitFor(() => expect(screen.getByLabelText('Saved address')).toHaveValue('address-1'));
+    await waitFor(() =>
+      expect(
+        selectFieldControl(
+          screen.getByLabelText('Saved address', {
+            selector: ':not([data-select-field-native][aria-hidden="true"])',
+          })
+        )
+      ).toHaveValue('address-1')
+    );
     fireEvent.click(screen.getByRole('button', { name: /Coffee4\.00/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Add to order' }));
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
@@ -642,13 +728,28 @@ describe('OrderPad transport', () => {
   it('preserves the delivery success notice while reconciling the opened order', async () => {
     const fetch = transport({ customerSearchGates: [Promise.resolve()] });
     await unlock(fetch);
-    fireEvent.change(screen.getByLabelText('Channel'), { target: { value: 'DELIVERY' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Channel', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'DELIVERY' } }
+    );
     fireEvent.change(await screen.findByLabelText('Customer name'), {
       target: { value: 'Private' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Private Guest' }));
-    await waitFor(() => expect(screen.getByLabelText('Saved address')).toHaveValue('address-1'));
+    await waitFor(() =>
+      expect(
+        selectFieldControl(
+          screen.getByLabelText('Saved address', {
+            selector: ':not([data-select-field-native][aria-hidden="true"])',
+          })
+        )
+      ).toHaveValue('address-1')
+    );
     fireEvent.click(screen.getByRole('button', { name: /Coffee4\.00/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Add to order' }));
     fireEvent.click(screen.getByRole('button', { name: 'Open order' }));
@@ -717,20 +818,41 @@ describe('OrderPad transport', () => {
       deliveryZoneGates: [zoneGate, Promise.resolve()],
     });
     await unlock(fetch);
-    fireEvent.change(screen.getByLabelText('Channel'), { target: { value: 'DELIVERY' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Channel', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'DELIVERY' } }
+    );
     fireEvent.change(await screen.findByLabelText('Customer name'), {
       target: { value: 'Private' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Private Guest' }));
 
-    await waitFor(() => expect(screen.getByLabelText('Delivery zone')).toHaveValue('zone-1'));
+    await waitFor(() =>
+      expect(
+        selectFieldControl(
+          screen.getByLabelText('Delivery zone', {
+            selector: ':not([data-select-field-native][aria-hidden="true"])',
+          })
+        )
+      ).toHaveValue('zone-1')
+    );
     releaseZones();
     await Promise.resolve();
     expect(
       fetch.mock.calls.filter(([input]) => String(input).endsWith('/orders/delivery/zones'))
     ).toHaveLength(2);
-    expect(screen.getByLabelText('Delivery zone')).toHaveValue('zone-1');
+    expect(
+      selectFieldControl(
+        screen.getByLabelText('Delivery zone', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      )
+    ).toHaveValue('zone-1');
   });
 
   it('uses AA semantic text tokens on the initial POS screen', () => {
@@ -954,6 +1076,77 @@ describe('OrderPad transport', () => {
     expect(reloaded.snapshot().queue!.drafts).toEqual([]);
   });
 
+  it('shows the newer cross-tab conflict after a stale Send deliberately click and requires a fresh click', async () => {
+    const driver = posStore.createMemoryDriver();
+    const otherTab = new PosOfflineRuntime(
+      { organizationId: 'organization-1', branchId: 'branch-1', deviceId: 'device-1' },
+      driver
+    );
+    await otherTab.enqueue({
+      deviceId: 'device-1',
+      composerStaffProfileId: 'staff-1',
+      composerProof: 'signed-proof-staff-1',
+      catalogVersion: 'old-price',
+      clientOriginAt: '2026-11-17T00:00:00Z',
+      open: { channel: 'DINE_IN', publicationId: 'draft-DINE_IN' },
+      lines: [{ menuItemId: 'menu-item-1', quantity: 1, quotedUnitPrice: '3.00' }],
+    });
+    vi.spyOn(posStore, 'createMemoryDriver').mockReturnValue(driver);
+    const resolveReview = vi.spyOn(PosOfflineRuntime.prototype, 'resolveReview');
+    const fetch = transport();
+    await unlock(fetch);
+    expect(await screen.findByText(/Needs review · A price on this order changed/)).toBeVisible();
+    await otherTab.refresh();
+    const displayed = otherTab.snapshot().queue!.drafts[0];
+    expect(displayed.review?.reason).toBe('PRICE_CHANGED');
+
+    const unavailable = menu('draft-DINE_IN', 'Coffee');
+    unavailable.sections[0].items[0].available = false;
+    await otherTab.cacheCatalog(unavailable, '2026-11-17T00:01:00Z');
+    const newer = otherTab.snapshot().queue!.drafts[0];
+    expect(newer.review?.reason).toBe('ITEM_UNAVAILABLE');
+    expect(newer.review?.atCommandId).toBe(displayed.review?.atCommandId);
+    // The first tab still displays A, while the shared record contains B.
+    expect(screen.getByText(/Needs review · A price on this order changed/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Send deliberately' }));
+    expect(resolveReview).toHaveBeenLastCalledWith(displayed.draftId, 'REPLAY', displayed.review);
+    expect(
+      await screen.findByText(/Needs review · An item on this order is no longer available/)
+    ).toBeVisible();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'This order changed. Nothing was sent. Review the updated item and prices before sending deliberately again.'
+    );
+    expect(screen.getByRole('region', { name: /Queued order .* review/ })).toHaveTextContent(
+      'Line 1 · Coffee'
+    );
+    expect(screen.getByRole('button', { name: 'Send deliberately' })).toHaveAccessibleDescription(
+      /Line 1 · Coffee.*Price: 3.00 → 4.00/
+    );
+    await otherTab.refresh();
+    expect(otherTab.snapshot().queue!.drafts[0]).toMatchObject({
+      status: 'NEEDS_REVIEW',
+      review: newer.review,
+      commands: displayed.commands,
+    });
+    expect(fetch.mock.calls.some(([path]) => /\/orders\/(open|add-item)$/.test(String(path)))).toBe(
+      false
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send deliberately' }));
+    expect(resolveReview).toHaveBeenLastCalledWith(displayed.draftId, 'REPLAY', newer.review);
+    await waitFor(() =>
+      expect(
+        fetch.mock.calls.filter(([path]) => /\/orders\/(open|add-item)$/.test(String(path)))
+      ).toHaveLength(2)
+    );
+    await waitFor(async () => {
+      await otherTab.refresh();
+      expect(otherTab.snapshot().queue!.drafts[0].status).toBe('COMPLETED');
+    });
+    expect(screen.queryByRole('button', { name: 'Send deliberately' })).not.toBeInTheDocument();
+    otherTab.close();
+  });
+
   it('requires reauthentication after replay pauses and resumes the preserved queue on unlock', async () => {
     let connected = false;
     vi.spyOn(window.navigator, 'onLine', 'get').mockImplementation(() => connected);
@@ -1066,10 +1259,12 @@ describe('OrderPad transport', () => {
         )
       ).toBe(true);
 
-      const channel = screen.getByLabelText('Channel');
-      expect(channel).toHaveValue('DINE_IN');
-      expect(screen.getByRole('option', { name: 'Delivery' })).toBeEnabled();
-      expect(screen.getByRole('option', { name: 'Takeaway' })).toBeInTheDocument();
+      const channel = screen.getByLabelText('Channel', {
+        selector: ':not([data-select-field-native][aria-hidden="true"])',
+      });
+      expect(selectFieldControl(channel)).toHaveValue('DINE_IN');
+      expect(screen.getByRole('option', { hidden: true, name: 'Delivery' })).toBeEnabled();
+      expect(screen.getByRole('option', { hidden: true, name: 'Takeaway' })).toBeInTheDocument();
 
       await waitFor(() => expect(screen.getByRole('button', { name: 'Open order' })).toBeEnabled());
       fireEvent.click(screen.getByRole('button', { name: 'Open order' }));
@@ -1094,7 +1289,14 @@ describe('OrderPad transport', () => {
     await unlock(fetch);
 
     fireEvent.click(screen.getByLabelText(/T1/));
-    fireEvent.change(screen.getByLabelText('Channel'), { target: { value: 'TAKEAWAY' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Channel', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'TAKEAWAY' } }
+    );
     await waitFor(() => expect(screen.getByRole('button', { name: 'Open order' })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: 'Open order' }));
 
@@ -1299,6 +1501,29 @@ describe('OrderPad transport', () => {
       '00000000-0000-4000-8000-000000000063',
     ]);
   });
+
+  it.each([
+    { state: 'missing', profiles: [], rules: [] },
+    {
+      state: 'expired',
+      profiles: commercialTerms.profiles.map((profile) => ({
+        ...profile,
+        effectiveTo: '2021-01-01T00:00:00.000Z',
+      })),
+      rules: commercialTerms.rules,
+    },
+  ])(
+    'shows that the cash estimate is unavailable when the tax profile is $state',
+    async ({ profiles, rules }) => {
+      await unlock(transport({ terms: { ...commercialTerms, profiles, rules } }));
+      fireEvent.click(screen.getByRole('button', { name: /Coffee4\.00/ }));
+      fireEvent.click(screen.getByRole('checkbox', { name: /Oat milk/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Add to order' }));
+      const estimate = screen.getByText('Estimated cash total').parentElement!;
+      expect(await within(estimate).findByText('Tax unavailable')).toBeVisible();
+      expect(estimate).not.toHaveTextContent('4.95');
+    }
+  );
 
   it('labels the modifier-priced draft total as an estimated cash total', async () => {
     await unlock(transport());

@@ -1,4 +1,7 @@
 // @vitest-environment node
+import https from 'node:https';
+import type { SDKOptions } from '@vercel/sdk/lib/config.js';
+import pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
@@ -12,35 +15,80 @@ const m = vi.hoisted(() => ({
   organizationUpdate: vi.fn(),
   lifecycle: vi.fn(),
   deployment: vi.fn(),
+  createDeployment: vi.fn(),
+  getDeployment: vi.fn(),
   support: vi.fn(),
+  supportAudits: vi.fn(),
   scope: vi.fn(),
   snapshot: vi.fn(),
+  resetRequest: vi.fn(),
   retention: vi.fn(),
   consent: vi.fn(),
   archiveCreate: vi.fn(),
   archiveDelete: vi.fn(),
+  platformAudit: vi.fn(),
+  exportJobs: vi.fn(),
+  ownerExport: null as null | ((...args: unknown[]) => Promise<unknown>),
 }));
-vi.mock('@/lib/tenancy/scoped-db', () => ({ withPlatformDb: m.scope }));
+vi.mock('./vercel-job-client', () => ({
+  createVercelJobClient(options: SDKOptions) {
+    void options;
+    return {
+      deployments: {
+        createDeployment: m.createDeployment,
+        getDeployment: m.getDeployment,
+      },
+      projects: {
+        getProject: async () => ({ id: 'project' }),
+        createProject: vi.fn(),
+        createProjectEnv: vi.fn(),
+        addProjectDomain: vi.fn(),
+      },
+    };
+  },
+}));
+vi.mock('@/lib/tenancy/scoped-db', async (original) => ({
+  ...(await original<typeof import('@/lib/tenancy/scoped-db')>()),
+  withPlatformDb: m.scope,
+}));
+vi.mock('@/lib/auth/password-reset-request', () => ({ runPasswordResetJob: m.resetRequest }));
 vi.mock('@/lib/pharmacy/counter-evidence', () => ({
   PHARMACY_CAMERA_SNAPSHOT_JOB: 'pharmacy.camera.snapshot.v1',
   runCounterEvidenceSnapshotJob: m.snapshot,
   runCameraEvidenceRetentionJob: m.retention,
 }));
+vi.mock('@/lib/pharmacy/owner-data-export', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/pharmacy/owner-data-export')>();
+  return {
+    ...actual,
+    runPharmacyOwnerDataExportJob: (
+      ...args: Parameters<typeof actual.runPharmacyOwnerDataExportJob>
+    ) => (m.ownerExport ? m.ownerExport(...args) : actual.runPharmacyOwnerDataExportJob(...args)),
+  };
+});
+import { Prisma } from '@/generated/prisma/client';
+import { OwnerDataExportTimeLimitError } from '@/lib/pharmacy/owner-data-export';
 import { processPlatformJobs } from './jobs';
 
 const db = {
+  $executeRaw: vi.fn().mockResolvedValue(0),
   $queryRaw: m.query,
+  $queryRawUnsafe: vi.fn(),
   $executeRawUnsafe: m.execute,
   platformJob: {
+    create: vi.fn(),
     createMany: m.createMany,
     updateMany: m.updateMany,
     update: m.update,
     findUnique: m.findJob,
+    findMany: m.exportJobs,
   },
   organization: { findUnique: m.organization, update: m.organizationUpdate },
   organizationLifecycleEvent: { create: m.lifecycle },
-  organizationDeployment: { updateMany: m.deployment },
-  platformSupportSession: { updateMany: m.support },
+  platformAuditLog: { create: m.platformAudit, createMany: m.supportAudits },
+  organizationDeployment: { updateMany: m.deployment, upsert: vi.fn(), update: vi.fn() },
+  organizationIdentityConnection: { findFirst: vi.fn(), update: vi.fn() },
+  platformSupportSession: { updateMany: m.support, updateManyAndReturn: m.support },
   pharmacyCustomer: { findMany: m.consent },
   pharmacyWhatsAppConsentArchive: { createMany: m.archiveCreate, deleteMany: m.archiveDelete },
 };
@@ -53,10 +101,22 @@ function job(type: string, extra = {}) {
     payload: { arbitrary: true },
     attempts: 1,
     maxAttempts: 3,
+    requestedById: 'platform-admin-1',
     ...extra,
   };
 }
-function queue(item: ReturnType<typeof job>, dependencies: unknown[] = []) {
+const AUDIT_SUMMARY = {
+  rows: 2,
+  earliest: new Date('2026-01-02T03:04:05.000Z'),
+  latest: new Date('2026-09-10T11:12:13.000Z'),
+  digest: 'abc123',
+};
+const NO_AUDIT = { rows: 0, earliest: null, latest: null, digest: null };
+function queue(
+  item: ReturnType<typeof job>,
+  dependencies: unknown[] = [],
+  auditSummary: unknown = NO_AUDIT
+) {
   let claimed = false;
   m.query.mockImplementation(async (sql: { text?: string; strings?: string[] }) => {
     const text = sql.text ?? sql.strings?.join('') ?? '';
@@ -65,7 +125,9 @@ function queue(item: ReturnType<typeof job>, dependencies: unknown[] = []) {
       claimed = true;
       return [{ id: item.id }];
     }
+    if (text.includes("AND status = 'RUNNING' AND attempts =")) return [{ id: item.id }];
     if (text.includes('WITH tenant_tables')) return dependencies;
+    if (text.includes('FROM "audit_logs"')) return [auditSummary];
     return [];
   });
   m.update.mockImplementation(async ({ data }) => (data.status === 'RUNNING' ? item : data));
@@ -76,6 +138,8 @@ beforeEach(() => {
   vi.setSystemTime(now);
   m.scope.mockImplementation(async (work) => work(db));
   m.query.mockResolvedValue([]);
+  db.$queryRawUnsafe.mockResolvedValue([{ organization: '', platformAdmin: 'true' }]);
+  m.exportJobs.mockResolvedValue([]);
   m.updateMany.mockResolvedValue({ count: 2 });
   m.findJob.mockResolvedValue({ status: 'RUNNING' });
   m.createMany.mockResolvedValue({ count: 0 });
@@ -87,8 +151,10 @@ beforeEach(() => {
   m.consent.mockResolvedValue([]);
   m.archiveCreate.mockResolvedValue({ count: 0 });
   m.archiveDelete.mockResolvedValue({ count: 0 });
+  m.platformAudit.mockResolvedValue({ id: 'purge-record-1' });
 });
 afterEach(() => {
+  m.ownerExport = null;
   vi.useRealTimers();
   vi.unstubAllEnvs();
 });
@@ -103,6 +169,222 @@ describe('composed platform worker boundaries', () => {
     expect(m.archiveCreate).not.toHaveBeenCalled();
   });
 
+  it('ends SSO cleanup on a partial batch and caps work per pass', async () => {
+    db.$executeRaw.mockResolvedValueOnce(500).mockResolvedValueOnce(2);
+    await processPlatformJobs();
+    expect(db.$executeRaw).toHaveBeenCalledTimes(2);
+    expect(db.$executeRaw.mock.calls[0]?.[0].join('')).toContain(
+      'DELETE FROM "organization_sso_states"'
+    );
+    db.$executeRaw.mockClear().mockResolvedValue(500);
+    await processPlatformJobs();
+    expect(db.$executeRaw).toHaveBeenCalledTimes(16);
+  });
+
+  it('revalidates a stored discovery destination in the identity worker', async () => {
+    using fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fetch'));
+    using transport = vi.spyOn(https, 'request').mockImplementation(() => {
+      throw new Error('Unexpected HTTPS request');
+    });
+    db.organizationIdentityConnection.findFirst.mockResolvedValue({
+      id: 'fixture',
+      protocol: 'OIDC',
+      clientId: 'client',
+      issuer: 'https://idp.example',
+      discoveryUrl: 'https://192.0.2.1/doc',
+    });
+    queue(job('SYNC_IDENTITY', { payload: { connectionId: 'fixture' } }));
+    await expect(processPlatformJobs(1)).resolves.toMatchObject({ succeeded: 0, retried: 1 });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(transport).not.toHaveBeenCalled();
+    expect(db.organizationIdentityConnection.update).toHaveBeenCalledWith({
+      where: { id: 'fixture' },
+      data: expect.objectContaining({ status: 'ERROR' }),
+    });
+  });
+
+  const purgeScans = () =>
+    m.query.mock.calls.filter(([sql]) =>
+      String(sql?.text ?? '').includes('pharmacy_retention_days(')
+    );
+
+  it('enqueues exactly one platform-wide pharmacy record retention purge per UTC hour', async () => {
+    await processPlatformJobs();
+    await processPlatformJobs();
+    const keys = m.createMany.mock.calls.flatMap(([{ data }]) =>
+      data
+        .filter((row: { type: string }) => row.type === 'PHARMACY_RECORD_RETENTION_V1')
+        .map((row: { idempotencyKey: string; organizationId: unknown }) => [
+          row.idempotencyKey,
+          row.organizationId,
+        ])
+    );
+    expect(keys).toEqual([
+      ['pharmacy.record.retention.v1:2026-10-12T01', null],
+      ['pharmacy.record.retention.v1:2026-10-12T01', null],
+    ]);
+    expect(m.createMany.mock.calls.every(([args]) => args.skipDuplicates === true)).toBe(true);
+    // Enqueueing never runs the purge inline.
+    expect(purgeScans()).toHaveLength(0);
+  });
+
+  it('dispatches a reset job and removes the address from its completed row', async () => {
+    const request = job('PASSWORD_RESET_REQUEST_V1', {
+      organizationId: null,
+      payload: { host: 'app.localhost', email: 'member@example.test' },
+    });
+    queue(request);
+    m.resetRequest.mockResolvedValue({});
+    await expect(processPlatformJobs(1)).resolves.toMatchObject({ succeeded: 1, failed: 0 });
+    expect(m.resetRequest).toHaveBeenCalledExactlyOnceWith(request);
+    expect(m.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: 'SUCCEEDED', payload: Prisma.DbNull, result: {} }),
+      })
+    );
+  });
+
+  describe('dedicated provisioning', () => {
+    beforeEach(() => {
+      vi.stubEnv('VERCEL_ACCESS_TOKEN', 'fixture');
+      vi.stubEnv('VERCEL_TEAM_ID', 'team');
+      vi.stubEnv('VERCEL_GIT_REPO_ORG', 'example');
+      vi.stubEnv('VERCEL_GIT_REPO_NAME', 'fixture');
+      m.organization.mockResolvedValue({ slug: 'tenant' });
+      db.organizationDeployment.upsert.mockResolvedValue({ id: 'local' });
+    });
+
+    it('keeps polling by deployment ID when creation omits the URL', async () => {
+      queue(job('PROVISION_DEDICATED'));
+      m.createDeployment.mockResolvedValue({ id: 'remote', readyState: 'BUILDING' });
+      await expect(processPlatformJobs(1)).resolves.toMatchObject({ succeeded: 1 });
+      expect(db.organizationDeployment.update).toHaveBeenCalledWith({
+        where: { id: 'local' },
+        data: {
+          projectId: 'project',
+          url: null,
+          health: expect.objectContaining({ readyState: 'BUILDING' }),
+        },
+      });
+      expect(db.platformJob.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ payload: { vercelDeploymentId: 'remote' } }),
+      });
+    });
+
+    it.each([
+      [{}, null],
+      [{ url: '' }, null],
+      [{ url: 'tenant.example.test' }, 'https://tenant.example.test'],
+    ] as const)('records READY with deployment details %j', async (details, url) => {
+      queue(job('PROVISION_DEDICATED', { payload: { vercelDeploymentId: 'remote' } }));
+      m.getDeployment.mockResolvedValue({ id: 'remote', readyState: 'READY', ...details });
+      await expect(processPlatformJobs(1)).resolves.toMatchObject({ succeeded: 1 });
+      expect(db.organizationDeployment.update).toHaveBeenCalledWith({
+        where: { id: 'local' },
+        data: expect.objectContaining({ status: 'READY', url }),
+      });
+      expect(db.platformJob.create).not.toHaveBeenCalled();
+    });
+  });
+
+  it.skipIf(!process.env.TEST_DATABASE_URL)(
+    'claims provisioning ahead of older queued reset mail with one available slot',
+    async () => {
+      vi.useRealTimers();
+      const client = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL });
+      await client.connect();
+      try {
+        // Keep the worker's actual claim SQL and isolate its queue from every other suite.
+        await client.query(
+          'CREATE TEMP TABLE platform_jobs (id text, type text, status text, "scheduledAt" timestamptz, "createdAt" timestamptz)'
+        );
+        await client.query(`INSERT INTO pg_temp.platform_jobs VALUES
+        ('older-reset','password.reset.request.v1','QUEUED',now() - interval '1 hour',now()),
+        ('another-reset','password.reset.request.v1','QUEUED',now() - interval '5 minutes',now()),
+        ('provision','PROVISION_SHARED','QUEUED',now(),now())`);
+        m.query.mockImplementation(async (sql: Prisma.Sql) => {
+          if (!sql.text.includes('FOR UPDATE SKIP LOCKED')) return [];
+          return (await client.query(sql.text, sql.values)).rows;
+        });
+        m.update.mockImplementation(async ({ where, data }) => {
+          if (data.status !== 'RUNNING') return data;
+          return job(where.id === 'provision' ? 'PROVISION_SHARED' : 'PASSWORD_RESET_REQUEST_V1', {
+            id: where.id,
+          });
+        });
+        m.organization.mockResolvedValue({ slug: 'synthetic' });
+        db.organizationDeployment.upsert.mockResolvedValue({
+          id: 'synthetic-deployment',
+          status: 'READY',
+        });
+        await expect(processPlatformJobs(1)).resolves.toMatchObject({ claimed: 1, succeeded: 1 });
+        expect(db.organizationDeployment.upsert).toHaveBeenCalledOnce();
+        expect(m.resetRequest).not.toHaveBeenCalled();
+      } finally {
+        await client.end();
+      }
+    }
+  );
+
+  it('runs the retention purge as its own job with the long timeout', async () => {
+    queue(job('PHARMACY_RECORD_RETENTION_V1', { organizationId: null }));
+    await expect(processPlatformJobs(1)).resolves.toMatchObject({ claimed: 1, succeeded: 1 });
+    // One scan per purgeable class: register, prescription, fiscal. Never audit_logs.
+    expect(purgeScans()).toHaveLength(3);
+    expect(purgeScans().some(([sql]) => String(sql?.text ?? '').includes('"audit_logs" r'))).toBe(
+      false
+    );
+    expect(m.scope).toHaveBeenCalledWith(expect.any(Function), { timeout: 120_000 });
+  });
+
+  it('resumes the retention purge where the last successful run stopped (QA-3)', async () => {
+    queue(job('PHARMACY_RECORD_RETENTION_V1', { organizationId: null }));
+    const query = m.query.getMockImplementation()!;
+    m.query.mockImplementation(async (sql: { text?: string; strings?: string[] }) => {
+      const text = sql.text ?? sql.strings?.join('') ?? '';
+      if (text.includes(`"type" = 'pharmacy.record.retention.v1'`)) {
+        return [
+          {
+            result: {
+              resumeAfter: { FISCAL: { anchor: '2014-05-06T07:08:09.000Z', id: 'sale-1000' } },
+            },
+          },
+        ];
+      }
+      return query(sql);
+    });
+    await expect(processPlatformJobs(1)).resolves.toMatchObject({ claimed: 1, succeeded: 1 });
+    const fiscal = purgeScans().find(([sql]) =>
+      String(sql?.text ?? '').includes('"pharmacy_sales" r')
+    );
+    expect(String(fiscal?.[0]?.text ?? '')).toContain('r."id") > (');
+    expect(fiscal?.[0]?.values).toEqual(
+      expect.arrayContaining([new Date('2014-05-06T07:08:09.000Z'), 'sale-1000'])
+    );
+    // Classes with no stored resume point start from the oldest record.
+    const register = purgeScans().find(([sql]) =>
+      String(sql?.text ?? '').includes('"pharmacy_controlled_register_entries" r')
+    );
+    expect(String(register?.[0]?.text ?? '')).not.toContain('r."id") > (');
+  });
+
+  it('retries a failed retention purge without affecting other work', async () => {
+    queue(job('PHARMACY_RECORD_RETENTION_V1', { organizationId: null }));
+    const query = m.query.getMockImplementation()!;
+    m.query.mockImplementation(async (sql: { text?: string }) => {
+      if (String(sql?.text ?? '').includes('pharmacy_retention_days(')) {
+        throw new Error('retention purge timed out');
+      }
+      return query(sql);
+    });
+    await expect(processPlatformJobs(1)).resolves.toMatchObject({
+      recovered: 2,
+      claimed: 1,
+      retried: 1,
+      failed: 0,
+    });
+  });
+
   it('propagates enqueue failure before stale recovery or any claim', async () => {
     const error = new Error('camera enqueue unavailable');
     m.createMany.mockRejectedValue(error);
@@ -114,6 +396,14 @@ describe('composed platform worker boundaries', () => {
   });
   it('recovers stale work and preserves suspend revocation after a successful enqueue', async () => {
     queue(job('SUSPEND'));
+    m.support.mockResolvedValue([
+      {
+        id: 'session-1',
+        platformUserId: 'support-1',
+        tenantUserId: 'admin-1',
+        organizationId: 'tenant-a',
+      },
+    ]);
     await expect(processPlatformJobs(1)).resolves.toEqual({
       recovered: 2,
       claimed: 1,
@@ -131,7 +421,22 @@ describe('composed platform worker boundaries', () => {
     );
     expect(m.support).toHaveBeenCalledWith({
       where: { organizationId: 'tenant-a', status: 'ACTIVE' },
-      data: { status: 'REVOKED', endedAt: now },
+      data: { status: 'REVOKED', endedAt: now, tokenCiphertext: null, launchTokenHash: null },
+      select: { id: true, platformUserId: true, organizationId: true, tenantUserId: true },
+    });
+    expect(m.supportAudits).toHaveBeenCalledWith({
+      data: [
+        {
+          organizationId: 'tenant-a',
+          actorPlatformUserId: 'platform-admin-1',
+          actorTenantUserId: 'admin-1',
+          action: 'support.session.ended',
+          targetType: 'PlatformSupportSession',
+          targetId: 'session-1',
+          reason: 'Organization suspended.',
+          metadata: { sessionPlatformUserId: 'support-1' },
+        },
+      ],
     });
     expect(m.deployment).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -183,6 +488,11 @@ describe('composed platform worker boundaries', () => {
         type: 'CAMERA_EVIDENCE_RETENTION_V1',
         idempotencyKey: 'camera.evidence.retention.v1:tenant-b:2026-10-12T01',
       },
+      {
+        organizationId: null,
+        type: 'PHARMACY_RECORD_RETENTION_V1',
+        idempotencyKey: 'pharmacy.record.retention.v1:2026-10-12T01',
+      },
     ]);
   });
   it('dispatches retention with the long timeout without passing generic payload as options', async () => {
@@ -192,6 +502,31 @@ describe('composed platform worker boundaries', () => {
     expect(m.retention).toHaveBeenCalledExactlyOnceWith(db, item);
     expect(m.scope).toHaveBeenCalledWith(expect.any(Function), { timeout: 120_000 });
   });
+  it('builds the owner data export in one repeatable-read snapshot', async () => {
+    queue(job('PHARMACY_OWNER_DATA_EXPORT_V1', { payload: { from: null, to: null } }));
+    await processPlatformJobs(1);
+    expect(m.scope).toHaveBeenCalledWith(expect.any(Function), {
+      timeout: 120_000,
+      isolationLevel: 'RepeatableRead',
+    });
+  });
+
+  it('fails an owner data export past its build time limit permanently, without a retry', async () => {
+    queue(job('PHARMACY_OWNER_DATA_EXPORT_V1', { payload: { from: null, to: null } }));
+    m.ownerExport = async () => {
+      throw new OwnerDataExportTimeLimitError(90_000);
+    };
+    await expect(processPlatformJobs(1)).resolves.toMatchObject({ retried: 0, failed: 1 });
+    expect(m.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'FAILED',
+          error: expect.stringContaining('shorter sales date range'),
+        }),
+      })
+    );
+  });
+
   it.each([1, 3])('retains retry/exhaustion accounting at attempt %s', async (attempts) => {
     queue(job('PHARMACY_CAMERA_SNAPSHOT_V1', { attempts }));
     m.snapshot.mockRejectedValue(new Error('snapshot unavailable'));
@@ -228,6 +563,15 @@ describe('composed platform worker boundaries', () => {
       },
     ]);
     await expect(processPlatformJobs(1)).resolves.toMatchObject({ succeeded: 1, failed: 0 });
+    expect(db.$queryRawUnsafe).toHaveBeenCalledWith(
+      expect.stringContaining("set_config('app.is_platform_admin', 'false', true)"),
+      'tenant-a'
+    );
+    expect(db.$queryRawUnsafe).toHaveBeenCalledWith(
+      expect.stringContaining("set_config('app.is_platform_admin', $2, true)"),
+      '',
+      'true'
+    );
     expect(m.execute.mock.calls).toEqual([
       ['DELETE FROM "users" WHERE "organizationId" = $1', 'tenant-a'],
     ]);
@@ -306,4 +650,106 @@ describe('composed platform worker boundaries', () => {
       expect(m.organizationUpdate).not.toHaveBeenCalled();
     }
   );
+  it('writes the permanent platform record of the audit purge before deleting any tenant row', async () => {
+    queue(
+      job('PURGE_DATA', { payload: { reason: 'Contract ended; retention elapsed.' } }),
+      [{ tableName: 'audit_logs', parentTable: null, nullableColumns: [] }],
+      AUDIT_SUMMARY
+    );
+    m.execute.mockResolvedValue(2);
+    await expect(processPlatformJobs(1)).resolves.toMatchObject({ succeeded: 1, failed: 0 });
+    expect(m.platformAudit).toHaveBeenCalledWith({
+      data: {
+        organizationId: 'tenant-a',
+        actorPlatformUserId: 'platform-admin-1',
+        action: 'organization.audit_logs.purge',
+        targetType: 'AuditLog',
+        requestId: 'job-1',
+        reason: 'Contract ended; retention elapsed.',
+        metadata: {
+          jobId: 'job-1',
+          table: 'audit_logs',
+          rows: 2,
+          earliestCreatedAt: '2026-01-02T03:04:05.000Z',
+          latestCreatedAt: '2026-09-10T11:12:13.000Z',
+          idDigest: 'sha256:abc123',
+        },
+      },
+      select: { id: true },
+    });
+    // `$queryRaw` is called both as a tag (strings, ...values) and with Prisma.sql.
+    const sql = m.query.mock.calls.map(([q, ...rest]) => {
+      if (Array.isArray(q)) return { text: q.join('?'), values: rest };
+      const query = q as { strings?: string[]; values?: unknown[] };
+      return { text: query.strings?.join('?') ?? '', values: query.values ?? [] };
+    });
+    const nameRecord = sql.findIndex(
+      ({ text, values }) =>
+        text.includes("set_config('app.audit_purge_record_id'") && values[0] === 'purge-record-1'
+    );
+    expect(nameRecord).toBeGreaterThan(-1);
+    const recordCall = m.platformAudit.mock.invocationCallOrder[0];
+    const nameCall = m.query.mock.invocationCallOrder[nameRecord];
+    const deleteCall = m.execute.mock.invocationCallOrder[0];
+    expect(recordCall).toBeLessThan(nameCall);
+    expect(nameCall).toBeLessThan(deleteCall);
+    expect(m.execute.mock.calls).toEqual([
+      ['DELETE FROM "audit_logs" WHERE "organizationId" = $1', 'tenant-a'],
+    ]);
+  });
+  it('falls back to the retention reason when the purge request carried none', async () => {
+    queue(job('PURGE_DATA', { payload: {} }), []);
+    await expect(processPlatformJobs(1)).resolves.toMatchObject({ succeeded: 1 });
+    expect(m.platformAudit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          reason: 'Retention window elapsed and the organization is being purged.',
+        }),
+      })
+    );
+  });
+  it('fails a purge with no platform actor at once, before recording or deleting anything', async () => {
+    // First attempt of three: no retry can supply the missing actor.
+    queue(job('PURGE_DATA', { attempts: 1, requestedById: null }), [
+      { tableName: 'audit_logs', parentTable: null, nullableColumns: [] },
+    ]);
+    await expect(processPlatformJobs(1)).resolves.toMatchObject({
+      failed: 1,
+      retried: 0,
+      succeeded: 0,
+    });
+    expect(m.platformAudit).not.toHaveBeenCalled();
+    expect(m.execute).not.toHaveBeenCalled();
+    expect(m.organizationUpdate).not.toHaveBeenCalled();
+    expect(m.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'FAILED',
+          error: expect.stringContaining(
+            'A purge requires the platform actor who requested it: this job names no requesting platform administrator.'
+          ),
+        }),
+      })
+    );
+  });
+  it('rolls the purge back when audit rows arrive between the record and the delete', async () => {
+    queue(
+      job('PURGE_DATA', { attempts: 1 }),
+      [{ tableName: 'audit_logs', parentTable: null, nullableColumns: [] }],
+      AUDIT_SUMMARY
+    );
+    // The record summarised two rows; a third was written before the DELETE.
+    m.execute.mockResolvedValue(3);
+    await expect(processPlatformJobs(1)).resolves.toMatchObject({ retried: 1, succeeded: 0 });
+    expect(m.organizationUpdate).not.toHaveBeenCalled();
+    expect(m.lifecycle).not.toHaveBeenCalled();
+    expect(m.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'QUEUED',
+          error: 'Audit rows changed during the purge: recorded 2, deleted 3.',
+        }),
+      })
+    );
+  });
 });

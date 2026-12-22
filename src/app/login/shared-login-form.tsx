@@ -22,7 +22,7 @@ type Organization = {
 type Stage = 'credentials' | 'select' | 'sso-only';
 
 const inputClass =
-  'flex h-12 w-full rounded-[var(--radius-sm)] border border-border-default bg-card px-4 text-sm text-foreground placeholder:text-text-faint transition-colors focus:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 aria-[invalid=true]:border-destructive aria-[invalid=true]:ring-2 aria-[invalid=true]:ring-destructive/20';
+  'flex h-12 w-full rounded-[var(--radius-sm)] border border-border-default bg-card px-4 text-sm text-foreground placeholder:text-text-muted transition-colors focus:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 aria-[invalid=true]:border-destructive aria-[invalid=true]:ring-2 aria-[invalid=true]:ring-destructive/20';
 
 const GENERIC_ERROR = 'Invalid email or password. Please try again.';
 
@@ -73,6 +73,9 @@ export function SharedLoginForm({
   const router = useRouter();
   const hydrated = useHydrated();
   const errorId = useId();
+  const emailErrorId = useId();
+  const passwordErrorId = useId();
+  const [requiredErrors, setRequiredErrors] = useState({ email: false, password: false });
   const [stage, setStage] = useState<Stage>('credentials');
   const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [showPassword, setShowPassword] = useState(false);
@@ -245,7 +248,8 @@ export function SharedLoginForm({
     return (
       <>
         {header}
-        {alert}
+        {/* Reserve two text-sm lines, py-3 padding, and both borders. */}
+        <div className="mb-5 min-h-[calc(4rem+2px)] [&>[role=alert]]:mb-0">{alert}</div>
         {/* WHA-1623: `action` is the no-JavaScript path. Once hydrated,
             onSubmitCredentials prevents it and the two-step flow runs unchanged. */}
         <form
@@ -268,10 +272,15 @@ export function SharedLoginForm({
               autoFocus
               name="email"
               required
-              aria-invalid={Boolean(error)}
-              aria-describedby={error ? errorId : undefined}
+              aria-invalid={requiredErrors.email || Boolean(error)}
+              aria-describedby={requiredErrors.email ? emailErrorId : error ? errorId : undefined}
+              onInvalid={(event) => {
+                if (event.currentTarget.validity.valueMissing) setRequiredErrors((errors) => ({ ...errors, email: true }));
+              }}
+              onChange={() => setRequiredErrors((errors) => ({ ...errors, email: false }))}
               className={inputClass}
             />
+            {requiredErrors.email && <p id={emailErrorId} className="text-sm text-destructive">Email is required</p>}
           </div>
 
           <div className="space-y-2">
@@ -288,10 +297,15 @@ export function SharedLoginForm({
               autoComplete="current-password"
               name="password"
               required
-              aria-invalid={Boolean(error)}
-              aria-describedby={error ? errorId : undefined}
+              aria-invalid={requiredErrors.password || Boolean(error)}
+              aria-describedby={requiredErrors.password ? passwordErrorId : error ? errorId : undefined}
+              onInvalid={(event) => {
+                if (event.currentTarget.validity.valueMissing) setRequiredErrors((errors) => ({ ...errors, password: true }));
+              }}
+              onChange={() => setRequiredErrors((errors) => ({ ...errors, password: false }))}
               className={inputClass}
             />
+            {requiredErrors.password && <p id={passwordErrorId} className="text-sm text-destructive">Password is required</p>}
             <div className="text-end">
               <a
                 href="/forgot-password"
@@ -362,7 +376,7 @@ export function SharedLoginForm({
                   <span className="block truncate text-sm font-semibold text-foreground">
                     {organization.displayName}
                   </span>
-                  <span className="mt-1 block truncate font-mono text-[10px] uppercase tracking-[0.14em] text-text-faint">
+                  <span className="mt-1 block truncate font-mono text-[10px] uppercase tracking-[0.14em] text-text-muted">
                     {organization.slug}
                   </span>
                 </span>
@@ -449,7 +463,7 @@ function SsoEntry({ organization }: { organization: Organization }) {
         <span id={labelId} className="block truncate text-sm font-semibold text-text-muted">
           {organization.displayName}
         </span>
-        <span className="mt-1 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-text-faint">
+        <span className="mt-1 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-text-muted">
           <ShieldCheck className="h-3 w-3" aria-hidden="true" />
           Single sign-on required
         </span>
@@ -464,7 +478,7 @@ function SsoEntry({ organization }: { organization: Organization }) {
           <span className="sr-only"> to {organization.displayName}</span>
         </a>
       ) : (
-        <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.14em] text-text-faint">
+        <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.14em] text-text-muted">
           Contact your administrator
         </span>
       )}

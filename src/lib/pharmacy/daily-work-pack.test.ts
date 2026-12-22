@@ -103,6 +103,17 @@ beforeEach(() => {
 });
 
 describe('daily Pharmacy work pack source composition', () => {
+  it('excludes cash and refund signals before counting or preparing Finance evidence', async () => {
+    mocks.anomalies.mockResolvedValue(
+      ['CASH_VARIANCE', 'GHOST_RETURN', 'TENDER_MISMATCH'].map((kind) => ({ ...anomaly(), kind }))
+    );
+    const pack = await readPharmacyDailyWorkPack(db, { ...input, cashRefundTotalsOnly: true }, at);
+    expect(pack.sources.find((s) => s.kind === 'anomalies')).toMatchObject({
+      status: 'available',
+      returnedRows: 0,
+    });
+    expect(allEvidence(pack).some((item) => item.reference.kind === 'anomaly')).toBe(false);
+  });
   it('exposes a typed read-only contract and never treats empty sources as all clear', async () => {
     const pack = await readPharmacyDailyWorkPack(db, input, at);
     expectTypeOf(pack).toEqualTypeOf<PharmacyDailyWorkPack>();
@@ -124,12 +135,15 @@ describe('daily Pharmacy work pack source composition', () => {
       expect(link.pathname).toBe(
         group.key === 'supplier-credit-review'
           ? '/pharmacy/purchasing/returns'
-          : '/pharmacy/reports'
+          : '/pharmacy/reports/operations'
       );
     }
     expect(
       pack.sources.every((source) =>
-        source.missingInputs.some((reason) => reason.includes('not an all-clear'))
+        source.missingInputs.some(
+          (reason) =>
+            reason === 'No items were returned by this check; other items may still need attention.'
+        )
       )
     ).toBe(true);
   });
@@ -183,7 +197,11 @@ describe('daily Pharmacy work pack source composition', () => {
       from: input.from,
       to: input.to,
     });
-    expect(mocks.expiry).toHaveBeenCalledWith(db, ['branch_1'], new Date(input.asOf));
+    expect(mocks.expiry).toHaveBeenCalledWith(
+      db,
+      { organizationId: 'org_1', branchIds: ['branch_1'] },
+      new Date(input.asOf)
+    );
     expect(mocks.returns).toHaveBeenCalledWith(
       db,
       { organizationId: 'org_1', branchId: 'branch_1' },
@@ -247,6 +265,9 @@ describe('daily Pharmacy work pack source composition', () => {
     const pack = await readPharmacyDailyWorkPack(db, input, at);
     const tasks = pack.groups.find((group) => group.key === 'inventory-review')!.tasks;
     expect(tasks).toHaveLength(1);
+    expect(tasks[0].nextActions[0].href).toBe(
+      '/pharmacy/reports/operations?branch=branch_1&from=2026-09-01&to=2026-09-10'
+    );
     expect(tasks[0].evidence).toHaveLength(3);
     expect(
       tasks[0].evidence.find((item) => item.reference.kind === 'lot')!.missingInputs
@@ -319,6 +340,25 @@ describe('daily Pharmacy work pack source composition', () => {
     });
     expect(allEvidence(pack).some((item) => item.reference.id === 'lot_1')).toBe(true);
     expect(JSON.stringify(pack)).not.toContain('password');
+  });
+
+  it('explains an expiry reader failure without reporting empty stock or losing other evidence', async () => {
+    mocks.expiry.mockRejectedValue(new Error('private_person database password'));
+    mocks.anomalies.mockResolvedValue([anomaly()]);
+    const pack = await readPharmacyDailyWorkPack(db, input, at);
+    expect(pack.sources.find((source) => source.kind === 'expiry')).toMatchObject({
+      status: 'unavailable',
+      coverage: 'partial',
+      returnedRows: null,
+      missingInputs: expect.arrayContaining([
+        'Expiry advice could not load; refresh to try again.',
+      ]),
+    });
+    expect(pack.completeness.status).toBe('partial');
+    expect(allEvidence(pack).some((item) => item.reference.id === 'signal_1')).toBe(true);
+    expect(allEvidence(pack).some((item) => item.reference.kind === 'lot')).toBe(false);
+    expect(JSON.stringify(pack)).not.toContain('password');
+    expect(mocks.createDraft).not.toHaveBeenCalled();
   });
 
   it.each(['branch', 'tenant'])(

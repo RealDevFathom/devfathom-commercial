@@ -156,7 +156,15 @@ describe('team last-admin serialization', () => {
       expect(mocks.queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
         mocks.userFindUnique.mock.invocationCallOrder[0]!
       );
-      expect(mocks.userCount).not.toHaveBeenCalled();
+      if ('status' in change) {
+        expect(mocks.userCount).toHaveBeenCalledExactlyOnceWith({
+          where: { organizationId: 'org_a', status: { in: ['ACTIVE', 'ON_LEAVE', 'INVITED'] } },
+        });
+        expect(mocks.userFindUnique).toHaveBeenCalledBefore(mocks.userCount);
+        expect(mocks.userCount).toHaveBeenCalledBefore(mocks.userUpdate);
+      } else {
+        expect(mocks.userCount).not.toHaveBeenCalled();
+      }
       expect(mocks.userUpdate).toHaveBeenCalledWith({
         where: { id: 'admin_target' },
         data: change,
@@ -166,6 +174,33 @@ describe('team last-admin serialization', () => {
       const [{ select }] = mocks.userUpdate.mock.calls[0] as [{ select: Record<string, unknown> }];
       expect(select).not.toHaveProperty('password');
       expect(select).not.toHaveProperty('tokenVersion');
+    }
+  );
+
+  it.each(['ACTIVE', 'ON_LEAVE'] as const)(
+    'refuses an inactive member returning to %s when the last seat is taken',
+    async (status) => {
+      mocks.userFindUnique.mockResolvedValue({ role: 'EMPLOYEE', status: 'INACTIVE' });
+      // The request snapshot still showed two of ten seats occupied.
+      mocks.userCount.mockResolvedValue(10);
+      await expect(
+        caller().adminUpdateMember({ id: 'admin_target', status })
+      ).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message: 'Seat limit reached (10/10).',
+      });
+      expect(mocks.userUpdate).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['ON_LEAVE', 'INVITED'] as const)(
+    'reactivates an existing %s occupant at capacity',
+    async (status) => {
+      mocks.userFindUnique.mockResolvedValue({ role: 'EMPLOYEE', status });
+      mocks.userCount.mockResolvedValue(10);
+      await caller().adminUpdateMember({ id: 'admin_target', status: 'ACTIVE' });
+      expect(mocks.userCount).not.toHaveBeenCalled();
+      expect(mocks.userUpdate).toHaveBeenCalledOnce();
     }
   );
 
@@ -190,8 +225,7 @@ describe('team last-admin serialization', () => {
           })),
           count: vi.fn(
             async () =>
-              [...users.values()].filter((u) => u.role === 'ADMIN' && u.status === 'ACTIVE')
-                .length
+              [...users.values()].filter((u) => u.role === 'ADMIN' && u.status === 'ACTIVE').length
           ),
           update: vi.fn(async ({ where, data }) => {
             const updated = { ...users.get(where.id)!, ...data };

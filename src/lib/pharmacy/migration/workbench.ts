@@ -50,7 +50,7 @@ export type RecordedSource = {
  * two batches claim different evidence for one handover.
  */
 export async function recordSource(
-  db: ScopedDb,
+  db: Pick<ScopedDb, 'pharmacyMigrationSource'>,
   input: { kind: MigrationSourceKind; fileName: string; bytes: Uint8Array | string }
 ): Promise<RecordedSource> {
   const contentHash = hashSourceBytes(input.bytes);
@@ -82,6 +82,22 @@ export async function recordSource(
   };
 }
 
+/**
+ * Rows per `createMany` statement. A catalogue export holds about 19,000 rows
+ * of 18 columns each; one statement for all of them would exceed PostgreSQL's
+ * 65,535 bind parameter limit, so the inserts are split, in source order, inside
+ * the caller's single transaction.
+ */
+export const PERSIST_ROW_CHUNK = 1_000;
+export const PERSIST_EXCEPTION_CHUNK = 5_000;
+
+function chunks<T>(items: readonly T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let start = 0; start < items.length; start += size)
+    out.push(items.slice(start, start + size));
+  return out;
+}
+
 export type PersistedProfile = {
   batchId: string;
   rowCount: number;
@@ -97,7 +113,10 @@ export type PersistedProfile = {
  * earlier batch stays exactly as it was profiled and the two can be compared.
  */
 export async function persistProfile(
-  db: ScopedDb,
+  db: Pick<
+    ScopedDb,
+    'pharmacyMigrationBatch' | 'pharmacyMigrationRow' | 'pharmacyMigrationException'
+  >,
   input: {
     sourceId: string;
     label: string;
@@ -112,13 +131,15 @@ export async function persistProfile(
       sourceId: input.sourceId,
       label: input.label,
       profilerVersion: input.profiler.version,
+      quantityUnit: input.result.quantityUnit,
+      quantityColumn: input.result.quantityColumn,
       status: 'PROFILING',
     },
   });
 
-  if (rows.length > 0) {
+  for (const part of chunks(rows, PERSIST_ROW_CHUNK)) {
     await db.pharmacyMigrationRow.createMany({
-      data: rows.map((row) => ({
+      data: part.map((row) => ({
         batchId: batch.id,
         sourceKey: row.sourceKey,
         rowNumber: row.rowNumber,
@@ -150,9 +171,9 @@ export async function persistProfile(
   });
   const rowIdBySourceKey = new Map(persistedRows.map((row) => [row.sourceKey, row.id]));
 
-  if (exceptions.length > 0) {
+  for (const part of chunks(exceptions, PERSIST_EXCEPTION_CHUNK)) {
     await db.pharmacyMigrationException.createMany({
-      data: exceptions.map((exception) => {
+      data: part.map((exception) => {
         const sourceKey = exception.rowIndex === null ? null : rows[exception.rowIndex]?.sourceKey;
         return {
           batchId: batch.id,

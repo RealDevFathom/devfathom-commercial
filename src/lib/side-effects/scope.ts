@@ -10,6 +10,7 @@ export type SideEffectScope = {
   pending: Promise<unknown>[];
   enqueued: boolean;
   afterTransaction: (() => void)[];
+  afterCommit: (() => Promise<void>)[];
   flush: () => Promise<void>;
   settle: () => Promise<void>;
 };
@@ -34,11 +35,37 @@ export function trackTransactionWork(work: Promise<unknown>): void {
   if (scope) scope.pending.push(work);
 }
 
+/** A separately scoped write must wait for the tenant transaction to commit. */
+export async function afterTenantCommit(work: () => Promise<void>): Promise<void> {
+  const scope = storage.getStore();
+  if (scope) scope.afterCommit.push(work);
+  else await work();
+}
+
 /** Defer independent work until the owning transaction releases its connection. */
 export function afterTenantTransaction(work: () => void): void {
   const scope = storage.getStore();
   if (scope) scope.afterTransaction.push(work);
   else work();
+}
+
+/**
+ * Wait until every registered piece of work has finished, including work that
+ * is registered while an earlier piece is still in flight. A single
+ * `Promise.all(pending)` only sees the array as it was when called, so an
+ * activity insert registered from a continuation would be left running after
+ * the transaction closed and be rejected with P2028.
+ */
+async function waitForAll(
+  pending: Promise<unknown>[],
+  wait: (batch: Promise<unknown>[]) => Promise<unknown>
+): Promise<void> {
+  let waited = 0;
+  while (waited < pending.length) {
+    const batch = pending.slice(waited);
+    waited = pending.length;
+    await wait(batch);
+  }
 }
 
 export function bindSideEffects<T>(run: (scope: SideEffectScope) => Promise<T>): Promise<T> {
@@ -47,8 +74,9 @@ export function bindSideEffects<T>(run: (scope: SideEffectScope) => Promise<T>):
     pending,
     enqueued: false,
     afterTransaction: [],
-    flush: () => Promise.all(pending).then(() => undefined),
-    settle: () => Promise.allSettled(pending).then(() => undefined),
+    afterCommit: [],
+    flush: () => waitForAll(pending, (batch) => Promise.all(batch)),
+    settle: () => waitForAll(pending, (batch) => Promise.allSettled(batch)),
   };
   return storage.run(scope, () => run(scope));
 }

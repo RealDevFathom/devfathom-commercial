@@ -31,11 +31,22 @@ export class CameraPresetError extends Error {
 export async function setCameraPreset(
   db: ScopedDb,
   scope: { organizationId: string; branchId: string },
-  input: { cameraId: string; preset: CameraPreset | null; temperatureZoneId?: string | null }
+  input: {
+    cameraId: string;
+    preset: CameraPreset | null;
+    temperatureZoneId?: string | null;
+    enabled?: boolean;
+  }
 ) {
   const camera = await db.camera.findFirst({
     where: { id: input.cameraId, organizationId: scope.organizationId, branchId: scope.branchId },
-    select: { id: true },
+    select: {
+      id: true,
+      preset: true,
+      temperatureZoneId: true,
+      counterEvidence: true,
+      enabled: true,
+    },
   });
   if (!camera) throw new CameraPresetError('NOT_FOUND');
 
@@ -55,9 +66,23 @@ export async function setCameraPreset(
     if (!zone) throw new CameraPresetError('ZONE_NOT_COLD_CHAIN');
     temperatureZoneId = zone.id;
   }
+  // Authorization and zone validation must also run on a retry.
+  const counterEvidence = input.preset === 'COUNTER';
+  if (
+    camera.preset === input.preset &&
+    camera.temperatureZoneId === temperatureZoneId &&
+    camera.counterEvidence === counterEvidence &&
+    (input.enabled === undefined || camera.enabled === input.enabled)
+  )
+    return { id: camera.id, preset: camera.preset, temperatureZoneId };
   return db.camera.update({
     where: { id: camera.id },
-    data: { preset: input.preset, temperatureZoneId, counterEvidence: input.preset === 'COUNTER' },
+    data: {
+      preset: input.preset,
+      temperatureZoneId,
+      counterEvidence,
+      ...(input.enabled !== undefined && { enabled: input.enabled }),
+    },
     select: { id: true, preset: true, temperatureZoneId: true },
   });
 }

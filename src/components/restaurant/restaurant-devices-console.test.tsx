@@ -1,3 +1,4 @@
+import { selectFieldControl } from '@/lib/testing/select-field';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -225,6 +226,7 @@ describe('Restaurant device security UI', () => {
         name: 'POS-1',
         branch: { id: 'branch_1', name: 'Downtown' },
         status: 'ACTIVE',
+        canRevoke: true,
         health: 'HEALTHY',
         lastSeenAt: new Date('2026-08-18T08:00:00Z'),
         createdAt: new Date('2026-08-18T07:00:00Z'),
@@ -241,17 +243,19 @@ describe('Restaurant device security UI', () => {
     expect(screen.queryByText('device_1')).not.toBeInTheDocument();
     expect(screen.queryByText('branch_1')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Revoke POS-1' }));
-    const approvingStaff = screen.getByLabelText('Approving staff');
+    const approvingStaff = screen.getByLabelText('Approving staff', {
+      selector: ':not([data-select-field-native][aria-hidden="true"])',
+    });
     const reason = screen.getByLabelText('Reason');
     expect(screen.getByText('Acting Admin')).toBeVisible();
-    fireEvent.change(approvingStaff, { target: { value: 'staff_2' } });
+    fireEvent.change(selectFieldControl(approvingStaff), { target: { value: 'staff_2' } });
     const approvingSecret = screen.getByLabelText('Approving PIN or badge secret');
     fireEvent.change(approvingSecret, { target: { value: '482913' } });
     fireEvent.change(reason, { target: { value: 'Lost terminal' } });
     fireEvent.click(screen.getByRole('button', { name: 'Confirm revocation' }));
 
     expect(approvingSecret).toHaveValue('');
-    expect(approvingStaff).toHaveValue('staff_2');
+    expect(selectFieldControl(approvingStaff)).toHaveValue('staff_2');
     expect(reason).toHaveValue('Lost terminal');
     fireEvent.change(approvingSecret, { target: { value: '482913' } });
     fireEvent.click(screen.getByRole('button', { name: 'Confirm revocation' }));
@@ -273,7 +277,14 @@ describe('Restaurant device security UI', () => {
     renderConsole(true);
     fireEvent.click(screen.getByRole('button', { name: 'Enroll device' }));
     fireEvent.change(screen.getByLabelText('Device name'), { target: { value: 'Expo terminal' } });
-    fireEvent.change(screen.getByLabelText('Branch'), { target: { value: 'branch_1' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Branch', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'branch_1' } }
+    );
     const confirmation = screen.getByRole('checkbox', {
       name: /sign out of administration and open only as this terminal/,
     });
@@ -332,6 +343,7 @@ describe('Restaurant device security UI', () => {
         name: 'Kitchen display',
         branch: { id: 'branch_1', name: 'Downtown' },
         status: 'ACTIVE',
+        canRevoke: true,
         health: 'HEALTHY',
         lastSeenAt: new Date('2026-08-18T08:00:00Z'),
         createdAt: new Date('2026-08-18T07:00:00Z'),
@@ -347,7 +359,14 @@ describe('Restaurant device security UI', () => {
     expect(screen.getByRole('heading', { name: 'Rotate Kitchen display?' })).toBeInTheDocument();
     expect(screen.getByText(/current secret stops working immediately/i)).toBeVisible();
     expect(screen.queryByLabelText('Acting staff')).not.toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('Approving staff'), { target: { value: 'staff_2' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Approving staff', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'staff_2' } }
+    );
     fireEvent.change(screen.getByLabelText('Approving PIN or badge secret'), {
       target: { value: '482913' },
     });
@@ -384,6 +403,7 @@ describe('Restaurant device security UI', () => {
         name: 'Devices-only POS',
         branch: { id: 'branch_1', name: 'Downtown' },
         status: 'ACTIVE',
+        canRevoke: true,
         health: 'HEALTHY',
         lastSeenAt: null,
         createdAt: new Date('2026-08-18T07:00:00Z'),
@@ -413,13 +433,50 @@ describe('Restaurant device security UI', () => {
     expect(screen.getByRole('button', { name: 'Confirm rotation' })).toBeDisabled();
   });
 
+  it('hides Revoke but keeps Rotate when the actor lacks devices:revoke for the device', () => {
+    mocks.devices.data = [
+      {
+        id: 'device_1',
+        name: 'Manage-only POS',
+        branch: { id: 'branch_1', name: 'Downtown' },
+        status: 'ACTIVE',
+        canRevoke: false,
+        health: 'HEALTHY',
+        lastSeenAt: null,
+        createdAt: new Date('2026-08-18T07:00:00Z'),
+      },
+    ];
+
+    renderConsole(true);
+
+    expect(screen.getByRole('button', { name: 'Rotate secret' })).toBeEnabled();
+    expect(
+      screen.queryByRole('button', { name: 'Revoke Manage-only POS' })
+    ).not.toBeInTheDocument();
+    expect(mocks.approverQueries.every((query) => !query.enabled)).toBe(true);
+  });
+
   // ── WHA-1181 (9b): the kitchen-display enrollment dead end ─────────────────
 
   function openKdsEnrollment() {
     renderConsole(true);
     fireEvent.click(screen.getByRole('button', { name: 'Enroll device' }));
-    fireEvent.change(screen.getByLabelText('Branch'), { target: { value: 'branch_1' } });
-    fireEvent.change(screen.getByLabelText('Device kind'), { target: { value: 'KDS' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Branch', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'branch_1' } }
+    );
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Device kind', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'KDS' } }
+    );
   }
 
   it('shows the station field only for a kitchen display', () => {
@@ -429,7 +486,14 @@ describe('Restaurant device security UI', () => {
     // A POS register has no station to pick, so the field must not be there at
     // all — not merely disabled.
     expect(screen.queryByText('KDS station')).not.toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('Device kind'), { target: { value: 'KDS' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Device kind', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'KDS' } }
+    );
     expect(screen.getByText('KDS station')).toBeInTheDocument();
   });
 
@@ -461,7 +525,9 @@ describe('Restaurant device security UI', () => {
       })
     );
 
-    expect(screen.getByRole('combobox', { name: 'KDS station' })).toHaveValue('station_new');
+    expect(selectFieldControl(screen.getByRole('combobox', { name: 'KDS station' }))).toHaveValue(
+      'station_new'
+    );
   });
 
   it('says the POS module is missing rather than claiming the branch has no station', () => {
@@ -497,7 +563,7 @@ describe('Restaurant device security UI', () => {
     );
     expect(select).toHaveAttribute('aria-invalid', 'true');
 
-    fireEvent.change(select, { target: { value: 'station_grill' } });
+    fireEvent.change(selectFieldControl(select), { target: { value: 'station_grill' } });
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

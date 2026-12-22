@@ -1,11 +1,12 @@
 'use client';
 
 import { useRef, useState } from 'react';
+import Link from 'next/link';
 import { trpc } from '@/lib/trpc';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
@@ -15,7 +16,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { QueueActions, type ReviewKind } from './queue-actions';
-import { WorkspaceState } from './field';
+import { AccessDeniedState, LoadFailedState, WorkspaceState, isAccessDenied } from './field';
 
 export function PharmacistQueueConsole() {
   const utils = trpc.useUtils();
@@ -69,9 +70,9 @@ export function PharmacistQueueConsole() {
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="Pharmacy · RX-03"
+        eyebrow="Pharmacy · Pharmacist review"
         heading="Pharmacist queue"
-        description="Triage in request order, leave an explicit clinical decision, then sign to release."
+        description="Take the requests in the order they came in, write down your decision, then sign to release the medicine."
       />
       {queue.isLoading ? (
         <WorkspaceState title="Loading review queue">
@@ -79,13 +80,28 @@ export function PharmacistQueueConsole() {
         </WorkspaceState>
       ) : null}
       {queue.error ? (
-        <WorkspaceState title="Review queue could not be loaded" tone="danger">
-          {queue.error.message}
-        </WorkspaceState>
+        isAccessDenied(queue.error) ? (
+          <AccessDeniedState title="You do not have pharmacist review access" />
+        ) : (
+          <LoadFailedState
+            title="Review queue could not be loaded"
+            onRetry={() => void queue.refetch()}
+          />
+        )
       ) : null}
       {queue.data?.items.length === 0 ? (
         <WorkspaceState title="Queue clear">
-          No medicine lines are waiting for pharmacist review.
+          <p>No medicine lines are waiting for pharmacist review.</p>
+          <p className="mt-2">
+            Review records link prescription lines to sale lines. Controlled sales recorded at the
+            Counter create a review record here.
+          </p>
+          <Link
+            href="/pharmacy/counter"
+            className={buttonVariants({ variant: 'outline', size: 'touch', className: 'mt-4' })}
+          >
+            Go to Counter
+          </Link>
         </WorkspaceState>
       ) : null}
       {queue.data && active ? (
@@ -117,8 +133,10 @@ export function PharmacistQueueConsole() {
             title={active.line.medicine.productName}
             titleLevel={2}
             actions={
+              // DEV-1071: the decision in force, so a signed line refused later reads refused.
               <StatusPill
-                status={active.decisions.some((d) => d.kind === 'SIGN') ? 'signed' : 'in review'}
+                status={active.release}
+                tone={active.release === 'refused' ? 'danger' : undefined}
               />
             }
           >

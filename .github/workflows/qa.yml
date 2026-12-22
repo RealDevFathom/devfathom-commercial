@@ -20,6 +20,10 @@ on:
 permissions:
   contents: read
 
+# Vitest forks run under Node, and the locked undici needs Zstd support.
+env:
+  QA_NODE_VERSION: 22.20.0
+
 concurrency:
   group: qa-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || inputs.sha || github.sha }}${{ (github.event.action == 'labeled' && github.event.label.name != 'ci-ready') && format('-ignored-label-{0}', github.run_id) || '' }}
   cancel-in-progress: true
@@ -132,46 +136,19 @@ jobs:
       CAMERA_CREDENTIAL_KEY: 1111111111111111111111111111111111111111111111111111111111111111
       DEFAULT_ORGANIZATION_ID: org_devfathom
       SEED_PASSWORD: gate-seed-ci-only
-      DEVFATHOM_REGISTRY_NAME: gatecompileonly
-      DEVFATHOM_STAGING_IMAGE: gatecompileonly.azurecr.io/devfathom:gate
-      DEVFATHOM_PRODUCTION_IMAGE: gatecompileonly.azurecr.io/devfathom:gate
-      DEVFATHOM_STAGING_POSTGRES_PASSWORD: gate-compile-only-postgres-password
-      DEVFATHOM_STAGING_APP_DATABASE_PASSWORD: gate-placeholder
-      DEVFATHOM_STAGING_AUTH_SECRET: gate-compile-only-auth-secret-000000
-      DEVFATHOM_STAGING_PLATFORM_ENCRYPTION_KEY: gate-compile-only-platform-key-00000
-      DEVFATHOM_STAGING_CAMERA_CREDENTIAL_KEY: gate-compile-only-camera-key-000000
-      DEVFATHOM_STAGING_CRON_SECRET: gate-compile-only-cron-secret-000000
-      DEVFATHOM_STAGING_SEED_PASSWORD: gate-compile-only-seed-password
-      DEVFATHOM_STAGING_ADMIN_PASSWORD: gate-compile-only-admin-password
-      DEVFATHOM_STAGING_PLATFORM_ADMIN_PASSWORD: gate-compile-only-platform-admin
-      DEVFATHOM_PRODUCTION_POSTGRES_PASSWORD: gate-compile-only-postgres-password
-      DEVFATHOM_PRODUCTION_APP_DATABASE_PASSWORD: gate-placeholder
-      DEVFATHOM_PRODUCTION_AUTH_SECRET: gate-compile-only-auth-secret-000000
-      DEVFATHOM_PRODUCTION_PLATFORM_ENCRYPTION_KEY: gate-compile-only-platform-key-00000
-      DEVFATHOM_PRODUCTION_CAMERA_CREDENTIAL_KEY: gate-compile-only-camera-key-000000
-      DEVFATHOM_PRODUCTION_CRON_SECRET: gate-compile-only-cron-secret-000000
-      DEVFATHOM_PRODUCTION_ADMIN_PASSWORD: gate-compile-only-admin-password
-      DEVFATHOM_PRODUCTION_PLATFORM_ADMIN_PASSWORD: gate-compile-only-platform-admin
-      DEVFATHOM_MEETINGS_SSH_PUBLIC_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGF0ZWNvbXBpbGVvbmx5a2V5MDAwMDAwMDAw gate@ci
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.sha || github.sha }}
           fetch-depth: 0
-      # Vitest's jsdom dependency currently resolves undici 8, which uses the
-      # zstd API available in Node 22.20+. setup-bun alone leaves the runner's moving Node default in
-      # place, and `bunx vitest` uses that Node runtime for worker processes.
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22.20.0
+          node-version: ${{ env.QA_NODE_VERSION }}
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
-      # Vitest fork workers execute under Node. Undici in the frozen lockfile
-      # requires the Zstd APIs available in current Node 22, not Node 20.
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
+      - name: Verify Node after Bun setup
+        run: test "$(node --version)" = "v$QA_NODE_VERSION"
       - run: bun install --frozen-lockfile
       - name: Run automated gate and retain every exit code
         shell: bash
@@ -322,14 +299,6 @@ jobs:
           NODE_OPTIONS=--max-old-space-size=8192 run build bun run build
           run browser-dependencies bunx playwright install --with-deps chromium
           run vitest-platform-login bunx tsx scripts/ci-platform-login-a11y.ts
-          for file in infra/*.bicep; do
-            name="bicep-$(basename "$file" .bicep)"
-            run "$name" az bicep build --file "$file" --outfile "gate/${name}.json"
-          done
-          for file in infra/*.bicepparam; do
-            name="bicep-$(basename "$file" .bicepparam)-params"
-            run "$name" az bicep build-params --file "$file" --outfile "gate/${name}.json"
-          done
       - name: Upload automated-gate evidence
         if: always()
         uses: actions/upload-artifact@v7
@@ -421,12 +390,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.sha || github.sha }}
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22.20.0
+          node-version: ${{ env.QA_NODE_VERSION }}
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
+      - name: Verify Node after Bun setup
+        run: test "$(node --version)" = "v$QA_NODE_VERSION"
       - run: bun install --frozen-lockfile
       - name: Install Chromium
         run: bunx playwright install --with-deps chromium
@@ -666,8 +637,8 @@ jobs:
             failures.push(`catering totals ${JSON.stringify(catering)}; require 7/7, unexpected 0, skipped 0, did-not-run 0`);
           if (platform.unexpected !== 0 || platform.didNotRun !== 0 || platform.skipped !== 0)
             failures.push(`platform totals ${JSON.stringify(platform)}; require unexpected 0, did-not-run 0, skipped 0`);
-          if (agency.expected !== 8 || agency.unexpected !== 0 || agency.skipped !== 0)
-            failures.push(`agency totals ${JSON.stringify(agency)}; require 8/8, unexpected 0, skipped 0`);
+          if (agency.expected !== 10 || agency.unexpected !== 0 || agency.skipped !== 0 || agency.didNotRun !== 0)
+            failures.push(`agency totals ${JSON.stringify(agency)}; require 10/10, unexpected 0, skipped 0, did-not-run 0`);
           if (pharmacy.unexpected !== 0 || pharmacy.skipped !== 0 || pharmacy.didNotRun !== 0)
             failures.push(`pharmacy totals ${JSON.stringify(pharmacy)}; require unexpected 0, skipped 0, did-not-run 0`);
           if (failures.length) {

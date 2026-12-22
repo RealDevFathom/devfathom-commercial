@@ -18,16 +18,21 @@ import {
   readExpiryDate,
   readMoneyMinor,
   readPackFactor,
+  isStrengthPackLabel,
+  isMeasuredPackLabel,
   readQuantity,
   readText,
   type SourceTable,
 } from './source-values';
+import { expiryInstant } from '../stock-ledger';
+import { hasKnownExpiryPassed } from '../unrecorded-batch';
 
 export type MigrationSourceKind = 'ABUZAR' | 'EXCEL_CSV' | 'TALLY_XML' | 'MARG_EXCEL';
 
 export type ExceptionBucket =
   | 'MISSING_BATCH'
   | 'MISSING_EXPIRY'
+  | 'EXPIRED_STOCK'
   | 'MISSING_MRP'
   | 'UNIT_AMBIGUOUS'
   | 'DUPLICATE_PRODUCT'
@@ -49,6 +54,7 @@ export type ExceptionSeverity = 'BLOCKING' | 'WARNING';
 export const EXCEPTION_SEVERITY: Readonly<Record<ExceptionBucket, ExceptionSeverity>> = {
   MISSING_BATCH: 'BLOCKING',
   MISSING_EXPIRY: 'BLOCKING',
+  EXPIRED_STOCK: 'BLOCKING',
   MISSING_MRP: 'BLOCKING',
   UNIT_AMBIGUOUS: 'BLOCKING',
   DUPLICATE_PRODUCT: 'BLOCKING',
@@ -97,6 +103,16 @@ export interface SourceProfiler {
    * alone decides, which is the original behaviour for every existing adapter.
    */
   duplicateDiscriminator?(row: ProfiledRow): string;
+  /**
+   * DEV-927 — the owner's rule for old-system stock (as DEV-853 applies it to
+   * opening stock): a BLANK batch number or expiry is "not recorded", not a
+   * defect, so it raises no exception and the row stays importable and
+   * sellable. An expiry that is present but unreadable still raises
+   * MISSING_EXPIRY, and a known expiry that has passed raises EXPIRED_STOCK,
+   * both BLOCKING. Absent keeps the original rule for that adapter (a blank
+   * batch or expiry is BLOCKING).
+   */
+  readonly unrecordedBatchAndExpiry?: 'NOT_RECORDED';
 }
 
 export type ProfiledRow = {
@@ -119,6 +135,17 @@ export type ProfiledRow = {
   balanceMinor: bigint | null;
 };
 
+/**
+ * The batch part of a row's duplicate identity for a format that lists one
+ * product once per batch. DEV-853: rows with no batch number are told apart by
+ * their expiry instead, so two unrecorded-batch lots of one item with
+ * different expiries are not reported as a duplicate.
+ */
+export function batchIdentity(row: Pick<ProfiledRow, 'batchNumber' | 'expiryDate'>): string {
+  const batch = (row.batchNumber ?? '').toLowerCase();
+  return batch || `\u0000expiry:${row.expiryDate?.toISOString().slice(0, 10) ?? ''}`;
+}
+
 export type ProfiledException = {
   /** Index into `ProfileResult.rows`, or `null` for a batch-level exception. */
   rowIndex: number | null;
@@ -129,21 +156,39 @@ export type ProfiledException = {
 
 export type ProfileResult = {
   columnMap: ColumnMap;
+  quantityUnit: QuantityUnit | null;
+  /** Header of the mapped quantity column, or null when none is mapped. */
+  quantityColumn: string | null;
   rows: ProfiledRow[];
   exceptions: ProfiledException[];
 };
 
 /**
  * Facts the receiving organization already knows, used for the two buckets that
- * cannot be decided from the source alone. Both are optional: absent context
- * means the bucket is not evaluated, never that it passed.
+ * cannot be decided from the source alone. Party facts are optional: absent
+ * context means those buckets are not evaluated, never that they passed.
+ * A missing quantity choice always leaves product quantities unresolved.
  */
 export type ProfileContext = {
   /** Natural keys of parties that already exist, from `naturalKey(PARTY, …)`. */
   knownPartyKeys?: ReadonlySet<string>;
   /** Party natural key → the balance the pharmacy's own statement declares. */
   declaredPartyBalanceMinor?: ReadonlyMap<string, bigint>;
+  /**
+   * Column-mapping choice: what the quantity column counts. With a quantity
+   * column mapped, no choice leaves canonical quantities null and raises
+   * UNIT_AMBIGUOUS; a sheet with no quantity column has nothing to choose. PACKS converts by
+   * the row's pack factor. The choice is stored on the batch, never in row evidence.
+   */
+  quantityUnit?: QuantityUnit;
+  /**
+   * The instant a known expiry is judged against, for adapters that follow the
+   * not-recorded rule. Defaults to the time of profiling.
+   */
+  asOf?: Date;
 };
+
+export type QuantityUnit = 'UNITS' | 'PACKS';
 
 export class UnrecognisedSourceError extends Error {
   constructor(kind: MigrationSourceKind) {
@@ -167,10 +212,19 @@ export function profileTable(
   const columnMap = profiler.resolveColumns(table);
   if (!columnMap) throw new UnrecognisedSourceError(profiler.kind);
 
-  const rows = table.rows.map((cells, index) => buildRow(table, columnMap, cells, index));
+  const quantityUnit =
+    context.quantityUnit === 'PACKS' || context.quantityUnit === 'UNITS'
+      ? context.quantityUnit
+      : null;
+  const rows = table.rows.map((cells, index) =>
+    buildRow(table, columnMap, cells, index, quantityUnit)
+  );
   const exceptions = deriveExceptions(rows, table, columnMap, context, profiler);
 
-  return { columnMap, rows, exceptions };
+  const quantityIndex = columnMap.quantity;
+  const quantityColumn =
+    quantityIndex === undefined ? null : (table.headers[quantityIndex] ?? null);
+  return { columnMap, quantityUnit, quantityColumn, rows, exceptions };
 }
 
 function cellAt(
@@ -182,15 +236,38 @@ function cellAt(
   return index === undefined ? undefined : cells[index];
 }
 
+/**
+ * One distinct `rawPayload` key per header position. A repeated header keeps its
+ * first occurrence as-is and suffixes the later ones (`Qty`, `Qty (2)`, `Qty (3)`),
+ * skipping any suffix a real header already uses, so no column's cells are ever
+ * overwritten and every original header text that was unique stays unchanged.
+ */
+function rawPayloadKeys(headers: readonly string[]): string[] {
+  const taken = new Set(headers);
+  const seen = new Set<string>();
+  return headers.map((header) => {
+    if (!seen.has(header)) {
+      seen.add(header);
+      return header;
+    }
+    let n = 2;
+    while (taken.has(`${header} (${n})`) || seen.has(`${header} (${n})`)) n += 1;
+    const key = `${header} (${n})`;
+    seen.add(key);
+    return key;
+  });
+}
+
 function buildRow(
   table: SourceTable,
   columnMap: ColumnMap,
   cells: readonly string[],
-  index: number
+  index: number,
+  quantityUnit: QuantityUnit | null
 ): ProfiledRow {
   const rawPayload: Record<string, string> = {};
-  table.headers.forEach((header, position) => {
-    rawPayload[header] = cells[position] ?? '';
+  rawPayloadKeys(table.headers).forEach((key, position) => {
+    rawPayload[key] = cells[position] ?? '';
   });
 
   const productName = readText(cellAt(columnMap, cells, 'product'));
@@ -214,6 +291,22 @@ function buildRow(
     columnMap,
   });
 
+  const packFactor = readPackFactor(cellAt(columnMap, cells, 'pack'));
+  const sourceQuantity = readQuantity(cellAt(columnMap, cells, 'quantity'));
+  // A pack count is only convertible with a known units-per-pack factor; never assume 1,
+  // and never read a dosage strength such as "500mg" as one.
+  const conversionFactor = isStrengthPackLabel(cellAt(columnMap, cells, 'pack'))
+    ? null
+    : packFactor;
+  const quantityCanonical =
+    sourceQuantity === null || quantityUnit === null
+      ? null
+      : quantityUnit === 'PACKS'
+        ? conversionFactor === null
+          ? null
+          : sourceQuantity * conversionFactor
+        : sourceQuantity;
+
   return {
     sourceKey,
     rowNumber,
@@ -228,13 +321,13 @@ function buildRow(
     }),
     productName,
     packLabel,
-    packFactor: readPackFactor(cellAt(columnMap, cells, 'pack')),
+    packFactor,
     barcode,
     batchNumber: readText(cellAt(columnMap, cells, 'batch')),
     expiryDate: readExpiryDate(cellAt(columnMap, cells, 'expiry')),
     mrpMinor: readMoneyMinor(cellAt(columnMap, cells, 'mrp')),
     costMinor: readMoneyMinor(cellAt(columnMap, cells, 'cost')),
-    quantityCanonical: readQuantity(cellAt(columnMap, cells, 'quantity')),
+    quantityCanonical,
     supplierName,
     customerName,
     balanceMinor,
@@ -303,29 +396,48 @@ function deriveExceptions(
   table: SourceTable,
   columnMap: ColumnMap,
   context: ProfileContext,
-  profiler?: Pick<SourceProfiler, 'duplicateDiscriminator'>
+  profiler?: Pick<SourceProfiler, 'duplicateDiscriminator' | 'unrecordedBatchAndExpiry'>
 ): ProfiledException[] {
   const exceptions: ProfiledException[] = [];
+  const quantityUnit =
+    context.quantityUnit === 'PACKS' || context.quantityUnit === 'UNITS'
+      ? context.quantityUnit
+      : null;
   const raise = (rowIndex: number | null, bucket: ExceptionBucket, detail: string) => {
     exceptions.push({ rowIndex, bucket, severity: EXCEPTION_SEVERITY[bucket], detail });
   };
 
   const seenProductKeys = new Map<string, ProfiledRow>();
+  const blankIsNotRecorded = profiler?.unrecordedBatchAndExpiry === 'NOT_RECORDED';
+  const asOf = context.asOf ?? new Date();
 
   rows.forEach((row, index) => {
     const cells = table.rows[index] ?? [];
     const where = `source key ${row.sourceKey}`;
 
     if (row.targetModelKey === MIGRATION_TARGET_KEYS.PRODUCT) {
-      if (!row.batchNumber) {
+      const expiryRaw = rawOf(columnMap, cells, 'expiry');
+      if (!row.batchNumber && !blankIsNotRecorded) {
         raise(index, 'MISSING_BATCH', `No batch number for ${where}; it cannot be inferred.`);
       }
-      if (!row.expiryDate) {
+      if (
+        blankIsNotRecorded &&
+        row.expiryDate &&
+        // The printed date is the last day the pack may be sold.
+        hasKnownExpiryPassed(expiryInstant(row.expiryDate, 'DAY'), asOf)
+      ) {
+        raise(
+          index,
+          'EXPIRED_STOCK',
+          `Expiry "${expiryRaw}" for ${where} has passed; expired stock cannot be imported.`
+        );
+      }
+      if (!row.expiryDate && !(blankIsNotRecorded && !expiryRaw)) {
         raise(
           index,
           'MISSING_EXPIRY',
-          rawOf(columnMap, cells, 'expiry')
-            ? `Expiry "${rawOf(columnMap, cells, 'expiry')}" for ${where} is not a date this profiler reads.`
+          expiryRaw
+            ? `Expiry "${expiryRaw}" for ${where} is not a date this profiler reads.`
             : `No expiry for ${where}; it cannot be inferred.`
         );
       }
@@ -340,15 +452,23 @@ function deriveExceptions(
       }
 
       const packRaw = rawOf(columnMap, cells, 'pack');
-      if (packRaw && row.packFactor === null) {
+      // A strength or volume label is only a problem where packs are converted to units;
+      // the quantity check below raises that case.
+      if (packRaw && row.packFactor === null && !isMeasuredPackLabel(packRaw)) {
         raise(index, 'UNIT_AMBIGUOUS', `Pack "${packRaw}" for ${where} names no countable unit.`);
       }
       const quantityRaw = rawOf(columnMap, cells, 'quantity');
-      if (quantityRaw && row.quantityCanonical === null) {
+      // DEV-912: a file with no quantity column (products only) has no count to resolve.
+      const quantityMapped = columnMap.quantity !== undefined;
+      if ((quantityRaw || (!quantityUnit && quantityMapped)) && row.quantityCanonical === null) {
         raise(
           index,
           'UNIT_AMBIGUOUS',
-          `Quantity "${quantityRaw}" for ${where} is not a whole count of a canonical unit.`
+          !quantityUnit
+            ? `Choose whether quantity counts PACKS or UNITS for ${where}.`
+            : quantityUnit === 'PACKS' && readQuantity(quantityRaw ?? undefined) !== null
+              ? `Quantity "${quantityRaw}" packs for ${where} cannot be converted: no countable pack factor.`
+              : `Quantity "${quantityRaw}" for ${where} is not a whole count of a canonical unit.`
         );
       }
 

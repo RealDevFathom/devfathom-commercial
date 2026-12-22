@@ -151,3 +151,54 @@ describe('private upload paths', () => {
     }
   );
 });
+
+it('bounds the Next proxy body clone before requests reach route-specific readers', async () => {
+  const { default: config } = await import('../next.config');
+  expect(config.experimental?.proxyClientMaxBodySize).toBe('4mb');
+});
+
+it('excludes bounded multipart routes from body cloning', async () => {
+  const { unstable_doesMiddlewareMatch } = await import('next/experimental/testing/server');
+  const { config } = await import('@/proxy');
+  const matches = (url: string) => unstable_doesMiddlewareMatch({ config, nextConfig: {}, url });
+  for (const path of [
+    '/api/upload',
+    '/api/pharmacy/sop/evidence',
+    '/api/restaurant/sop/evidence',
+    '/api/restaurant/menu-import/upload',
+    '/api/pharmacy/payment-photo/upload',
+  ]) {
+    expect(matches(path)).toBe(false);
+    expect(matches(path + '/')).toBe(false);
+    expect(matches(path + '-other')).toBe(true);
+    expect(matches(path + '/child')).toBe(true);
+  }
+  for (const path of [
+    '/',
+    '/uploads/file.jpg',
+    '/api/platform/jobs',
+    '/platform',
+    '/login',
+    '/api/restaurant/webhooks/provider',
+    '/api/pharmacy/portal/login',
+    '/api/meetings/webhooks/livekit',
+  ]) {
+    expect(matches(path)).toBe(true);
+  }
+});
+
+it('omits supplier and receipt link requests from development access logs', async () => {
+  const { default: config } = await import('../next.config');
+  const logging = config.logging && config.logging.incomingRequests;
+  const ignore = typeof logging === 'object' ? logging.ignore : [];
+  for (const path of [
+    '/supplier/po/example',
+    '/receipt/example',
+    '/receipt?example',
+    '/api/trpc/pharmacySupplierLinks.get?input=example',
+    '/api/trpc/other.get,pharmacySupplierLinks.get?batch=1',
+  ]) {
+    expect(ignore?.some((pattern) => pattern.test(path))).toBe(true);
+  }
+  expect(ignore?.some((pattern) => pattern.test('/api/trpc/other.get'))).toBe(false);
+});

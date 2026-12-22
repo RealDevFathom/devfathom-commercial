@@ -1,8 +1,14 @@
 import 'server-only';
 
+import { createHash } from 'node:crypto';
+
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import {
+  StockDecimal,
+  roundStock,
+  loadPostingFactors,
+  replayStockMovements,
   postStockMovements,
   runStockTransaction,
   type StockMovementInput,
@@ -26,7 +32,7 @@ import {
  *     never stored on the line.
  *
  *   - Receiving and returns are idempotent. A receive/return retry carrying the
- *     same org-scoped `RestaurantInventoryIdempotencyKey` applies EXACTLY once:
+ *     same operation and client key applies EXACTLY once for a matching payload:
  *     the first call records the key and creates the receipt/movement rows; a
  *     replay short-circuits before any write and returns the original result.
  *     Because a receipt creates several rows (receipt + lines + batches +
@@ -40,10 +46,20 @@ import {
  * PARTIALLY_RECEIVED orders. Approval is gated (at the console edge) on
  * `purchasing:approve`, creation on `purchasing:create`; this module enforces
  * the transitions themselves so an out-of-band call cannot skip a state.
+ *
+ * Concurrency (DEV-775): every command that reads a PO's status to decide what
+ * it may do — line edits, lifecycle transitions and receiving — runs in one
+ * transaction that first takes the PO row lock (`SELECT … FOR UPDATE`) and
+ * re-reads the status under it, and every status write is a conditional
+ * transition from the states it was validated against. Two sessions acting on
+ * the same PO therefore serialize on one current status: a stale cancel cannot
+ * overwrite a committed receipt, and a receipt cannot post against an order
+ * that was cancelled while it waited.
  */
 
 export type PurchasingErrorReason =
   | 'NOT_FOUND'
+  | 'IDEMPOTENCY_CONFLICT'
   | 'INVALID_STATE'
   | 'EMPTY_ORDER'
   | 'EMPTY_RECEIPT'
@@ -89,8 +105,40 @@ const CLOSEABLE_STATUSES: ReadonlySet<PurchaseOrderStatus> = new Set([
 ]);
 
 const ZERO = new Prisma.Decimal(0);
-const decimal = (value: Prisma.Decimal | string | number): Prisma.Decimal =>
-  value instanceof Prisma.Decimal ? value : new Prisma.Decimal(value);
+/** Exclusive bound of a DECIMAL(18,6) column: at most 12 integer digits. */
+const DECIMAL_18_6_LIMIT = new Prisma.Decimal(10).pow(12);
+
+/**
+ * Parse a purchasing quantity or cost into the DECIMAL(18,6) domain. NaN and
+ * ±Infinity are valid `Prisma.Decimal` values (and PostgreSQL `numeric` stores
+ * NaN past a `>= 0` CHECK), so they — like malformed text, excess scale/range and
+ * forbidden signs — must be refused before anything is written.
+ */
+function decimal(
+  value: Prisma.Decimal | string | number,
+  label: string,
+  domain: 'positive' | 'nonnegative' = 'nonnegative'
+): Prisma.Decimal {
+  let parsed: Prisma.Decimal;
+  try {
+    parsed = value instanceof Prisma.Decimal ? value : new Prisma.Decimal(value);
+  } catch {
+    throw new PurchasingError(`${label} must be a valid decimal.`, 'INVALID');
+  }
+  const valid =
+    parsed.isFinite() &&
+    parsed.decimalPlaces() <= 6 &&
+    parsed.abs().lessThan(DECIMAL_18_6_LIMIT) &&
+    (domain === 'positive' ? parsed.greaterThan(0) : parsed.greaterThanOrEqualTo(0));
+  if (!valid) {
+    throw new PurchasingError(
+      `${label} must be a finite ${domain === 'positive' ? 'positive' : 'non-negative'} decimal ` +
+        'with at most 12 integer digits and 6 decimal places.',
+      'INVALID'
+    );
+  }
+  return parsed;
+}
 
 // ── Suppliers ─────────────────────────────────────────────────────────────────
 
@@ -225,9 +273,9 @@ export async function createPurchaseOrder(db: ScopedDb, input: CreatePurchaseOrd
         ? {
             create: input.lines.map((line) => ({
               stockItemId: line.stockItemId,
-              orderedQuantity: decimal(line.orderedQuantity),
+              orderedQuantity: decimal(line.orderedQuantity, 'Ordered quantity'),
               unitId: line.unitId,
-              unitCost: decimal(line.unitCost),
+              unitCost: decimal(line.unitCost, 'Unit cost'),
             })),
           }
         : undefined,
@@ -242,18 +290,22 @@ export async function addPurchaseOrderLine(
   purchaseOrderId: string,
   line: PurchaseOrderLineInput
 ) {
-  const order = await requirePurchaseOrderStatus(db, purchaseOrderId, 'DRAFT');
-  await db.restaurantPurchaseOrderLine.create({
-    data: {
-      purchaseOrderId: order.id,
-      stockItemId: line.stockItemId,
-      orderedQuantity: decimal(line.orderedQuantity),
-      unitId: line.unitId,
-      unitCost: decimal(line.unitCost),
-    },
-    select: { id: true },
+  const orderedQuantity = decimal(line.orderedQuantity, 'Ordered quantity');
+  const unitCost = decimal(line.unitCost, 'Unit cost');
+  return runStockTransaction(db, async (tx) => {
+    const order = await requirePurchaseOrderStatus(tx, purchaseOrderId, 'DRAFT');
+    await tx.restaurantPurchaseOrderLine.create({
+      data: {
+        purchaseOrderId: order.id,
+        stockItemId: line.stockItemId,
+        orderedQuantity,
+        unitId: line.unitId,
+        unitCost,
+      },
+      select: { id: true },
+    });
+    return getPurchaseOrder(tx, purchaseOrderId);
   });
-  return getPurchaseOrder(db, purchaseOrderId);
 }
 
 export type UpdatePurchaseOrderLineInput = {
@@ -268,24 +320,31 @@ export async function updatePurchaseOrderLine(
   lineId: string,
   patch: UpdatePurchaseOrderLineInput
 ) {
-  await requirePurchaseOrderStatus(db, purchaseOrderId, 'DRAFT');
-  const line = await db.restaurantPurchaseOrderLine.findFirst({
-    where: { id: lineId, purchaseOrderId },
-    select: { id: true },
+  const orderedQuantity =
+    patch.orderedQuantity !== undefined
+      ? decimal(patch.orderedQuantity, 'Ordered quantity')
+      : undefined;
+  const unitCost = patch.unitCost !== undefined ? decimal(patch.unitCost, 'Unit cost') : undefined;
+  return runStockTransaction(db, async (tx) => {
+    await requirePurchaseOrderStatus(tx, purchaseOrderId, 'DRAFT');
+    const line = await tx.restaurantPurchaseOrderLine.findFirst({
+      where: { id: lineId, purchaseOrderId },
+      select: { id: true },
+    });
+    if (!line) {
+      throw new PurchasingError('The order line is not on this order.', 'LINE_NOT_ON_ORDER');
+    }
+    await tx.restaurantPurchaseOrderLine.update({
+      where: { id: lineId },
+      data: {
+        ...(orderedQuantity !== undefined ? { orderedQuantity } : {}),
+        ...(patch.unitId !== undefined ? { unitId: patch.unitId } : {}),
+        ...(unitCost !== undefined ? { unitCost } : {}),
+      },
+      select: { id: true },
+    });
+    return getPurchaseOrder(tx, purchaseOrderId);
   });
-  if (!line) throw new PurchasingError('The order line is not on this order.', 'LINE_NOT_ON_ORDER');
-  await db.restaurantPurchaseOrderLine.update({
-    where: { id: lineId },
-    data: {
-      ...(patch.orderedQuantity !== undefined
-        ? { orderedQuantity: decimal(patch.orderedQuantity) }
-        : {}),
-      ...(patch.unitId !== undefined ? { unitId: patch.unitId } : {}),
-      ...(patch.unitCost !== undefined ? { unitCost: decimal(patch.unitCost) } : {}),
-    },
-    select: { id: true },
-  });
-  return getPurchaseOrder(db, purchaseOrderId);
 }
 
 export async function removePurchaseOrderLine(
@@ -293,30 +352,33 @@ export async function removePurchaseOrderLine(
   purchaseOrderId: string,
   lineId: string
 ) {
-  await requirePurchaseOrderStatus(db, purchaseOrderId, 'DRAFT');
-  const { count } = await db.restaurantPurchaseOrderLine.deleteMany({
-    where: { id: lineId, purchaseOrderId },
+  return runStockTransaction(db, async (tx) => {
+    await requirePurchaseOrderStatus(tx, purchaseOrderId, 'DRAFT');
+    const { count } = await tx.restaurantPurchaseOrderLine.deleteMany({
+      where: { id: lineId, purchaseOrderId },
+    });
+    if (count === 0)
+      throw new PurchasingError('The order line is not on this order.', 'LINE_NOT_ON_ORDER');
+    return getPurchaseOrder(tx, purchaseOrderId);
   });
-  if (count === 0)
-    throw new PurchasingError('The order line is not on this order.', 'LINE_NOT_ON_ORDER');
-  return getPurchaseOrder(db, purchaseOrderId);
 }
 
 // ── Purchase orders — lifecycle transitions (server-side guards) ────────────────
 
 export async function submitPurchaseOrder(db: ScopedDb, purchaseOrderId: string, now?: Date) {
-  const order = await requirePurchaseOrderStatus(db, purchaseOrderId, 'DRAFT');
-  const lineCount = await db.restaurantPurchaseOrderLine.count({
-    where: { purchaseOrderId: order.id },
+  return runStockTransaction(db, async (tx) => {
+    const order = await requirePurchaseOrderStatus(tx, purchaseOrderId, 'DRAFT');
+    const lineCount = await tx.restaurantPurchaseOrderLine.count({
+      where: { purchaseOrderId: order.id },
+    });
+    if (lineCount === 0)
+      throw new PurchasingError('Cannot submit a purchase order with no lines.', 'EMPTY_ORDER');
+    await transitionPurchaseOrder(tx, order.id, ['DRAFT'], {
+      status: 'SUBMITTED',
+      submittedAt: now ?? new Date(),
+    });
+    return getPurchaseOrder(tx, purchaseOrderId);
   });
-  if (lineCount === 0)
-    throw new PurchasingError('Cannot submit a purchase order with no lines.', 'EMPTY_ORDER');
-  await db.restaurantPurchaseOrder.update({
-    where: { id: order.id },
-    data: { status: 'SUBMITTED', submittedAt: now ?? new Date() },
-    select: { id: true },
-  });
-  return getPurchaseOrder(db, purchaseOrderId);
 }
 
 export type ApprovePurchaseOrderInput = {
@@ -329,49 +391,49 @@ export async function approvePurchaseOrder(
   purchaseOrderId: string,
   input: ApprovePurchaseOrderInput = {}
 ) {
-  const order = await requirePurchaseOrderStatus(db, purchaseOrderId, 'SUBMITTED');
-  await db.restaurantPurchaseOrder.update({
-    where: { id: order.id },
-    data: {
+  return runStockTransaction(db, async (tx) => {
+    const order = await requirePurchaseOrderStatus(tx, purchaseOrderId, 'SUBMITTED');
+    await transitionPurchaseOrder(tx, order.id, ['SUBMITTED'], {
       status: 'APPROVED',
       approvedAt: input.now ?? new Date(),
       approvedByStaffProfileId: input.approvedByStaffProfileId ?? null,
-    },
-    select: { id: true },
+    });
+    return getPurchaseOrder(tx, purchaseOrderId);
   });
-  return getPurchaseOrder(db, purchaseOrderId);
 }
 
 export async function cancelPurchaseOrder(db: ScopedDb, purchaseOrderId: string, now?: Date) {
-  const order = await requirePurchaseOrder(db, purchaseOrderId);
-  if (!CANCELLABLE_STATUSES.has(order.status)) {
-    throw new PurchasingError(
-      `A purchase order in ${order.status} cannot be cancelled.`,
-      'INVALID_STATE'
-    );
-  }
-  await db.restaurantPurchaseOrder.update({
-    where: { id: order.id },
-    data: { status: 'CANCELLED', cancelledAt: now ?? new Date() },
-    select: { id: true },
+  return runStockTransaction(db, async (tx) => {
+    const order = await requirePurchaseOrder(tx, purchaseOrderId);
+    if (!CANCELLABLE_STATUSES.has(order.status)) {
+      throw new PurchasingError(
+        `A purchase order in ${order.status} cannot be cancelled.`,
+        'INVALID_STATE'
+      );
+    }
+    await transitionPurchaseOrder(tx, order.id, [...CANCELLABLE_STATUSES], {
+      status: 'CANCELLED',
+      cancelledAt: now ?? new Date(),
+    });
+    return getPurchaseOrder(tx, purchaseOrderId);
   });
-  return getPurchaseOrder(db, purchaseOrderId);
 }
 
 export async function closePurchaseOrder(db: ScopedDb, purchaseOrderId: string, now?: Date) {
-  const order = await requirePurchaseOrder(db, purchaseOrderId);
-  if (!CLOSEABLE_STATUSES.has(order.status)) {
-    throw new PurchasingError(
-      `A purchase order in ${order.status} cannot be closed.`,
-      'INVALID_STATE'
-    );
-  }
-  await db.restaurantPurchaseOrder.update({
-    where: { id: order.id },
-    data: { status: 'CLOSED', closedAt: now ?? new Date() },
-    select: { id: true },
+  return runStockTransaction(db, async (tx) => {
+    const order = await requirePurchaseOrder(tx, purchaseOrderId);
+    if (!CLOSEABLE_STATUSES.has(order.status)) {
+      throw new PurchasingError(
+        `A purchase order in ${order.status} cannot be closed.`,
+        'INVALID_STATE'
+      );
+    }
+    await transitionPurchaseOrder(tx, order.id, [...CLOSEABLE_STATUSES], {
+      status: 'CLOSED',
+      closedAt: now ?? new Date(),
+    });
+    return getPurchaseOrder(tx, purchaseOrderId);
   });
-  return getPurchaseOrder(db, purchaseOrderId);
 }
 
 // ── Receiving ───────────────────────────────────────────────────────────────────
@@ -444,32 +506,70 @@ export async function receivePurchaseOrder(
   if (input.lines.length === 0) {
     throw new PurchasingError('A receipt requires at least one line.', 'EMPTY_RECEIPT');
   }
+  // Validate every quantity/cost before the transaction opens, so a rejected
+  // command leaves no receipt, movement, idempotency key or PO status change.
+  for (const line of input.lines) {
+    decimal(line.receivedQuantity, 'Received quantity');
+    if (line.unitCost != null) decimal(line.unitCost, 'Unit cost');
+    for (const discrepancy of line.discrepancies ?? []) {
+      decimal(discrepancy.expectedQuantity, 'Discrepancy expected quantity');
+      decimal(discrepancy.receivedQuantity, 'Discrepancy received quantity');
+    }
+  }
   const at = input.now ?? input.receivedAt ?? new Date();
-  const key = input.actor?.idempotencyKey ?? null;
+  const commandType = 'purchasing.receive';
+  const clientKey = input.actor?.idempotencyKey;
+  const key = clientKey
+    ? purchasingKey(commandType, clientKey, [
+        input.purchaseOrderId,
+        input.locationId ?? null,
+        input.reference ?? null,
+        input.receivedAt ?? null,
+        input.lines.map((line) => [
+          line.purchaseOrderLineId,
+          new Prisma.Decimal(line.receivedQuantity).toString(),
+          line.unitId ?? null,
+          line.unitCost == null ? null : new Prisma.Decimal(line.unitCost).toString(),
+          line.batch
+            ? [
+                line.batch.code,
+                line.batch.expiryDate === undefined ? 'unspecified' : line.batch.expiryDate,
+              ]
+            : null,
+          (line.discrepancies ?? []).map((d) => [
+            d.kind,
+            new Prisma.Decimal(d.expectedQuantity).toString(),
+            new Prisma.Decimal(d.receivedQuantity).toString(),
+            d.note ?? null,
+          ]),
+        ]),
+      ])
+    : null;
 
   return runStockTransaction(db, async (tx) => {
-    if (key) {
-      const existing = await tx.restaurantInventoryIdempotencyKey.findFirst({
-        where: { key },
-        select: { resultRef: true },
-      });
-      if (existing) {
-        if (!existing.resultRef) {
-          throw new PurchasingError('The idempotent result reference is missing.', 'INVALID');
-        }
-        return buildReceiveResult(tx, existing.resultRef, true);
-      }
-      await tx.restaurantInventoryIdempotencyKey.create({
-        data: {
-          key,
-          commandType: 'purchasing.receive',
-          deviceId: input.actor?.deviceId ?? null,
-        },
-      });
+    if (key && clientKey) {
+      const previous = await claimPurchasingKey(
+        tx,
+        key,
+        commandType,
+        clientKey,
+        input.actor?.deviceId
+      );
+      if (previous) return buildReceiveResult(tx, previous, true);
     }
 
+    // Lock the PO row and re-read its status under the lock BEFORE any receipt
+    // or stock write, so a concurrent cancel/close/receive serializes behind
+    // (or ahead of) this receipt instead of acting on a stale status.
+    const locked = await requirePurchaseOrder(tx, input.purchaseOrderId, true);
+    if (!RECEIVABLE_STATUSES.has(locked.status)) {
+      throw new PurchasingError(
+        `A purchase order in ${locked.status} cannot receive goods.`,
+        'INVALID_STATE'
+      );
+    }
     const order = await tx.restaurantPurchaseOrder.findUnique({
-      where: { id: input.purchaseOrderId },
+      where: { id: locked.id },
       select: {
         id: true,
         status: true,
@@ -505,6 +605,18 @@ export async function receivePurchaseOrder(
       }
     }
 
+    // Factors are exact six-place values. Pricing two non-canonical units
+    // uses their common canonical unit and rounds only the resulting price.
+    const pricingUnits = input.lines.flatMap((line) => {
+      const ordered = poLineById.get(line.purchaseOrderLineId)!;
+      if (!line.unitId || line.unitId === ordered.unitId) return [];
+      return [ordered.unitId, line.unitId].map((unitId) => ({
+        stockItemId: ordered.stockItemId,
+        unitId,
+      }));
+    });
+    const factorFor = pricingUnits.length ? await loadPostingFactors(tx, pricingUnits) : null;
+
     const receipt = await tx.restaurantPurchaseReceipt.create({
       data: {
         purchaseOrderId: order.id,
@@ -526,8 +638,17 @@ export async function receivePurchaseOrder(
       const poLine = poLineById.get(line.purchaseOrderLineId)!;
       const stockItemId = poLine.stockItemId;
       const unitId = line.unitId ?? poLine.unitId;
-      const unitCost = line.unitCost != null ? decimal(line.unitCost) : poLine.unitCost;
-      const receivedQuantity = decimal(line.receivedQuantity);
+      const inheritedCost =
+        unitId === poLine.unitId
+          ? poLine.unitCost
+          : new StockDecimal(poLine.unitCost)
+              .times(factorFor!(stockItemId, unitId))
+              .div(factorFor!(stockItemId, poLine.unitId));
+      // The ledger converts the unrounded receiving price. Both columns round
+      // once in their own unit, including when neither unit is canonical.
+      const expectedCost = unitId === poLine.unitId ? poLine.unitCost : roundStock(inheritedCost);
+      const unitCost = decimal(line.unitCost ?? expectedCost, 'Unit cost');
+      const receivedQuantity = decimal(line.receivedQuantity, 'Received quantity');
 
       let batchId: string | null = null;
       if (line.batch) {
@@ -553,15 +674,13 @@ export async function receivePurchaseOrder(
         reason: 'PURCHASE_RECEIPT',
         quantity: receivedQuantity,
         unitId,
-        unitCost,
+        unitCost: line.unitCost == null ? inheritedCost : unitCost,
         occurredAt: at,
         batchId,
         receiptId: receipt.id,
       });
 
-      // Auto price-variance discrepancy (§AC) — only comparable when the receipt
-      // line is priced in the same unit as the order line.
-      if (unitId === poLine.unitId && !unitCost.equals(poLine.unitCost)) {
+      if (!unitCost.equals(expectedCost)) {
         const id = await recordDiscrepancy(tx, {
           purchaseReceiptId: receipt.id,
           purchaseReceiptLineId: receiptLine.id,
@@ -569,7 +688,7 @@ export async function receivePurchaseOrder(
           kind: 'OTHER',
           expectedQuantity: receivedQuantity,
           receivedQuantity,
-          note: `Price variance: expected ${poLine.unitCost.toString()}, received ${unitCost.toString()} per unit.`,
+          note: `Price variance: expected ${expectedCost.toString()}, received ${unitCost.toString()} per unit.`,
         });
         discrepancyIds.push(id);
       }
@@ -581,8 +700,8 @@ export async function receivePurchaseOrder(
           purchaseReceiptLineId: receiptLine.id,
           stockItemId,
           kind: discrepancy.kind,
-          expectedQuantity: decimal(discrepancy.expectedQuantity),
-          receivedQuantity: decimal(discrepancy.receivedQuantity),
+          expectedQuantity: decimal(discrepancy.expectedQuantity, 'Discrepancy expected quantity'),
+          receivedQuantity: decimal(discrepancy.receivedQuantity, 'Discrepancy received quantity'),
           note: discrepancy.note ?? null,
         });
         discrepancyIds.push(id);
@@ -615,10 +734,8 @@ export async function receivePurchaseOrder(
 
     const nextStatus = await deriveOrderStatusAfterReceipt(tx, order.lines);
     if (nextStatus !== order.status) {
-      await tx.restaurantPurchaseOrder.update({
-        where: { id: order.id },
-        data: { status: nextStatus },
-        select: { id: true },
+      await transitionPurchaseOrder(tx, order.id, [order.status as PurchaseOrderStatus], {
+        status: nextStatus,
       });
     }
 
@@ -664,8 +781,8 @@ export type CreateSupplierReturnResult = {
 
 /**
  * Return goods to a supplier — posts one negative `SUPPLIER_RETURN` movement per
- * line through the L1 primitive (carrying `unitCost`, D07). There is no return
- * header table, so idempotency is delegated straight to the primitive's key.
+ * line through the L1 primitive (carrying `unitCost`, D07). The command claim
+ * stores the movement IDs because a supplier return has no header row.
  */
 export async function createSupplierReturn(
   db: ScopedDb,
@@ -676,31 +793,63 @@ export async function createSupplierReturn(
   }
   const at = input.now ?? input.occurredAt ?? new Date();
   const movements: StockMovementInput[] = input.lines.map((line) => {
-    const quantity = decimal(line.quantity);
-    if (quantity.isNegative() || quantity.isZero()) {
-      throw new PurchasingError('A return quantity must be positive.', 'INVALID');
-    }
+    const quantity = decimal(line.quantity, 'Return quantity', 'positive');
     return {
       stockItemId: line.stockItemId,
       locationId: input.locationId,
       reason: 'SUPPLIER_RETURN',
       quantity: quantity.negated(),
       unitId: line.unitId ?? null,
-      unitCost: line.unitCost != null ? decimal(line.unitCost) : null,
+      unitCost: line.unitCost != null ? decimal(line.unitCost, 'Unit cost') : null,
       occurredAt: at,
       batchId: line.batchId ?? null,
     };
   });
 
-  const result = await postStockMovements(db, {
-    actor: {
-      staffProfileId: input.actor?.staffProfileId ?? null,
-      deviceId: input.actor?.deviceId ?? null,
-      idempotencyKey: input.actor?.idempotencyKey ?? null,
-    },
-    movements,
-    commandType: 'purchasing.supplierReturn',
-    now: at,
+  const commandType = 'purchasing.supplierReturn';
+  const clientKey = input.actor?.idempotencyKey;
+  const key = clientKey
+    ? purchasingKey(commandType, clientKey, [
+        input.locationId,
+        input.reference ?? null,
+        input.occurredAt ?? null,
+        movements.map((line) => [
+          line.stockItemId,
+          line.quantity.toString(),
+          line.unitId,
+          line.unitCost?.toString() ?? null,
+          line.batchId,
+        ]),
+      ])
+    : null;
+
+  const result = await runStockTransaction(db, async (tx) => {
+    if (key && clientKey) {
+      const previous = await claimPurchasingKey(
+        tx,
+        key,
+        commandType,
+        clientKey,
+        input.actor?.deviceId
+      );
+      if (previous) return replayStockMovements(tx, previous);
+    }
+    const posted = await postStockMovements(tx, {
+      actor: {
+        staffProfileId: input.actor?.staffProfileId ?? null,
+        deviceId: input.actor?.deviceId ?? null,
+      },
+      movements,
+      commandType,
+      now: at,
+    });
+    if (key) {
+      await tx.restaurantInventoryIdempotencyKey.updateMany({
+        where: { key },
+        data: { resultRef: posted.movements.map((row) => row.id).join(',') },
+      });
+    }
+    return posted;
   });
 
   return {
@@ -926,17 +1075,80 @@ export async function getPurchaseReceipt(db: ScopedDb, id: string) {
 
 // ── Internals ────────────────────────────────────────────────────────────────────
 
-async function requirePurchaseOrder(db: ScopedDb, id: string) {
-  const order = await db.restaurantPurchaseOrder.findUnique({
-    where: { id },
-    select: { id: true, status: true },
+function purchasingKey(commandType: string, clientKey: string, payload: unknown[]): string {
+  const claim = createHash('sha256')
+    .update(JSON.stringify([commandType, clientKey]))
+    .digest('hex');
+  const payloadHash = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+  return `purchasing:v2:${claim}:${payloadHash}`;
+}
+
+async function claimPurchasingKey(
+  tx: ScopedDb,
+  key: string,
+  commandType: string,
+  clientKey: string,
+  deviceId?: string | null
+): Promise<string | null> {
+  const prefix = key.slice(0, key.lastIndexOf(':') + 1);
+  // Include the tenant in the transaction lock. The storage uniqueness is on
+  // the full key, so concurrent requests with different payload hashes must
+  // serialize on the prefix before either can claim it.
+  await tx.$executeRaw`
+    SELECT pg_advisory_xact_lock(hashtextextended(
+      current_setting('app.current_organization_id', true) || ':' || ${prefix}, 0
+    ))`;
+  const existing = await tx.restaurantInventoryIdempotencyKey.findFirst({
+    where: { commandType, OR: [{ key: { startsWith: prefix } }, { key: clientKey }] },
+    select: { key: true, resultRef: true },
   });
-  if (!order) throw new PurchasingError('The purchase order does not exist.', 'NOT_FOUND');
+  if (existing) {
+    if (existing.key !== key) {
+      throw new PurchasingError(
+        'This idempotency key is already bound to a different or unverifiable posting.',
+        'IDEMPOTENCY_CONFLICT'
+      );
+    }
+    if (!existing.resultRef) {
+      throw new PurchasingError('The idempotent result reference is missing.', 'INVALID');
+    }
+    return existing.resultRef;
+  }
+  await tx.restaurantInventoryIdempotencyKey.create({
+    data: { key, commandType, deviceId: deviceId ?? null },
+  });
+  return null;
+}
+
+/**
+ * Lock the purchase-order row (`FOR UPDATE`) and read its CURRENT status under
+ * the lock. Must run inside the command's transaction: the lock is held until
+ * that transaction ends, so every PO command serializes on one current status.
+ * RLS still applies, so another organization's PO reads as NOT_FOUND.
+ */
+async function requirePurchaseOrder(tx: ScopedDb, id: string, receiving = false) {
+  const rows = receiving
+    ? await tx.$queryRaw<Array<{ id: string; status: string }>>`
+        SELECT po.id, po.status::text AS status FROM restaurant_purchase_orders po
+        JOIN restaurant_suppliers s ON s.id = po."supplierId"
+        JOIN restaurant_branches b ON b.id = po."branchId"
+        WHERE po.id = ${id} AND s."isActive" AND b.active
+        FOR UPDATE OF po FOR SHARE OF s, b`
+    : await tx.$queryRaw<Array<{ id: string; status: string }>>`
+    SELECT id, status::text AS status FROM restaurant_purchase_orders WHERE id = ${id} FOR UPDATE`;
+  const order = rows[0];
+  if (!order)
+    throw new PurchasingError(
+      receiving
+        ? 'An existing purchase order with an active supplier and branch is required.'
+        : 'The purchase order does not exist.',
+      'NOT_FOUND'
+    );
   return { id: order.id, status: order.status as PurchaseOrderStatus };
 }
 
-async function requirePurchaseOrderStatus(db: ScopedDb, id: string, expected: PurchaseOrderStatus) {
-  const order = await requirePurchaseOrder(db, id);
+async function requirePurchaseOrderStatus(tx: ScopedDb, id: string, expected: PurchaseOrderStatus) {
+  const order = await requirePurchaseOrder(tx, id);
   if (order.status !== expected) {
     throw new PurchasingError(
       `Expected a ${expected} purchase order but it is ${order.status}.`,
@@ -946,36 +1158,53 @@ async function requirePurchaseOrderStatus(db: ScopedDb, id: string, expected: Pu
   return order;
 }
 
+/**
+ * Conditional status transition: writes only while the PO is still in one of
+ * the `from` states the caller validated, and fails closed otherwise — a stale
+ * status read can never overwrite a newer lifecycle state.
+ */
+async function transitionPurchaseOrder(
+  tx: ScopedDb,
+  id: string,
+  from: readonly PurchaseOrderStatus[],
+  data: Prisma.RestaurantPurchaseOrderUncheckedUpdateManyInput & { status: PurchaseOrderStatus }
+): Promise<void> {
+  const { count } = await tx.restaurantPurchaseOrder.updateMany({
+    where: { id, status: { in: [...from] } },
+    data,
+  });
+  if (count !== 1) {
+    throw new PurchasingError(
+      'The purchase order changed state while this command ran. Reload it and try again.',
+      'INVALID_STATE'
+    );
+  }
+}
+
 async function upsertBatch(
   tx: ScopedDb,
   stockItemId: string,
   receiptId: string,
   batch: { code: string; expiryDate?: Date | null }
 ): Promise<string> {
-  const existing = await tx.restaurantStockBatch.findUnique({
+  // INSERT ... ON CONFLICT DO NOTHING waits for a concurrent creation. The
+  // winning receipt owns the original expiry, even when that expiry is null.
+  await tx.restaurantStockBatch.createMany({
+    data: { stockItemId, receiptId, code: batch.code, expiryDate: batch.expiryDate ?? null },
+    skipDuplicates: true,
+  });
+  const lot = await tx.restaurantStockBatch.findUniqueOrThrow({
     where: { stockItemId_code: { stockItemId, code: batch.code } },
-    select: { id: true },
+    select: { id: true, expiryDate: true },
   });
-  if (existing) {
-    if (batch.expiryDate !== undefined) {
-      await tx.restaurantStockBatch.update({
-        where: { id: existing.id },
-        data: { expiryDate: batch.expiryDate ?? null },
-        select: { id: true },
-      });
-    }
-    return existing.id;
+  if (
+    batch.expiryDate !== undefined &&
+    (batch.expiryDate?.toISOString().slice(0, 10) ?? null) !==
+      (lot.expiryDate?.toISOString().slice(0, 10) ?? null)
+  ) {
+    throw new PurchasingError('The supplied expiry differs from the existing batch.', 'INVALID');
   }
-  const created = await tx.restaurantStockBatch.create({
-    data: {
-      stockItemId,
-      receiptId,
-      code: batch.code,
-      expiryDate: batch.expiryDate ?? null,
-    },
-    select: { id: true },
-  });
-  return created.id;
+  return lot.id;
 }
 
 async function recordDiscrepancy(
@@ -1120,7 +1349,7 @@ async function orderedCanonicalByOrderLine(
  * Convert a batch of `{quantity, unitId}` to each stock item's canonical unit
  * (identity, or one directed `RestaurantUnitConversion` factor), keyed by the
  * caller's `key`. Mirrors the conversion the L1 ledger primitive applies at post
- * time; used here only for READ-side derived quantities (received vs ordered).
+ * time; used here for read-side totals of received and ordered quantities.
  */
 async function convertToCanonical(
   db: ScopedDb,
@@ -1172,11 +1401,12 @@ async function convertToCanonical(
 
   for (const item of items) {
     const canonicalUnitId = canonicalUnitByItem.get(item.stockItemId)!;
-    const factor =
-      item.unitId === canonicalUnitId
-        ? new Prisma.Decimal(1)
-        : factors.get(`${item.unitId}->${canonicalUnitId}`)!;
-    result.set(item.key, item.quantity.times(factor));
+    if (item.unitId === canonicalUnitId) {
+      result.set(item.key, item.quantity);
+    } else {
+      const factor = factors.get(`${item.unitId}->${canonicalUnitId}`)!;
+      result.set(item.key, roundStock(new StockDecimal(item.quantity).times(factor)));
+    }
   }
   return result;
 }

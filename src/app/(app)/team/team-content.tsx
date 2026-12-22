@@ -1,5 +1,7 @@
 'use client';
 
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+import { RoleAccessButton } from './role-access-panel';
 import { memo, useState, useMemo } from 'react';
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
@@ -13,30 +15,38 @@ import {
   Loader2,
   Check,
   Copy,
+  CircleAlert,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { PageHeader } from '@/components/ui/page-header';
 import { Skeleton } from '@/components/ui/skeleton';
+import { SectionCard } from '@/components/ui/section-card';
+import { StatusPill } from '@/components/ui/status-pill';
 import { useEntitlements } from '@/components/entitlements-provider';
 import { isModuleGranted, moduleForProcedure } from '@/lib/module-catalog';
 import { inviteCopyForVertical } from '@/lib/team/invite-copy';
 import { trpc } from '@/lib/trpc';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@/server/routers/_app';
+import { enumLabel } from '@/lib/enum-label';
 import { cn } from '@/lib/utils';
+import { MemberAccessButton } from './member-access-panel';
+import { ConvertedBranchAccessNotice } from './converted-branch-access-notice';
 import { formatDistanceToNow } from 'date-fns';
 
 type TeamMember = inferRouterOutputs<AppRouter>['team']['getAll'][number];
+type OrganizationOverview = inferRouterOutputs<AppRouter>['organizationAdmin']['overview'];
 
 const departmentColors: Record<string, string> = {
   LEADERSHIP: 'bg-primary/10 text-primary',
-  ENGINEERING: 'bg-blue-500/10 text-blue-500',
-  PRODUCT: 'bg-violet-500/10 text-violet-500',
-  QUALITY: 'bg-amber-500/10 text-amber-500',
-  MARKETING: 'bg-emerald-500/10 text-emerald-500',
-  DESIGN: 'bg-pink-500/10 text-pink-500',
+  // Keep the department tints with Studio text that meets AA in both themes.
+  ENGINEERING: 'bg-blue-500/10 text-foreground',
+  PRODUCT: 'bg-violet-500/10 text-foreground',
+  QUALITY: 'bg-amber-500/10 text-foreground',
+  MARKETING: 'bg-emerald-500/10 text-foreground',
+  DESIGN: 'bg-pink-500/10 text-foreground',
 };
 
 const statusDot: Record<string, string> = {
@@ -46,19 +56,38 @@ const statusDot: Record<string, string> = {
   INVITED: 'bg-sky-500',
 };
 
+/** Statuses that occupy a licensed seat (mirrors the Organization seat count). */
+const SEAT_STATUSES: ReadonlySet<string> = new Set(['ACTIVE', 'ON_LEAVE', 'INVITED']);
+
+function memberCountLabel(count: number): string {
+  return `${count} team ${count === 1 ? 'member' : 'members'}`;
+}
+
 export function TeamContent() {
   const { data: session } = useSession();
   const entitlements = useEntitlements();
   const canReadDirectory = isModuleGranted('hr', entitlements.enabledModules);
-  const isAdmin =
+  // Require the resolved Administration grant before exposing member management;
+  // isModuleGranted treats baseline modules as granted even when absent.
+  const canManageMembers =
     session?.user?.role === 'ADMIN' &&
-    isModuleGranted(moduleForProcedure('team.inviteMember')!, entitlements.enabledModules);
+    entitlements.enabledModules.includes(moduleForProcedure('team.inviteMember')!);
+  const eyebrow = entitlements.vertical === 'PHARMACY' ? 'Pharmacy' : 'FIRM';
   const [search, setSearch] = useState('');
   const [deptFilter, setDeptFilter] = useState('ALL');
   const [showAddMember, setShowAddMember] = useState(false);
   const { data: team, isLoading } = trpc.team.getAll.useQuery(undefined, {
     enabled: canReadDirectory,
   });
+  const people = trpc.organizationAdmin.overview.useQuery(undefined, {
+    enabled: !canReadDirectory && canManageMembers,
+    retry: false,
+  });
+  // Share the refreshed seat list with the heading; the layout entitlement
+  // snapshot does not change when a successful invitation invalidates queries.
+  const members = canManageMembers
+    ? people.data?.organization.users.filter((user) => SEAT_STATUSES.has(user.status))
+    : undefined;
 
   const departments = useMemo(() => {
     if (!team) return [];
@@ -82,64 +111,82 @@ export function TeamContent() {
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="FIRM"
+        eyebrow={eyebrow}
         heading="Team"
-        description={`${team?.length ?? 0} team members across ${departments.length} departments.`}
+        description={
+          canReadDirectory
+            ? entitlements.vertical === 'PHARMACY'
+              ? `${memberCountLabel(team?.length ?? 0)} in this pharmacy.`
+              : `${memberCountLabel(team?.length ?? 0)} across ${departments.length} departments.`
+            : `${memberCountLabel(members?.length ?? entitlements.activeSeats)} in this workspace.`
+        }
         actions={
-          isAdmin ? (
-            <Button size="lg" onClick={() => setShowAddMember(true)}>
-              <Plus className="h-4 w-4" /> Add Member
-            </Button>
+          canManageMembers ? (
+            <>
+              {entitlements.vertical === 'PHARMACY' ? <RoleAccessButton /> : null}
+              <Button size="lg" onClick={() => setShowAddMember(true)}>
+                <Plus className="h-4 w-4" />
+                {canReadDirectory ? 'Add Member' : 'Invite a colleague'}
+              </Button>
+            </>
           ) : undefined
         }
       />
 
+      {canManageMembers && entitlements.vertical === 'PHARMACY' ? (
+        <ConvertedBranchAccessNotice />
+      ) : null}
+
       {/* Toolbar */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3">
-        <div className="relative flex-1 w-full sm:max-w-xs">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <input
-            type="text"
-            placeholder="Search by name or role..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="flex h-10 w-full rounded-xl border border-border bg-card pl-9 pr-4 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-          />
-        </div>
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <button
-            onClick={() => setDeptFilter('ALL')}
-            className={cn(
-              'rounded-lg px-3 py-1.5 text-xs font-medium transition-colors',
-              deptFilter === 'ALL'
-                ? 'bg-foreground text-background'
-                : 'text-muted-foreground hover:bg-secondary hover:text-foreground'
-            )}
-          >
-            All
-          </button>
-          {departments.map((d) => (
+      {canReadDirectory ? (
+        <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3">
+          <div className="relative flex-1 w-full sm:max-w-xs">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+            <input
+              type="text"
+              placeholder="Search by name or role..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="flex h-10 w-full rounded-xl border border-border bg-card pl-9 pr-4 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+            />
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
             <button
-              key={d}
-              onClick={() => setDeptFilter(d)}
+              onClick={() => setDeptFilter('ALL')}
               className={cn(
                 'rounded-lg px-3 py-1.5 text-xs font-medium transition-colors',
-                deptFilter === d
+                deptFilter === 'ALL'
                   ? 'bg-foreground text-background'
                   : 'text-muted-foreground hover:bg-secondary hover:text-foreground'
               )}
             >
-              {d.charAt(0) + d.slice(1).toLowerCase()}
+              All
             </button>
-          ))}
+            {departments.map((d) => (
+              <button
+                key={d}
+                onClick={() => setDeptFilter(d)}
+                className={cn(
+                  'rounded-lg px-3 py-1.5 text-xs font-medium transition-colors',
+                  deptFilter === d
+                    ? 'bg-foreground text-background'
+                    : 'text-muted-foreground hover:bg-secondary hover:text-foreground'
+                )}
+              >
+                {enumLabel(d)}
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
+      ) : null}
 
       {/* Team grid */}
       {!canReadDirectory ? (
-        <p className="text-sm text-text-muted">
-          Invite workspace members here. The team directory requires the HR module.
-        </p>
+        <StaffProfilesOffNotice
+          canManageMembers={canManageMembers}
+          people={people}
+          members={members ?? []}
+        />
       ) : isLoading ? (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {Array.from({ length: 8 }).map((_, i) => (
@@ -159,9 +206,9 @@ export function TeamContent() {
       ) : filtered.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border py-20">
           <Users className="h-12 w-12 text-muted-foreground/20" />
-          <h3 className="mt-4 font-display text-lg font-semibold text-foreground">
+          <h2 className="mt-4 font-display text-lg font-semibold text-foreground">
             No team members found
-          </h3>
+          </h2>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -171,9 +218,114 @@ export function TeamContent() {
         </div>
       )}
 
-      {showAddMember && <AddMemberModal onClose={() => setShowAddMember(false)} />}
+      {canManageMembers && showAddMember && (
+        <AddMemberModal onClose={() => setShowAddMember(false)} />
+      )}
     </div>
   );
+}
+
+/**
+ * Shown when the workspace's plan does not include staff profiles (the HR
+ * module). Explains it in plain words and points to the next step instead of
+ * an empty directory. Administrators also see who occupies the workspace's
+ * seats, read from the Organization people list they already manage.
+ */
+function StaffProfilesOffNotice({
+  canManageMembers,
+  people,
+  members,
+}: {
+  canManageMembers: boolean;
+  people: { data?: OrganizationOverview; isLoading: boolean; isError: boolean };
+  members: OrganizationOverview['organization']['users'];
+}) {
+  const { vertical } = useEntitlements();
+  const copy = inviteCopyForVertical(vertical);
+  const isPharmacy = vertical === 'PHARMACY';
+  // The role template (e.g. Cashier, Pharmacist) controls counter and
+  // dispensing access, so it is shown beside the base role whenever assigned.
+  const roleNames = new Map(
+    (people.data?.organization.roles ?? []).map((role) => [role.id, role.name])
+  );
+
+  return (
+    <SectionCard title={isPharmacy ? 'Pharmacy staff' : 'Staff profiles are not part of your plan'}>
+      <div className="space-y-3 text-sm text-text-muted">
+        <p>
+          {isPharmacy
+            ? 'Pharmacy staff are invited here and receive an email to set their own password. Choose the pharmacy role that controls their access.'
+            : 'Staff profiles add departments, skills, contact details and time off for each person. Your plan does not include them yet, so this page shows how many people are in the workspace but not their profiles.'}
+        </p>
+        {canManageMembers ? (
+          <p>
+            Use Invite a colleague to send someone a sign-in link. To change a person&apos;s access,
+            open{' '}
+            <Link
+              href="/organization"
+              className="font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              Organization
+            </Link>{' '}
+            and use People and access.
+            {!isPharmacy &&
+              ' To turn on staff profiles, ask your platform operator to add the HR module to your plan.'}
+          </p>
+        ) : (
+          <p>
+            If you need someone added or a profile changed, ask the workspace owner or an
+            administrator.
+          </p>
+        )}
+      </div>
+      {canManageMembers ? (
+        people.isLoading ? (
+          <div className="mt-4 space-y-2" aria-label="Loading members">
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
+          </div>
+        ) : people.isError ? (
+          <p className="mt-4 text-sm text-text-muted" role="alert">
+            The member list could not be loaded. It is still available on the Organization page.
+          </p>
+        ) : members.length ? (
+          <ul
+            className="mt-4 divide-y divide-border/60 border-t border-border/60"
+            aria-label="Workspace members"
+          >
+            {members.map((user) => {
+              const template = user.organizationRoleId
+                ? roleNames.get(user.organizationRoleId)
+                : undefined;
+              return (
+                <li
+                  key={user.id}
+                  className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-foreground">{user.name}</p>
+                    <p className="truncate text-xs text-foreground">
+                      {copy.baseRoleLabels[user.role]}
+                      {template ? ` · ${template}` : null}
+                    </p>
+                    <p className="truncate text-xs text-muted-foreground">{user.title}</p>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
+                    <StatusPill status={user.status} label={statusLabel(user.status)} />
+                    {isPharmacy ? <MemberAccessButton userId={user.id} name={user.name} /> : null}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        ) : null
+      ) : null}
+    </SectionCard>
+  );
+}
+
+function statusLabel(status: string): string {
+  return status === 'ON_LEAVE' ? 'On leave' : status.charAt(0) + status.slice(1).toLowerCase();
 }
 
 const TeamMemberCard = memo(function TeamMemberCard({ member }: { member: TeamMember }) {
@@ -203,9 +355,9 @@ const TeamMemberCard = memo(function TeamMemberCard({ member }: { member: TeamMe
               />
             </div>
             <div className="flex-1 min-w-0">
-              <h3 className="text-sm font-semibold text-foreground truncate group-hover:text-primary transition-colors">
+              <h2 className="text-sm font-semibold text-foreground truncate group-hover:text-primary transition-colors">
                 {member.name}
-              </h3>
+              </h2>
               <p className="text-xs text-muted-foreground mt-0.5 truncate">{member.title}</p>
               <div className="flex items-center gap-2 mt-2">
                 <span
@@ -214,7 +366,7 @@ const TeamMemberCard = memo(function TeamMemberCard({ member }: { member: TeamMe
                     departmentColors[member.department]
                   )}
                 >
-                  {member.department.charAt(0) + member.department.slice(1).toLowerCase()}
+                  {enumLabel(member.department)}
                 </span>
                 {member.role === 'ADMIN' && (
                   <span className="rounded-md bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
@@ -251,14 +403,24 @@ const TeamMemberCard = memo(function TeamMemberCard({ member }: { member: TeamMe
   );
 });
 
-export function AddMemberModal({ onClose }: { onClose: () => void }) {
-  const copy = inviteCopyForVertical(useEntitlements().vertical);
+export function AddMemberModal({
+  onClose,
+  onInvited,
+}: {
+  onClose: () => void;
+  /** Lets a host surface (e.g. Organization) refresh its own member list. */
+  onInvited?: () => void;
+}) {
+  const vertical = useEntitlements().vertical;
+  const copy = inviteCopyForVertical(vertical);
   const utils = trpc.useUtils();
   const inviteMember = trpc.team.inviteMember.useMutation();
   const departmentQuery = trpc.organizationAdmin.departments.useQuery(undefined, { retry: false });
   const roleQuery = trpc.organizationAdmin.roles.useQuery(undefined, { retry: false });
   const departmentOptions = (departmentQuery.data ?? []).filter((item) => item.active);
-  const roleOptions = roleQuery.data ?? [];
+  // SEC-I (DEV-827): never offer a role the invite cannot grant exactly.
+  const hiddenRoleKeys = copy.inviteHiddenRoleTemplateKeys ?? [];
+  const roleOptions = (roleQuery.data ?? []).filter((item) => !hiddenRoleKeys.includes(item.key));
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -270,11 +432,35 @@ export function AddMemberModal({ onClose }: { onClose: () => void }) {
   const [bio, setBio] = useState('');
   const [skillInput, setSkillInput] = useState('');
   const [skills, setSkills] = useState<string[]>([]);
+  // DEV-959B: in a pharmacy, inviting someone into a role with a weighty sub-role needs the
+  // owner's own PIN, checked on the server by the shared verifier.
+  const [pin, setPin] = useState('');
   const [error, setError] = useState('');
-  const [sent, setSent] = useState<{ email: string; inviteUrl: string } | null>(null);
+  const [sent, setSent] = useState<{
+    email: string;
+    inviteUrl: string;
+    emailDelivery: 'SENT' | 'FAILED';
+  } | null>(null);
   const [copied, setCopied] = useState(false);
 
   const selectedDepartment = departmentOptions.find((item) => item.key === department);
+  // DEV-673: a vertical with role-template base roles shows one role picker, and the
+  // chosen template also sets the base role sent to the server.
+  const templateBaseRoles = copy.roleTemplateBaseRoles;
+  const selectedRoleTemplate = roleOptions.find((item) => item.id === organizationRoleId);
+  const submittedRole =
+    templateBaseRoles === undefined
+      ? role
+      : selectedRoleTemplate &&
+          Object.prototype.hasOwnProperty.call(templateBaseRoles, selectedRoleTemplate.key)
+        ? templateBaseRoles[selectedRoleTemplate.key]
+        : 'EMPLOYEE';
+  const selectedRoleDescription =
+    selectedRoleTemplate &&
+    copy.roleTemplateDescriptions &&
+    Object.prototype.hasOwnProperty.call(copy.roleTemplateDescriptions, selectedRoleTemplate.key)
+      ? copy.roleTemplateDescriptions[selectedRoleTemplate.key]
+      : undefined;
   const departmentReady =
     !departmentQuery.isFetching && !departmentQuery.isError && Boolean(selectedDepartment);
 
@@ -293,18 +479,28 @@ export function AddMemberModal({ onClose }: { onClose: () => void }) {
       {
         name: name.trim(),
         email: submittedEmail,
-        role,
+        role: submittedRole,
         organizationRoleId: organizationRoleId || null,
         department,
         title: title.trim(),
         phone: phone || undefined,
         bio: bio || undefined,
         skills,
+        ...(vertical === 'PHARMACY' && pin ? { pin } : {}),
       },
       {
         onSuccess: (data) => {
           utils.team.getAll.invalidate();
-          setSent({ email: submittedEmail, inviteUrl: data.inviteUrl });
+          // Without the HR module the Team page lists members from the
+          // Organization overview, which Organization's People list shares.
+          utils.organizationAdmin.overview.invalidate();
+          onInvited?.();
+          setCopied(false);
+          setSent({
+            email: submittedEmail,
+            inviteUrl: data.inviteUrl,
+            emailDelivery: data.emailDelivery,
+          });
         },
         onError: (err) => setError(err.message),
       }
@@ -313,9 +509,14 @@ export function AddMemberModal({ onClose }: { onClose: () => void }) {
 
   const handleCopy = async () => {
     if (!sent) return;
-    await navigator.clipboard.writeText(sent.inviteUrl);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      await navigator.clipboard.writeText(sent.inviteUrl);
+      setCopied(true);
+      setError('');
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setError('Could not copy the link. Select and copy the invite link below.');
+    }
   };
 
   return (
@@ -341,33 +542,59 @@ export function AddMemberModal({ onClose }: { onClose: () => void }) {
           {sent ? (
             <div className="p-6">
               <div className="flex flex-col items-center py-6 text-center">
-                <div className="flex h-14 w-14 items-center justify-center rounded-full bg-primary/10">
-                  <Check className="h-7 w-7 text-primary" />
+                <div
+                  className={cn(
+                    'flex h-14 w-14 items-center justify-center rounded-full',
+                    sent.emailDelivery === 'SENT'
+                      ? 'bg-success/10 text-success'
+                      : 'bg-destructive/10 text-destructive'
+                  )}
+                >
+                  {sent.emailDelivery === 'SENT' ? (
+                    <Check className="h-7 w-7" />
+                  ) : (
+                    <CircleAlert className="h-7 w-7" />
+                  )}
                 </div>
-                <h3 className="mt-4 font-display text-lg font-semibold text-foreground">
-                  Invitation sent to {sent.email}
-                </h3>
-                <p className="mt-1.5 text-sm text-muted-foreground">
-                  They&apos;ll receive an email to set their password and finish their profile.
-                </p>
+                <div role={sent.emailDelivery === 'FAILED' ? 'alert' : 'status'}>
+                  <h3 className="mt-4 font-display text-lg font-semibold text-foreground">
+                    {sent.emailDelivery === 'SENT'
+                      ? `Invitation sent to ${sent.email}`
+                      : `Invite email failed for ${sent.email}`}
+                  </h3>
+                  <p className="mt-1.5 text-sm text-muted-foreground">
+                    {sent.emailDelivery === 'SENT'
+                      ? 'They’ll receive an email to set their password and finish their profile.'
+                      : 'The invitation was created, but the email could not be sent. Copy the link to share it directly, or retry sending.'}
+                  </p>
+                </div>
+                {error && (
+                  <p role="alert" className="mt-3 text-sm text-destructive">
+                    {error}
+                  </p>
+                )}
                 <div className="mt-6 w-full rounded-xl border border-border bg-card px-4 py-3 text-left">
                   <p className="mb-1.5 text-xs font-medium text-muted-foreground">Invite link</p>
                   <p className="break-all text-sm text-foreground">{sent.inviteUrl}</p>
                 </div>
-                <div className="mt-4 flex w-full items-center gap-2">
-                  <button
-                    onClick={handleCopy}
-                    className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-border bg-card px-4 py-2.5 text-sm font-medium text-foreground transition-colors hover:bg-secondary"
-                  >
+                <div className="mt-4 flex w-full flex-wrap items-center gap-2">
+                  <Button variant="outline" size="touch" onClick={handleCopy}>
                     {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
                     {copied ? 'Copied!' : 'Copy invite link'}
-                  </button>
-                  <button
-                    onClick={onClose}
-                    className="flex-1 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-white transition-all hover:bg-[#0C2E2C] active:scale-[0.98]"
-                  >
+                  </Button>
+                  {sent.emailDelivery === 'FAILED' && (
+                    <Button
+                      variant="outline"
+                      size="touch"
+                      onClick={handleSubmit}
+                      disabled={inviteMember.isPending || !departmentReady}
+                    >
+                      {inviteMember.isPending ? 'Sending…' : 'Resend invite'}
+                    </Button>
+                  )}
+                  <Button size="touch" onClick={onClose}>
                     Done
-                  </button>
+                  </Button>
                 </div>
               </div>
             </div>
@@ -440,7 +667,7 @@ export function AddMemberModal({ onClose }: { onClose: () => void }) {
                     >
                       Department
                     </label>
-                    <select
+                    <StudioSelect
                       id="invite-department"
                       value={selectedDepartment ? department : ''}
                       disabled={
@@ -460,7 +687,7 @@ export function AddMemberModal({ onClose }: { onClose: () => void }) {
                           {item.name}
                         </option>
                       ))}
-                    </select>
+                    </StudioSelect>
                     <div
                       id="invite-department-status"
                       className="mt-2 text-sm text-text-muted"
@@ -487,25 +714,29 @@ export function AddMemberModal({ onClose }: { onClose: () => void }) {
                       ) : null}
                     </div>
                   </div>
-                  <div>
-                    <label className="block text-sm font-medium text-foreground mb-1.5">Role</label>
-                    <div className="flex rounded-xl border border-border overflow-hidden">
-                      {(['EMPLOYEE', 'HR', 'ADMIN'] as const).map((r) => (
-                        <button
-                          key={r}
-                          onClick={() => setRole(r)}
-                          className={cn(
-                            'flex-1 py-2.5 text-xs font-medium transition-colors',
-                            role === r
-                              ? 'bg-foreground text-background'
-                              : 'bg-card text-muted-foreground hover:text-foreground'
-                          )}
-                        >
-                          {copy.baseRoleLabels[r]}
-                        </button>
-                      ))}
+                  {templateBaseRoles === undefined && (
+                    <div>
+                      <label className="block text-sm font-medium text-foreground mb-1.5">
+                        Role
+                      </label>
+                      <div className="flex rounded-xl border border-border overflow-hidden">
+                        {(['EMPLOYEE', 'HR', 'ADMIN'] as const).map((r) => (
+                          <button
+                            key={r}
+                            onClick={() => setRole(r)}
+                            className={cn(
+                              'flex-1 py-2.5 text-xs font-medium transition-colors',
+                              role === r
+                                ? 'bg-foreground text-background'
+                                : 'bg-card text-muted-foreground hover:text-foreground'
+                            )}
+                          >
+                            {copy.baseRoleLabels[r]}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </div>
 
                 <div>
@@ -513,10 +744,11 @@ export function AddMemberModal({ onClose }: { onClose: () => void }) {
                     htmlFor="invite-role-template"
                     className="block text-sm font-medium text-foreground mb-1.5"
                   >
-                    {copy.staffRoleLabel}
+                    {templateBaseRoles === undefined ? copy.staffRoleLabel : 'Role'}
                   </label>
-                  <select
+                  <StudioSelect
                     id="invite-role-template"
+                    aria-describedby="invite-role-template-help"
                     value={organizationRoleId}
                     disabled={roleQuery.isFetching || roleQuery.isError || inviteMember.isPending}
                     onChange={(event) => setOrganizationRoleId(event.target.value)}
@@ -528,15 +760,43 @@ export function AddMemberModal({ onClose }: { onClose: () => void }) {
                         {item.name}
                       </option>
                     ))}
-                  </select>
-                  <p className="mt-2 text-sm text-text-muted">
+                  </StudioSelect>
+                  <p id="invite-role-template-help" className="mt-2 text-sm text-text-muted">
                     {roleQuery.isFetching
                       ? 'Loading staff roles…'
                       : roleQuery.isError
                         ? 'Staff roles could not be loaded.'
-                        : copy.staffRoleHelp}
+                        : (selectedRoleDescription ?? copy.staffRoleHelp)}
+                    {templateBaseRoles !== undefined &&
+                      ` Access level: ${copy.baseRoleLabels[submittedRole]}.`}
                   </p>
                 </div>
+
+                {vertical === 'PHARMACY' ? (
+                  <div>
+                    <label
+                      htmlFor="invite-access-pin"
+                      className="block text-sm font-medium text-foreground mb-1.5"
+                    >
+                      Your PIN
+                    </label>
+                    <input
+                      id="invite-access-pin"
+                      type="password"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      maxLength={8}
+                      value={pin}
+                      onChange={(event) => setPin(event.target.value)}
+                      aria-describedby="invite-access-pin-help"
+                      className="w-40 rounded-xl border border-border bg-card px-3 py-2.5 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                    />
+                    <p id="invite-access-pin-help" className="mt-2 text-sm text-text-muted">
+                      Needed when the role gives a sub-role that carries extra weight. Only the
+                      owner can give one.
+                    </p>
+                  </div>
+                ) : null}
 
                 <div>
                   <label className="block text-sm font-medium text-foreground mb-1.5">Bio</label>
@@ -606,7 +866,7 @@ export function AddMemberModal({ onClose }: { onClose: () => void }) {
                     !departmentReady ||
                     inviteMember.isPending
                   }
-                  className="flex items-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-sm font-semibold text-white transition-all hover:bg-[#0C2E2C] active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none"
+                  className="flex items-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground transition-all hover:bg-primary-hover active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none"
                 >
                   {inviteMember.isPending ? (
                     <>

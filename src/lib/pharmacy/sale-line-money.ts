@@ -1,3 +1,5 @@
+import { billAllocationDiscount } from './bill-discount';
+
 /** Integer money shared by checkout, refund authorization and journal adapters. */
 export function apportionDiscount(totalMinor: number, weights: readonly number[]): number[] {
   const total = weights.reduce((sum, weight) => sum + weight, 0);
@@ -14,6 +16,10 @@ export function apportionDiscount(totalMinor: number, weights: readonly number[]
 type Money = { grossMinor?: number | null; discountMinor?: number | null };
 type ReturnMoney = Money & { canonicalUnits: number };
 type SoldMoney = {
+  lineAllocationDiscounts?: unknown;
+  tierAllocationDiscounts?: unknown;
+  /** DEV-956: each allocation's share of the line's whole-bill discount. */
+  billAllocationDiscounts?: unknown;
   grossMinor?: number;
   quantity: number;
   unitPriceMinor: number;
@@ -34,7 +40,11 @@ export function saleAllocationMoney<T extends Money & { id: string; canonicalUni
   return line.allocations.map((row, i) => ({
     ...row,
     grossMinor: row.grossMinor ?? historicalGross[i]!,
-    discountMinor: row.discountMinor ?? historicalDiscount[i]!,
+    discountMinor:
+      (row.discountMinor ?? historicalDiscount[i]!) +
+      billAllocationDiscount(line.lineAllocationDiscounts, row.id) +
+      tierAllocationDiscount(line.tierAllocationDiscounts, row.id) +
+      billAllocationDiscount(line.billAllocationDiscounts, row.id),
   }));
 }
 
@@ -89,4 +99,11 @@ export function priceReturn(
     : Math.min(remainingDiscount, charged ? charged.discountMinor : delta(line.discountMinor));
   if (netMinor < 0 || discountMinor < 0) throw new Error('Invalid return money');
   return { grossMinor: netMinor + discountMinor, discountMinor };
+}
+
+/** Checkout's separate tier snapshot leaves the original stock allocation evidence immutable. */
+function tierAllocationDiscount(snapshot: unknown, allocationId: string): number {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return 0;
+  const value = (snapshot as Record<string, unknown>)[allocationId];
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
 }

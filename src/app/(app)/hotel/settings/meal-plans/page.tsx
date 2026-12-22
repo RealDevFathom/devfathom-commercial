@@ -1,3 +1,4 @@
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import type { Metadata } from 'next';
 import { TRPCError } from '@trpc/server';
 
@@ -74,7 +75,7 @@ export default async function HotelMealPlansSettingsPage({
         ? 'Choose another property'
         : 'Could not load the meal plans';
     return (
-      <main className="min-w-0 space-y-6">
+      <div className="min-w-0 space-y-6">
         <PageHeader eyebrow="Hospitality" heading="Meal plans" description={DESCRIPTION} />
         <SectionCard title={title} titleLevel={2}>
           <p className="text-sm text-text-muted">
@@ -105,13 +106,13 @@ export default async function HotelMealPlansSettingsPage({
             </a>
           ) : null}
         </SectionCard>
-      </main>
+      </div>
     );
   }
 
   if (view.kind === 'choices') {
     return (
-      <main className="min-w-0 space-y-6">
+      <div className="min-w-0 space-y-6">
         <PageHeader
           eyebrow="Hospitality"
           heading="Meal plans"
@@ -128,7 +129,7 @@ export default async function HotelMealPlansSettingsPage({
                 <label htmlFor="meal-plans-property" className="block text-sm font-semibold">
                   Property
                 </label>
-                <select
+                <StudioSelect
                   id="meal-plans-property"
                   name="branchId"
                   defaultValue=""
@@ -143,7 +144,7 @@ export default async function HotelMealPlansSettingsPage({
                       {property.name}
                     </option>
                   ))}
-                </select>
+                </StudioSelect>
               </div>
               <button type="submit" className={buttonVariants({ className: 'min-h-11' })}>
                 Open meal plans
@@ -156,12 +157,12 @@ export default async function HotelMealPlansSettingsPage({
             </p>
           )}
         </SectionCard>
-      </main>
+      </div>
     );
   }
 
   return (
-    <main className="min-w-0 space-y-6">
+    <div className="min-w-0 space-y-6">
       <PageHeader eyebrow="Hospitality" heading="Meal plans" description={DESCRIPTION} />
       <SectionCard title={view.propertyName} titleLevel={2}>
         <a
@@ -172,6 +173,6 @@ export default async function HotelMealPlansSettingsPage({
         </a>
       </SectionCard>
       <HotelMealPlansPanel initial={view.initial} selection={view.selection} />
-    </main>
+    </div>
   );
 }

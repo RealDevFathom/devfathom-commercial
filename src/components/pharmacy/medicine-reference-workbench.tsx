@@ -1,10 +1,15 @@
 'use client';
 
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
 import { browserUuid } from '@/lib/browser-uuid';
 
-import { useState } from 'react';
+import { memo, useRef, useState } from 'react';
 import { Download, FileSpreadsheet, Loader2, Upload } from 'lucide-react';
 import { toast } from 'sonner';
+import { PinAwareMessage } from '@/components/pharmacy/pin-aware-message';
+import { useOwnerSelfApprovalCopy } from '@/components/pharmacy/own-approval-copy';
+import { askReviewers } from '@/components/pharmacy/catalogue-approval-queue';
 
 import { MedicinePackSetup } from './medicine-pack-setup';
 
@@ -13,6 +18,10 @@ import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
 import {
   chunkReferenceRows,
+  DRAP_REGISTRY_CONNECTOR_ID,
+  DRAP_REGISTRY_LABEL,
+  DrapRegistryFileConnector,
+  drapRegistryMapping,
   formulaSafeCell,
   ManualFileConnector,
   MEDICINE_REFERENCE_FIELDS,
@@ -23,6 +32,7 @@ import {
   type NormalizedMedicineReferenceRow,
   type ReferenceUploadChunk,
 } from '@/lib/pharmacy/reference-connectors';
+import { notRecordedFields, STRENGTH_NOT_RECORDED } from '@/lib/pharmacy/medicine';
 import { trpc } from '@/lib/trpc';
 
 type ConnectorHealth = {
@@ -33,9 +43,16 @@ type ConnectorHealth = {
   detail: string;
 };
 
-type ParsedFile = { name: string; headers: string[]; rows: Array<Record<string, unknown>> };
+type ReferenceSource = 'manual-file' | typeof DRAP_REGISTRY_CONNECTOR_ID;
+
+type ParsedFile = {
+  name: string;
+  headers: string[];
+  rows: Array<Record<string, unknown>>;
+};
 
 type ChunkedUpload = {
+  source: ReferenceSource;
   fileName: string;
   chunks: ReferenceUploadChunk[];
   nextIndex: number;
@@ -48,7 +65,10 @@ const PREVIEW_DISPLAY_ROWS = 500;
 // re-sent to continue from the stored cursor. Bounded so a stuck run cannot loop forever.
 const MAX_CALLS_PER_PART = 20;
 
-function parseCsv(text: string): { headers: string[]; rows: Array<Record<string, unknown>> } {
+function parseCsv(text: string): {
+  headers: string[];
+  rows: Array<Record<string, unknown>>;
+} {
   const matrix: string[][] = [];
   let row: string[] = [];
   let cell = '';
@@ -191,6 +211,13 @@ function assertionEnvelope(assertedValue: unknown) {
   };
 }
 
+function referenceProposalSourceLabel(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object' || !('source' in payload)) return null;
+  const source = payload.source;
+  if (!source || typeof source !== 'object' || !('label' in source)) return null;
+  return typeof source.label === 'string' ? source.label : null;
+}
+
 function referenceProposalValues(payload: unknown): Record<string, string> {
   if (!payload || typeof payload !== 'object' || !('values' in payload)) return {};
   const values = payload.values;
@@ -202,41 +229,153 @@ function referenceProposalValues(payload: unknown): Record<string, string> {
   );
 }
 
+/** Tracks in-flight commands by row so one row's request never disables or relabels another. */
+function usePendingKeys() {
+  const inFlight = useRef(new Set<string>());
+  const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
+  async function run(key: string, task: () => Promise<unknown>) {
+    if (inFlight.current.has(key)) return;
+    inFlight.current.add(key);
+    setPending(new Set(inFlight.current));
+    try {
+      await task();
+    } catch {
+      // The mutation's onError handler already announces the failure.
+    } finally {
+      inFlight.current.delete(key);
+      setPending(new Set(inFlight.current));
+    }
+  }
+  return { has: (key: string) => pending.has(key), run };
+}
+
+type CatalogueMatchMedicine = {
+  productName: string;
+  strength: string | null;
+  dosageForm: string | null;
+  drapRegistrationNumber: string | null;
+  rx: boolean;
+  controlled: boolean;
+};
+
+/** DEV-683: the catalogue medicine a confirmation would update, shown next to the proposal. */
+function CatalogueMatch({ medicine }: { medicine: CatalogueMatchMedicine }) {
+  const rows: Array<[string, string]> = [
+    ['Name', medicine.productName],
+    ['Strength', medicine.strength ?? 'Not recorded'],
+    ['Dosage form', medicine.dosageForm ?? 'Not recorded'],
+    ['Registration', medicine.drapRegistrationNumber ?? 'Not recorded'],
+    ['Prescription only', medicine.rx ? 'Yes' : 'No'],
+    ['Controlled', medicine.controlled ? 'Yes' : 'No'],
+  ];
+  return (
+    <section
+      aria-label="Catalog medicine this updates"
+      className="min-w-0 space-y-2 rounded-sm border border-border-subtle p-3"
+    >
+      <h4 className="text-sm font-semibold text-text-strong">Catalog medicine this updates</h4>
+      <dl className="grid min-w-0 gap-2 sm:grid-cols-3">
+        {rows.map(([label, value]) => (
+          <div key={label} className="min-w-0">
+            <dt className="font-mono text-xs uppercase text-text-muted">{label}</dt>
+            <dd className="mt-1 break-words text-sm text-text-body">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="text-xs text-text-muted">
+        Confirming keeps this name. A different name, strength or form is refused: reject the row or
+        correct the medicine first. A stated flag can raise this medicine to prescription-only or
+        controlled, never lower it.
+      </p>
+    </section>
+  );
+}
+
+const CATALOGUE_REVIEW_DENIED =
+  'Confirming connector proposals needs the “Approve medicine catalog changes” permission granted to your role by name. Wildcard grants such as * or pharmacy:* do not include it.';
+
 export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth[] }) {
+  const [source, setSource] = useState<ReferenceSource>('manual-file');
   const [parsed, setParsed] = useState<ParsedFile | null>(null);
   const [mapping, setMapping] = useState<ManualMappingTemplate>({});
   const [batchId, setBatchId] = useState('');
   const [preview, setPreview] = useState<NormalizedMedicineReferenceRow[]>([]);
   const [upload, setUpload] = useState<ChunkedUpload | null>(null);
   const [uploadingPart, setUploadingPart] = useState<number | null>(null);
+  const confirming = usePendingKeys();
+  const reviewing = usePendingKeys();
+  const publishing = usePendingKeys();
+  const utils = trpc.useUtils();
+  const [soloReviewPin, setSoloReviewPin] = useState('');
+  // DEV-961: the owner's own approval follows the "Authenticator for approvals" setting.
+  const ownApproval = useOwnerSelfApprovalCopy();
+  // DEV-1004: the same treatment as the catalogue queue (DEV-976). The PIN box shows only when
+  // the server's rule lets this member approve with their own PIN; otherwise the screen names
+  // who else can approve. Both come from the rules the review decision applies.
+  const queueAccess = trpc.pharmacyMedicine.catalogueQueueAccess.useQuery(undefined, {
+    retry: false,
+  });
+  const canDecide = queueAccess.data?.canDecide === true;
+  const ownerPinApproval = queueAccess.data?.ownerPinApproval === true;
+  const selfApproval = trpc.pharmacyMedicine.catalogueSelfApproval.useQuery(undefined, {
+    enabled: canDecide,
+    retry: false,
+  });
+  const showSoloPin = canDecide && (ownerPinApproval || selfApproval.data?.canSelfApprove === true);
   const candidates = trpc.pharmacyMedicine.referenceCandidates.useQuery(undefined, {
     retry: false,
   });
+  // Connector proposals require a review grant even when a solo owner can approve catalog edits.
+  const canReviewProposals =
+    !queueAccess.error && canDecide && queueAccess.data?.ownerPinApproval === false;
   const proposals = trpc.pharmacyMedicine.referenceConnectorProposals.useQuery(undefined, {
+    enabled: canReviewProposals,
     retry: false,
   });
+  // Disabling the query can leave the previous reviewer's rows in the cache.
+  const visibleProposals =
+    canReviewProposals && !proposals.error && !proposals.isPending ? proposals.data : undefined;
   const decideProposal = trpc.pharmacyMedicine.decideReferenceConnectorProposal.useMutation({
     onSuccess: async () => {
+      setSoloReviewPin('');
       toast.success('Reference proposal confirmed. Review its assertions before publication.');
-      await Promise.all([proposals.refetch(), candidates.refetch()]);
+      await refreshQueues();
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => {
+      setSoloReviewPin('');
+      toast.error(<PinAwareMessage message={error.message} />);
+    },
   });
   const importBatch = trpc.pharmacyMedicine.runReferenceConnectorNow.useMutation();
   const review = trpc.pharmacyMedicine.recordReviewDecision.useMutation({
     onSuccess: async () => {
+      setSoloReviewPin('');
       toast.success('Review decision recorded.');
-      await candidates.refetch();
+      await utils.pharmacyMedicine.referenceCandidates.invalidate();
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => {
+      setSoloReviewPin('');
+      toast.error(<PinAwareMessage message={error.message} />);
+    },
   });
   const publish = trpc.pharmacyMedicine.publishAssertions.useMutation({
     onSuccess: async () => {
-      toast.success('Assertions published in a reversible batch.');
-      await candidates.refetch();
+      toast.success(
+        'Published in a reversible batch with its default pack. Attach the pack barcode under Packs for receiving.'
+      );
+      await utils.pharmacyMedicine.referenceCandidates.invalidate();
     },
     onError: (error) => toast.error(error.message),
   });
+
+  // Invalidate rather than refetch so every cached view of both queues (including one that
+  // previously failed or has not loaded yet) reloads after an import or a decision.
+  async function refreshQueues() {
+    await Promise.all([
+      utils.pharmacyMedicine.referenceConnectorProposals.invalidate(),
+      utils.pharmacyMedicine.referenceCandidates.invalidate(),
+    ]);
+  }
 
   async function chooseFile(file: File | undefined) {
     if (!file) return;
@@ -244,7 +383,11 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
       const next = await parseFile(file);
       if (!next.headers.length || !next.rows.length) throw new Error('The file has no data rows.');
       setParsed(next);
-      setMapping(guessedMapping(next.headers));
+      setMapping(
+        source === DRAP_REGISTRY_CONNECTOR_ID
+          ? drapRegistryMapping(next.headers)
+          : guessedMapping(next.headers)
+      );
       setBatchId(browserUuid());
       setPreview([]);
       setUpload(null);
@@ -257,7 +400,10 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
 
   async function normalizePreview() {
     if (!parsed) return;
-    const connector = new ManualFileConnector();
+    const connector =
+      source === DRAP_REGISTRY_CONNECTOR_ID
+        ? new DrapRegistryFileConnector()
+        : new ManualFileConnector();
     const result = await connector.fetch({
       batchId,
       fileName: parsed.name,
@@ -278,7 +424,7 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
         let result: Awaited<ReturnType<typeof importBatch.mutateAsync>> | undefined;
         for (let call = 0; call < MAX_CALLS_PER_PART; call += 1) {
           result = await importBatch.mutateAsync({
-            connectorId: 'manual-file',
+            connectorId: state.source,
             batchId: chunk.batchId,
             fileName: state.fileName,
             rows: chunk.rows,
@@ -311,7 +457,7 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
       toast.error(message);
     } finally {
       setUploadingPart(null);
-      await Promise.all([proposals.refetch(), candidates.refetch()]);
+      await refreshQueues();
     }
   }
 
@@ -334,7 +480,13 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
         return;
       }
     }
-    const state: ChunkedUpload = { fileName: parsed.name, chunks, nextIndex: 0, failure: null };
+    const state: ChunkedUpload = {
+      source,
+      fileName: parsed.name,
+      chunks,
+      nextIndex: 0,
+      failure: null,
+    };
     setUpload(state);
     void sendChunks(state);
   }
@@ -344,6 +496,33 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
 
   return (
     <div className="space-y-6">
+      {showSoloPin ? (
+        <div className="max-w-sm space-y-2 text-sm text-text-body">
+          <label className="block space-y-2">
+            <span>{ownApproval.referenceLabel}</span>
+            <input
+              className="min-h-11 w-full rounded-sm border border-border bg-surface-card px-3 focus-visible:outline-ring"
+              type="password"
+              inputMode="numeric"
+              autoComplete="off"
+              maxLength={64}
+              aria-describedby="reference-solo-pin-help"
+              value={soloReviewPin}
+              onChange={(event) => setSoloReviewPin(event.target.value)}
+            />
+          </label>
+          <p id="reference-solo-pin-help" className="text-text-muted">
+            {ownerPinApproval
+              ? ownApproval.ownerFallbackReason
+              : ownApproval.referenceOwnRowsReason}
+          </p>
+        </div>
+      ) : canDecide && selfApproval.data ? (
+        <p role="note" className="max-w-2xl text-sm text-text-body">
+          Rows you imported or edited yourself need another reviewer.{' '}
+          {askReviewers(selfApproval.data.reviewers)}
+        </p>
+      ) : null}
       <section aria-label="Connector health" className="grid gap-3 md:grid-cols-3">
         {health.map((connector) => (
           <SectionCard key={connector.id} title={connector.label} titleLevel={2}>
@@ -361,8 +540,52 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
         title="Upload reference rows"
         titleLevel={2}
       >
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_auto]">
-          <label className="block text-sm font-medium text-text-body">
+        <fieldset className="mb-4 min-w-0">
+          <legend className="text-sm font-medium text-text-body">Reference source</legend>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {(
+              [
+                ['manual-file', 'Manual CSV / Excel'],
+                [DRAP_REGISTRY_CONNECTOR_ID, `Official ${DRAP_REGISTRY_LABEL}`],
+              ] as const
+            ).map(([value, label]) => (
+              <label
+                key={value}
+                className="flex min-h-11 cursor-pointer items-center gap-2 rounded-sm border border-border-default bg-surface-raised px-3 text-sm focus-within:ring-2 focus-within:ring-ring"
+              >
+                <input
+                  type="radio"
+                  name="reference-source"
+                  value={value}
+                  checked={source === value}
+                  disabled={uploadingPart !== null}
+                  onChange={() => {
+                    setSource(value);
+                    if (parsed)
+                      setMapping(
+                        value === DRAP_REGISTRY_CONNECTOR_ID
+                          ? drapRegistryMapping(parsed.headers)
+                          : guessedMapping(parsed.headers)
+                      );
+                    setPreview([]);
+                    setUpload(null);
+                  }}
+                />
+                {label}
+              </label>
+            ))}
+          </div>
+          {source === DRAP_REGISTRY_CONNECTOR_ID ? (
+            <p className="mt-2 text-xs text-text-muted">
+              Upload the DRAP registered-products export. Columns are matched automatically and rows
+              pre-fill names, strength, form and Rx or controlled flags as official regulator data.
+              Rows matching a registration number already in the catalog become update proposals.
+              Nothing is saved until a pharmacist confirms it, and prices are never changed.
+            </p>
+          ) : null}
+        </fieldset>
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(0,1fr)_auto]">
+          <label className="block min-w-0 text-sm font-medium text-text-body">
             CSV or Excel workbook
             <span className="mt-1 flex min-h-11 items-center gap-3 rounded-sm border border-border-default bg-surface-raised px-3 focus-within:ring-2 focus-within:ring-ring">
               <FileSpreadsheet className="size-4 text-text-muted" aria-hidden="true" />
@@ -401,8 +624,10 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
             <div>
               <h3 className="text-sm font-semibold text-text-strong">Column mapping</h3>
               <p className="mt-1 text-xs text-text-muted">
-                Strength, dosage form, and pack have no defaults. Missing values stay blocked in
-                review.
+                Strength, dosage form, and pack have no defaults. Dosage form and pack must be
+                present. A manual import without strength or registration number can still be
+                published and sold; those values are recorded as not recorded. Pack must state a
+                unit count, such as 10 tablets or 3 x 10; publishing creates that pack size.
               </p>
               <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
                 {[
@@ -412,7 +637,7 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
                 ].map((field) => (
                   <label key={field} className="text-xs font-medium text-text-body">
                     {field}
-                    <select
+                    <StudioSelect
                       className="mt-1 min-h-11 w-full rounded-sm border border-border-default bg-surface-raised px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       value={mapping[field] ?? ''}
                       onChange={(event) => {
@@ -429,7 +654,7 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
                           {header}
                         </option>
                       ))}
-                    </select>
+                    </StudioSelect>
                   </label>
                 ))}
               </div>
@@ -490,45 +715,7 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
           </p>
         )}
 
-        {preview.length ? (
-          <div className="mt-5 overflow-x-auto rounded-md border border-border-subtle">
-            <table className="w-full min-w-[780px] text-left text-sm">
-              <thead className="bg-surface-sunken font-mono text-[10px] uppercase tracking-wide text-text-muted">
-                <tr>
-                  <th className="px-3 py-3">Source row</th>
-                  <th className="px-3 py-3">Product</th>
-                  <th className="px-3 py-3">Strength</th>
-                  <th className="px-3 py-3">Form</th>
-                  <th className="px-3 py-3">Pack</th>
-                  <th className="px-3 py-3">State</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border-subtle">
-                {preview.slice(0, PREVIEW_DISPLAY_ROWS).map((row) => (
-                  <tr key={row.rowSourceKey} className="hover:bg-surface-sunken/60">
-                    <td className="px-3 py-3 font-mono text-xs">{row.rowSourceKey}</td>
-                    <td className="px-3 py-3">{row.values.productName ?? 'Missing'}</td>
-                    <td className="px-3 py-3">{row.values.strength ?? 'Missing'}</td>
-                    <td className="px-3 py-3">{row.values.dosageForm ?? 'Missing'}</td>
-                    <td className="px-3 py-3">{row.values.pack ?? 'Missing'}</td>
-                    <td className="px-3 py-3">
-                      <StatusPill
-                        status={row.blockingIssues.length ? 'Blocked' : 'Ready'}
-                        tone={row.blockingIssues.length ? 'danger' : 'success'}
-                      />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {preview.length > PREVIEW_DISPLAY_ROWS ? (
-              <p className="border-t border-border-subtle px-3 py-3 text-xs text-text-muted">
-                Showing the first {PREVIEW_DISPLAY_ROWS} of {preview.length} rows. All rows are
-                uploaded in parts of {REFERENCE_BATCH_MAX_ROWS}.
-              </p>
-            ) : null}
-          </div>
-        ) : null}
+        <ReferencePreview preview={preview} />
       </SectionCard>
 
       <SectionCard
@@ -537,43 +724,76 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
         role="region"
         aria-label="Connector proposals"
       >
-        <p className="mb-4 text-sm text-text-muted">
-          Confirm the imported reference values to create a reviewable draft. Confirmation does not
-          make a medicine saleable.
-        </p>
-        {proposals.isPending ? (
+        {queueAccess.error ? (
+          <div role="alert" className="space-y-3 text-sm text-destructive">
+            <p>Could not check your permission to review connector proposals.</p>
+            <Button variant="outline" size="touch" onClick={() => void queueAccess.refetch()}>
+              Retry access check
+            </Button>
+          </div>
+        ) : !queueAccess.data ? (
+          <p role="status" className="text-sm text-text-muted">
+            Checking access to connector proposals…
+          </p>
+        ) : !canReviewProposals ? (
+          <p role="note" className="text-sm text-text-muted">
+            {CATALOGUE_REVIEW_DENIED}
+          </p>
+        ) : (
+          <p className="mb-4 text-sm text-text-muted">
+            Confirm the imported reference values to create a reviewable draft. Confirmation does
+            not make a medicine saleable.
+          </p>
+        )}
+        {canReviewProposals && proposals.isPending ? (
           <p role="status" className="text-sm text-text-muted">
             Loading reference proposals…
           </p>
         ) : null}
-        {proposals.error ? (
+        {canReviewProposals && proposals.error ? (
           <div role="alert" className="space-y-3 text-sm text-destructive">
-            <p>{proposals.error.message}</p>
+            <p>
+              {proposals.error.data?.code === 'FORBIDDEN'
+                ? CATALOGUE_REVIEW_DENIED
+                : proposals.error.message}
+            </p>
             <Button variant="outline" onClick={() => void proposals.refetch()}>
               Retry proposals
             </Button>
           </div>
         ) : null}
-        {!proposals.error && proposals.data?.length === 0 ? (
+        {visibleProposals?.length === 0 ? (
           <p className="text-sm text-text-muted">No reference proposals await confirmation.</p>
         ) : null}
-        {decideProposal.error ? (
+        {visibleProposals && decideProposal.error ? (
           <p role="alert" className="mb-3 text-sm text-destructive">
             {decideProposal.error.message}
           </p>
         ) : null}
         <div className="space-y-4">
-          {proposals.data?.map((proposal) => {
+          {visibleProposals?.map((proposal) => {
             const values = referenceProposalValues(proposal.payload);
             const name =
               values.productName ?? proposal.targetMedicine?.productName ?? 'Reference update';
+            const isConfirming = confirming.has(proposal.id);
+            const sourceLabel = referenceProposalSourceLabel(proposal.payload);
             return (
               <article
                 key={proposal.id}
                 className="min-w-0 space-y-4 rounded-md border border-border-subtle p-4"
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <h3 className="font-semibold text-text-strong">{name}</h3>
+                  <div className="min-w-0">
+                    <h3 className="font-semibold text-text-strong">{name}</h3>
+                    {sourceLabel ? (
+                      <p className="mt-1 text-xs text-text-muted">
+                        Source: {sourceLabel}
+                        {proposal.targetMedicine || proposal.catalogueMatch
+                          ? ' · updates an existing medicine'
+                          : ''}
+                      </p>
+                    ) : null}
+                  </div>
                   <StatusPill status="Pending confirmation" tone="warning" />
                 </div>
                 <dl className="grid min-w-0 gap-3 sm:grid-cols-2">
@@ -586,14 +806,23 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
                     </div>
                   ))}
                 </dl>
+                {proposal.catalogueMatch ? (
+                  <CatalogueMatch medicine={proposal.catalogueMatch} />
+                ) : null}
                 <Button
                   className="min-h-11"
-                  disabled={decideProposal.isPending}
+                  disabled={isConfirming}
                   onClick={() =>
-                    decideProposal.mutate({ proposalId: proposal.id, decision: 'CONFIRM' })
+                    void confirming.run(proposal.id, () =>
+                      decideProposal.mutateAsync({
+                        proposalId: proposal.id,
+                        decision: 'CONFIRM',
+                        soloPin: soloReviewPin || undefined,
+                      })
+                    )
                   }
                 >
-                  {decideProposal.isPending ? 'Confirming…' : 'Confirm reference proposal'}
+                  {isConfirming ? 'Confirming…' : 'Confirm reference proposal'}
                 </Button>
               </article>
             );
@@ -631,33 +860,59 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
             const publishAssertionIds = candidate.provenance
               .filter((item) => item.status === 'ACCEPTED' || item.status === 'CORRECTED')
               .map((item) => item.id);
+            const referenceState = candidate.saleable
+              ? {
+                  detail: 'Reviewed and saleable',
+                  label: 'Saleable',
+                  tone: 'success' as const,
+                }
+              : reviewAssertionIds.length
+                ? {
+                    detail: 'Non-saleable until reviewed and completed',
+                    label: 'In review',
+                    tone: 'warning' as const,
+                  }
+                : {
+                    detail: 'Reviewed and awaiting publication',
+                    label: 'Reviewed',
+                    tone: 'info' as const,
+                  };
+            const isReviewing = reviewing.has(candidate.id);
+            const isPublishing = publishing.has(candidate.id);
+            const reviewNoteId = `reference-review-note-${candidate.id}`;
+            const publishNoteId = `reference-publish-note-${candidate.id}`;
             return (
               <article key={candidate.id} className="rounded-md border border-border-subtle p-4">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                   <div>
                     <h3 className="font-semibold text-text-strong">{candidate.productName}</h3>
                     <p className="mt-1 text-xs text-text-muted">
-                      Non-saleable until reviewed and completed · {candidate.id}
+                      {referenceState.detail} · {candidate.id}
                     </p>
                   </div>
-                  <StatusPill status="In review" tone="warning" />
+                  <StatusPill status={referenceState.label} tone={referenceState.tone} />
                 </div>
+                {notRecordedFields(candidate).length ? (
+                  <p className="mt-3 text-sm text-text-muted">
+                    {notRecordedFields(candidate).join(' · ')}
+                  </p>
+                ) : null}
                 <dl className="mt-4 grid gap-2 md:grid-cols-2 xl:grid-cols-3">
                   {candidate.provenance.map((assertion) => {
                     const envelope = assertionEnvelope(assertion.assertedValue);
                     return (
                       <div key={assertion.id} className="rounded-sm bg-surface-sunken p-3">
-                        <dt className="font-mono text-[10px] uppercase tracking-wide text-text-muted">
+                        <dt className="font-mono text-xs uppercase tracking-wide text-text-muted">
                           {assertion.field}
                         </dt>
                         <dd className="mt-1 text-sm text-text-body">
                           {String(envelope?.value ?? '—')}
                         </dd>
-                        <dd className="mt-2 text-[11px] text-text-muted">
+                        <dd className="mt-2 text-xs text-text-muted">
                           Batch {String(envelope?.batchId ?? '—')} · row{' '}
                           {String(envelope?.rowSourceKey ?? '—')}
                         </dd>
-                        <dd className="mt-1 text-[11px] text-text-muted">
+                        <dd className="mt-1 text-xs text-text-muted">
                           Rights: {String(envelope?.rights?.acquisition ?? 'Not recorded')}
                         </dd>
                       </div>
@@ -668,16 +923,20 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
                   {(['ACCEPT', 'REJECT', 'DEFER'] as const).map((action) => (
                     <Button
                       key={action}
-                      size="sm"
+                      size="touch"
                       variant={action === 'REJECT' ? 'destructive' : 'outline'}
-                      disabled={!reviewAssertionIds.length || review.isPending}
+                      disabled={!reviewAssertionIds.length || isReviewing}
+                      aria-describedby={reviewAssertionIds.length ? undefined : reviewNoteId}
                       onClick={() =>
-                        review.mutate({
-                          duplicateKey: `reference:${candidate.id}`,
-                          action,
-                          medicineIds: [candidate.id],
-                          payload: { assertionIds: reviewAssertionIds },
-                        })
+                        void reviewing.run(candidate.id, () =>
+                          review.mutateAsync({
+                            duplicateKey: `reference:${candidate.id}`,
+                            action,
+                            soloPin: soloReviewPin || undefined,
+                            medicineIds: [candidate.id],
+                            payload: { assertionIds: reviewAssertionIds },
+                          })
+                        )
                       }
                     >
                       {action.toLowerCase()}
@@ -685,13 +944,33 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
                   ))}
                   <Button
                     className="sm:ml-auto"
-                    size="sm"
-                    disabled={!publishAssertionIds.length || publish.isPending}
-                    onClick={() => publish.mutate({ assertionIds: publishAssertionIds })}
+                    size="touch"
+                    disabled={!publishAssertionIds.length || isPublishing}
+                    aria-describedby={publishAssertionIds.length ? undefined : publishNoteId}
+                    onClick={() =>
+                      void publishing.run(candidate.id, () =>
+                        publish.mutateAsync({ assertionIds: publishAssertionIds })
+                      )
+                    }
                   >
-                    Publish assertions
+                    {isPublishing ? 'Publishing…' : 'Publish assertions'}
                   </Button>
                 </div>
+                {!reviewAssertionIds.length || !publishAssertionIds.length ? (
+                  <div className="mt-2 space-y-1 text-xs text-text-muted">
+                    {!reviewAssertionIds.length ? (
+                      <p id={reviewNoteId}>
+                        Accept, reject, and defer apply to unreviewed assertions. Every assertion on
+                        this candidate already has a review decision.
+                      </p>
+                    ) : null}
+                    {!publishAssertionIds.length ? (
+                      <p id={publishNoteId}>
+                        Publish becomes available after at least one assertion is accepted.
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
               </article>
             );
           })}
@@ -701,3 +980,59 @@ export function MedicineReferenceWorkbench({ health }: { health: ConnectorHealth
     </div>
   );
 }
+
+const ReferencePreview = memo(function ReferencePreview({
+  preview,
+}: {
+  preview: NormalizedMedicineReferenceRow[];
+}) {
+  return preview.length ? (
+    <div
+      role="region"
+      aria-label="Medicine reference preview"
+      tabIndex={0}
+      className="mt-5 overflow-x-auto rounded-md border border-border-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+    >
+      <table className="w-full min-w-[780px] text-left text-sm">
+        <thead className="bg-surface-sunken font-mono text-xs uppercase tracking-wide text-text-muted">
+          <tr>
+            <th className="px-3 py-3">Source row</th>
+            <th className="px-3 py-3">Product</th>
+            <th className="px-3 py-3">Strength</th>
+            <th className="px-3 py-3">Form</th>
+            <th className="px-3 py-3">Pack</th>
+            <th className="px-3 py-3">State</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-border-subtle">
+          {preview.slice(0, PREVIEW_DISPLAY_ROWS).map((row) => (
+            <tr key={row.rowSourceKey} className="hover:bg-surface-sunken/60">
+              <td className="px-3 py-3 font-mono text-xs">{row.rowSourceKey}</td>
+              <td className="px-3 py-3">{row.values.productName ?? 'Missing'}</td>
+              <td className="px-3 py-3">
+                {row.values.strength ??
+                  (row.blockingIssues.includes('MISSING_STRENGTH')
+                    ? 'Missing'
+                    : STRENGTH_NOT_RECORDED)}
+              </td>
+              <td className="px-3 py-3">{row.values.dosageForm ?? 'Missing'}</td>
+              <td className="px-3 py-3">{row.values.pack ?? 'Missing'}</td>
+              <td className="px-3 py-3">
+                <StatusPill
+                  status={row.blockingIssues.length ? 'Blocked' : 'Ready'}
+                  tone={row.blockingIssues.length ? 'danger' : 'success'}
+                />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {preview.length > PREVIEW_DISPLAY_ROWS ? (
+        <p className="border-t border-border-subtle px-3 py-3 text-xs text-text-muted">
+          Showing the first {PREVIEW_DISPLAY_ROWS} of {preview.length} rows. All rows are uploaded
+          in parts of {REFERENCE_BATCH_MAX_ROWS}.
+        </p>
+      ) : null}
+    </div>
+  ) : null;
+});

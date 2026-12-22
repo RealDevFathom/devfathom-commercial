@@ -1,3 +1,5 @@
+import { operationalReportsHref } from '@/lib/pharmacy/operational-reports-href';
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { TRPCError } from '@trpc/server';
@@ -5,10 +7,14 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
+import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
 import { pharmacyFinanceRouter } from '@/server/routers/pharmacy-finance';
 import { pharmacyReportsRouter } from '@/server/routers/pharmacy-reports';
 import { createTRPCContext } from '@/server/trpc';
 import { ProfitAndLossReport } from './report';
+import { formatWorkspaceDateTime, workspaceZoneLabel } from '@/lib/timezone';
+import { pharmacyCalendarDayOffset, pharmacyCalendarDayRange } from '@/lib/pharmacy/business-day';
+import { plainReportSource } from '@/lib/pharmacy/report-labels';
 
 export const metadata: Metadata = { title: 'Profit and loss · Pharmacy accounts' };
 const scalar = (value: string | string[] | undefined) =>
@@ -21,9 +27,15 @@ export default async function ProfitAndLossPage({
 }) {
   const query = await searchParams;
   const now = new Date();
-  const from =
-    scalar(query.from) ?? new Date(now.getTime() - 30 * 86_400_000).toISOString().slice(0, 10);
-  const to = scalar(query.to) ?? new Date(now.getTime() + 86_400_000).toISOString().slice(0, 10);
+  // The organization zone is known once the context resolves; until then (or if it fails) the
+  // default window is counted on the UTC clock.
+  let timeZone: string | null | undefined;
+  const fromQuery = scalar(query.from);
+  const toQuery = scalar(query.to);
+  const defaults = () => ({
+    from: fromQuery ?? pharmacyCalendarDayOffset(timeZone, -30, now),
+    to: toQuery ?? pharmacyCalendarDayOffset(timeZone, 1, now),
+  });
   let branchId = scalar(query.branch);
   let branches: { id: string; name: string }[] = [];
   let result: Awaited<
@@ -32,7 +44,16 @@ export default async function ProfitAndLossPage({
   let error: string | null = null;
   try {
     const ctx = await createTRPCContext();
-    branches = (await pharmacyReportsRouter.createCaller(ctx).branches()).branches;
+    timeZone = ctx.organization?.timezone ?? 'UTC';
+    // The router refuses a missing session first. Then only the branches this person reaches:
+    // the picker and the default branch never offer another one.
+    const listed = (await pharmacyReportsRouter.createCaller(ctx).branches()).branches;
+    if (!ctx.session?.user?.id) throw new TRPCError({ code: 'UNAUTHORIZED' });
+    const reaches = await reachedBranchFilter(ctx.db, {
+      organizationId: ctx.entitlements.organizationId,
+      actorId: ctx.session.user.id,
+    });
+    branches = listed.filter((branch) => reaches(branch.id));
     if ([query.branch, query.from, query.to].some(Array.isArray)) {
       throw new TRPCError({ code: 'BAD_REQUEST' });
     }
@@ -42,10 +63,16 @@ export default async function ProfitAndLossPage({
     } else {
       // The report caller enforces admin, reports licensing/capabilities, tenant,
       // active branch and UTC period validation. No bookkeeping workspace call.
+      const picked = defaults();
+      // `to` is exclusive: the start of that day on the organization's clock.
+      const window = {
+        from: pharmacyCalendarDayRange(picked.from, picked.from, timeZone).from,
+        to: pharmacyCalendarDayRange(picked.to, picked.to, timeZone).from,
+      };
       result = await pharmacyFinanceRouter.createCaller(ctx).financialStatements({
         branchId,
-        from: `${from}T00:00:00Z`,
-        to: `${to}T00:00:00Z`,
+        from: window.from.toISOString(),
+        to: window.to.toISOString(),
         page: 1,
       });
     }
@@ -54,11 +81,13 @@ export default async function ProfitAndLossPage({
       cause instanceof TRPCError && ['FORBIDDEN', 'UNAUTHORIZED', 'NOT_FOUND'].includes(cause.code)
         ? 'Owner financial-report permission, Pharmacy Reports access and an authorized active branch are required.'
         : cause instanceof TRPCError && cause.code === 'BAD_REQUEST'
-          ? 'Choose one branch and a valid UTC date window of up to 92 days, with the exclusive end after the start, then retry.'
+          ? 'Choose one branch and a valid date window of up to 92 days, with the exclusive end after the start, then retry.'
           : 'Profit and loss could not be read. Retry the report.';
   }
+  const { from, to } = defaults();
+  const zone = timeZone ? workspaceZoneLabel(timeZone) : 'workspace timezone';
   return (
-    <main className="min-w-0 space-y-6">
+    <div className="min-w-0 space-y-6">
       <PageHeader
         eyebrow="Pharmacy accounts"
         heading="Profit and loss"
@@ -66,7 +95,7 @@ export default async function ProfitAndLossPage({
       />
       <Link
         className="text-sm underline focus-visible:outline-2 focus-visible:outline-ring"
-        href="/pharmacy/reports"
+        href={operationalReportsHref(query)}
       >
         Back to reports
       </Link>
@@ -74,7 +103,7 @@ export default async function ProfitAndLossPage({
         <form action="/pharmacy/accounts/profit-loss" className="flex flex-wrap items-end gap-3">
           <label className="grid min-w-0 max-w-full gap-2 text-sm">
             Branch
-            <select
+            <StudioSelect
               name="branch"
               defaultValue={branchId ?? ''}
               required
@@ -90,20 +119,21 @@ export default async function ProfitAndLossPage({
                   {branch.name}
                 </option>
               ))}
-            </select>
+            </StudioSelect>
           </label>
           <label className="grid gap-2 text-sm">
-            From (UTC)
+            From ({zone})
             <Input className="min-h-11" name="from" type="date" defaultValue={from} required />
           </label>
           <label className="grid gap-2 text-sm">
-            To, exclusive (UTC)
+            To, exclusive ({zone})
             <Input className="min-h-11" name="to" type="date" defaultValue={to} required />
           </label>
           <Button className="min-h-11" disabled={!branches.length}>
             Read profit and loss
           </Button>
         </form>
+        <p className="mt-3 text-sm text-text-muted">Up to 92 days.</p>
       </SectionCard>
       {error && (
         <SectionCard title="Report unavailable">
@@ -115,14 +145,15 @@ export default async function ProfitAndLossPage({
       {result && (
         <SectionCard title="Posted profit and loss">
           <p className="break-words text-sm text-text-muted">
-            Branch {result.scope.branchId}. UTC [{result.from.toISOString()},{' '}
-            {result.to.toISOString()}). Source: {result.source}. Coverage: posted entries only;
+            {formatWorkspaceDateTime(result.from, timeZone)} to{' '}
+            {formatWorkspaceDateTime(result.to, timeZone)} (end exclusive). Source:{' '}
+            {plainReportSource(result.source) ?? 'posted accounts'}. Coverage: posted entries only;
             completeness and cost coverage unknown. Amounts use each recorded currency. Retrieved{' '}
-            {result.freshness.retrievedAt.toISOString()}.
+            {formatWorkspaceDateTime(result.freshness.retrievedAt, timeZone)}.
           </p>
           <ProfitAndLossReport statements={result.profitAndLoss} />
         </SectionCard>
       )}
-    </main>
+    </div>
   );
 }

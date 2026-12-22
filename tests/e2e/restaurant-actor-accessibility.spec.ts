@@ -8,8 +8,13 @@ import {
   assertDisposableDatabaseRoles,
   assertNoRawDatabaseIds,
   signInAs,
+  signInRestaurantAdmin,
   type ActorKey,
 } from './fixtures/restaurant-actor-accessibility';
+import { platformActorCode } from './fixtures/restaurant-platform-auth';
+
+// Enrollment, OTP and recovery keys must never enter automatic browser artifacts.
+test.use({ trace: 'off', screenshot: 'off', video: 'off' });
 
 const OUTPUT =
   process.env.RESTAURANT_QA_EVIDENCE_DIR ??
@@ -169,8 +174,20 @@ test.describe('accepted manifest: final actor and accessibility acceptance', () 
     const login = (email: string, password: string) =>
       page.request.post(new URL('/api/platform/session', actorOrigin).href, {
         headers: { origin: actorOrigin, 'x-forwarded-for': clientIp },
-        data: { email, password },
+        data: {
+          email,
+          password,
+          ...(email === actorFixture.superAdmin.email
+            ? { authenticationCode: platformActorCode(actorOrigin, email) }
+            : {}),
+        },
       });
+
+    const withoutOtp = await page.request.post(new URL('/api/platform/session', actorOrigin).href, {
+      headers: { origin: actorOrigin, 'x-forwarded-for': clientIp },
+      data: { email: actorFixture.superAdmin.email, password: actorFixture.superAdmin.password },
+    });
+    expect(withoutOtp.status(), 'an enrolled SuperAdmin still requires OTP').toBe(401);
 
     for (let attempt = 0; attempt < 9; attempt += 1) {
       const response = await login(actorFixture.superAdmin.email, actorFixture.superAdmin.password);
@@ -193,17 +210,25 @@ test.describe('accepted manifest: final actor and accessibility acceptance', () 
       page,
     }) => {
       await page.setViewportSize(viewport);
-      const actorOrigin = await signInAs(page, 'restaurantAdmin');
+      const actorOrigin = await signInRestaurantAdmin(page);
 
       const navigation = page.getByRole('navigation', { name: 'Primary navigation' });
+      const sell = navigation.getByRole('button', { name: 'Sell', exact: true });
+      await sell.press('Enter');
+      await expect(sell).toHaveAttribute('aria-expanded', 'true');
       await expect(navigation.getByRole('link', { name: 'Point of sale' })).toBeVisible();
       await expect(navigation.getByRole('link', { name: 'Kitchen display' })).toBeVisible();
-      await expect(navigation.getByRole('link', { name: 'Onboarding' })).toHaveCount(0);
-      await expect(navigation.getByRole('link', { name: 'Counter' })).toHaveCount(0);
-      await expect(navigation.getByRole('link', { name: 'Regulatory profile' })).toHaveCount(0);
+      await page.keyboard.press('Escape');
+      await expect(sell).toBeFocused();
+      await expect(sell).toHaveAttribute('aria-expanded', 'false');
+      for (const name of ['Onboarding', 'Counter', 'Regulatory profile']) {
+        await expect(navigation.getByRole('link', { name, includeHidden: true })).toHaveCount(0);
+      }
 
       for (const surface of tenantAdminSurfaces) {
-        await page.goto(new URL(surface.path, actorOrigin).href);
+        // Enrollment returns to the dashboard. Reopening it cancels its in-flight report reads.
+        const destination = new URL(surface.path, actorOrigin).href;
+        if (page.url() !== destination) await page.goto(destination);
         await expect(page.getByRole('heading', { level: 1, name: surface.heading })).toBeVisible();
         await accessiblePage(page, surface.heading);
         await page.screenshot({
@@ -263,7 +288,10 @@ test.describe('accepted manifest: final actor and accessibility acceptance', () 
         }) => {
           await page.setViewportSize(viewport);
           await useTheme(page, theme);
-          const actorOrigin = await signInAs(page, actor);
+          const actorOrigin =
+            actor === 'restaurantAdmin'
+              ? await signInRestaurantAdmin(page)
+              : await signInAs(page, actor);
           await page.goto(`${actorOrigin}/dashboard`);
           await accessiblePage(page, /^Restaurant dashboard$/);
           await expect(page.getByText(/restaurant/i).first()).toBeVisible();
@@ -277,7 +305,7 @@ test.describe('accepted manifest: final actor and accessibility acceptance', () 
   }
 
   test('Restaurant A session cannot select Restaurant B by a raw database id', async ({ page }) => {
-    const actorOrigin = await signInAs(page, 'restaurantAdmin');
+    const actorOrigin = await signInRestaurantAdmin(page);
     await page.goto(
       `${actorOrigin}/dashboard?tab=activity&organizationId=org_restaurant_b_forbidden&view=compact`
     );
@@ -291,7 +319,7 @@ test.describe('accepted manifest: final actor and accessibility acceptance', () 
   test('loading, error, retry and recovery remain named and keyboard operable', async ({
     page,
   }) => {
-    const actorOrigin = await signInAs(page, 'restaurantAdmin');
+    const actorOrigin = await signInRestaurantAdmin(page);
     let failed = true;
     let mutationRequests = 0;
     await page.route('**/api/trpc/**', async (route) => {
@@ -326,7 +354,7 @@ test.describe('accepted manifest: final actor and accessibility acceptance', () 
 
   test('reduced motion exposes content immediately', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    const actorOrigin = await signInAs(page, 'restaurantAdmin');
+    const actorOrigin = await signInRestaurantAdmin(page);
     await page.goto(`${actorOrigin}/dashboard`);
     await expect(page.getByRole('main')).toBeVisible();
   });

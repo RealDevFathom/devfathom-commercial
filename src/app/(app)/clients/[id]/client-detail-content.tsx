@@ -1,6 +1,8 @@
 'use client';
 
-import { useState, type ChangeEvent } from 'react';
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
+import { useId, useState, type ChangeEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
@@ -117,6 +119,7 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
   const isAdmin = session?.user?.role === 'ADMIN';
   const { data: client, isLoading } = trpc.clients.getById.useQuery({ id: clientId });
 
+  const statusSelectId = useId();
   const [isEditing, setIsEditing] = useState(false);
   const [editName, setEditName] = useState('');
   const [editWebsite, setEditWebsite] = useState('');
@@ -148,7 +151,7 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
         <Skeleton className="h-4 w-28 mb-4" />
         <Skeleton className="h-9 w-48 mb-2" />
         <Skeleton className="h-5 w-36" />
-        <Skeleton className="h-10 w-96" />
+        <Skeleton className="h-10 w-96 max-w-full" />
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
           <Card className="lg:col-span-2 border-border/60">
             <CardContent className="p-6">
@@ -331,8 +334,14 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
               </div>
               {/* IMP-CLI-03: status selector */}
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Status</label>
-                <select
+                <label
+                  htmlFor={statusSelectId}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Status
+                </label>
+                <StudioSelect
+                  id={statusSelectId}
                   value={editStatus}
                   onChange={(e) =>
                     setEditStatus(e.target.value as 'ACTIVE' | 'INACTIVE' | 'PROSPECT')
@@ -342,7 +351,7 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
                   <option value="PROSPECT">Prospect</option>
                   <option value="ACTIVE">Active</option>
                   <option value="INACTIVE">Inactive</option>
-                </select>
+                </StudioSelect>
               </div>
               {/* IMP-CLI-03: logo upload */}
               <div>
@@ -425,7 +434,7 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
                   })
                 }
                 disabled={updateClient.isPending}
-                className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-[#0C2E2C] disabled:opacity-40 transition-colors"
+                className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-40 transition-colors"
               >
                 {updateClient.isPending ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -440,7 +449,7 @@ export function ClientDetailContent({ clientId }: { clientId: string }) {
       )}
 
       <Tabs defaultValue="overview" className="space-y-6">
-        <TabsList>
+        <TabsList className="max-w-full flex-wrap group-data-horizontal/tabs:h-auto *:min-h-11">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="projects">Projects ({client.projects.length})</TabsTrigger>
           {isAdmin && (
@@ -734,7 +743,7 @@ function ContactForm({
               })
             }
             disabled={!name.trim() || pending}
-            className="flex items-center gap-1.5 rounded-xl bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0C2E2C] disabled:opacity-40"
+            className="flex items-center gap-1.5 rounded-xl bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-40"
           >
             {pending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
             Save
@@ -770,7 +779,7 @@ function ContactsTab({ clientId, contacts }: { clientId: string; contacts: Clien
         {!showAdd && (
           <button
             onClick={() => setShowAdd(true)}
-            className="flex items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0C2E2C] transition-colors"
+            className="flex items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover transition-colors"
           >
             <Plus className="h-3.5 w-3.5" /> Add Contact
           </button>
@@ -974,7 +983,7 @@ function ClientProjectsTab({
         </p>
         <button
           onClick={() => setShowCreate(true)}
-          className="flex items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-white transition-all hover:bg-[#0C2E2C] active:scale-[0.98]"
+          className="flex items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground transition-all hover:bg-primary-hover active:scale-[0.98]"
         >
           <Plus className="h-3.5 w-3.5" />
           New Project
@@ -1071,7 +1080,7 @@ function ClientProjectsTab({
               <button
                 onClick={handleSubmit}
                 disabled={!name.trim() || createProject.isPending}
-                className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-[#0C2E2C] disabled:opacity-40 transition-colors"
+                className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-40 transition-colors"
               >
                 {createProject.isPending ? (
                   <>
@@ -1097,7 +1106,7 @@ function ClientProjectsTab({
           </p>
           <button
             onClick={() => setShowCreate(true)}
-            className="mt-4 flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#0C2E2C] active:scale-[0.98] transition-all"
+            className="mt-4 flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2.5 text-xs font-semibold text-primary-foreground hover:bg-primary-hover active:scale-[0.98] transition-all"
           >
             <Plus className="h-3.5 w-3.5" />
             Create First Project
@@ -1164,6 +1173,8 @@ function ClientContractsTab({
   projects: Array<{ id: string; name: string }>;
 }) {
   const utils = trpc.useUtils();
+  const statusSelectId = useId();
+  const projectSelectId = useId();
 
   // IMP-CLI-05: per-client total contracted value, grouped by currency.
   const { data: contractedValue } = trpc.clients.contractedValue.useQuery({ id: clientId });
@@ -1372,7 +1383,7 @@ function ClientContractsTab({
             </button>
             <button
               onClick={openCreate}
-              className="flex items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-white transition-all hover:bg-[#0C2E2C] active:scale-[0.98]"
+              className="flex items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground transition-all hover:bg-primary-hover active:scale-[0.98]"
             >
               <Plus className="h-3.5 w-3.5" />
               New Contract
@@ -1429,8 +1440,14 @@ function ClientContractsTab({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Status</label>
-                <select
+                <label
+                  htmlFor={statusSelectId}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Status
+                </label>
+                <StudioSelect
+                  id={statusSelectId}
                   value={status}
                   onChange={(e) => setStatus(e.target.value as (typeof CONTRACT_STATUSES)[number])}
                   className={inputClass}
@@ -1440,19 +1457,20 @@ function ClientContractsTab({
                       {contractStatusConfig[s].label}
                     </option>
                   ))}
-                </select>
+                </StudioSelect>
               </div>
               <div>
                 <label className="block text-xs font-medium text-foreground mb-1">Value</label>
                 <div className="flex gap-2">
-                  <select
+                  <StudioSelect
+                    aria-label="Contract value currency"
                     value={currency}
                     onChange={(e) => setCurrency(e.target.value as 'USD' | 'PKR')}
                     className={cn(inputClass, 'w-20 shrink-0')}
                   >
                     <option value="USD">USD</option>
                     <option value="PKR">PKR</option>
-                  </select>
+                  </StudioSelect>
                   <input
                     type="number"
                     min="0"
@@ -1464,10 +1482,14 @@ function ClientContractsTab({
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">
+                <label
+                  htmlFor={projectSelectId}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
                   Linked Project
                 </label>
-                <select
+                <StudioSelect
+                  id={projectSelectId}
                   value={projectId}
                   onChange={(e) => setProjectId(e.target.value)}
                   className={inputClass}
@@ -1478,7 +1500,7 @@ function ClientContractsTab({
                       {p.name}
                     </option>
                   ))}
-                </select>
+                </StudioSelect>
               </div>
               <div>
                 <label className="block text-xs font-medium text-foreground mb-1">Start Date</label>
@@ -1578,7 +1600,7 @@ function ClientContractsTab({
               <button
                 onClick={handleSubmit}
                 disabled={!title.trim() || isSaving || uploading}
-                className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-[#0C2E2C] disabled:opacity-40 transition-colors"
+                className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-40 transition-colors"
               >
                 {isSaving ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1602,7 +1624,7 @@ function ClientContractsTab({
           </p>
           <button
             onClick={openCreate}
-            className="mt-4 flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#0C2E2C] active:scale-[0.98] transition-all"
+            className="mt-4 flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2.5 text-xs font-semibold text-primary-foreground hover:bg-primary-hover active:scale-[0.98] transition-all"
           >
             <Plus className="h-3.5 w-3.5" />
             Add First Contract
@@ -1625,7 +1647,7 @@ function ClientContractsTab({
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
                             <p className="text-sm font-semibold text-foreground">{c.title}</p>
-                            <select
+                            <StudioSelect
                               value={c.status}
                               onChange={(e) =>
                                 setContractStatus.mutate({
@@ -1645,7 +1667,7 @@ function ClientContractsTab({
                                   {contractStatusConfig[s].label}
                                 </option>
                               ))}
-                            </select>
+                            </StudioSelect>
                             {/* IMP-CLI-04: expiry / renewal indicator. */}
                             {(() => {
                               const chip = contractExpiry(c.status, c.endDate);

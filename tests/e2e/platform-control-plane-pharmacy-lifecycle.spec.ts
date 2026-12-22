@@ -197,7 +197,7 @@ async function transition(page: import('@playwright/test').Page, status: string,
       candidate.url().endsWith('/api/platform/control') && candidate.request().method() === 'POST'
   );
   await page.getByLabel('Move to').selectOption(status);
-  await page.locator('#lifecycle').getByLabel('Reason (required)').fill(reason);
+  await page.locator('#lifecycle').getByLabel('Operator reason').fill(reason);
   await page.getByRole('button', { name: 'Apply lifecycle change' }).click();
   return response;
 }
@@ -228,7 +228,7 @@ async function seedProvisionalProfile(organizationId: string) {
     await db.query(
       `INSERT INTO pharmacy_branch_regulatory_profiles
        (id,"organizationId","branchId",version,"effectiveFrom","provinceCode","jurisdictionRuleSetId",premises,"licenceCategory","licenceNumber","licenceValidFrom","licenceValidTo","licenceEvidenceFileRef","permittedSchedules","qualifiedPersonRegistration","qualifiedPersonValidFrom","qualifiedPersonValidTo","qualifiedPersonCoverageRosterRef","fiscalStatus","retentionPolicy")
-       VALUES ('e2e_pharmacy_profile_provisional',$1,$2,1,'2026-09-02T00:00:00.000Z','PK-PB','pk_pb_provisional_v1','{}','PHARMACY','PB-E2E-1',now()-interval '1 day',now()+interval '1 year','evidence://licence',ARRAY['RX'],'QP-E2E-1',now()-interval '1 day',now()+interval '1 year','evidence://roster','REGISTERED','{}')`,
+       VALUES ('e2e_pharmacy_profile_provisional',$1,$2,1,'2026-09-02T00:00:00.000Z','PK-PB','pk_pb_provisional_v1','{"addressLine":"12 Clifton Road, Karachi","city":"Karachi"}','PHARMACY','PB-E2E-1',now()-interval '1 day',now()+interval '1 year','evidence://licence',ARRAY['RX'],'QP-E2E-1',now()-interval '1 day',now()+interval '1 year','evidence://roster','REGISTERED','{}')`,
       [organizationId, pharmacyBranchId]
     );
   });
@@ -258,7 +258,7 @@ async function seedMinimalReadiness(organizationId: string) {
     await db.query(
       `INSERT INTO pharmacy_branch_regulatory_profiles
        (id,"organizationId","branchId",version,"effectiveFrom","provinceCode","jurisdictionRuleSetId",premises,"licenceCategory","licenceNumber","licenceValidFrom","licenceValidTo","licenceEvidenceFileRef","permittedSchedules","qualifiedPersonRegistration","qualifiedPersonValidFrom","qualifiedPersonValidTo","qualifiedPersonCoverageRosterRef","fiscalStatus","retentionPolicy")
-       VALUES ('e2e_pharmacy_profile_confirmed',$1,$2,2,'2026-09-02T01:00:00.000Z','PK-PB','e2e_pk_pb_confirmed','{}','PHARMACY','PB-E2E-1',now()-interval '1 day',now()+interval '1 year','evidence://licence',ARRAY['RX'],'QP-E2E-1',now()-interval '1 day',now()+interval '1 year','evidence://roster','REGISTERED','{}')`,
+       VALUES ('e2e_pharmacy_profile_confirmed',$1,$2,2,'2026-09-02T01:00:00.000Z','PK-PB','e2e_pk_pb_confirmed','{"addressLine":"12 Clifton Road, Karachi","city":"Karachi"}','PHARMACY','PB-E2E-1',now()-interval '1 day',now()+interval '1 year','evidence://licence',ARRAY['RX'],'QP-E2E-1',now()-interval '1 day',now()+interval '1 year','evidence://roster','REGISTERED','{}')`,
       [organizationId, pharmacyBranchId]
     );
     await db.query(
@@ -271,6 +271,10 @@ async function seedMinimalReadiness(organizationId: string) {
     );
     await db.query(
       `INSERT INTO pharmacy_pack_levels (id,"organizationId","presentationId","versionGroupId",version,level,"unitsPerParent","effectiveFrom") VALUES ('e2e_pack',$1,'e2e_presentation','e2e-pack',1,'CARTON',10,now()-interval '1 day')`,
+      [organizationId]
+    );
+    await db.query(
+      `INSERT INTO pharmacy_medicine_barcodes (id,"organizationId","presentationId","packLevelId",type,code,"normalizedCode") VALUES ('e2e_barcode',$1,'e2e_presentation','e2e_pack','GTIN','e2epack','e2epack')`,
       [organizationId]
     );
     await db.query(

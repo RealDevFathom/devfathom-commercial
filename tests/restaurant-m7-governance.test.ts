@@ -52,6 +52,7 @@ const M7_COLUMNS = {
     'processedAt',
     'createdAt',
     'updatedAt',
+    'providerHmacVerified', // #2322
   ],
   restaurant_sop_templates: [
     'id',
@@ -160,6 +161,7 @@ const M7_COLUMNS = {
     'uploaderStaffProfileId',
     'capturedAt',
     'createdAt',
+    'serverCaptured', // 8ae08810b
   ],
   restaurant_sop_verifications: [
     'id',

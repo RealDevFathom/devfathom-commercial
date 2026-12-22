@@ -1,21 +1,30 @@
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+import { SHOP_SCREEN_COPY as screenCopy } from '@/lib/pharmacy/plain-language';
+import { ReportDetails } from '@/components/pharmacy/report-details';
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { can, subjectFromSession } from '@/lib/abac';
 import { hasModule } from '@/lib/entitlements';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
 import { Input } from '@/components/ui/input';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import {
   journalEvidenceCoverage,
   type JournalEvidencePage,
 } from '@/lib/pharmacy/accounts/journal-evidence-export';
+import { reachedBranchFilter } from '@/lib/pharmacy/finance-branch-reach';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
 import { pharmacyReportsRouter } from '@/server/routers/pharmacy-reports';
 import { pharmacyFinanceRouter } from '@/server/routers/pharmacy-finance';
 import { createTRPCContext, type TRPCContext } from '@/server/trpc';
+import { workspaceZoneLabel } from '@/lib/timezone';
+import { pharmacyCalendarDayRange } from '@/lib/pharmacy/business-day';
 import { JournalEvidenceExportButton } from './export-button';
 
-export const metadata: Metadata = { title: 'Journal evidence export · Pharmacy accounts' };
+export const metadata: Metadata = {
+  title: screenCopy.journalExport.journalEvidenceExportPharmacyAccounts,
+};
 const ROUTE = '/pharmacy/accounts/journal-evidence-export';
 type Query = Partial<Record<'branch' | 'from' | 'to' | 'page', string | string[]>>;
 
@@ -54,17 +63,16 @@ export default async function JournalEvidenceExportPage({
     }
   } catch {
     return (
-      <main className="min-w-0 space-y-6">
+      <div className="min-w-0 space-y-6">
         <PageHeader
-          eyebrow="Pharmacy / accounts"
-          heading="Journal evidence export"
-          description="Export only one authorized journal page with explicit coverage limits."
+          eyebrow={screenCopy.journalExport.pharmacyAccounts}
+          heading={screenCopy.journalExport.journalEvidenceExport}
+          description={screenCopy.journalExport.downloadTheEntriesOnOnePageForThe}
         />
-        <State title="Evidence could not be read">
-          Access could not be verified. No CSV is available; retry or ask your workspace
-          administrator.
+        <State title={screenCopy.journalExport.evidenceCouldNotBeRead}>
+          {screenCopy.journalExport.accessCouldNotBeVerifiedNoCsvIs}
         </State>
-      </main>
+      </div>
     );
   }
   const authzOptions = ctx ? { db: ctx.db, source: 'TRPC' as const, ip: ctx.requestMeta.ip } : {};
@@ -75,31 +83,40 @@ export default async function JournalEvidenceExportPage({
     hasModule(ctx.entitlements, 'pharmacy-reports') &&
     (
       await Promise.all(
-        (['admin:access', 'reports:operational', 'reports:financial'] as const).map((action) =>
-          can(subject, action, undefined, authzOptions)
-        )
+        (
+          [
+            subject.role === 'ADMIN' ? 'admin:access' : 'finance:read',
+            'reports:operational',
+            'reports:financial',
+          ] as const
+        ).map((action) => can(subject, action, undefined, authzOptions))
       )
     ).every(Boolean);
   if (!allowed || !ctx) {
     return (
-      <main className="min-w-0 space-y-6">
+      <div className="min-w-0 space-y-6">
         <PageHeader
-          eyebrow="Pharmacy / accounts"
-          heading="Journal evidence export"
-          description="Export only one authorized journal page with explicit coverage limits."
+          eyebrow={screenCopy.journalExport.pharmacyAccounts}
+          heading={screenCopy.journalExport.journalEvidenceExport}
+          description={screenCopy.journalExport.downloadTheEntriesOnOnePageForThe}
         />
-        <State title="Permission required">
-          Owner financial-report permission and Pharmacy Reports access are required. No CSV is
-          available.
+        <State title={screenCopy.journalExport.permissionRequired}>
+          {screenCopy.journalExport.ownerFinancialReportPermissionAndPharmacyReportsAccess}
         </State>
-      </main>
+      </div>
     );
   }
 
   let branches: Array<{ id: string; name: string }> = [];
   let readFailed = false;
   try {
+    // Only the branches this person reaches, for the picker and for the branch check below.
+    const reaches = await reachedBranchFilter(ctx.db, {
+      organizationId: ctx.entitlements.organizationId,
+      actorId: ctx.session!.user.id,
+    });
     ({ branches } = await pharmacyReportsRouter.createCaller(ctx).branches());
+    branches = branches.filter((branch) => reaches(branch.id));
   } catch {
     readFailed = true;
   }
@@ -110,16 +127,24 @@ export default async function JournalEvidenceExportPage({
   const toText = value(query.to);
   const from = dateOnly(fromText);
   const to = dateOnly(toText);
+  // Picked days run midnight to midnight in the organisation's zone, like cash flow and margin comparison.
+  const timeZone = ctx.organization?.timezone;
+  const zone = workspaceZoneLabel(timeZone);
   const pageText = value(query.page) ?? '1';
   const page = /^\d+$/.test(pageText) ? Number(pageText) : 0;
+  const fromInstant = from ? pharmacyCalendarDayRange(fromText!, fromText!, timeZone).from : null;
+  const toInstant = to ? pharmacyCalendarDayRange(toText!, toText!, timeZone).from : null;
   const valid =
     !!branchId &&
     branchId.length <= 128 &&
     branches.some((branch) => branch.id === branchId) &&
     !!from &&
     !!to &&
+    !!fromInstant &&
+    !!toInstant &&
     to > from &&
-    to.getTime() - from.getTime() <= 92 * 86_400_000 &&
+    // The server limit applies to the converted instants, which a daylight-saving change can stretch.
+    toInstant.getTime() - fromInstant.getTime() <= 92 * 86_400_000 &&
     Number.isSafeInteger(page) &&
     page >= 1 &&
     page <= 10_000;
@@ -129,8 +154,8 @@ export default async function JournalEvidenceExportPage({
     try {
       const result = await pharmacyFinanceRouter.createCaller(ctx).financialStatements({
         branchId,
-        from: from.toISOString(),
-        to: to.toISOString(),
+        from: fromInstant.toISOString(),
+        to: toInstant.toISOString(),
         page,
       });
       // Prisma Int journal amounts are exact; serialize them without currency conversion.
@@ -151,87 +176,134 @@ export default async function JournalEvidenceExportPage({
   }
 
   const coverage = evidence ? journalEvidenceCoverage(evidence) : null;
+  const firstShown = coverage ? (coverage.page - 1) * coverage.pageCap + 1 : 0;
+  const lastShown = coverage ? firstShown + coverage.rowsOnPage - 1 : 0;
+  const hasNextPage = !!coverage && lastShown < coverage.totalEntryCount;
+  const pageHref = (target: number) =>
+    `${ROUTE}?${new URLSearchParams({
+      branch: branchId ?? '',
+      from: fromText ?? '',
+      to: toText ?? '',
+      page: String(target),
+    })}`;
   return (
-    <main className="min-w-0 space-y-6">
+    <div className="min-w-0 space-y-6">
       <PageHeader
-        eyebrow="Pharmacy / accounts"
-        heading="Journal evidence export"
-        description="Export only the authorized journal entries on this page—not a replacement statement or complete ledger."
+        eyebrow={screenCopy.journalExport.pharmacyAccounts}
+        heading={screenCopy.journalExport.journalEvidenceExport}
+        description={screenCopy.journalExport.downloadTheEntriesOnThisPageOtherEntries}
       />
-      <SectionCard title="Evidence window">
+      <SectionCard title={screenCopy.journalExport.evidenceWindow}>
         <form action={ROUTE} className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <label className="grid gap-2 text-sm">
-            Branch
-            <select
+            {screenCopy.journalExport.branch}
+            <StudioSelect
               name="branch"
               defaultValue={branches.some((branch) => branch.id === branchId) ? branchId : ''}
               className="min-h-11 w-full rounded-[var(--radius-sm)] border border-border-default bg-surface-raised px-3 text-sm text-text-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               required
               disabled={!branches.length}
             >
-              <option value="">Choose a branch</option>
+              <option value="">{screenCopy.journalExport.chooseABranch}</option>
               {branches.map((branch) => (
                 <option key={branch.id} value={branch.id}>
                   {branch.name}
                 </option>
               ))}
-            </select>
+            </StudioSelect>
           </label>
           <label className="grid gap-2 text-sm">
-            From (UTC)
+            {screenCopy.journalExport.fromMidnight}
+            {zone}
+            {screenCopy.journalExport.closeZone}
             <Input type="date" name="from" defaultValue={fromText} required className="min-h-11" />
           </label>
           <label className="grid gap-2 text-sm">
-            To, exclusive (UTC)
+            {screenCopy.journalExport.untilMidnight}
+            {zone}
+            {screenCopy.journalExport.closeZoneNotIncluded}
             <Input type="date" name="to" defaultValue={toText} required className="min-h-11" />
           </label>
           <label className="grid gap-2 text-sm">
-            Page
-            <Input type="number" min="1" max="10000" name="page" defaultValue={pageText} required className="min-h-11" />
+            {screenCopy.journalExport.page}
+            <Input
+              type="number"
+              min="1"
+              max="10000"
+              name="page"
+              defaultValue={pageText}
+              required
+              className="min-h-11"
+            />
           </label>
           <Button
             type="submit"
             disabled={!branches.length}
             className="min-h-11 sm:col-span-2 lg:col-span-4 lg:justify-self-start"
           >
-            Read authorized page
+            {screenCopy.journalExport.readAuthorizedPage}
           </Button>
         </form>
       </SectionCard>
       {!valid && !readFailed ? (
-        <State title="Choose a valid evidence window">
-          Choose an authorized branch, a UTC date window of at most 92 days, and a page from 1 to
-          10,000. Invalid input is not read or exported.
+        <State title={screenCopy.journalExport.chooseAValidEvidenceWindow}>
+          {screenCopy.journalExport.chooseAnAuthorizedBranchAUtcDateWindow}
         </State>
       ) : null}
       {readFailed ? (
-        <State title="Evidence could not be read">
-          Access may be denied or the read failed. No CSV is available; retry or ask your workspace
-          administrator.
+        <State title={screenCopy.journalExport.evidenceCouldNotBeRead}>
+          {screenCopy.journalExport.accessMayBeDeniedOrTheReadFailed}
         </State>
       ) : null}
       {evidence && coverage ? (
-        <SectionCard title="Page-bounded evidence">
+        <SectionCard title={screenCopy.journalExport.entriesOnThisPage}>
           <div className="space-y-3 text-sm">
             <p role="status" className="font-semibold text-text-strong">
-              {coverage.pageCoverage === 'partial'
-                ? 'Partial page coverage'
-                : 'Requested page returned'}{' '}
-              · Coverage unknown beyond posted journal evidence
+              {coverage.pageCoverage === 'page-complete'
+                ? 'Page ready'
+                : coverage.rowsOnPage === 0
+                  ? `There are no entries on this page. The window has ${coverage.totalEntryCount}.`
+                  : `Showing ${firstShown} to ${lastShown} of ${coverage.totalEntryCount}.${
+                      hasNextPage ? ` Go to page ${coverage.page + 1} for the rest.` : ''
+                    }`}{' '}
+              {screenCopy.journalExport.otherActivityMayNotBeIncluded}
             </p>
-            <p className="text-text-muted">
-              Page {coverage.page} · {coverage.rowsOnPage} entries returned · page cap{' '}
-              {coverage.pageCap} · {coverage.totalEntryCount} entries counted in the window.
-            </p>
-            <p className="text-text-muted">
-              The CSV contains only this page DTO. It is not a complete-ledger export, is not an
-              atomic snapshot, and cannot establish unposted activity. Entry currency, source and
-              reversal IDs, and exact integer minor-unit strings are retained.
-            </p>
+            {coverage.page > 1 || hasNextPage ? (
+              <nav aria-label="Pages" className="flex flex-wrap gap-3">
+                {coverage.page > 1 && (
+                  <Link
+                    className={buttonVariants({ variant: 'secondary', className: 'min-h-11' })}
+                    href={pageHref(coverage.page - 1)}
+                  >
+                    Previous
+                  </Link>
+                )}
+                {hasNextPage && (
+                  <Link
+                    className={buttonVariants({ variant: 'secondary', className: 'min-h-11' })}
+                    href={pageHref(coverage.page + 1)}
+                  >
+                    Next
+                  </Link>
+                )}
+              </nav>
+            ) : null}
+            <ReportDetails>
+              <p className="text-text-muted">
+                {screenCopy.journalExport.page2}
+                {coverage.page} · {coverage.rowsOnPage}
+                {screenCopy.journalExport.entriesReturnedPageCap} {coverage.pageCap} ·{' '}
+                {coverage.totalEntryCount}
+                {screenCopy.journalExport.entriesCountedInTheWindow}
+              </p>
+              <p className="text-text-muted">
+                {screenCopy.journalExport.theCsvContainsOnlyThisPageDtoIt}
+              </p>
+            </ReportDetails>
             <JournalEvidenceExportButton evidence={evidence} />
           </div>
         </SectionCard>
       ) : null}
-    </main>
+    </div>
   );
 }

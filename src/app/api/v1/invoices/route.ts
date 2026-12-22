@@ -3,13 +3,10 @@ import { z } from 'zod';
 import { withApiAuth } from '@/lib/api-auth';
 import { logActivity } from '@/server/activity';
 import { readJson } from '@/lib/api-json';
-import {
-  isPersistableMoney,
-  MAX_MONEY,
-  multiplyMoney,
-  roundMoney,
-  sumMoney,
-} from '@/lib/finance/money';
+import { createWithNextInvoiceNumber } from '@/lib/finance/invoice-number';
+import { invoiceTotalLabel } from '@/lib/finance/invoice-display';
+import { invoiceTotals, invoiceTotalsError } from '@/lib/finance/invoice-totals';
+import { isPersistableMoney, MAX_MONEY, multiplyMoney } from '@/lib/finance/money';
 
 export const GET = withApiAuth('finance:read', async (ctx, request) => {
   const url = new URL(request.url);
@@ -53,6 +50,7 @@ const createInvoiceSchema = z.object({
   projectId: z.string().optional(),
   items: z.array(lineItemSchema).min(1).max(1_000),
   // subtotal/total are intentionally NOT accepted — they are derived server-side.
+  discount: z.number().nonnegative().max(MAX_MONEY).default(0),
   tax: z.number().nonnegative().max(MAX_MONEY).default(0),
   currency: z.enum(['USD', 'PKR']).default('USD'),
   dueDate: z.string().datetime(),
@@ -71,57 +69,69 @@ export const POST = withApiAuth('finance:write', async (ctx, request) => {
   }
 
   // FIN-01: derive line amounts, subtotal and total on the server from
-  // quantity × rate (+ tax). Client-sent subtotal/total are never used.
+  // quantity × rate (− discount + tax). Client-sent subtotal/total are never used.
   const items = parsed.data.items.map((it) => ({
     description: it.description,
     quantity: it.quantity,
     rate: it.rate,
     amount: multiplyMoney(it.quantity, it.rate),
   }));
-  const subtotal = sumMoney(items.map((it) => it.amount));
-  const tax = roundMoney(parsed.data.tax);
-  const total = sumMoney([subtotal, tax]);
-  if (
-    items.some((item) => !isPersistableMoney(item.amount)) ||
-    !isPersistableMoney(subtotal) ||
-    !isPersistableMoney(total)
-  ) {
-    return NextResponse.json(
-      {
-        error: 'Invalid input',
-        details: [{ message: 'Derived invoice amount exceeds the allowed range' }],
-      },
-      { status: 400 }
-    );
+  const totals = invoiceTotals(
+    items.map((it) => it.amount),
+    parsed.data.tax,
+    parsed.data.discount
+  );
+  const totalsError = invoiceTotalsError(totals);
+  if (totalsError || items.some((item) => !isPersistableMoney(item.amount))) {
+    const detail =
+      totalsError && totals.discount > totals.subtotal
+        ? { path: ['discount'], message: totalsError }
+        : { message: 'Derived invoice amount exceeds the allowed range' };
+    return NextResponse.json({ error: 'Invalid input', details: [detail] }, { status: 400 });
   }
 
-  // FIN-09: per-year sequence — scope the count to this year so it resets to -001.
-  const year = new Date().getFullYear();
-  const count = await ctx.db.invoice.count({
-    where: { invoiceNumber: { startsWith: `INV-${year}-` } },
-  });
-  const invoiceNumber = `INV-${year}-${String(count + 1).padStart(3, '0')}`;
+  // As in finance.createInvoice, check ownership before assigning a number.
+  // A foreign key alone can reference another tenant's row despite RLS.
+  const { clientId, projectId } = parsed.data;
+  if (
+    !(await ctx.db.client.findFirst({
+      where: { id: clientId, organizationId: ctx.organizationId },
+      select: { id: true },
+    }))
+  ) {
+    return NextResponse.json({ error: 'clientId does not exist.' }, { status: 400 });
+  }
+  if (
+    projectId &&
+    !(await ctx.db.project.findFirst({
+      where: { id: projectId, organizationId: ctx.organizationId },
+      select: { id: true },
+    }))
+  ) {
+    return NextResponse.json({ error: 'projectId does not exist.' }, { status: 400 });
+  }
 
-  const invoice = await ctx.db.invoice.create({
-    data: {
-      invoiceNumber,
-      clientId: parsed.data.clientId,
-      projectId: parsed.data.projectId || null,
-      items,
-      subtotal,
-      tax,
-      total,
-      currency: parsed.data.currency,
-      status: 'DRAFT',
-      dueDate: new Date(parsed.data.dueDate),
-      notes: parsed.data.notes,
-    },
-    include: { client: { select: { name: true } } },
-  });
+  // Same per-organization, per-year INV sequence as finance.createInvoice.
+  const invoice = await createWithNextInvoiceNumber(ctx.db, (tx, invoiceNumber) =>
+    tx.invoice.create({
+      data: {
+        invoiceNumber,
+        clientId,
+        projectId: projectId || null,
+        items,
+        ...totals,
+        currency: parsed.data.currency,
+        status: 'DRAFT',
+        dueDate: new Date(parsed.data.dueDate),
+        notes: parsed.data.notes,
+      },
+      include: { client: { select: { name: true } } },
+    })
+  );
 
   logActivity(ctx.db, ctx.userId, {
     type: 'invoice_created',
-    message: `created invoice ${invoice.invoiceNumber} for ${invoice.client.name} ($${Number(invoice.total).toLocaleString()})`,
+    message: `created invoice ${invoice.invoiceNumber} for ${invoice.client.name} (${invoiceTotalLabel(invoice)})`,
     entityType: 'Invoice',
     entityId: invoice.id,
   });

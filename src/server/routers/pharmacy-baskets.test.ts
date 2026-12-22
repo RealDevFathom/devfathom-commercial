@@ -1,8 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { hashSync } from 'bcryptjs';
 import type { Prisma } from '@/generated/prisma/client';
 import type { TRPCContext } from '../trpc';
 
+vi.mock('node:crypto', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:crypto')>();
+  return { ...actual, randomUUID: vi.fn(actual.randomUUID) };
+});
+
+// DEV-879: these fixtures model an approver with no approval authenticator, so the PIN is
+// checked exactly as before. approval-authenticator.test.ts covers the authenticator path.
+vi.mock('@/lib/approval-authenticator', async () => {
+  const { verifyOperatorCredential } = await import('@/lib/restaurant/operator-credentials');
+  return {
+    verifyApprovalSecret: async (
+      _db: unknown,
+      input: { secret: string; credentialHash: string }
+    ) =>
+      (await verifyOperatorCredential('PIN', input.secret, input.credentialHash)) ? 'PIN' : null,
+  };
+});
 vi.mock('@/lib/tenancy/scoped-db', () => ({ createTenantDb: vi.fn() }));
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: vi.fn() }));
 vi.mock('@/lib/entitlements', () => ({
@@ -19,6 +37,7 @@ vi.mock('@/server/audit', () => ({
   recordTrpcAudit: vi.fn(),
 }));
 
+import { withReach } from '../../../tests/helpers/branch-reach-fakes';
 import { pharmacyMarketingRouter } from './pharmacy-marketing';
 
 const pinHash = hashSync('1234', 4);
@@ -60,7 +79,7 @@ function setup(role = 'ADMIN') {
     failedAttempts: 0,
     lockedUntil: null as Date | null,
   };
-  const db = {
+  const plainDb = {
     organization: {
       findUnique: vi.fn(async () => ({
         id: 'org-a',
@@ -70,7 +89,19 @@ function setup(role = 'ADMIN') {
       })),
     },
     pharmacyBranch: { findFirst: vi.fn(async () => ({ id: 'branch-a' })) },
-    user: { findFirst: vi.fn(async () => ({ id: 'owner-a' })) },
+    user: {
+      findFirst: vi.fn(async () => ({ id: 'owner-a' })),
+      // Growth snapshots require both report capabilities through the real ABAC engine.
+      findUnique: vi.fn(async () => ({
+        organizationRole: {
+          permissions: [
+            { capability: 'reports:operational', effect: 'ALLOW' as const },
+            { capability: 'reports:financial', effect: 'ALLOW' as const },
+          ],
+        },
+        permissionOverrides: [] as Array<{ capability: string; effect: 'ALLOW' | 'DENY' }>,
+      })),
+    },
     pharmacySale: {
       findMany: vi.fn(async () => [
         {
@@ -90,19 +121,25 @@ function setup(role = 'ADMIN') {
       ]),
     },
     medicine: {
-      findMany: vi.fn(async (args: { select: { productName?: boolean } }) =>
-        args.select.productName
-          ? [
-              product('soap'),
-              product('cream'),
-              product('rx', { rx: true }),
-              product('restricted', { restricted: true }),
-              product('controlled', { controlled: true }),
-              product('otc', { otc: true, productFamily: 'PHARMACEUTICAL' }),
-            ]
-          : [{ id: 'cream' }, { id: 'soap' }]
+      findMany: vi.fn(
+        async (args: { select: { productName?: boolean; productFamily?: boolean } }) =>
+          args.select.productName
+            ? [
+                product('soap'),
+                product('cream'),
+                product('rx', { rx: true }),
+                product('restricted', { restricted: true }),
+                product('controlled', { controlled: true }),
+                product('otc', { otc: true, productFamily: 'PHARMACEUTICAL' }),
+              ]
+            : args.select.productFamily
+              ? [product('cream'), product('soap')]
+              : [{ id: 'cream' }, { id: 'soap' }]
       ),
     },
+    // Catalogue names read by the WhatsApp compliance linter at template approval.
+    medicineAlias: { findMany: vi.fn(async () => []) },
+    ingredient: { findMany: vi.fn(async () => []) },
     restaurantStaffProfile: { findMany: vi.fn(async () => [{ id: 'staff-owner' }]) },
     restaurantOperatorCredential: {
       findFirst: vi.fn(async () => credential),
@@ -147,6 +184,11 @@ function setup(role = 'ADMIN') {
     }),
     $transaction: vi.fn(),
   };
+  // OW4: a role ADMIN assigned to branch-a, the branch these tests work at.
+  const db = withReach(plainDb as never, 'admin', {
+    branches: ['branch-a'],
+    assigned: ['branch-a'],
+  }) as typeof plainDb;
   db.$transaction.mockImplementation((work) => work(db));
   const ctx = {
     db,
@@ -180,10 +222,16 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-10-31T12:00:00Z'));
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.mocked(randomUUID).mockReset();
+});
 
 describe('reachable pharmacy basket workflow', () => {
   it('reads completed tenant/branch receipts, persists evidence, and lets the solo owner PIN-approve an audited generic draft', async () => {
+    // Keep the full INSERT assertion, but don't let the generated review ID match the PIN.
+    const reviewId = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
+    vi.mocked(randomUUID).mockReturnValue(reviewId);
     const { caller, db, ctx, approve, review } = setup();
     expect(await approve()).toEqual({ campaignId: 'campaign-a', replay: false });
     expect(db.pharmacySale.findMany).toHaveBeenCalledWith(
@@ -238,6 +286,7 @@ describe('reachable pharmacy basket workflow', () => {
     const insert = db.$executeRaw.mock.calls.find(([sql]) =>
       sql.text.includes('INSERT INTO pharmacy_growth_reviews')
     )![0];
+    expect(insert.values[0]).toBe(reviewId);
     expect(insert.values).toContain('owner-a');
     expect(JSON.stringify(insert.values)).not.toContain('1234');
     expect(ctx.audit.detail).toMatchObject({ skipInput: true });
@@ -248,6 +297,26 @@ describe('reachable pharmacy basket workflow', () => {
     await expect(caller.generateBaskets(generate)).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(db.pharmacySale.findMany).not.toHaveBeenCalled();
   });
+
+  it.each(['reports:operational', 'reports:financial'] as const)(
+    'refuses an owner with a current %s DENY before reading or saving evidence',
+    async (capability) => {
+      const { caller, db } = setup();
+      const permissions = await db.user.findUnique();
+      db.user.findUnique.mockResolvedValue({
+        ...permissions,
+        permissionOverrides: [{ capability, effect: 'DENY' }],
+      });
+
+      await expect(caller.generateBaskets(generate)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Financial report permission is required.',
+      });
+      expect(db.pharmacySale.findMany).not.toHaveBeenCalled();
+      expect(db.$executeRaw).not.toHaveBeenCalled();
+      expect(db.pharmacyCampaign.create).not.toHaveBeenCalled();
+    }
+  );
 
   it.each(['actor', 'branch', 'lifecycle'])(
     'rejects current %s revocation before reading evidence',

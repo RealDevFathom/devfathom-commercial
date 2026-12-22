@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Integrated tip: refunds also post finance entries and request counter evidence; this suite is
 // about the returned-value cap, so those collaborators are stubbed.
@@ -14,6 +14,12 @@ vi.mock('@/lib/pharmacy/counter-evidence', async (importOriginal) => ({
 }));
 
 vi.mock('server-only', () => ({}));
+// DEV-647: the manager/owner refund gate has its own suite (pharmacy-sales.refund-pin.test.ts).
+vi.mock('@/lib/pharmacy/refund-authorization', async (original) => ({
+  ...(await original<typeof import('@/lib/pharmacy/refund-authorization')>()),
+  actorMayRefund: async () => true,
+  authenticateRefundPin: async () => ({ verified: true }),
+}));
 vi.mock('@/lib/tenancy/scoped-db', () => ({ createTenantDb: vi.fn() }));
 vi.mock('@/lib/tenancy/tenant-actor', () => ({ resolveTenantActor: vi.fn() }));
 vi.mock('@/lib/entitlements', () => ({
@@ -21,6 +27,7 @@ vi.mock('@/lib/entitlements', () => ({
   resolveOrganizationEntitlements: vi.fn(),
 }));
 vi.mock('@/server/audit', () => ({
+  annotateAudit: vi.fn(),
   ipFromHeaders: vi.fn(() => null),
   isAuditExcludedPath: vi.fn(() => false),
   recordTrpcAudit: vi.fn(),
@@ -30,6 +37,7 @@ import { refundPharmacyTender } from '@/lib/pharmacy/settlement';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import { router, type TRPCContext } from '../trpc';
 import { pharmacySalesRouter } from './pharmacy-sales';
+import { withReachUser } from '../../../tests/helpers/sales-reach';
 
 const app = router({ pharmacySales: pharmacySalesRouter });
 const scope = { organizationId: 'org-1', branchId: 'branch-1', actorId: 'actor-1' };
@@ -46,7 +54,7 @@ const input = {
 function fixture(returnedUnits: number, priorRefunds: number[] = []) {
   let payloadHash = '';
   const db = {
-    user: {
+    user: withReachUser({
       findUnique: vi.fn().mockResolvedValue({
         status: 'ACTIVE',
         organizationId: 'org-1',
@@ -55,7 +63,7 @@ function fixture(returnedUnits: number, priorRefunds: number[] = []) {
         },
         permissionOverrides: [],
       }),
-    },
+    }),
     pharmacyBranch: {
       findFirst: vi.fn().mockResolvedValue({ id: 'branch-1' }),
       findMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
@@ -106,9 +114,17 @@ function fixture(returnedUnits: number, priorRefunds: number[] = []) {
         })),
       }),
     },
-    pharmacyDrawerSession: { findFirst: vi.fn().mockResolvedValue({ id: 'drawer-1' }) },
+    // DEV-821: the refunding actor runs this till.
+    pharmacyDrawerSession: {
+      findFirst: vi.fn().mockResolvedValue({
+        id: 'drawer-1',
+        openedByActorId: 'actor-1',
+        operatingCashierId: 'actor-1',
+      }),
+    },
     // F3: the business day is open.
     pharmacyDailyClose: { findFirst: vi.fn().mockResolvedValue(null) },
+    organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'Asia/Karachi' }) },
     pharmacyRefund: { create: vi.fn(async ({ data }) => ({ id: 'refund-1', ...data })) },
     pharmacyDrawerMovement: { create: vi.fn().mockResolvedValue({}) },
     $transaction: vi.fn(async (callback: (tx: unknown) => unknown): Promise<unknown> =>
@@ -130,6 +146,16 @@ function fixture(returnedUnits: number, priorRefunds: number[] = []) {
   return { db, caller: app.createCaller(context).pharmacySales };
 }
 
+// DEV-630: the API refunds on the branch's current business day, so the clock is
+// pinned to the fixture's day (14:00 in Karachi).
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-09-29T09:00:00.000Z'));
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 for (const boundary of ['service', 'API'] as const) {
   describe(`${boundary} mandatory returned-value cap`, () => {
     for (const flag of [{}, { requireReturnedValue: false }, { requireReturnedValue: true }]) {
@@ -137,7 +163,7 @@ for (const boundary of ['service', 'API'] as const) {
       const run = (f: ReturnType<typeof fixture>, amountMinor = 100) => {
         const request = { ...input, ...flag, amountMinor };
         return boundary === 'API'
-          ? f.caller.refundTender(request)
+          ? f.caller.refundTender({ ...request, managerPin: '1234' })
           : refundPharmacyTender(f.db as unknown as ScopedDb, scope, request);
       };
       const assertLocked = (f: ReturnType<typeof fixture>) => {
@@ -163,7 +189,7 @@ for (const boundary of ['service', 'API'] as const) {
           },
           include: {
             lines: { include: { unidentifiedReturnHolds: true, returnLines: true } },
-            refunds: true,
+            refunds: { include: { originalTender: { select: { type: true } } } },
           },
         });
       };
@@ -199,11 +225,13 @@ it('includes unidentified quarantine holdings in the mandatory refund cap', asyn
   const f = fixture(0);
   const sale = await f.db.pharmacySale.findFirst();
   sale.lines[0].unidentifiedReturnHolds.push({ canonicalUnits: 2 });
-  await expect(f.caller.refundTender({ ...input, amountMinor: 201 })).rejects.toThrow(
-    'REFUND_EXCEEDS_TENDER'
-  );
+  await expect(
+    f.caller.refundTender({ ...input, amountMinor: 201, managerPin: '1234' })
+  ).rejects.toThrow('REFUND_EXCEEDS_TENDER');
   expect(f.db.pharmacyRefund.create).not.toHaveBeenCalled();
-  await expect(f.caller.refundTender({ ...input, amountMinor: 200 })).resolves.toMatchObject({
+  await expect(
+    f.caller.refundTender({ ...input, amountMinor: 200, managerPin: '1234' })
+  ).resolves.toMatchObject({
     refundId: 'refund-1',
   });
 });

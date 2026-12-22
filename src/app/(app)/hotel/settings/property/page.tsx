@@ -1,3 +1,4 @@
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import type { Metadata } from 'next';
 import { TRPCError } from '@trpc/server';
 
@@ -61,7 +62,7 @@ export default async function HotelPropertySettingsPage({
   }
 
   return (
-    <main className="min-w-0 space-y-6">
+    <div className="min-w-0 space-y-6">
       <PageHeader
         eyebrow="Hospitality"
         heading="Property settings"
@@ -81,7 +82,7 @@ export default async function HotelPropertySettingsPage({
                 <label htmlFor="settings-property" className="block text-sm font-semibold">
                   Property
                 </label>
-                <select
+                <StudioSelect
                   id="settings-property"
                   name="branchId"
                   defaultValue=""
@@ -96,7 +97,7 @@ export default async function HotelPropertySettingsPage({
                       {property.name}
                     </option>
                   ))}
-                </select>
+                </StudioSelect>
               </div>
               <button type="submit" className={buttonVariants({ className: 'min-h-11' })}>
                 Open property settings
@@ -133,6 +134,6 @@ export default async function HotelPropertySettingsPage({
           </a>
         </SectionCard>
       )}
-    </main>
+    </div>
   );
 }

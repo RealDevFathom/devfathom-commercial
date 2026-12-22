@@ -1,6 +1,16 @@
 'use client';
 
-import { useMemo, useRef, useState, type ChangeEvent, type DragEvent, type ReactNode } from 'react';
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
+import {
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+  type ReactNode,
+} from 'react';
 import { useRouter } from 'next/navigation';
 import type { inferRouterOutputs } from '@trpc/server';
 
@@ -21,6 +31,12 @@ import {
 } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
 import { trpc } from '@/lib/trpc';
+import {
+  MENU_IMPORT_MAX_MB,
+  MENU_IMPORT_SIZE_MESSAGE,
+  MENU_IMPORT_UPLOAD_URL,
+} from '@/lib/restaurant/menu-import-upload-contract';
+import type { CreateMenuImportResult } from '@/lib/restaurant/menu-import';
 import type { AppRouter } from '@/server/routers/_app';
 
 /**
@@ -93,7 +109,53 @@ type LineEditor = {
   note: string;
   mergeProductId: string;
   mergeVariantId: string;
+  /** Every size the reviewer is confirming. Sent with an accept; commit imports only these. */
+  variants: VariantDraft[];
 };
+
+/** `printed` is the extracted name and price text, kept as the hint for this row. */
+type VariantDraft = { name: string; priceAmount: string; printed: string | null };
+
+/** One size as read from a line's `extractedVariants` / `reviewedVariants` JSON. */
+type SizeRow = { name: string; amount: string | null; currency: string | null; raw: string | null };
+
+/** Tolerant read of the stored variant JSON. Anything malformed is simply not a size. */
+function sizesFrom(value: unknown): SizeRow[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => {
+    const record = (entry ?? {}) as { name?: unknown; price?: unknown };
+    if (typeof record.name !== 'string' || record.name.trim() === '') return [];
+    const price = (record.price ?? {}) as { amount?: unknown; currency?: unknown; raw?: unknown };
+    const text = (field: unknown) => (typeof field === 'string' ? field : null);
+    return [
+      {
+        name: record.name,
+        amount: text(price.amount),
+        currency: text(price.currency),
+        raw: text(price.raw),
+      },
+    ];
+  });
+}
+
+/** Same names and amounts in the same order; currency and printed text are not compared. */
+function sameSizes(left: SizeRow[], right: SizeRow[]): boolean {
+  const amount = (value: string | null) => (value === null ? null : Number(value));
+  return (
+    left.length === right.length &&
+    left.every(
+      (size, index) =>
+        size.name === right[index]!.name && amount(size.amount) === amount(right[index]!.amount)
+    )
+  );
+}
+
+function sizeLabel(size: SizeRow, fallbackCurrency: string | null): string {
+  const price = size.amount
+    ? `${size.amount} ${size.currency ?? fallbackCurrency ?? ''}`.trim()
+    : (size.raw ?? 'no price');
+  return `${size.name}: ${price}`;
+}
 
 const labelClass =
   'block font-mono text-[0.6875rem] font-semibold uppercase tracking-wide text-text-muted';
@@ -152,34 +214,33 @@ function formatBytes(bytes: number): string {
 }
 
 /**
- * Base64 without `FileReader`, so the encode is awaited rather than raced with
- * a callback. Chunked because `String.fromCharCode(...bytes)` blows the call
- * stack on a multi-megabyte upload.
- */
-async function fileToBase64(file: File): Promise<string> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const CHUNK = 0x8000;
-  let binary = '';
-  for (let offset = 0; offset < bytes.length; offset += CHUNK) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + CHUNK));
-  }
-  return btoa(binary);
-}
-
-/**
  * The hint sits outside the `<label>` on purpose. Several hints echo the
  * extracted value, and a wrapping label would fold that untrusted text into the
  * control's accessible name — so the name stays the field, and the hint stays
  * adjacent visible text.
  */
-function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
+function Field({
+  label,
+  children,
+  hint,
+  hintId,
+}: {
+  label: string;
+  children: ReactNode;
+  hint?: string;
+  hintId?: string;
+}) {
   return (
     <div className="space-y-1.5">
       <label className="block space-y-1.5">
         <span className={labelClass}>{label}</span>
         {children}
       </label>
-      {hint ? <span className="block text-xs text-text-muted">{hint}</span> : null}
+      {hint ? (
+        <span id={hintId} className="block text-xs text-text-muted">
+          {hint}
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -231,7 +292,30 @@ function editorFor(line: ImportLine): LineEditor {
     note: line.reviewNote ?? '',
     mergeProductId: line.mergeProductId ?? '',
     mergeVariantId: line.mergeVariantId ?? '',
+    // Start from what the reviewer already confirmed, else from what was extracted,
+    // so the sizes shown are exactly the sizes an accept will confirm.
+    variants: variantDraftsFor(line),
   };
+}
+
+function variantDraftsFor(line: ImportLine): VariantDraft[] {
+  const extracted = sizesFrom(line.extractedVariants);
+  // Mirrors the server: a confirmed size is linked to its printed size by name,
+  // or by an unchanged figure after the reviewer corrected the name.
+  const sameAmount = (left: string | null, right: string | null) =>
+    left !== null && right !== null && Number(left) === Number(right);
+  const printedFor = (size: SizeRow) => {
+    const match =
+      extracted.find((printed) => printed.name === size.name) ??
+      extracted.find((printed) => sameAmount(printed.amount, size.amount));
+    return match ? `Printed: ${match.name} ${match.raw ?? match.amount ?? ''}`.trim() : null;
+  };
+  const source = line.reviewedVariants !== null ? sizesFrom(line.reviewedVariants) : extracted;
+  return source.map((size) => ({
+    name: size.name,
+    priceAmount: size.amount ?? '',
+    printed: printedFor(size),
+  }));
 }
 
 /** Blank means "no override" — send `null` so the server clears any earlier edit. */
@@ -264,8 +348,9 @@ export function RestaurantMenuImportConsole({
   const [statusMessage, setStatusMessage] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const [isEncoding, setIsEncoding] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const uploadInProgress = useRef(false);
+  const uploadErrorId = useId();
 
   const active = moduleEnabled && canImport && !loadError;
 
@@ -285,20 +370,6 @@ export function RestaurantMenuImportConsole({
     void detailQuery.refetch();
     void summaryQuery.refetch();
   }
-
-  const uploadMutation = trpc.restaurantMenuImport.upload.useMutation({
-    onSuccess: (result) => {
-      setUploadError('');
-      setSelectedImportId(result.importId);
-      setStatusMessage(
-        result.deduplicated
-          ? 'That file was already uploaded; resumed the existing import.'
-          : `Uploaded ${result.pageCount} page(s). Extraction is queued.`
-      );
-      router.refresh();
-    },
-    onError: (error) => setUploadError(errorMessage(error, 'The upload could not be accepted.')),
-  });
 
   const reviewMutation = trpc.restaurantMenuImport.reviewLine.useMutation({
     onSuccess: (line) => {
@@ -336,11 +407,7 @@ export function RestaurantMenuImportConsole({
   });
 
   const busy =
-    isEncoding ||
-    uploadMutation.isPending ||
-    reviewMutation.isPending ||
-    commitMutation.isPending ||
-    discardMutation.isPending;
+    uploading || reviewMutation.isPending || commitMutation.isPending || discardMutation.isPending;
 
   const detail = detailQuery.data;
   const summary: ImportSummary | undefined = summaryQuery.data;
@@ -348,15 +415,20 @@ export function RestaurantMenuImportConsole({
   const readyToCommit = summary?.readyToCommit ?? false;
 
   async function submitFile(file: File | undefined) {
-    if (!file || busy || !limitsQuery.data?.available || limitsQuery.error) return;
+    if (
+      !file ||
+      busy ||
+      uploadInProgress.current ||
+      !limitsQuery.data?.available ||
+      limitsQuery.error
+    )
+      return;
     const limits = limitsQuery.data;
     setUploadError('');
     // Honour the server's limits before spending the user's bandwidth. The
     // server re-checks both, and decides the type from the bytes, not this hint.
     if (limits && file.size > limits.maxBytes) {
-      setUploadError(
-        `${file.name} is ${formatBytes(file.size)}. The maximum upload size is ${formatBytes(limits.maxBytes)}.`
-      );
+      setUploadError(MENU_IMPORT_SIZE_MESSAGE);
       return;
     }
     // `allowedMimeTypes` is a literal union on the wire; the browser's reported
@@ -368,18 +440,36 @@ export function RestaurantMenuImportConsole({
       );
       return;
     }
-    setIsEncoding(true);
+    const fallback = 'The upload could not be accepted. Try again shortly.';
+    uploadInProgress.current = true;
+    setUploading(true);
     try {
-      const content = await fileToBase64(file);
-      uploadMutation.mutate({
-        fileName: file.name,
-        content,
-        declaredMimeType: file.type || null,
-      });
+      const body = new FormData();
+      body.set('file', file);
+      const response = await fetch(MENU_IMPORT_UPLOAD_URL, { method: 'POST', body });
+      if (!response.ok) {
+        const contentType = response.headers.get('content-type') ?? '';
+        const message = contentType.startsWith('text/plain')
+          ? await response.text()
+          : contentType.startsWith('application/json')
+            ? ((await response.json()) as { error?: unknown }).error
+            : null;
+        setUploadError(typeof message === 'string' && message ? message : fallback);
+        return;
+      }
+      const result = (await response.json()) as CreateMenuImportResult;
+      setSelectedImportId(result.importId);
+      setStatusMessage(
+        result.deduplicated
+          ? 'That file was already uploaded; resumed the existing import.'
+          : `Uploaded ${result.pageCount} page(s). Extraction is queued.`
+      );
+      router.refresh();
     } catch {
-      setUploadError('The file could not be read from this device.');
+      setUploadError(fallback);
     } finally {
-      setIsEncoding(false);
+      uploadInProgress.current = false;
+      setUploading(false);
     }
   }
 
@@ -412,6 +502,14 @@ export function RestaurantMenuImportConsole({
       note: override(draft.note),
       mergeProductId: decision === 'MERGED' ? draft.mergeProductId : null,
       mergeVariantId: decision === 'MERGED' ? override(draft.mergeVariantId) : null,
+      ...(decision === 'ACCEPTED'
+        ? {
+            variants: draft.variants.map((variant) => ({
+              name: variant.name.trim(),
+              priceAmount: override(variant.priceAmount),
+            })),
+          }
+        : {}),
     });
   }
 
@@ -500,7 +598,7 @@ export function RestaurantMenuImportConsole({
         actions={
           limitsQuery.data ? (
             <span className="font-mono text-[0.625rem] tracking-wide text-text-muted uppercase">
-              Max {formatBytes(limitsQuery.data.maxBytes)}
+              Max {MENU_IMPORT_MAX_MB} MB
             </span>
           ) : null
         }
@@ -531,23 +629,24 @@ export function RestaurantMenuImportConsole({
           <div className="mt-4 flex justify-center">
             <Field label="Menu file">
               <input
-                ref={fileInputRef}
                 type="file"
                 accept={limitsQuery.data?.allowedMimeTypes.join(',')}
                 onChange={onFileChange}
+                aria-invalid={Boolean(uploadError)}
+                aria-describedby={uploadError ? uploadErrorId : undefined}
                 disabled={busy || !limitsQuery.data?.available || Boolean(limitsQuery.error)}
                 className="block w-full text-sm text-text-muted file:mr-3 file:h-11 file:cursor-pointer file:rounded-md file:border file:border-input file:bg-surface-raised file:px-4 file:text-sm file:font-medium file:text-text-strong hover:file:bg-muted focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
               />
             </Field>
           </div>
-          {isEncoding || uploadMutation.isPending ? (
+          {uploading ? (
             <p role="status" className="mt-3 text-sm text-text-muted">
-              {isEncoding ? 'Reading the file…' : 'Uploading…'}
+              Uploading…
             </p>
           ) : null}
         </div>
         {uploadError ? (
-          <p role="alert" className="mt-3 text-sm text-destructive">
+          <p id={uploadErrorId} role="alert" className="mt-3 text-sm text-destructive">
             {uploadError}
           </p>
         ) : null}
@@ -760,11 +859,21 @@ export function RestaurantMenuImportConsole({
                           </TableHeader>
                           <TableBody>
                             {page.lines.map((line, index) => {
+                              const extractedSizes = sizesFrom(line.extractedVariants);
+                              const confirmedSizes =
+                                line.reviewedVariants !== null
+                                  ? sizesFrom(line.reviewedVariants)
+                                  : null;
+                              // Confirming the sizes exactly as extracted is not a correction.
+                              const sizesChanged =
+                                confirmedSizes !== null &&
+                                !sameSizes(confirmedSizes, extractedSizes);
                               const corrected =
                                 line.reviewedProductName ??
                                 line.reviewedCategoryName ??
                                 line.reviewedPriceAmount ??
-                                line.reviewNote;
+                                line.reviewNote ??
+                                (sizesChanged || null);
                               // Three identically-labelled buttons per row are
                               // ambiguous to a screen reader, so each decision
                               // names its line. The name is extracted text and
@@ -797,6 +906,20 @@ export function RestaurantMenuImportConsole({
                                         fallback="(no price)"
                                       />
                                     </span>
+                                    {extractedSizes.length > 0 ? (
+                                      <ul
+                                        aria-label="Extracted sizes"
+                                        className="mt-1 space-y-0.5 text-xs tabular-nums text-text-muted"
+                                      >
+                                        {extractedSizes.map((size, sizeIndex) => (
+                                          <li key={sizeIndex}>
+                                            <Extracted
+                                              value={sizeLabel(size, line.extractedCurrency)}
+                                            />
+                                          </li>
+                                        ))}
+                                      </ul>
+                                    ) : null}
                                   </TableCell>
                                   <TableCell className="max-w-[18rem] align-top">
                                     {corrected ? (
@@ -816,6 +939,28 @@ export function RestaurantMenuImportConsole({
                                           <span className="mt-0.5 block text-xs text-text-muted italic">
                                             {line.reviewNote}
                                           </span>
+                                        ) : null}
+                                        {sizesChanged && confirmedSizes?.length === 0 ? (
+                                          <span className="mt-0.5 block text-xs text-text-muted">
+                                            All sizes removed
+                                          </span>
+                                        ) : null}
+                                        {sizesChanged &&
+                                        confirmedSizes &&
+                                        confirmedSizes.length > 0 ? (
+                                          <ul
+                                            aria-label="Confirmed sizes"
+                                            className="mt-1 space-y-0.5 text-xs tabular-nums text-text-muted"
+                                          >
+                                            {confirmedSizes.map((size, sizeIndex) => (
+                                              <li key={sizeIndex}>
+                                                {sizeLabel(
+                                                  size,
+                                                  line.reviewedCurrency ?? line.extractedCurrency
+                                                )}
+                                              </li>
+                                            ))}
+                                          </ul>
                                         ) : null}
                                       </>
                                     ) : (
@@ -920,7 +1065,9 @@ export function RestaurantMenuImportConsole({
                 {readyToCommit
                   ? 'Every line has a decision. This import is ready.'
                   : summary
-                    ? `${summary.PENDING} line(s) still need a decision, and at least one line must be accepted or merged, before this menu can be imported.`
+                    ? summary.PENDING === 0 && summary.sizesUnconfirmed > 0
+                      ? `${summary.sizesUnconfirmed} accepted line(s) have sizes nobody confirmed. Accept them again after checking each size price.`
+                      : `${summary.PENDING} line(s) still need a decision, and at least one line must be accepted or merged, before this menu can be imported.`
                     : 'Reading review progress…'}
               </div>
 
@@ -999,12 +1146,24 @@ function LineEditorPanel({
   onAccept: (line: ImportLine) => void;
   onMerge: (line: ImportLine) => void;
 }) {
+  const rowId = `${useId()}-${line.id}`;
+  const productHintId = `${rowId}-product-hint`;
+  const variantHintId = `${rowId}-variant-hint`;
   const selectedProduct = mergeCandidates.find(
     (candidate) => candidate.id === editor.mergeProductId
   );
 
   function set<K extends keyof LineEditor>(key: K, value: LineEditor[K]) {
     onChange({ ...editor, [key]: value });
+  }
+
+  const extractedSizes = sizesFrom(line.extractedVariants);
+
+  function setVariant(index: number, patch: Partial<VariantDraft>) {
+    set(
+      'variants',
+      editor.variants.map((variant, at) => (at === index ? { ...variant, ...patch } : variant))
+    );
   }
 
   return (
@@ -1076,11 +1235,66 @@ function LineEditorPanel({
             />
           </Field>
         </div>
+        {editor.variants.length > 0 || extractedSizes.length > 0 ? (
+          <fieldset className="space-y-3 md:col-span-2">
+            <legend className={labelClass}>Sizes</legend>
+            <p className="text-xs text-text-muted">
+              Each size becomes its own draft price. Accepting confirms these names and prices
+              exactly as shown; remove a size to leave it out.
+            </p>
+            {editor.variants.length === 0 ? (
+              <p className="text-xs text-text-faint">No sizes will be imported.</p>
+            ) : (
+              editor.variants.map((variant, index) => (
+                <div key={index} className="space-y-1.5">
+                  <p className="text-xs text-text-muted">
+                    <Extracted value={variant.printed} fallback="Added by the reviewer." />
+                  </p>
+                  <div className="grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,10rem)_auto]">
+                    <Field label={`Size ${index + 1} name`}>
+                      <Input
+                        value={variant.name}
+                        onChange={(event) => setVariant(index, { name: event.target.value })}
+                        disabled={busy}
+                        maxLength={120}
+                      />
+                    </Field>
+                    <Field label={`Size ${index + 1} price`}>
+                      <Input
+                        value={variant.priceAmount}
+                        onChange={(event) => setVariant(index, { priceAmount: event.target.value })}
+                        inputMode="decimal"
+                        disabled={busy}
+                      />
+                    </Field>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`Remove size ${index + 1}`}
+                      disabled={busy}
+                      onClick={() =>
+                        set(
+                          'variants',
+                          editor.variants.filter((_, at) => at !== index)
+                        )
+                      }
+                    >
+                      Remove
+                    </Button>
+                  </div>
+                </div>
+              ))
+            )}
+          </fieldset>
+        ) : null}
         <Field
           label="Merge into existing product"
           hint="Required for a merge; ignored when accepting as new."
+          hintId={productHintId}
         >
-          <select
+          <StudioSelect
+            aria-describedby={productHintId}
             className={selectClass}
             value={editor.mergeProductId}
             disabled={busy}
@@ -1094,10 +1308,15 @@ function LineEditorPanel({
                 {candidate.name}
               </option>
             ))}
-          </select>
+          </StudioSelect>
         </Field>
-        <Field label="Merge into variant" hint="Optional. Only when a product is selected.">
-          <select
+        <Field
+          label="Merge into variant"
+          hint="Optional. Only when a product is selected."
+          hintId={variantHintId}
+        >
+          <StudioSelect
+            aria-describedby={variantHintId}
             className={selectClass}
             value={editor.mergeVariantId}
             disabled={busy || !selectedProduct}
@@ -1109,7 +1328,7 @@ function LineEditorPanel({
                 {variant.name}
               </option>
             ))}
-          </select>
+          </StudioSelect>
         </Field>
       </div>
 

@@ -1,3 +1,4 @@
+import { chooseSelectField } from './fixtures/select-field';
 import { randomUUID } from 'node:crypto';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 
@@ -160,7 +161,7 @@ async function enterDemo(page: Page, perspective: Perspective, selectedSeat = se
   } else if (perspective.key === 'finance') {
     await expect(page.getByRole('heading', { name: 'Finance unavailable' })).toHaveCount(0);
     await expect(page.getByRole('tab', { name: 'Payments', exact: true })).toBeVisible();
-    await expect(page.getByLabel('Branch', { exact: true })).toBeEnabled();
+    await expect(page.getByRole('combobox', { name: 'Branch', exact: true })).toBeEnabled();
   }
   return { page, user, terminal };
 }
@@ -194,7 +195,7 @@ async function addModifiedItem(page: Page) {
       await option.check();
     }
   }
-  await page.getByLabel('Quantity').fill('2');
+  await page.getByRole('spinbutton', { name: 'Quantity', exact: true }).fill('2');
   await page.getByLabel('Seat', { exact: true }).fill('1');
   await page.getByRole('button', { name: 'Add to order', exact: true }).click();
   const line = page.getByRole('listitem').filter({ hasText: itemName });
@@ -320,6 +321,12 @@ test('seven real logins share a waiter, kitchen and cashier handoff with enforce
     ).toBeVisible();
     const { itemName, modifierName } = await addModifiedItem(waiter.page);
 
+    // The kitchen schedules its next poll five seconds after the previous
+    // response. Observe that refresh before checking the incoming ticket.
+    const refresh = await kitchen.page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/restaurant/kds/queue'
+    );
+    expect(refresh.status()).toBe(200);
     const ticket = kitchen.page
       .getByRole('article')
       .filter({ hasText: new RegExp(`Order #${opened.orderNumber}\\b`) });
@@ -354,7 +361,9 @@ test('seven real logins share a waiter, kitchen and cashier handoff with enforce
     const checkout = cashier.page.getByRole('dialog', { name: 'Collect payment', exact: true });
     await expect(checkout).toBeVisible();
     await checkout.getByRole('button', { name: 'Cut single bill', exact: true }).click();
-    await expect(checkout.getByLabel('Tender type')).toBeVisible();
+    await expect(
+      checkout.getByRole('combobox', { name: 'Tender type', exact: true })
+    ).toBeVisible();
     const summaryPath = `/api/restaurant/checkout/summary?orderId=${encodeURIComponent(opened.orderId)}`;
     const cashierHeaders = {
       Origin: origin.origin,
@@ -391,8 +400,13 @@ test('seven real logins share a waiter, kitchen and cashier handoff with enforce
     expect(unchanged.status()).toBe(200);
     expect(await unchanged.json()).toEqual(before);
 
-    await checkout.getByLabel('Tender type').selectOption('CARD');
+    await chooseSelectField(
+      checkout.getByRole('combobox', { name: 'Tender type', exact: true }),
+      'CARD'
+    );
     await checkout.getByLabel('Amount', { exact: true }).fill(bill.grandTotal);
+    await checkout.getByLabel('Approval code', { exact: true }).fill('E2E739');
+    await checkout.getByLabel('Last 4 digits or reference', { exact: true }).fill('4242');
     const paidPending = cashier.page.waitForResponse(
       (response) =>
         response.url().endsWith('/api/restaurant/checkout/tender') &&

@@ -12,6 +12,7 @@ type Permission = { capability: string; effect: 'ALLOW' | 'DENY' };
 function authorizationDb(options: {
   overrides?: Permission[];
   rolePermissions?: Permission[];
+  pharmacySystemRole?: boolean;
   throws?: boolean;
 }): AuthzDb {
   return {
@@ -19,8 +20,12 @@ function authorizationDb(options: {
       findUnique: options.throws
         ? vi.fn().mockRejectedValue(new Error('database unavailable'))
         : vi.fn().mockResolvedValue({
+            organization: { vertical: options.pharmacySystemRole ? 'PHARMACY' : 'AGENCY' },
             organizationRole: options.rolePermissions
-              ? { permissions: options.rolePermissions }
+              ? {
+                  permissions: options.rolePermissions,
+                  isSystem: options.pharmacySystemRole === true,
+                }
               : null,
             permissionOverrides: options.overrides ?? [],
           }),
@@ -48,6 +53,8 @@ describe('opt-in pharmacy Owner / Operator access', () => {
     'pharmacy:counter',
     'pharmacy:close',
     'pharmacy:manage',
+    'pharmacy:procurement-approve',
+    'pharmacy:catalogue-edit',
   ] as const satisfies readonly Action[];
   const proprietor = { ...employee, role: 'ADMIN' };
   const permissionsFor = (key: string): Permission[] =>
@@ -63,10 +70,13 @@ describe('opt-in pharmacy Owner / Operator access', () => {
     ).resolves.toBe(true);
   });
 
-  it.each(['admin:access', 'finance:read', 'team:setRole'] as const)(
+  it.each(['admin:access', 'finance:read', 'finance:manage', 'team:setRole'] as const)(
     'requires tenant ADMIN alongside the template for %s',
     async (action) => {
-      const db = authorizationDb({ rolePermissions: permissionsFor('owner-operator') });
+      const db = authorizationDb({
+        rolePermissions: permissionsFor('owner-operator'),
+        pharmacySystemRole: true,
+      });
       expect(isAdmin(proprietor.role)).toBe(true);
       expect(isAdmin(employee.role)).toBe(false);
       await expect(can(proprietor, action, undefined, { db })).resolves.toBe(true);
@@ -241,6 +251,105 @@ describe('opt-in pharmacy Owner / Operator access', () => {
   });
 });
 
+describe('mandatory resignation review constraints', () => {
+  const pending = {
+    type: 'Resignation',
+    userId: 'other-user',
+    status: 'PENDING',
+    targetRole: 'EMPLOYEE',
+  };
+  const grants = ['*', 'resignation:*', 'resignation:review'];
+
+  describe.each(['rolePermissions', 'overrides'] as const)('%s ALLOW', (source) => {
+    it.each(grants)(
+      '%s cannot bypass resource constraints for any reviewer role',
+      async (capability) => {
+        const db = authorizationDb({ [source]: [{ capability, effect: 'ALLOW' }] });
+        for (const role of ['ADMIN', 'HR', 'EMPLOYEE']) {
+          const subject = { ...employee, role };
+          // Persisted capabilities establish eligibility even without a static role grant.
+          await expect(can(subject, 'resignation:review', pending, { db })).resolves.toBe(true);
+          await expect(
+            can(subject, 'resignation:review', { ...pending, userId: subject.id }, { db })
+          ).resolves.toBe(false);
+          for (const status of ['APPROVED', 'DECLINED', 'WITHDRAWN']) {
+            await expect(
+              can(subject, 'resignation:review', { ...pending, status }, { db })
+            ).resolves.toBe(false);
+          }
+        }
+        await expect(
+          can(
+            { ...employee, role: 'HR' },
+            'resignation:review',
+            { ...pending, targetRole: 'ADMIN' },
+            { db }
+          )
+        ).resolves.toBe(false);
+        await expect(
+          can(
+            { ...employee, role: 'ADMIN' },
+            'resignation:review',
+            { ...pending, targetRole: 'ADMIN' },
+            { db }
+          )
+        ).resolves.toBe(true);
+      }
+    );
+  });
+
+  it('fails closed on absent or incomplete resources even with wildcard ALLOW', async () => {
+    const db = authorizationDb({ rolePermissions: [{ capability: '*', effect: 'ALLOW' }] });
+    const subject = { ...employee, role: 'ADMIN' };
+    const resources = [
+      undefined,
+      { type: 'Resignation' },
+      { ...pending, type: 'User' },
+      { ...pending, status: undefined },
+      { ...pending, userId: undefined },
+      { ...pending, userId: '' },
+      { ...pending, targetRole: undefined },
+      { ...pending, targetRole: '' },
+    ];
+    for (const resource of resources) {
+      await expect(can(subject, 'resignation:review', resource, { db })).resolves.toBe(false);
+    }
+  });
+
+  it.each(['ADMIN', 'HR', 'EMPLOYEE'])(
+    'preserves static eligibility and constraints for %s',
+    async (role) => {
+      const subject = { ...employee, role };
+      const db = authorizationDb({});
+      await expect(can(subject, 'resignation:review', pending, { db })).resolves.toBe(
+        role !== 'EMPLOYEE'
+      );
+      await expect(
+        can(subject, 'resignation:review', { ...pending, userId: subject.id }, { db })
+      ).resolves.toBe(false);
+      await expect(
+        can(subject, 'resignation:review', { ...pending, status: 'APPROVED' }, { db })
+      ).resolves.toBe(false);
+    }
+  );
+
+  it.each(grants)('preserves %s DENY precedence over valid reviews', async (capability) => {
+    const subject = { ...employee, role: 'ADMIN' };
+    for (const db of [
+      authorizationDb({
+        rolePermissions: [{ capability: '*', effect: 'ALLOW' }],
+        overrides: [{ capability, effect: 'DENY' }],
+      }),
+      authorizationDb({
+        rolePermissions: [{ capability, effect: 'DENY' }],
+        overrides: [{ capability: 'resignation:review', effect: 'ALLOW' }],
+      }),
+    ]) {
+      await expect(can(subject, 'resignation:review', pending, { db })).resolves.toBe(false);
+    }
+  });
+});
+
 describe('custom ABAC decisions', () => {
   const pharmacyPermissionsFor = (roleKey: string): Permission[] =>
     roleTemplatesForVertical('PHARMACY')
@@ -295,6 +404,112 @@ describe('custom ABAC decisions', () => {
         }),
       })
     ).resolves.toBe(false);
+  });
+
+  describe('purchase-order approval (pharmacy:procurement-approve)', () => {
+    const approve = 'pharmacy:procurement-approve' as const;
+
+    it.each(['manager', 'owner', 'owner-operator'])('is held by the %s template', async (key) => {
+      await expect(
+        can(employee, approve, undefined, {
+          db: authorizationDb({ rolePermissions: pharmacyPermissionsFor(key) }),
+        })
+      ).resolves.toBe(true);
+    });
+
+    it.each(['cashier', 'procurement', 'pharmacist', 'inventory', 'finance', 'auditor'])(
+      'is not held by the %s template',
+      async (key) => {
+        await expect(
+          can(employee, approve, undefined, {
+            db: authorizationDb({ rolePermissions: pharmacyPermissionsFor(key) }),
+          })
+        ).resolves.toBe(false);
+      }
+    );
+
+    it('is held directly by the solo owner (tenant admin without a role)', async () => {
+      await expect(
+        can({ ...employee, role: 'ADMIN' }, approve, undefined, { db: authorizationDb({}) })
+      ).resolves.toBe(true);
+    });
+
+    it('does not let tenant admin authority bypass an assigned role without it', async () => {
+      await expect(
+        can({ ...employee, role: 'ADMIN' }, approve, undefined, {
+          db: authorizationDb({ rolePermissions: pharmacyPermissionsFor('procurement') }),
+        })
+      ).resolves.toBe(false);
+    });
+
+    it('lets an explicit deny revoke it from the solo owner', async () => {
+      await expect(
+        can({ ...employee, role: 'ADMIN' }, approve, undefined, {
+          db: authorizationDb({ overrides: [{ capability: approve, effect: 'DENY' }] }),
+        })
+      ).resolves.toBe(false);
+    });
+  });
+
+  describe('catalogue editing (pharmacy:catalogue-edit, DEV-19)', () => {
+    const edit = 'pharmacy:catalogue-edit' as const;
+
+    it.each(['owner', 'owner-operator'])('is held by the %s template', async (key) => {
+      await expect(
+        can(employee, edit, undefined, {
+          db: authorizationDb({ rolePermissions: pharmacyPermissionsFor(key) }),
+        })
+      ).resolves.toBe(true);
+    });
+
+    it.each([
+      'cashier',
+      'manager',
+      'pharmacist',
+      'pharmacist-cashier',
+      'procurement',
+      'inventory',
+      'finance',
+      'auditor',
+    ])('is not held by the %s template', async (key) => {
+      await expect(
+        can(employee, edit, undefined, {
+          db: authorizationDb({ rolePermissions: pharmacyPermissionsFor(key) }),
+        })
+      ).resolves.toBe(false);
+    });
+
+    it('is denied by default to a member without a grant', async () => {
+      await expect(can(employee, edit, undefined, { db: authorizationDb({}) })).resolves.toBe(
+        false
+      );
+    });
+
+    it('is held directly by a tenant admin without a role, and by the bootstrap admin role', async () => {
+      const admin = { ...employee, role: 'ADMIN' };
+      await expect(can(admin, edit, undefined, { db: authorizationDb({}) })).resolves.toBe(true);
+      await expect(
+        can(admin, edit, undefined, {
+          db: authorizationDb({ rolePermissions: [{ capability: '*', effect: 'ALLOW' }] }),
+        })
+      ).resolves.toBe(true);
+    });
+
+    it('does not let tenant admin authority bypass an assigned role without it', async () => {
+      await expect(
+        can({ ...employee, role: 'ADMIN' }, edit, undefined, {
+          db: authorizationDb({ rolePermissions: pharmacyPermissionsFor('cashier') }),
+        })
+      ).resolves.toBe(false);
+    });
+
+    it('lets an explicit deny revoke it from an administrator', async () => {
+      await expect(
+        can({ ...employee, role: 'ADMIN' }, edit, undefined, {
+          db: authorizationDb({ overrides: [{ capability: edit, effect: 'DENY' }] }),
+        })
+      ).resolves.toBe(false);
+    });
   });
 
   it('allows exact and namespace wildcard capabilities from a custom role', async () => {
@@ -364,6 +579,8 @@ describe('custom ABAC decisions', () => {
 
   it('pins customer management and the M8 capabilities as typed default-deny actions', async () => {
     const actions = [
+      'camera:playback',
+      'finance:manage',
       'customers:read',
       'customers:manage',
       'loyalty:redeem',
@@ -386,9 +603,18 @@ describe('custom ABAC decisions', () => {
       'pharmacy:catalogue-review',
       'pharmacy:orders',
       'pharmacy:counter',
+      // #638: back-office order cancel / item void. Granted through the manager
+      // role templates' `orders:void`, never by an agency role.
+      'orders:void',
+      // DEV-66: a discount without a manager's PIN. Exact grant only, default deny.
+      'pharmacy:discount',
+      // OW1: work at every branch. Exact grant only, default deny.
+      'pharmacy:all-branches',
+      // DEV-958: close a cash shift. Granted by role, default deny.
+      'pharmacy:shift-close',
     ] as const satisfies readonly Action[];
 
-    expect(ALL_ACTIONS.filter((action) => !action.startsWith('hotel:'))).toHaveLength(46);
+    expect(ALL_ACTIONS.filter((action) => !action.startsWith('hotel:'))).toHaveLength(56);
     for (const action of actions) {
       expect(ALL_ACTIONS).toContain(action);
       expect(POLICIES[action]).toHaveLength(0);
@@ -469,5 +695,94 @@ describe('hospitality capability namespace', () => {
         can({ ...employee, role }, 'hotel:folio-adjust', undefined, { db })
       ).resolves.toBe(false);
     }
+  });
+});
+
+describe('restaurant sign-in order-taking capability', () => {
+  it.each([
+    ['explicit grant', [{ capability: 'orders:take', effect: 'ALLOW' }], [], true],
+    ['owner wildcard', [{ capability: '*', effect: 'ALLOW' }], [], true],
+    [
+      'user deny overrides owner',
+      [{ capability: '*', effect: 'ALLOW' }],
+      [{ capability: 'orders:take', effect: 'DENY' }],
+      false,
+    ],
+    [
+      'role deny overrides user allow',
+      [{ capability: 'orders:take', effect: 'DENY' }],
+      [{ capability: 'orders:take', effect: 'ALLOW' }],
+      false,
+    ],
+    ['no grant', [], [], false],
+  ] as const)('%s', async (_name, rolePermissions, overrides, expected) => {
+    const db = authorizationDb({
+      rolePermissions: [...rolePermissions],
+      overrides: [...overrides],
+    });
+    expect(ALL_ACTIONS).toContain('orders:take');
+    expect(POLICIES['orders:take']).toEqual([]);
+    for (const role of ['ADMIN', 'EMPLOYEE']) {
+      await expect(can({ ...employee, role }, 'orders:take', undefined, { db })).resolves.toBe(
+        expected
+      );
+    }
+  });
+});
+
+describe('DEV-66 pharmacy:discount', () => {
+  const cashier = { ...employee, role: 'EMPLOYEE' };
+  const cashierRole = (extra: Permission[] = []) =>
+    authorizationDb({
+      rolePermissions: [
+        ...roleTemplatesForVertical('PHARMACY')
+          .find((role) => role.key === 'cashier')!
+          .capabilities.map((capability): Permission => ({ capability, effect: 'ALLOW' })),
+        ...extra,
+      ],
+    });
+
+  it('is not held by the default Cashier, Owner or tenant administrator', async () => {
+    await expect(can(cashier, 'pharmacy:discount', undefined, { db: cashierRole() })).resolves.toBe(
+      false
+    );
+    for (const key of ['owner', 'manager', 'owner-operator']) {
+      const db = authorizationDb({
+        rolePermissions: roleTemplatesForVertical('PHARMACY')
+          .find((role) => role.key === key)!
+          .capabilities.map((capability): Permission => ({ capability, effect: 'ALLOW' })),
+      });
+      await expect(
+        can({ ...employee, role: 'ADMIN' }, 'pharmacy:discount', undefined, { db })
+      ).resolves.toBe(false);
+    }
+    await expect(
+      can({ ...employee, role: 'ADMIN' }, 'pharmacy:discount', undefined, {
+        db: authorizationDb({ overrides: [{ capability: '*', effect: 'ALLOW' }] }),
+      })
+    ).resolves.toBe(false);
+  });
+
+  it('is held once the owner grants it to the role or the person, and a DENY wins', async () => {
+    await expect(
+      can(cashier, 'pharmacy:discount', undefined, {
+        db: cashierRole([{ capability: 'pharmacy:discount', effect: 'ALLOW' }]),
+      })
+    ).resolves.toBe(true);
+    await expect(
+      can(cashier, 'pharmacy:discount', undefined, {
+        db: authorizationDb({
+          overrides: [{ capability: 'pharmacy:discount', effect: 'ALLOW' }],
+        }),
+      })
+    ).resolves.toBe(true);
+    await expect(
+      can(cashier, 'pharmacy:discount', undefined, {
+        db: authorizationDb({
+          overrides: [{ capability: 'pharmacy:discount', effect: 'DENY' }],
+          rolePermissions: [{ capability: 'pharmacy:discount', effect: 'ALLOW' }],
+        }),
+      })
+    ).resolves.toBe(false);
   });
 });

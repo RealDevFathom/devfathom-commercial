@@ -1,17 +1,37 @@
 'use client';
 
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
+import {
+  Fragment,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
+import { PharmacyFinanceRoleFields } from './pharmacy-finance-role-fields';
+import { useOwnApprovalLabel } from '@/components/pharmacy/own-approval-copy';
+import Link from 'next/link';
 import { useSession } from 'next-auth/react';
-import { Check, Copy, KeyRound, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
+import { Check, Copy, KeyRound, Loader2, RefreshCw, ShieldCheck, UserPlus } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Switch as StudioSwitch } from '@/components/ui/switch';
 import { Input } from '@/components/ui/input';
 import { PageHeader } from '@/components/ui/page-header';
+import {
+  PERMISSION_DESCRIPTIONS,
+  PERMISSION_LABELS,
+  permissionDisplayName,
+} from '@/lib/abac/permission-labels';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
-import { useAssistant } from '@/lib/assistant-store';
+import { DEMO_WORKSPACE_MESSAGE, useAssistant } from '@/lib/assistant-store';
 import { verticalForModuleKey } from '@/lib/module-catalog';
+import { inviteCopyForVertical, type BaseRole } from '@/lib/team/invite-copy';
+import { AddMemberModal } from '../team/team-content';
 
 const inputClass =
   'h-10 w-full rounded-lg border border-border bg-background px-3 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15 aria-invalid:border-destructive aria-invalid:ring-2 aria-invalid:ring-destructive/20';
@@ -63,6 +83,35 @@ function SubmitButton({ pending, children }: { pending: boolean; children: React
       {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
       {children}
     </Button>
+  );
+}
+
+/** DEV-959B: the editor's own PIN, sent only for a pharmacy and only when one was typed. */
+function pinOf(form: FormData, pharmacy: boolean): { pin?: string } {
+  const pin = pharmacy ? String(form.get('pin') ?? '') : '';
+  return pin ? { pin } : {};
+}
+
+/** DEV-959B: in a pharmacy, a role change that touches a weighty sub-role needs the owner's PIN. */
+function AccessPinField({ className }: { className?: string }) {
+  const approvalLabel = useOwnApprovalLabel();
+  const id = useId();
+  return (
+    <label className={className}>
+      <span className={labelClass}>{approvalLabel}</span>
+      <Input
+        name="pin"
+        type="password"
+        inputMode="numeric"
+        autoComplete="off"
+        maxLength={8}
+        aria-describedby={`${id}-help`}
+      />
+      <span id={`${id}-help`} className="mt-1 block text-[11px] text-muted-foreground">
+        Needed when this gives or takes away a sub-role that carries extra weight. Only the owner
+        can make that change.
+      </span>
+    </label>
   );
 }
 
@@ -183,6 +232,10 @@ function AskFathomSettingsForm({ organizationId }: { organizationId: string }) {
               ? 'Chat availability has not been confirmed.'
               : `Saved setting: chat ${confirmed ? 'on' : 'off'}.${draft !== null ? ' Unsaved change.' : ''}`}
       </p>
+      {settings.data?.organizationId === organizationId &&
+        settings.data.unavailableReason === 'DEMO_WORKSPACE' && (
+          <p className="mt-2 text-sm text-text-muted">{DEMO_WORKSPACE_MESSAGE}</p>
+        )}
       {error && (
         <p role="alert" className="mt-2 text-sm text-destructive">
           {error} Your selection is kept. Retry save.
@@ -211,9 +264,11 @@ function AskFathomSettingsForm({ organizationId }: { organizationId: string }) {
 }
 
 export function OrganizationAdminContent() {
+  const { data: session, status: sessionStatus } = useSession();
   const utils = trpc.useUtils();
   const overview = trpc.organizationAdmin.overview.useQuery();
   const [revealedScimToken, setRevealedScimToken] = useState<string | null>(null);
+  const [inviteOpen, setInviteOpen] = useState(false);
   const refresh = async () => {
     await utils.organizationAdmin.overview.invalidate();
   };
@@ -284,18 +339,38 @@ export function OrganizationAdminContent() {
   }
   if (overview.error || !overview.data) {
     return (
-      <Card title="Organization administration">
-        <p className="text-sm text-destructive">
-          {overview.error?.message ?? 'Organization information is unavailable.'}
-        </p>
-      </Card>
+      <div className="mx-auto max-w-[1320px] space-y-6">
+        <PageHeader
+          eyebrow="ORGANIZATION CONTROL"
+          heading="Organization administration"
+          description="Manage your workspace identity, people, access, and licensed capabilities."
+        />
+        <Card title="Access unavailable">
+          <p className="text-sm text-destructive" role="alert">
+            {overview.error?.message ?? 'Organization information is unavailable.'} Ask a workspace
+            administrator to grant you organization access.
+          </p>
+        </Card>
+      </div>
     );
   }
 
   const { organization, entitlements, pharmacyBranches } = overview.data;
+  // Pharmacy staff join through an emailed invite with a pharmacy role template, never an
+  // admin-chosen temporary password; base roles use the pharmacy vocabulary.
+  const isPharmacy = organization.vertical === 'PHARMACY';
+  const activeAdmins = organization.users.filter(
+    (user) => user.role === 'ADMIN' && user.status === 'ACTIVE'
+  );
+  const baseRoleLabels = isPharmacy
+    ? inviteCopyForVertical('PHARMACY').baseRoleLabels
+    : ({ ADMIN: 'ADMIN', HR: 'HR', EMPLOYEE: 'EMPLOYEE' } satisfies Record<BaseRole, string>);
   const createRoleErrors = !role.variables?.id ? role.error?.data?.validation : null;
   const createRoleKeyError = createRoleErrors?.key?.[0];
   const createRolePermissionsError = createRoleErrors?.permissions?.[0];
+  const permissionsErrorId = createRolePermissionsError
+    ? 'create-role-permissions-error'
+    : undefined;
   const submitProfile = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const values = new FormData(event.currentTarget);
@@ -305,6 +380,8 @@ export function OrganizationAdminContent() {
       locale: formValue(values, 'locale'),
       primaryContactName: formValue(values, 'primaryContactName') || null,
       primaryContactEmail: formValue(values, 'primaryContactEmail'),
+      invoiceAddress: formValue(values, 'invoiceAddress') || null,
+      taxId: formValue(values, 'taxId') || null,
     });
   };
   const submitBrand = (event: FormEvent<HTMLFormElement>) => {
@@ -427,6 +504,14 @@ export function OrganizationAdminContent() {
                 defaultValue={organization.primaryContactEmail ?? ''}
               />
             </label>
+            <label className="sm:col-span-2">
+              <span className={labelClass}>Invoice address</span>
+              <Input name="invoiceAddress" defaultValue={organization.invoiceAddress ?? ''} />
+            </label>
+            <label>
+              <span className={labelClass}>Tax ID</span>
+              <Input name="taxId" defaultValue={organization.taxId ?? ''} />
+            </label>
             <div className="sm:col-span-2">
               <SubmitButton pending={profile.isPending}>Save profile</SubmitButton>
             </div>
@@ -482,231 +567,301 @@ export function OrganizationAdminContent() {
         title="People and access"
         description={`${entitlements.activeSeats} of ${entitlements.seatLimit} licensed ${entitlements.seatLimit === 1 ? 'seat' : 'seats'} ${entitlements.activeSeats === 1 ? 'is' : 'are'} currently occupied.`}
       >
-        <form
-          className="mb-5 grid gap-3 rounded-xl bg-muted/35 p-4 sm:grid-cols-2 lg:grid-cols-3"
-          aria-label="Add staff member"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const values = new FormData(event.currentTarget);
-            const form = event.currentTarget;
-            addMember.mutate(
-              {
-                name: formValue(values, 'name'),
-                email: formValue(values, 'email'),
-                password: formValue(values, 'password'),
-                title: formValue(values, 'title'),
-                role: formValue(values, 'role') as 'ADMIN' | 'HR' | 'EMPLOYEE',
-                department: formValue(values, 'department'),
-                organizationRoleId: formValue(values, 'organizationRoleId') || null,
-                branchIds: values.getAll('branchId').map(String),
-              },
-              { onSuccess: () => form.reset() }
-            );
-          }}
-        >
-          <p className="text-sm font-semibold sm:col-span-2 lg:col-span-3">Add staff member</p>
-          <label>
-            <span className={labelClass}>Full name</span>
-            <Input name="name" required />
-          </label>
-          <label>
-            <span className={labelClass}>Email</span>
-            <Input name="email" type="email" required />
-          </label>
-          <label>
-            <span className={labelClass}>Title</span>
-            <Input name="title" placeholder="Cashier" required />
-          </label>
-          <label>
-            <span className={labelClass}>System role</span>
-            <select className={inputClass} name="role" defaultValue="EMPLOYEE">
-              {['ADMIN', 'HR', 'EMPLOYEE'].map((option) => (
-                <option key={option}>{option}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <span className={labelClass}>Department</span>
-            <select className={inputClass} name="department" required>
-              {organization.departments.map((department) => (
-                <option key={department.key} value={department.key}>
-                  {department.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <span className={labelClass}>Role template</span>
-            <select className={inputClass} name="organizationRoleId" defaultValue="">
-              <option value="">No custom role</option>
-              {organization.roles.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          {pharmacyBranches.length > 0 && (
-            <fieldset className="sm:col-span-2 lg:col-span-3">
-              <legend className={labelClass}>Pharmacy branches</legend>
-              <div className="flex flex-wrap gap-3">
-                {pharmacyBranches.map((branch) => (
-                  <label key={branch.id} className="flex min-h-11 items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      name="branchId"
-                      value={branch.id}
-                      className="size-4 rounded border-border text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    />
-                    {branch.name}
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-          )}
-          <label className="sm:col-span-2 lg:col-span-2">
-            <span className={labelClass}>Temporary password</span>
-            <Input name="password" type="password" minLength={12} required />
-          </label>
-          <div className="flex items-end">
-            <SubmitButton pending={addMember.isPending}>Add staff</SubmitButton>
-          </div>
-          <p className="text-[11px] text-muted-foreground sm:col-span-2 lg:col-span-3">
-            12–256 characters, with a lowercase letter, an uppercase letter and a digit. The new
-            member occupies one licensed seat ({entitlements.activeSeats}/{entitlements.seatLimit}{' '}
-            used).
-          </p>
-        </form>
-        <div className="divide-y divide-border/60">
-          {organization.users.map((user) => (
-            <details key={user.id} className="group">
-              <summary className="flex cursor-pointer list-none items-center justify-between gap-4 py-4">
-                <div>
-                  <p className="text-sm font-semibold">{user.name}</p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {user.email} · {user.title}
-                  </p>
-                </div>
-                <Status value={user.status} />
-              </summary>
-              <div className="grid gap-5 rounded-xl bg-muted/35 p-4 lg:grid-cols-2">
-                <form
-                  key={`${user.role}:${user.status}:${user.department}:${user.organizationRoleId ?? ''}:${user.title}`}
-                  className="grid gap-3 sm:grid-cols-2"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const form = event.currentTarget;
-                    const values = new FormData(form);
-                    member.mutate(
-                      {
-                        id: user.id,
-                        role: formValue(values, 'role') as 'ADMIN' | 'HR' | 'EMPLOYEE',
-                        status: formValue(values, 'status') as
-                          | 'ACTIVE'
-                          | 'INACTIVE'
-                          | 'ON_LEAVE'
-                          | 'INVITED',
-                        organizationRoleId: formValue(values, 'organizationRoleId') || null,
-                        title: formValue(values, 'title'),
-                        department: formValue(values, 'department') as
-                          | 'LEADERSHIP'
-                          | 'ENGINEERING'
-                          | 'PRODUCT'
-                          | 'QUALITY'
-                          | 'MARKETING'
-                          | 'DESIGN',
-                      },
-                      {
-                        // Access fields are intentionally uncontrolled so native form reset
-                        // semantics remain available. A refused update must put them back to
-                        // the last server-confirmed values instead of displaying an unsaved
-                        // Goods-in (or other role) grant as if it succeeded.
-                        onError: () => form.reset(),
-                      }
-                    );
-                  }}
+        {isPharmacy ? (
+          <div
+            role="group"
+            aria-label="Invite pharmacy staff"
+            className="mb-5 flex flex-col gap-3 rounded-xl bg-muted/35 p-4 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div>
+              <p className="text-sm font-semibold">Invite pharmacy staff</p>
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                Staff receive an email invite, set their own password and get the pharmacy role you
+                choose. Once they accept, assign their branches from{' '}
+                <Link
+                  href="/pharmacy/settings/branches"
+                  className="text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  {[
-                    ['role', 'System role', ['ADMIN', 'HR', 'EMPLOYEE'], user.role],
-                    [
-                      'status',
-                      'Status',
-                      ['ACTIVE', 'INACTIVE', 'ON_LEAVE', 'INVITED'],
-                      user.status,
-                    ],
-                  ].map(([name, label, options, value]) => (
-                    <label key={String(name)}>
-                      <span className={labelClass}>{String(label)}</span>
-                      <select
-                        className={inputClass}
-                        name={String(name)}
-                        defaultValue={String(value)}
-                      >
-                        {(options as string[]).map((option) => (
-                          <option key={option}>{option}</option>
-                        ))}
-                      </select>
+                  pharmacy branches
+                </Link>
+                . Each invite occupies one licensed seat ({entitlements.activeSeats}/
+                {entitlements.seatLimit} used).
+              </p>
+            </div>
+            <Button type="button" className="min-h-11 shrink-0" onClick={() => setInviteOpen(true)}>
+              <UserPlus className="h-4 w-4" /> Invite staff member
+            </Button>
+          </div>
+        ) : (
+          <form
+            className="mb-5 grid gap-3 rounded-xl bg-muted/35 p-4 sm:grid-cols-2 lg:grid-cols-3"
+            aria-label="Add staff member"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const values = new FormData(event.currentTarget);
+              const form = event.currentTarget;
+              addMember.mutate(
+                {
+                  name: formValue(values, 'name'),
+                  email: formValue(values, 'email'),
+                  password: formValue(values, 'password'),
+                  title: formValue(values, 'title'),
+                  role: formValue(values, 'role') as 'ADMIN' | 'HR' | 'EMPLOYEE',
+                  department: formValue(values, 'department'),
+                  organizationRoleId: formValue(values, 'organizationRoleId') || null,
+                  branchIds: values.getAll('branchId').map(String),
+                },
+                { onSuccess: () => form.reset() }
+              );
+            }}
+          >
+            <p className="text-sm font-semibold sm:col-span-2 lg:col-span-3">Add staff member</p>
+            <label>
+              <span className={labelClass}>Full name</span>
+              <Input name="name" required />
+            </label>
+            <label>
+              <span className={labelClass}>Email</span>
+              <Input name="email" type="email" required />
+            </label>
+            <label>
+              <span className={labelClass}>Title</span>
+              <Input name="title" placeholder="Cashier" required />
+            </label>
+            <label>
+              <span className={labelClass}>System role</span>
+              <StudioSelect className={inputClass} name="role" defaultValue="EMPLOYEE">
+                {['ADMIN', 'HR', 'EMPLOYEE'].map((option) => (
+                  <option key={option}>{option}</option>
+                ))}
+              </StudioSelect>
+            </label>
+            <label>
+              <span className={labelClass}>Department</span>
+              <StudioSelect className={inputClass} name="department" required>
+                {organization.departments.map((department) => (
+                  <option key={department.key} value={department.key}>
+                    {department.name}
+                  </option>
+                ))}
+              </StudioSelect>
+            </label>
+            <label>
+              <span className={labelClass}>Role template</span>
+              <StudioSelect className={inputClass} name="organizationRoleId" defaultValue="">
+                <option value="">No custom role</option>
+                {organization.roles.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                  </option>
+                ))}
+              </StudioSelect>
+            </label>
+            {pharmacyBranches.length > 0 && (
+              <fieldset className="sm:col-span-2 lg:col-span-3">
+                <legend className={labelClass}>Pharmacy branches</legend>
+                <div className="flex flex-wrap gap-3">
+                  {pharmacyBranches.map((branch) => (
+                    <label key={branch.id} className="flex min-h-11 items-center gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        name="branchId"
+                        value={branch.id}
+                        className="size-4 rounded border-border text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      />
+                      {branch.name}
                     </label>
                   ))}
-                  <label>
-                    <span className={labelClass}>Department</span>
-                    {/* The organization's own departments, not a hardcoded agency
+                </div>
+              </fieldset>
+            )}
+            <label className="sm:col-span-2 lg:col-span-2">
+              <span className={labelClass}>Temporary password</span>
+              <Input name="password" type="password" minLength={12} required />
+            </label>
+            <div className="flex items-end">
+              <SubmitButton pending={addMember.isPending}>Add staff</SubmitButton>
+            </div>
+            <p className="text-[11px] text-muted-foreground sm:col-span-2 lg:col-span-3">
+              12–256 characters, with a lowercase letter, an uppercase letter and a digit. The new
+              member occupies one licensed seat ({entitlements.activeSeats}/{entitlements.seatLimit}{' '}
+              used).
+            </p>
+          </form>
+        )}
+        {inviteOpen && (
+          <AddMemberModal onClose={() => setInviteOpen(false)} onInvited={() => void refresh()} />
+        )}
+        <div className="divide-y divide-border/60">
+          {organization.users.map((user) => {
+            const isSelf = user.id === session?.user.id;
+            const detailsOnly = isSelf && isPharmacy;
+            const isSoleAdmin =
+              isSelf && activeAdmins.length === 1 && activeAdmins[0]?.id === user.id;
+            return (
+              <details key={user.id} className="group">
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-4 py-4">
+                  <div>
+                    <p className="text-sm font-semibold">{user.name}</p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {user.email} · {user.title}
+                    </p>
+                  </div>
+                  <Status value={user.status} />
+                </summary>
+                {sessionStatus === 'loading' && (
+                  <p role="status" className="py-4 text-sm text-text-muted">
+                    Loading…
+                  </p>
+                )}
+                {sessionStatus !== 'loading' && session?.user.id && (
+                  <div className="grid gap-5 rounded-xl bg-muted/35 p-4 lg:grid-cols-2">
+                    <form
+                      key={`${user.role}:${user.status}:${user.department}:${user.organizationRoleId ?? ''}:${user.title}`}
+                      className="grid gap-3 sm:grid-cols-2"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        const form = event.currentTarget;
+                        const values = new FormData(form);
+                        member.mutate(
+                          {
+                            id: user.id,
+                            role: detailsOnly
+                              ? user.role
+                              : (formValue(values, 'role') as 'ADMIN' | 'HR' | 'EMPLOYEE'),
+                            status: detailsOnly
+                              ? user.status
+                              : (formValue(values, 'status') as
+                                  'ACTIVE' | 'INACTIVE' | 'ON_LEAVE' | 'INVITED'),
+                            organizationRoleId: detailsOnly
+                              ? user.organizationRoleId
+                              : formValue(values, 'organizationRoleId') || null,
+                            title: formValue(values, 'title'),
+                            ...pinOf(values, isPharmacy),
+                            department: formValue(values, 'department') as
+                              | 'LEADERSHIP'
+                              | 'ENGINEERING'
+                              | 'PRODUCT'
+                              | 'QUALITY'
+                              | 'MARKETING'
+                              | 'DESIGN',
+                          },
+                          {
+                            // Access fields are intentionally uncontrolled so native form reset
+                            // semantics remain available. A refused update must put them back to
+                            // the last server-confirmed values instead of displaying an unsaved
+                            // Goods-in (or other role) grant as if it succeeded.
+                            onError: () => form.reset(),
+                          }
+                        );
+                      }}
+                    >
+                      {!detailsOnly &&
+                        [
+                          [
+                            'role',
+                            'System role',
+                            isSoleAdmin ? ['ADMIN'] : ['ADMIN', 'HR', 'EMPLOYEE'],
+                            user.role,
+                          ],
+                          [
+                            'status',
+                            'Status',
+                            isSoleAdmin
+                              ? ['ACTIVE']
+                              : isSelf
+                                ? ['ACTIVE', 'ON_LEAVE', 'INVITED']
+                                : ['ACTIVE', 'INACTIVE', 'ON_LEAVE', 'INVITED'],
+                            user.status,
+                          ],
+                        ].map(([name, label, options, value]) => (
+                          <label key={String(name)}>
+                            <span className={labelClass}>{String(label)}</span>
+                            <StudioSelect
+                              className={inputClass}
+                              name={String(name)}
+                              defaultValue={String(value)}
+                            >
+                              {(options as string[]).map((option) => (
+                                <option key={option} value={option}>
+                                  {name === 'role' ? baseRoleLabels[option as BaseRole] : option}
+                                </option>
+                              ))}
+                            </StudioSelect>
+                          </label>
+                        ))}
+                      <label>
+                        <span className={labelClass}>Department</span>
+                        {/* The organization's own departments, not a hardcoded agency
                         list: a pharmacy files staff under Counter, Dispensary, and
                         the rest its vertical defines. */}
-                    <select className={inputClass} name="department" defaultValue={user.department}>
-                      {organization.departments.map((department) => (
-                        <option key={department.key} value={department.key}>
-                          {department.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    <span className={labelClass}>Custom role</span>
-                    <select
-                      className={inputClass}
-                      name="organizationRoleId"
-                      defaultValue={user.organizationRoleId ?? ''}
-                    >
-                      <option value="">No custom role</option>
-                      {organization.roles.map((item) => (
-                        <option key={item.id} value={item.id}>
-                          {item.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="sm:col-span-2">
-                    <span className={labelClass}>Title</span>
-                    <Input name="title" defaultValue={user.title} required />
-                  </label>
-                  <SubmitButton pending={member.isPending}>Update access</SubmitButton>
-                </form>
-                <form
-                  className="space-y-3"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const values = new FormData(event.currentTarget);
-                    password.mutate({
-                      id: user.id,
-                      password: formValue(values, 'password'),
-                    });
-                    event.currentTarget.reset();
-                  }}
-                >
-                  <label>
-                    <span className={labelClass}>Temporary password</span>
-                    <Input name="password" type="password" minLength={12} required />
-                  </label>
-                  <p className="text-[11px] text-muted-foreground">
-                    12–256 characters, with a lowercase letter, an uppercase letter and a digit. All
-                    existing sessions are revoked.
-                  </p>
-                  <SubmitButton pending={password.isPending}>Reset password</SubmitButton>
-                </form>
-              </div>
-            </details>
-          ))}
+                        <StudioSelect
+                          className={inputClass}
+                          name="department"
+                          defaultValue={user.department}
+                        >
+                          {organization.departments.map((department) => (
+                            <option key={department.key} value={department.key}>
+                              {department.name}
+                            </option>
+                          ))}
+                        </StudioSelect>
+                      </label>
+                      {!detailsOnly && (
+                        <label>
+                          <span className={labelClass}>Custom role</span>
+                          <StudioSelect
+                            className={inputClass}
+                            name="organizationRoleId"
+                            defaultValue={user.organizationRoleId ?? ''}
+                          >
+                            <option value="">No custom role</option>
+                            {organization.roles.map((item) => (
+                              <option key={item.id} value={item.id}>
+                                {item.name}
+                              </option>
+                            ))}
+                          </StudioSelect>
+                        </label>
+                      )}
+                      <label className="sm:col-span-2">
+                        <span className={labelClass}>Title</span>
+                        <Input name="title" defaultValue={user.title} required />
+                      </label>
+                      {isPharmacy && !isSelf ? <AccessPinField className="sm:col-span-2" /> : null}
+                      <SubmitButton pending={member.isPending}>
+                        {detailsOnly ? 'Update details' : 'Update access'}
+                      </SubmitButton>
+                    </form>
+                    {!isSelf && (
+                      <form
+                        className="space-y-3"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          const values = new FormData(event.currentTarget);
+                          password.mutate({
+                            id: user.id,
+                            password: formValue(values, 'password'),
+                          });
+                          event.currentTarget.reset();
+                        }}
+                      >
+                        <label>
+                          <span className={labelClass}>Temporary password</span>
+                          <Input name="password" type="password" minLength={12} required />
+                        </label>
+                        <p className="text-[11px] text-muted-foreground">
+                          12–256 characters, with a lowercase letter, an uppercase letter and a
+                          digit. All existing sessions are revoked.
+                        </p>
+                        <SubmitButton pending={password.isPending}>Reset password</SubmitButton>
+                      </form>
+                    )}
+                  </div>
+                )}
+              </details>
+            );
+          })}
         </div>
       </Card>
 
@@ -726,10 +881,29 @@ export function OrganizationAdminContent() {
                     </span>
                   </div>
                   <p className="mt-2 text-[11px] leading-5 text-muted-foreground">
-                    {item.permissions
-                      .map((permission) => `${permission.effect} ${permission.capability}`)
-                      .join(' · ') || 'No rules'}
+                    {item.permissions.length
+                      ? item.permissions.map((permission, index) => (
+                          <Fragment key={permission.capability}>
+                            {index > 0 ? ' · ' : null}
+                            {/* Each rule stays whole on a line; a long one wraps inside itself. */}
+                            <span className="inline-block">
+                              {`${permission.effect} ${permissionDisplayName(permission.capability)}`}
+                            </span>
+                          </Fragment>
+                        ))
+                      : 'No rules'}
                   </p>
+                  {item.permissions
+                    .filter((permission) => PERMISSION_DESCRIPTIONS[permission.capability])
+                    .map((permission) => (
+                      <p
+                        key={permission.capability}
+                        className="mt-1 text-[11px] leading-5 text-muted-foreground"
+                      >
+                        {PERMISSION_LABELS[permission.capability] ?? permission.capability}:{' '}
+                        {PERMISSION_DESCRIPTIONS[permission.capability]}
+                      </p>
+                    ))}
                 </summary>
                 <form
                   className="mt-3 space-y-3 border-t border-border/60 pt-3"
@@ -746,6 +920,7 @@ export function OrganizationAdminContent() {
                           capability: string;
                           effect: 'ALLOW' | 'DENY';
                         }>,
+                        ...pinOf(values, isPharmacy),
                       });
                     } catch {
                       toast.error('Permission rules must be valid JSON.');
@@ -759,19 +934,27 @@ export function OrganizationAdminContent() {
                     defaultValue={item.description ?? ''}
                     aria-label="Role description"
                   />
-                  <textarea
-                    className={cn(inputClass, 'min-h-28 py-2 font-mono text-xs')}
-                    name="permissions"
-                    aria-label="Permission rules"
-                    defaultValue={JSON.stringify(
-                      item.permissions.map((permission) => ({
-                        capability: permission.capability,
-                        effect: permission.effect,
-                      })),
-                      null,
-                      2
-                    )}
-                  />
+                  {isPharmacy ? (
+                    <PharmacyFinanceRoleFields
+                      initial={item.permissions}
+                      disabled={item.isSystem}
+                    />
+                  ) : (
+                    <textarea
+                      className={cn(inputClass, 'min-h-28 py-2 font-mono text-xs')}
+                      name="permissions"
+                      aria-label="Permission rules"
+                      defaultValue={JSON.stringify(
+                        item.permissions.map((permission) => ({
+                          capability: permission.capability,
+                          effect: permission.effect,
+                        })),
+                        null,
+                        2
+                      )}
+                    />
+                  )}
+                  {isPharmacy && !item.isSystem ? <AccessPinField /> : null}
                   <div className="flex flex-wrap justify-between gap-2">
                     <Button
                       type="button"
@@ -799,6 +982,7 @@ export function OrganizationAdminContent() {
               const values = new FormData(event.currentTarget);
               try {
                 role.mutate({
+                  ...pinOf(values, isPharmacy),
                   key: formValue(values, 'key'),
                   name: formValue(values, 'name'),
                   description: formValue(values, 'description') || null,
@@ -842,28 +1026,33 @@ export function OrganizationAdminContent() {
               <span className={labelClass}>Description</span>
               <Input name="description" />
             </label>
-            <label>
-              <span className={labelClass}>Permission JSON</span>
-              <textarea
-                className={cn(inputClass, 'min-h-28 py-2 font-mono text-xs')}
-                name="permissions"
-                aria-invalid={Boolean(createRolePermissionsError)}
-                aria-describedby={
-                  createRolePermissionsError ? 'create-role-permissions-error' : undefined
-                }
-                onChange={() => role.reset()}
-                defaultValue={'[{"capability":"projects:*","effect":"ALLOW"}]'}
-              />
-              {createRolePermissionsError ? (
-                <p
-                  id="create-role-permissions-error"
-                  className="mt-1.5 text-[11px] text-destructive"
-                  role="alert"
-                >
-                  {createRolePermissionsError}
-                </p>
-              ) : null}
-            </label>
+            {isPharmacy ? (
+              <>
+                <PharmacyFinanceRoleFields errorId={permissionsErrorId} />
+                <AccessPinField />
+              </>
+            ) : (
+              <label>
+                <span className={labelClass}>Permission JSON</span>
+                <textarea
+                  className={cn(inputClass, 'min-h-28 py-2 font-mono text-xs')}
+                  name="permissions"
+                  aria-invalid={Boolean(createRolePermissionsError)}
+                  aria-describedby={permissionsErrorId}
+                  onChange={() => role.reset()}
+                  defaultValue={'[{"capability":"projects:*","effect":"ALLOW"}]'}
+                />
+              </label>
+            )}
+            {createRolePermissionsError ? (
+              <p
+                id="create-role-permissions-error"
+                className="mt-1.5 text-[11px] text-destructive"
+                role="alert"
+              >
+                {createRolePermissionsError}
+              </p>
+            ) : null}
             <SubmitButton pending={role.isPending}>Create role</SubmitButton>
           </form>
         </div>
@@ -906,7 +1095,7 @@ export function OrganizationAdminContent() {
               </div>
             ))}
             <form
-              className="grid gap-3 rounded-xl bg-muted/35 p-4 sm:grid-cols-[1fr_120px_auto]"
+              className="grid grid-cols-[minmax(0,1fr)] gap-3 rounded-xl bg-muted/35 p-4 sm:grid-cols-[minmax(0,1fr)_120px_auto]"
               onSubmit={(event) => {
                 event.preventDefault();
                 const values = new FormData(event.currentTarget);
@@ -917,8 +1106,8 @@ export function OrganizationAdminContent() {
                 });
               }}
             >
-              <Input name="host" placeholder="hub.example.com" required />
-              <Input name="kind" defaultValue="APP" required />
+              <Input name="host" placeholder="hub.example.com" aria-label="Domain host" required />
+              <Input name="kind" defaultValue="APP" aria-label="Domain kind" required />
               <SubmitButton pending={addDomain.isPending}>Add</SubmitButton>
               <label className="flex items-center gap-2 text-xs text-muted-foreground sm:col-span-3">
                 <input name="isPrimary" type="checkbox" /> Primary workspace domain
@@ -968,7 +1157,7 @@ export function OrganizationAdminContent() {
               </div>
             ) : null}
             <form
-              className="flex gap-2"
+              className="flex flex-col gap-2 sm:flex-row"
               onSubmit={(event) => {
                 event.preventDefault();
                 const values = new FormData(event.currentTarget);

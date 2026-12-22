@@ -1,7 +1,9 @@
 import 'server-only';
 
+import { cashRefundScope, isCashRefundSignal, isCashRefundMetric } from './reports/finance-totals';
 import { Prisma } from '@/generated/prisma/client';
 import { can, subjectFromSession } from '@/lib/abac';
+import { reachesBranch, SWITCHED_PATH_REACH } from '@/lib/pharmacy/branch-admission';
 import { hasModule, resolveOrganizationEntitlements } from '@/lib/entitlements';
 import { PHARMACY_METRIC_CONTRACT, readPharmacyOwnerCommandCentre } from './reports';
 import {
@@ -9,8 +11,31 @@ import {
   refreshPharmacyAnomalySignals,
   renderAnomalyDigest,
 } from './anomaly-signals-operations';
+import {
+  buildOwnerBriefing,
+  isWeeklyBriefingDay,
+  ownerBriefingConfig,
+  ownerBriefingWindow,
+  readOwnerBriefingDemand,
+  renderOwnerBriefingApp,
+  renderOwnerBriefingWhatsApp,
+  type OwnerBriefing,
+  type OwnerBriefingCadence,
+} from './owner-briefing';
+import {
+  renderRenewalReminderLine,
+  renderRenewalWhatsApp,
+  type RenewalReminder,
+} from './licence-renewal';
+import { readLicenceRenewalReminders } from './licence-renewal-operations';
 import { withPlatformDb, withTenantDb, type ScopedDb } from '@/lib/tenancy/scoped-db';
 import { workspaceTimezone } from '@/lib/timezone';
+import {
+  pharmacyBranchDayEndsField,
+  pharmacyBusinessDay,
+  pharmacyDayEndField,
+  type PharmacyDayEnd,
+} from './business-day';
 
 const DIGEST_METRIC_KEYS = [
   'salesMinor',
@@ -46,7 +71,17 @@ export type OwnerDigest = {
     value: number | null;
   }>;
   anomalies: Awaited<ReturnType<typeof readPharmacyAnomalySignals>>;
+  /** Daily briefing, plus the weekly summary on the configured weekday. */
+  briefings: OwnerBriefing[];
+  /** #720 — licences and registrations inside a 90/60/30/7-day renewal window. */
+  renewals: RenewalReminder[];
+  /** In-app text; the only rendering that names the top gap. */
   rendered: string;
+  /**
+   * Owner-only WhatsApp body: figures and status, never an item, salt or
+   * category. Null when it fails the vocabulary guard; in-app capture still runs.
+   */
+  whatsappBody: string | null;
 };
 
 export interface DigestChannel {
@@ -70,6 +105,35 @@ function renderValue(key: MetricKey, value: number | null): string {
   return moneyKeys.has(key) ? `PKR ${(value / 100).toFixed(2)}` : String(value);
 }
 
+// Prior captures may have been composed with wider permissions. Rebuild the
+// history list from known numeric fields, never the captured text or its labels.
+// A list of prior branch-days cannot stand in for a selected period total.
+export function financeDigestHistory(metrics: unknown) {
+  if (!Array.isArray(metrics)) return '';
+  return DIGEST_METRIC_KEYS.flatMap((key) => {
+    if (isCashRefundMetric(key)) return [];
+    const stored = metrics.find((row) => row?.key === key);
+    const label = PHARMACY_METRIC_CONTRACT.find((metric) => metric.key === key)?.label;
+    return stored && label && (stored.value === null || Number.isSafeInteger(stored.value))
+      ? [`${label}: ${renderValue(key, stored.value)}`]
+      : [];
+  }).join('\n');
+}
+
+/** A WhatsApp guard failure must never block the in-app digest capture. */
+function safeWhatsAppBody(briefings: OwnerBriefing[]): string | null {
+  try {
+    return briefings.map(renderOwnerBriefingWhatsApp).join('\n\n');
+  } catch {
+    return null;
+  }
+}
+
+function joinWhatsApp(...parts: Array<string | null>): string | null {
+  const present = parts.filter((part): part is string => part !== null);
+  return present.length > 0 ? present.join('\n\n') : null;
+}
+
 export async function composeOwnerDigest(
   db: ScopedDb,
   input: {
@@ -78,34 +142,95 @@ export async function composeOwnerDigest(
     branchId: string;
     branchName: string;
     businessDate: string;
+    /** Workspace zone the business date is on: bounds event timestamps (UTC when absent). */
+    timeZone?: string | null;
+    /** DEV-958A: the branch's day-end hours by day (`PharmacyDayEnd`; midnight when absent). */
+    dayEnd?: PharmacyDayEnd;
   }
 ): Promise<OwnerDigest> {
   const filters = {
     branchIds: [input.branchId],
     from: input.businessDate,
     to: input.businessDate,
+    ...pharmacyBranchDayEndsField([{ id: input.branchId, dayEnd: input.dayEnd }]),
   };
-  const [report, anomalies] = await Promise.all([
-    readPharmacyOwnerCommandCentre(db, filters),
-    readPharmacyAnomalySignals(db, filters),
+  const scope = await cashRefundScope(
+    db,
+    { organizationId: input.organizationId, actorId: input.userId },
+    filters.branchIds
+  );
+  const read = (bounds: typeof filters & { timeZone?: string | null }) =>
+    scope === undefined
+      ? readPharmacyOwnerCommandCentre(db, bounds)
+      : readPharmacyOwnerCommandCentre(db, bounds, undefined, undefined, scope);
+  const [report, signals, renewals] = await Promise.all([
+    read({ ...filters, timeZone: input.timeZone }),
+    // The same workspace-day window the scheduled refresh stored the signals under.
+    readPharmacyAnomalySignals(db, { ...filters, timeZone: input.timeZone }),
+    // Additive line: an unreadable reminder never blocks the digest itself.
+    readLicenceRenewalReminders(db, {
+      organizationId: input.organizationId,
+      branchId: input.branchId,
+      timeZone: input.timeZone,
+    }).catch((): RenewalReminder[] => []),
   ]);
+  const anomalies =
+    scope === undefined ? signals : signals.filter((row) => !isCashRefundSignal(row));
+  const config = ownerBriefingConfig();
+  const cadences: OwnerBriefingCadence[] = isWeeklyBriefingDay(input.businessDate, config)
+    ? ['DAILY', 'WEEKLY']
+    : ['DAILY'];
+  const briefings: OwnerBriefing[] = [];
+  for (const cadence of cadences) {
+    // Lost demand, recovered sales and the weekly ledger read the shop's own days,
+    // the days the digest is labelled with, not UTC days.
+    const window = ownerBriefingWindow(
+      input.businessDate,
+      cadence,
+      config,
+      input.timeZone,
+      pharmacyDayEndField(input.dayEnd)
+    );
+    const [ledger, demand] = await Promise.all([
+      cadence === 'DAILY'
+        ? Promise.resolve(report)
+        : read({
+            branchIds: [input.branchId],
+            from: window.from,
+            to: window.to,
+            timeZone: input.timeZone,
+            ...pharmacyBranchDayEndsField([{ id: input.branchId, dayEnd: input.dayEnd }]),
+          }),
+      readOwnerBriefingDemand(db, input, window, config),
+    ]);
+    briefings.push(buildOwnerBriefing(window, ledger.metrics, demand, config));
+  }
   const contracts = new Map(PHARMACY_METRIC_CONTRACT.map((contract) => [contract.key, contract]));
   const metrics = DIGEST_METRIC_KEYS.map((key) => {
     const contract = contracts.get(key);
     if (!contract) throw new Error(`RPT-01 metric contract missing: ${key}.`);
-    return { ...contract, key, value: report.metrics[key] };
+    return {
+      ...contract,
+      key,
+      value: scope?.length === 0 && isCashRefundMetric(key) ? null : report.metrics[key],
+    };
   });
   return {
     ...input,
     freshness: report.freshness,
     metrics,
     anomalies,
+    briefings,
+    renewals,
     rendered: [
       `Daily owner digest · ${input.branchName} · ${input.businessDate}`,
+      ...briefings.map(renderOwnerBriefingApp),
       ...metrics.map((metric) => `${metric.label}: ${renderValue(metric.key, metric.value)}`),
       ...renderAnomalyDigest(anomalies),
+      ...renewals.map(renderRenewalReminderLine),
       `As of ${report.freshness.asOf}`,
     ].join('\n'),
+    whatsappBody: joinWhatsApp(safeWhatsAppBody(briefings), renderRenewalWhatsApp(renewals)),
   };
 }
 
@@ -139,7 +264,10 @@ export class CaptureChannel implements DigestChannel {
   }
 }
 
-/** Provider seam only. No request is made and no send is claimed. */
+/**
+ * Provider seam only. No request is made and no send is claimed. When wired, it
+ * must send `digest.whatsappBody` (never `rendered`) to the owner only.
+ */
 export class WhatsAppChannel implements DigestChannel {
   readonly name = 'whatsapp';
   readonly configured = Boolean(
@@ -196,7 +324,9 @@ async function readAuthorizedDigestSetting(db: ScopedDb, id: string, organizatio
     where: { id, organizationId, enabled: true },
     include: {
       organization: { select: { status: true, vertical: true, timezone: true } },
-      branch: { select: { name: true, active: true, organizationId: true } },
+      branch: {
+        select: { name: true, active: true, organizationId: true, businessDayEndsAtHistory: true },
+      },
       user: {
         select: { id: true, organizationId: true, status: true, role: true, department: true },
       },
@@ -224,7 +354,16 @@ async function readAuthorizedDigestSetting(db: ScopedDb, id: string, organizatio
     can(subject, 'reports:operational', undefined, { db, source: 'SYSTEM', now: at }),
     can(subject, 'reports:financial', undefined, { db, source: 'SYSTEM', now: at }),
   ]);
-  return operational && financial ? setting : null;
+  if (!operational || !financial) return null;
+  // The person must still reach this branch: role and report capabilities say what they may
+  // see, branch reach says where.
+  const reaches = await reachesBranch(
+    db,
+    { organizationId, actorId: setting.userId },
+    setting.branchId,
+    SWITCHED_PATH_REACH
+  );
+  return reaches ? setting : null;
 }
 
 class DigestAuthorityChanged extends Error {}
@@ -280,8 +419,13 @@ export async function processDueOwnerDigests(now = new Date(), limit = 25) {
         });
         return false;
       }
-      // A delayed retry belongs to the scheduled local day, not the retry day.
-      const businessDate = localClock(setting.nextDueAt, authorized.organization.timezone).date;
+      // A delayed retry belongs to the scheduled local day, not the retry day. DEV-958A: the
+      // branch's business day, which ends at its "day ends at" hour (midnight by default).
+      const dayEnd = authorized.branch.businessDayEndsAtHistory;
+      const businessDate = pharmacyBusinessDay(
+        { timeZone: authorized.organization.timezone, dayEnd },
+        setting.nextDueAt
+      );
       const key = {
         organizationId: item.organizationId,
         userId: authorized.userId,
@@ -295,13 +439,21 @@ export async function processDueOwnerDigests(now = new Date(), limit = 25) {
       if (existing) return false;
       await refreshPharmacyAnomalySignals(
         db,
-        { branchIds: [authorized.branchId], from: businessDate, to: businessDate },
+        {
+          branchIds: [authorized.branchId],
+          from: businessDate,
+          to: businessDate,
+          timeZone: authorized.organization.timezone,
+          ...pharmacyBranchDayEndsField([{ id: authorized.branchId, dayEnd }]),
+        },
         'system:owner-digest',
         new Date()
       );
       const digest = await composeOwnerDigest(db, {
         ...key,
         branchName: authorized.branch.name,
+        timeZone: authorized.organization.timezone,
+        ...pharmacyDayEndField(dayEnd),
       });
       if (!(await readAuthorizedDigestSetting(db, item.id, item.organizationId))) {
         // Throw through withTenantDb so the claim and anomaly writes roll back.

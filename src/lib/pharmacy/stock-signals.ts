@@ -44,6 +44,13 @@ export type StockSignalConfidence = 'EXACT' | 'PARTIAL';
 export type StockSignalStatus =
   'OPEN' | 'ACKNOWLEDGED' | 'SNOOZED' | 'DISMISSED' | 'CLOSED' | 'STALE';
 
+import {
+  daysUntilExpiry,
+  isNearExpiry,
+  nearExpiryAlertBand,
+  NEAR_EXPIRY_WINDOW_DAYS,
+} from './near-expiry-alerts';
+
 const DAY_MS = 86_400_000;
 
 /** One (lot, location, disposition) bucket, exactly as the ledger projects it. */
@@ -51,8 +58,11 @@ export type LotFact = {
   inventoryLotId: string;
   medicineId: string;
   stockLocationId: string;
-  /** The batch's printed expiry, normalised to the instant it becomes expired. */
-  expiresAt: Date;
+  /**
+   * The batch's printed expiry, normalised to the instant it becomes expired.
+   * DEV-853: null when it was never recorded; such a lot is never expired.
+   */
+  expiresAt: Date | null;
   receivedAt: Date | null;
   disposition:
     'AVAILABLE' | 'QUARANTINE' | 'DAMAGED' | 'DESTROYED' | 'IN_TRANSIT' | 'RETURN_TO_SUPPLIER';
@@ -117,6 +127,8 @@ export type SignalFacts = {
   organizationId: string;
   branchId: string;
   at: Date;
+  /** Organisation calendar zone, for counting expiry in calendar days. Missing reads as UTC. */
+  timeZone?: string | null;
   /** The newest ledger fact read for this branch; `at` when the branch is empty. */
   sourceObservedAt: Date;
   lots: readonly LotFact[];
@@ -147,7 +159,7 @@ export type DraftSignal = {
 };
 
 export const DEFAULT_SIGNAL_POLICY: SignalPolicy = {
-  nearExpiryDays: 90,
+  nearExpiryDays: NEAR_EXPIRY_WINDOW_DAYS,
   returnWindowDays: 30,
   freshnessSeconds: 6 * 60 * 60,
   dataWindowDays: 90,
@@ -219,7 +231,7 @@ function saleableUnits(lot: LotFact, at: Date): number {
   if (lot.batchState !== 'ACTIVE') return 0;
   if (lot.recallReference !== null) return 0;
   if (lot.receivedAt === null || lot.receivedAt.getTime() > at.getTime()) return 0;
-  if (lot.expiresAt.getTime() <= at.getTime()) return 0;
+  if (lot.expiresAt !== null && lot.expiresAt.getTime() <= at.getTime()) return 0;
   return Math.max(0, lot.onHandUnits - lot.reservedUnits);
 }
 
@@ -331,7 +343,9 @@ export function evaluateStockSignals(
       const horizon = addDays(at, safety.coverageDays);
       const expiring = lots.reduce(
         (total, lot) =>
-          lot.expiresAt.getTime() <= horizon.getTime() ? total + saleableUnits(lot, at) : total,
+          lot.expiresAt !== null && lot.expiresAt.getTime() <= horizon.getTime()
+            ? total + saleableUnits(lot, at)
+            : total,
         0
       );
       const afterExpiry = available - expiring;
@@ -450,12 +464,16 @@ export function evaluateStockSignals(
       );
     }
 
+    const expiresAt = lot.expiresAt;
     if (
       lot.disposition === 'AVAILABLE' &&
-      lot.expiresAt.getTime() > at.getTime() &&
-      lot.expiresAt.getTime() <= addDays(at, policy.nearExpiryDays).getTime()
+      expiresAt !== null &&
+      isNearExpiry(expiresAt, at, facts.timeZone, policy.nearExpiryDays)
     ) {
-      const days = Math.ceil((lot.expiresAt.getTime() - at.getTime()) / DAY_MS);
+      const days = daysUntilExpiry(expiresAt, at, facts.timeZone);
+      const band = nearExpiryAlertBand(days);
+      const windowNote =
+        band === policy.nearExpiryDays ? '' : ` (${policy.nearExpiryDays}-day window)`;
       signals.push(
         build(context, {
           kind: 'NEAR_EXPIRY',
@@ -467,7 +485,9 @@ export function evaluateStockSignals(
           neededUnits: 0,
           onHandUnits: held,
           inboundUnits: 0,
-          explanation: `${held} units expire in ${days} days, inside the ${policy.nearExpiryDays}-day near-expiry window.`,
+          explanation: band
+            ? `${held} units expire in ${days} days. ${band}-day near-expiry alert${windowNote}.`
+            : `${held} units expire in ${days} days, inside the ${policy.nearExpiryDays}-day near-expiry window.`,
         })
       );
     }

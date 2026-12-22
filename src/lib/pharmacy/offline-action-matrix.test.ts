@@ -88,7 +88,7 @@ describe('PH-OFF OFF-02 — allowed rows', () => {
     expect(decide('MANUAL_OTC_SALE', { snapshots: [] })).toMatchObject({ allowed: false, reason: 'SNAPSHOT_MISSING' });
     expect(decide('MANUAL_OTC_SALE', { medicineSale: true, safetyLeaseOk: false })).toMatchObject({ allowed: false, reason: 'SAFETY_LEASE_EXPIRED' });
   });
-  it('SEARCH_CATALOG: allowed against a cached catalogue', () => {
+  it('SEARCH_CATALOG: allowed against a cached catalog', () => {
     expect(decide('SEARCH_CATALOG')).toMatchObject({ allowed: true });
   });
 
@@ -100,7 +100,7 @@ describe('PH-OFF OFF-02 — allowed rows', () => {
     });
   });
 
-  it('SCAN_BARCODE: allowed against a cached catalogue', () => {
+  it('SCAN_BARCODE: allowed against a cached catalog', () => {
     expect(decide('SCAN_BARCODE')).toMatchObject({ allowed: true });
   });
 

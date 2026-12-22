@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { selectFieldControl } from '@/lib/testing/select-field';
+import { within, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { EntitlementView } from '@/lib/module-catalog';
@@ -65,6 +66,7 @@ const mocks = vi.hoisted(() => {
           tipRefundAmount: '0',
           businessDate: '2026-08-19',
           reason: 'Item issue',
+          cardMachineRefundReference: 'BANK-REF-42',
           coAuthorizationId: 'coauth_1',
           drawerSessionId: null,
           paymentId: 'payment_1',
@@ -220,6 +222,8 @@ const mocks = vi.hoisted(() => {
       close: [] as Array<{ input: unknown; enabled: boolean }>,
     },
     saveTerminalConfig: vi.fn(),
+    rotate: vi.fn(),
+    configs: vi.fn((): unknown[] => []),
   };
 });
 
@@ -269,6 +273,7 @@ vi.mock('@/lib/trpc', () => ({
     },
     // WHA-238's terminal-provider form invalidates its own query on success.
     useUtils: () => ({
+      client: { restaurantPayments: { rotateTerminalWebhookSecret: { mutate: mocks.rotate } } },
       restaurantPayments: { getTerminalConfig: { invalidate: vi.fn() } },
     }),
     restaurantBills: {
@@ -301,7 +306,12 @@ vi.mock('@/lib/trpc', () => ({
       // WHA-238 terminal payments. The terminal tab is not exercised by these
       // read-model assertions, so an empty provider config is enough to render.
       getTerminalConfig: {
-        useQuery: () => ({ data: [], error: null, isLoading: false, refetch: vi.fn() }),
+        useQuery: () => ({
+          data: mocks.configs(),
+          error: null,
+          isLoading: false,
+          refetch: vi.fn(),
+        }),
       },
       listTerminalReconciliations: {
         useQuery: () => ({
@@ -370,7 +380,14 @@ function renderConsole(enabled = true, initialTab?: MoneyTab) {
 }
 
 function setBranchAndDate() {
-  fireEvent.change(screen.getByLabelText('Branch'), { target: { value: 'branch_1' } });
+  fireEvent.change(
+    selectFieldControl(
+      screen.getByLabelText('Branch', {
+        selector: ':not([data-select-field-native][aria-hidden="true"])',
+      })
+    ),
+    { target: { value: 'branch_1' } }
+  );
   fireEvent.change(screen.getByLabelText('Business date'), {
     target: { value: '2026-08-19' },
   });
@@ -425,7 +442,11 @@ describe('MoneyConsole', () => {
     expect(mocks.calls.bills.at(-1)?.enabled).toBe(false);
     expect(mocks.calls.tenders.at(-1)?.enabled).toBe(false);
     expect(screen.getByText('Restaurant POS module disabled')).toBeInTheDocument();
-    expect(screen.getByLabelText('Branch')).toBeDisabled();
+    expect(
+      screen.getByLabelText('Branch', {
+        selector: ':not([data-select-field-native][aria-hidden="true"])',
+      })
+    ).toBeDisabled();
     expect(screen.getByLabelText('Business date')).toBeDisabled();
     expect(
       screen.queryByRole('tablist', { name: 'Restaurant Finance ledgers' })
@@ -475,16 +496,69 @@ describe('MoneyConsole', () => {
     ).not.toBeInTheDocument();
   });
 
+  it('confirms issuance, reveals the key once and clears it on dismissal', async () => {
+    mocks.configs.mockReturnValue([
+      {
+        id: 'cfg',
+        branchId: 'branch_1',
+        mode: 'WEBHOOK',
+        source: 'provider',
+        externalTerminalId: 'Dining room',
+        canManageWebhookKey: true,
+      },
+    ]);
+    mocks.rotate.mockResolvedValue({ secret: 'synthetic-display-key' });
+    try {
+      renderConsole(true, 'terminal');
+      setBranchAndDate();
+      fireEvent.click(screen.getByRole('button', { name: 'Set signing key' }));
+      expect(mocks.rotate).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Create new key' }));
+      expect(await screen.findByDisplayValue('synthetic-display-key')).toBeTruthy();
+      expect(mocks.rotate).toHaveBeenCalledWith({ branchId: 'branch_1', configId: 'cfg' });
+      expect(screen.getByText(/cannot be shown again/)).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Set signing key' }));
+      expect(screen.queryByDisplayValue('synthetic-display-key')).toBeNull();
+      expect(mocks.rotate).toHaveBeenCalledTimes(1);
+    } finally {
+      mocks.configs.mockReturnValue([]);
+    }
+  });
+
+  it('describes the terminal mode separately from its name', () => {
+    renderConsole(true, 'terminal');
+    setBranchAndDate();
+
+    const mode = screen.getByRole('combobox', { name: 'Mode' });
+    expect(mode).toHaveAccessibleDescription('Simulation is for tests and demos only.');
+    expect(selectFieldControl(mode)).toHaveValue('DISABLED');
+  });
+
   it('creates the first provider terminal configuration when the branch has none', () => {
     renderConsole(true, 'terminal');
-    fireEvent.change(screen.getByLabelText('Branch'), { target: { value: 'branch_1' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Branch', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'branch_1' } }
+    );
     fireEvent.change(screen.getByLabelText('Provider source'), {
       target: { value: 'stripe-terminal' },
     });
     fireEvent.change(screen.getByLabelText('Terminal ID'), {
       target: { value: 'tmr_front_counter' },
     });
-    fireEvent.change(screen.getByLabelText('Device'), { target: { value: 'device_1' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Device', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'device_1' } }
+    );
     fireEvent.click(screen.getByRole('button', { name: 'Save terminal configuration' }));
 
     expect(mocks.saveTerminalConfig).toHaveBeenCalledWith({
@@ -589,17 +663,56 @@ describe('MoneyConsole', () => {
     expect(screen.getByText('No drawer variances')).toBeInTheDocument();
   });
 
+  it('shows the saved manual card line, with frozen cashier names, in close detail', () => {
+    const row = {
+      count: 2,
+      amount: '41.00',
+      tipAmount: '0.00',
+      refundCount: 0,
+      refundAmount: '0.00',
+      tipRefundAmount: '0.00',
+      netAmount: '41.00',
+      netTipAmount: '0.00',
+    };
+    (mocks.close.data as Record<string, unknown>).manualCardSummary = {
+      ...row,
+      cashiers: [{ ...row, staffProfileId: 'gone_staff', displayName: 'Left The Company' }],
+    };
+    renderConsole();
+    setBranchAndDate();
+    fireEvent.click(screen.getByRole('tab', { name: 'Daily close' }));
+    fireEvent.click(screen.getByRole('button', { name: 'View close close_1' }));
+    const region = screen.getByRole('region', { name: 'Card, confirmed manually' });
+    expect(within(region).getByText('Left The Company')).toBeVisible();
+    expect(within(region).getAllByText('41.00').length).toBeGreaterThan(0);
+    delete (mocks.close.data as Record<string, unknown>).manualCardSummary;
+  });
+
   it('renders list loading and retryable generic-error states', () => {
     mocks.bills.isLoading = true;
     const loading = renderConsole();
-    fireEvent.change(screen.getByLabelText('Branch'), { target: { value: 'branch_1' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Branch', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'branch_1' } }
+    );
     expect(screen.getByRole('status', { name: 'Loading bills' })).toBeInTheDocument();
     loading.unmount();
 
     mocks.bills.isLoading = false;
     mocks.bills.error = { message: 'Read unavailable', data: { code: 'INTERNAL_SERVER_ERROR' } };
     renderConsole();
-    fireEvent.change(screen.getByLabelText('Branch'), { target: { value: 'branch_1' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Branch', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'branch_1' } }
+    );
     expect(screen.getByText('Could not load bills')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(mocks.bills.refetch).toHaveBeenCalledOnce();
@@ -611,7 +724,14 @@ describe('MoneyConsole', () => {
       data: { code: 'FORBIDDEN' },
     };
     renderConsole();
-    fireEvent.change(screen.getByLabelText('Branch'), { target: { value: 'branch_1' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Branch', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'branch_1' } }
+    );
     expect(screen.getByText('Restaurant Finance access denied')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
   });
@@ -634,4 +754,10 @@ describe('MoneyConsole', () => {
     expect(screen.queryByRole('link', { name: 'Purchasing' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Advanced Insights' })).not.toBeInTheDocument();
   });
+});
+
+it('shows the stored card machine refund reference in the refunds ledger', async () => {
+  renderConsole(true, 'payments');
+  setBranchAndDate();
+  expect(await screen.findByText('Card machine refund reference: BANK-REF-42')).toBeVisible();
 });

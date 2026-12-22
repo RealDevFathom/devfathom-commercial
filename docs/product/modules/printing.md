@@ -56,7 +56,7 @@ Host configuration:
 | Variable                   | Meaning                                                                                                              |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | `PRINT_BRIDGE_BASE_URL`    | HTTPS application URL without embedded credentials, query or fragment; redirects rejected                            |
-| `PRINT_BRIDGE_TOKEN`       | Dedicated registered-device secret for the intended branch; inject through trusted local secret handling             |
+| `PRINT_BRIDGE_TOKEN`       | Dedicated `PRINT_BRIDGE` secret for the intended branch; inject through trusted local secret handling                |
 | `PRINT_BRIDGE_PRINTER_IDS` | Required JSON array of 1–100 exact allowed printer IDs, covering the branch's routed printers                        |
 | `PRINT_BRIDGE_STATE_DIR`   | Required persistent absolute local directory; keep it private to the bridge operator and preserve it across restarts |
 | `PRINT_BRIDGE_PRINTER_ID`  | One allowlisted ID for `--dry-run` only                                                                              |
@@ -127,8 +127,8 @@ the device secret. Receipt bytes go through stdin, not command arguments or temp
    `9100`.
 2. In **Settings → Printing**, select the branch and add an enabled **Kitchen printer (KOT)** route
    for the station. Use a printer ID such as `tcp://192.168.1.50:9100`.
-3. Issue a dedicated registered-device secret for the same branch through restaurant device
-   management. Device secrets are shown once; do not place the secret in source control or logs.
+3. Use **Enroll print bridge** in **Restaurant → Devices** for the same branch.
+   Keep the one-use code and resulting device secret out of source control and logs.
 4. On the supported bridge host, use the same ID in the host allowlist, inject the device secret,
    and set a persistent state directory as above. Validate before starting polling:
 
@@ -206,10 +206,29 @@ rotation/revocation workflow for recovery; do not delete files or retry codes bl
 valid token file may be reused after the operator verifies the outcome. Codes, tokens, and hashes
 are excluded from device lists, audit details, and bridge error output.
 
-PRINT_BRIDGE credentials can claim and acknowledge print jobs but cannot create or use terminal
-sessions. Existing POS/KDS printing remains supported. Printer inventory, ownership records and
-printer-ID foreign keys are not part of this source integration: route IDs remain explicit transport
-addresses. Application schema now records this separately from the fixed initializer profile.
+Only active `PRINT_BRIDGE` devices in an active branch can claim and acknowledge that
+branch's jobs. POS and KDS terminals continue to request printing through their authorized
+restaurant workflows. Their credentials cannot read the queue or acknowledge delivery.
+Bridge credentials cannot create or use terminal sessions.
+
+### Transition hosts using POS or KDS credentials
+
+Hold deployment until operators confirm each legacy host has a dedicated bridge for the
+correct branch. Device changes require separate operational approval. A POS or KDS token
+will receive HTTP 403 on both polling and acknowledgement after the change.
+
+1. Inventory each host, branch, printer allowlist and persistent state directory. Check
+   registered-device capacity before enrolling a new bridge.
+2. Once authorized, stop the legacy poller after pending acknowledgements finish. Reconcile
+   uncertain deliveries against the printer and the local attempt log. Preserve that log.
+   A replacement device cannot acknowledge another device's claim. Never automatically
+   resend a job that may have reached paper.
+3. Use the enrollment process above for a separate `PRINT_BRIDGE` in that branch. Replace
+   the host's legacy credential through its secure configuration. Keep the terminal's own
+   credential on the terminal. Verify any registered printers belong to the selected bridge.
+4. Verify branch, routes and allowlist, run the dry check, then use one authorized test
+   print to confirm a single claim and acknowledgement before returning the host to service.
+   Leave polling stopped if ownership or the previous delivery outcome is uncertain.
 
 Source checks use mocked exchanges and synthetic files. Enrollment migrations, database locking/RLS,
 authenticated browser behavior, native spoolers and physical output still require separately authorized
@@ -250,8 +269,8 @@ still clears routes. Initial OFFLINE inventory telemetry does not disable routin
 
 New queued jobs snapshot both fields; idempotent replays retain the persisted snapshot.
 Only the owning active print bridge can claim a registered job. Ownership is checked before
-the bounded selection and again when holding or claiming it. Raw-only legacy jobs retain
-branch device compatibility. The CLI still receives a raw address and unchanged HMAC claim
+the bounded selection and again when holding or claiming it. Raw-only jobs can be claimed by a dedicated
+print bridge in the same branch. The CLI still receives a raw address and unchanged HMAC claim
 token. Fresh-only dispatch, acknowledgement lease and replay protections are retained.
 Synchronous adapters without authenticated bridge identity reject registered routing,
 including a prior registered job after the configuration changes to a raw-only route.
@@ -396,3 +415,110 @@ provides branch/printer confirmation, retained server-timestamp receipts and a f
 acknowledgement path for unresolved outcomes. Its synthetic tests do not establish visual
 or browser behavior. Live concurrency/RLS, migration execution, runtime behavior, physical
 output and old-writer rollout acceptance remain open.
+
+## Pharmacy thermal receipts (DEV-741)
+
+For a Windows or network installation, see the [Epson TM-T88IV setup guide](../../pharmacy/printer-setup-epson-tm-t88iv.md). Confirm compatibility on the intended equipment before use.
+
+Pharmacy reuses the same host bridge script, ESC/POS renderer, transport grammar, host allowlist
+and per-attempt marker as Restaurant. It has its own queue (`pharmacy_print_jobs`) and its own
+branch-bound bridge records (`pharmacy_print_bridges`), because pharmacy branches are a separate
+aggregate. A Pharmacy bridge credential can never claim Restaurant work, drive the counter
+transport or open a terminal session, and the reverse also holds.
+
+### Connection paths (USB first)
+
+USB thermal printing is the first priority. Network and Bluetooth stay available for other
+pharmacies. Every path below needs a printer that accepts raw ESC/POS. No connection is marked
+compatible until the actual printer, driver and host have passed a real-device test that the
+owner authorized. Nothing here assumes a printer brand or model.
+
+| Connection | Host OS        | Printer ID to enroll                        | What the host needs                                                                                     |
+| ---------- | -------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| USB        | Windows        | `queue:///Receipt%20Printer`                | An installed local queue for the printer that accepts RAW data (vendor driver or a generic/text driver) |
+| USB        | macOS          | `queue:///Receipt_Printer`                  | An installed CUPS destination that accepts `-o raw`                                                     |
+| USB        | Linux or macOS | `/dev/usb/lp0` or `usb:///dev/usb/lp0`      | A writable character device the OS already created                                                      |
+| Network    | Any            | `tcp://192.168.1.50:9100`                   | Raw TCP printing enabled on the printer, at a stable address                                            |
+| Bluetooth  | Windows        | `queue:///Receipt%20Printer`                | The printer paired and an installed RAW queue on its port. The bridge cannot open a COM port directly.  |
+| Bluetooth  | macOS or Linux | `serial:///dev/cu.<name>` or `/dev/rfcomm0` | A paired serial (SPP) device node, with speed and flow control already set by the OS or vendor          |
+
+What is not supported:
+
+- Bluetooth Low Energy (GATT-only) printers.
+- Device discovery or the OS default printer. Every target must be named explicitly.
+- Opening a Windows COM port directly.
+- Thermal printers that do not accept ESC/POS (for example, raster-only or vendor-language models).
+  Print to those, and to every A4 printer, through the browser/OS print dialog with the installed
+  driver. That browser path is unchanged and stays the fallback. DEV-742 owns the A4 and thermal
+  format settings.
+
+Run `bun scripts/print-bridge.ts --dry-run` on the host first. It checks the target syntax
+and allowlist without opening the device, queue or network. It is not a hardware test.
+
+### Enrollment and host setup
+
+An administrator enrolls one bridge per receipt printer through `pharmacyPrinting.enrollBridge`
+(branch, name, explicit printer target). The response shows the credential **once**; only its
+SHA-256 is stored and the audit log records inputs, never the credential. The credential has the
+form `ppb_<secret>.<base64url organization id>`. The organization part is a routing hint, not a
+secret: it lets the transport open the tenant scope before the hash lookup, so no platform-wide
+read or row-level-security change is needed. Revoke with `pharmacyPrinting.revokeBridge`;
+revocation applies on the bridge's next poll and cannot be undone (enroll a new bridge instead).
+
+On the host, use the same variables as above with the Pharmacy credential, then:
+
+```sh
+bun scripts/print-bridge.ts --dry-run
+bun scripts/print-bridge.ts
+```
+
+The credential prefix selects `/api/pharmacy/print-bridge`; there is no separate setting to
+mismatch. The token file path (`PRINT_BRIDGE_TOKEN_FILE`) accepts Pharmacy credentials. One-use
+enrollment codes are Restaurant-only.
+
+### Printing a receipt and delivery status
+
+`pharmacyPrinting.enqueueReceipt` accepts only `branchId`, `saleId`, `locale`, required
+`paper` (`THERMAL_58` or `THERMAL_80`), required `requestKey` and optional `bridgeId`. It never accepts printable content: the job is
+built by the same server code as the existing ESC/POS download (`counterReceiptPrintJob`), from
+the settled sale, under the same receipt authorization, with the same reprint marking.
+
+- **Duplicates.** Every click requires a stable request key; retries of that request replay before
+  allocating a copy. Copy numbering is shared with browser and download printing. The server
+  marks copies after the first as "REPRINT - not a new sale"; callers cannot override it.
+  The queue stores the durable copy number and a foreign key to its dispatch evidence.
+- **Fallback.** Urdu or other non-ASCII text, no enrolled bridge, or an offline bridge (no poll
+  for 60 s) returns `status: 'FALLBACK'` with `fallback: 'BROWSER_OS'` and queues nothing. Two
+  active bridges in a branch require an explicit `bridgeId`; the server never guesses a printer.
+- **Paper width.** The branch's saved receipt layout (58 or 80 mm) is rendered into the job and
+  stored with it. Saved A4 or a mismatched width refuses enqueue and retry. Settings are locked
+  through copy allocation. Existing jobs are replayed even if settings subsequently change.
+
+`pharmacyPrinting.jobStatus` returns one of:
+
+| State             | Meaning                                                               |
+| ----------------- | --------------------------------------------------------------------- |
+| `QUEUED`          | Waiting for the bridge. Not sent.                                     |
+| `SENDING`         | Claimed by the bridge in the last 30 s.                               |
+| `SENT_TO_PRINTER` | The host transport accepted the bytes. **Paper is not confirmed.**    |
+| `FAILED`          | The bridge reported a transport failure. Partial output is possible.  |
+| `UNCONFIRMED`     | Claimed, but the bridge never answered. Output is unknown.            |
+| `EXPIRED`         | Not claimed within 5 minutes. Never sent, and it will not print late. |
+
+`paperConfirmed` is always `false`: no transport here can observe paper.
+
+### Retry
+
+Nothing retries automatically. `pharmacyPrinting.retryJob` resends the **same** job (same
+document and marking) as a new attempt, only from `FAILED`, `UNCONFIRMED` or `EXPIRED`, only to
+an active, online bridge, and records who retried. After `FAILED` or `UNCONFIRMED` the operator
+must pass `confirmNoPaperPrinted: true` after checking the printer. The retry and a late bridge
+acknowledgement are guarded on the same attempt, so only one can win, and the old claim token
+stops working. The host marker is per attempt, so attempt 1 can never replay.
+
+### Not verified
+
+Automated checks and their exact commit are recorded in the draft PR. Optional PostgreSQL
+suites require a local restricted-role database; an absent database is not a passing test. No physical printer, OS spooler, host
+bridge run against a deployed API, browser flow or deployment was exercised. The settings and
+test-print screens are DEV-742's.

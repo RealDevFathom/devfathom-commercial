@@ -12,6 +12,9 @@ export type BalanceSheetSection = 'assets' | 'liabilities' | 'openingEquity' | '
 type Classification = { section: BalanceSheetSection; normalSide: 'DEBIT' | 'CREDIT' };
 
 const CLASSIFICATIONS: Record<string, Classification> = {
+  OFFLINE_CASH_SUSPENSE: { section: 'liabilities', normalSide: 'CREDIT' },
+  CARD_REFUNDS_PAYABLE: { section: 'liabilities', normalSide: 'CREDIT' },
+  CUSTOMER_PREPAID: { section: 'liabilities', normalSide: 'CREDIT' },
   CASH: { section: 'assets', normalSide: 'DEBIT' },
   BANK: { section: 'assets', normalSide: 'DEBIT' },
   INVENTORY: { section: 'assets', normalSide: 'DEBIT' },
@@ -21,6 +24,7 @@ const CLASSIFICATIONS: Record<string, Classification> = {
   SALES_CLEARING: { section: 'assets', normalSide: 'DEBIT' },
   ACCOUNTS_PAYABLE: { section: 'liabilities', normalSide: 'CREDIT' },
   GOODS_RECEIVED_ACCRUAL: { section: 'liabilities', normalSide: 'CREDIT' },
+  MANUAL_NONTRADE_ACCRUAL: { section: 'liabilities', normalSide: 'CREDIT' },
   OPENING_BALANCE_EQUITY: { section: 'openingEquity', normalSide: 'CREDIT' },
   SALES_REVENUE: { section: 'currentResult', normalSide: 'CREDIT' },
   COST_OF_GOODS_SOLD: { section: 'currentResult', normalSide: 'DEBIT' },
@@ -31,6 +35,10 @@ const CLASSIFICATIONS: Record<string, Classification> = {
   OPERATING_EXPENSE: { section: 'currentResult', normalSide: 'DEBIT' },
   CASH_OVER_SHORT: { section: 'currentResult', normalSide: 'DEBIT' },
 };
+
+export function isBalanceSheetLiability(accountCode: string) {
+  return CLASSIFICATIONS[accountCode]?.section === 'liabilities';
+}
 
 export type ClassifiedBalance = PostedAccountBalance & {
   section: BalanceSheetSection | 'unmapped';
@@ -75,7 +83,9 @@ export function classifyBalanceSheet(accounts: PostedAccountBalance[]): Currency
       const unmapped = new Set<string>();
       const classified = rows.map((account): ClassifiedBalance => {
         const closing = BigInt(account.closingMinor);
-        const classification = CLASSIFICATIONS[account.accountCode];
+        const classification = Object.hasOwn(CLASSIFICATIONS, account.accountCode)
+          ? CLASSIFICATIONS[account.accountCode]
+          : undefined;
         if (!classification) {
           if (closing !== zero) unmapped.add(account.accountCode);
           return {

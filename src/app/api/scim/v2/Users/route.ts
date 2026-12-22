@@ -5,11 +5,12 @@ import {
   SCIM_LIST_SCHEMA,
   scimError,
   scimJson,
+  scimAccessChange,
   scimRole,
   scimUser,
   withScimAuth,
 } from '@/lib/scim';
-import { resolveOrganizationEntitlements } from '@/lib/entitlements';
+import { lockOrganizationSeat } from '@/lib/organization-seat';
 import { emailSchema, normalizeEmail } from '@/lib/email-address';
 import {
   EmptyDepartmentCatalogError,
@@ -86,7 +87,8 @@ export async function POST(request: Request) {
       const existing = await ctx.db.user.findFirst({ where: { email }, select: { id: true } });
       if (existing)
         return scimError(409, 'A user with this userName already exists.', 'uniqueness');
-      const entitlements = await resolveOrganizationEntitlements(ctx.organizationId, ctx.db);
+      // Keep the directory's early refusal for every create, even inactive accounts.
+      const { entitlements } = ctx;
       if (entitlements.activeSeats >= entitlements.seatLimit) {
         return scimError(403, 'The organization seat limit has been reached.');
       }
@@ -96,26 +98,32 @@ export async function POST(request: Request) {
       // agency-era key would raise the composite foreign key in any tenant that
       // does not have it — a restaurant has KITCHEN/FRONT_OF_HOUSE only.
       const department = await resolveProvisionedDepartmentKey(ctx.db, ctx.organizationId, role);
-      const user = await ctx.db.user.create({
-        data: {
-          organizationId: ctx.organizationId,
-          name: input.displayName ?? input.name?.formatted ?? email.split('@')[0]!,
-          email,
-          password: null,
-          role,
-          department,
-          title: role === 'ADMIN' ? 'Organization administrator' : 'Team member',
-          status: input.active ? 'ACTIVE' : 'INACTIVE',
-        },
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          role: true,
-          status: true,
-          createdAt: true,
-          updatedAt: true,
-        },
+      const user = await scimAccessChange(ctx, null, 'scim.createUser', async () => {
+        // Another writer could have filled the last seat before the access guard acquired its lock.
+        if (input.active)
+          await lockOrganizationSeat(ctx.db, ctx.organizationId, entitlements.seatLimit);
+        const created = await ctx.db.user.create({
+          data: {
+            organizationId: ctx.organizationId,
+            name: input.displayName ?? input.name?.formatted ?? email.split('@')[0]!,
+            email,
+            password: null,
+            role,
+            department,
+            title: role === 'ADMIN' ? 'Organization administrator' : 'Team member',
+            status: input.active ? 'ACTIVE' : 'INACTIVE',
+          },
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            role: true,
+            status: true,
+            createdAt: true,
+            updatedAt: true,
+          },
+        });
+        return { targetIds: [created.id], value: created };
       });
       const body = scimUser(user, requestBaseUrl(request));
       await recordScimEvent(ctx, request, {

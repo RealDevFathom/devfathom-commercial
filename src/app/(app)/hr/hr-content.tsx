@@ -1,6 +1,8 @@
 'use client';
 
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
+import { memo, useCallback, useId, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
 import {
@@ -89,7 +91,7 @@ export function HRContent() {
       />
 
       <Tabs defaultValue="overview" className="space-y-6">
-        <TabsList>
+        <TabsList className="max-w-full flex-wrap group-data-horizontal/tabs:h-auto *:min-h-11">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="leave">Leave</TabsTrigger>
           <TabsTrigger value="balances">Balances</TabsTrigger>
@@ -102,7 +104,7 @@ export function HRContent() {
         </TabsContent>
 
         <TabsContent value="leave">
-          <LeaveTab isAdmin={isAdmin} />
+          <LeaveTab canList={isReviewer} isAdmin={isAdmin} />
         </TabsContent>
 
         <TabsContent value="balances">
@@ -404,11 +406,16 @@ function HrOverview({ isAdmin }: { isAdmin: boolean }) {
 /* ============================================================
    Leave tab — preserved from the original HR page
    ============================================================ */
-function LeaveTab({ isAdmin }: { isAdmin: boolean }) {
+function LeaveTab({ canList, isAdmin }: { canList: boolean; isAdmin: boolean }) {
   const utils = trpc.useUtils();
-  const { data: leaveRequests, isLoading } = trpc.team.getLeaveRequests.useQuery(undefined, {
-    enabled: isAdmin,
-  });
+  // Listing is an HR procedure. Keep the existing admin-only decision controls.
+  const {
+    data: leaveRequests,
+    isLoading,
+    isError,
+    isFetching,
+    refetch,
+  } = trpc.team.getLeaveRequests.useQuery(undefined, { enabled: canList });
   const [showCreate, setShowCreate] = useState(false);
   const [filter, setFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>('ALL');
 
@@ -435,6 +442,7 @@ function LeaveTab({ isAdmin }: { isAdmin: boolean }) {
     },
   });
 
+  const leaveTypeSelectId = useId();
   const [leaveType, setLeaveType] = useState<'VACATION' | 'SICK' | 'REMOTE'>('VACATION');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -467,16 +475,19 @@ function LeaveTab({ isAdmin }: { isAdmin: boolean }) {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <p className="text-sm text-muted-foreground">
-          {pendingCount > 0
-            ? `${pendingCount} pending request${pendingCount !== 1 ? 's' : ''}`
-            : 'All requests processed'}
-          .
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p role="status" className="text-sm text-text-muted">
+          {isLoading || !canList
+            ? 'Loading leave requests…'
+            : isError
+              ? 'Leave queue unavailable.'
+              : pendingCount > 0
+                ? `${pendingCount} pending request${pendingCount !== 1 ? 's' : ''}.`
+                : 'All requests processed.'}
         </p>
         <button
           onClick={() => setShowCreate(true)}
-          className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-white transition-all hover:bg-[#0C2E2C] active:scale-[0.98]"
+          className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground transition-all hover:bg-primary-hover active:scale-[0.98]"
         >
           <Plus className="h-4 w-4" /> Request Leave
         </button>
@@ -496,8 +507,14 @@ function LeaveTab({ isAdmin }: { isAdmin: boolean }) {
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label className="block text-xs font-medium text-foreground mb-1">Type</label>
-                <select
+                <label
+                  htmlFor={leaveTypeSelectId}
+                  className="block text-xs font-medium text-foreground mb-1"
+                >
+                  Type
+                </label>
+                <StudioSelect
+                  id={leaveTypeSelectId}
                   value={leaveType}
                   onChange={(e) => setLeaveType(e.target.value as typeof leaveType)}
                   className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -505,7 +522,7 @@ function LeaveTab({ isAdmin }: { isAdmin: boolean }) {
                   <option value="VACATION">Vacation</option>
                   <option value="SICK">Sick Leave</option>
                   <option value="REMOTE">Remote Work</option>
-                </select>
+                </StudioSelect>
               </div>
               <div>
                 <label className="block text-xs font-medium text-foreground mb-1">Start Date</label>
@@ -555,7 +572,7 @@ function LeaveTab({ isAdmin }: { isAdmin: boolean }) {
                     });
                 }}
                 disabled={!startDate || !endDate || createLeave.isPending}
-                className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-[#0C2E2C] disabled:opacity-40 transition-colors"
+                className="flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-40 transition-colors"
               >
                 {createLeave.isPending ? (
                   <>
@@ -571,10 +588,11 @@ function LeaveTab({ isAdmin }: { isAdmin: boolean }) {
         </Card>
       )}
 
-      <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         {(['ALL', 'PENDING', 'APPROVED', 'REJECTED'] as const).map((f) => (
           <button
             key={f}
+            aria-pressed={filter === f}
             onClick={() => setFilter(f)}
             className={cn(
               'rounded-lg px-3 py-1.5 text-xs font-medium transition-colors',
@@ -590,11 +608,25 @@ function LeaveTab({ isAdmin }: { isAdmin: boolean }) {
 
       <Card className="border-border/60">
         <CardContent className="p-0">
-          {isLoading ? (
-            <div className="p-6 space-y-3">
+          {isLoading || !canList ? (
+            <div className="p-6 space-y-3" aria-busy="true">
               {Array.from({ length: 5 }).map((_, i) => (
                 <Skeleton key={i} className="h-16 w-full" />
               ))}
+            </div>
+          ) : isError ? (
+            <div className="space-y-3 p-6">
+              <p role="alert" className="text-sm text-destructive">
+                Could not load leave requests.
+              </p>
+              <Button
+                variant="outline"
+                size="touch"
+                onClick={() => void refetch()}
+                disabled={isFetching}
+              >
+                Retry
+              </Button>
             </div>
           ) : filtered.length === 0 ? (
             <div className="py-16 text-center">
@@ -661,7 +693,7 @@ const LeaveRow = memo(function LeaveRow({
   const dateRange = `${format(new Date(lr.startDate), 'MMM d')} – ${format(new Date(lr.endDate), 'MMM d, yyyy')}`;
 
   return (
-    <div className="flex items-center gap-4 px-6 py-4">
+    <div className="flex flex-wrap items-center gap-3 px-6 py-4 sm:gap-4">
       <Link href={`/team/${lr.user.id}`} className="shrink-0">
         <Avatar className="h-10 w-10">
           <AvatarImage src={lr.user.avatar ?? undefined} />
@@ -734,6 +766,8 @@ function BalancesTab() {
   const utils = trpc.useUtils();
   const { data: roster } = trpc.team.getRoster.useQuery();
   const currentYear = new Date().getFullYear();
+  const memberSelectId = useId();
+  const yearSelectId = useId();
   const [selectedUserId, setSelectedUserId] = useState('');
   const [year, setYear] = useState(currentYear);
   const userId = selectedUserId || session?.user?.id || '';
@@ -756,8 +790,14 @@ function BalancesTab() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-end gap-3">
         <div>
-          <label className="block text-xs font-medium text-foreground mb-1">Member</label>
-          <select
+          <label
+            htmlFor={memberSelectId}
+            className="block text-xs font-medium text-foreground mb-1"
+          >
+            Member
+          </label>
+          <StudioSelect
+            id={memberSelectId}
             value={userId}
             onChange={(e) => setSelectedUserId(e.target.value)}
             className="min-w-[14rem] rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -767,11 +807,14 @@ function BalancesTab() {
                 {m.name}
               </option>
             ))}
-          </select>
+          </StudioSelect>
         </div>
         <div>
-          <label className="block text-xs font-medium text-foreground mb-1">Year</label>
-          <select
+          <label htmlFor={yearSelectId} className="block text-xs font-medium text-foreground mb-1">
+            Year
+          </label>
+          <StudioSelect
+            id={yearSelectId}
             value={year}
             onChange={(e) => setYear(Number(e.target.value))}
             className="rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
@@ -781,7 +824,7 @@ function BalancesTab() {
                 {y}
               </option>
             ))}
-          </select>
+          </StudioSelect>
         </div>
       </div>
 

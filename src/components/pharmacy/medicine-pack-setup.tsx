@@ -1,5 +1,7 @@
 'use client';
 
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
 import { browserUuid } from '@/lib/browser-uuid';
 
 import { useState } from 'react';
@@ -13,6 +15,9 @@ import { trpc } from '@/lib/trpc';
 const control =
   'min-h-11 w-full min-w-0 rounded-sm border border-border-default bg-surface-raised px-3 text-sm text-text-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50';
 const packTypes = ['UNIT', 'STRIP', 'BOX', 'CARTON'] as const;
+/** A price in rupees from minor units. */
+const rupees = (minor: number) =>
+  `Rs ${(minor / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 export function MedicinePackSetup() {
   const [searchText, setSearchText] = useState('');
@@ -35,8 +40,12 @@ export function MedicinePackSetup() {
   );
   const presentation = medicine.data?.presentations.find((item) => item.id === presentationId);
   const create = trpc.pharmacyMedicine.createPackLevel.useMutation({
-    onSuccess: async () => {
-      setMessage('Pack created. Return to Pharmacy setup to continue with opening stock.');
+    onSuccess: async (result) => {
+      setMessage(
+        'status' in result
+          ? 'Pack submitted for catalog approval.'
+          : 'Pack created. Return to Pharmacy setup to continue with opening stock.'
+      );
       setLevel('');
       setUnits('');
       await utils.pharmacyMedicine.get.invalidate({ id: medicineId });
@@ -50,9 +59,11 @@ export function MedicinePackSetup() {
   return (
     <SectionCard title="Packs for receiving" titleLevel={2}>
       <p className="mb-4 text-sm text-text-muted">
-        After publishing a medicine, define a pack and the number of individual units it contains.
-        Use the quantity printed on the pack; each pack here is counted directly in individual
-        units.
+        Publishing a medicine creates its default pack from the reviewed pack size. Find the
+        medicine to check that pack, attach the barcode printed on it, or add another pack you
+        receive differently. Use the quantity printed on the pack; each pack here is counted
+        directly in individual units. Opening stock is imported by matching a pack barcode or pack
+        ID.
       </p>
       <form
         className="flex flex-wrap items-end gap-3"
@@ -67,7 +78,7 @@ export function MedicinePackSetup() {
         }}
       >
         <label className="min-w-0 flex-1 space-y-2 text-sm text-text-body">
-          <span>Medicine name</span>
+          <span>Find a medicine</span>
           <input
             className={control}
             required
@@ -119,7 +130,7 @@ export function MedicinePackSetup() {
           onSubmit={(event) => {
             event.preventDefault();
             const quantity = Number(units);
-            const effectiveFrom = new Date(`${effectiveDate}T00:00:00Z`);
+            const effectiveFrom = new Date(`${effectiveDate}T00:00:00+05:00`);
             if (
               !Number.isSafeInteger(quantity) ||
               quantity <= 0 ||
@@ -146,7 +157,7 @@ export function MedicinePackSetup() {
             <legend className="sr-only">Medicine and pack details</legend>
             <label className="space-y-2 text-sm text-text-body">
               <span>Medicine</span>
-              <select
+              <StudioSelect
                 className={control}
                 required
                 value={medicineId}
@@ -168,11 +179,11 @@ export function MedicinePackSetup() {
                     {item.manufacturer ? ` — ${item.manufacturer}` : ''}
                   </option>
                 ))}
-              </select>
+              </StudioSelect>
             </label>
             <label className="space-y-2 text-sm text-text-body">
               <span>Presentation</span>
-              <select
+              <StudioSelect
                 className={control}
                 required
                 value={presentationId}
@@ -188,11 +199,11 @@ export function MedicinePackSetup() {
                     {item.dosageForm} — {item.presentation}
                   </option>
                 ))}
-              </select>
+              </StudioSelect>
             </label>
             <label className="space-y-2 text-sm text-text-body">
               <span>Pack type</span>
-              <select
+              <StudioSelect
                 className={control}
                 required
                 value={level}
@@ -208,7 +219,7 @@ export function MedicinePackSetup() {
                     {item[0] + item.slice(1).toLowerCase()}
                   </option>
                 ))}
-              </select>
+              </StudioSelect>
             </label>
             <label className="space-y-2 text-sm text-text-body">
               <span>Individual units per pack</span>
@@ -240,7 +251,8 @@ export function MedicinePackSetup() {
                 onChange={(event) => setEffectiveDate(event.target.value)}
               />
               <span className="block text-sm text-text-muted">
-                Available from this date at midnight UTC. Future packs cannot be received yet.
+                Available from this date at midnight Pakistan time. Future packs cannot be received
+                yet.
               </span>
             </label>
           </fieldset>
@@ -278,13 +290,41 @@ export function MedicinePackSetup() {
           {message}
         </p>
       ) : null}
+      {medicine.data?.purchasePriceVisible && !medicine.isFetching ? (
+        <dl className="mt-4 grid gap-1 text-sm text-text-body">
+          <dt className="text-text-muted">Purchase price (what you pay the distributor)</dt>
+          <dd>
+            {medicine.data.purchasePrice
+              ? `${rupees(medicine.data.purchasePrice.purchasePriceMinor)} per pack, from the imported file${
+                  medicine.data.purchasePrice.supplierName
+                    ? ` · supplier ${medicine.data.purchasePrice.supplierName}${
+                        medicine.data.purchasePrice.supplierMatched
+                          ? ''
+                          : ' (not one of your suppliers)'
+                      }`
+                    : ''
+                }`
+              : 'Not recorded'}
+          </dd>
+        </dl>
+      ) : null}
       {presentation ? (
         <div className="mt-4 text-sm text-text-body">
           <p className="font-medium">Packs available now</p>
           {conversions.length ? (
-            <ul className="mt-2 space-y-1">
+            <ul className="mt-2 space-y-3">
               {conversions.map((pack) => (
-                <li key={pack.packLevelId}>{describePackConversion(pack)}</li>
+                <PackBarcodeEditor
+                  key={pack.packLevelId}
+                  packLevelId={pack.packLevelId}
+                  label={describePackConversion(pack)}
+                  barcodes={
+                    presentation.packLevels
+                      .find((level) => level.id === pack.packLevelId)
+                      ?.barcodes.map((item) => item.code) ?? []
+                  }
+                  onSaved={() => utils.pharmacyMedicine.get.invalidate({ id: medicineId })}
+                />
               ))}
             </ul>
           ) : (
@@ -301,5 +341,107 @@ export function MedicinePackSetup() {
         Return to Pharmacy setup
       </Link>
     </SectionCard>
+  );
+}
+
+/**
+ * Barcode rows are append-only in the database, so a pack that already carries
+ * a code shows it read-only; only a pack without one offers the attach form.
+ */
+function PackBarcodeEditor({
+  packLevelId,
+  label,
+  barcodes,
+  onSaved,
+}: {
+  packLevelId: string;
+  label: string;
+  barcodes: readonly string[];
+  onSaved: () => Promise<void>;
+}) {
+  const [code, setCode] = useState('');
+  const [message, setMessage] = useState('');
+  const save = trpc.pharmacyMedicine.setPackBarcode.useMutation({
+    onSuccess: async (row) => {
+      if ('status' in row) setMessage('Barcode submitted for catalog approval.');
+      else {
+        setCode(row.code);
+        setMessage(`Barcode ${row.code} saved on this pack.`);
+      }
+      await onSaved();
+    },
+  });
+  const denied =
+    save.error?.data?.code === 'FORBIDDEN' || save.error?.data?.code === 'UNAUTHORIZED';
+  const trimmed = code.trim();
+  const inputId = `pack-barcode-${packLevelId}`;
+
+  return (
+    <li className="space-y-2 rounded-sm border border-border-subtle p-3">
+      <p>{label}</p>
+      <p className="text-text-muted">
+        Pack ID:{' '}
+        <code className="break-all font-mono text-xs text-text-body select-all">{packLevelId}</code>
+      </p>
+      <p className="text-text-muted">
+        {barcodes.length
+          ? `Barcode${barcodes.length === 1 ? '' : 's'}: ${barcodes.join(', ')}`
+          : 'No barcode yet. Opening stock cannot be imported against this pack until one is attached.'}
+      </p>
+      {barcodes.length ? (
+        <p className="text-sm text-text-muted">
+          Pack barcodes are permanent once attached and cannot be edited here.
+        </p>
+      ) : (
+        <form
+          className="flex flex-wrap items-end gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!trimmed) return;
+            setMessage('');
+            save.mutate({ packLevelId, code: trimmed });
+          }}
+        >
+          <label htmlFor={inputId} className="min-w-0 flex-1 space-y-2 text-sm text-text-body">
+            <span>Barcode for {label}</span>
+            <input
+              id={inputId}
+              className={control}
+              required
+              maxLength={200}
+              autoComplete="off"
+              inputMode="text"
+              value={code}
+              disabled={save.isPending}
+              onChange={(event) => {
+                setCode(event.target.value);
+                setMessage('');
+                save.reset();
+              }}
+            />
+          </label>
+          <Button
+            type="submit"
+            variant="outline"
+            className="min-h-11"
+            disabled={save.isPending || !trimmed || denied}
+          >
+            {save.isPending ? 'Saving barcode…' : 'Attach barcode'}
+          </Button>
+        </form>
+      )}
+      {save.error ? (
+        <p role="alert" className="text-sm text-destructive">
+          {denied
+            ? 'Your account cannot attach pack barcodes. Ask your workspace administrator to check access.'
+            : `Barcode not saved: ${save.error.message}`}
+        </p>
+      ) : null}
+      {message ? (
+        <p role="status" className="text-sm text-text-body">
+          {message}
+        </p>
+      ) : null}
+    </li>
   );
 }

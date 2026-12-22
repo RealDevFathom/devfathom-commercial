@@ -1,3 +1,4 @@
+import { discoverOidc } from '@/lib/oidc-discovery';
 import * as client from 'openid-client';
 import { NextResponse } from 'next/server';
 import { publicRequestOrigin, publicRequestUrl } from '@/lib/http-origin';
@@ -6,7 +7,10 @@ import {
   issueSsoTicket,
   oidcClientSecret,
   provisionIdentityUser,
+  readSsoBrowserBinding,
   requireIdentityConnection,
+  SSO_BROWSER_BINDING_COOKIE,
+  ssoBrowserBindingCookieOptions,
   SSO_TICKET_COOKIE,
   ssoTicketCookieOptions,
 } from '@/lib/sso';
@@ -22,14 +26,14 @@ export async function GET(request: Request, route: { params: Promise<{ connectio
       throw new Error('OIDC callback is missing required state.');
     }
     const state = await withTenantDb(connection.organizationId, (db) =>
-      consumeAuthorizationState(db, connection.id, stateKey, 'OIDC')
+      consumeAuthorizationState(db, connection.id, stateKey, 'OIDC', readSsoBrowserBinding(request))
     );
     const verifier = String(state.verifier ?? '');
     const nonce = String(state.nonce ?? '');
     const redirectUri = String(state.redirectUri ?? '');
     if (!verifier || !nonce || !redirectUri) throw new Error('OIDC state is incomplete.');
-    const config = await client.discovery(
-      new URL(connection.issuer),
+    const config = await discoverOidc(
+      connection,
       connection.clientId,
       oidcClientSecret(connection)
     );
@@ -51,6 +55,10 @@ export async function GET(request: Request, route: { params: Promise<{ connectio
     );
     const response = NextResponse.redirect(new URL('/sso/complete', publicRequestOrigin(request)));
     response.cookies.set(SSO_TICKET_COOKIE, ticket.token, ssoTicketCookieOptions(ticket.expiresAt));
+    response.cookies.set(SSO_BROWSER_BINDING_COOKIE, '', {
+      ...ssoBrowserBindingCookieOptions(request),
+      maxAge: 0,
+    });
     return response;
   } catch (error) {
     console.error('[sso:oidc:callback]', error);

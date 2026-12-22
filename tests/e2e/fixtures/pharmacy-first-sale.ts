@@ -1,5 +1,7 @@
 import { resolvePharmacyE2eDatabaseUrl } from '../../../scripts/pharmacy-e2e-environment';
 import { platformAuthentication } from './platform-control-plane';
+import { fixtureTotp } from './restaurant-platform-auth';
+import { chooseSelectField } from './select-field';
 /**
  * Fresh-tenant acceptance journey; business setup and the sale use rendered UI.
  * Staging uses operator-owned, real evidence in PHARMACY_FIRST_SALE_INPUT.
@@ -7,11 +9,19 @@ import { platformAuthentication } from './platform-control-plane';
  * admitted only with PHARMACY_E2E=1 and a disposable loopback database/origins.
  * Synthetic jurisdiction/evidence and the MFA fixture are never staging attestations.
  */
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { setTimeout as waitForClock } from 'node:timers/promises';
 
 import AxeBuilder from '@axe-core/playwright';
-import { expect, type Browser, type Locator, type Page, type TestInfo } from '@playwright/test';
+import {
+  expect,
+  type Browser,
+  type Locator,
+  type Page,
+  type Response,
+  type TestInfo,
+} from '@playwright/test';
 
 const attestedSteps = [
   'Organization type',
@@ -198,10 +208,25 @@ function input(): JourneyInput {
   return value;
 }
 
-async function choose(select: Locator, label: string) {
-  const option = select.getByRole('option').filter({ hasText: label });
+async function choose(field: Locator, label: string) {
+  const page = field.page();
+  const control = field.and(page.locator('select, [data-select-field-trigger]'));
+  const nativeId = await control.evaluate((element) => {
+    return (
+      element.getAttribute('data-native-control') ??
+      (element.hasAttribute('data-select-field-native') ? element.id : null)
+    );
+  });
+  const select = nativeId ? page.locator(`select[id=${JSON.stringify(nativeId)}]`) : control;
+  const option = select.locator('option').filter({ hasText: label });
   await expect(option).toHaveCount(1);
-  await select.selectOption({ label: (await option.textContent())!.trim() });
+  const selection = { label: (await option.textContent())!.trim() };
+  if (nativeId) {
+    const trigger = page.locator(`[data-native-control=${JSON.stringify(nativeId)}]`);
+    await chooseSelectField(trigger, selection);
+  } else {
+    await select.selectOption(selection);
+  }
 }
 
 async function fill(form: Locator | Page, values: Record<string, string>) {
@@ -256,14 +281,17 @@ export async function freshPharmacyFirstSale(
   const platformPassword = requiredEnvironment('PLAYWRIGHT_PLATFORM_ADMIN_PASSWORD');
   const suffix = randomUUID().replaceAll('-', '').slice(0, 12);
   const slug = `e2e-first-sale-${suffix}`;
+  const ownerName = 'Test owner';
   const ownerEmail = `owner-${suffix}@${data.emailDomain}`;
   const colleagueEmail = `approver-${suffix}@${data.emailDomain}`;
   const ownerPassword = `Wha1203!${randomUUID()}`;
   const colleaguePassword = `Wha1203!${randomUUID()}`;
+  // Synthetic, and no easy pattern (DEV-931 refuses 1234, 1111 and the like).
+  const ownerPin = '583917';
   const branchName = `Test branch ${suffix}`;
   const medicineName = `Synthetic OTC ${suffix}`;
-  const barcode = `TEST${suffix}`;
-  const today = new Date().toISOString().slice(0, 10);
+  // Digits only: the counter treats a code of six or more digits as a scan (scan-to-add).
+  const barcode = `8964${randomInt(100_000_000, 1_000_000_000)}`;
   const expiry = new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10);
   const orderReference = `PO-${suffix}`;
   const click = async (target: Locator) => {
@@ -291,6 +319,12 @@ export async function freshPharmacyFirstSale(
     await click(target);
     await noRawIdEntry(actor);
   };
+  // DEV-46: the opening-stock checklist link now opens the importer; this journey
+  // still opens supplier receiving, so it navigates there directly.
+  const receiving = async (actor: Page) => {
+    await actor.goto(new URL('/pharmacy/purchasing/receiving', tenantOrigin).href);
+    await noRawIdEntry(actor);
+  };
   const formFor = (actor: Page, submit: string) =>
     actor.locator('form').filter({ has: actor.getByRole('button', { name: submit, exact: true }) });
   const observe = (actor: Page) =>
@@ -300,6 +334,143 @@ export async function freshPharmacyFirstSale(
           `${response.status()} ${response.request().method()} ${new URL(response.url()).pathname.replace(/\/invite\/[^/]+/, '/invite/[redacted]')}`
         );
     });
+  const savePin = async (actor: Page, password: string, pin: string) => {
+    await actor.getByLabel('Your current password', { exact: true }).fill(password);
+    await actor.getByLabel('PIN', { exact: true }).fill(pin);
+    await actor.getByLabel('Type the PIN again', { exact: true }).fill(pin);
+    await click(actor.getByRole('button', { name: 'Save PIN', exact: true }));
+    await expect(actor.getByText('Your PIN is set.', { exact: false })).toBeVisible();
+  };
+  const enrollApprovalAuthenticator = async (actor: Page, password: string) => {
+    await expect(actor).toHaveURL(/\/approval-authenticator-setup(?:\?|$)/);
+    const start = actor.getByRole('form', { name: 'Start set-up' });
+    await start.getByLabel('Your current password', { exact: true }).fill(password);
+    await click(start.getByRole('button', { name: 'Continue', exact: true }));
+    const enroll = actor.getByRole('form', { name: 'Confirm your authenticator' });
+    const secret = (await enroll.locator('code').textContent())?.trim();
+    if (!secret) throw new Error('Approval authenticator did not provide a setup key.');
+
+    const period = 30_000;
+    let lastStep = -1;
+    const nextCode = async () => {
+      // Enrollment and every approval consume their code. Wait for the authenticator's
+      // rollover only when the current code has already been used by this actor.
+      const untilNextCode = (lastStep + 1) * period - Date.now();
+      if (untilNextCode > 0) await waitForClock(untilNextCode);
+      lastStep = Math.max(lastStep + 1, Math.floor(Date.now() / period));
+      return fixtureTotp(secret, lastStep * period);
+    };
+    await enroll.getByLabel('6-digit code from your app', { exact: true }).fill(await nextCode());
+    await click(enroll.getByRole('button', { name: 'Check code and turn on', exact: true }));
+    await click(actor.getByRole('checkbox', { name: 'I have saved my recovery codes' }));
+    await click(actor.getByRole('button', { name: 'Continue to the workspace', exact: true }));
+    await expect(actor).not.toHaveURL(/\/approval-authenticator-setup/);
+    return nextCode;
+  };
+  const inviteAdministrator = async (
+    name: string,
+    email: string,
+    title: string,
+    ownerApproval: () => Promise<string>
+  ) => {
+    await page.goto(new URL('/team', tenantOrigin).href);
+    await click(page.getByRole('button', { name: 'Add Member', exact: true }));
+    await page.getByPlaceholder('Ali Raza', { exact: true }).fill(name);
+    await page.getByPlaceholder('ali@pharmacy.pk', { exact: true }).fill(email);
+    await page.getByPlaceholder('Pharmacist', { exact: true }).fill(title);
+    await choose(page.getByRole('combobox', { name: 'Department', exact: true }), 'Counter');
+    // DEV-827: a pharmacy invite grants exactly the chosen role.
+    await choose(page.getByRole('combobox', { name: 'Role', exact: true }), 'Administrator');
+    await expect(page.getByText('Access level: Admin.', { exact: false })).toBeVisible();
+    // Team still labels the field "Your PIN"; the verifier uses the workspace's approval mode.
+    await page.locator('#invite-access-pin').fill(await ownerApproval());
+    await click(page.getByRole('button', { name: 'Send Invite', exact: true }));
+    const invitation = page
+      .getByText('Invite link', { exact: true })
+      .locator('..')
+      .locator('p')
+      .last();
+    await expect(invitation).toBeVisible();
+    const inviteUrl = new URL((await invitation.textContent())!.trim());
+    if (inviteUrl.origin !== tenantOrigin || !inviteUrl.pathname.startsWith('/invite/'))
+      throw new Error('Invitation must target the configured isolated SHARED tenant host.');
+    return inviteUrl.href;
+  };
+  const acceptInvitation = async (actor: Page, url: string, password: string) => {
+    await actor.goto(url);
+    await actor.locator('#password').fill(password);
+    await actor.locator('#confirm').fill(password);
+    await actor.locator('#phone').fill(data.colleaguePhone);
+    await click(actor.getByRole('button', { name: 'Create account', exact: true }));
+    await expect(actor).not.toHaveURL(/\/invite\//);
+  };
+  const signInAfterInvitation = async (actor: Page, email: string, password: string) => {
+    // Shared hosts require workspace-aware sign-in after accepting the account.
+    if (new URL(actor.url()).pathname === '/login') {
+      await fill(actor, { email, password });
+      await click(actor.getByRole('button', { name: 'Sign in', exact: true }));
+      await expect(actor).not.toHaveURL(/\/login/);
+    }
+  };
+  const grantCatalogueReviewOnTeam = async (ownerApproval: () => Promise<string>) => {
+    // Only another owner may change the original owner's access. Deactivate the
+    // temporary owner afterward so the journey still exercises solo approval.
+    const name = 'Temporary test owner';
+    const email = `temporary-owner-${suffix}@${data.emailDomain}`;
+    const password = `Wha1203!${randomUUID()}`;
+    const pin = '625849';
+    const invitation = await inviteAdministrator(
+      name,
+      email,
+      'Temporary access administrator',
+      ownerApproval
+    );
+    const grantor = await browser.newPage();
+    observe(grantor);
+    let response: Response;
+    try {
+      await acceptInvitation(grantor, invitation, password);
+      await signInAfterInvitation(grantor, email, password);
+      const grantorApproval = await enrollApprovalAuthenticator(grantor, password);
+      await grantor.goto(new URL('/pharmacy/settings/pin', tenantOrigin).href);
+      await savePin(grantor, password, pin);
+      await grantor.goto(new URL('/team', tenantOrigin).href);
+      await click(
+        grantor.getByRole('link').filter({
+          has: grantor.getByRole('heading', { name: ownerName, exact: true }),
+        })
+      );
+      const reviewLabel = 'Approve medicine catalog changes';
+      const tick = grantor.getByRole('checkbox', { name: new RegExp(`^${reviewLabel}`) });
+      await click(tick);
+      const confirmation = grantor.getByRole('form', { name: `Give ${reviewLabel}?` });
+      await confirmation.locator('[name="pin"]').fill(await grantorApproval());
+      const updated = grantor.waitForResponse(
+        (result) =>
+          new URL(result.url()).pathname === '/api/trpc/organizationAdmin.setMemberSubRole' &&
+          result.request().method() === 'POST'
+      );
+      await click(confirmation.getByRole('button', { name: 'Give it', exact: true }));
+      response = await updated;
+      await expect(tick).toBeChecked();
+    } finally {
+      await grantor.close();
+    }
+
+    await page.goto(new URL('/organization', tenantOrigin).href);
+    const member = page.locator('details').filter({
+      has: page.locator('summary').getByText(name, { exact: true }),
+    });
+    await click(member.locator('summary'));
+    const access = member.locator('form').filter({
+      has: page.getByRole('button', { name: 'Update access', exact: true }),
+    });
+    await choose(access.getByRole('combobox', { name: 'Status', exact: true }), 'INACTIVE');
+    await fill(access, { pin: await ownerApproval() });
+    await click(access.getByRole('button', { name: 'Update access', exact: true }));
+    await expect(member.locator('summary').getByText('INACTIVE', { exact: true })).toBeVisible();
+    return response;
+  };
   const platformContext = await browser.newContext();
   const colleagueContext = await browser.newContext();
   const platform = await platformContext.newPage();
@@ -328,9 +499,9 @@ export async function freshPharmacyFirstSale(
       firstBranchName: branchName,
       firstBranchAddress: data.branchAddress,
       firstBranchCity: data.branchCity,
-      primaryContactName: 'Test owner',
+      primaryContactName: ownerName,
       primaryContactEmail: ownerEmail,
-      adminName: 'Test owner',
+      adminName: ownerName,
       adminEmail: ownerEmail,
       adminPassword: ownerPassword,
     });
@@ -344,27 +515,22 @@ export async function freshPharmacyFirstSale(
       platform.locator('[data-slot="page-header"]').getByText('ONBOARDING', { exact: true })
     ).toBeVisible();
 
-    // Wildcard ownership deliberately cannot confirm regulated reference changes.
-    // Grant this one review capability explicitly through the audited platform UI.
-    const reviewGrant = formFor(platform, 'Set override');
-    await choose(reviewGrant.locator('[name="userId"]'), ownerEmail);
-    await fill(reviewGrant, {
-      capability: 'pharmacy:catalogue-review',
-      reason: data.authorizationRef,
-      expiresAt: new Date(Date.now() + 86400000).toISOString().slice(0, 16),
-    });
-    await choose(reviewGrant.locator('[name="effect"]'), 'ALLOW');
-    const ownerUpdated = platform.waitForResponse(
-      (response) =>
-        new URL(response.url()).pathname === '/api/platform/control' &&
-        response.request().method() === 'POST'
-    );
-    await click(reviewGrant.getByRole('button', { name: 'Set override', exact: true }));
-    expect((await ownerUpdated).status()).toBe(200);
-
     await page.goto(new URL('/login', tenantOrigin).href);
-    await fill(page, { email: ownerEmail, password: ownerPassword });
-    await click(page.getByRole('button', { name: 'Sign in', exact: true }));
+    const signInOwner = async (password: string) => {
+      await fill(page, { email: ownerEmail, password });
+      // Discovery and credential verification precede navigation.
+      const authenticated = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return (
+          url.origin === tenantOrigin &&
+          url.pathname === '/api/auth/callback/login-intent' &&
+          response.request().method() === 'POST'
+        );
+      });
+      await click(page.getByRole('button', { name: 'Sign in', exact: true }));
+      expect((await authenticated).status()).toBe(200);
+    };
+    await signInOwner(ownerPassword);
     await expect(page).toHaveURL(/\/change-password(?:\?|$)/);
     const rotatedOwnerPassword = `FirstSale1!${randomUUID()}`;
     await page.getByLabel('Current password', { exact: true }).fill(ownerPassword);
@@ -372,28 +538,57 @@ export async function freshPharmacyFirstSale(
     await page.getByLabel('Confirm new password', { exact: true }).fill(rotatedOwnerPassword);
     await click(page.getByRole('button', { name: 'Change password', exact: true }));
     await expect(page).toHaveURL(/\/login(?:\?|$)/);
-    await fill(page, { email: ownerEmail, password: rotatedOwnerPassword });
-    await click(page.getByRole('button', { name: 'Sign in', exact: true }));
+    // Password rotation may return to the runtime's canonical host. Resume
+    // workspace discovery on this journey's explicit shared origin.
+    await page.goto(new URL('/login', tenantOrigin).href);
+    await signInOwner(rotatedOwnerPassword);
     await expect(page).not.toHaveURL(/\/login/);
+    const ownerApproval = await enrollApprovalAuthenticator(page, rotatedOwnerPassword);
     await setup(page);
     await expect(row(page, 'Commercial package').getByText('Done', { exact: true })).toBeVisible();
     await expect(
       row(page, 'Owner and role templates').getByText('Done', { exact: true })
     ).toBeVisible();
 
+    // DEV-931: the owner creates his PIN credential from "Your PIN" with his account
+    // password. The approval verifier tracks lockout on this credential in both modes.
+    const pinPrompt = page
+      .locator('[data-slot="section-card"]')
+      .filter({ has: page.getByRole('heading', { name: 'Create your PIN', exact: true }) });
+    await click(pinPrompt.getByRole('link', { name: 'Create your PIN', exact: true }));
+    await expect(page).toHaveURL(new URL('/pharmacy/settings/pin', tenantOrigin).href);
+    await noRawIdEntry(page);
+    await savePin(page, rotatedOwnerPassword, ownerPin);
+    // Wildcard ownership deliberately cannot confirm regulated reference changes.
+    const ownerUpdated = await grantCatalogueReviewOnTeam(ownerApproval);
+    expect(ownerUpdated.status()).toBe(200);
+    await setup(page);
+    await expect(page.getByRole('heading', { name: 'Create your PIN', exact: true })).toHaveCount(
+      0
+    );
+
     await follow(page, 'Branches and locations', 'Create or review stock locations');
     const location = formFor(page, 'Create location');
     await fill(location, { name: 'Opening stock store', code: 'OPENING' });
     await choose(location.locator('[name="kind"]'), 'Store');
     await click(location.getByRole('button', { name: 'Create location' }));
-    await expect(page.getByText('Opening stock store', { exact: true }).first()).toBeVisible();
+    // The lot search filter above the Locations card also lists this name as an <option>, which
+    // is never "visible"; prove the new location is shown in the Locations card itself.
+    const locationsCard = page
+      .locator('[data-slot="section-card"]')
+      .filter({ has: page.getByRole('heading', { name: 'Locations', exact: true }) });
+    await expect(locationsCard.getByText('Opening stock store', { exact: true })).toBeVisible();
+    await expect(locationsCard.getByText('code OPENING', { exact: false })).toBeVisible();
     await setup(page);
 
     await follow(page, 'Premises and licences', 'Open regulatory profile');
-    await choose(page.getByLabel('Which branch is this profile for?'), branchName);
-    await choose(page.getByLabel('Province', { exact: true }), data.provinceLabel);
     await choose(
-      page.getByLabel('Licence category', { exact: true }),
+      page.getByRole('combobox', { name: 'Which branch is this profile for?' }),
+      branchName
+    );
+    await choose(page.getByRole('combobox', { name: 'Province', exact: true }), data.provinceLabel);
+    await choose(
+      page.getByRole('combobox', { name: 'Licence category', exact: true }),
       data.regulatory.licenceCategoryLabel
     );
     const { licenceEvidencePath, permittedScheduleLabels } = data.regulatory;
@@ -485,6 +680,10 @@ export async function freshPharmacyFirstSale(
         }
       }
     }
+    // The solo owner reauthenticates to approve his own import.
+    await page
+      .getByLabel('Your approval code for reference self-approval', { exact: true })
+      .fill(await ownerApproval());
     const confirmation = proposal.getByRole('button', {
       name: 'Confirm reference proposal',
       exact: true,
@@ -512,15 +711,14 @@ export async function freshPharmacyFirstSale(
     ).toBeEnabled();
     await click(candidate.getByRole('button', { name: 'Publish assertions', exact: true }));
     await expect(candidate).toHaveCount(0);
-    await page.getByLabel('Medicine name', { exact: true }).fill(medicineName);
+    await page.getByLabel('Find a medicine', { exact: true }).fill(medicineName);
     await click(page.getByRole('button', { name: 'Find medicine', exact: true }));
     await choose(page.getByRole('combobox', { name: 'Medicine', exact: true }), medicineName);
     await choose(page.getByRole('combobox', { name: 'Presentation', exact: true }), '10 tablets');
-    await choose(page.getByRole('combobox', { name: 'Pack type', exact: true }), 'Strip');
-    await page.getByLabel(/^Individual units per pack/).fill('10');
-    await page.getByLabel(/^Effective from/).fill(today);
-    await click(page.getByRole('button', { name: 'Create pack', exact: true }));
-    await expect(page.getByText('Pack created', { exact: false })).toBeVisible();
+    // Publication creates the default pack from the reviewed pack size and puts
+    // the reviewed barcode on it, so opening stock can be imported by barcode.
+    await expect(page.getByText('1 BOX = 10 units', { exact: true })).toBeVisible();
+    await expect(page.getByText(`Barcode: ${barcode}`, { exact: true })).toBeVisible();
     await setup(page);
     await expect(
       row(page, 'Medicine catalog readiness').getByText('Done', { exact: true })
@@ -551,30 +749,21 @@ export async function freshPharmacyFirstSale(
     await expect(page.getByText('Licence filed.', { exact: false })).toBeVisible();
     await setup(page);
 
-    await follow(page, 'Opening stock readiness', 'Receive opening stock');
-    await click(page.getByRole('link', { name: 'Invite a colleague', exact: true }));
-    await click(page.getByRole('button', { name: 'Add Member', exact: true }));
-    await page.getByPlaceholder('Ali Raza', { exact: true }).fill('Test second approver');
-    await page.getByPlaceholder('ali@pharmacy.pk', { exact: true }).fill(colleagueEmail);
-    await page.getByPlaceholder('Pharmacist', { exact: true }).fill('Purchasing reviewer');
-    await choose(page.getByLabel('Department', { exact: true }), 'Counter');
-    await click(page.getByRole('button', { name: 'Admin', exact: true }));
-    await click(page.getByRole('button', { name: 'Send Invite', exact: true }));
-    const invitation = page
-      .getByText('Invite link', { exact: true })
-      .locator('..')
-      .locator('p')
-      .last();
-    await expect(invitation).toBeVisible();
-    const inviteUrl = new URL((await invitation.textContent())!.trim());
-    if (inviteUrl.origin !== tenantOrigin || !inviteUrl.pathname.startsWith('/invite/'))
-      throw new Error('Invitation must target the configured isolated SHARED tenant host.');
-    await colleague.goto(inviteUrl.href);
-    await colleague.locator('#password').fill(colleaguePassword);
-    await colleague.locator('#confirm').fill(colleaguePassword);
-    await colleague.locator('#phone').fill(data.colleaguePhone);
-    await click(colleague.getByRole('button', { name: 'Create account', exact: true }));
-    await expect(colleague).not.toHaveURL(/\/invite\//);
+    await receiving(page);
+    // DEV-931: with his own PIN the solo owner is now a direct-purchase approver himself, so
+    // receiving no longer stops at "No authorized approver is available". His own purchase
+    // orders still need a second person, so he invites the colleague from Team.
+    await expect(
+      page.getByText('No authorized approver is available', { exact: true })
+    ).toHaveCount(0);
+    await expect(page.getByRole('combobox', { name: 'Approved by', exact: true })).toBeVisible();
+    const invitation = await inviteAdministrator(
+      'Test second approver',
+      colleagueEmail,
+      'Purchasing reviewer',
+      ownerApproval
+    );
+    await acceptInvitation(colleague, invitation, colleaguePassword);
     // A system administrator still needs an explicit procurement grant.
     await platform.goto(organizationUrl);
     const colleagueGrant = formFor(platform, 'Set override');
@@ -592,27 +781,24 @@ export async function freshPharmacyFirstSale(
     );
     await click(colleagueGrant.getByRole('button', { name: 'Set override', exact: true }));
     expect((await colleagueUpdated).status()).toBe(200);
-    // Shared hosts require workspace-aware sign-in after accepting the account.
-    if (new URL(colleague.url()).pathname === '/login') {
-      await fill(colleague, { email: colleagueEmail, password: colleaguePassword });
-      await click(colleague.getByRole('button', { name: 'Sign in', exact: true }));
-      await expect(colleague).not.toHaveURL(/\/login/);
-    }
+    await signInAfterInvitation(colleague, colleagueEmail, colleaguePassword);
+    await enrollApprovalAuthenticator(colleague, colleaguePassword);
     await setup(colleague);
     await click(page.getByRole('button', { name: 'Done', exact: true }));
     await setup(page);
 
-    await follow(page, 'Opening stock readiness', 'Receive opening stock');
+    await receiving(page);
     await click(
       page
         .getByRole('navigation', { name: 'Purchasing surfaces' })
         .getByRole('link', { name: /^Requisitions & orders/ })
     );
     const order = formFor(page, 'Draft order');
+    // A line's packs and price appear once its medicine is chosen (progressive lines).
+    await choose(order.locator('[name="orderMedicineId-0"]'), medicineName);
     await fill(order, { reference: orderReference, 'orderedPacks-0': '2', 'listPrice-0': '20.00' });
     await choose(order.locator('[name="supplierId"]'), data.supplier.name);
     await choose(order.locator('[name="branchId"]'), branchName);
-    await choose(order.locator('[name="orderMedicineId-0"]'), medicineName);
     await click(order.getByRole('button', { name: 'Draft order', exact: true }));
     await click(page.getByRole('link', { name: 'View saved record', exact: true }));
     await click(page.getByRole('button', { name: 'Submit for approval', exact: true }));
@@ -620,7 +806,7 @@ export async function freshPharmacyFirstSale(
       page.getByText('You raised this order, so you cannot approve it.', { exact: false })
     ).toBeVisible();
     await expect(page.getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0);
-    await follow(colleague, 'Opening stock readiness', 'Receive opening stock');
+    await receiving(colleague);
     await click(
       colleague
         .getByRole('navigation', { name: 'Purchasing surfaces' })
@@ -629,13 +815,16 @@ export async function freshPharmacyFirstSale(
     await click(colleague.getByRole('link').filter({ hasText: orderReference }));
     await colleague.getByLabel('Decision note', { exact: true }).fill(data.receipt.approvalNote);
     await click(colleague.getByRole('button', { name: 'Approve', exact: true }));
+    // The mutation confirms the write before the current order view refreshes.
+    await click(colleague.getByRole('link', { name: 'View saved record', exact: true }));
     await click(colleague.getByRole('button', { name: 'Send to supplier', exact: true }));
+    await click(colleague.getByRole('link', { name: 'View saved record', exact: true }));
     await expect(
       colleague.getByRole('link', { name: 'Receive against this order', exact: true })
     ).toBeVisible();
 
     await setup(page);
-    await follow(page, 'Opening stock readiness', 'Receive opening stock');
+    await receiving(page);
     await choose(
       page.getByRole('combobox', { name: 'Purchase order', exact: true }),
       orderReference
@@ -647,12 +836,13 @@ export async function freshPharmacyFirstSale(
       supplierInvoiceRef: data.receipt.supplierInvoiceRef,
       warrantyEvidenceRef: data.receipt.warrantyEvidenceRef,
     });
-    await receipt.getByLabel('Batch number', { exact: true }).fill(`B-${suffix}`);
-    await receipt.getByLabel('Printed expiry', { exact: true }).fill(expiry);
-    await receipt.getByLabel('Printed MRP (PKR)', { exact: true }).fill('25.00');
-    await receipt.getByLabel('Packs received', { exact: true }).fill('2');
+    // A line can be received as up to three lots; this journey receives one, the first.
+    await receipt.getByLabel('Batch number', { exact: true }).first().fill(`B-${suffix}`);
+    await receipt.getByLabel('Printed expiry', { exact: true }).first().fill(expiry);
+    await receipt.getByLabel('Printed MRP (PKR)', { exact: true }).first().fill('25.00');
+    await receipt.getByLabel('Packs received', { exact: true }).first().fill('2');
     await choose(
-      receipt.getByRole('combobox', { name: 'Receive into', exact: true }),
+      receipt.getByRole('combobox', { name: 'Receive into', exact: true }).first(),
       'Opening stock store'
     );
     await click(receipt.getByRole('button', { name: 'File receipt (draft)', exact: true }));
@@ -683,7 +873,7 @@ export async function freshPharmacyFirstSale(
     if (await shared.isVisible()) await click(shared);
     await expect(platform.getByText('Unmet activation gates', { exact: true })).toHaveCount(0);
     const lifecycle = formFor(platform, 'Apply lifecycle change');
-    await choose(lifecycle.getByLabel('Move to', { exact: true }), 'ACTIVE');
+    await choose(lifecycle.getByRole('combobox', { name: 'Move to', exact: true }), 'ACTIVE');
     await lifecycle.locator('[name="reason"]').fill(data.authorizationRef);
     await click(lifecycle.getByRole('button', { name: 'Apply lifecycle change', exact: true }));
     await expect(
@@ -691,28 +881,29 @@ export async function freshPharmacyFirstSale(
     ).toBeVisible();
 
     await follow(page, 'Readiness and parallel run', 'Open pharmacy counter');
-    await click(page.getByRole('button', { name: 'Open drawer', exact: true }));
+    // DEV-725: the shift starts by counting the drawer's opening cash.
+    await page.getByLabel('Opening cash', { exact: true }).fill('0');
+    await click(page.getByRole('button', { name: 'Open cash drawer', exact: true }));
+    await expect(page.getByLabel('Scan or search', { exact: true })).toBeVisible();
+    // Scan the reviewed barcode: Enter on a barcode with a single match adds one pack
+    // (scan-to-add), exactly as a cashier's scanner would.
     await page.getByLabel('Scan or search', { exact: true }).fill(barcode);
     await page.getByLabel('Scan or search', { exact: true }).press('Enter');
-    await click(
-      page
-        .getByRole('list', { name: 'Search results' })
-        .getByRole('button')
-        .filter({ hasText: medicineName })
-    );
-    await page.keyboard.press('F3');
-    await page.keyboard.press('F6');
-    await expect(page.getByRole('list', { name: 'Cart lines' })).toContainText(medicineName);
+    // The cart is a table, as the counter spec reads it.
+    await expect(page.getByRole('table', { name: 'Cart lines' })).toContainText(medicineName);
     await page.keyboard.press('F9');
     const amount = page.getByLabel('Amount', { exact: true });
     await expect(amount).toBeEnabled();
     const due = await amount.getAttribute('placeholder');
     expect(due).toMatch(/^\d+\.\d{2}$/);
     expect(Number(due)).toBeGreaterThan(0);
-    await amount.fill(due!);
-    await page.getByLabel('Cash received', { exact: true }).fill(due!);
-    await click(page.getByRole('button', { name: 'Take payment', exact: true }));
-    await expect(page.getByRole('region', { name: /^Receipt \d+$/ })).toBeVisible();
+    // DEV-499: Cash received is prefilled with the balance due; Enter takes it.
+    await expect(page.getByLabel('Cash received', { exact: true })).toHaveValue(due!);
+    await page.keyboard.press('Enter');
+    // DEV-637: a pharmacy receipt names the counter that issued it, as the counter spec checks.
+    await expect(
+      page.getByRole('region', { name: /^Receipt \d+ · Counter [A-Z0-9]{4}$/ })
+    ).toBeVisible();
     await noRawIdEntry(page);
     expect(fourXx).toEqual([]);
   } finally {

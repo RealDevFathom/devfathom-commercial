@@ -29,11 +29,17 @@ import {
   ZERO,
 } from './money';
 import { closeOrderAfterSettlement } from './orders';
-import { appendPaymentEvent, getPaymentProvider } from './payment-adapter';
+import {
+  appendPaymentEvent,
+  getPaymentProvider,
+  isExplicitApproval,
+  MOCK_IN_PRODUCTION_CODE,
+} from './payment-adapter';
 import {
   quoteTaxSettlement,
   splitFractionalMoney,
   splitMoney,
+  TaxConfigurationError,
   type PaymentCategory,
   type TaxQuoteResult,
 } from './tax-calculator';
@@ -108,6 +114,12 @@ export type CardTenderSpec = {
   type: 'CARD';
   amount: Prisma.Decimal | string;
   tipAmount?: Prisma.Decimal | string;
+  /** The cashier confirms the card machine approved this payment. Recorded as a MANUAL
+   * tender; never goes through the MOCK adapter. */
+  manualConfirmation?: {
+    approvalCode: string;
+    reference: string;
+  };
   /** Trusted, server-created terminal confirmation. Never accepted by the public
    * checkout route; webhook processing constructs it after auth + reconciliation. */
   terminalConfirmation?: {
@@ -300,6 +312,8 @@ export async function applyTenderInTransaction(
               input.tender.type === 'CARD'
                 ? (input.tender.terminalConfirmation ?? null)
                 : undefined,
+            manualConfirmation:
+              input.tender.type === 'CARD' ? (input.tender.manualConfirmation ?? null) : undefined,
           },
   });
   const legacy = await tx.restaurantMoneyIdempotencyKey.findUnique({
@@ -378,6 +392,18 @@ export async function applyTenderInTransaction(
   })) as TenderRow[];
   const settlement = await loadSettlementContext(tx, bill, existing, input.tender.type, at);
   const outstanding = settlement.quote.remainingDue;
+  // Terminal approvals cover the entire quoted balance. Recheck under the
+  // bill lock so a price change cannot turn an approval into a partial payment.
+  if (
+    input.tender.type === 'CARD' &&
+    input.tender.terminalConfirmation &&
+    !equals(amount, outstanding)
+  ) {
+    throw new TenderError(
+      'The terminal approval no longer matches the current server quote.',
+      'TAX_SETTLEMENT_REPRICE_REQUIRED'
+    );
+  }
   // Validate the amount AGAINST the outstanding balance so a zero amount is
   // accepted only as the settlement of an already-fully-covered bill (e.g. a
   // fully comped, zero grand-total bill). The applied amount may never exceed
@@ -471,23 +497,17 @@ export async function applyTenderInTransaction(
 }
 
 /**
- * Compute the live, tax-inclusive settlement quote for an OPEN bill exactly as a
- * CASH tender would — WITHOUT applying anything (QA-143). The stored open-bill
- * `grandTotal` is pre-tax and its `taxTotal` is 0 until settlement (tax is only
- * frozen once a tender's payment category is known), so the register summary read
- * must recompute here to disclose tax and a `remainingDue` that actually settles
- * the bill rather than the pre-tax total.
- *
- * CASH is used as the proposed category because that is the TenderPad default; any
- * PRIOR tenders keep their own category weighting, so a summary taken after a
- * partial tender reports the true remaining tax rather than 0.00. Returns null when
- * the bill is missing, not OPEN, or its tax cannot be quoted (e.g. no effective
- * profile) — the caller then falls back to the stored totals.
+ * Quote an OPEN bill for the proposed tender without applying it (QA-143).
+ * The stored grand total excludes tax until settlement. Keep prior tenders'
+ * category weights and use the proposed category for the remaining balance.
+ * The register defaults to CASH. Terminal approvals require a CARD quote.
+ * Return null if the bill is unavailable or its tax cannot be quoted.
  */
 export async function quoteOpenBillSettlement(
   tx: ScopedDb,
   billId: string,
-  at: Date
+  at: Date,
+  proposedTenderType: TenderType = 'CASH'
 ): Promise<TaxQuoteResult | null> {
   const bill = await tx.restaurantBill.findUnique({
     where: { id: billId },
@@ -517,10 +537,10 @@ export async function quoteOpenBillSettlement(
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
   })) as TenderRow[];
   try {
-    const settlement = await loadSettlementContext(tx, bill, existing, 'CASH', at);
+    const settlement = await loadSettlementContext(tx, bill, existing, proposedTenderType, at);
     return settlement.quote;
   } catch (err) {
-    if (err instanceof TenderError) return null;
+    if (err instanceof TenderError || err instanceof TaxConfigurationError) return null;
     throw err;
   }
 }
@@ -597,16 +617,6 @@ async function loadSettlementContext(
           },
         })
       : [];
-  const fractionalBills =
-    bill.splitKind === 'FRACTIONAL'
-      ? await tx.restaurantBill.findMany({
-          where: { orderId: bill.orderId, status: { not: 'VOID' }, splitKind: 'FRACTIONAL' },
-          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-          select: { id: true, fractionNumerator: true },
-        })
-      : [];
-  const fractionalIndex = fractionalBills.findIndex((candidate) => candidate.id === bill.id);
-  const fractionalWeights = fractionalBills.map((candidate) => candidate.fractionNumerator ?? 0);
   const applications = await tx.restaurantPromotionBillApplicationSnapshot.findMany({
     where: { billId: bill.id, reversesBillApplicationId: null },
     orderBy: [{ applicationOrdinal: 'asc' }, { id: 'asc' }],
@@ -659,6 +669,23 @@ async function loadSettlementContext(
           compAmount: line.compAmount,
           modifiers: line.orderItem.modifiers,
         }));
+  // Bill cutting froze this fractional bill's floor share of the order in `subtotal`
+  // and its largest-remainder cent in `roundingAdjustment`, which the tax quote adds
+  // below. Spread exactly that floor share across the purchased units; re-splitting
+  // each unit by the fraction weights would award the remainder cent a second time.
+  const fractionalUnitShares =
+    bill.splitKind === 'FRACTIONAL'
+      ? allocateAcross(
+          bill.subtotal,
+          evidenceLines.flatMap((line) => {
+            const unitGross = line.unitPrice.plus(
+              sum(line.modifiers.map((modifier) => modifier.priceDelta))
+            );
+            return Array.from({ length: line.quantity }, () => unitGross);
+          })
+        )
+      : [];
+  let fractionalUnitIndex = 0;
   const quoteLines = evidenceLines.flatMap((line) => {
     const modifiers = sum(line.modifiers.map((modifier) => modifier.priceDelta));
     const comps =
@@ -680,9 +707,7 @@ async function loadSettlementContext(
       });
       const unitPrice =
         bill.splitKind === 'FRACTIONAL'
-          ? splitMoney(line.unitPrice.plus(modifiers), fractionalWeights.map(String))[
-              fractionalIndex
-            ]!
+          ? fractionalUnitShares[fractionalUnitIndex++]!
           : line.unitPrice;
       return {
         id: `${line.id}:${unitOrdinal}`,
@@ -704,6 +729,16 @@ async function loadSettlementContext(
   // against whichever policy happens to be effective when payment is collected.
   const serviceAmount = formatMoney(bill.serviceChargeTotal);
   const taxablePriorTenders = allocateTaxableTenderPrincipals(priorTenders, merchandiseBasis);
+  // Principal already returned by a refund is no longer retained by the bill, so it
+  // must not count toward settlement; otherwise a bill could settle short.
+  const refundedPrincipal = money(
+    (
+      await tx.restaurantRefund.aggregate({
+        where: { billId: bill.id },
+        _sum: { amount: true },
+      })
+    )._sum.amount ?? ZERO
+  );
   const taxableQuote = quoteTaxSettlement({
     lines: quoteLines,
     profiles: profiles.map((profile) => ({
@@ -720,7 +755,7 @@ async function loadSettlementContext(
     at,
     proposedTenderType,
     priorTenderWeights: taxablePriorTenders,
-    acceptedPrincipal: sum(priorTenders.map((tender) => tender.amount)),
+    acceptedPrincipal: sub(sum(priorTenders.map((tender) => tender.amount)), refundedPrincipal),
     afterTaxDiscount,
     serviceCharge: { amount: serviceAmount, taxable: false },
     roundingAdjustment: bill.roundingAdjustment,
@@ -835,7 +870,7 @@ async function finalizeTaxSettlement(
         afterTaxByLine[lineIndex] ?? ZERO
       ),
       buckets: units.flatMap((unit) =>
-        (bill.splitKind === 'FRACTIONAL' ? [] : unit.line.buckets).map((bucket) => ({
+        unit.line.buckets.map((bucket) => ({
           unitOrdinal: unit.identity.unitOrdinal,
           ruleVersionId: bucket.ruleId,
           paymentCategory: bucket.category,
@@ -854,22 +889,21 @@ async function finalizeTaxSettlement(
       ),
     };
   });
-  const tenderTaxAllocations =
-    bill.splitKind === 'FRACTIONAL'
-      ? undefined
-      : allocateTenderTax(
-          [
-            ...priorTenders,
-            {
-              id: finalTenderId,
-              type: input.tender.type,
-              amount: money(input.tender.amount),
-              createdAt: at,
-            },
-          ],
-          settlement,
-          lines
-        );
+  // Fractional bills freeze the same per-unit buckets (keyed by source order item)
+  // and per-tender tax facts, so refunds reverse exact settled tax (DEV-773).
+  const tenderTaxAllocations = allocateTenderTax(
+    [
+      ...priorTenders,
+      {
+        id: finalTenderId,
+        type: input.tender.type,
+        amount: money(input.tender.amount),
+        createdAt: at,
+      },
+    ],
+    settlement,
+    lines
+  );
   const inclusiveMerchandiseTax = sum(
     settlement.quote.lines.flatMap((line) =>
       line.buckets
@@ -1147,6 +1181,34 @@ async function persistCardTender(
   }
 
   const operationRef = `${bill.id}:${actor.deviceId}:${actor.idempotencyKey}`;
+  const manual = tender.terminalConfirmation ? null : (tender.manualConfirmation ?? null);
+  if (manual !== null) {
+    // The cashier-confirmed card tender: a MANUAL payment, never the MOCK. Re-check the
+    // slip fields on the server; a missing approval code or a possible full card number
+    // is refused and nothing is saved.
+    if (
+      !/^[A-Za-z0-9]{2,12}$/.test(manual.approvalCode?.trim() ?? '') ||
+      !/^(?!\d{13,}$)[A-Za-z0-9]{4,24}$/.test(manual.reference?.trim() ?? '')
+    ) {
+      throw new TenderError(
+        'A manually confirmed card tender needs the approval code and the card machine reference.',
+        'INVALID'
+      );
+    }
+  }
+
+  // Environment rule: the MOCK may approve ONLY for demo organizations and in test runs
+  // (NODE_ENV=test). Every real organization is refused whatever NODE_ENV is, and takes
+  // cards through the MANUAL confirmation (or a verified terminal confirmation).
+  let mockAllowed = false;
+  if (!tender.terminalConfirmation && manual === null) {
+    const org = await tx.organization.findUnique({
+      where: { id: bill.organizationId },
+      select: { isDemo: true },
+    });
+    mockAllowed = org?.isDemo === true || process.env.NODE_ENV === 'test';
+  }
+
   const outcome = tender.terminalConfirmation
     ? {
         approved: true,
@@ -1164,8 +1226,41 @@ async function persistCardTender(
           },
         },
       }
-    : getPaymentProvider('MOCK').execute({ capability: 'SALE', amount, tipAmount, operationRef });
-  if (!outcome.approved) {
+    : manual !== null
+      ? {
+          approved: true,
+          status: 'CAPTURED' as const,
+          providerRef: manual.reference.trim(),
+          declineCode: null,
+          event: {
+            capability: 'SALE' as const,
+            eventType: 'MANUAL_CONFIRMED',
+            amount,
+            providerRef: manual.reference.trim(),
+            payload: {
+              provider: 'MANUAL',
+              manuallyConfirmed: true,
+              approvalCode: manual.approvalCode.trim(),
+              confirmedByStaffProfileId: actor.staffProfileId,
+              deviceId: actor.deviceId,
+            },
+          },
+        }
+      : mockAllowed
+        ? getPaymentProvider('MOCK').execute({
+            capability: 'SALE',
+            amount,
+            tipAmount,
+            operationRef,
+            allowMock: true,
+          })
+        : {
+            approved: false,
+            status: 'DECLINED' as const,
+            providerRef: null,
+            declineCode: MOCK_IN_PRODUCTION_CODE,
+          };
+  if (!isExplicitApproval(outcome) || outcome.providerRef === null) {
     // Abort the whole transaction: a decline leaves no tender/movement/payment/receipt.
     throw new TenderError(
       `The card sale was declined (${outcome.declineCode ?? 'DECLINED'}).`,
@@ -1176,7 +1271,7 @@ async function persistCardTender(
   const payment = await tx.restaurantPayment.create({
     data: {
       billId: bill.id,
-      provider: tender.terminalConfirmation ? 'TERMINAL' : 'MOCK',
+      provider: tender.terminalConfirmation ? 'TERMINAL' : manual !== null ? 'MANUAL' : 'MOCK',
       capability: 'SALE',
       status: outcome.status,
       amount,

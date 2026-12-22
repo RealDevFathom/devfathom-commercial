@@ -1,3 +1,4 @@
+import { chooseSelectField, selectFieldNative } from './fixtures/select-field';
 import { readFile } from 'node:fs/promises';
 
 import { expect, test, type Locator, type Page } from '@playwright/test';
@@ -37,8 +38,6 @@ const CONTRIBUTION_DEFINITION =
 const SCENARIO_PERIOD = { from: '2026-09-01', to: '2026-09-07' } as const;
 const STALE_ANCHOR = '2026-01-01T00:00:00.000Z';
 
-/** `assistantAvailabilityMessage` for a confirmed-off organization. */
-const ASK_FATHOM_OFF_MESSAGE = 'Ask Fathom chat is off for this organization.';
 /**
  * `requireLicensedModule` names the catalog module and falls back to the module
  * key when the withheld module is absent from the entitlement snapshot. Both
@@ -187,10 +186,10 @@ async function openInsights(page: Page, actor: 'restaurantAdmin' | 'restaurantOp
 }
 
 async function selectSeededBranch(page: Page) {
-  const branch = page.getByLabel('Branch', { exact: true });
+  const branch = page.getByRole('combobox', { name: 'Branch', exact: true });
   await expect(branch).toBeEnabled();
-  await branch.selectOption(fixture.branchId);
-  await expect(branch).toHaveValue(fixture.branchId);
+  await chooseSelectField(branch, fixture.branchId);
+  await expect(await selectFieldNative(branch)).toHaveValue(fixture.branchId);
 }
 
 function insightsTab(page: Page, name: string) {
@@ -819,7 +818,7 @@ test('denies every Insights read to an actor without the report capabilities', a
   const origin = new URL(page.url()).origin;
   // This actor cannot list branches. The UI correctly fails closed before any
   // branch-scoped card can load; selecting an unavailable option is not a user path.
-  const branch = page.getByLabel('Branch', { exact: true });
+  const branch = page.getByRole('combobox', { name: 'Branch', exact: true });
   await expect(branch).toBeDisabled();
   await expect(branch).toHaveAttribute('aria-invalid', 'true');
   await expect(branch).toContainText('Branches unavailable');
@@ -892,16 +891,8 @@ test('serves populated Insights on a tenant whose company chat is persistently o
   await expect(page.getByRole('heading', { name: 'This module is not enabled' })).toHaveCount(0);
   await expect(page.getByText('Restaurant Insights module disabled')).toHaveCount(0);
 
-  // The shell keeps the Ask Fathom affordance mounted and disabled, carrying the
-  // confirmed availability description. The "being checked" wording would also
-  // disable the button, so asserting this exact text is what proves the flag was
-  // read from the organization rather than left unknown.
-  const launcher = page.getByRole('button', { name: 'Open AI assistant' });
-  await expect(launcher).toBeVisible();
-  await expect(launcher).toHaveAttribute('aria-describedby', 'topbar-chat-availability');
-  await expect(page.locator('#topbar-chat-availability')).toHaveText(ASK_FATHOM_OFF_MESSAGE);
-  await expect(launcher).toHaveAttribute('title', ASK_FATHOM_OFF_MESSAGE);
-  await expect(launcher).toBeDisabled();
+  // The shell hides Ask Fathom when organization availability is explicitly off.
+  await expect(page.getByRole('button', { name: 'Open Ask Fathom assistant' })).toHaveCount(0);
 
   // Fixed seeded dates, never "today": these tenants carry no drawer fixture.
   await page.getByLabel('From date').fill(from!);
@@ -911,10 +902,10 @@ test('serves populated Insights on a tenant whose company chat is persistently o
       response.url().includes('restaurantInsights.listFinancialReports') &&
       response.status() === 200
   );
-  const branch = page.getByLabel('Branch', { exact: true });
+  const branch = page.getByRole('combobox', { name: 'Branch', exact: true });
   await expect(branch).toBeEnabled();
-  await branch.selectOption(tenant.branchId);
-  await expect(branch).toHaveValue(tenant.branchId);
+  await chooseSelectField(branch, tenant.branchId);
+  await expect(await selectFieldNative(branch)).toHaveValue(tenant.branchId);
   await financialResponded;
 
   await expect(insightsTab(page, 'Financial')).toHaveAttribute('aria-selected', 'true');
@@ -973,7 +964,7 @@ test('denies the Insights route and its authenticated API when the module entitl
   await expect(canvas.getByRole('heading', { name: 'This module is not enabled' })).toBeVisible();
   await expect(canvas).toContainText('Module control');
   await expect(canvas).toContainText(
-    `does not include ${tenant.insightsEntitlement.moduleKey}. Organization administrators can review the license ledger in settings.`
+    'does not include Restaurant Insights. Organization administrators can review the license ledger in settings.'
   );
   await expect(canvas.getByRole('link', { name: 'Open organization settings' })).toHaveAttribute(
     'href',
@@ -981,12 +972,32 @@ test('denies the Insights route and its authenticated API when the module entitl
   );
   await expect(page.getByRole('heading', { name: 'Insights', exact: true })).toHaveCount(0);
   await expect(page.getByText('Restaurant Insights module disabled')).toHaveCount(0);
-  await expect(page.getByLabel('Branch', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('combobox', { name: 'Branch', exact: true })).toHaveCount(0);
   await expect(page.getByLabel('From date')).toHaveCount(0);
 
-  // The shell's chat affordance is live here, which separates this denial from
-  // the company chat control the previous case covers.
-  await expect(page.getByRole('button', { name: 'Open AI assistant' })).toBeEnabled();
+  // Company chat remains enabled independently of Insights. A provider-free
+  // test server must still hide the launcher without reporting a company denial.
+  const settings = await page.request.get(
+    new URL('/api/trpc/organizationAdmin.askFathomSettings', origin).href
+  );
+  expect(settings.status()).toBe(200);
+  const { result } = (await settings.json()) as {
+    result: { data: { json: { available: boolean; unavailableReason: string | null } } };
+  };
+  const availability = result.data.json;
+  expect(availability).toMatchObject({
+    organizationId: tenant.organizationId,
+    askFathomEnabled: true,
+    available: expect.any(Boolean),
+  });
+  const launcher = page.getByRole('button', { name: 'Open Ask Fathom assistant' });
+  if (availability.available) {
+    expect(availability.unavailableReason).toBeNull();
+    await expect(launcher).toBeEnabled();
+  } else {
+    expect(availability.unavailableReason).toBe('AI_NOT_CONFIGURED');
+    await expect(launcher).toHaveCount(0);
+  }
   for (const amount of money) await expect(page.locator('body')).not.toContainText(amount);
 
   // The same authenticated session still reads a licensed sibling module, so the

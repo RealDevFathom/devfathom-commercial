@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
+import { PHARMACY_ROLE_TEMPLATES, PHARMACY_SOP_TEMPLATE_GRANTS } from '@/lib/vertical-catalog';
 import { assertDisposableRlsDatabase } from './disposable-rls-database';
 
 const url = process.env.PHARMACY_TEST_OWNER_DATABASE_URL;
@@ -11,6 +11,9 @@ const client = new pg.Client({ connectionString: url });
 const suffix = randomUUID().replaceAll('-', '');
 const org = `qa975_${suffix}`;
 const other = `${org}_other`;
+// A tenant-authored role reuses the key 'owner-operator', so it needs an organization of its
+// own: (organizationId, key) is unique.
+const lookalike = `${org}_lookalike`;
 const restaurant = `${org}_restaurant`;
 const id = (key: string) => `${org}_${key}`;
 const migration = readFileSync(
@@ -28,7 +31,27 @@ const previousTemplate = [
   'pharmacy:catalogue-review',
   'pharmacy:safety',
 ];
-const template = PHARMACY_ROLE_TEMPLATES.find((role) => role.key === 'owner-operator')!;
+const ownerOperator = PHARMACY_ROLE_TEMPLATES.find((role) => role.key === 'owner-operator')!;
+// Grants that joined the template after #975 are not this migration's to add:
+// `pharmacy:procurement-approve` is backfilled by 20261106200200_pharmacy_purchasing_authz
+// (tests/pharmacy-procurement-approve-backfill.db.test.ts), `pharmacy:catalogue-edit` by
+// 20261118121400_pharmacy_catalogue_edit_capability
+// (tests/pharmacy-catalogue-edit-capability-migration.test.ts), and the DEV-751 SOP grants
+// reach new tenants only (PHARMACY_SOP_TEMPLATE_GRANTS).
+// DEV-969 backfills these two finance grants separately in 20261118127200.
+const laterGrants = new Set([
+  'finance:read',
+  'finance:manage',
+  'pharmacy:procurement-approve',
+  'pharmacy:catalogue-edit',
+  // DEV-958: backfilled by 20261208000700_pharmacy_shift_close_permission.
+  'pharmacy:shift-close',
+  ...(PHARMACY_SOP_TEMPLATE_GRANTS['owner-operator'] ?? []),
+]);
+const template = {
+  ...ownerOperator,
+  capabilities: ownerOperator.capabilities.filter((capability) => !laterGrants.has(capability)),
+};
 
 async function grants(roleId: string) {
   const rows = await client.query<{ capability: string; effect: string }>(
@@ -47,6 +70,7 @@ async function grants(roleId: string) {
     for (const [organizationId, vertical] of [
       [org, 'PHARMACY'],
       [other, 'PHARMACY'],
+      [lookalike, 'PHARMACY'],
       [restaurant, 'RESTAURANT'],
     ] as const) {
       await client.query(
@@ -57,7 +81,7 @@ async function grants(roleId: string) {
     for (const [key, roleKey, isSystem, roleOrg] of [
       ['system', 'owner-operator', true, org],
       ['denied', 'owner-operator', true, other],
-      ['custom', 'owner-operator', false, other],
+      ['custom', 'owner-operator', false, lookalike],
       ['restaurant', 'owner-operator', true, restaurant],
       ['cashier', 'cashier', true, org],
     ] as const) {
@@ -115,18 +139,18 @@ async function grants(roleId: string) {
 
   it('writes each backfilled grant into the role organization and is idempotent', async () => {
     const tenants = await client.query<{ mismatched: number }>(
-      `SELECT count(*)::int AS mismatched FROM organization_role_permissions p JOIN organization_roles r ON r.id=p."organizationRoleId" WHERE r."organizationId" IN ($1,$2,$3) AND p."organizationId"<>r."organizationId"`,
-      [org, other, restaurant]
+      `SELECT count(*)::int AS mismatched FROM organization_role_permissions p JOIN organization_roles r ON r.id=p."organizationRoleId" WHERE r."organizationId" IN ($1,$2,$3,$4) AND p."organizationId"<>r."organizationId"`,
+      [org, other, lookalike, restaurant]
     );
     expect(tenants.rows[0]!.mismatched).toBe(0);
     const before = await client.query(
-      `SELECT * FROM organization_role_permissions WHERE "organizationId" IN ($1,$2,$3) ORDER BY id`,
-      [org, other, restaurant]
+      `SELECT * FROM organization_role_permissions WHERE "organizationId" IN ($1,$2,$3,$4) ORDER BY id`,
+      [org, other, lookalike, restaurant]
     );
     await client.query(migration);
     const after = await client.query(
-      `SELECT * FROM organization_role_permissions WHERE "organizationId" IN ($1,$2,$3) ORDER BY id`,
-      [org, other, restaurant]
+      `SELECT * FROM organization_role_permissions WHERE "organizationId" IN ($1,$2,$3,$4) ORDER BY id`,
+      [org, other, lookalike, restaurant]
     );
     expect(after.rows).toEqual(before.rows);
   });

@@ -1,6 +1,7 @@
 'use client';
 
 import { Loader2, Printer, ArrowLeft, FileText } from 'lucide-react';
+import Image from 'next/image';
 import Link from 'next/link';
 import { format } from 'date-fns';
 import { trpc } from '@/lib/trpc';
@@ -53,10 +54,12 @@ export function InvoicePrintView({ invoiceId }: { invoiceId: string }) {
   const currency = invoice.currency;
   const subtotal = Number(invoice.subtotal);
   const tax = Number(invoice.tax);
+  const discount = Number(invoice.discount ?? 0);
   const total = Number(invoice.total);
   const amountPaid = Number(invoice.amountPaid);
   const balance = Number(invoice.balance);
   const primaryContact = invoice.client.contacts?.[0];
+  const issuer = invoice.issuer;
 
   return (
     <>
@@ -90,7 +93,7 @@ export function InvoicePrintView({ invoiceId }: { invoiceId: string }) {
           </Link>
           <button
             onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-white transition-all hover:bg-[#0C2E2C] active:scale-[0.98]"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground transition-all hover:bg-primary-hover active:scale-[0.98]"
           >
             <Printer className="h-3.5 w-3.5" /> Print / Save as PDF
           </button>
@@ -103,11 +106,36 @@ export function InvoicePrintView({ invoiceId }: { invoiceId: string }) {
         >
           {/* Header */}
           <div className="flex items-start justify-between gap-6 border-b border-slate-200 pb-6">
-            <div>
+            <div data-testid="invoice-issuer" className="min-w-0 break-words">
+              {issuer.logoUrl && (
+                <Image
+                  src={issuer.logoUrl}
+                  alt=""
+                  width={160}
+                  height={48}
+                  unoptimized
+                  className="mb-3 h-12 w-auto max-w-[160px] object-contain"
+                />
+              )}
               <p className="font-display text-2xl font-bold tracking-tight text-[#0C2E2C]">
-                DevFathom
+                {issuer.displayName}
               </p>
-              <p className="mt-1 text-xs text-slate-500">hub.devfathom.com</p>
+              {issuer.legalName !== issuer.displayName && (
+                <p className="mt-1 text-xs text-slate-500">{issuer.legalName}</p>
+              )}
+              {issuer.address && (
+                <p data-testid="invoice-issuer-address" className="mt-1 text-xs text-slate-600">
+                  {issuer.address}
+                </p>
+              )}
+              {issuer.taxId && (
+                <p data-testid="invoice-issuer-tax-id" className="mt-1 text-xs text-slate-600">
+                  Tax ID: {issuer.taxId}
+                </p>
+              )}
+              {issuer.supportEmail && (
+                <p className="mt-1 text-xs text-slate-500">{issuer.supportEmail}</p>
+              )}
             </div>
             <div className="text-right">
               <p className="font-display text-xl font-bold tracking-tight text-slate-900">
@@ -201,6 +229,12 @@ export function InvoicePrintView({ invoiceId }: { invoiceId: string }) {
                 <span>Subtotal</span>
                 <span className="tabular-nums">{moneyLabel(subtotal, currency)}</span>
               </div>
+              {discount > 0 && (
+                <div className="flex justify-between text-text-muted">
+                  <span>Discount</span>
+                  <span className="tabular-nums">{moneyLabel(-discount, currency)}</span>
+                </div>
+              )}
               <div className="flex justify-between text-slate-600">
                 <span>Tax</span>
                 <span className="tabular-nums">{moneyLabel(tax, currency)}</span>

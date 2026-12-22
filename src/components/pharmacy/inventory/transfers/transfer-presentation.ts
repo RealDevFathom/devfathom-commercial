@@ -80,7 +80,7 @@ export function packingSlipFor(transfer: TransferBoardRow): PackingSlip {
     lines: transfer.lines.map((line) => ({
       medicineName: line.medicineName,
       batchNumber: line.batchNumber,
-      expiresAt: new Date(line.expiresAt).toISOString(),
+      expiresAt: line.expiresAt === null ? null : new Date(line.expiresAt).toISOString(),
       sourceLocation: line.sourceLocation?.name ?? 'Unknown location',
       destinationLocation: line.destinationLocation?.name ?? 'Unknown location',
       quantityUnits: line.quantityUnits,
@@ -91,7 +91,7 @@ export function packingSlipFor(transfer: TransferBoardRow): PackingSlip {
   };
 }
 
-export type TransferAction = 'allocate' | 'approve' | 'dispatch' | 'receive';
+export type TransferAction = 'allocate' | 'allocate-request' | 'approve' | 'dispatch' | 'receive';
 
 /**
  * Domain reasons arrive as bare codes from the router. The operator gets the
@@ -104,7 +104,7 @@ export function transferErrorMessage(action: TransferAction, error: unknown): st
     case 'COAUTH_REQUIRED':
       return action === 'approve'
         ? 'Approval needs a colleague other than the person who allocated this transfer.'
-        : 'A short receipt needs a reason, an evidence reference and a different active colleague as witness.';
+        : 'A short receipt needs a reason, an evidence reference and a witness assigned to this branch who confirms with their own PIN.';
     case 'INSUFFICIENT_STOCK':
       return action === 'receive'
         ? 'The in-transit balance no longer covers this transfer. Refresh and review the ledger before receiving.'
@@ -117,6 +117,16 @@ export function transferErrorMessage(action: TransferAction, error: unknown): st
       return 'These units do not split into the sealed packs and loose units that were dispatched. Adjust the quantity.';
     case 'INVALID_STATE':
       return 'This transfer moved on since the page loaded. Refresh and try again.';
+    case 'BRANCH_TRANSFERS_DISABLED':
+      return 'Branch transfers are switched off. Only the owner can switch them on.';
+    case 'CONTROLLED_DRUG_TRANSFER':
+      return 'Controlled drugs cannot be transferred between branches. Remove that stock from the transfer.';
+    case 'SENDING_PREMISES_NOT_LICENSED':
+      return 'The sending branch has no drug sale licence recorded. The owner can add it under Regulatory.';
+    case 'RECEIVING_PREMISES_NOT_LICENSED':
+      return 'The receiving branch has no drug sale licence recorded. The owner can add it under Regulatory.';
+    case 'BRANCH_NOT_SAME_OWNER':
+      return 'Stock can only move between active branches of this pharmacy, using its own stock.';
     case 'CROSS_BRANCH_REFERENCE':
     case 'CROSS_TENANT_REFERENCE':
     case 'NOT_FOUND':

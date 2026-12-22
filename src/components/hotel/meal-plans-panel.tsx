@@ -1,5 +1,7 @@
 'use client';
 
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
 /**
  * MEAL-01 — the meal plans surface: the board bases a property sells (room
  * only, bed & breakfast, half board, full board, or its own), what each one
@@ -31,6 +33,7 @@ import { SectionCard } from '@/components/ui/section-card';
 import { StatusPill } from '@/components/ui/status-pill';
 import { HOTEL_MEALS, HOTEL_MEAL_LABELS, type HotelMeal } from '@/lib/hotel/meal-plans';
 import { trpc } from '@/lib/trpc';
+import { cn } from '@/lib/utils';
 import type { AppRouter } from '@/server/routers/_app';
 
 type RouterOutputs = inferRouterOutputs<AppRouter>;
@@ -316,7 +319,7 @@ function SelectedMealPlans({
             re-run provisioning if the standard four are missing.
           </p>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="@container relative overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border-subtle text-left font-mono text-[0.6875rem] uppercase tracking-wide text-text-muted">
@@ -634,7 +637,11 @@ function MealPlanForm({
   const mealsErrorId = `${id('meals')}-error`;
   return (
     <form
-      className="space-y-4"
+      className={cn(
+        'space-y-4',
+        // The inline editor follows the table viewport, inset by the cell's px-3 on both sides.
+        plan && 'sticky left-3 max-w-[calc(100cqi-1.5rem)]'
+      )}
       onSubmit={submit}
       onKeyDown={onCancel ? closeOnEscape(onCancel) : undefined}
       aria-busy={pending}
@@ -748,16 +755,17 @@ function MealPlanForm({
                   {option.label}
                 </label>
                 <Field htmlFor={id(`basis-${meal}`)} label="Basis">
-                  <select
+                  <StudioSelect
                     id={id(`basis-${meal}`)}
                     name={`basis-${meal}`}
-                    className={selectClass}
+                    className={cn(selectClass, plan && 'border-text-muted dark:border-input')}
+                    wrapLabels={plan !== null}
                     defaultValue={entry && !entry.per_person ? 'per_room' : 'per_person'}
                     disabled={busy || !on}
                   >
                     <option value="per_person">Per person</option>
                     <option value="per_room">Per room</option>
-                  </select>
+                  </StudioSelect>
                 </Field>
                 <Field htmlFor={id(`cutoff-${meal}`)} label="Cut-off">
                   <Input

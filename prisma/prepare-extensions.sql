@@ -1,7 +1,6 @@
 -- Records hardening steps that could not be applied on this cluster. A managed
--- PostgreSQL service installs trusted extensions under an internal superuser
--- (Azure Database for PostgreSQL uses "azuresu") that no customer role may
--- assume, so the PUBLIC EXECUTE revoke below is impossible there. Skipping it
+-- PostgreSQL service can install trusted extensions under an internal superuser
+-- that no customer role may assume, so the PUBLIC EXECUTE revoke below is impossible there. Skipping it
 -- silently would hide a real gap, so every skip is recorded instead.
 -- Kept out of "public" on purpose: preparation runs before prisma migrate deploy,
 -- and a table in the migrated schema would make a brand-new database look
@@ -163,6 +162,23 @@ BEGIN
       LOOP
         EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC', member.identity);
       END LOOP;
+
+      -- Medicine search runs pg_trgm's % operator as devfathom_app, which calls
+      -- similarity_op. The revoke above removed its PUBLIC route, and only this owner
+      -- (not a plain migration role) may grant it back, so grant it here whenever the
+      -- runtime role already exists. prepare-runtime-role.ts covers a brand-new role.
+      IF target_extension = 'pg_trgm'
+         AND EXISTS (
+           SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'devfathom_app'
+         )
+         AND EXISTS (
+           SELECT 1
+             FROM pg_catalog.pg_proc AS procedure
+            WHERE procedure.oid = pg_catalog.to_regprocedure('public.similarity_op(text,text)')
+              AND procedure.proowner = owner.owner_oid
+         ) THEN
+        GRANT EXECUTE ON FUNCTION public.similarity_op(text,text) TO devfathom_app;
+      END IF;
 
       EXECUTE format('SET LOCAL ROLE %I', configured_role);
     END LOOP;

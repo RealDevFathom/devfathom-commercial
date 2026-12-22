@@ -18,6 +18,22 @@
  * rounding.
  */
 
+import { pharmacyCalendarDay } from './business-day';
+
+const dispatchRefusals = {
+  PURCHASE_UNCLEAR:
+    'The return must identify one controlled purchase from this supplier for the quantity being sent.',
+  REGISTER_DISAGREES:
+    'The controlled register and stock balance disagree. Reconcile this batch before dispatch.',
+  REGISTER_REFUSED:
+    'The register could not confirm this supplier return. Check the original dispatch and register before trying again.',
+  ALREADY_DISPATCHED: 'This return has already been dispatched.',
+  LATE_OWNER_REQUIRED: 'Only the pharmacy owner can record a late supplier return.',
+  LATE_DISPATCH_UNAVAILABLE: 'This line has no unrecorded controlled supplier dispatch.',
+  LATE_MOVEMENT_UNCLEAR:
+    'The original stock movement could not be identified uniquely. The register was left unchanged.',
+} as const;
+
 export class PharmacySupplierReturnError extends Error {
   constructor(
     readonly reason:
@@ -26,13 +42,18 @@ export class PharmacySupplierReturnError extends Error {
       | 'INVALID_TRANSITION'
       | 'RETURN_WINDOW_CLOSED'
       | 'OVER_ALLOCATION'
+      | keyof typeof dispatchRefusals
       | 'ALREADY_CLAIMED'
       | 'NOT_FOUND'
       | 'CROSS_TENANT_REFERENCE'
       | 'CROSS_BRANCH_REFERENCE'
       | 'SELF_APPROVAL'
   ) {
-    super(reason);
+    super(
+      Object.hasOwn(dispatchRefusals, reason)
+        ? dispatchRefusals[reason as keyof typeof dispatchRefusals]
+        : reason
+    );
   }
 }
 
@@ -80,13 +101,22 @@ export function assertPurchaseReturnTransition(
   }
 }
 
-/**
- * A return line may only be submitted while the supplier's window is still open
- * (PUR-06: "supplier return window"). The comparison is exclusive at the
- * deadline: a window that ends at 09:00 is closed at 09:00.
- */
-export function assertReturnWindowOpen(input: { returnWindowEndsAt: Date; at: Date }): void {
-  if (input.at.getTime() >= input.returnWindowEndsAt.getTime()) {
+/** The date picker stores the printed deadline as UTC midnight, including west of UTC. */
+export function returnWindowDaysLeft(
+  returnWindowEndsAt: Date,
+  at: Date,
+  timeZone?: string | null
+): number {
+  const today = Date.parse(pharmacyCalendarDay(timeZone, at));
+  return Math.floor((returnWindowEndsAt.getTime() - today) / 86_400_000);
+}
+
+export function assertReturnWindowOpen(input: {
+  returnWindowEndsAt: Date;
+  at: Date;
+  timeZone?: string | null;
+}): void {
+  if (returnWindowDaysLeft(input.returnWindowEndsAt, input.at, input.timeZone) < 0) {
     throw new PharmacySupplierReturnError('RETURN_WINDOW_CLOSED');
   }
 }

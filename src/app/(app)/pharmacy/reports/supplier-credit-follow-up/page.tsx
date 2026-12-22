@@ -1,3 +1,4 @@
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import type { Metadata } from 'next';
 
 import { Button, buttonVariants } from '@/components/ui/button';
@@ -12,6 +13,8 @@ import {
   type PurchasingReadPage,
 } from '@/lib/pharmacy/purchasing-console';
 import { supplierCreditFollowUp } from '@/lib/pharmacy/supplier-credit-follow-up';
+import { formatWorkspaceDate, workspaceTimezone, workspaceZoneLabel } from '@/lib/timezone';
+import { pharmacyCalendarDay, pharmacyCalendarDayRange } from '@/lib/pharmacy/business-day';
 import { pharmacyPurchasingRouter } from '@/server/routers/pharmacy-purchasing';
 import { pharmacyReportsRouter } from '@/server/routers/pharmacy-reports';
 import { tenantContext } from '../../purchasing/_lib/console';
@@ -77,15 +80,23 @@ function SourceCoveragePanel({
   returnsAfter,
   creditsAfter,
   branchId,
+  timeZone,
   from,
   to,
 }: SourcePages & {
   returnsAfter?: PurchasingReadCursor;
   creditsAfter?: PurchasingReadCursor;
   branchId: string;
+  timeZone: string | null | undefined;
   from: string;
   to: string;
 }) {
+  const clock = new Intl.DateTimeFormat('en-GB', {
+    timeZone: workspaceTimezone(timeZone),
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
   const nextHref = (key: 'returnsAfter' | 'creditsAfter', cursor: PurchasingReadCursor) => {
     const params = new URLSearchParams({ branch: branchId, from, to });
     if (returnsAfter) params.set('returnsAfter', JSON.stringify(returnsAfter));
@@ -117,7 +128,11 @@ function SourceCoveragePanel({
               </p>
               <p className="break-words text-sm text-text-muted">
                 {page.rows.length} records on this page. Page limit: {page.cap?.limit ?? 'unknown'}.
-                Observed: {observedAt ?? 'unknown'}.
+                Observed:{' '}
+                {observedAt
+                  ? `${formatWorkspaceDate(observedAt, timeZone)}, ${clock.format(new Date(observedAt))}`
+                  : 'unknown'}
+                .
               </p>
               {page.truncated === true && next ? (
                 <a
@@ -195,19 +210,21 @@ export default async function SupplierCreditFollowUpPage({
   }
   if (!access || access.kind === 'denied') {
     return (
-      <main className="min-w-0 space-y-6">
+      <div className="min-w-0 space-y-6">
         {heading}
         <Notice title={access ? 'Financial report access required' : 'Report access unavailable'}>
           {access
             ? 'An active session, financial and operational report permissions, and Pharmacy reports and procurement access are required. Ask your workspace administrator to review access.'
             : 'Your session, permissions or branch scope could not be verified. Reload to retry, or contact your workspace administrator.'}
         </Notice>
-      </main>
+      </div>
     );
   }
   const { ctx, branches } = access;
 
-  const today = new Date().toISOString().slice(0, 10);
+  // The owner's business day, not the UTC one (00:00–04:59 PKT is still "today").
+  const timeZone = ctx.organization?.timezone;
+  const today = pharmacyCalendarDay(timeZone);
   const start = new Date(`${today}T00:00:00.000Z`);
   start.setUTCDate(start.getUTCDate() - 29);
   const from = value(query.from) ?? start.toISOString().slice(0, 10);
@@ -225,13 +242,15 @@ export default async function SupplierCreditFollowUpPage({
   let sourcePages: SourcePages | null = null;
   let readFailed = false;
   if (branch && !invalidRange && !invalidQuery && !invalidPage) {
+    const returnWindow = pharmacyCalendarDayRange(from, to, timeZone);
     try {
       const caller = pharmacyPurchasingRouter.createCaller(ctx);
       const [returnPage, creditPage] = await Promise.all([
         caller.purchaseReturns({
           branchId: branch.id,
-          from: new Date(`${from}T00:00:00.000Z`),
-          to: new Date(`${to}T23:59:59.999Z`),
+          // Inclusive: the last millisecond before the day after `to` starts on the workspace clock.
+          from: returnWindow.from,
+          to: new Date(returnWindow.to.getTime() - 1),
           page: { limit: PAGE_LIMIT, after: returnsAfter },
         }),
         // Candidate credits can predate/follow the return period; current allocations are reused.
@@ -243,8 +262,8 @@ export default async function SupplierCreditFollowUpPage({
       const returns = returnPage.rows;
       const credits = creditPage.rows;
       const asOf = new Date();
-      const fromTime = Date.parse(`${from}T00:00:00.000Z`);
-      const untilTime = Date.parse(`${to}T00:00:00.000Z`) + 86_400_000;
+      const fromTime = returnWindow.from.getTime();
+      const untilTime = returnWindow.to.getTime();
       const selected = returns.filter((row) => {
         const at = row.createdAt.getTime();
         return at >= fromTime && at < untilTime;
@@ -301,6 +320,7 @@ export default async function SupplierCreditFollowUpPage({
         from,
         to,
         preparedAt: queue.asOf,
+        timeZone,
         currency: currency && /^[A-Z]{3}$/.test(currency) ? currency : null,
         coverage: queue.coverage,
         excluded: queue.excluded + returns.filter((row) => !iso(row.createdAt)).length,
@@ -313,19 +333,20 @@ export default async function SupplierCreditFollowUpPage({
   }
 
   return (
-    <main className="min-w-0 space-y-6">
+    <div className="min-w-0 space-y-6">
       {heading}
       <SectionCard title="Prepare follow-up" titleLevel={2}>
         <p className="mb-4 text-sm text-text-muted" id="follow-up-period">
-          Dates select return creation dates, inclusive UTC. Balances use current recorded
-          allocations, not historical closing balances. Each Prepare rereads the source records.
+          Dates select return creation dates, inclusive, in {workspaceZoneLabel(timeZone)}. Balances
+          use current recorded allocations, not historical closing balances. Each Prepare rereads
+          the source records.
         </p>
         <form action={ROUTE} method="get" className="flex flex-wrap items-end gap-4">
           <div className="min-w-0 flex-1 basis-48">
             <label htmlFor="follow-up-branch" className="mb-1 block text-sm">
               Branch
             </label>
-            <select
+            <StudioSelect
               id="follow-up-branch"
               name="branch"
               defaultValue={branch?.id ?? ''}
@@ -340,12 +361,12 @@ export default async function SupplierCreditFollowUpPage({
                   {item.name}
                 </option>
               ))}
-            </select>
+            </StudioSelect>
           </div>
           {(['from', 'to'] as const).map((key) => (
             <div key={key} className="min-w-0 flex-1 basis-40">
               <label htmlFor={`follow-up-${key}`} className="mb-1 block text-sm">
-                {key === 'from' ? 'From' : 'To'}
+                {key === 'from' ? 'From' : 'To (included)'}
               </label>
               <Input
                 id={`follow-up-${key}`}
@@ -383,6 +404,7 @@ export default async function SupplierCreditFollowUpPage({
           returnsAfter={returnsAfter ?? undefined}
           creditsAfter={creditsAfter ?? undefined}
           branchId={branchId}
+          timeZone={timeZone}
           from={from}
           to={to}
         />
@@ -395,6 +417,6 @@ export default async function SupplierCreditFollowUpPage({
       ) : packet ? (
         <FollowUpPacket packet={packet} />
       ) : null}
-    </main>
+    </div>
   );
 }

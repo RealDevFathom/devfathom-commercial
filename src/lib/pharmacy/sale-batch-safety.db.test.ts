@@ -1,7 +1,7 @@
 /**
  * @vitest-environment node
  *
- * #633 against a REAL migrated PostgreSQL, as the restricted runtime role under FORCE RLS.
+ * #659 against a REAL migrated PostgreSQL, as the restricted runtime role under FORCE RLS.
  * Batch safety was decided only at add-to-cart, so a batch recalled, quarantined or past
  * its stored exclusive expiry instant before payment could still be tendered, completed
  * and printed on a receipt. Each change made after add-to-cart must refuse the tender and
@@ -13,7 +13,12 @@
  */
 import { randomUUID } from 'node:crypto';
 
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import {
+  retirePharmacyRegulatoryRules,
+  seedPharmacyRegulatoryProfile,
+} from '@/lib/test-support/pharmacy-regulatory';
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
 if (TEST_DATABASE_URL) process.env.DATABASE_URL = TEST_DATABASE_URL;
@@ -30,10 +35,11 @@ let inventoryOperations: typeof import('./inventory-operations');
 
 const describeDatabase = TEST_DATABASE_URL ? describe : describe.skip;
 const run = randomUUID().slice(0, 8);
-const organizationId = `sbs633_${run}`;
-const scope = { organizationId, branchId: `sbs633_branch_${run}`, actorId: 'sbs633-actor' };
+const organizationId = `sbs659_${run}`;
+const scope = { organizationId, branchId: `sbs659_branch_${run}`, actorId: 'sbs659-actor' };
 const businessDate = new Date('2026-10-22T00:00:00.000Z');
 let catalog: { locationId: string };
+const ruleSetIds: string[] = [];
 
 const tenant = <T>(work: (db: ScopedDb) => Promise<T>, timeout = 30_000) =>
   withTenantDb(organizationId, work, { userId: scope.actorId, timeout });
@@ -79,7 +85,12 @@ beforeAll(async () => {
     });
     return { locationId: location.id };
   });
+  ruleSetIds.push(await seedPharmacyRegulatoryProfile(withPlatformDb, tenant, scope.branchId));
 }, 60_000);
+
+afterAll(async () => {
+  if (TEST_DATABASE_URL) await retirePharmacyRegulatoryRules(withPlatformDb, ruleSetIds);
+});
 
 /**
  * A medicine of its own (so FEFO cannot pick another test's lot), one safe batch with 20
@@ -151,6 +162,7 @@ async function cart(label: string) {
     // The sale holds this test's lot and nothing else.
     expect(line.allocations.map((allocation) => allocation.inventoryLotId)).toEqual([lot.id]);
     return {
+      line,
       batchId: batch.id,
       lotId: lot.id,
       saleId: sale.id,
@@ -219,12 +231,13 @@ function tenderInput(saleId: string, amountMinor: number) {
     deviceId: randomUUID(),
     businessDate,
     type: 'BANK_TRANSFER' as const,
+    providerRef: 'BANK-001',
     amountMinor,
     idempotencyKey: randomUUID(),
   };
 }
 
-describeDatabase('#633 batch safety is rechecked at tender and completion', () => {
+describeDatabase('#659 batch safety is rechecked at tender and completion', () => {
   it('still settles and completes a sale whose batch stayed safe', async () => {
     const f = await cart('safe');
     const result = await tenant((db) =>
@@ -388,3 +401,55 @@ async function waitForLockWaiter() {
   }
   throw new Error('The tender never waited on the recalled batch row.');
 }
+
+describeDatabase('[DEF-10] add-line idempotency on PostgreSQL (DEV-874)', () => {
+  const retryInput = (line: Awaited<ReturnType<typeof cart>>['line']) => ({
+    saleId: line.saleId,
+    medicineId: line.medicineId,
+    presentationId: line.presentationId,
+    packLevelId: line.packLevelId,
+    saleUnit: line.saleUnit,
+    quantity: line.quantity,
+    canonicalUnitsPerSaleUnit: line.canonicalUnitsPerSaleUnit,
+    idempotencyKey: line.idempotencyKey,
+  });
+
+  it('replays a dropped response without another line, movement or event', async () => {
+    const f = await cart('replay');
+    const before = await moneyAndStock(f.saleId, f.lotId);
+    const result = await tenant((db) => sales.addSaleLine(db, scope, retryInput(f.line)));
+    expect(result).toMatchObject({
+      line: { id: f.line.id },
+      replayed: true,
+      allocation: { movementIds: f.line.allocations.map((part) => part.stockMovementId) },
+    });
+    expect(await moneyAndStock(f.saleId, f.lotId)).toEqual(before);
+    await tenant(async (db) => {
+      expect(await db.pharmacySaleLine.count({ where: { saleId: f.saleId } })).toBe(1);
+      expect(
+        await db.pharmacySaleEvent.count({ where: { saleId: f.saleId, kind: 'LINE_ADDED' } })
+      ).toBe(1);
+    });
+  });
+
+  it('serializes two first requests with the same key and allocates once', async () => {
+    const f = await cart('concurrent-replay');
+    const input = { ...retryInput(f.line), idempotencyKey: randomUUID() };
+    const before = await moneyAndStock(f.saleId, f.lotId);
+    const results = await Promise.all([
+      tenant((db) => sales.addSaleLine(db, scope, input)),
+      tenant((db) => sales.addSaleLine(db, scope, input)),
+    ]);
+    expect(results[0].line.id).toBe(results[1].line.id);
+    expect(results.map((result) => result.replayed).sort()).toEqual([false, true]);
+    const after = await moneyAndStock(f.saleId, f.lotId);
+    expect(after.movements).toBe(before.movements + 1);
+    expect(after.balances[0]!.onHandUnits).toBe(before.balances[0]!.onHandUnits - 10);
+    await tenant(async (db) => {
+      expect(await db.pharmacySaleLine.count({ where: { saleId: f.saleId } })).toBe(2);
+      expect(
+        await db.pharmacySaleEvent.count({ where: { saleId: f.saleId, kind: 'LINE_ADDED' } })
+      ).toBe(2);
+    });
+  });
+});

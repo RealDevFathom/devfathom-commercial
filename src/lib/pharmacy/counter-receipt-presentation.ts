@@ -1,12 +1,23 @@
+import { receiptTierLines } from './counter-receipt';
 import { DEFAULT_RECEIPT_LAYOUT } from '@/lib/receipts/configuration';
 import { tenderTotalsSchema } from './manual-payments';
 import { buildReceiptPreview } from '@/lib/receipts/preview';
+import { tenderTypeLabel } from './finance-labels';
 
 import {
+  cashMemoManufacturer,
+  counterReceiptCashMemo,
   COUNTER_RECEIPT_STRINGS,
-  formatMinor,
-  formatReceiptDate,
+  formatMinorGrouped,
+  formatReceiptExpiry,
+  formatReceiptIssuedAt,
+  localizeReceiptNumber,
   receiptTitle,
+  receiptCashReceived,
+  receiptTenderLine,
+  missingReceiptPaymentDetails,
+  receiptOfflineReferenceLine,
+  receiptPromotionLabel,
   type CounterReceipt,
   type CounterReceiptLine,
   type CounterReceiptLocale,
@@ -14,20 +25,25 @@ import {
 
 const labels = {
   en: {
-    unavailable: 'Historical identity unavailable',
+    unavailable: 'Original item details unavailable',
     unknown: 'Unavailable',
-    units: 'Canonical units',
-    tax: 'Tax breakdown unavailable in receipt source',
+    units: 'Tablets/units',
     payments: 'Payment details unavailable',
   },
   ur: {
-    unavailable: 'تاریخی شناخت دستیاب نہیں',
+    unavailable: 'اصل آئٹم کی تفصیل دستیاب نہیں',
     unknown: 'دستیاب نہیں',
-    units: 'بنیادی اکائیاں',
-    tax: 'رسید کے ماخذ میں ٹیکس کی تفصیل دستیاب نہیں',
+    units: 'گولیاں/یونٹس',
     payments: 'ادائیگی کی تفصیل دستیاب نہیں',
   },
 } as const;
+
+const cashReceivedLabels: Partial<Record<CounterReceiptLocale, string>> = { en: 'Cash received' };
+
+export function receiptCashReceivedLabel(locale: CounterReceiptLocale): string {
+  const strings = COUNTER_RECEIPT_STRINGS[locale];
+  return cashReceivedLabels[locale] ?? `${strings.tenderName.CASH} ${strings.tendered}`;
+}
 
 /**
  * Show integer-minor-unit arithmetic that exactly reconciles to the stored
@@ -37,17 +53,18 @@ const labels = {
 export function exactReceiptPriceBreakdown(
   quantity: number,
   grossMinor: number,
-  multiplicationSign = '×'
+  multiplicationSign = '×',
+  locale: CounterReceiptLocale = 'en'
 ): string {
   if (!Number.isSafeInteger(quantity) || quantity <= 0 || !Number.isSafeInteger(grossMinor)) {
     throw new Error('Receipt line pricing is invalid.');
   }
   if (grossMinor % quantity === 0) {
-    return `${quantity} ${multiplicationSign} ${formatMinor(grossMinor / quantity)}`;
+    return `${quantity} ${multiplicationSign} ${formatMinorGrouped(grossMinor / quantity, locale)}`;
   }
   // State quantity and gross directly when one integer unit price cannot
   // represent the charge. Never invent synthetic lot prices from an average.
-  return `${quantity}${multiplicationSign === 'x' ? ' - ' : ' · '}${formatMinor(grossMinor)}`;
+  return `${quantity}${multiplicationSign === 'x' ? ' - ' : ' · '}${formatMinorGrouped(grossMinor, locale)}`;
 }
 
 export function counterLinePricing(
@@ -75,7 +92,8 @@ export function counterLinePricing(
           exactReceiptPriceBreakdown(
             row.canonicalUnits / scale,
             row.grossMinor!,
-            multiplicationSign
+            multiplicationSign,
+            locale
           )
         )
         .join(' + ')}`;
@@ -83,28 +101,46 @@ export function counterLinePricing(
     return priced
       .map(
         (row) =>
-          `${labels[locale].units}: ${row.canonicalUnits}${separator}${strings.gross}: ${formatMinor(row.grossMinor!)}`
+          `${labels[locale].units}: ${row.canonicalUnits}${separator}${strings.gross}: ${formatMinorGrouped(row.grossMinor!, locale)}`
       )
       .join(' + ');
   }
   return gross === line.quantity * line.unitPriceMinor
-    ? `${strings.saleUnit[line.saleUnit]}: ${exactReceiptPriceBreakdown(line.quantity, gross, multiplicationSign)}`
-    : `${strings.quantity}: ${line.quantity} ${strings.saleUnit[line.saleUnit]}${separator}${strings.gross}: ${formatMinor(gross)}`;
+    ? `${strings.saleUnit[line.saleUnit]}: ${exactReceiptPriceBreakdown(line.quantity, gross, multiplicationSign, locale)}`
+    : `${strings.quantity}: ${line.quantity} ${strings.saleUnit[line.saleUnit]}${separator}${strings.gross}: ${formatMinorGrouped(gross, locale)}`;
 }
 
 /** Missing status on legacy callers is not evidence of issued identity. */
-export function counterLinePresentation(line: CounterReceiptLine, locale: CounterReceiptLocale) {
+export function counterLinePresentation(
+  line: CounterReceiptLine,
+  locale: CounterReceiptLocale,
+  raw = false
+) {
   const strings = COUNTER_RECEIPT_STRINGS[locale];
   const text = labels[locale];
   const issued = line.identityStatus === 'ISSUED';
   return {
     identity: issued
-      ? [line.medicineName, line.strength, line.presentation].filter(Boolean).join(' · ')
+      ? [line.medicineName, line.strength, line.presentation]
+          .filter(Boolean)
+          .join(raw ? ' - ' : ' · ')
       : text.unavailable,
     allocations: (line.allocations ?? []).map((allocation) => {
-      const batch = issued ? allocation.batchNumber : null;
-      const expiry = issued ? allocation.expiresAt : null;
-      return `${strings.batch}: ${batch ?? text.unknown} · ${strings.expiry}: ${expiry ? formatReceiptDate(expiry) : text.unknown} · ${text.units}: ${allocation.canonicalUnits}`;
+      // DEV-853: an issued line whose lot never recorded a batch or expiry says
+      // so in plain words; "Unavailable" is kept for unissued identity only.
+      const batch = !issued
+        ? `${strings.batch}: ${text.unknown}`
+        : allocation.batchNumber === null
+          ? strings.batchNotRecorded
+          : `${strings.batch}: ${allocation.batchNumber}`;
+      const expiry = !issued
+        ? `${strings.expiry}: ${text.unknown}`
+        : allocation.expiresAt === null
+          ? strings.expiryNotRecorded
+          : `${strings.expiry}: ${formatReceiptExpiry(allocation.expiresAt, locale)}`;
+      return [batch, expiry, `${text.units}: ${allocation.canonicalUnits}`].join(
+        raw ? ' | ' : ' · '
+      );
     }),
   };
 }
@@ -116,6 +152,22 @@ export function buildCounterReceiptPreview(
   paperWidth: 58 | 80,
   reprint = false
 ): string {
+  return buildReceiptPreview(
+    {
+      ...DEFAULT_RECEIPT_LAYOUT,
+      paperWidth,
+      footerText: reprint ? COUNTER_RECEIPT_STRINGS[locale].reprint : '',
+    },
+    counterReceiptFacts(receipt, locale)
+  );
+}
+
+export function counterReceiptFacts(
+  receipt: CounterReceipt,
+  locale: CounterReceiptLocale,
+  raw = false
+) {
+  const times = raw ? 'x' : '×';
   const amounts = [
     ...Object.values(receipt.totals),
     ...receipt.lines.flatMap((line) => [line.unitPriceMinor, line.lineTotalMinor]),
@@ -123,47 +175,83 @@ export function buildCounterReceiptPreview(
   ];
   if (!amounts.every(Number.isSafeInteger)) throw new Error('Receipt amounts are invalid.');
   const strings = COUNTER_RECEIPT_STRINGS[locale];
-  const ntn = receipt.taxIdentity?.ntn?.trim();
-  const strn = receipt.taxIdentity?.strn?.trim();
-  return buildReceiptPreview(
-    { ...DEFAULT_RECEIPT_LAYOUT, paperWidth, footerText: reprint ? strings.reprint : '' },
-    {
-      businessName: receipt.branchName,
-      invoiceNumber: receiptTitle(receipt, locale),
-      issuedAt: `${strings.date}: ${receipt.businessDate ?? formatReceiptDate(receipt.completedAt)}`,
-      lines: receipt.lines.map((line) => {
-        const presentation = counterLinePresentation(line, locale);
-        return [
-          presentation.identity,
-          counterLinePricing(line, locale),
-          ...presentation.allocations,
-          `${strings.lineTotal}: ${formatMinor(line.lineTotalMinor)}`,
-        ].join('\n');
-      }),
-      // Identity is historical receipt data; the model supplies no tax breakdown.
-      taxLines: [
-        ...(ntn ? [`NTN: ${ntn}`] : []),
-        ...(strn ? [`STRN: ${strn}`] : []),
-        labels[locale].tax,
-      ],
-      totals: [
-        receipt.currency,
-        `${strings.gross}: ${formatMinor(receipt.totals.grossMinor)}`,
-        `${strings.discount}: ${formatMinor(receipt.totals.discountMinor)}`,
-        `${strings.net}: ${formatMinor(receipt.totals.netMinor)}`,
-        `${strings.tendered}: ${formatMinor(receipt.totals.tenderedMinor)}`,
-        `${strings.change}: ${formatMinor(receipt.totals.changeMinor)}`,
-      ],
-      payments: receipt.tenders.length
-        ? receipt.tenders.map((tender) => `${tender.type}: ${formatMinor(tender.amountMinor)}`)
-        : [labels[locale].payments],
-    }
-  );
+  const cashReceived = receiptCashReceived(receipt.tenders);
+  // #708: a cash memo reprints every identity fact frozen at issuance; other receipts
+  // (and older snapshots without the frozen identity) keep the profile read for the sale.
+  const identity = receipt.cashMemoIdentity ?? receipt.taxIdentity;
+  const registeredName = receipt.registeredName ?? identity?.registeredName;
+  const ntn = identity?.ntn?.trim();
+  const strn = identity?.strn?.trim();
+  // #708: Sindh branches print the r.18 cash memo; every other branch is unchanged.
+  const memo = counterReceiptCashMemo(receipt, identity, locale);
+  const offlineReference = receiptOfflineReferenceLine(receipt, locale);
+  return {
+    businessName: receipt.branchName,
+    invoiceNumber:
+      receipt.receiptNumber === null
+        ? receiptTitle(receipt, locale)
+        : String(receipt.receiptNumber),
+    invoiceLabel: memo ? memo.title : strings.invoice,
+    issuedAt: `${memo ? `${memo.licence.join('\n')}\n${memo.buyer}\n` : ''}${strings.date}: ${formatReceiptIssuedAt(receipt.completedAt)}${receipt.counterLabel ? `\n${receipt.counterLabel}` : ''}${offlineReference ? `\n${offlineReference}` : ''}${receipt.cashierName ? `\n${strings.cashier}: ${receipt.cashierName}` : ''}`,
+    lines: receipt.lines.map((line) => {
+      const presentation = counterLinePresentation(line, locale, raw);
+      const promotion = receiptPromotionLabel(line, locale);
+      return [
+        presentation.identity,
+        ...(memo ? [cashMemoManufacturer(line, locale)] : []),
+        memo
+          ? `${strings.quantity} ${times} ${strings.unitPrice}: ${counterLinePricing(line, locale, times)}`
+          : counterLinePricing(line, locale, times),
+        ...presentation.allocations,
+        ...(promotion ? [promotion] : []),
+        `${strings.lineTotal}: ${formatMinorGrouped(line.lineTotalMinor, locale)}`,
+      ].join('\n');
+    }),
+    taxBreakdown: 'UNAVAILABLE' as const,
+    // Identity is historical receipt data; the model supplies no tax breakdown.
+    taxLines: [
+      ...(registeredName ? [registeredName] : []),
+      ...(identity?.address?.trim() ? [identity.address.trim()] : []),
+      ...(identity?.phone?.trim() ? [`${strings.phone}: ${identity.phone.trim()}`] : []),
+      ...(memo
+        ? []
+        : identity?.licenceNumber?.trim()
+          ? [`${strings.licence}: ${identity.licenceNumber.trim()}`]
+          : []),
+      ...(ntn ? [`NTN: ${ntn}`] : []),
+      ...(strn ? [`STRN: ${strn}`] : []),
+    ],
+    totals: [
+      locale === 'ur' && receipt.currency === 'PKR' ? 'پاکستانی روپے' : receipt.currency,
+      `${strings.gross}: ${formatMinorGrouped(receipt.totals.grossMinor, locale)}`,
+      `${strings.discount}: ${formatMinorGrouped(receipt.totals.discountMinor, locale)}`,
+      ...receiptTierLines(receipt, locale, raw ? ' - ' : ' · '),
+      `${strings.net}: ${formatMinorGrouped(receipt.totals.netMinor, locale)}`,
+      `${strings.tendered}: ${formatMinorGrouped(receipt.totals.tenderedMinor, locale)}`,
+      ...(cashReceived !== null
+        ? [`${receiptCashReceivedLabel(locale)}: ${formatMinorGrouped(cashReceived, locale)}`]
+        : []),
+      `${strings.change}: ${formatMinorGrouped(receipt.totals.changeMinor, locale)}`,
+    ],
+    payments: [
+      ...(receipt.tenders.length
+        ? receipt.tenders.map((tender) => receiptTenderLine(tender, locale))
+        : [labels[locale].payments]),
+      // The qualified person signs the printed memo by hand.
+      ...(memo ? [`\n${memo.signature}`] : []),
+    ],
+  };
 }
 
 /** Aggregate-only report: no patient, medicine, or tender identity is exported. */
 export type CounterZReport = {
   tenderTotals?: unknown;
+  /** One row per drawer: who ran it, what it should hold, what was counted. */
+  drawers?: {
+    cashier: string | null;
+    expectedMinor: number;
+    countedMinor: number | null;
+  }[];
   id: string;
   branchName: string;
   businessDate: string;
@@ -193,6 +281,7 @@ export function buildCounterZReportPreview(
   ];
   if (!report.id || !amounts.every(Number.isSafeInteger))
     throw new Error('Load a recorded day close before printing.');
+  const strings = COUNTER_RECEIPT_STRINGS[locale];
   const labels =
     locale === 'ur'
       ? [
@@ -221,11 +310,41 @@ export function buildCounterZReportPreview(
     labels[0],
     report.branchName,
     `${labels[1]}: ${report.businessDate}`,
-    `#${report.sequence} · ${report.id}`,
+    `#${report.sequence}`,
     report.currency,
-    ...amounts.map((amount, i) => `${labels[i + 2]}: ${formatMinor(amount)}`),
-    ...(report.tenderTotals == null ? [] : tenderTotalsSchema.parse(report.tenderTotals).map((row) =>
-      `${row.type}: ${formatMinor(row.amountMinor)} · ${locale === 'ur' ? 'واپسی' : 'Refunds'}: ${formatMinor(row.refundMinor)} · ${locale === 'ur' ? 'خالص' : 'Net'}: ${formatMinor(row.netMinor)}`)),
+    ...amounts.map((amount, i) => `${labels[i + 2]}: ${formatMinorGrouped(amount, locale)}`),
+    ...(report.tenderTotals == null
+      ? []
+      : tenderTotalsSchema.parse(report.tenderTotals).flatMap((row) => [
+          `${strings.tenderName[row.type] ?? tenderTypeLabel(row.type)}: ${formatMinorGrouped(row.amountMinor, locale)} · ${locale === 'ur' ? 'واپسی' : 'Refunds'}: ${formatMinorGrouped(row.refundMinor, locale)} · ${locale === 'ur' ? 'خالص' : 'Net'}: ${formatMinorGrouped(row.netMinor, locale)}`,
+          ...[
+            ...new Set(
+              row.details
+                ?.map(({ label }) => missingReceiptPaymentDetails(row.type, label, locale))
+                .filter(Boolean)
+            ),
+          ],
+          // DEV-713: who confirmed this type's manual card or wallet payments.
+          ...(row.confirmers ?? []).map(
+            (confirmer) =>
+              `  ${locale === 'ur' ? 'تصدیق کنندہ' : 'Confirmed by'} ${confirmer.name} · ${localizeReceiptNumber(String(confirmer.count), locale)} · ${formatMinorGrouped(confirmer.amountMinor, locale)}`
+          ),
+        ])),
+    ...(report.drawers?.length
+      ? [
+          locale === 'ur' ? 'دراز' : 'Drawers',
+          ...report.drawers.map((drawer) => {
+            const counted = drawer.countedMinor;
+            const difference = counted === null ? null : counted - drawer.expectedMinor;
+            return [
+              drawer.cashier ?? (locale === 'ur' ? 'نامعلوم' : 'Unknown cashier'),
+              `${labels[5]}: ${formatMinorGrouped(drawer.expectedMinor, locale)}`,
+              `${labels[6]}: ${counted === null ? '—' : formatMinorGrouped(counted, locale)}`,
+              `${labels[7]}: ${difference === null ? '—' : formatMinorGrouped(difference, locale)}`,
+            ].join(' · ');
+          }),
+        ]
+      : []),
     `${labels[8]}: ${report.reason ?? '—'}`,
     report.isFinal ? 'Final' : 'Provisional — migration reconciliation pending',
   ].join('\n');

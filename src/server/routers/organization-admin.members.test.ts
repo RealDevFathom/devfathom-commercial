@@ -2,8 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   userFindFirst: vi.fn(),
+  userFindUnique: vi.fn(),
   userCreate: vi.fn(),
   userUpdate: vi.fn(),
+  invitationUpdateMany: vi.fn(),
   userCount: vi.fn(),
   queryRaw: vi.fn(),
   branchFindMany: vi.fn(),
@@ -35,16 +37,19 @@ vi.mock('@/lib/abac', async () => {
   return { ...actual, can: vi.fn(async () => true) };
 });
 
+import { can } from '@/lib/abac';
 import type { TRPCContext } from '../trpc';
 import { organizationAdminRouter } from './organization-admin';
 
 type MemberDb = {
   user: {
     findFirst: typeof mocks.userFindFirst;
+    findUnique: typeof mocks.userFindUnique;
     create: typeof mocks.userCreate;
     update: typeof mocks.userUpdate;
     count: typeof mocks.userCount;
   };
+  invitation: { updateMany: typeof mocks.invitationUpdateMany };
   organizationDepartment: { findFirst: typeof mocks.departmentFindFirst };
   organizationRole: { findFirst: typeof mocks.roleFindFirst };
   pharmacyBranch: { findMany: typeof mocks.branchFindMany };
@@ -56,10 +61,12 @@ type MemberDb = {
 const db: MemberDb = {
   user: {
     findFirst: mocks.userFindFirst,
+    findUnique: mocks.userFindUnique,
     create: mocks.userCreate,
     update: mocks.userUpdate,
     count: mocks.userCount,
   },
+  invitation: { updateMany: mocks.invitationUpdateMany },
   organizationDepartment: { findFirst: mocks.departmentFindFirst },
   organizationRole: { findFirst: mocks.roleFindFirst },
   pharmacyBranch: { findMany: mocks.branchFindMany },
@@ -269,6 +276,32 @@ describe('organization member last-admin guard', () => {
     mocks.userUpdate.mockResolvedValue({ id: 'admin_b', email: 'admin@example.test' });
   });
 
+  it.each(['ACTIVE', 'ON_LEAVE', 'INACTIVE'] as const)(
+    'expires pending links when the locked member leaves INVITED for %s',
+    async (status) => {
+      // A concurrent edit changed the status between the initial read and the lock.
+      mocks.userFindFirst
+        .mockResolvedValueOnce({ ...updateInput, status: 'ACTIVE' })
+        .mockResolvedValueOnce({ ...updateInput, status: 'INVITED' });
+
+      await caller().updateMember({ ...updateInput, status });
+
+      expect(mocks.invitationUpdateMany).toHaveBeenCalledExactlyOnceWith({
+        where: { organizationId: 'org_a', userId: updateInput.id, acceptedAt: null },
+        data: { expiresAt: expect.any(Date) },
+      });
+      expect(mocks.invitationUpdateMany.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.userUpdate.mock.invocationCallOrder[0]!
+      );
+    }
+  );
+
+  it('keeps the pending link when only the invited member profile changes', async () => {
+    mocks.userFindFirst.mockResolvedValue({ ...updateInput, status: 'INVITED' });
+    await caller().updateMember({ ...updateInput, status: 'INVITED', title: 'Manager' });
+    expect(mocks.invitationUpdateMany).not.toHaveBeenCalled();
+  });
+
   it('refuses to demote the last active admin under the organization row lock', async () => {
     await expect(caller().updateMember(updateInput)).rejects.toMatchObject({
       code: 'BAD_REQUEST',
@@ -378,5 +411,119 @@ describe('organization member last-admin guard', () => {
 
     expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected']);
     expect(activeAdmins).toBe(1);
+  });
+});
+
+/** DEV-828: an access change must not hand the operator the member's authentication secrets. */
+describe('organization member update response (DEV-828)', () => {
+  const SECRET_FIELDS = [
+    'password',
+    'twoFactorSecret',
+    'twoFactorEnabledAt',
+    'recoveryCodes',
+    'tokenVersion',
+    'mustChangePassword',
+  ];
+  const ownerRow = {
+    id: 'owner_b',
+    name: 'Workspace Owner',
+    email: 'owner@example.test',
+    role: 'EMPLOYEE',
+    status: 'ACTIVE',
+    title: 'Cashier',
+    department: 'COUNTER',
+    organizationRoleId: null,
+    password: '$2a$12$abcdefghijklmnopqrstuuJ0Ow0bS1TzE3s1Ga3H9F6K1Y0a1b2c3',
+    twoFactorSecret: 'JBSWY3DPEHPK3PXP',
+    twoFactorEnabledAt: new Date('2026-11-01T00:00:00Z'),
+    recoveryCodes: [{ id: 'rc_1', codeHash: 'recovery-code-hash-0001' }],
+    tokenVersion: 7,
+    mustChangePassword: false,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(can).mockResolvedValue(true);
+    mocks.departmentFindFirst.mockResolvedValue({ id: 'dept_counter' });
+    mocks.userFindFirst.mockResolvedValue({
+      id: 'owner_b',
+      email: 'owner@example.test',
+      role: 'EMPLOYEE',
+      status: 'ACTIVE',
+    });
+    // The mock ignores `select`, so this is what leaks if the router passes the row through.
+    mocks.userUpdate.mockResolvedValue(ownerRow);
+  });
+
+  it('returns only id and email for an MFA-enabled member', async () => {
+    const result = await caller().updateMember({ ...updateInput, id: 'owner_b' });
+
+    expect(result).toEqual({ id: 'owner_b', email: 'owner@example.test' });
+    const serialized = JSON.stringify(result);
+    for (const field of SECRET_FIELDS) expect(serialized).not.toContain(`"${field}"`);
+    expect(serialized).not.toContain(ownerRow.twoFactorSecret);
+    expect(serialized).not.toContain(ownerRow.password);
+    expect(serialized).not.toContain(ownerRow.recoveryCodes[0]!.codeHash);
+  });
+
+  it('selects only the response fields from the database', async () => {
+    await caller().updateMember({ ...updateInput, id: 'owner_b' });
+
+    expect(mocks.userUpdate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        where: { id: 'owner_b', organizationId: 'org_a' },
+        select: { id: true, email: true },
+      })
+    );
+  });
+
+  it('refuses a caller without admin access and changes nothing', async () => {
+    vi.mocked(can).mockResolvedValue(false);
+
+    await expect(caller().updateMember({ ...updateInput, id: 'owner_b' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(mocks.userUpdate).not.toHaveBeenCalled();
+    expect(mocks.annotateAudit).not.toHaveBeenCalled();
+  });
+});
+
+describe('organizationAdmin.resetMemberPassword hierarchy guard', () => {
+  const reset = { id: 'member', password: 'Temporary-123456' };
+  const live = { status: 'ACTIVE', organizationRole: null, permissionOverrides: [] };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(can).mockResolvedValue(true);
+    mocks.userFindFirst.mockResolvedValue({ id: 'member', email: 'm@clifton.test' });
+  });
+
+  it.each([
+    ['another admin', { ...live, role: 'ADMIN' }],
+    [
+      'the owner',
+      {
+        ...live,
+        role: 'ADMIN',
+        organizationRole: { key: 'owner', isSystem: true, permissions: [] },
+      },
+    ],
+  ])('refuses to reset %s', async (_label, target) => {
+    mocks.userFindUnique.mockImplementation(async ({ where }: { where: { id: string } }) =>
+      where.id === 'admin_a' ? { ...live, role: 'ADMIN' } : target
+    );
+    await expect(caller().resetMemberPassword(reset)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(mocks.userUpdate).not.toHaveBeenCalled();
+  });
+
+  it('lets an admin reset an employee', async () => {
+    mocks.userFindUnique.mockImplementation(async ({ where }: { where: { id: string } }) => ({
+      ...live,
+      role: where.id === 'admin_a' ? 'ADMIN' : 'EMPLOYEE',
+    }));
+    await expect(caller().resetMemberPassword(reset)).resolves.toEqual({ success: true });
+    expect(mocks.userUpdate).toHaveBeenCalledOnce();
   });
 });

@@ -2,10 +2,10 @@
  * FIN-01 / §8A invariant 15 — the shared double-entry journal primitive.
  *
  * This is the ONE write path into `finance_journal_entries` /
- * `finance_journal_lines`, and it is deliberately vertical-agnostic: it knows
- * about debits, credits, source references and reversals, and nothing about
- * pharmacies, restaurants or agencies. A vertical composes it through an
- * adapter (see `src/lib/pharmacy/finance-postings.ts`) rather than growing its
+ * `finance_journal_lines`. It enforces balanced postings and the pharmacy
+ * accounting-period policy (the only period model currently supported).
+ * A vertical composes it through an adapter (see
+ * `src/lib/pharmacy/finance-postings.ts`) rather than growing its
  * own ledger, so "balanced" means the same thing everywhere.
  *
  * WHAT THIS MODULE DOES NOT DECIDE. Balance, append-only, at-most-one-reversal
@@ -20,17 +20,20 @@
  * accounts for, so an event and its posting are never half-recorded.
  */
 import type { Currency, FinanceAccountCode, FinanceSourceKind } from '@/generated/prisma/client';
+import { lockPharmacyLedgerScope } from '@/lib/pharmacy/ledger-lock';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 export type JournalSide = 'DEBIT' | 'CREDIT';
 
 export type FinancePostingErrorReason =
+  | 'PERIOD_CLOSED'
   | 'EMPTY_ENTRY'
   | 'UNBALANCED'
   | 'INVALID_AMOUNT'
   | 'MISSING_SOURCE'
   | 'NOT_FOUND'
-  | 'MISSING_REASON';
+  | 'MISSING_REASON'
+  | 'IDEMPOTENCY_CONFLICT';
 
 export class FinancePostingError extends Error {
   constructor(readonly reason: FinancePostingErrorReason) {
@@ -45,6 +48,9 @@ export class FinancePostingError extends Error {
  * every report re-deciding what the sign of a credit account means.
  */
 export const ACCOUNT_NORMAL_SIDE: Readonly<Record<FinanceAccountCode, JournalSide>> = {
+  OFFLINE_CASH_SUSPENSE: 'CREDIT',
+  CARD_REFUNDS_PAYABLE: 'CREDIT',
+  CUSTOMER_PREPAID: 'CREDIT',
   INVENTORY: 'DEBIT',
   INVENTORY_IN_TRANSIT: 'DEBIT',
   GOODS_RECEIVED_ACCRUAL: 'CREDIT',
@@ -63,7 +69,28 @@ export const ACCOUNT_NORMAL_SIDE: Readonly<Record<FinanceAccountCode, JournalSid
   ACCOUNTS_PAYABLE: 'CREDIT',
   CASH_OVER_SHORT: 'DEBIT',
   OPENING_BALANCE_EQUITY: 'CREDIT',
+  /** Liability. Only a posted pharmacy journal voucher writes it. */
+  MANUAL_NONTRADE_ACCRUAL: 'CREDIT',
 };
+
+/**
+ * Read an entry's legs in the order they were posted. A leg's id is a cuid,
+ * generated in posting order within the writing transaction, and unique, so
+ * `id` is a total, stable order. Without it PostgreSQL returns legs in whatever
+ * order the chosen plan yields: through the (organizationId, accountCode,
+ * branchId) index that is account-code order, so the same entry could read back
+ * with its legs in a different order from one call to the next.
+ */
+export const JOURNAL_LINES_IN_POSTING_ORDER = {
+  lines: { orderBy: { id: 'asc' } },
+} as const;
+
+/** Sources whose idempotent replay must also match the original source row. */
+export const REPLAY_IDENTITY_CHECKED_SOURCES: ReadonlySet<FinanceSourceKind> = new Set([
+  'PHARMACY_JOURNAL_VOUCHER',
+  'PHARMACY_AP_INVOICE',
+  'PHARMACY_AP_CREDIT_SET_OFF',
+]);
 
 export type JournalScope = {
   organizationId: string;
@@ -134,6 +161,42 @@ export function signedMinor(line: {
 }
 
 /**
+ * Pharmacy periods are per branch and half open [startsAt, endsAt). Transfers
+ * affect more than the header branch. Lock every affected ledger in stable
+ * order before reading any period. The lock is SHARED: postings never wait for
+ * each other (so it cannot deadlock with customer, drawer or stock locks), but
+ * they do wait for an exclusive close/reopen. The database triggers backstop
+ * writers that bypass this primitive.
+ */
+export async function assertPostingPeriodsOpen(
+  db: ScopedDb,
+  organizationId: string,
+  at: Date,
+  branchId: string | null | undefined,
+  lines: readonly { branchId?: string | null }[] = []
+) {
+  const branches = [...new Set([branchId, ...lines.map((line) => line.branchId)])]
+    .filter((id): id is string => id != null)
+    .sort();
+  for (const id of branches) {
+    await lockPharmacyLedgerScope(db, { organizationId, branchId: id }, 'shared');
+  }
+  for (const id of branches) {
+    const closed = await db.pharmacyAccountingPeriod.findFirst({
+      where: {
+        organizationId,
+        branchId: id,
+        status: 'CLOSED',
+        startsAt: { lte: at },
+        endsAt: { gt: at },
+      },
+      select: { id: true },
+    });
+    if (closed) throw new FinancePostingError('PERIOD_CLOSED');
+  }
+}
+
+/**
  * Post one balanced entry. Must run inside the caller's transaction.
  *
  * Returns the existing entry unchanged when `idempotencyKey` has already been
@@ -150,9 +213,28 @@ export async function postJournalEntry(
 
   const existing = await db.financeJournalEntry.findFirst({
     where: { organizationId: scope.organizationId, idempotencyKey: input.idempotencyKey },
-    include: { lines: true },
+    include: JOURNAL_LINES_IN_POSTING_ORDER,
   });
-  if (existing) return existing;
+  if (existing) {
+    // Sources that opted in prove a replayed key belongs to the same document,
+    // so a key collision can never hand one voucher another document's entry.
+    // Legacy adapters keep their existing replay behaviour unchanged.
+    if (
+      REPLAY_IDENTITY_CHECKED_SOURCES.has(input.sourceKind) &&
+      (existing.sourceKind !== input.sourceKind || existing.sourceId !== input.sourceId)
+    ) {
+      throw new FinancePostingError('IDEMPOTENCY_CONFLICT');
+    }
+    return existing;
+  }
+
+  await assertPostingPeriodsOpen(
+    db,
+    scope.organizationId,
+    input.occurredAt,
+    input.branchId,
+    input.lines
+  );
 
   const entry = await db.financeJournalEntry.create({
     data: {
@@ -191,7 +273,7 @@ export async function postJournalEntry(
 
   return db.financeJournalEntry.findFirstOrThrow({
     where: { organizationId: scope.organizationId, id: entry.id },
-    include: { lines: true },
+    include: JOURNAL_LINES_IN_POSTING_ORDER,
   });
 }
 
@@ -222,15 +304,23 @@ export async function reverseJournalEntry(
 
   const original = await db.financeJournalEntry.findFirst({
     where: { organizationId: scope.organizationId, id: input.entryId },
-    include: { lines: { orderBy: { id: 'asc' } } },
+    include: JOURNAL_LINES_IN_POSTING_ORDER,
   });
   if (!original) throw new FinancePostingError('NOT_FOUND');
 
   const existing = await db.financeJournalEntry.findFirst({
     where: { organizationId: scope.organizationId, reversesEntryId: original.id },
-    include: { lines: true },
+    include: JOURNAL_LINES_IN_POSTING_ORDER,
   });
   if (existing) return existing;
+
+  await assertPostingPeriodsOpen(
+    db,
+    scope.organizationId,
+    input.at,
+    original.branchId,
+    original.lines
+  );
 
   const reversal = await db.financeJournalEntry.create({
     data: {
@@ -268,7 +358,7 @@ export async function reverseJournalEntry(
 
   return db.financeJournalEntry.findFirstOrThrow({
     where: { organizationId: scope.organizationId, id: reversal.id },
-    include: { lines: true },
+    include: JOURNAL_LINES_IN_POSTING_ORDER,
   });
 }
 
@@ -285,7 +375,7 @@ export function entriesForSource(
 ) {
   return db.financeJournalEntry.findMany({
     where: { organizationId, sourceKind, sourceId },
-    include: { lines: { orderBy: { id: 'asc' } } },
+    include: JOURNAL_LINES_IN_POSTING_ORDER,
     orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }],
   });
 }

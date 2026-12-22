@@ -1,5 +1,7 @@
 'use client';
 
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import type { inferRouterInputs, inferRouterOutputs } from '@trpc/server';
@@ -333,7 +335,7 @@ export function SopAdminView({
           <span
             ref={headingRef}
             tabIndex={-1}
-            className="rounded-[3px] outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            className="rounded-control outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           >
             SOP administration
           </span>
@@ -524,7 +526,7 @@ export function SopAdminView({
                       ? 'text-text-muted'
                       : capacity.kind === 'exhausted'
                         ? 'text-warning'
-                        : 'text-text-faint'
+                        : 'text-text-muted'
                 }`}
               >
                 {capacity.kind === 'unconfigured'
@@ -718,7 +720,7 @@ export function SopAdminView({
                         VERSION {version.versionNumber}
                       </span>
                       <StatusPill status={version.status} tone={statusTone(version.status)} />
-                      <span className="text-xs text-text-faint">
+                      <span className="text-xs text-text-muted">
                         {version.steps.length} step{version.steps.length === 1 ? '' : 's'}
                       </span>
                     </div>
@@ -730,7 +732,7 @@ export function SopAdminView({
                             key={step.id}
                             className="grid gap-3 p-4 sm:grid-cols-[2rem_minmax(0,1fr)_auto] sm:items-start"
                           >
-                            <span className="font-mono text-xs text-text-faint">
+                            <span className="font-mono text-xs text-text-muted">
                               {String(step.stepOrder).padStart(2, '0')}
                             </span>
                             <div className="min-w-0">
@@ -757,7 +759,7 @@ export function SopAdminView({
                               {!step.requiresPhoto &&
                               !step.requiresSignature &&
                               !step.requiresNote ? (
-                                <span className="text-xs text-text-faint">
+                                <span className="text-xs text-text-muted">
                                   No evidence required
                                 </span>
                               ) : null}
@@ -992,7 +994,7 @@ export function SopAdminView({
                     </label>
                     <label className="space-y-1.5 sm:col-span-2 xl:col-span-1 2xl:col-span-2">
                       <span className={labelClass}>Assign to</span>
-                      <select
+                      <StudioSelect
                         name="assigneeMode"
                         className={selectClass}
                         value={assigneeMode}
@@ -1001,11 +1003,11 @@ export function SopAdminView({
                       >
                         <option value="role">A job role (claimable pool)</option>
                         <option value="person">A named person (assigned directly)</option>
-                      </select>
+                      </StudioSelect>
                     </label>
                     <p
                       id="assignee-mode-help"
-                      className="text-xs leading-relaxed text-text-faint sm:col-span-2 xl:col-span-1 2xl:col-span-2"
+                      className="text-xs leading-relaxed text-text-muted sm:col-span-2 xl:col-span-1 2xl:col-span-2"
                     >
                       {assigneeMode === 'role'
                         ? 'Every occurrence becomes an unclaimed item in that role’s branch pool. Any holder of the role at the branch can claim it; the first claim wins.'
@@ -1015,13 +1017,13 @@ export function SopAdminView({
                       <label className="space-y-1.5 sm:col-span-2 xl:col-span-1 2xl:col-span-2">
                         <span className={labelClass}>Job role</span>
                         {jobRoles.length ? (
-                          <select name="assigneeJobRoleId" required className={selectClass}>
+                          <StudioSelect name="assigneeJobRoleId" required className={selectClass}>
                             {jobRoles.map((role) => (
                               <option key={role.id} value={role.id}>
                                 {role.name}
                               </option>
                             ))}
-                          </select>
+                          </StudioSelect>
                         ) : (
                           <p className="rounded-md border border-dashed border-border-subtle px-3 py-2 text-xs text-text-muted">
                             No active job roles yet. Create them in staff administration before
@@ -1043,7 +1045,7 @@ export function SopAdminView({
                     )}
                     <label className="space-y-1.5">
                       <span className={labelClass}>Frequency</span>
-                      <select
+                      <StudioSelect
                         name="frequency"
                         className={selectClass}
                         value={frequency}
@@ -1054,7 +1056,7 @@ export function SopAdminView({
                         <option value="WEEKLY">Weekly</option>
                         <option value="MONTHLY">Monthly</option>
                         <option value="INTERVAL">Every N minutes</option>
-                      </select>
+                      </StudioSelect>
                     </label>
                     <label className="space-y-1.5">
                       <span className={labelClass}>Every</span>
@@ -1076,7 +1078,7 @@ export function SopAdminView({
                     {frequency === 'INTERVAL' ? (
                       <label className="space-y-1.5">
                         <span className={labelClass}>Interval unit</span>
-                        <select
+                        <StudioSelect
                           name="intervalUnit"
                           className={selectClass}
                           value={intervalUnit}
@@ -1086,7 +1088,7 @@ export function SopAdminView({
                         >
                           <option value="minutes">Minutes</option>
                           <option value="hours">Hours</option>
-                        </select>
+                        </StudioSelect>
                       </label>
                     ) : null}
                     {frequency === 'WEEKLY' || frequency === 'INTERVAL' ? (
@@ -1236,14 +1238,14 @@ export function SopAdminView({
                             <span className="block font-medium text-text-strong">
                               {assignment.branch.name}
                             </span>
-                            <span className="block font-mono text-[0.6875rem] text-text-faint">
+                            <span className="block font-mono text-[0.6875rem] text-text-muted">
                               {assignment.branch.timezone}
                             </span>
                           </TableCell>
                           <TableCell>{assignment.template.name}</TableCell>
                           <TableCell className="whitespace-normal">
                             <span className="block">{recurrenceLabel(assignment)}</span>
-                            <span className="block text-xs text-text-faint">
+                            <span className="block text-xs text-text-muted">
                               {dateOnly(assignment.startDate)} – {dateOnly(assignment.endDate)}
                             </span>
                           </TableCell>
@@ -1253,7 +1255,7 @@ export function SopAdminView({
                                 ? `${minutesLabel(assignment.dueTimeMinutes)}–${minutesLabel(assignment.intervalEndTimeMinutes!)}`
                                 : `Due ${minutesLabel(assignment.dueTimeMinutes)}`}
                             </span>
-                            <span className="block text-xs text-text-faint">
+                            <span className="block text-xs text-text-muted">
                               {assignment.windowMinutes}m window · {assignment.graceMinutes}m grace
                             </span>
                           </TableCell>

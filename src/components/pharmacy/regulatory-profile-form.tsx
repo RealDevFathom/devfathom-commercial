@@ -1,5 +1,7 @@
 'use client';
 
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
 /**
  * PLAT-02 — the branch regulatory profile form and its effective-dated history.
  *
@@ -12,6 +14,10 @@
  *   `data.validation[field]`, and every one of those field names is a name in
  *   this form, so the message appears under the input, the input is marked
  *   `aria-invalid`, and the first bad field is focused (UX rule 11).
+ * - **The province is the branch's.** A profile only puts its own branch in
+ *   force, so the province is locked to the branch's province; when that
+ *   province has no published rules the form says so instead of offering
+ *   another province's rules (#977).
  * - **Nothing is a dead end.** A province whose rules are still provisional
  *   still lets the profile be recorded, and says plainly that the branch cannot
  *   operate until those rules are confirmed — rather than offering an empty
@@ -21,10 +27,14 @@
  * version and closes the previous one, which is why the history is listed
  * beside the form rather than hidden behind it.
  */
+import { useWorkspaceTimeZone } from '@/components/entitlements-provider';
+import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
 import { useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import type { inferRouterOutputs } from '@trpc/server';
 
+import { PendingLegalReviewNotice } from './pending-legal-review-notice';
+import { PharmacistCoverageHoursPanel } from './pharmacist-coverage-hours';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SectionCard } from '@/components/ui/section-card';
@@ -32,7 +42,13 @@ import { StatusPill } from '@/components/ui/status-pill';
 import { Textarea } from '@/components/ui/textarea';
 import {
   FISCAL_STATUSES,
+  PAKISTAN_PROVINCES,
   PROVISIONAL_LICENCE_CATEGORY,
+  provinceName,
+  profileRegisteredName,
+  regulatoryVersionStatusLabel,
+  rulesNotPublishedMessage,
+  sameProvince,
 } from '@/lib/pharmacy/regulatory-profile-form';
 import { trpc } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
@@ -42,14 +58,12 @@ type Regulatory = inferRouterOutputs<AppRouter>['pharmacyOnboarding']['regulator
 type Jurisdiction = Regulatory['jurisdictions'][number];
 type Version = Regulatory['versions'][number];
 
-const labelClass =
-  'block font-mono text-[0.6875rem] font-semibold uppercase tracking-wide text-text-muted';
+const labelClass = 'block font-mono text-xs font-semibold uppercase tracking-wide text-text-muted';
 const controlClass =
   'mt-1 min-h-11 w-full rounded-md border border-input bg-surface-raised px-2.5 text-sm text-text-body focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none';
 
-const dayFormat = new Intl.DateTimeFormat('en', { dateStyle: 'medium' });
+const dayFormat = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeZone: 'UTC' });
 const day = (value: Date | string) => dayFormat.format(new Date(value));
-const isoDay = (value: Date | string) => new Date(value).toISOString().slice(0, 10);
 
 /** A labelled field that shows its own error, or its own hint when there is none. */
 function Field({
@@ -82,17 +96,175 @@ function Field({
   );
 }
 
+/**
+ * QA-3 — the owner or admin sets the province a branch operates in. The
+ * branch's province decides which published rules its profile is recorded on,
+ * so a branch provisioned on the wrong province is corrected here rather than
+ * left unable to record its profile. The server audits every change.
+ */
+function BranchProvinceControl({
+  branch,
+  hasProfileInForce,
+  onSaved,
+}: {
+  branch: Regulatory['branches'][number];
+  hasProfileInForce: boolean;
+  onSaved: (message: string) => void;
+}) {
+  const stored =
+    Object.keys(PAKISTAN_PROVINCES).find((code) => sameProvince(code, branch.provinceCode)) ?? '';
+  const [choice, setChoice] = useState(stored);
+  const [error, setError] = useState<string | null>(null);
+  const setProvince = trpc.pharmacyOnboarding.setBranchProvince.useMutation({
+    onSuccess: (result) => {
+      setError(null);
+      onSaved(
+        result.changed
+          ? `${branch.name} now operates in ${provinceName(result.provinceCode)}.`
+          : `${branch.name} already operates in ${provinceName(result.provinceCode)}.`
+      );
+    },
+    onError: (failure) => {
+      const validation = (failure.data?.validation ?? null) as Record<
+        string,
+        string[] | undefined
+      > | null;
+      setError(validation?.provinceCode?.[0] ?? validation?.branchId?.[0] ?? failure.message);
+    },
+  });
+  const changing = choice !== '' && !sameProvince(choice, branch.provinceCode);
+
+  return (
+    <form
+      className="mt-4 space-y-3"
+      noValidate
+      onSubmit={(event) => {
+        event.preventDefault();
+        setProvince.mutate({ branchId: branch.id, provinceCode: choice });
+      }}
+    >
+      <Field
+        error={error ?? undefined}
+        hint={
+          changing && hasProfileInForce
+            ? `The version in force names ${provinceName(branch.provinceCode)}. After the change, record a version for ${provinceName(choice)} below; until then dispensing at this branch is refused.`
+            : 'Decides which province’s published rules this branch’s profile is recorded on.'
+        }
+        htmlFor="branch-province"
+        label="Province this branch operates in"
+      >
+        <StudioSelect
+          aria-describedby={error ? 'branch-province-error' : undefined}
+          aria-invalid={error ? true : undefined}
+          className={controlClass}
+          id="branch-province"
+          name="branchProvince"
+          onChange={(event) => {
+            setChoice(event.target.value);
+            setError(null);
+          }}
+          value={choice}
+        >
+          {stored ? null : (
+            <option disabled value="">
+              {provinceName(branch.provinceCode)} (not a recognised province — choose one)
+            </option>
+          )}
+          {Object.entries(PAKISTAN_PROVINCES).map(([code, name]) => (
+            <option key={code} value={code}>
+              {name}
+            </option>
+          ))}
+        </StudioSelect>
+      </Field>
+      <Button
+        disabled={!changing || setProvince.isPending}
+        size="touch"
+        type="submit"
+        variant="outline"
+      >
+        {setProvince.isPending ? 'Saving…' : 'Save province'}
+      </Button>
+    </form>
+  );
+}
+
+/**
+ * One plain sentence at the top: can this branch sell today, why, and what the
+ * owner does next. It reads the same facts the pills and notes below show, and
+ * says "cannot" whenever any of them blocks — it never loosens the gate.
+ */
+function SellingStatusLine({
+  branchName,
+  current,
+  inForce,
+  pendingProvince,
+  rulesMissing,
+}: {
+  branchName: string;
+  current: Version | undefined;
+  inForce: Version | undefined;
+  pendingProvince: string | null;
+  rulesMissing: boolean;
+}) {
+  // This screen only knows the licence record and the province rules. Whether the
+  // counter will sell today also depends on DevFathom's approval of the pharmacy,
+  // a pharmacist on duty and the schedule, so it never promises a sale.
+  let licenceInForce = false;
+  let because: string;
+  let next: string;
+  if (pendingProvince) {
+    because = `DevFathom has not yet confirmed the ${pendingProvince} rules`;
+    next =
+      'Nothing for you to do until DevFathom confirms them. Ask DevFathom support for the date.';
+  } else if (rulesMissing) {
+    because = 'DevFathom has not published the rules for this province yet';
+    next = 'Ask your DevFathom account manager when they will be ready.';
+  } else if (inForce) {
+    licenceInForce = true;
+    because = `version ${inForce.version}`;
+    next =
+      'Selling also needs DevFathom approval of the pharmacy and a pharmacist on duty. Record a new version here before the licence or the pharmacist registration runs out.';
+  } else if (current) {
+    because = current.licenceExpired
+      ? 'its licence has expired'
+      : current.qualifiedPersonCoverageExpired
+        ? 'its pharmacist registration has expired'
+        : `version ${current.version} of its licence record is not in force`;
+    next = 'The owner records a new version below with a valid licence and registration.';
+  } else {
+    because = 'no licence record has been saved for it';
+    next = 'The owner records the first version below.';
+  }
+  return (
+    <p
+      className={cn(
+        'mb-4 rounded-md border px-3 py-2 text-sm text-text-body',
+        licenceInForce ? 'border-success/30 bg-success/5' : 'border-warning/30 bg-warning/10'
+      )}
+      aria-live="polite"
+      data-testid="selling-status-line"
+    >
+      <strong className="font-semibold text-text-strong">
+        {licenceInForce
+          ? `${branchName} has a licence record in force (${because})`
+          : `${branchName} cannot sell today`}
+      </strong>
+      {licenceInForce ? '' : `, because ${because}`}. {next}
+    </p>
+  );
+}
+
 export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory }) {
+  const timeZone = useWorkspaceTimeZone();
   const [data, setData] = useState<Regulatory>(initial);
   const [branchId, setBranchId] = useState<string>(initial.selectedBranchId ?? '');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saved, setSaved] = useState<string | null>(null);
+  const [provinceNotice, setProvinceNotice] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [evidenceRef, setEvidenceRef] = useState('');
-  const [provinceCode, setProvinceCode] = useState<string>(
-    initial.jurisdictions[0]?.provinceCode ?? ''
-  );
   const formRef = useRef<HTMLFormElement>(null);
 
   const utils = trpc.useUtils();
@@ -132,7 +304,14 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
       // not have to hunt for it on a long form.
       const first = Object.keys(next)[0];
       if (first && first !== 'form') {
-        formRef.current?.querySelector<HTMLElement>(`[name="${first}"]`)?.focus();
+        // The evidence value lives in a hidden input; the visible control the
+        // operator can act on is the file picker, so focus and show that one.
+        const target =
+          first === 'licenceEvidenceFileRef'
+            ? formRef.current?.querySelector<HTMLElement>('#licenceEvidence')
+            : formRef.current?.querySelector<HTMLElement>(`[name="${first}"]`);
+        target?.focus();
+        if (first === 'licenceEvidenceFileRef') target?.scrollIntoView?.({ block: 'center' });
       }
     },
   });
@@ -141,19 +320,43 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
     setBranchId(nextBranchId);
     setErrors({});
     setSaved(null);
+    setProvinceNotice(null);
     refresh(nextBranchId);
   };
 
-  const jurisdiction: Jurisdiction | undefined = data.jurisdictions.find(
-    (candidate) => candidate.provinceCode === provinceCode
-  );
+  const branch = data.branches.find((candidate) => candidate.id === branchId);
+  const jurisdiction: Jurisdiction | undefined = branch
+    ? data.jurisdictions.find((candidate) =>
+        sameProvince(candidate.provinceCode, branch.provinceCode)
+      )
+    : undefined;
+  const provinceCode = jurisdiction?.provinceCode ?? branch?.provinceCode ?? '';
+  const rulesMissing = Boolean(branch) && !jurisdiction;
   const categories = jurisdiction?.licenceCategories ?? [];
   const schedules = jurisdiction?.permittedSchedules ?? [];
   const current = data.versions.find((version) => version.effective);
   const inForce = data.versions.find((version) => version.inForce);
+  const newerConfirmedRules =
+    data.selectedBranchId === branchId ? current?.newerConfirmedRuleSet : undefined;
+  const pendingProvince =
+    data.selectedBranchId === branchId && current
+      ? current.pendingLegalReview
+        ? current.provinceName
+        : null
+      : jurisdiction?.provisional
+        ? jurisdiction.provinceName
+        : null;
 
   async function uploadEvidence(file: File) {
     setUploadError(null);
+    // A new file makes the older "upload a scan" message stale, so clear it now
+    // rather than only after a success.
+    setErrors((previous) => {
+      if (!previous.licenceEvidenceFileRef) return previous;
+      const next = { ...previous };
+      delete next.licenceEvidenceFileRef;
+      return next;
+    });
     setUploading(true);
     try {
       const body = new FormData();
@@ -187,8 +390,10 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
       branchId,
       effectiveFrom: text('effectiveFrom'),
       provinceCode: text('provinceCode'),
+      registeredName: text('registeredName'),
       premisesAddressLine: text('premisesAddressLine'),
       premisesCity: text('premisesCity'),
+      premisesPhone: text('premisesPhone'),
       premisesStorageDescription: text('premisesStorageDescription'),
       licenceCategory: text('licenceCategory'),
       licenceNumber: text('licenceNumber'),
@@ -230,7 +435,7 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
   return (
     <div className="min-w-0 space-y-6">
       <SectionCard
-        eyebrow="PLAT-02"
+        eyebrow="Regulatory"
         title="Branch"
         titleLevel={2}
         actions={
@@ -243,12 +448,21 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
           )
         }
       >
+        {branch ? (
+          <SellingStatusLine
+            branchName={branch.name}
+            current={data.selectedBranchId === branchId ? current : undefined}
+            inForce={data.selectedBranchId === branchId ? inForce : undefined}
+            pendingProvince={pendingProvince}
+            rulesMissing={rulesMissing}
+          />
+        ) : null}
         <Field
           htmlFor="branch-select"
           hint="Only branches in this workspace appear here."
           label="Which branch is this profile for?"
         >
-          <select
+          <StudioSelect
             className={controlClass}
             id="branch-select"
             onChange={(event) => selectBranch(event.target.value)}
@@ -259,8 +473,55 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
                 {branch.name} — {branch.city}
               </option>
             ))}
-          </select>
+          </StudioSelect>
         </Field>
+        {branch ? (
+          <BranchProvinceControl
+            branch={branch}
+            hasProfileInForce={Boolean(inForce)}
+            // Remount on a branch switch or a saved change so the picker shows
+            // the branch's stored province, never the previous selection.
+            key={`${branch.id}:${branch.provinceCode}`}
+            onSaved={(message) => {
+              setProvinceNotice(message);
+              refresh();
+            }}
+          />
+        ) : null}
+        {provinceNotice ? (
+          <p
+            className="mt-3 rounded-md border border-success/30 bg-success/5 px-3 py-2 text-sm text-success"
+            role="status"
+          >
+            {provinceNotice}
+          </p>
+        ) : null}
+        {newerConfirmedRules ? (
+          <p
+            role="status"
+            className="mt-4 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-text-body"
+          >
+            A newer confirmed rule set is available: {current?.provinceName}, version{' '}
+            {newerConfirmedRules.version}, effective {day(newerConfirmedRules.effectiveFrom)}. Your
+            recorded profile still uses its original rule version. The owner must record a new
+            profile version below to adopt these rules and meet the requirements to come into force.
+          </p>
+        ) : null}
+        {pendingProvince ? (
+          <div className="mt-4">
+            <PendingLegalReviewNotice provinceName={pendingProvince} />
+          </div>
+        ) : null}
+        {inForce?.premisesCompletionDue ? (
+          <p
+            className="mt-4 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-text-body"
+            role="status"
+          >
+            Finish this profile: the version in force is a platform placeholder that does not record
+            your premises address and city. It still counts toward activation for now — record a
+            version with your real licence and premises below to complete it.
+          </p>
+        ) : null}
         {inForce ? (
           <p className="mt-4 text-sm text-text-muted">
             Version {inForce.version} is in force from {day(inForce.effectiveFrom)}: licence{' '}
@@ -293,9 +554,8 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
         titleLevel={2}
       >
         <p className="mb-4 text-sm text-text-muted">
-          A regulatory profile is never edited. Saving records a new version from the date you
-          choose and closes the one before it, so the record of what was true on any past day
-          survives.
+          You do not change an old version. Saving adds a new version from the date you choose and
+          closes the one before it, so the record of what was true on any past day is kept.
         </p>
         {errors.form ? (
           <p
@@ -313,6 +573,15 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
             {saved}
           </p>
         ) : null}
+        {rulesMissing ? (
+          <p
+            className="mb-4 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-text-body"
+            role="status"
+          >
+            {rulesNotPublishedMessage(provinceCode)} Your DevFathom account manager can tell you
+            when they are.
+          </p>
+        ) : null}
         <form className="space-y-6" noValidate onSubmit={submit} ref={formRef}>
           <fieldset className="grid gap-4 sm:grid-cols-2">
             <legend className="mb-2 font-display text-base font-semibold text-text-strong">
@@ -328,42 +597,56 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
                 aria-describedby={errors.effectiveFrom ? 'effectiveFrom-error' : undefined}
                 aria-invalid={errors.effectiveFrom ? true : undefined}
                 className="mt-1 min-h-11"
-                defaultValue={isoDay(new Date())}
+                defaultValue={pharmacyCalendarDay(timeZone)}
                 id="effectiveFrom"
                 name="effectiveFrom"
                 required
                 type="date"
               />
             </Field>
+            <div className="min-w-0">
+              <p className={labelClass}>Province</p>
+              <p className="mt-1 text-sm text-text-body" id="provinceCode-line">
+                {provinceName(provinceCode)}
+                {rulesMissing
+                  ? ' (rules not published yet)'
+                  : jurisdiction?.provisional
+                    ? ' (rules provisional)'
+                    : ''}
+              </p>
+              <p className="mt-1 text-xs text-text-muted">
+                {rulesMissing
+                  ? rulesNotPublishedMessage(provinceCode)
+                  : jurisdiction?.provisional
+                    ? 'These rules are still provisional, so this branch cannot operate on them yet. Change the province in the Branch section above.'
+                    : 'Taken from the branch. Change it in the Branch section above.'}
+              </p>
+              {errors.provinceCode ? (
+                <p className="mt-1 text-sm text-destructive" id="provinceCode-error" role="alert">
+                  {errors.provinceCode}
+                </p>
+              ) : null}
+              <input name="provinceCode" type="hidden" value={provinceCode} />
+            </div>
             <Field
-              error={errors.provinceCode}
-              htmlFor="provinceCode"
-              hint={
-                jurisdiction?.provisional
-                  ? 'These rules are still provisional, so this branch cannot operate on them yet.'
-                  : 'Only provinces with published rules appear here.'
-              }
-              label="Province"
+              error={errors.registeredName}
+              htmlFor="registeredName"
+              label="Registered name on the drug-sale licence (optional)"
             >
-              <select
-                aria-describedby={errors.provinceCode ? 'provinceCode-error' : undefined}
-                aria-invalid={errors.provinceCode ? true : undefined}
+              <Input
+                aria-describedby={errors.registeredName ? 'registeredName-error' : undefined}
+                aria-invalid={errors.registeredName ? true : undefined}
                 className={controlClass}
-                id="provinceCode"
-                name="provinceCode"
-                onChange={(event) => setProvinceCode(event.target.value)}
-                value={provinceCode}
-              >
-                {data.jurisdictions.length === 0 ? (
-                  <option value="">No published jurisdictions</option>
-                ) : null}
-                {data.jurisdictions.map((option) => (
-                  <option key={option.provinceCode} value={option.provinceCode}>
-                    {option.provinceName}
-                    {option.provisional ? ' (rules provisional)' : ''}
-                  </option>
-                ))}
-              </select>
+                defaultValue={
+                  data.selectedBranchId === branchId
+                    ? (profileRegisteredName(current?.premises) ?? '')
+                    : ''
+                }
+                id="registeredName"
+                key={`registeredName-${branchId}-${current?.id ?? ''}`}
+                maxLength={200}
+                name="registeredName"
+              />
             </Field>
             <Field
               error={errors.premisesAddressLine}
@@ -380,6 +663,9 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
                   data.branches.find((branch) => branch.id === branchId)?.addressLine ?? ''
                 }
                 id="premisesAddressLine"
+                // Uncontrolled: remount on a branch switch so the new branch's premises
+                // replace the previous branch's instead of being saved against it.
+                key={`premisesAddressLine-${branchId}`}
                 name="premisesAddressLine"
                 required
               />
@@ -391,10 +677,29 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
                 className="mt-1 min-h-11"
                 defaultValue={data.branches.find((branch) => branch.id === branchId)?.city ?? ''}
                 id="premisesCity"
+                key={`premisesCity-${branchId}`}
                 name="premisesCity"
                 required
               />
             </Field>
+            <div className="sm:col-span-2">
+              <Field
+                error={errors.premisesPhone}
+                htmlFor="premisesPhone"
+                hint="Printed on customer receipts when provided."
+                label="Pharmacy phone (optional)"
+              >
+                <Input
+                  aria-describedby={errors.premisesPhone ? 'premisesPhone-error' : undefined}
+                  aria-invalid={errors.premisesPhone ? true : undefined}
+                  className="mt-1 min-h-11"
+                  id="premisesPhone"
+                  maxLength={60}
+                  name="premisesPhone"
+                  type="tel"
+                />
+              </Field>
+            </div>
             <div className="sm:col-span-2">
               <Field
                 error={errors.premisesStorageDescription}
@@ -423,36 +728,50 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
             <legend className="mb-2 font-display text-base font-semibold text-text-strong">
               Licence
             </legend>
-            <Field
-              error={errors.licenceCategory}
-              htmlFor="licenceCategory"
-              hint={
-                categories.length === 0
-                  ? 'This province has not published its licence categories yet, so the profile records a provisional one.'
-                  : undefined
-              }
-              label="Licence category"
-            >
-              <select
-                aria-describedby={errors.licenceCategory ? 'licenceCategory-error' : undefined}
-                aria-invalid={errors.licenceCategory ? true : undefined}
-                className={controlClass}
-                id="licenceCategory"
-                name="licenceCategory"
+            {categories.length === 0 ? (
+              <div className="min-w-0">
+                <p className={labelClass}>Licence category</p>
+                <p className="mt-1 text-sm text-text-body">
+                  DevFathom must confirm the licence categories for this province before you can
+                  pick one.
+                </p>
+                <p className="mt-1 text-xs text-text-muted">
+                  DevFathom&apos;s licence category list for this province is unreviewed or
+                  unavailable. Ask DevFathom support to review the province rule set; the operating
+                  gate stays in place until then.
+                </p>
+                <input name="licenceCategory" type="hidden" value={PROVISIONAL_LICENCE_CATEGORY} />
+                {errors.licenceCategory ? (
+                  <p
+                    className="mt-1 text-sm text-destructive"
+                    id="licenceCategory-error"
+                    role="alert"
+                  >
+                    {errors.licenceCategory}
+                  </p>
+                ) : null}
+              </div>
+            ) : (
+              <Field
+                error={errors.licenceCategory}
+                htmlFor="licenceCategory"
+                label="Licence category"
               >
-                {categories.length === 0 ? (
-                  <option value={PROVISIONAL_LICENCE_CATEGORY}>
-                    Provisional — awaiting published categories
-                  </option>
-                ) : (
-                  categories.map((category) => (
+                <StudioSelect
+                  aria-describedby={errors.licenceCategory ? 'licenceCategory-error' : undefined}
+                  aria-invalid={errors.licenceCategory ? true : undefined}
+                  className={controlClass}
+                  id="licenceCategory"
+                  name="licenceCategory"
+                >
+                  {categories.map((category) => (
                     <option key={category} value={category}>
                       {category}
                     </option>
-                  ))
-                )}
-              </select>
-            </Field>
+                  ))}
+                </StudioSelect>
+              </Field>
+            )}
             <Field error={errors.licenceNumber} htmlFor="licenceNumber" label="Licence number">
               <Input
                 aria-describedby={errors.licenceNumber ? 'licenceNumber-error' : undefined}
@@ -491,7 +810,7 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
             </Field>
             <div className="sm:col-span-2">
               <Field
-                error={errors.licenceEvidenceFileRef ?? uploadError ?? undefined}
+                error={uploadError ?? errors.licenceEvidenceFileRef ?? undefined}
                 htmlFor="licenceEvidence"
                 hint="A PDF or photograph of the licence. Stored against this workspace only."
                 label="Licence evidence"
@@ -523,7 +842,7 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
                 htmlFor="permittedSchedules"
                 hint={
                   schedules.length === 0
-                    ? 'This province has not published its medicine schedules yet, so none can be permitted on this version.'
+                    ? "DevFathom's schedule list for this province is unreviewed or unavailable, so none can be permitted on this version. Ask DevFathom support to review the province rule set; the operating gate stays in place until then."
                     : 'Tick every schedule this branch is permitted to hold.'
                 }
                 label="Permitted schedules"
@@ -574,8 +893,8 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
             <Field
               error={errors.qualifiedPersonCoverageRosterRef}
               htmlFor="qualifiedPersonCoverageRosterRef"
-              hint="Where the roster showing their hours at this branch is kept."
-              label="Coverage roster"
+              hint="A short note saying where the roster is kept. Nothing is uploaded here."
+              label="Coverage roster (a note)"
             >
               <Input
                 aria-describedby={
@@ -593,7 +912,7 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
             <Field
               error={errors.qualifiedPersonValidFrom}
               htmlFor="qualifiedPersonValidFrom"
-              label="Registered from"
+              label="Pharmacist registration valid from"
             >
               <Input
                 aria-describedby={
@@ -610,7 +929,7 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
             <Field
               error={errors.qualifiedPersonValidTo}
               htmlFor="qualifiedPersonValidTo"
-              label="Registered to"
+              label="Pharmacist registration valid to"
             >
               <Input
                 aria-describedby={
@@ -630,6 +949,9 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
             <legend className="mb-2 font-display text-base font-semibold text-text-strong">
               Tax and retention
             </legend>
+            <p className="text-xs text-text-muted sm:col-span-2">
+              The years below are starting values only. Set the years your own records policy needs.
+            </p>
             <Field error={errors.ntn} htmlFor="ntn" hint="Optional." label="NTN">
               <Input className="mt-1 min-h-11" id="ntn" name="ntn" />
             </Field>
@@ -637,7 +959,7 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
               <Input className="mt-1 min-h-11" id="strn" name="strn" />
             </Field>
             <Field error={errors.fiscalStatus} htmlFor="fiscalStatus" label="Fiscal status">
-              <select
+              <StudioSelect
                 aria-describedby={errors.fiscalStatus ? 'fiscalStatus-error' : undefined}
                 aria-invalid={errors.fiscalStatus ? true : undefined}
                 className={controlClass}
@@ -649,7 +971,7 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
                     {status.label}
                   </option>
                 ))}
-              </select>
+              </StudioSelect>
             </Field>
             <Field
               error={errors.retentionPrescriptionYears}
@@ -716,7 +1038,10 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
           </fieldset>
 
           <div className="flex flex-wrap items-center gap-3">
-            <Button disabled={save.isPending || uploading} type="submit">
+            {/* Not disabled when `rulesMissing`: that reads the rules in force today,
+                while the server checks the date this version takes effect, so a
+                province whose rules start later can still be recorded for that date. */}
+            <Button disabled={save.isPending || uploading} size="touch" type="submit">
               {save.isPending ? 'Saving…' : 'Save this version'}
             </Button>
             <Link
@@ -729,12 +1054,15 @@ export function PharmacyRegulatoryProfileForm({ initial }: { initial: Regulatory
         </form>
       </SectionCard>
 
+      {branch ? <PharmacistCoverageHoursPanel branchId={branch.id} key={branch.id} /> : null}
+
       <VersionHistory versions={data.versions} />
     </div>
   );
 }
 
 function VersionHistory({ versions }: { versions: readonly Version[] }) {
+  const now = new Date();
   return (
     <SectionCard title="Effective-dated versions" titleLevel={2}>
       {versions.length === 0 ? (
@@ -743,14 +1071,19 @@ function VersionHistory({ versions }: { versions: readonly Version[] }) {
           it rather than replacing it.
         </p>
       ) : (
-        <div className="min-w-0 overflow-x-auto">
+        <div
+          role="region"
+          aria-label="Regulatory version history"
+          tabIndex={0}
+          className="min-w-0 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        >
           <table className="w-full min-w-[40rem] text-sm">
             <thead>
               <tr className="border-b border-border-subtle text-left">
                 {['Version', 'From', 'To', 'Province', 'Licence', 'Qualified person', ''].map(
                   (heading, index) => (
                     <th
-                      className="py-2 pr-4 font-mono text-[0.6875rem] font-semibold tracking-wide text-text-muted uppercase"
+                      className="py-2 pr-4 font-mono text-xs font-semibold tracking-wide text-text-muted uppercase"
                       key={heading || `status-${index}`}
                       scope="col"
                     >
@@ -783,8 +1116,8 @@ function VersionHistory({ versions }: { versions: readonly Version[] }) {
                   </td>
                   <td className="py-2">
                     <StatusPill
-                      status={version.inForce ? 'In force' : 'Superseded'}
-                      tone={version.inForce ? 'success' : 'neutral'}
+                      status={regulatoryVersionStatusLabel(version, now)}
+                      tone={version.inForce ? 'success' : version.effective ? 'warning' : 'neutral'}
                     />
                   </td>
                 </tr>

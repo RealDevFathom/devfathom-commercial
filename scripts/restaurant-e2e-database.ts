@@ -43,10 +43,8 @@ export const RESTAURANT_E2E_REVOKED_BRIDGE_DEVICE_SECRET =
   'rdk_restaurant_e2e_print_bridge_revoked_local_ci_only';
 
 /**
- * WHA-1567 — the plaintext secret of the ASCII receipt branch's POS, which is
- * also its print bridge (`isBridgeRequest` only requires an `rdk_` bearer, so no
- * separate bridge enrolment exists). Published here for the same reason as the
- * revoked secret above: it must hash to exactly the row the seed wrote.
+ * WHA-1567 — the ASCII receipt branch's POS secret is for terminal actions only.
+ * The software receipt spec enrolls a separate PRINT_BRIDGE in that branch.
  *
  * Local/CI fixture only. It authenticates one synthetic device in the disposable
  * E2E tenant and is never a production credential.

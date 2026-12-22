@@ -1,18 +1,24 @@
+import { uploadPost, UPLOAD_SIZE_MESSAGE } from '@/lib/uploads/multipart-request';
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { MAX_ATTACHMENT_BYTES } from '@/lib/chat/contract';
 import { responseForPasswordChange } from '@/lib/auth/session-state';
 import { resolveTenantActor } from '@/lib/tenancy/tenant-actor';
-import { putUpload, StorageUnavailableError } from '@/lib/storage';
+import { deleteUpload, putUpload, StorageUnavailableError } from '@/lib/storage';
+import { withTenantDb } from '@/lib/tenancy/scoped-db';
+import { registerUpload } from '@/lib/uploads/registry';
 
-export async function POST(request: Request) {
+export const POST = uploadPost(async (request, readUploadForm) => {
   try {
     const actor = await resolveTenantActor({ request });
     if (!actor?.session.user?.id) {
       return new Response('Unauthorized', { status: 401 });
     }
+    const uploadedById = actor.session.user.id;
 
-    const formData = await request.formData();
+    const formData = await readUploadForm(uploadedById, actor.organization.id);
+    if (formData instanceof Response) return formData;
+    if (!formData) return NextResponse.json({ error: UPLOAD_SIZE_MESSAGE }, { status: 413 });
     const file = formData.get('file') as File | null;
 
     if (!file) {
@@ -20,10 +26,7 @@ export async function POST(request: Request) {
     }
 
     if (file.size > MAX_ATTACHMENT_BYTES) {
-      return NextResponse.json(
-        { error: `File exceeds maximum allowed size of ${MAX_ATTACHMENT_BYTES} bytes` },
-        { status: 413 }
-      );
+      return NextResponse.json({ error: UPLOAD_SIZE_MESSAGE }, { status: 413 });
     }
 
     // Allowlist safe, non-executable types by BOTH declared MIME and extension.
@@ -81,6 +84,18 @@ export async function POST(request: Request) {
       Buffer.from(await file.arrayBuffer()),
       baseType
     );
+    // DEV-837: record who uploaded this object, server-side. Attaching it to a
+    // project, task or contract later binds it, and only its uploader can.
+    // An object the registry does not know is never served, so a failed
+    // registration removes the stored object rather than leaving it orphaned.
+    try {
+      await withTenantDb(actor.organization.id, (db) =>
+        registerUpload(db, { name: filename, uploadedById })
+      );
+    } catch (error) {
+      await deleteUpload(actor.organization.id, filename).catch(() => undefined);
+      throw error;
+    }
 
     return NextResponse.json({
       url: '/api/files/' + filename,
@@ -92,9 +107,24 @@ export async function POST(request: Request) {
     const passwordChange = responseForPasswordChange(error);
     if (passwordChange) return passwordChange;
     if (error instanceof StorageUnavailableError) {
-      return NextResponse.json({ error: 'Uploads are unavailable.' }, { status: 503 });
+      return NextResponse.json(
+        {
+          error:
+            'Uploads are unavailable right now. Try again in a few minutes, or ask your DevFathom account manager.',
+        },
+        { status: 503 }
+      );
     }
     console.error('[upload] failed');
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
-}
+});
+
+export {
+  uploadMethodResponse as GET,
+  uploadMethodResponse as HEAD,
+  uploadMethodResponse as PUT,
+  uploadMethodResponse as PATCH,
+  uploadMethodResponse as DELETE,
+  uploadMethodResponse as OPTIONS,
+} from '@/lib/uploads/multipart-request';

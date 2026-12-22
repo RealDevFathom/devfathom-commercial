@@ -204,7 +204,8 @@ describe('#730 findUpsellSuggestions', () => {
       batch: {
         medicineId: { notIn: ['inhaler'] },
         state: 'ACTIVE',
-        expiresAt: { gt: at },
+        // DEV-853: an unrecorded expiry is never treated as expired.
+        OR: [{ expiresAt: null }, { expiresAt: { gt: at } }],
         medicine: {
           organizationId: 'org-a',
           saleable: true,
@@ -247,10 +248,7 @@ describe('#730 findUpsellSuggestions', () => {
   });
 
   it('ignores a candidate that matches no fired rule', async () => {
-    const { db } = dbWith(
-      [inhaler()],
-      [lot('thermo', { productName: 'Digital Thermometer' })]
-    );
+    const { db } = dbWith([inhaler()], [lot('thermo', { productName: 'Digital Thermometer' })]);
     expect(await findUpsellSuggestions(db as never, scope, { medicineIds: ['inhaler'] })).toEqual(
       []
     );

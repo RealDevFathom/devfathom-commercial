@@ -92,7 +92,7 @@ let dbA: import('@/lib/tenancy/scoped-db').ScopedDb;
 let dbB: import('@/lib/tenancy/scoped-db').ScopedDb;
 
 /**
- * An in-memory object store standing in for Azure Blob / the local disk. Keeps
+ * An in-memory object store standing in for S3 / the local disk. Keeps
  * the battery hermetic while still exercising the real retention CALLS — what is
  * being proven is that the domain deletes when it should, not that `fs` works.
  */
@@ -195,10 +195,18 @@ async function decideAll(
   reviewer = userA
 ) {
   for (const line of await linesOf(importId, db)) {
+    // DEV-175: accepting a line with extracted sizes confirms each size as shown.
+    const sizes = line.extractedVariants as Array<{
+      name: string;
+      price: { amount: string | null };
+    }>;
     await deps.menuImport.reviewMenuImportLine(db, {
       lineId: line.id,
       decision,
       reviewedById: reviewer,
+      ...(decision === 'ACCEPTED' && sizes.length > 0
+        ? { variants: sizes.map((size) => ({ name: size.name, priceAmount: size.price.amount })) }
+        : {}),
     });
   }
 }
@@ -557,6 +565,28 @@ describeIfDatabase('WHA-194 menu import acceptance (real PostgreSQL)', () => {
       });
       await expect(commit()).rejects.toMatchObject({ reason: 'CURRENCY_MISMATCH' });
 
+      // Two-step relabel: currency first (amount dropped), then the extracted
+      // figure resubmitted as PKR while the line already says PKR.
+      await deps.menuImport.reviewMenuImportLine(dbA, {
+        lineId: foreignLine.id,
+        decision: 'ACCEPTED',
+        reviewedById: userA,
+        currency: 'PKR',
+      });
+      await deps.menuImport.reviewMenuImportLine(dbA, {
+        lineId: foreignLine.id,
+        decision: 'ACCEPTED',
+        reviewedById: userA,
+        priceAmount: foreignLine.extractedPriceAmount!.toString(),
+        currency: 'PKR',
+      });
+      const twoStep = await dbA.restaurantMenuImportLine.findUniqueOrThrow({
+        where: { id: foreignLine.id },
+      });
+      expect(twoStep.reviewedCurrency).toBe('PKR');
+      expect(twoStep.reviewedPriceAmount).toBeNull();
+      await expect(commit()).rejects.toMatchObject({ reason: 'CURRENCY_MISMATCH' });
+
       // Sequential review: confirm the amount in the foreign currency, then change
       // only the currency (omitted amount, and the editor's prepopulated amount).
       // Neither turns the foreign figure into a local price.
@@ -669,6 +699,39 @@ describeIfDatabase('WHA-194 menu import acceptance (real PostgreSQL)', () => {
     });
     expect(version.status).toBe('DRAFT');
     expect(version.activatedAt).toBeNull();
+  });
+
+  it('refuses to accept a line with sizes until every size is confirmed (DEV-175)', async () => {
+    const importId = await seedAwaitingReview('variants', { label: 'unconfirmed-sizes' });
+    const [line] = await linesOf(importId);
+    await expect(
+      deps.menuImport.reviewMenuImportLine(dbA, {
+        lineId: line!.id,
+        decision: 'ACCEPTED',
+        reviewedById: userA,
+      })
+    ).rejects.toMatchObject({ reason: 'VARIANTS_REVIEW_REQUIRED' });
+
+    await deps.menuImport.reviewMenuImportLine(dbA, {
+      lineId: line!.id,
+      decision: 'ACCEPTED',
+      reviewedById: userA,
+      variants: [{ name: 'Small 9"', priceAmount: '1250' }],
+    });
+    const result = await deps.menuImport.commitMenuImport(
+      dbA,
+      { importId, committedById: userA },
+      { runtime: store.runtime }
+    );
+    const product = await dbA.restaurantProduct.findUniqueOrThrow({
+      where: { id: result.createdProductIds[0]! },
+      include: { variants: true },
+    });
+    expect(product.variants.map((variant) => variant.name)).toEqual(['Small 9"']);
+    const entries = await dbA.restaurantPriceListEntry.findMany({
+      where: { priceListVersionId: result.priceListVersionId, variantId: { not: null } },
+    });
+    expect(entries.map((entry) => entry.price.toString())).toEqual(['1250']);
   });
 
   it('merges into an existing product instead of duplicating it', async () => {
@@ -1143,7 +1206,7 @@ describeIfDatabase('WHA-194 menu import acceptance (real PostgreSQL)', () => {
   });
 
   it('gates the import surface on the restaurant-menu module entitlement', async () => {
-    expect(deps.moduleCatalog.moduleForProcedure('restaurantMenuImport.upload')).toBe(
+    expect(deps.moduleCatalog.moduleForProcedure('restaurantMenuImport.uploadLimits')).toBe(
       'restaurant-menu'
     );
     const view = await deps.entitlements.resolveOrganizationEntitlements(orgA, dbA);

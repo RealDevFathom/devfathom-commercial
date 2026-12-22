@@ -44,7 +44,15 @@ export type AnomalyFactSet = {
   staffVoid: Array<{
     branchId: string;
     userId: string;
+    /** Whole bills voided plus `lineVoids`. */
     voidEvents: number;
+    /**
+     * DEV-1004: bill lines this person changed or removed at the counter so that fewer units
+     * remained, each counted once, and the value those changes took off. A person's raise offsets
+     * only their own reduction of the same line; a removal is never offset by another line.
+     */
+    lineVoids?: number;
+    lineVoidNetMinor?: number;
     completedSales: number;
     occurredAt: Date;
     sourceObservedAt: Date;
@@ -126,6 +134,59 @@ const abs = (value: number) => Math.abs(value);
 const rateBps = (part: number, total: number) =>
   total <= 0 ? 0 : Math.round((abs(part) * 10_000) / total);
 const money = (minor: number) => `PKR ${(minor / 100).toFixed(2)}`;
+
+function cashExplanation(
+  fact: Pick<
+    AnomalyFactSet['cashVariance'][number],
+    'businessDate' | 'countedMinor' | 'expectedMinor' | 'varianceMinor'
+  >,
+  rate: number | null
+) {
+  const percentage = rate === null ? '' : ` (${(rate / 100).toFixed(2)}%)`;
+  return `The ${fact.businessDate} close counted ${money(fact.countedMinor)} against ${money(fact.expectedMinor)} expected, a ${money(fact.varianceMinor)} variance${percentage}. Review the close evidence; no posting is created by this signal.`;
+}
+
+// Older live signals can retain the detector's zero-rate sentence until their next refresh.
+// Match the entire original sentence and its recorded amounts before changing the display.
+export function anomalyExplanation(kind: string, facts: unknown, text: string) {
+  if (kind !== 'CASH_VARIANCE' || !facts || typeof facts !== 'object' || Array.isArray(facts)) {
+    return text;
+  }
+  const { expectedMinor, varianceRateBps, countedMinor, varianceMinor } = facts as Record<
+    string,
+    unknown
+  >;
+  // With zero expected cash, the signed variance must equal the counted amount.
+  if (
+    expectedMinor !== 0 ||
+    varianceRateBps !== 0 ||
+    typeof countedMinor !== 'number' ||
+    !Number.isSafeInteger(countedMinor) ||
+    typeof varianceMinor !== 'number' ||
+    varianceMinor !== countedMinor
+  ) {
+    return text;
+  }
+  const match = /^(Unusable until refreshed: )?The (\d{4}-\d{2}-\d{2}) close counted /.exec(text);
+  if (!match) return text;
+  const [, prefix = '', businessDate] = match;
+  const fact = { businessDate, countedMinor, expectedMinor, varianceMinor };
+  return text === prefix + cashExplanation(fact, 0) ? prefix + cashExplanation(fact, null) : text;
+}
+
+/**
+ * DEV-1004: what the void count is made of. A bill line changed or removed counts once for each
+ * person whose own changes took units off it; nothing on another line offsets it.
+ */
+function staffVoidBreakdown(fact: {
+  voidEvents: number;
+  lineVoids?: number;
+  lineVoidNetMinor?: number;
+}): string {
+  const lines = fact.lineVoids ?? 0;
+  const wholeBills = fact.voidEvents - lines;
+  return `${wholeBills} ${wholeBills === 1 ? 'is a whole bill' : 'are whole bills'} voided and ${lines} ${lines === 1 ? 'is a line' : 'are lines'} this person took units off, ${money(fact.lineVoidNetMinor ?? 0)} in all. Each change counts against the person who made it, only when it leaves fewer units on the line: lowering a quantity and raising it again yourself is not a void, and nor is selling the same units as loose tablets. A removed line always counts in full; raising or adding another line does not offset it.`;
+}
 
 function finalize(
   candidate: Omit<
@@ -261,12 +322,14 @@ export function detectPharmacyAnomalies(
           scope: { branchId: fact.branchId, userId: fact.userId },
           exactNumbers: {
             voidEvents: fact.voidEvents,
+            lineVoids: fact.lineVoids ?? 0,
+            lineVoidNetMinor: fact.lineVoidNetMinor ?? 0,
             completedSales: fact.completedSales,
             voidRateBps,
             thresholdEvents: policy.staffVoid.minimumEvents,
             thresholdRateBps: policy.staffVoid.minimumRateBps,
           },
-          explanation: `${fact.voidEvents} void events were recorded for this staff member (${(voidRateBps / 100).toFixed(2)}% of completed sales plus voids), meeting the configurable review thresholds. Review the sale-event audit trail; this pattern does not establish abuse.`,
+          explanation: `${fact.voidEvents} void events were recorded for this staff member (${(voidRateBps / 100).toFixed(2)}% of completed sales plus voids), meeting the configurable review thresholds. ${staffVoidBreakdown(fact)} Review the sale-event audit trail; this pattern does not establish abuse.`,
           sourceObservedAt: fact.sourceObservedAt,
           estimateMethod: null,
           estimateWindow: null,
@@ -330,7 +393,7 @@ export function detectPharmacyAnomalies(
             varianceRateBps,
             materialityMinor,
           },
-          explanation: `The ${fact.businessDate} close counted ${money(fact.countedMinor)} against ${money(fact.expectedMinor)} expected, a ${money(fact.varianceMinor)} variance (${(varianceRateBps / 100).toFixed(2)}%). Review the close evidence; no posting is created by this signal.`,
+          explanation: cashExplanation(fact, fact.expectedMinor === 0 ? null : varianceRateBps),
           sourceObservedAt: fact.sourceObservedAt,
           estimateMethod: null,
           estimateWindow: null,

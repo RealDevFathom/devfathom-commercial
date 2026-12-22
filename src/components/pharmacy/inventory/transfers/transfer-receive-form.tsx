@@ -1,8 +1,11 @@
+import { OWN_APPROVAL_INPUT, type OwnApprovalKind } from '@/lib/approval-secret-input';
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
 import { TransferActionForm, type TransferStepAction } from './transfer-action-form';
 import { transferReference, type TransferBoardRow } from './transfer-presentation';
+import { batchPhrase } from '@/lib/pharmacy/unrecorded-batch';
 
 export type Witness = { id: string; name: string | null; title: string | null };
 
@@ -19,12 +22,16 @@ export function TransferReceiveForm({
   branchId,
   witnesses,
   action,
+  approvalKind,
 }: {
   transfer: TransferBoardRow;
   branchId: string;
   witnesses: ReadonlyArray<Witness>;
   action: TransferStepAction;
+  approvalKind: OwnApprovalKind;
 }) {
+  const approval = OWN_APPROVAL_INPUT[approvalKind];
+  const secret = approvalKind === 'CODE' ? approval.secret : 'PIN';
   const reference = transferReference(transfer.id);
   const open = transfer.lines.filter((line) => line.receivedUnits < line.quantityUnits);
 
@@ -39,7 +46,7 @@ export function TransferReceiveForm({
       <input name="transferId" type="hidden" value={transfer.id} />
       {open.map((line) => (
         <label className="text-sm" key={line.id}>
-          Received units — {line.medicineName} · batch {line.batchNumber}
+          Received units — {line.medicineName} · {batchPhrase(line.batchNumber, 'batch')}
           <Input
             className="mt-1"
             defaultValue={line.quantityUnits - line.receivedUnits}
@@ -65,7 +72,7 @@ export function TransferReceiveForm({
         </label>
         <label className="text-sm">
           Witness
-          <select className={selectClass} defaultValue="" name="witnessId">
+          <StudioSelect className={selectClass} defaultValue="" name="witnessId">
             <option value="">No shortfall</option>
             {witnesses.map((witness) => (
               <option key={witness.id} value={witness.id}>
@@ -73,9 +80,27 @@ export function TransferReceiveForm({
                 {witness.title ? ` · ${witness.title}` : ''}
               </option>
             ))}
-          </select>
+          </StudioSelect>
         </label>
-        <label className="text-sm md:col-span-2">
+        <label className="text-sm">
+          Witness {secret}
+          <Input
+            autoComplete="off"
+            className="mt-1"
+            inputMode="numeric"
+            maxLength={approval.maxLength}
+            name="witnessPin"
+            pattern={approval.pattern}
+            type="password"
+          />
+          <span className="mt-1 block text-xs text-text-muted">
+            {approvalKind === 'CODE'
+              ? 'The witness enters the current 6-digit code from their authenticator app.'
+              : 'The witness enters their own PIN.'}{' '}
+            Only eligible colleagues assigned to this branch are listed.
+          </span>
+        </label>
+        <label className="text-sm">
           Evidence reference
           <Input
             className="mt-1"

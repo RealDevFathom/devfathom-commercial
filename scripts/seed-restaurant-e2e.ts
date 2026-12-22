@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 import { PrismaPg } from '@prisma/adapter-pg';
 import { hashSync } from 'bcryptjs';
@@ -43,6 +44,7 @@ export const RESTAURANT_E2E = {
   deliveryKdsDeviceId: 'device_restaurant_e2e_delivery_kds',
   deliveryOperatorId: 'staff_restaurant_e2e_delivery_operator',
   deliveryDeniedOperatorId: 'staff_restaurant_e2e_delivery_capability_denied',
+  deliveryUnlockOnlyId: 'staff_restaurant_e2e_delivery_unlock_only',
   operatorId: 'staff_restaurant_e2e_operator',
   deniedOperatorId: 'staff_restaurant_e2e_delivery_denied',
   managerId: 'staff_restaurant_e2e_manager',
@@ -55,6 +57,7 @@ export const RESTAURANT_E2E = {
   deliveryKdsDeviceSecret: 'rdk_restaurant_e2e_delivery_kds_local_ci_only',
   deliveryOperatorPin: '737373',
   deliveryDeniedOperatorPin: '515151',
+  deliveryUnlockOnlyPin: '812736',
   /**
    * WHA-1542 — one enrolled register (and one kitchen display) per acceptance
    * case that binds an operator.
@@ -114,6 +117,8 @@ const IDS = {
   managerUser: 'user_restaurant_e2e_manager',
   deliveryOperatorUser: 'user_restaurant_e2e_delivery_operator',
   deliveryDeniedOperatorUser: 'user_restaurant_e2e_delivery_capability_denied',
+  deliveryUnlockOnlyUser: 'user_restaurant_e2e_delivery_unlock_only',
+  deliveryUnlockOnlyRole: 'role_restaurant_e2e_delivery_unlock_only',
   locationsLimit: 'limit_restaurant_e2e_locations',
   sopEvidenceRetentionLimit: 'limit_restaurant_e2e_sop_evidence_retention',
   operatorRole: 'role_restaurant_e2e_operator',
@@ -124,6 +129,7 @@ const IDS = {
   managerCredential: 'credential_restaurant_e2e_manager',
   deliveryOperatorCredential: 'credential_restaurant_e2e_delivery_operator',
   deliveryDeniedOperatorCredential: 'credential_restaurant_e2e_delivery_capability_denied',
+  deliveryUnlockOnlyCredential: 'credential_restaurant_e2e_delivery_unlock_only',
   drawer: 'drawer_restaurant_e2e',
   grillStation: 'station_restaurant_e2e_grill',
   expoStation: 'station_restaurant_e2e_expo',
@@ -144,6 +150,7 @@ const IDS = {
   routingRule: 'routing_restaurant_e2e_burger',
   deliveryRoutingRule: 'routing_restaurant_e2e_delivery_burger',
   customer: 'customer_restaurant_e2e',
+  customerInteraction: 'customer_interaction_restaurant_e2e',
   customerAddress: 'customer_address_restaurant_e2e',
   deliveryZone: 'delivery_zone_restaurant_e2e',
   isolatedDeliveryZone: 'delivery_zone_restaurant_e2e_isolated',
@@ -211,7 +218,13 @@ export const RESTAURANT_E2E_OWNED_FIXTURES = [
   ],
   [
     'organization_roles',
-    [IDS.operatorRole, IDS.deniedOperatorRole, IDS.managerRole, IDS.reportsOperationalRole],
+    [
+      IDS.operatorRole,
+      IDS.deniedOperatorRole,
+      IDS.deliveryUnlockOnlyRole,
+      IDS.managerRole,
+      IDS.reportsOperationalRole,
+    ],
   ],
   [
     'organization_role_permissions',
@@ -223,7 +236,9 @@ export const RESTAURANT_E2E_OWNED_FIXTURES = [
       'permission_restaurant_e2e_operator_4',
       'permission_restaurant_e2e_operator_5',
       'permission_restaurant_e2e_operator_6',
+      'permission_restaurant_e2e_operator_7',
       'permission_restaurant_e2e_delivery_denied',
+      'permission_restaurant_e2e_delivery_unlock_only',
       'permission_restaurant_e2e_manager_all',
       'permission_restaurant_e2e_reports_operational',
     ],
@@ -238,6 +253,7 @@ export const RESTAURANT_E2E_OWNED_FIXTURES = [
       IDS.managerUser,
       IDS.deliveryOperatorUser,
       IDS.deliveryDeniedOperatorUser,
+      IDS.deliveryUnlockOnlyUser,
       IDS.asciiReceiptUser,
     ],
   ],
@@ -252,6 +268,7 @@ export const RESTAURANT_E2E_OWNED_FIXTURES = [
       `assignment_delivery_${IDS.alexUser}`,
       `assignment_${IDS.deliveryOperatorUser}`,
       `assignment_${IDS.deliveryDeniedOperatorUser}`,
+      `assignment_${IDS.deliveryUnlockOnlyUser}`,
       `assignment_${IDS.asciiReceiptUser}`,
       `assignment_ascii_receipt_${IDS.alexUser}`,
     ],
@@ -266,6 +283,7 @@ export const RESTAURANT_E2E_OWNED_FIXTURES = [
       RESTAURANT_E2E.managerId,
       RESTAURANT_E2E.deliveryOperatorId,
       RESTAURANT_E2E.deliveryDeniedOperatorId,
+      RESTAURANT_E2E.deliveryUnlockOnlyId,
       IDS.asciiReceiptStaffProfile,
     ],
   ],
@@ -278,6 +296,7 @@ export const RESTAURANT_E2E_OWNED_FIXTURES = [
       IDS.managerCredential,
       IDS.deliveryOperatorCredential,
       IDS.deliveryDeniedOperatorCredential,
+      IDS.deliveryUnlockOnlyCredential,
       IDS.asciiReceiptCredential,
     ],
   ],
@@ -331,6 +350,7 @@ export const RESTAURANT_E2E_OWNED_FIXTURES = [
   ],
   ['restaurant_station_routing_rules', [IDS.routingRule, IDS.deliveryRoutingRule]],
   ['restaurant_customers', [IDS.customer]],
+  ['restaurant_customer_interactions', [IDS.customerInteraction]],
   ['restaurant_customer_addresses', [IDS.customerAddress]],
   ['restaurant_delivery_zones', [IDS.deliveryZone, IDS.isolatedDeliveryZone]],
   ['restaurant_tax_official_sources', [IDS.deliveryTaxSource]],
@@ -398,7 +418,7 @@ async function requirePristineDeliveryLane(tx: Prisma.TransactionClient) {
       (SELECT count(*) FROM restaurant_insight_daily_rollups WHERE "branchId" = ${RESTAURANT_E2E.branchA2Id})
     )::bigint AS rows
   `);
-  if ((state?.rows ?? 0n) !== 0n) {
+  if ((state?.rows ?? BigInt(0)) !== BigInt(0)) {
     throw new Error(
       'Restaurant Delivery E2E requires a fresh disposable database; isolated A2 runtime state already exists.'
     );
@@ -1294,6 +1314,7 @@ async function main() {
                 'orders:take',
                 'customers:read',
                 'kitchen:operate',
+                'pos:operate',
               ].map((capability, index) => ({
                 id: `permission_restaurant_e2e_operator_${index}`,
                 capability,
@@ -1315,6 +1336,7 @@ async function main() {
                 'orders:take',
                 'customers:read',
                 'kitchen:operate',
+                'pos:operate',
               ].map((capability, index) => ({
                 id: `permission_restaurant_e2e_operator_${index}`,
                 capability,
@@ -1355,6 +1377,34 @@ async function main() {
                 createdAt: FIXED_AT,
               },
             },
+            createdAt: FIXED_AT,
+            updatedAt: FIXED_AT,
+          },
+        });
+        // Prove order authorization with a valid composer proof. The denied
+        // operator above must continue to be refused at terminal unlock.
+        const unlockOnlyRole = {
+          key: 'restaurant-e2e-delivery-unlock-only',
+          name: 'Restaurant E2E Delivery Unlock Only',
+          description: null,
+          isSystem: false,
+        };
+        const unlockPermission = {
+          id: 'permission_restaurant_e2e_delivery_unlock_only',
+          capability: 'pos:operate',
+          effect: 'ALLOW' as const,
+          createdAt: FIXED_AT,
+        };
+        await tx.organizationRole.upsert({
+          where: { id: IDS.deliveryUnlockOnlyRole },
+          update: {
+            ...unlockOnlyRole,
+            permissions: { deleteMany: {}, create: unlockPermission },
+          },
+          create: {
+            ...unlockOnlyRole,
+            id: IDS.deliveryUnlockOnlyRole,
+            permissions: { create: unlockPermission },
             createdAt: FIXED_AT,
             updatedAt: FIXED_AT,
           },
@@ -1485,6 +1535,15 @@ async function main() {
             roleId: IDS.deniedOperatorRole,
             name: 'E2E Delivery Capability Denied',
             email: 'delivery-capability-denied@restaurant-e2e.test',
+            title: 'Operator',
+            password: null,
+            branchId: RESTAURANT_E2E.branchA2Id,
+          },
+          {
+            id: IDS.deliveryUnlockOnlyUser,
+            roleId: IDS.deliveryUnlockOnlyRole,
+            name: 'E2E Delivery Unlock Only',
+            email: 'delivery-unlock-only@restaurant-e2e.test',
             title: 'Operator',
             password: null,
             branchId: RESTAURANT_E2E.branchA2Id,
@@ -1649,6 +1708,14 @@ async function main() {
             primaryBranchId: RESTAURANT_E2E.branchA2Id,
           },
           {
+            id: RESTAURANT_E2E.deliveryUnlockOnlyId,
+            userId: IDS.deliveryUnlockOnlyUser,
+            name: 'E2E Delivery Unlock Only',
+            pin: RESTAURANT_E2E.deliveryUnlockOnlyPin,
+            credentialId: IDS.deliveryUnlockOnlyCredential,
+            primaryBranchId: RESTAURANT_E2E.branchA2Id,
+          },
+          {
             id: IDS.asciiReceiptStaffProfile,
             userId: IDS.asciiReceiptUser,
             name: ASCII_RECEIPT_OPERATOR_NAME,
@@ -1769,8 +1836,7 @@ async function main() {
             updatedAt: FIXED_AT,
           },
         });
-        // Register and print bridge are one device here: `isBridgeRequest` only
-        // requires an `rdk_` bearer, so no bridge-specific enrolment exists.
+        // The register stays a POS. The receipt spec enrolls its own print bridge.
         await tx.restaurantRegisteredDevice.upsert({
           where: { id: IDS.asciiReceiptDevice },
           update: {
@@ -1917,7 +1983,7 @@ async function main() {
           update: {
             branchId: RESTAURANT_E2E.branchId,
             name: 'E2E Revoked Print Bridge',
-            kind: 'KDS',
+            kind: 'PRINT_BRIDGE',
             stationId: null,
             deviceSecretHash: deviceSecretHash(RESTAURANT_E2E_REVOKED_BRIDGE_DEVICE_SECRET),
             status: 'REVOKED',
@@ -1928,7 +1994,7 @@ async function main() {
             id: IDS.revokedBridgeDevice,
             branchId: RESTAURANT_E2E.branchId,
             name: 'E2E Revoked Print Bridge',
-            kind: 'KDS',
+            kind: 'PRINT_BRIDGE',
             deviceSecretHash: deviceSecretHash(RESTAURANT_E2E_REVOKED_BRIDGE_DEVICE_SECRET),
             status: 'REVOKED',
             revokedAt: FIXED_AT,
@@ -2417,6 +2483,30 @@ async function main() {
             updatedAt: FIXED_AT,
           },
         });
+        // Match createCustomer: branch-scoped pickers only expose customers with
+        // an order, catering order or interaction in an accessible branch.
+        const customerInteraction = {
+          id: IDS.customerInteraction,
+          organizationId: RESTAURANT_E2E.organizationId,
+          customerId: IDS.customer,
+          branchId: RESTAURANT_E2E.branchA2Id,
+          orderId: null,
+          type: 'PROFILE_CREATED',
+          payload: {},
+          idempotencyKey: `profile-created:${IDS.customer}`,
+          occurredAt: FIXED_AT,
+          createdAt: FIXED_AT,
+        };
+        const existingInteraction = await tx.customerInteraction.findUnique({
+          where: { id: IDS.customerInteraction },
+        });
+        if (!existingInteraction) {
+          await tx.customerInteraction.create({ data: customerInteraction });
+        } else if (!isDeepStrictEqual(existingInteraction, customerInteraction)) {
+          throw new Error(
+            'Immutable restaurant guest interaction does not match the canonical fixture.'
+          );
+        }
         await tx.restaurantCustomerAddress.upsert({
           where: { id: IDS.customerAddress },
           update: {
@@ -2679,7 +2769,9 @@ async function main() {
             graceMinutes: 0,
             active: true,
             assigneeTargetType: 'PERSON',
-            assigneeStaffProfileId: RESTAURANT_E2E.operatorId,
+            // SOP actions are recorded against the signed-in user's own staff
+            // profile, so the acceptance lane's signed-in admin owns this SOP.
+            assigneeStaffProfileId: IDS.alexStaff,
             assigneeJobRoleId: null,
           },
           create: {
@@ -2692,7 +2784,7 @@ async function main() {
             startDate: BUSINESS_DATE,
             dueTimeMinutes: 480,
             assigneeTargetType: 'PERSON',
-            assigneeStaffProfileId: RESTAURANT_E2E.operatorId,
+            assigneeStaffProfileId: IDS.alexStaff,
             createdAt: FIXED_AT,
             updatedAt: FIXED_AT,
           },
@@ -2710,7 +2802,7 @@ async function main() {
             startedAt: null,
             submittedAt: null,
             resolvedAt: null,
-            assignedStaffProfileId: RESTAURANT_E2E.operatorId,
+            assignedStaffProfileId: IDS.alexStaff,
             poolJobRoleId: null,
             claimedByStaffProfileId: null,
             claimedAt: null,
@@ -2724,7 +2816,7 @@ async function main() {
             status: 'SCHEDULED',
             dueAt: new Date('2026-08-27T03:00:00.000Z'),
             windowEndsAt: new Date('2026-08-28T03:00:00.000Z'),
-            assignedStaffProfileId: RESTAURANT_E2E.operatorId,
+            assignedStaffProfileId: IDS.alexStaff,
             createdAt: FIXED_AT,
             updatedAt: FIXED_AT,
           },

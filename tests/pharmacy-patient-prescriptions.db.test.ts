@@ -170,12 +170,17 @@ describeIfDatabase('RX-01/RX-02 PostgreSQL RLS and cumulative fills', () => {
     await secondFill!.query('BEGIN');
     const secondPid = (await secondFill!.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
       .rows[0]!.pid;
-    const competingFill = secondFill!.query(
-      `INSERT INTO pharmacy_prescription_fills
-        (id, "prescriptionLineId", "fillSequence", "quantityCanonicalUnits",
-         "dispensedByUserId", "idempotencyKey")
-       VALUES ($1, $2, 1, 60, $3, $4)`,
-      [id('fill_second'), lineA, id('dispenser'), id('fill_key_second')]
+    // Attach the rejection assertion now: PostgreSQL can reject the competing
+    // insert as soon as the first transaction commits, before a later await
+    // would install a handler, which surfaces as an unhandled rejection.
+    const competingFill = expectPgCode('23514', () =>
+      secondFill!.query(
+        `INSERT INTO pharmacy_prescription_fills
+          (id, "prescriptionLineId", "fillSequence", "quantityCanonicalUnits",
+           "dispensedByUserId", "idempotencyKey")
+         VALUES ($1, $2, 1, 60, $3, $4)`,
+        [id('fill_second'), lineA, id('dispenser'), id('fill_key_second')]
+      )
     );
 
     let observedLockWait = false;
@@ -193,7 +198,7 @@ describeIfDatabase('RX-01/RX-02 PostgreSQL RLS and cumulative fills', () => {
     expect(observedLockWait).toBe(true);
 
     await firstFill!.query('COMMIT');
-    await expectPgCode('23514', () => competingFill);
+    await competingFill;
     await secondFill!.query('ROLLBACK');
 
     const cumulative = await runtime!.query<{ fills: number; units: number }>(
@@ -213,15 +218,27 @@ describeIfDatabase('RX-01/RX-02 PostgreSQL RLS and cumulative fills', () => {
       [id('consent'), id('patient_a'), id('recorder')]
     );
 
+    // DEV-96: the retention window trigger runs first on a prescription and refuses the
+    // delete of a record inside its window (55000) before the append-only guard is reached.
+    for (const [table, rowId, code] of [
+      ['pharmacy_patient_consents', id('consent'), '23514'],
+      ['pharmacy_prescriptions', id('prescription_a'), '55000'],
+      ['pharmacy_prescription_lines', lineA, '23514'],
+      ['pharmacy_prescription_fills', id('fill_first'), '23514'],
+    ] as const) {
+      await expectPgCode(code, () => runtime!.query(`DELETE FROM ${table} WHERE id = $1`, [rowId]));
+    }
     for (const [table, rowId] of [
       ['pharmacy_patient_consents', id('consent')],
       ['pharmacy_prescriptions', id('prescription_a')],
       ['pharmacy_prescription_lines', lineA],
       ['pharmacy_prescription_fills', id('fill_first')],
     ] as const) {
-      await expectPgCode('23514', () =>
-        runtime!.query(`DELETE FROM ${table} WHERE id = $1`, [rowId])
+      const kept = await runtime!.query(
+        `SELECT count(*)::int AS rows FROM ${table} WHERE id = $1`,
+        [rowId]
       );
+      expect(kept.rows[0]).toEqual({ rows: 1 });
     }
   });
 });

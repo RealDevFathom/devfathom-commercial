@@ -1,11 +1,16 @@
 'use client';
 
-import { useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
+import { ManualCardBreakdown } from '@/components/restaurant/manual-card-breakdown';
+
+import { useId, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import Link from 'next/link';
 import type { inferRouterOutputs } from '@trpc/server';
 
 import { useEntitlements } from '@/components/entitlements-provider';
 import { Button, buttonVariants } from '@/components/ui/button';
+import { TerminalWebhookKeyControl } from './terminal-webhook-key-control';
 import { Input } from '@/components/ui/input';
 import { PageHeader } from '@/components/ui/page-header';
 import { SectionCard } from '@/components/ui/section-card';
@@ -65,16 +70,22 @@ function Field({
   label,
   children,
   description,
+  descriptionId,
 }: {
   label: string;
   children: ReactNode;
   description?: string;
+  descriptionId?: string;
 }) {
   return (
     <label className="space-y-1.5">
       <span className={labelClass}>{label}</span>
       {children}
-      {description ? <span className="block text-xs text-text-muted">{description}</span> : null}
+      {description ? (
+        <span id={descriptionId} className="block text-xs text-text-muted">
+          {description}
+        </span>
+      ) : null}
     </label>
   );
 }
@@ -295,6 +306,7 @@ function AuthorizedMoneyConsole({ initialTab }: { initialTab: MoneyTab }) {
   const [terminalSource, setTerminalSource] = useState('terminal');
   const [externalTerminalId, setExternalTerminalId] = useState('');
   const [terminalDeviceId, setTerminalDeviceId] = useState('');
+  const terminalModeDescriptionId = useId();
   const [terminalMode, setTerminalMode] = useState<'DISABLED' | 'SIMULATION' | 'WEBHOOK'>(
     'DISABLED'
   );
@@ -487,7 +499,10 @@ function AuthorizedMoneyConsole({ initialTab }: { initialTab: MoneyTab }) {
         </SectionCard>
       ) : (
         <Tabs value={tab} onValueChange={updateTab}>
-          <TabsList aria-label="Restaurant Finance ledgers">
+          <TabsList
+            aria-label="Restaurant Finance ledgers"
+            className="max-w-full flex-wrap group-data-horizontal/tabs:h-auto"
+          >
             <TabsTrigger value="bills">Bills</TabsTrigger>
             <TabsTrigger value="payments">Payments</TabsTrigger>
             <TabsTrigger value="drawers">Drawers</TabsTrigger>
@@ -619,8 +634,14 @@ function AuthorizedMoneyConsole({ initialTab }: { initialTab: MoneyTab }) {
                         onChange={setTerminalDeviceId}
                       />
                     </Field>
-                    <Field label="Mode" description="Simulation is for tests and demos only.">
-                      <select
+                    <Field
+                      label="Mode"
+                      description="Simulation is for tests and demos only."
+                      descriptionId={terminalModeDescriptionId}
+                    >
+                      <StudioSelect
+                        aria-label="Mode"
+                        aria-describedby={terminalModeDescriptionId}
                         className="h-11 w-full rounded-sm border border-border-default bg-surface-card px-3 text-sm text-text-strong focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
                         value={terminalMode}
                         onChange={(event) =>
@@ -630,7 +651,7 @@ function AuthorizedMoneyConsole({ initialTab }: { initialTab: MoneyTab }) {
                         <option value="DISABLED">Disabled</option>
                         <option value="SIMULATION">Simulation — test/demo only</option>
                         <option value="WEBHOOK">Authenticated webhook</option>
-                      </select>
+                      </StudioSelect>
                     </Field>
                     <div className="md:col-span-2 flex items-center gap-3">
                       <Button
@@ -692,6 +713,13 @@ function AuthorizedMoneyConsole({ initialTab }: { initialTab: MoneyTab }) {
                               : 'neutral'
                         }
                       />
+                      {config.canManageWebhookKey && (
+                        <TerminalWebhookKeyControl
+                          branchId={config.branchId}
+                          configId={config.id}
+                          terminal={config.externalTerminalId}
+                        />
+                      )}
                     </div>
                   ))}
                 </SectionCard>
@@ -1051,7 +1079,14 @@ function BillRefundTable({ bill }: { bill: BillDetail }) {
                   <TableCell>{label(refund.kind)}</TableCell>
                   <TableCell numeric>{refund.amount}</TableCell>
                   <TableCell numeric>{refund.tipRefundAmount}</TableCell>
-                  <TableCell>{refund.reason}</TableCell>
+                  <TableCell>
+                    {refund.reason}
+                    {refund.cardMachineRefundReference ? (
+                      <p className="break-all text-xs text-text-muted">
+                        Card machine refund reference: {refund.cardMachineRefundReference}
+                      </p>
+                    ) : null}
+                  </TableCell>
                   <TableCell>{refund.businessDate}</TableCell>
                 </TableRow>
               ))}
@@ -1240,7 +1275,14 @@ function PaymentsLedger({
                           <TableCell>{label(refund.kind)}</TableCell>
                           <TableCell numeric>{refund.amount}</TableCell>
                           <TableCell numeric>{refund.tipRefundAmount}</TableCell>
-                          <TableCell>{refund.reason}</TableCell>
+                          <TableCell>
+                            {refund.reason}
+                            {refund.cardMachineRefundReference ? (
+                              <p className="break-all text-xs text-text-muted">
+                                Card machine refund reference: {refund.cardMachineRefundReference}
+                              </p>
+                            ) : null}
+                          </TableCell>
                           <TableCell>{refund.businessDate}</TableCell>
                         </TableRow>
                       ))}
@@ -1665,6 +1707,8 @@ function DailyCloseDetailPanel({
         <Stat label="Cash counted" value={totals.cashCounted} />
         <Stat label="Cash variance" value={totals.cashVariance} />
       </div>
+
+      <ManualCardBreakdown summary={detail.manualCardSummary} staff={staff} />
 
       <section aria-labelledby="close-tenders-heading">
         <h3 id="close-tenders-heading" className="mb-3 font-semibold text-text-strong">

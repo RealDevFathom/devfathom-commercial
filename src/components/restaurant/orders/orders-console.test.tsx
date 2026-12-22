@@ -1,7 +1,9 @@
+import { selectFieldControl } from '@/lib/testing/select-field';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { EntitlementView } from '@/lib/module-catalog';
+import type { OrderItemStatus } from '@/lib/restaurant/order-state-machine';
 
 const mocks = vi.hoisted(() => ({
   orders: {
@@ -47,7 +49,7 @@ const mocks = vi.hoisted(() => ({
       openedAt: new Date('2026-08-19T10:00:00Z'),
       closedAt: null,
       cancelledAt: null,
-      items: [],
+      items: [] as Array<{ id: string; name: string; status: OrderItemStatus; modifiers: [] }>,
       tables: [],
       events: [
         {
@@ -169,8 +171,41 @@ function renderConsole(enabled = true) {
   );
 }
 
+function openCancellationWithItems(...statuses: OrderItemStatus[]) {
+  mocks.order.data.items = statuses.map((status, index) => ({
+    id: `item_${index}`,
+    name: `Fixture item ${index}`,
+    status,
+    modifiers: [],
+  }));
+  renderConsole();
+  fireEvent.change(
+    selectFieldControl(
+      screen.getByLabelText('Branch', {
+        selector: ':not([data-select-field-native][aria-hidden="true"])',
+      })
+    ),
+    { target: { value: 'branch_1' } }
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'View order 42' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel order' }));
+  const dialog = screen.getByRole('dialog', { name: 'Cancel order #42?' });
+  const fields = within(dialog);
+  const select = (name: string) =>
+    selectFieldControl(
+      fields.getByLabelText(name, {
+        selector: ':not([data-select-field-native][aria-hidden="true"])',
+      })
+    );
+  fireEvent.change(select('Device'), { target: { value: 'device_1' } });
+  fireEvent.change(fields.getByLabelText('Reason'), { target: { value: 'Guest left' } });
+  const submit = fields.getByRole('button', { name: 'Confirm cancellation' });
+  return { fields, disposition: select('Wastage disposition'), submit };
+}
+
 describe('OrdersConsole', () => {
   beforeEach(() => {
+    mocks.order.data.items = [];
     vi.clearAllMocks();
     mocks.listCalls.length = 0;
     mocks.detailCalls.length = 0;
@@ -185,7 +220,14 @@ describe('OrdersConsole', () => {
 
     renderConsole();
     expect(mocks.listCalls.at(-1)?.enabled).toBe(false);
-    fireEvent.change(screen.getByLabelText('Branch'), { target: { value: 'branch_1' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Branch', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'branch_1' } }
+    );
     expect(mocks.listCalls.at(-1)).toEqual({
       input: { branchId: 'branch_1', limit: 25 },
       enabled: true,
@@ -203,7 +245,14 @@ describe('OrdersConsole', () => {
 
   it('names tables by their floor-plan code and never prints raw ids in the ledger', () => {
     renderConsole();
-    fireEvent.change(screen.getByLabelText('Branch'), { target: { value: 'branch_1' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Branch', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'branch_1' } }
+    );
     const row = screen.getByRole('button', { name: 'View order 42' }).closest('tr')!;
     expect(row).toHaveTextContent('#42');
     expect(within(row).getByText('T1')).toBeInTheDocument();
@@ -214,38 +263,125 @@ describe('OrdersConsole', () => {
   it('keeps DELIVERY available for historical order filtering', () => {
     renderConsole();
 
-    const channel = screen.getByLabelText('Channel');
-    expect(within(channel).getByRole('option', { name: 'DINE IN' })).toBeInTheDocument();
-    expect(within(channel).getByRole('option', { name: 'TAKEAWAY' })).toBeInTheDocument();
-    expect(within(channel).getByRole('option', { name: 'DELIVERY' })).toBeInTheDocument();
+    const channel = screen.getByLabelText('Channel', {
+      selector: ':not([data-select-field-native][aria-hidden="true"])',
+    });
+    expect(
+      within(selectFieldControl(channel)).getByRole('option', { hidden: true, name: 'DINE IN' })
+    ).toBeInTheDocument();
+    expect(
+      within(selectFieldControl(channel)).getByRole('option', { hidden: true, name: 'TAKEAWAY' })
+    ).toBeInTheDocument();
+    expect(
+      within(selectFieldControl(channel)).getByRole('option', { hidden: true, name: 'DELIVERY' })
+    ).toBeInTheDocument();
   });
 
-  it('cancels with exact attribution and a native idempotency key', () => {
+  it.each(['FIRING', 'PREPARED', 'REMAKE_REQUESTED'] as const)(
+    'requires an explicit wastage disposition before sending with a %s item',
+    (status) => {
+      const { fields, disposition, submit } = openCancellationWithItems('HELD', status);
+      expect(disposition).toBeRequired();
+      expect(disposition).toHaveValue('');
+      expect(
+        fields.getByText(/choose a wastage disposition for the prepared items/i)
+      ).toBeVisible();
+      fireEvent.click(submit);
+      expect(mocks.cancel).not.toHaveBeenCalled();
+      // Also guard direct submission when browser constraint validation is bypassed.
+      fireEvent.submit(submit.closest('form')!);
+      expect(mocks.cancel).not.toHaveBeenCalled();
+
+      fireEvent.change(disposition, { target: { value: 'WASTE' } });
+      fireEvent.click(submit);
+      expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ reason: 'Guest left', wastageDisposition: 'WASTE' })
+      );
+    }
+  );
+
+  it('keeps disposition optional when no active item is post-prep', () => {
+    const { disposition, submit } = openCancellationWithItems('HELD', 'QUEUED', 'SERVED', 'VOIDED');
+    expect(disposition).not.toBeRequired();
+    fireEvent.click(submit);
+    expect(mocks.cancel).toHaveBeenCalledTimes(1);
+    expect(mocks.cancel.mock.calls[0][0]).not.toHaveProperty('wastageDisposition');
+  });
+
+  it('cancels with session attribution, a verified approver credential, and a native idempotency key', () => {
     vi.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue(
       '00000000-0000-4000-8000-000000000045'
     );
     renderConsole();
-    fireEvent.change(screen.getByLabelText('Branch'), { target: { value: 'branch_1' } });
+    fireEvent.change(
+      selectFieldControl(
+        screen.getByLabelText('Branch', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      { target: { value: 'branch_1' } }
+    );
     fireEvent.click(screen.getByRole('button', { name: 'View order 42' }));
     fireEvent.click(screen.getByRole('button', { name: 'Cancel order' }));
 
     const dialog = screen.getByRole('dialog', { name: 'Cancel order #42?' });
-    fireEvent.change(within(dialog).getByLabelText('Acting staff member'), {
-      target: { value: 'staff_1' },
-    });
-    fireEvent.change(within(dialog).getByLabelText('Device'), {
-      target: { value: 'device_1' },
-    });
-    expect(within(dialog).getByText('Front Register — Downtown')).toBeVisible();
+    // The acting staff is the signed-in user; the console offers no actor picker.
+    expect(within(dialog).queryByLabelText('Acting staff member')).not.toBeInTheDocument();
+    expect(within(dialog).getByText(/recorded as your own signed-in staff profile/i)).toBeVisible();
+    expect(
+      within(dialog).queryByLabelText('Approving PIN or badge secret')
+    ).not.toBeInTheDocument();
+    fireEvent.change(
+      selectFieldControl(
+        within(dialog).getByLabelText('Device', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      {
+        target: { value: 'device_1' },
+      }
+    );
+    expect(
+      within(dialog).getByText('Front Register — Downtown', {
+        selector: '[data-slot="select-value"]',
+      })
+    ).toBeVisible();
     expect(within(dialog).queryByText('device_1')).not.toBeInTheDocument();
     fireEvent.change(within(dialog).getByLabelText('Reason'), {
       target: { value: 'Guest left' },
     });
-    fireEvent.change(within(dialog).getByLabelText('Wastage disposition'), {
-      target: { value: 'WASTE' },
-    });
-    fireEvent.change(within(dialog).getByLabelText('Approving staff member (optional)'), {
-      target: { value: 'manager_1' },
+    fireEvent.change(
+      selectFieldControl(
+        within(dialog).getByLabelText('Wastage disposition', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      {
+        target: { value: 'WASTE' },
+      }
+    );
+    fireEvent.change(
+      selectFieldControl(
+        within(dialog).getByLabelText('Approving staff member (optional)', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      {
+        target: { value: 'manager_1' },
+      }
+    );
+    fireEvent.change(
+      selectFieldControl(
+        within(dialog).getByLabelText('Approving credential type', {
+          selector: ':not([data-select-field-native][aria-hidden="true"])',
+        })
+      ),
+      {
+        target: { value: 'BADGE' },
+      }
+    );
+    fireEvent.change(within(dialog).getByLabelText('Approving PIN or badge secret'), {
+      target: { value: 'badge-77' },
     });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm cancellation' }));
 
@@ -254,8 +390,8 @@ describe('OrdersConsole', () => {
       reason: 'Guest left',
       wastageDisposition: 'WASTE',
       approvingStaffProfileId: 'manager_1',
+      approvingCredential: { type: 'BADGE', secret: 'badge-77' },
       actor: {
-        staffProfileId: 'staff_1',
         deviceId: 'device_1',
         idempotencyKey: '00000000-0000-4000-8000-000000000045',
       },

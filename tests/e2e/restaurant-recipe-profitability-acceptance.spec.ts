@@ -1,3 +1,4 @@
+import { chooseSelectField } from './fixtures/select-field';
 import { expect, test, type Locator, type Page, type Response } from '@playwright/test';
 import pg from 'pg';
 
@@ -924,21 +925,14 @@ async function applyFixtureWindow(page: Page, origin: string) {
   const filters = page.locator('[data-slot="section-card"]', {
     has: page.getByRole('heading', { name: 'Report filters', exact: true, level: 2 }),
   });
-  // The branch filter is a `<select>` WRAPPED by its `<label>` with no `htmlFor`
-  // (`restaurant/reports/page.tsx`). Playwright folds the whole label subtree —
-  // every `<option>` included — into the computed accessible name, so that name
-  // is `"BranchAll active branchesGulberg Café…"` and `getByLabel('Branch',
-  // { exact: true })` matches NOTHING; it does not fail fast, it waits out the
-  // test timeout. It is addressed by the field name the page's own GET form
-  // reads, and the visible caption is asserted separately so that half of the
-  // label contract keeps its coverage. The two date controls are bare `<input>`s,
-  // which contribute no text, so their exact label locators stand.
-  const branchFilter = filters.locator('select[name="branch"]');
+  // SelectField exposes the visible caption as the trigger's accessible name;
+  // the existing label assertion also checks the successful native form control.
+  const branchFilter = filters.getByRole('combobox', { name: 'Branch', exact: true });
   await expect(
     filters.locator('label:has(select[name="branch"])'),
     'the branch filter must stay labelled "Branch"'
   ).toContainText('Branch');
-  await branchFilter.selectOption(fixture.branchId);
+  await chooseSelectField(branchFilter, fixture.branchId);
   await filters.getByLabel('From date', { exact: true }).fill(BUSINESS_DATE);
   await filters.getByLabel('To date', { exact: true }).fill(BUSINESS_DATE);
   await filters.getByRole('button', { name: 'Apply filters', exact: true }).click();
@@ -1112,11 +1106,20 @@ test.describe('Restaurant recipe costing arithmetic', () => {
     // The console retries a non-authorization failure three times with backoff
     // before it surrenders, so the visible error legitimately lands seconds after
     // the first response; this is a bounded wait on a real state, not a sleep.
-    const alert = page
-      .getByRole('alert')
-      .filter({ hasText: 'Recipe cost could not be calculated.' });
+    const alert = page.getByRole('alert').filter({ hasText: 'Recipe cycle detected.' });
     await expect(alert).toBeVisible({ timeout: 30_000 });
-    await expect(alert.getByRole('button', { name: 'Try again', exact: true })).toBeVisible();
+    const recalculate = alert.getByRole('button', { name: 'Recalculate', exact: true });
+    await expect(recalculate).toBeVisible();
+    const recalculated = page.waitForResponse((response) =>
+      response.url().includes('restaurantCatalog.getRecipeCost')
+    );
+    await recalculate.click();
+    const retry = await recipeCostVerdict(await recalculated);
+    expect(retry.result).toBeUndefined();
+    expect(retry.error?.json?.data?.code).toBe('BAD_REQUEST');
+    expect(retry.error?.json?.data?.httpStatus).toBe(400);
+    expect(retry.error?.json?.message).toBe('Recipe cycle detected.');
+    await expect(alert).toBeVisible({ timeout: 30_000 });
     await expect(
       page.getByText('Missing cost', { exact: true }),
       'a refused cost is not a missing-ingredient warning'

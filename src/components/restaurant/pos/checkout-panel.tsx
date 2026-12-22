@@ -1,5 +1,7 @@
 'use client';
 
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 
 import {
@@ -8,6 +10,7 @@ import {
 } from '@/components/restaurant/restaurant-staff-select';
 
 import { Button } from '@/components/ui/button';
+import { billLineOptionLabels } from '@/lib/restaurant/bill-line-option-label';
 import {
   Dialog,
   DialogContent,
@@ -109,6 +112,7 @@ function CompControl({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const eligibleLines = lines.filter((line) => Number(line.compAmount) === 0);
+  const optionLabels = billLineOptionLabels(lines, eligibleLines);
   const managers = operators.filter(
     (operator) => operator.id !== actingOperatorId || operator.canSelfApprove
   );
@@ -192,7 +196,7 @@ function CompControl({
           <div className="my-4 space-y-3">
             <div className="space-y-1.5">
               <Label htmlFor={`comp-line-${billId}`}>Bill item</Label>
-              <select
+              <StudioSelect
                 id={`comp-line-${billId}`}
                 required
                 value={lineId}
@@ -202,10 +206,10 @@ function CompControl({
                 <option value="">Select an item</option>
                 {eligibleLines.map((line) => (
                   <option key={line.id} value={line.id}>
-                    {line.quantity} × {line.name} — {line.lineSubtotal}
+                    {optionLabels.get(line.id)}
                   </option>
                 ))}
-              </select>
+              </StudioSelect>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor={`comp-reason-${billId}`}>Comp reason</Label>
@@ -927,11 +931,7 @@ export function CheckoutPanel({
                   >
                     {busy ? 'Creating bill…' : 'Cut single bill'}
                   </Button>
-                  <SplitBillDialog
-                    items={summary.unbilledItems}
-                    disabled={busy}
-                    onSplit={cut}
-                  />
+                  <SplitBillDialog items={summary.unbilledItems} disabled={busy} onSplit={cut} />
                 </div>
               </SectionCard>
             ) : null}

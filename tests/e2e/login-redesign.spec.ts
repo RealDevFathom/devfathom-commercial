@@ -1,6 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { mkdir } from 'node:fs/promises';
+import { syntheticLicencePdf } from '../../src/lib/workspace-requests/licence-test-fixtures';
+
 async function captureState(page: Page, name: string) {
   for (const width of [375, 1440]) {
     await page.setViewportSize({ width, height: 960 });
@@ -224,7 +226,7 @@ for (const vertical of ['pharmacy', 'hotel'] as const) {
       await page.getByLabel('Licence copy', { exact: true }).setInputFiles({
         name: 'licence.pdf',
         mimeType: 'application/pdf',
-        buffer: Buffer.from('%PDF-1.7\nQA licence evidence'),
+        buffer: syntheticLicencePdf(),
       });
     } else {
       await page.getByLabel('Rooms', { exact: true }).fill('24');
@@ -254,9 +256,7 @@ for (const vertical of ['pharmacy', 'hotel'] as const) {
       expect(result.rows[0].status).toBe('NEW');
       expect(intake.details.vertical).toBe(vertical);
       if (vertical === 'pharmacy')
-        expect(Buffer.from(intake.document.base64, 'base64').toString()).toContain(
-          'QA licence evidence'
-        );
+        expect(Buffer.from(intake.document.base64, 'base64')).toEqual(syntheticLicencePdf());
     } finally {
       await db.end();
     }
@@ -269,20 +269,22 @@ for (const vertical of ['pharmacy', 'hotel'] as const) {
         fullPage: true,
       });
     }
+    if (vertical === 'pharmacy') {
+      await test.step('CRM reviewer retrieves this request’s private licence', async () => {
+        await reviewLicence(page, body.id);
+      });
+    }
   });
 }
 
-test('CRM reviewers can retrieve saved setup details and private licence evidence', async ({
-  page,
-  baseURL,
-}) => {
+async function reviewLicence(page: Page, requestId: string) {
   const { Client } = await import('pg');
   const { randomBytes, createHash } = await import('node:crypto');
   const db = new Client({ connectionString: process.env.DATABASE_URL });
   await db.connect();
   const id = `login-qa-${randomBytes(8).toString('hex')}`;
   const token = randomBytes(32).toString('hex');
-  const admin = new URL(baseURL!);
+  const admin = new URL(page.url());
   admin.hostname = 'admin.localhost';
   try {
     await db.query(
@@ -304,9 +306,10 @@ test('CRM reviewers can retrieve saved setup details and private licence evidenc
     ]);
     await page.goto(`${admin.origin}/platform/crm`);
     await expect(page.getByRole('heading', { name: 'Leads', exact: true })).toBeVisible();
-    await expect(
-      page.getByRole('link', { name: 'Download request details' }).first()
-    ).toBeVisible();
+    const request = page.getByRole('row').filter({
+      has: page.locator(`a[href="/api/platform/workspace-requests/${requestId}"]`),
+    });
+    await expect(request.getByRole('link', { name: 'Download request details' })).toBeVisible();
     for (const width of [375, 1440]) {
       await page.setViewportSize({ width, height: 960 });
       await page.screenshot({
@@ -316,21 +319,21 @@ test('CRM reviewers can retrieve saved setup details and private licence evidenc
         fullPage: true,
       });
     }
-    const docHref = await page
+    const docHref = await request
       .getByRole('link', { name: 'Download licence copy' })
-      .first()
       .getAttribute('href');
+    expect(docHref).toBe(`/api/platform/workspace-requests/${requestId}?document=1`);
     const document = await page.evaluate(async (path) => {
       const r = await fetch(path!);
       return {
         status: r.status,
         attachment: r.headers.get('content-disposition'),
-        text: await r.text(),
+        bytes: Array.from(new Uint8Array(await r.arrayBuffer())),
       };
     }, docHref);
     expect(document.status).toBe(200);
     expect(document.attachment).toContain('attachment');
-    expect(document.text).toContain('QA licence evidence');
+    expect(Buffer.from(document.bytes)).toEqual(syntheticLicencePdf());
     await page.context().clearCookies();
     const denied = await page.evaluate(async (path) => (await fetch(path!)).status, docHref);
     expect(denied).toBe(403);
@@ -338,7 +341,7 @@ test('CRM reviewers can retrieve saved setup details and private licence evidenc
     await db.query('DELETE FROM platform_users WHERE id=$1', [id]);
     await db.end();
   }
-});
+}
 
 for (const theme of ['light', 'dark'] as const) {
   test(`long populated passwords reserve reveal space at 375px in ${theme}`, async ({ page }) => {

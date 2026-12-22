@@ -15,7 +15,10 @@
 
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
+import { hasEffectiveConsent } from './consent-writer';
 import { maskedPatient } from './patient-prescriptions';
+import { prescriptionIsCurrent } from './prescription-calendar';
+import { latestGatingOf } from './review-release';
 
 export type CounterPrescriptionLine = {
   prescriptionLineId: string;
@@ -42,7 +45,7 @@ export type CounterPrescription = {
   custodyState: string;
   validFrom: string;
   validUntil: string;
-  /** False once `validUntil` has passed, computed against the caller's clock. */
+  /** Inclusive calendar validity, computed in the organization's timezone. */
   inDate: boolean;
   authorizedRepeats: number;
   lines: CounterPrescriptionLine[];
@@ -56,7 +59,6 @@ export type CounterPatientPanel = {
   phone: string | null;
   /** True when a current DISPENSING consent is on file for this patient. */
   dispensingConsent: boolean;
-  address: string | null;
   prescriptions: CounterPrescription[];
 };
 
@@ -114,14 +116,7 @@ export async function readCounterPatientPanel(
       displayName: true,
       cnic: true,
       phone: true,
-      address: true,
       dateOfBirth: true,
-      consents: {
-        where: { purpose: 'DISPENSING' },
-        orderBy: { version: 'desc' },
-        select: { granted: true, revokedAt: true },
-        take: 1,
-      },
       prescriptions: {
         orderBy: { capturedAt: 'desc' },
         take: 10,
@@ -144,12 +139,20 @@ export async function readCounterPatientPanel(
               authorizedCanonicalUnits: true,
               medicine: { select: { productName: true } },
               presentation: { select: { presentation: true } },
-              fills: { select: { quantityCanonicalUnits: true } },
+              // A fill reversed by a voided sale no longer uses up the line.
+              fills: { where: { reversedAt: null }, select: { quantityCanonicalUnits: true } },
               pharmacistReviewItems: {
                 select: {
                   decisions: {
                     orderBy: { createdAt: 'desc' },
-                    select: { kind: true, signedAt: true },
+                    select: {
+                      id: true,
+                      kind: true,
+                      actorUserId: true,
+                      signedAt: true,
+                      overrideSignedAt: true,
+                      createdAt: true,
+                    },
                   },
                 },
               },
@@ -160,17 +163,22 @@ export async function readCounterPatientPanel(
     },
   });
   if (!patient) throw new PharmacyCounterPrescriptionError('NOT_FOUND');
+  const organization = await db.organization.findUnique({
+    where: { id: organizationId },
+    select: { timezone: true },
+  });
 
   const masked = maskedPatient(patient);
-  const consent = patient.consents[0];
+  // Same channel-agnostic rule as the server dispensing gate, so the panel never
+  // shows consent the sale would then refuse.
+  const dispensingConsent = await hasEffectiveConsent(db, organizationId, patient.id, 'DISPENSING');
 
   return {
     patientId: masked.id,
     displayName: masked.displayName,
     cnic: masked.cnic,
     phone: masked.phone,
-    address: patient.address,
-    dispensingConsent: Boolean(consent?.granted) && consent?.revokedAt === null,
+    dispensingConsent,
     prescriptions: patient.prescriptions.map((prescription) => ({
       prescriptionId: prescription.id,
       prescriberName: prescription.prescriber.name,
@@ -178,9 +186,12 @@ export async function readCounterPatientPanel(
       custodyState: prescription.custodyState,
       validFrom: prescription.validFrom.toISOString(),
       validUntil: prescription.validUntil.toISOString(),
-      inDate:
-        prescription.validFrom.getTime() <= at.getTime() &&
-        prescription.validUntil.getTime() > at.getTime(),
+      inDate: prescriptionIsCurrent(
+        prescription.validFrom,
+        prescription.validUntil,
+        at,
+        organization?.timezone
+      ),
       authorizedRepeats: prescription.authorizedRepeats,
       lines: prescription.lines.map((line) => {
         const filledCanonicalUnits = line.fills.reduce(
@@ -202,9 +213,9 @@ export async function readCounterPatientPanel(
             0,
             line.authorizedCanonicalUnits - filledCanonicalUnits
           ),
-          verified: decisions.some(
-            (decision) => decision.kind === 'SIGN' && decision.signedAt !== null
-          ),
+          // DEV-1071: verified while the prescription line's decision in force, across every
+          // fill and bill, is a signature (a SIGN or a signed override); a later refusal clears it.
+          verified: ['SIGN', 'OVERRIDE'].includes(latestGatingOf(decisions)?.kind ?? 'REFUSE'),
           latestDecision: decisions[0]?.kind ?? null,
         };
       }),

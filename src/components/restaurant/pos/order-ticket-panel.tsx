@@ -1,3 +1,4 @@
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import { type FormEvent, useMemo, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
@@ -40,7 +41,7 @@ export type OrderDetail = {
   items: OrderItem[];
   kitchenTickets: Array<{ id: string; ticketNumber: number; stationId: string }>;
   tables: { id: string; tableId: string; active: boolean }[];
-  totals: { subtotal: string; tax: string; serviceCharge: string; deliveryFee?: string };
+  totals: { subtotal: string; tax: string | null; serviceCharge: string; deliveryFee?: string };
 };
 
 export function canCloseDeliveredOrder(
@@ -359,14 +360,15 @@ export function OrderTicketPanel({
               <div className="mt-5 grid gap-3 border-t border-border-subtle pt-5 md:grid-cols-2">
                 <div className="space-y-2 rounded-lg border border-border-subtle p-3">
                   <p className="text-sm font-semibold text-text-strong">Move table</p>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 gap-2">
                     <div>
                       <Label htmlFor="move-from">Current table</Label>
-                      <select
+                      <StudioSelect
+                        wrapLabels
                         id="move-from"
                         value={fromTableId}
                         onChange={(event) => setFromTableId(event.target.value)}
-                        className="mt-1.5 h-11 w-full rounded-md border border-input bg-surface-card px-3 text-sm focus-visible:ring-3 focus-visible:ring-ring/50"
+                        className="mt-1.5 h-auto min-h-11 w-full rounded-md border border-input bg-surface-card px-3 text-sm focus-visible:ring-3 focus-visible:ring-ring/50"
                       >
                         <option value="">Choose table</option>
                         {activeTables.map((id) => (
@@ -374,15 +376,16 @@ export function OrderTicketPanel({
                             {tableLabel(id)}
                           </option>
                         ))}
-                      </select>
+                      </StudioSelect>
                     </div>
                     <div>
                       <Label htmlFor="move-to">Destination table</Label>
-                      <select
+                      <StudioSelect
+                        wrapLabels
                         id="move-to"
                         value={toTableId}
                         onChange={(event) => setToTableId(event.target.value)}
-                        className="mt-1.5 h-11 w-full rounded-md border border-input bg-surface-card px-3 text-sm focus-visible:ring-3 focus-visible:ring-ring/50"
+                        className="mt-1.5 h-auto min-h-11 w-full rounded-md border border-input bg-surface-card px-3 text-sm focus-visible:ring-3 focus-visible:ring-ring/50"
                       >
                         <option value="">Choose available table</option>
                         {availableDestinations.map((table) => (
@@ -390,7 +393,7 @@ export function OrderTicketPanel({
                             {table.label}
                           </option>
                         ))}
-                      </select>
+                      </StudioSelect>
                     </div>
                   </div>
                   <Button
@@ -452,7 +455,7 @@ export function OrderTicketPanel({
                 {order.totals.subtotal}
               </span>
               <span className="ml-2 font-mono tabular-nums">
-                Tax {order.totals.tax} · Service {order.totals.serviceCharge}
+                Tax {order.totals.tax ?? 'unavailable'} · Service {order.totals.serviceCharge}
                 {order.channel === 'DELIVERY'
                   ? ` · Delivery fee ${order.totals.deliveryFee ?? '0'}`
                   : ''}
@@ -531,7 +534,7 @@ export function OrderTicketPanel({
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="wastage-disposition">Wastage disposition</Label>
-                    <select
+                    <StudioSelect
                       id="wastage-disposition"
                       value={disposition}
                       onChange={(event) =>
@@ -542,7 +545,7 @@ export function OrderTicketPanel({
                       <option value="WASTE">Waste</option>
                       <option value="RESTOCK">Restock</option>
                       <option value="NONE">None</option>
-                    </select>
+                    </StudioSelect>
                   </div>
                 </>
               ) : null}

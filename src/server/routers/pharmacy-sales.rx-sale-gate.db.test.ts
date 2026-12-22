@@ -8,6 +8,12 @@
 import { randomBytes } from 'node:crypto';
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { workspaceToday } from '@/lib/timezone';
+import { PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
+import {
+  pharmacyRegulatoryFixture,
+  retirePharmacyRegulatoryRules,
+} from '@/lib/test-support/pharmacy-regulatory';
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 if (databaseUrl) process.env.DATABASE_URL = databaseUrl;
@@ -29,9 +35,23 @@ const ids = {
   userDenied: `user_r518_udeny_${suffix}`,
   /** Role DENYs pharmacy:dispense; a user override ALLOWs it. */
   roleDenied: `user_r518_rdeny_${suffix}`,
+  /** DEV-622: the shipped role templates, persisted exactly as onboarding creates them. */
+  templatePharmacist: `user_r518_tpharm_${suffix}`,
+  templateCashier: `user_r518_tcash_${suffix}`,
+  pharmacistCashier: `user_r518_combined_${suffix}`,
 };
-const businessDate = new Date('2026-10-22T00:00:00.000Z');
+/** The grants a shipped pharmacy role template materialises. */
+const templateGrants = (key: string): Array<[string, 'ALLOW' | 'DENY']> =>
+  PHARMACY_ROLE_TEMPLATES.find((role) => role.key === key)!.capabilities.map((capability) => [
+    capability,
+    'ALLOW',
+  ]);
+const rulesId = pharmacyRegulatoryFixture(ids.branch).rules.id;
+// DEV-630: drawers and tenders book on the workspace's current business day (UTC here).
+const businessDate = new Date(`${workspaceToday('UTC')}T00:00:00.000Z`);
 const deviceFor = (userId: string) => `device-${userId}`;
+/** DEV-725: bills start on a counter device with an OPEN drawer; the pharmacist opens this one. */
+const counterDevice = () => deviceFor(ids.pharmacist);
 const key = () => randomBytes(8).toString('hex');
 const DENIED = {
   code: 'FORBIDDEN',
@@ -43,7 +63,7 @@ const FORBIDDEN = { code: 'FORBIDDEN' };
 type ScopedDb = import('@/lib/tenancy/scoped-db').ScopedDb;
 type Cart = { status: string; totals: { netMinor: number; tenderedMinor: number } };
 type SalesCaller = {
-  create: (input: { branchId: string }) => Promise<{ id: string }>;
+  create: (input: { branchId: string; deviceId: string }) => Promise<{ id: string }>;
   addLine: (input: Record<string, unknown>) => Promise<{ line: { id: string } }>;
   linkCustomer: (input: Record<string, unknown>) => Promise<unknown>;
   counterCart: (input: { branchId: string; saleId: string }) => Promise<Cart>;
@@ -55,9 +75,14 @@ type SalesCaller = {
 let withTenantDb: typeof import('@/lib/tenancy/scoped-db').withTenantDb;
 let withPlatformDb: typeof import('@/lib/tenancy/scoped-db').withPlatformDb;
 let pharmacySalesRouter: typeof import('./pharmacy-sales').pharmacySalesRouter;
+let pharmacyDispensingRouter: typeof import('./pharmacy-dispensing').pharmacyDispensingRouter;
+let ownPin: typeof import('@/lib/pharmacy/own-pin');
+let selfSignRule: typeof import('@/lib/pharmacy/rx-review-self-sign');
 let disconnect: (() => Promise<void>) | null = null;
 let rx: { medicineId: string; presentationId: string; packLevelId: string };
 let patientId: string;
+/** DEV-629: the patient's current prescription line every Rx line below is dispensed against. */
+let prescriptionLineId: string;
 
 function act<T>(userId: string, run: (api: SalesCaller, db: ScopedDb) => Promise<T>) {
   return withTenantDb(
@@ -95,6 +120,48 @@ function act<T>(userId: string, run: (api: SalesCaller, db: ScopedDb) => Promise
   );
 }
 
+/**
+ * DEV-950: a pharmacist working alone (nobody else at the branch has a PIN and the dispensing
+ * right) signs the RX-03 review of a line they rang up with their own PIN, re-entered now.
+ */
+function selfSign(userId: string, saleLineId: string, pin: string) {
+  return withTenantDb(
+    ids.org,
+    async (db) => {
+      const review = await db.pharmacyPharmacistReviewItem.findFirstOrThrow({
+        where: { saleLineId },
+      });
+      const caller = pharmacyDispensingRouter.createCaller({
+        db,
+        entitlements: {
+          organizationId: ids.org,
+          enabledModules: ['pharmacy-counter'],
+          modules: [],
+          limits: {},
+          seatLimit: 10,
+          activeSeats: 1,
+        },
+        session: {
+          expires: 'later',
+          user: {
+            id: userId,
+            role: 'EMPLOYEE',
+            department: 'LEADERSHIP',
+            status: 'ACTIVE',
+            organizationId: ids.org,
+          },
+        },
+        organization: { id: ids.org, vertical: 'PHARMACY' },
+        support: null,
+        requestMeta: { ip: null, userAgent: null },
+        audit: { detail: {} },
+      } as never);
+      return caller.selfSignReview({ reviewItemId: review.id, pin });
+    },
+    { timeout: 60_000, userId }
+  );
+}
+
 const rxLine = (saleId: string, quantity = 1) => ({
   branchId: ids.branch,
   saleId,
@@ -104,14 +171,33 @@ const rxLine = (saleId: string, quantity = 1) => ({
   saleUnit: 'STRIP',
   quantity,
   canonicalUnitsPerSaleUnit: 10,
+  prescription: { prescriptionLineId, patientId },
   idempotencyKey: key(),
 });
 
-/** A sale holding one Rx line the pharmacist added, optionally linked to the loyalty customer. */
-function pharmacistSale({ customer = false, quantity = 1 } = {}) {
-  return act(ids.pharmacist, async (api) => {
-    const sale = await api.create({ branchId: ids.branch });
-    await api.addLine(rxLine(sale.id, quantity));
+/**
+ * A sale holding one Rx line the pharmacist added against the patient's prescription, optionally
+ * linked to the loyalty customer. DEV-629: unless `signed` is false, a second pharmacist of the
+ * branch signs the RX-03 review addLine queued for the line. The database refuses a signature by
+ * the user who queued the review (pharmacy_review_no_self_approval), so the pharmacist who rang
+ * the line up cannot sign it; a sole pharmacist has no self-approval path yet (DEV-948 report).
+ */
+function pharmacistSale({ customer = false, quantity = 1, signed = true } = {}) {
+  return act(ids.pharmacist, async (api, db) => {
+    const sale = await api.create({ branchId: ids.branch, deviceId: counterDevice() });
+    const added = await api.addLine(rxLine(sale.id, quantity));
+    const review = await db.pharmacyPharmacistReviewItem.findFirstOrThrow({
+      where: { saleLineId: added.line.id, prescriptionLineId },
+    });
+    if (signed)
+      await db.pharmacyPharmacistReviewDecision.create({
+        data: {
+          reviewItemId: review.id,
+          kind: 'SIGN',
+          actorUserId: ids.templatePharmacist,
+          signedAt: new Date(),
+        },
+      });
     if (customer)
       await api.linkCustomer({
         branchId: ids.branch,
@@ -156,19 +242,24 @@ const payInPoints = (userId: string, sale: { saleId: string; netMinor: number })
 
 /**
  * addLine, a full cash tender, and a loyalty-funded completion are each refused, and nothing is
- * paid. `tenderRefusal` is the gate's own refusal unless the user holds an explicit DENY: with
+ * paid. `counterRefusal` is the gate's own refusal unless the user holds an explicit DENY: with
  * the central precedence fix (6b120a50) the counter-access check refuses that user first, which
- * is still a 403 that pays nothing.
+ * is still a 403 that pays nothing. DEV-607: bill creation and addLine use that same
+ * counter-access check, so it refuses such a user there too, before any stock is allocated.
  */
 async function expectRefusedEverywhere(
   userId: string,
-  tenderRefusal: { code: string; message?: string } = DENIED
+  counterRefusal: { code: string; message?: string } = DENIED
 ) {
   await expect(
-    act(userId, async (api) => api.addLine(rxLine((await api.create({ branchId: ids.branch })).id)))
-  ).rejects.toMatchObject(DENIED);
+    act(userId, async (api) =>
+      api.addLine(
+        rxLine((await api.create({ branchId: ids.branch, deviceId: counterDevice() })).id)
+      )
+    )
+  ).rejects.toMatchObject(counterRefusal);
   const tendered = await pharmacistSale();
-  await expect(payInCash(userId, tendered)).rejects.toMatchObject(tenderRefusal);
+  await expect(payInCash(userId, tendered)).rejects.toMatchObject(counterRefusal);
   const redeemed = await pharmacistSale({ customer: true });
   await expect(payInPoints(userId, redeemed)).rejects.toMatchObject(DENIED);
   for (const sale of [tendered, redeemed])
@@ -182,9 +273,13 @@ beforeAll(async () => {
   const ledger = await import('@/lib/pharmacy/stock-ledger');
   const { seedDepartments } = await import('@/lib/test-support/departments');
   const { db } = await import('@/lib/db');
+  const loyalty = await import('@/lib/pharmacy/loyalty-program');
   withTenantDb = scoped.withTenantDb;
   withPlatformDb = scoped.withPlatformDb;
   pharmacySalesRouter = sales.pharmacySalesRouter;
+  pharmacyDispensingRouter = (await import('./pharmacy-dispensing')).pharmacyDispensingRouter;
+  ownPin = await import('@/lib/pharmacy/own-pin');
+  selfSignRule = await import('@/lib/pharmacy/rx-review-self-sign');
   disconnect = () => db.$disconnect();
   const [role] = await withPlatformDb((tx) =>
     tx.$queryRawUnsafe<Array<{ rolsuper: boolean; rolbypassrls: boolean }>>(
@@ -192,10 +287,13 @@ beforeAll(async () => {
     )
   );
   expect(role).toEqual({ rolsuper: false, rolbypassrls: false });
+  const { rules, profile } = pharmacyRegulatoryFixture(ids.branch);
+  await withPlatformDb((tx) => tx.jurisdictionRuleSet.create({ data: rules }));
   await withPlatformDb((tx) =>
     tx.$executeRawUnsafe(
-      `INSERT INTO organizations (id, slug, "legalName", "displayName", vertical, status, "deploymentMode", "createdAt", "updatedAt")
-       VALUES ($1, $1, 'Rx gate', 'Rx gate', 'PHARMACY', 'ACTIVE', 'SHARED', now(), now())`,
+      // DEV-961: these approvals use PINs, which apply while the authenticator for approvals is off.
+      `INSERT INTO organizations (id, slug, "legalName", "displayName", vertical, status, "deploymentMode", "createdAt", "updatedAt", "requireApprovalAuthenticator")
+       VALUES ($1, $1, 'Rx gate', 'Rx gate', 'PHARMACY', 'ACTIVE', 'SHARED', now(), now(), false)`,
       ids.org
     )
   );
@@ -210,6 +308,9 @@ beforeAll(async () => {
         city: 'Lahore',
         provinceCode: 'PB',
       },
+    });
+    await tx.branchRegulatoryProfile.create({
+      data: { ...profile, premises: { addressLine: '1 Road', city: 'Lahore' } },
     });
     // Persisted roles: the Cashier template's grants, a pharmacist with the exact grant, and the
     // two explicit-DENY combinations.
@@ -248,6 +349,9 @@ beforeAll(async () => {
         ],
         override: 'ALLOW',
       },
+      { id: ids.templatePharmacist, role: templateGrants('pharmacist') },
+      { id: ids.templateCashier, role: templateGrants('cashier') },
+      { id: ids.pharmacistCashier, role: templateGrants('pharmacist-cashier') },
     ];
     for (const user of users) {
       await tx.organizationRole.create({
@@ -338,6 +442,32 @@ beforeAll(async () => {
     };
     const patient = await tx.pharmacyPatient.create({ data: { displayName: 'Ayesha Khan' } });
     patientId = patient.id;
+    const prescriber = await tx.pharmacyPrescriber.create({
+      data: { name: 'Dr Sana Malik', registrationNumber: `PMDC-${suffix}` },
+    });
+    const prescription = await tx.prescription.create({
+      data: {
+        patientId,
+        prescriberId: prescriber.id,
+        sourceKind: 'PAPER_IMAGE',
+        sourceFileRef: `paper:${suffix}`,
+        validFrom: new Date(Date.now() - 30 * 86_400_000),
+        validUntil: new Date(Date.now() + 365 * 86_400_000),
+        authorizedRepeats: 100,
+        capturedByUserId: ids.pharmacist,
+        lines: {
+          create: {
+            lineNumber: 1,
+            medicineId: rx.medicineId,
+            presentationId: rx.presentationId,
+            authorizedCanonicalUnits: 100_000,
+            directions: 'One capsule three times a day',
+          },
+        },
+      },
+      include: { lines: true },
+    });
+    prescriptionLineId = prescription.lines[0]!.id;
     await tx.patientConsent.create({
       data: {
         patientId,
@@ -349,8 +479,8 @@ beforeAll(async () => {
       },
     });
   });
-  for (const userId of [ids.cashier, ids.pharmacist, ids.userDenied, ids.roleDenied])
-    await act(userId, (api) =>
+  const openDrawer = (userId: string) =>
+    act(userId, (api) =>
       api.openDrawer({
         branchId: ids.branch,
         deviceId: deviceFor(userId),
@@ -358,6 +488,25 @@ beforeAll(async () => {
         openingFloatMinor: 0,
       })
     );
+  for (const userId of [ids.cashier, ids.pharmacist, ids.templateCashier]) await openDrawer(userId);
+  // DEV-279 / DEV-659: a drawer takes the cash-tender gate. Its counter family
+  // check includes pharmacy:dispense, and an explicit DENY there (user over a role
+  // ALLOW, or role over a user ALLOW) revokes the family. So neither user can open
+  // a drawer, just as neither can tender cash below.
+  for (const userId of [ids.userDenied, ids.roleDenied])
+    await expect(openDrawer(userId)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'You do not have permission for this action.',
+    });
+  // DEV-746: nothing is earned until the owner sets an earn rate. One point for every PKR 2
+  // makes the four-strip sale below (PKR 80) earn 40 points; a one-strip bill (PKR 20) costs 20.
+  await withTenantDb(ids.org, (tx) =>
+    loyalty.publishLoyaltyProgramVersion(
+      tx,
+      { organizationId: ids.org, actorId: ids.pharmacist },
+      loyalty.stepRule(1, 2)
+    )
+  );
   // The customer earns real points: the pharmacist sells and is paid for four strips. A refused
   // redemption rolls back, so the balance covers every one-strip redemption below.
   const earning = await pharmacistSale({ customer: true, quantity: 4 });
@@ -365,6 +514,9 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  // Synthetic TEST-* rule sets are global; close them so later suites (onboarding)
+  // never list them as published jurisdictions.
+  if (databaseUrl) await retirePharmacyRegulatoryRules(withPlatformDb, [rulesId]);
   await disconnect?.();
 });
 
@@ -377,6 +529,36 @@ describeIfDatabase('Rx/restricted sale gate with persisted roles (#518 launch fi
     await expectRefusedEverywhere(ids.userDenied, FORBIDDEN);
   });
 
+  it('refuses to take payment for an Rx line with no prescription (DEV-629)', async () => {
+    const unprescribed = await act(ids.pharmacist, async (api) => {
+      const sale = await api.create({ branchId: ids.branch, deviceId: counterDevice() });
+      await api.addLine({ ...rxLine(sale.id), prescription: undefined });
+      const bill = await api.counterCart({ branchId: ids.branch, saleId: sale.id });
+      return { saleId: sale.id, netMinor: bill.totals.netMinor };
+    });
+    await expect(payInCash(ids.pharmacist, unprescribed)).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message:
+        'A prescription-only or restricted medicine needs a prescription a pharmacist attached to the line before it can be sold.',
+    });
+    expect(await cart(unprescribed.saleId)).toMatchObject({
+      status: 'OPEN',
+      totals: { tenderedMinor: 0 },
+    });
+  });
+
+  it('refuses to take payment for an Rx line whose pharmacist review is unsigned (DEV-629)', async () => {
+    const unsigned = await pharmacistSale({ signed: false });
+    await expect(payInCash(ids.pharmacist, unsigned)).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'A signed pharmacist decision is required.',
+    });
+    expect(await cart(unsigned.saleId)).toMatchObject({
+      status: 'OPEN',
+      totals: { tenderedMinor: 0 },
+    });
+  });
+
   it('lets a dispense holder add the line and complete it by cash or by points', async () => {
     const byCash = await pharmacistSale();
     await expect(payInCash(ids.pharmacist, byCash)).resolves.toMatchObject({ settled: true });
@@ -384,6 +566,92 @@ describeIfDatabase('Rx/restricted sale gate with persisted roles (#518 launch fi
     const byPoints = await pharmacistSale({ customer: true });
     await expect(payInPoints(ids.pharmacist, byPoints)).resolves.toMatchObject({ settled: true });
     expect(await cart(byPoints.saleId)).toMatchObject({ status: 'COMPLETED' });
+  });
+
+  // DEV-622 (#1241, owner decision 15 Nov): the default templates keep their limits, and the
+  // opt-in Pharmacist and cashier role lets one person finish a prescription sale alone.
+  describe('shipped role templates (DEV-622)', () => {
+    it('lets the Pharmacist and cashier role sell a prescription line end to end', async () => {
+      const combined = ids.pharmacistCashier;
+      await act(combined, (api) =>
+        api.openDrawer({
+          branchId: ids.branch,
+          deviceId: deviceFor(combined),
+          businessDate,
+          openingFloatMinor: 0,
+        })
+      );
+      // DEV-950: the person sets their own PIN once, as on "Your PIN".
+      await withTenantDb(ids.org, (tx) =>
+        ownPin.saveOwnPin(tx, { organizationId: ids.org, userId: combined, pin: '4826' })
+      );
+      const sale = await act(combined, async (api) => {
+        const created = await api.create({ branchId: ids.branch, deviceId: deviceFor(combined) });
+        const added = await api.addLine(rxLine(created.id));
+        const bill = await api.counterCart({ branchId: ids.branch, saleId: created.id });
+        return { saleId: created.id, netMinor: bill.totals.netMinor, saleLineId: added.line.id };
+      });
+      expect(sale.netMinor).toBeGreaterThan(0);
+      // DEV-950: the solo rule. Every other member holding the dispensing right at this branch,
+      // PIN or not, could sign it from the pharmacist queue; here two such pharmacists work.
+      const scope = { organizationId: ids.org, branchId: ids.branch, actorId: combined };
+      const otherSigners = () =>
+        withTenantDb(ids.org, (db) => selfSignRule.otherRxReviewSigners(db, scope));
+      expect((await otherSigners()).map((other) => other.id).sort()).toEqual(
+        [ids.pharmacist, ids.templatePharmacist].sort()
+      );
+      const colleagues = { userId: { in: [ids.pharmacist, ids.templatePharmacist] } };
+      const assigned = (active: boolean) =>
+        withTenantDb(ids.org, (db) =>
+          db.pharmacyBranchAssignment.updateMany({
+            where: { ...colleagues, branchId: ids.branch },
+            data: { active },
+          })
+        );
+      // This seller works alone: the two pharmacists are off this branch for the sale.
+      await assigned(false);
+      try {
+        expect(await otherSigners()).toEqual([]);
+        // Nobody else at this branch could sign it, so they sign it themselves with that PIN.
+        await selfSign(combined, sale.saleLineId, '4826');
+      } finally {
+        await assigned(true);
+      }
+      await expect(payInCash(combined, sale)).resolves.toMatchObject({ settled: true });
+      expect(await cart(sale.saleId)).toMatchObject({
+        status: 'COMPLETED',
+        totals: { tenderedMinor: sale.netMinor },
+      });
+    });
+
+    it('still refuses the default Pharmacist at payment and at the drawer', async () => {
+      const pharmacist = ids.templatePharmacist;
+      const NO_PERMISSION = {
+        code: 'FORBIDDEN',
+        message: 'You do not have permission for this action.',
+      };
+      await expect(
+        act(pharmacist, (api) =>
+          api.openDrawer({
+            branchId: ids.branch,
+            deviceId: deviceFor(pharmacist),
+            businessDate,
+            openingFloatMinor: 0,
+          })
+        )
+      ).rejects.toMatchObject(NO_PERMISSION);
+      // A prescription bill the default Pharmacist cannot pay, whether for cash or points.
+      const sale = await pharmacistSale();
+      await expect(payInCash(pharmacist, sale)).rejects.toMatchObject(NO_PERMISSION);
+      expect(await cart(sale.saleId)).toMatchObject({
+        status: 'OPEN',
+        totals: { tenderedMinor: 0 },
+      });
+    });
+
+    it('still refuses the default Cashier on a prescription line', async () => {
+      await expectRefusedEverywhere(ids.templateCashier);
+    });
   });
 
   describe('with an owner-policy row that says allow', () => {

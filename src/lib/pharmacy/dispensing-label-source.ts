@@ -1,14 +1,17 @@
 import 'server-only';
+import { readReviewRelease } from './review-release';
 
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 import type { CounterReceipt } from './counter-receipt';
 import type { DispensingLabelSource } from './dispensing-label';
+import { regulatoryProfileInForceWhere } from './regulatory-start';
 
 /** Read-only label provenance. Never translate directions or substitute a licence. */
 export async function readDispensingLabelSources(
   db: ScopedDb,
   { organizationId, branchId }: { organizationId: string; branchId: string },
-  receipt: CounterReceipt
+  receipt: CounterReceipt,
+  timeZone?: string | null
 ): Promise<DispensingLabelSource[]> {
   const scope = { organizationId, branchId };
   if (receipt.receiptNumber === null || !receipt.completedAt) return [];
@@ -17,8 +20,8 @@ export async function readDispensingLabelSources(
     db.branchRegulatoryProfile.findFirst({
       where: {
         ...scope,
-        effectiveFrom: { lte: at },
-        OR: [{ effectiveTo: null }, { effectiveTo: { gt: at } }],
+        // DEV-298: a sale on a profile's start day uses it from local midnight.
+        ...regulatoryProfileInForceWhere(at, timeZone),
       },
       orderBy: { version: 'desc' },
       select: { licenceNumber: true, qualifiedPersonRegistration: true },
@@ -41,13 +44,20 @@ export async function readDispensingLabelSources(
   if (!profile?.licenceNumber.trim() || !profile.qualifiedPersonRegistration.trim()) return [];
   const sources: DispensingLabelSource[] = [];
   for (const line of lines) {
+    const { signature } = await readReviewRelease(db, {
+      organizationId,
+      reviewItem: { saleLineId: line.id },
+    });
+    if (!signature) continue;
     const captures = await db.pharmacyRefillReminderCapture.findMany({
       where: {
         ...scope,
         pharmacistDecision: {
           organizationId: scope.organizationId,
-          kind: 'SIGN',
-          signedAt: { not: null },
+          id: signature.id,
+          ...(signature.kind === 'OVERRIDE'
+            ? { kind: 'OVERRIDE', overrideSignedAt: { not: null } }
+            : { kind: 'SIGN', signedAt: { not: null } }),
           reviewItem: {
             organizationId: scope.organizationId,
             saleLineId: line.id,

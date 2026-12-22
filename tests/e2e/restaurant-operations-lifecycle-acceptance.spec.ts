@@ -1,3 +1,4 @@
+import { chooseSelectField, selectFieldNative } from './fixtures/select-field';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import pg from 'pg';
 
@@ -91,21 +92,20 @@ const SOP_BUSINESS_DATE = '2026-08-27';
 const SOP_TEMPLATE_NAME = 'Opening food-safety check';
 const SOP_STEP_TITLE = 'Record cold-storage temperature';
 /**
- * The occurrence is a PERSON-target assignment owned by the seeded operator.
- * `assertOccurrenceOwner` (src/lib/restaurant/sop-execution.ts) rejects every
- * command whose acting staff profile is not that owner — including the board's
- * default "Current web user" — so the owner must be chosen explicitly even
- * though the signed-in actor holds `*`.
- *
- * That gate guards START, COMPLETE STEP and SUBMIT alike, and each of the three
- * is a separate server-rendered form render, so the owner is selected once per
- * command below. `verify` is deliberately NOT owner-gated (the assertion is
- * absent from that path), which is what makes the manager's co-signature on a
- * different person's work a real approval rather than self-approval.
+ * The roster/assignment legs below still pick the seeded operator as the person
+ * a new assignment or shift is FOR (that is a target, not an actor).
  */
 const SOP_OWNER_STAFF_NAME = 'E2E Operator';
-/** A different person signs the verification, so co-signature is real. */
-const SOP_VERIFIER_STAFF_NAME = 'E2E Manager';
+/**
+ * Every SOP command is recorded against the signed-in user's own staff profile;
+ * the board offers no "who did it" picker and the server ignores any client actor
+ * id (H5). The seeded PERSON-target occurrence is therefore owned by the signed-in
+ * admin's staff profile, which `assertOccurrenceOwner` requires for START,
+ * COMPLETE STEP and SUBMIT, and the same session records the verification.
+ */
+const SOP_SESSION_STAFF_NAME = 'Alex Carter';
+/** `seed-restaurant-e2e.ts` IDS.alexStaff — the restaurantAdmin's staff profile. */
+const SOP_SESSION_STAFF_PROFILE_ID = 'staff_chai_chowk_alex';
 const SOP_COMPLETION_NOTE = 'Walk-in chiller held at 3C at open.';
 const SOP_VERIFICATION_REASON = 'Temperature log matches the chiller display.';
 
@@ -346,11 +346,13 @@ function sectionCard(page: Page, heading: string, level: 2 | 3 = 3): Locator {
  * change (`code`, `(default)`) cannot silently mis-target another branch.
  */
 async function selectSeededBranch(select: Locator) {
-  const option = select.locator('option').filter({ hasText: BRANCH_NAME });
+  const option = (await selectFieldNative(select))
+    .locator('option')
+    .filter({ hasText: BRANCH_NAME });
   await expect(option, `the ${BRANCH_NAME} branch option must load`).toHaveCount(1);
   const value = await option.getAttribute('value');
   expect(value, 'the branch option must carry a value').toBeTruthy();
-  await select.selectOption(value!);
+  await chooseSelectField(select, value!);
 }
 
 // ── SOP execution ────────────────────────────────────────────────────────────
@@ -366,10 +368,9 @@ test('the seeded daily SOP is completed, submitted LATE past its window, and ver
       main(page).getByRole('heading', { level: 1, name: 'Branch SOP board' })
     ).toBeVisible();
 
-    // `Branch` and `Business date` are implicit labels wrapping their control, so
-    // the accessible name can absorb the control's own value. Substring matching
-    // is used throughout this board for that reason.
-    await selectSeededBranch(main(page).getByLabel('Branch'));
+    // The branch trigger exposes its visible caption; Business date keeps its
+    // existing implicit-label locator.
+    await selectSeededBranch(main(page).getByRole('combobox', { name: 'Branch', exact: true }));
     await main(page).getByLabel('Business date').fill(SOP_BUSINESS_DATE);
     await main(page).getByRole('button', { name: 'Load board' }).click();
     await page.waitForURL(new RegExp(`[?&]date=${SOP_BUSINESS_DATE}(?:&|$)`, 'u'));
@@ -403,9 +404,6 @@ test('the seeded daily SOP is completed, submitted LATE past its window, and ver
 
     // ── Start ────────────────────────────────────────────────────────────────
     const operatorControls = sopForm(page, 'Start SOP');
-    await operatorControls.getByLabel('Acting staff').selectOption({
-      label: SOP_OWNER_STAFF_NAME,
-    });
     await runSopCommand(
       page,
       boardUrl,
@@ -416,7 +414,7 @@ test('the seeded daily SOP is completed, submitted LATE past its window, and ver
     await expect(sopCard(page, 'Due')).toHaveCount(0);
     await expect(
       main(page).getByRole('button', { name: 'Submit for review', exact: true })
-    ).toBeVisible();
+    ).toHaveCount(0);
 
     // ── Complete the checklist ───────────────────────────────────────────────
     await withFixtureContext(
@@ -424,9 +422,6 @@ test('the seeded daily SOP is completed, submitted LATE past its window, and ver
       SOP_OCCURRENCE_STEP_REQUIREMENT,
       async () => {
         const stepForm = sopForm(page, 'Complete step');
-        await stepForm.getByLabel('Completing staff').selectOption({
-          label: SOP_OWNER_STAFF_NAME,
-        });
         await stepForm.getByLabel('Completion note').fill(SOP_COMPLETION_NOTE);
         await runSopCommand(
           page,
@@ -440,25 +435,17 @@ test('the seeded daily SOP is completed, submitted LATE past its window, and ver
         const checklistStep = main(page).getByRole('listitem').filter({ hasText: SOP_STEP_TITLE });
         await expect(checklistStep).toContainText('Complete');
         await expect(checklistStep).toContainText(`Note: ${SOP_COMPLETION_NOTE}`);
-        await expect(checklistStep).toContainText(`Completed by ${SOP_OWNER_STAFF_NAME}`);
+        await expect(checklistStep).toContainText(`Completed by ${SOP_SESSION_STAFF_NAME}`);
         await expect(sopCard(page, 'In progress')).toContainText('OPENING · 1/1 steps');
       }
     );
 
     // ── Submit after the window closed ───────────────────────────────────────
-    // The owner must be re-selected for THIS command. `Submit for review` lives
-    // in the same single `Operator controls` form as `Start SOP`, and that form
-    // has one uncontrolled, server-rendered `Acting staff` select whose default
-    // option carries an empty value ("Current web user"). The Server Function
-    // reads an empty value as "no acting staff", and `submitOccurrence` is
-    // owner-gated, so it would answer `A completing staff profile is required.`
-    // The selection made for `start` cannot carry over: `runSopCommand` ends
-    // every command with a full navigation back to the board, which re-renders
-    // the select at its default.
+    // Recorded as the signed-in staff profile, like every SOP command.
     const submitControls = sopForm(page, 'Submit for review');
-    await submitControls.getByLabel('Acting staff').selectOption({
-      label: SOP_OWNER_STAFF_NAME,
-    });
+    await expect(
+      submitControls.getByRole('button', { name: 'Submit for review', exact: true })
+    ).toBeEnabled();
     // The seeded window ended 2026-08-28T03:00Z, so `submitOccurrence` records
     // LATE rather than SUBMITTED. That is the assertion — not a tolerance.
     await runSopCommand(
@@ -507,15 +494,12 @@ test('the seeded daily SOP is completed, submitted LATE past its window, and ver
         resolved: false,
         step_completed: true,
         step_note: SOP_COMPLETION_NOTE,
-        step_actor: fixture.operator.staffProfileId,
+        step_actor: SOP_SESSION_STAFF_PROFILE_ID,
       },
     ]);
 
     // ── Verify ───────────────────────────────────────────────────────────────
     const verifierControls = sopForm(page, 'Verify');
-    await verifierControls.getByLabel('Verifier').selectOption({
-      label: SOP_VERIFIER_STAFF_NAME,
-    });
     await verifierControls.getByLabel('Verification reason').fill(SOP_VERIFICATION_REASON);
     await runSopCommand(
       page,
@@ -565,7 +549,7 @@ test('the seeded daily SOP is completed, submitted LATE past its window, and ver
         status: 'VERIFIED',
         resolved: true,
         action: 'VERIFY',
-        actor: fixture.manager.staffProfileId,
+        actor: SOP_SESSION_STAFF_PROFILE_ID,
         reason: SOP_VERIFICATION_REASON,
         // Single-signature verification; only a waiver carries a co-authorization.
         co_authorization: null,
@@ -589,7 +573,7 @@ test('a published shift is stamped to the branch operating day, re-versions on e
     // read back (a shift whose end is already past presents as `ABSENT`), and so
     // the assertion does not depend on the runner host's timezone.
     const businessDay = branchDay(1);
-    await selectSeededBranch(page.getByLabel('Branch', { exact: true }));
+    await selectSeededBranch(page.getByRole('combobox', { name: 'Branch', exact: true }));
     await page.getByLabel('From', { exact: true }).fill(businessDay);
     await page.getByLabel('To', { exact: true }).fill(businessDay);
 
@@ -602,7 +586,9 @@ test('a published shift is stamped to the branch operating day, re-versions on e
     // The dialog states the zone its `datetime-local` inputs are read in; the
     // SERVER still derives the operating day from the branch cutoff.
     await expect(createDialog).toContainText(`Times are entered in ${BRANCH_TIMEZONE}`);
-    await createDialog.getByLabel('Operator').selectOption({ label: SOP_OWNER_STAFF_NAME });
+    await chooseSelectField(createDialog.getByRole('combobox', { name: 'Operator', exact: true }), {
+      label: SOP_OWNER_STAFF_NAME,
+    });
     await createDialog.getByLabel('Starts').fill(`${businessDay}T09:00`);
     await createDialog.getByLabel('Ends').fill(`${businessDay}T17:00`);
     await createDialog.getByLabel('Role').fill(SHIFT_ROLE);
@@ -753,9 +739,9 @@ test('an operator without staff:manage is refused the manager roster and keeps o
   // console gates the roster behind never populates, and the manager roster is
   // never requested at all — refused, fail-closed, one seam before the one this
   // case originally reached for.
-  const branchPicker = page.getByLabel('Branch', { exact: true });
+  const branchPicker = page.getByRole('combobox', { name: 'Branch', exact: true });
   await expect(
-    branchPicker.locator('option').filter({ hasText: BRANCH_NAME }),
+    (await selectFieldNative(branchPicker)).locator('option').filter({ hasText: BRANCH_NAME }),
     'a staff:manage-less operator must not be offered a branch to administer'
   ).toHaveCount(0);
   await expect(branchPicker, 'the branch picker must be inert, not merely empty').toBeDisabled();
@@ -776,7 +762,10 @@ async function openOperationsPos(page: Page, delivery: boolean) {
   const operator = delivery ? fixture.deliveryOperator : fixture.operator;
   await installSeededTerminalCookie(page.context(), device, origin);
   await page.goto(new URL('/pos', origin).href);
-  await page.getByLabel('Operator', { exact: true }).selectOption(operator.staffProfileId);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Operator', exact: true }),
+    operator.staffProfileId
+  );
   await page.getByLabel('Operator PIN', { exact: true }).fill(operator.pin);
   await page.getByRole('button', { name: 'Unlock terminal' }).click();
   await expect(page.getByRole('heading', { name: 'Order pad' })).toBeVisible();
@@ -786,7 +775,10 @@ test('WHA-1599 floor table edit reaches the POS table map', async ({ page }, tes
   test.slow();
   await signInAs(page, 'restaurantAdmin');
   await page.goto(new URL('/restaurant/floor', page.url()).href);
-  await page.getByLabel('Branch', { exact: true }).selectOption(fixture.branchId);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Branch', exact: true }),
+    fixture.branchId
+  );
   const original = await withTenantPool(
     async (pool) =>
       (
@@ -824,7 +816,7 @@ test('WHA-1599 floor table edit reaches the POS table map', async ({ page }, tes
     expect(result.rows).toEqual([{ code: 'QA1599', capacity: 7 }]);
   });
   await openOperationsPos(page, false);
-  await page.getByLabel('Channel', { exact: true }).selectOption('DINE_IN');
+  await chooseSelectField(page.getByRole('combobox', { name: 'Channel', exact: true }), 'DINE_IN');
   const table = page.getByRole('checkbox', { name: /QA1599.*7 seats/ });
   await expect(table).toBeEnabled();
   await table.check();
@@ -842,9 +834,10 @@ test('WHA-1599 delivery zone and saved address attach through POS to KDS', async
   test.slow();
   await signInAs(page, 'restaurantAdmin');
   await page.goto(new URL('/restaurant/delivery', page.url()).href);
-  await page
-    .getByRole('combobox', { name: 'Branch', exact: true })
-    .selectOption(fixture.delivery.branchId);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Branch', exact: true }),
+    fixture.delivery.branchId
+  );
   await page.getByRole('button', { name: 'Add zone', exact: true }).click();
   let dialog = page.getByRole('dialog');
   await dialog.getByLabel('Zone name').fill('QA1599 zone');
@@ -854,7 +847,10 @@ test('WHA-1599 delivery zone and saved address attach through POS to KDS', async
   await dialog.getByRole('button', { name: 'Add zone', exact: true }).click();
   await expect(dialog).toBeHidden();
   await expect(main(page).getByText('QA1599 zone', { exact: true })).toBeVisible();
-  await page.getByLabel('Customer', { exact: true }).selectOption(fixture.customer.id);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Customer', exact: true }),
+    fixture.customer.id
+  );
   await page.getByRole('button', { name: 'Add address', exact: true }).click();
   dialog = page.getByRole('dialog');
   await dialog.getByLabel('Address label').fill('QA1599 home');
@@ -871,12 +867,16 @@ test('WHA-1599 delivery zone and saved address attach through POS to KDS', async
     contentType: 'image/png',
   });
   await openOperationsPos(page, true);
-  await page.getByLabel('Channel', { exact: true }).selectOption('DELIVERY');
+  await chooseSelectField(page.getByRole('combobox', { name: 'Channel', exact: true }), 'DELIVERY');
   await page.getByLabel('Customer name').fill(fixture.customer.name);
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await page.getByRole('button', { name: new RegExp(fixture.customer.name) }).click();
-  await page.getByLabel('Saved address').selectOption({ label: 'QA1599 home · E2E Guest' });
-  await page.getByLabel('Delivery zone').selectOption({ label: 'QA1599 zone' });
+  await chooseSelectField(page.getByRole('combobox', { name: 'Saved address', exact: true }), {
+    label: 'QA1599 home · E2E Guest',
+  });
+  await chooseSelectField(page.getByRole('combobox', { name: 'Delivery zone', exact: true }), {
+    label: 'QA1599 zone',
+  });
   await page.getByRole('button', { name: new RegExp(fixture.menuItem.name) }).click();
   await page.getByLabel(new RegExp(fixture.modifier.name)).check();
   await page.getByRole('button', { name: 'Add to order' }).click();
@@ -908,7 +908,10 @@ test('WHA-1599 delivery zone and saved address attach through POS to KDS', async
     await installSeededTerminalCookie(context, fixture.delivery.kds, origin);
     const kds = await context.newPage();
     await kds.goto('/kds');
-    await kds.getByLabel('Acting operator').selectOption(fixture.deliveryOperator.staffProfileId);
+    await chooseSelectField(
+      kds.getByRole('combobox', { name: 'Acting operator', exact: true }),
+      fixture.deliveryOperator.staffProfileId
+    );
     await kds.getByLabel('Operator PIN', { exact: true }).fill(fixture.deliveryOperator.pin);
     await kds.getByRole('button', { name: 'Verify PIN and unlock' }).click();
     const order = kds.getByRole('article').filter({ hasText: `Order #${opened.orderNumber}` });

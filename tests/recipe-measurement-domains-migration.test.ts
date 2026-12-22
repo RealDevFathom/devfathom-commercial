@@ -136,7 +136,9 @@ const databaseUrl = process.env.TEST_DATABASE_URL ?? process.env.DATABASE_URL;
         INSERT INTO "restaurant_recipe_lines" ("quantity") VALUES (0.0001);
         INSERT INTO "restaurant_ingredients" ("referenceCost") VALUES (0), (0.0001), (NULL);
       `);
-      const result = await client.query('SELECT COUNT(*)::int AS count FROM "restaurant_ingredients"');
+      const result = await client.query(
+        'SELECT COUNT(*)::int AS count FROM "restaurant_ingredients"'
+      );
       expect(result.rows[0].count).toBe(3);
     } finally {
       await client.query('ROLLBACK');

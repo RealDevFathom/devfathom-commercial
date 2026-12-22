@@ -1,5 +1,7 @@
 'use client';
 
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
+
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useSession } from 'next-auth/react';
 import { Loader2, Printer } from 'lucide-react';
@@ -87,7 +89,7 @@ function PrintRoutingEditor({ ownerKey }: { ownerKey: string }) {
   const busy = useRef(false);
   const currentBranch = useRef('');
   const readGeneration = useRef(0);
-  const attempts = useRef(new Map<string, { key: string; createdAt: string }>());
+  const attempts = useRef(new Map<string, { key: string }>());
   const [records, setRecords] = useState<Record<string, BranchState> | null>(null);
   const [branchId, setBranchId] = useState('');
   const [revision, setRevision] = useState(0);
@@ -389,10 +391,7 @@ function PrintRoutingEditor({ ownerKey }: { ownerKey: string }) {
       ]);
       let attempt = attempts.current.get(destination);
       if (!attempt) {
-        attempt = {
-          key: `receipt-test:${browserUuid()}`,
-          createdAt: new Date().toISOString(),
-        };
+        attempt = { key: `receipt-test:${browserUuid()}` };
         attempts.current.set(destination, attempt);
       }
       sent = true;
@@ -401,19 +400,10 @@ function PrintRoutingEditor({ ownerKey }: { ownerKey: string }) {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           branchId: saved.id,
-          stationId: null,
           idempotencyKey: attempt.key,
           expectedDestination: {
             printerId: route.printerId,
             registeredPrinterId: route.registeredPrinterId ?? null,
-          },
-          document: {
-            type: 'RECEIPT',
-            reference: attempt.key,
-            title: 'RECEIPT PRINTER TEST',
-            createdAt: attempt.createdAt,
-            lines: [{ quantity: 1, label: 'Setup test - not a sale or payment' }],
-            footer: 'Confirm this test at the selected printer. No financial transaction.',
           },
         }),
       });
@@ -487,7 +477,7 @@ function PrintRoutingEditor({ ownerKey }: { ownerKey: string }) {
           <>
             <label className="block text-xs font-medium text-foreground">
               Branch
-              <select
+              <StudioSelect
                 value={branchId}
                 onChange={(event) => changeBranch(event.target.value)}
                 disabled={!!action}
@@ -498,7 +488,7 @@ function PrintRoutingEditor({ ownerKey }: { ownerKey: string }) {
                     {branch.name}
                   </option>
                 ))}
-              </select>
+              </StudioSelect>
             </label>
             {record?.error && (
               <p role="alert" className="text-sm text-destructive">
@@ -576,7 +566,7 @@ function PrintRoutingEditor({ ownerKey }: { ownerKey: string }) {
                   <div className="grid gap-3 sm:grid-cols-2">
                     <label className="text-xs font-medium text-foreground">
                       Station
-                      <select
+                      <StudioSelect
                         aria-label={`${label} station`}
                         value={route.stationId ?? ''}
                         onChange={(event) =>
@@ -590,11 +580,11 @@ function PrintRoutingEditor({ ownerKey }: { ownerKey: string }) {
                             {station.name}
                           </option>
                         ))}
-                      </select>
+                      </StudioSelect>
                     </label>
                     <label className="text-xs font-medium text-foreground">
                       Destination
-                      <select
+                      <StudioSelect
                         aria-label={`${label} destination`}
                         value={route.registeredPrinterId ?? ''}
                         onChange={(event) => {
@@ -623,7 +613,7 @@ function PrintRoutingEditor({ ownerKey }: { ownerKey: string }) {
                               {printer.name} · {printer.bridge.name} · {printer.address}
                             </option>
                           ))}
-                      </select>
+                      </StudioSelect>
                     </label>
                     <label className="text-xs font-medium text-foreground">
                       Printer ID

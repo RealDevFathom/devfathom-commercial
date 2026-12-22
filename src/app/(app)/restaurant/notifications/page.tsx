@@ -1,3 +1,4 @@
+import { SelectField as StudioSelect } from '@/components/ui/select-field';
 import type { inferRouterOutputs } from '@trpc/server';
 import { TRPCError } from '@trpc/server';
 import { revalidatePath } from 'next/cache';
@@ -416,7 +417,7 @@ function NotificationsView(props: NotificationsViewProps) {
           <div className="mt-4 rounded-[var(--radius-sm)] border border-border-subtle bg-surface-sunken p-4">
             <p className="font-semibold text-text-strong">Permission denied</p>
             <p className="mt-1 text-sm text-text-muted">
-              The staff:manage permission is required to configure or inspect webhook delivery.
+              Staff management access is required to configure or inspect webhook delivery.
             </p>
           </div>
         ) : (
@@ -451,14 +452,14 @@ function NotificationsView(props: NotificationsViewProps) {
               </label>
               <label className="text-sm text-text-body">
                 Delivery state
-                <select
+                <StudioSelect
                   className="mt-1 min-h-11 w-full rounded-md border border-input bg-surface-raised px-3 text-text-strong outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
                   defaultValue={String(webhook.config?.enabled ?? false)}
                   name="enabled"
                 >
                   <option value="true">Enabled</option>
                   <option value="false">Disabled</option>
-                </select>
+                </StudioSelect>
               </label>
               <p
                 className="text-xs leading-relaxed text-text-muted md:col-span-2"
@@ -496,8 +497,8 @@ function NotificationsView(props: NotificationsViewProps) {
                   </p>
                 </div>
                 <label className="flex items-start gap-2 text-sm text-text-body">
-                  <input className="mt-1" name="confirmed" required type="checkbox" />
-                  I understand that the endpoint and signing secret will be deleted.
+                  <input className="mt-1" name="confirmed" required type="checkbox" />I understand
+                  that the endpoint and signing secret will be deleted.
                 </label>
                 <Button type="submit" variant="destructive">
                   Remove webhook
@@ -866,7 +867,7 @@ function NotificationsView(props: NotificationsViewProps) {
               <div className="rounded-[var(--radius-sm)] border border-border-subtle bg-surface-sunken p-4">
                 <h3 className="font-semibold text-text-strong">Permission denied</h3>
                 <p className="mt-2 text-sm leading-relaxed text-text-muted">
-                  The staff:manage permission is required to view or change organization and branch
+                  Staff management access is required to view or change organization and branch
                   routing.
                 </p>
               </div>
@@ -901,7 +902,7 @@ function NotificationsView(props: NotificationsViewProps) {
                     ) : null}
                     <label className="min-w-0 flex-1 text-sm text-text-body">
                       Branch
-                      <select
+                      <StudioSelect
                         className="mt-1 min-h-11 w-full rounded-md border border-input bg-surface-raised px-3 text-sm text-text-strong outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
                         defaultValue={matrixBranch?.id ?? ''}
                         disabled={!activeBranches.length}
@@ -915,7 +916,7 @@ function NotificationsView(props: NotificationsViewProps) {
                             {branch.name} · {branch.timezone}
                           </option>
                         ))}
-                      </select>
+                      </StudioSelect>
                     </label>
                     <Button
                       className="min-h-11 self-end"

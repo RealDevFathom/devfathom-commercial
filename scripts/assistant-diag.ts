@@ -8,10 +8,15 @@ import { assistantSystemPrompt } from '../src/lib/ai/prompt';
 async function main() {
   const admin = await db.user.findFirst({
     where: { role: 'ADMIN' },
-    select: { id: true, name: true, role: true },
+    select: { id: true, name: true, role: true, organizationId: true },
   });
   if (!admin) throw new Error('no admin user found');
-  const ctx = { userId: admin.id, role: admin.role, name: admin.name };
+  const ctx = {
+    organizationId: admin.organizationId,
+    userId: admin.id,
+    role: admin.role,
+    name: admin.name,
+  };
 
   const prompt = process.argv[2] ?? 'List employees';
   // Wrap every tool execute so we SEE the real error instead of the masked one.
@@ -42,7 +47,7 @@ async function main() {
       system: assistantSystemPrompt(ctx),
       prompt,
       tools,
-      toolChoice: assistantToolChoice(prompt),
+      toolChoice: assistantToolChoice(),
       stopWhen: stepCountIs(6),
       providerOptions: ai.providerOptions,
     });

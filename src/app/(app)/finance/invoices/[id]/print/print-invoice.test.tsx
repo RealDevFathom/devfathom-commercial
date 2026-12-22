@@ -26,6 +26,14 @@ function invoice(overrides: Record<string, unknown> = {}) {
     // client-side re-summing instead of rendering the server-authoritative values.
     payments: [{ id: 'payment-1', amount: 999 }],
     client: { name: 'Example Client', contacts: [] },
+    issuer: {
+      legalName: 'Northwind Studio LLC',
+      displayName: 'Northwind Studio',
+      logoUrl: null,
+      supportEmail: null,
+      address: null,
+      taxId: null,
+    },
     project: null,
     notes: null,
     createdAt: new Date('2026-10-01T00:00:00.000Z'),
@@ -93,4 +101,99 @@ describe('InvoicePrintView', () => {
     expect(screen.getByText('Amount paid').nextElementSibling).toHaveTextContent('$1,000');
     expect(screen.getByText('Balance due').nextElementSibling).toHaveTextContent('$0');
   });
+
+  it('names the issuing workspace as the seller instead of the platform', () => {
+    mocks.useQuery.mockReturnValue({
+      isLoading: false,
+      data: invoice({
+        issuer: {
+          legalName: 'Northwind Studio LLC',
+          displayName: 'Northwind Studio',
+          logoUrl: 'https://cdn.example.com/northwind-logo.png',
+          supportEmail: 'billing@northwind.example',
+        },
+      }),
+    });
+
+    const { container } = render(<InvoicePrintView invoiceId="invoice-497" />);
+    const issuer = screen.getByTestId('invoice-issuer');
+
+    expect(issuer).toHaveTextContent('Northwind Studio');
+    expect(issuer).toHaveTextContent('Northwind Studio LLC');
+    expect(issuer).toHaveTextContent('billing@northwind.example');
+    expect(issuer.querySelector('img')).toHaveAttribute(
+      'src',
+      'https://cdn.example.com/northwind-logo.png'
+    );
+    const paper = container.querySelector('#invoice-print');
+    expect(paper).not.toHaveTextContent(/DevFathom/i);
+    expect(paper).not.toHaveTextContent('hub.devfathom.com');
+  });
+
+  it('prints the legal name once when it matches the display name and has no logo', () => {
+    mocks.useQuery.mockReturnValue({
+      isLoading: false,
+      data: invoice({
+        issuer: {
+          legalName: 'Harbor Labs',
+          displayName: 'Harbor Labs',
+          logoUrl: null,
+          supportEmail: null,
+        },
+      }),
+    });
+
+    render(<InvoicePrintView invoiceId="invoice-497" />);
+    const issuer = screen.getByTestId('invoice-issuer');
+
+    expect(screen.getAllByText('Harbor Labs')).toHaveLength(1);
+    expect(issuer.querySelector('img')).toBeNull();
+  });
+
+  it('prints the agency address and tax ID in the issuer block', () => {
+    mocks.useQuery.mockReturnValue({
+      isLoading: false,
+      data: invoice({
+        issuer: {
+          legalName: 'Northwind Studio LLC',
+          displayName: 'Northwind Studio',
+          logoUrl: null,
+          supportEmail: null,
+          address: '1 Quay St, Lagos',
+          taxId: 'TIN-12345',
+        },
+      }),
+    });
+
+    render(<InvoicePrintView invoiceId="invoice-497" />);
+
+    expect(screen.getByTestId('invoice-issuer-address')).toHaveTextContent('1 Quay St, Lagos');
+    expect(screen.getByTestId('invoice-issuer-tax-id')).toHaveTextContent('Tax ID: TIN-12345');
+  });
+
+  it('omits address and tax ID lines when the agency has none', () => {
+    mocks.useQuery.mockReturnValue({ isLoading: false, data: invoice() });
+
+    render(<InvoicePrintView invoiceId="invoice-497" />);
+
+    expect(screen.queryByTestId('invoice-issuer-address')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('invoice-issuer-tax-id')).not.toBeInTheDocument();
+  });
+});
+
+it('prints the persisted discount as a deduction with authoritative tax and total', () => {
+  mocks.useQuery.mockReturnValue({
+    isLoading: false,
+    data: invoice({ discount: '125.50', tax: '10.25', total: '884.75' }),
+  });
+  render(<InvoicePrintView invoiceId="invoice-497" />);
+  expect(screen.getByText('Discount').nextElementSibling).toHaveTextContent('-$125.5');
+  expect(screen.getByText('Tax').nextElementSibling).toHaveTextContent('$10.25');
+  expect(screen.getByText('Total').nextElementSibling).toHaveTextContent('$884.75');
+});
+
+it('omits a zero discount for older invoices', () => {
+  mocks.useQuery.mockReturnValue({ isLoading: false, data: invoice({ discount: 0 }) });
+  render(<InvoicePrintView invoiceId="invoice-497" />);
+  expect(screen.queryByText('Discount')).not.toBeInTheDocument();
 });

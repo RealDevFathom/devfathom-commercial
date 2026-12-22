@@ -1,0 +1,70 @@
+{
+  "orders": [
+    {
+      "eventName": "Acceptance catering unconfirmed control",
+      "status": "DRAFT",
+      "quote": "100.00",
+      "booked": false,
+      "approved": false,
+      "confirmed": false,
+      "snapshot": null
+    },
+    {
+      "eventName": "Acceptance catering frozen quote",
+      "status": "CONFIRMED",
+      "quote": "100.00",
+      "booked": true,
+      "approved": true,
+      "confirmed": true,
+      "snapshot": "2.2000"
+    },
+    {
+      "eventName": "Acceptance catering pre-production cancellation",
+      "status": "CANCELLED",
+      "quote": "60.00",
+      "booked": true,
+      "approved": true,
+      "confirmed": true,
+      "snapshot": "2.2000"
+    },
+    {
+      "eventName": "Acceptance catering delivered cancellation",
+      "status": "CANCELLED",
+      "quote": "80.00",
+      "booked": true,
+      "approved": true,
+      "confirmed": true,
+      "snapshot": "2.2000"
+    }
+  ],
+  "inventory": [
+    {
+      "eventName": "Acceptance catering delivered cancellation",
+      "phase": "consumption",
+      "reason": "RECIPE_CONSUMPTION",
+      "quantity": "-800.000000"
+    },
+    {
+      "eventName": "Acceptance catering delivered cancellation",
+      "phase": "consumption",
+      "reason": "RECIPE_CONSUMPTION",
+      "quantity": "-160.000000"
+    }
+  ],
+  "dispositions": [
+    {
+      "eventName": "Acceptance catering delivered cancellation",
+      "kind": "UNUSED_RETURN",
+      "quantity": "160.000000",
+      "reason": "SALE_REVERSAL",
+      "sameStockLocation": true
+    },
+    {
+      "eventName": "Acceptance catering delivered cancellation",
+      "kind": "UNUSED_RETURN",
+      "quantity": "800.000000",
+      "reason": "SALE_REVERSAL",
+      "sameStockLocation": true
+    }
+  ]
+}

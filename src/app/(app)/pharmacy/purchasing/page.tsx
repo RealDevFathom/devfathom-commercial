@@ -7,7 +7,10 @@ import { SectionCard } from '@/components/ui/section-card';
 import { Stat } from '@/components/ui/stat';
 import { StatusPill } from '@/components/ui/status-pill';
 import { hasModule } from '@/lib/entitlements';
-import { resolveBranch } from './_components/branch-scope';
+import { readBrandMixAccess } from '@/lib/pharmacy/brand-mix-access';
+import { readPharmacyAdviceAccess } from '@/lib/pharmacy/advice-access';
+import { actorCanProcure } from '@/lib/pharmacy/procurement-access';
+import { ChooseBranchState, resolveBranch } from './_components/branch-scope';
 import {
   AccessState,
   EmptyState,
@@ -23,6 +26,11 @@ import {
   tenantContext,
   type SearchQuery,
 } from './_lib/console';
+import {
+  readPolicyForDisplay,
+  supplierChecksOn,
+  supplierComplianceCaller,
+} from './suppliers/_lib/supplier-compliance';
 
 export const metadata: Metadata = { title: 'Purchasing · Pharmacy' };
 
@@ -30,8 +38,7 @@ const HEADING = 'Purchasing & receiving';
 const DESCRIPTION =
   'Suppliers, requisitions, orders, the goods-in bench and supplier returns. Everything a pharmacy buys passes through here on its way to being saleable stock.';
 
-type ReadState =
-  { kind: 'known'; value: number } | { kind: 'unavailable' | 'denied' | 'unselected' };
+type ReadState = { kind: 'known'; value: number } | { kind: 'unavailable' | 'denied' };
 
 function isAccessDenied(error: unknown): boolean {
   return (
@@ -55,8 +62,6 @@ function readLabel(state: ReadState) {
       return 'Unavailable';
     case 'denied':
       return 'Access denied';
-    case 'unselected':
-      return 'Unselected';
   }
 }
 
@@ -95,6 +100,7 @@ export default async function PharmacyPurchasingPage({
   const requestedBranch = param(query, 'branch');
   const notice = noticeFrom(query);
   const ctx = await tenantContext();
+  const brandMix = await readBrandMixAccess(ctx);
   if (!ctx)
     return <AccessState heading={HEADING} description={DESCRIPTION} moduleEnabled={false} />;
   const moduleEnabled = hasModule(ctx.entitlements, 'pharmacy-procurement');
@@ -102,6 +108,11 @@ export default async function PharmacyPurchasingPage({
     return (
       <AccessState heading={HEADING} description={DESCRIPTION} moduleEnabled={moduleEnabled} />
     );
+  }
+  // #979: suppliers, requisitions and orders are procurement work, closed to a
+  // counter-only role exactly as Goods-in is.
+  if (!(await actorCanProcure(ctx.db, ctx.session.user.id))) {
+    return <AccessState heading={HEADING} description={DESCRIPTION} moduleEnabled />;
   }
   const caller = await purchasingCaller();
   if (!caller) {
@@ -119,34 +130,34 @@ export default async function PharmacyPurchasingPage({
       return <AccessState heading={HEADING} description={DESCRIPTION} moduleEnabled />;
     }
     return (
-      <main className="min-w-0 space-y-6">
+      <div className="min-w-0 space-y-6">
         <PurchasingHeader heading={HEADING} description={DESCRIPTION} />
-        <PurchasingTabs active={PURCHASING_ROUTE} />
+        <PurchasingTabs active={PURCHASING_ROUTE} brandMix={brandMix} />
         <SectionCard title="This surface could not load" titleLevel={2}>
           <p className="text-sm text-text-muted" role="status">
             Purchasing could not read this workspace. Retry only reloads purchasing records.
           </p>
           <ReadRetry branchId={requestedBranch} />
         </SectionCard>
-      </main>
+      </div>
     );
   }
 
-  const scope = resolveBranch(workspace.branches, requestedBranch);
-  // Never fall back to a different single branch when an explicit selection is unavailable.
+  const reachable = workspace.reachableBranchIds;
+  const branches = reachable
+    ? workspace.branches.filter((branch) => reachable.includes(branch.id))
+    : workspace.branches;
   const invalidBranch = Boolean(
-    requestedBranch && !workspace.branches.some((branch) => branch.id === requestedBranch)
+    requestedBranch && !branches.some(({ id }) => id === requestedBranch)
   );
-  const branchId = !invalidBranch && scope.kind === 'resolved' ? scope.branch.id : null;
-  const scopeLabel =
-    branchId && scope.kind === 'resolved'
-      ? scope.branch.name
-      : invalidBranch
-        ? 'The requested branch is not available in this workspace.'
-        : 'Choose a branch on the goods-in bench';
+  // An unavailable selection must never resolve to a different branch.
+  const scope = invalidBranch ? null : resolveBranch(branches, requestedBranch);
+  const branch = scope?.kind === 'resolved' ? scope.branch : null;
+  const branchId = branch?.id;
+  const branchOrders = branchId ? orders.filter((order) => order.branchId === branchId) : [];
 
-  let openExceptions: ReadState = { kind: invalidBranch ? 'denied' : 'unselected' };
-  let creditOutstanding: ReadState = { kind: invalidBranch ? 'denied' : 'unselected' };
+  let openExceptions: ReadState = { kind: 'denied' };
+  let creditOutstanding: ReadState = { kind: 'denied' };
   if (branchId) {
     // Each read settles independently, retaining the successful sibling's value.
     [openExceptions, creditOutstanding] = await Promise.all([
@@ -180,6 +191,13 @@ export default async function PharmacyPurchasingPage({
 
   const orderable = workspace.suppliers.filter((supplier) => supplier.eligibility.orderable);
   const medicinesWithPacks = workspace.medicines.filter((medicine) => medicine.packs.length > 0);
+  // DEV-753: supplier checks are off. A summary without `compliance` reads as checked.
+  // Off when a listed supplier says so; with no supplier listed yet, ask the stored setting
+  // (read fail-closed: anything but a positive OFF reads as checks on).
+  const checksOff =
+    workspace.suppliers.length > 0
+      ? workspace.suppliers.some((supplier) => supplier.compliance?.checked === false)
+      : !supplierChecksOn(await readPolicyForDisplay(await supplierComplianceCaller()));
 
   /** UX rule 13 — every unmet gate, each linked to the page that clears it. */
   const gates = [
@@ -194,7 +212,7 @@ export default async function PharmacyPurchasingPage({
       met: workspace.stockLocations.length > 0,
       label: 'At least one stock location',
       why: 'Accepted units are received into a named location, and rejected units into a quarantine one.',
-      href: '/pharmacy',
+      href: '/pharmacy/inventory',
       action: 'Add a stock location',
     },
     {
@@ -207,17 +225,21 @@ export default async function PharmacyPurchasingPage({
     {
       met: orderable.length > 0,
       label: 'A supplier that can be ordered from',
-      why: 'PUR-01 refuses an order or a receipt unless the supplier is authorized and holds an unexpired verified licence.',
+      why: checksOff
+        ? 'Supplier checks are off, so suppliers are not checked before an order or a receipt.'
+        : 'Orders and receipts are refused unless the supplier is authorized and holds an unexpired verified licence.',
       href: `${PURCHASING_ROUTE}/suppliers`,
       action: 'Open the supplier register',
     },
   ];
   const unmet = gates.filter((gate) => !gate.met);
+  // DEV-594: reorder advice belongs where orders are raised, not only under Reports.
+  const advice = await readPharmacyAdviceAccess(ctx);
 
   return (
-    <main className="min-w-0 space-y-6">
+    <div className="min-w-0 space-y-6">
       <PurchasingHeader heading={HEADING} description={DESCRIPTION} />
-      <PurchasingTabs active={PURCHASING_ROUTE} />
+      <PurchasingTabs active={PURCHASING_ROUTE} brandMix={brandMix} />
       <NoticeBanner notice={notice} />
 
       {unmet.length > 0 ? (
@@ -227,8 +249,8 @@ export default async function PharmacyPurchasingPage({
           titleLevel={2}
         >
           <p className="text-sm text-text-muted">
-            Each one is a gate the domain enforces, not a suggestion. Everything already in place is
-            listed below it, so you can see how far along this workspace is.
+            Each one is a required check, not a suggestion. Everything already in place is listed
+            below it, so you can see how far along this workspace is.
           </p>
           <ul className="mt-4 space-y-3">
             {gates.map((gate) => (
@@ -260,60 +282,103 @@ export default async function PharmacyPurchasingPage({
         </SectionCard>
       ) : null}
 
-      <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+      {!branch ? (
+        <ChooseBranchState
+          branches={branches}
+          route={PURCHASING_ROUTE}
+          surface={HEADING}
+          title="Choose a branch to see its orders"
+          detail={
+            invalidBranch
+              ? 'The requested branch is not available in this workspace.'
+              : branches.length > 0
+                ? 'Select a branch below to see orders, open exceptions and outstanding credit.'
+                : workspace.branches.length > 0
+                  ? 'No branches are available to you. Ask a workspace administrator to check your branch assignments.'
+                  : 'There are no active branches yet. Set up a branch before viewing its orders.'
+          }
+        />
+      ) : null}
+
+      <div className={branch ? 'grid gap-6 sm:grid-cols-2 lg:grid-cols-4' : undefined}>
         <Stat
-          label="Orderable suppliers"
+          label="Suppliers ready to order from"
           value={`${orderable.length} of ${workspace.suppliers.length}`}
-          sub="Authorized and licensed"
+          sub={checksOff ? 'Supplier checks off: not checked' : 'Authorized and licensed'}
         />
-        <Stat
-          label="Awaiting approval"
-          value={orders.filter((order) => order.status === 'SUBMITTED').length}
-          sub="Needs a second person"
-        />
-        <Stat
-          label="Open match exceptions"
-          value={readLabel(openExceptions)}
-          valueClassName="break-words"
-          sub={
-            <>
-              {scopeLabel}
-              {openExceptions.kind === 'denied'
-                ? ' Ask a workspace administrator to check your branch access and session.'
-                : openExceptions.kind === 'known'
-                  ? ' · Current open receiving exceptions, read on this page load.'
-                  : openExceptions.kind === 'unavailable'
-                    ? ' · Exception count could not be read.'
-                    : ''}
-            </>
-          }
-        />
-        <Stat
-          label="Credit outstanding"
-          value={creditValue}
-          valueClassName="break-words"
-          sub={
-            <>
-              {scopeLabel} · Expected, not yet received.
-              {creditOutstanding.kind === 'denied'
-                ? ' Ask a workspace administrator to check your branch access and session.'
-                : creditOutstanding.kind === 'known'
-                  ? ` Current debit-note outstanding positions across all returns for this branch; read on this page load.${knownCurrency ? '' : ' Credit read succeeded; workspace currency is unavailable.'}`
-                  : creditOutstanding.kind === 'unavailable'
-                    ? ' Credit balance could not be read; this is not a confirmed zero.'
-                    : ''}
-            </>
-          }
-        />
+        {branch ? (
+          <>
+            <Stat
+              label="Awaiting approval"
+              value={branchOrders.filter((order) => order.status === 'SUBMITTED').length}
+              sub="Needs a second person"
+            />
+            <Stat
+              label="Open match exceptions"
+              value={readLabel(openExceptions)}
+              valueClassName="break-words"
+              sub={
+                <>
+                  {branch.name}
+                  {openExceptions.kind === 'denied'
+                    ? ' Ask a workspace administrator to check your branch access and session.'
+                    : openExceptions.kind === 'known'
+                      ? ' · Current open receiving exceptions, read on this page load.'
+                      : openExceptions.kind === 'unavailable'
+                        ? ' · Exception count could not be read.'
+                        : ''}
+                </>
+              }
+            />
+            <Stat
+              label="Credit outstanding"
+              value={creditValue}
+              valueClassName="break-words"
+              sub={
+                <>
+                  {branch.name} · Expected, not yet received.
+                  {creditOutstanding.kind === 'denied'
+                    ? ' Ask a workspace administrator to check your branch access and session.'
+                    : creditOutstanding.kind === 'known'
+                      ? ` Current debit-note outstanding positions across all returns for this branch; read on this page load.${knownCurrency ? '' : ' Credit read succeeded; workspace currency is unavailable.'}`
+                      : creditOutstanding.kind === 'unavailable'
+                        ? ' Credit balance could not be read; this is not a confirmed zero.'
+                        : ''}
+                </>
+              }
+            />
+          </>
+        ) : null}
       </div>
 
       {hasUnavailable && branchId ? (
         <SectionCard title="Some branch totals could not load" titleLevel={2}>
           <p className="text-sm text-text-muted" role="status">
-            Available totals remain visible for {scopeLabel}. Retry keeps this branch selected and
+            Available totals remain visible for {branch?.name}. Retry keeps this branch selected and
             reloads purchasing records; it does not submit orders, returns or credits.
           </p>
           <ReadRetry branchId={branchId} />
+        </SectionCard>
+      ) : null}
+
+      {advice.reorder ? (
+        <SectionCard
+          eyebrow="AI advice · Advisory only"
+          title="Reorder advice"
+          titleLevel={2}
+          actions={
+            <Link
+              className="inline-flex min-h-11 shrink-0 items-center rounded-[var(--radius-sm)] border border-border-default px-4 text-sm font-medium text-text-strong hover:bg-muted focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-2"
+              href={`/pharmacy/reports/replenishment${branchId ? `?${new URLSearchParams({ branch: branchId })}` : ''}`}
+            >
+              Open reorder advice
+            </Link>
+          }
+        >
+          <p className="max-w-3xl text-sm text-text-muted">
+            Compare each medicine&apos;s recorded use with stock on hand before you draft a
+            requisition. The advice never raises an order on its own; you decide what to buy.
+          </p>
         </SectionCard>
       ) : null}
 
@@ -322,25 +387,32 @@ export default async function PharmacyPurchasingPage({
           {[
             {
               href: `${PURCHASING_ROUTE}/suppliers`,
-              title: 'Suppliers (PUR-01)',
-              detail:
-                'Licence evidence, terms, credit and the standing decision to trade. A supplier is orderable only while both the authorization and an unexpired verified licence hold.',
+              title: 'Suppliers',
+              detail: checksOff
+                ? 'Terms, credit and any licence evidence on file. Supplier checks are off, so suppliers are not checked before ordering.'
+                : 'Licence evidence, terms, credit and the standing decision to trade. A supplier can be ordered from only while both the authorization and an unexpired verified licence hold.',
             },
             {
               href: `${PURCHASING_ROUTE}/orders`,
-              title: 'Requisitions & orders (PUR-02/03)',
+              title: 'Requisitions & orders',
               detail:
                 'State the demand, record what each distributor quoted, read the ranked and explained comparison, then approve and send the order. Approval is refused to whoever raised it.',
             },
             {
+              href: `${PURCHASING_ROUTE}/reorder`,
+              title: 'Reorder',
+              detail:
+                'One suggested order per distributor, worked out from recorded sales, stock and lead times. Edit the packs and confirm; nothing is sent until the order is approved and you send it.',
+            },
+            {
               href: `${PURCHASING_ROUTE}/receiving`,
-              title: 'Goods in (PUR-02/04/05)',
+              title: 'Goods in',
               detail:
                 'Capture batch, expiry, printed MRP, pack level, quantity, bonus and cost; post into the batch ledger; work the match-exception queue; or take a direct purchase with a recorded bypass.',
             },
             {
               href: `${PURCHASING_ROUTE}/returns`,
-              title: 'Returns & claims (PUR-06)',
+              title: 'Returns & claims',
               detail:
                 'Purchase returns and expiry claims with the supplier window each is racing, the debit notes they raise, and expected against received credit side by side.',
             },
@@ -357,11 +429,11 @@ export default async function PharmacyPurchasingPage({
         </div>
       </SectionCard>
 
-      {orders.length === 0 ? (
+      {branch && branchOrders.length === 0 ? (
         <SectionCard title="Nothing has been ordered yet" titleLevel={2}>
           <EmptyState
-            title="No purchase orders"
-            detail="Once the gates above are met, draft a requisition, compare the quotes you were given, and raise the order from the one you award."
+            title={`No purchase orders for ${branch.name}`}
+            detail="Once the checks above are met, draft a requisition, compare the quotes you were given, and raise the order from the one you award."
             steps={[
               { label: 'Draft a requisition', href: `${PURCHASING_ROUTE}/orders` },
               { label: 'Add a supplier', href: `${PURCHASING_ROUTE}/suppliers` },
@@ -369,6 +441,6 @@ export default async function PharmacyPurchasingPage({
           />
         </SectionCard>
       ) : null}
-    </main>
+    </div>
   );
 }

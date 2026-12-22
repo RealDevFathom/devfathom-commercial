@@ -1,0 +1,19 @@
+{
+  "recordPaymentHttpStatus": 200,
+  "settledRecord": {
+    "invoice_status": "PAID",
+    "invoice_currency": "USD",
+    "total": "1000.00",
+    "marked_paid": true,
+    "payment_status": "SUCCEEDED",
+    "payment_currency": "PKR",
+    "amount": "1000.00"
+  },
+  "openReceivables": {
+    "displayed": "OPEN RECEIVABLES\n\n$3,000\n\n3 invoices",
+    "currency": "USD",
+    "invoiceFaceValues": ["1000.00", "1000.00", "1000.00"],
+    "settledOnOpenInvoices": "600.00",
+    "remaining": "2400.00"
+  }
+}

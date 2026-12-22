@@ -31,6 +31,15 @@ const credit = (accountCode: string, amountMinor: bigint) => ({
 describe('classified cash-flow policy', () => {
   it.each([
     [
+      'provider refund settlement',
+      evidence('PHARMACY_TERMINAL_REFUND', null, [
+        debit('CARD_REFUNDS_PAYABLE', BigInt(301)),
+        credit('BANK', BigInt(301)),
+      ]),
+      'OPERATING',
+      -BigInt(301),
+    ],
+    [
       'cash sale/collection',
       evidence('PHARMACY_TENDER', null, [
         debit('CASH', BigInt(500)),
@@ -254,5 +263,32 @@ describe('cash-flow loader reconciliation', () => {
     expect((await result).totals).toEqual([
       expect.objectContaining({ currency: 'USD', closing: BigInt(0), discrepancy: BigInt(9) }),
     ]);
+  });
+
+  it('retains an unknown source as unclassified even with a supported counterpart', async () => {
+    const entry = evidence('FUTURE_CASH_ADAPTER', null, [
+      debit('CASH', BigInt(125)),
+      credit('SALES_CLEARING', BigInt(125)),
+    ]);
+    const { result } = load(
+      { balances: [{ currency: 'PKR', opening: '0' }], evidence: [raw(entry)] },
+      [{ accountCode: 'CASH', currency: 'PKR', closingMinor: '125' }]
+    );
+    const projection = await result;
+
+    expect(projection.evidence).toEqual([
+      expect.objectContaining({
+        sourceKind: 'FUTURE_CASH_ADAPTER',
+        classification: 'UNCLASSIFIED',
+        netMinor: BigInt(125),
+      }),
+    ]);
+    expect(projection.totals[0]).toMatchObject({
+      operating: BigInt(0),
+      unclassified: BigInt(125),
+      closing: BigInt(125),
+      discrepancy: BigInt(0),
+    });
+    expect(projection.metadata.completeness).toBe('unknown');
   });
 });

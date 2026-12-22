@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import * as pharmacyReports from '@/lib/ai/tools/pharmacy-reports';
 import { assistantToolChoice, buildAssistantTools, type AssistantContext } from '@/lib/ai/tools';
 import { assistantSystemPrompt } from '@/lib/ai/prompt';
 import { can } from '@/lib/abac';
@@ -30,8 +32,9 @@ describe('assistant tool routing', () => {
     const employee = buildAssistantTools(ctx, { hint: 'I want to take leave next Monday' });
     expect(employee).toHaveProperty('requestLeave');
     expect(employee.requestLeave.needsApproval).toBe(true);
-    // requestLeave stays offered for the leave hint, but the model chooses it.
     expect(assistantToolChoice()).toBe('auto');
+    const question = buildAssistantTools(ctx, { hint: 'How do I take leave?' });
+    expect(question.requestLeave.needsApproval).toBe(true);
     expect(buildAssistantTools(ctx, { hint: 'show revenue and profit' })).toEqual({});
     expect(buildAssistantTools(adminCtx, { hint: 'show revenue and profit' })).toHaveProperty(
       'getFinanceSummary'
@@ -81,12 +84,13 @@ describe('assistant tool routing', () => {
     }
   );
 
-  it('removes disabled modules from core and full continuation', () => {
+  it('removes disabled modules from core, full continuation', () => {
     for (const vertical of ['AGENCY', 'RESTAURANT', 'PHARMACY'] as const) {
       const scope = { ...adminCtx, vertical, enabledModules: [] };
       expect(buildAssistantTools(scope)).toEqual({});
       expect(buildAssistantTools(scope, { hint: 'tasks staff chat pharmacy leave' })).toEqual({});
     }
+    expect(assistantToolChoice()).toBe('auto');
     expect(buildAssistantTools({ ...adminCtx, enabledModules: ['hr'] })).not.toHaveProperty(
       'getTeamMember'
     );
@@ -272,6 +276,76 @@ describe('assistant tool routing', () => {
 });
 
 describe('composed Pharmacy selection guards', () => {
+  it('applies the chosen language to the selected tool descriptions without changing access', () => {
+    const subject: AssistantContext = { ...adminCtx, vertical: 'PHARMACY' };
+    for (const [hint, name] of [
+      ['finance', 'askPharmacyFinanceInsights'],
+      ['work packs', 'askPharmacyWorkPacks'],
+    ]) {
+      const urdu = buildAssistantTools(subject, { hint, locale: 'ur' });
+      const english = buildAssistantTools(subject, { hint, locale: 'en' });
+      expect(Object.keys(urdu)).toEqual(Object.keys(english));
+      expect(urdu[name].description).toContain('in Urdu script');
+      expect(english[name].description).toContain('in Latin script');
+    }
+  });
+
+  it.each(['ur', 'en'] as const)(
+    'keeps provider tools intact and descriptions lazy for %s',
+    (locale) => {
+      const inputSchema = z.object({});
+      const outputSchema = z.string();
+      const metadata = { source: 'fixture' };
+      const description = vi.fn(() => 'Report.');
+      const builder = vi.spyOn(pharmacyReports, 'buildPharmacyReportTools').mockReturnValueOnce({
+        providerReport: {
+          type: 'provider',
+          id: 'fixture.report',
+          isProviderExecuted: true,
+          args: { limit: 1 },
+          supportsDeferredResults: true,
+          metadata,
+          inputSchema,
+          outputSchema,
+        },
+        localReport: {
+          type: 'dynamic',
+          description,
+          metadata,
+          inputSchema,
+          outputSchema,
+          needsApproval: true,
+        },
+      });
+      try {
+        const tools = buildAssistantTools({ ...adminCtx, vertical: 'PHARMACY' }, { locale });
+        expect(tools.providerReport).not.toHaveProperty('description');
+        expect(tools.providerReport).toMatchObject({
+          id: 'fixture.report',
+          args: { limit: 1 },
+          supportsDeferredResults: true,
+          metadata,
+        });
+        expect(tools.localReport.inputSchema).toBe(inputSchema);
+        expect(tools.localReport.metadata).toBe(metadata);
+        expect(tools.localReport.needsApproval).toBe(true);
+        expect(description).not.toHaveBeenCalled();
+        const describeReport = tools.localReport.description;
+        if (typeof describeReport !== 'function')
+          throw new Error('Expected a lazy tool description');
+        const options = { context: { branch: 'fixture' } };
+        expect(describeReport(options)).toContain(
+          locale === 'ur'
+            ? 'Report. Summarize results in Urdu script'
+            : 'Report. Summarize results in Latin script'
+        );
+        expect(description).toHaveBeenCalledWith(options);
+      } finally {
+        builder.mockRestore();
+      }
+    }
+  );
+
   it.each(['ADMIN', 'EMPLOYEE'] as const)(
     'restricts finance and explicit work-pack selection for %s',
     (role) => {
@@ -290,4 +364,44 @@ describe('composed Pharmacy selection guards', () => {
       ).not.toHaveProperty('askPharmacyWorkPacks');
     }
   );
+});
+
+describe('Pharmacy cash-close check selection (#728)', () => {
+  it.each([
+    'any anomaly in yesterday’s cash close?',
+    'why was the drawer short',
+    'too many refunds and voids today',
+  ])('offers the owner the read-only check for %j', (hint) => {
+    const tools = buildAssistantTools({ ...adminCtx, vertical: 'PHARMACY' }, { hint });
+    expect(tools).toHaveProperty('askPharmacyCashCloseCheck');
+  });
+
+  it('keeps it from staff, other verticals, unrelated hints and the full set', () => {
+    const hint = 'check the cash close';
+    expect(buildAssistantTools({ ...ctx, vertical: 'PHARMACY' }, { hint })).not.toHaveProperty(
+      'askPharmacyCashCloseCheck'
+    );
+    for (const vertical of ['AGENCY', 'RESTAURANT'] as const)
+      expect(buildAssistantTools({ ...adminCtx, vertical }, { hint })).not.toHaveProperty(
+        'askPharmacyCashCloseCheck'
+      );
+    for (const other of ['show pharmacy sales and margin', ''])
+      expect(
+        buildAssistantTools({ ...adminCtx, vertical: 'PHARMACY' }, { hint: other })
+      ).not.toHaveProperty('askPharmacyCashCloseCheck');
+    expect(
+      buildAssistantTools(
+        { ...adminCtx, vertical: 'PHARMACY', enabledModules: ['pharmacy-counter'] },
+        { hint }
+      )
+    ).not.toHaveProperty('askPharmacyCashCloseCheck');
+  });
+
+  it('guides the model only when the check is exposed', () => {
+    const prompt = assistantSystemPrompt({ vertical: 'PHARMACY' }, ['askPharmacyCashCloseCheck']);
+    expect(prompt).toContain('never proof of theft or misconduct');
+    expect(assistantSystemPrompt({ vertical: 'PHARMACY' }, [])).not.toContain(
+      'askPharmacyCashCloseCheck'
+    );
+  });
 });

@@ -2,7 +2,7 @@
 
 Status: canonical  
 Version: 1.0  
-Last reviewed: 2026-07-28
+Last reviewed: 2026-11-18
 
 This document is the permanent UI/UX source of truth for DevFathom Hub, including the tenant
 workspace, platform control plane, authentication, organization administration, and future
@@ -91,15 +91,25 @@ brand logo mark keeps its original `#ff684f` because it is a graphic, not text.
 | `--success` (dark)                           | `#a3c8a6` | `success/20` over muted `#30302d`      | 4.65  |
 | `--destructive` (dark)                       | `#f0a89f` | `destructive/20` over raised `#2c2c29` | 4.71  |
 
+Small section eyebrows, including the shared `Eyebrow` accent variant, use `--text-muted` so
+tenant-provided brand accents cannot lower their contrast. Accent decoration can still use the
+brand tokens. Purchasing tab metadata inherits the full-contrast active/inactive tab text; do not
+dim it with opacity.
+
 Do not dim a text token with an opacity modifier (`text-muted-foreground/60`); it drops below AA
 on both themes. Use a semantic token (`text-success`) instead of a raw palette utility
 (`text-emerald-500`) for state figures.
 
-A tenant brand (`tenantBrandTokens` in `src/lib/tenant-brand.ts`) overrides `--primary` and
-`--accent-brand` inline, in both themes, with whatever colour the organization saved. Those values
-are not contrast-checked. Chrome text that must stay readable for every tenant (the account
-avatar initials and the dashboard eyebrow) uses `text-foreground` / `text-text-muted`, not
-`text-primary` / `text-accent-brand`.
+The workspace shell passes the resolved theme to `tenantBrandTokens` in
+`src/lib/tenant-brand.ts`. A saved primary colour overrides the primary family in light mode.
+Dark mode keeps Studio’s primary, hover and foreground colours so a dark tenant primary cannot
+hide links and actions. The sidebar and accent tokens still take the saved colours in both
+themes. Use `text-foreground` or `text-text-muted` for chrome text that must stay readable for
+every tenant, including avatar initials and dashboard eyebrows.
+
+Use `--input` for field borders and the unchecked switch track at full opacity. In dark mode,
+`--input` and `--border-strong` each reach 3:1 against the card, raised and muted surfaces.
+The strong border distinguishes disabled buttons and hovered controls.
 
 ### Semantic color tokens
 
@@ -118,19 +128,56 @@ with coral merely because it needs attention.
 
 ### Geometry and elevation tokens
 
-| Role                      | Token/value                    |
-| ------------------------- | ------------------------------ |
-| Compact surface           | `--radius-xs: 8px`             |
-| Control                   | `--radius-sm: 12px`            |
-| Card                      | `--radius-md: 16px`            |
-| Major panel               | `--radius-lg: 20px`            |
-| Featured panel            | `--radius-xl: 24px`            |
-| Desktop application shell | `36px`                         |
-| Hairline elevation        | `--shadow-xs`                  |
-| Interactive lift          | `--shadow-sm` or `--shadow-md` |
+| Role                      | Token/value                                  |
+| ------------------------- | -------------------------------------------- |
+| Control                   | `--radius-control: 3px`                      |
+| Compact surface           | `--radius-xs: 8px`                           |
+| Small surface             | `--radius-sm: 12px`                          |
+| Card                      | `--radius-md: 16px`                          |
+| Major panel               | `--radius-lg: 20px`                          |
+| Featured panel            | `--radius-xl: 24px`                          |
+| Desktop application shell | `36px`                                       |
+| Hairline elevation        | `--shadow-xs`                                |
+| Interactive lift          | `--shadow-sm` or `--shadow-md`               |
+| Filled action lift        | `--shadow-control` or `--shadow-control-ink` |
 
 Shadows should be soft and nearly invisible at rest. A border plus tonal surface change is the
 default separation model.
+
+Control corners as they ship today. Most controls use one of two corner sizes:
+
+- **3px, `rounded-control` (`--radius-control`).** This is the default control corner. It covers the
+  shared `Button` base, the hand-built actions, inline alerts and inverse panels in the platform
+  console, the platform sign-in form (inputs, alert and submit), skip links, and keycaps.
+- **12px, `--radius-sm`.** Several existing surfaces round their controls to 12px instead:
+  - Tenant authentication screens. Inside `.studio-auth`, `globals.css` rounds inputs, selects and
+    every `Button` to 12px. The login, register, forgot-password, reset-password and invite forms
+    also hand-build 12px fields, alerts and submits.
+  - Platform console form fields. `.platform-workspace` rounds inputs, selects and textareas to
+    12px.
+  - Hand-built controls, and some small panels, written as `rounded-[var(--radius-sm)]` in 65
+    product files: 43 pharmacy files (mostly purchasing, inventory, accounts, finance, counter and
+    pharmacist queue), 11 restaurant files, 7 tenant auth files, the `PasswordInput` reveal button,
+    two camera screens and the settings approval-authenticator section. Inside these screens the
+    shared `Button` keeps its 3px base unless the screen passes `rounded-[var(--radius-sm)]` to it,
+    as some pharmacy counter actions do.
+
+The shadcn field primitives keep their own steps: `Input` and the `Select` trigger use
+`rounded-md`, and `Textarea` uses `rounded-lg`. The `Checkbox` primitive and the
+`.platform-workspace` checkbox rule use a fixed 4px corner.
+
+New controls take `rounded-control`. Moving the 12px controls listed above to 3px is a visible
+change and needs its own decision. Surfaces (cards, panels, chips, menus) use the 8–24px steps.
+
+A filled primary action takes its lift from one of two tokens. The shared `Button` uses
+`shadow-control`, and hand-built ink actions on the platform and platform sign-in use
+`shadow-control-ink`. Do not add a hardcoded radius or shadow (`rounded-[3px]`,
+`shadow-[…rgba(…)]`) to a control. Controls read these tokens, so changing the scale here changes
+every control that uses it.
+
+`globals.css` holds exactly one `:root` block and one `[data-theme='dark']` block, inside the
+DevFathom Studio section. Add new primitives and semantic tokens there; never add a second token
+block that relies on cascade order to win.
 
 ### Spacing
 
@@ -192,17 +239,19 @@ cycle. `src/app/font-tokens.test.ts` guards both rules.
 
 Reuse these components before writing new markup:
 
-| Need                                 | Source                                       |
-| ------------------------------------ | -------------------------------------------- |
-| Tenant shell                         | `src/components/layout/app-shell.tsx`        |
-| Platform shell                       | `src/components/platform/platform-shell.tsx` |
-| Page title and actions               | `src/components/ui/page-header.tsx`          |
-| Section surface                      | `src/components/ui/section-card.tsx`         |
-| Primary/secondary/destructive action | `src/components/ui/button.tsx`               |
-| KPI or ledger figure                 | `src/components/ui/stat.tsx`                 |
-| Status chip                          | `src/components/ui/status-pill.tsx`          |
-| Route animation                      | `src/components/motion/page-transition.tsx`  |
-| Platform heading/status adapters     | `src/components/platform/platform-ui.tsx`    |
+| Need                                  | Source                                       |
+| ------------------------------------- | -------------------------------------------- |
+| Tenant shell                          | `src/components/layout/app-shell.tsx`        |
+| Platform shell                        | `src/components/platform/platform-shell.tsx` |
+| Page title and actions                | `src/components/ui/page-header.tsx`          |
+| Section surface                       | `src/components/ui/section-card.tsx`         |
+| Primary/secondary/destructive action  | `src/components/ui/button.tsx`               |
+| Composed selection control            | `src/components/ui/select.tsx`               |
+| Native-style single-select form field | `src/components/ui/select-field.tsx`         |
+| KPI or ledger figure                  | `src/components/ui/stat.tsx`                 |
+| Status chip                           | `src/components/ui/status-pill.tsx`          |
+| Route animation                       | `src/components/motion/page-transition.tsx`  |
+| Platform heading/status adapters      | `src/components/platform/platform-ui.tsx`    |
 
 ### Component rules
 
@@ -220,10 +269,33 @@ should represent a real content group, not wrap every sentence or field.
 
 - Use ink for the primary action and neutral paper surfaces for secondary actions.
 - The destructive variant must use the destructive semantic token.
+- New buttons and action links take the 3px control corner (`rounded-control`). The 12px controls
+  that ship today are listed in §3 under control corners. Do not add new ones, and do not round a
+  control with an arbitrary value.
 - Controls should be at least 44px tall for primary forms and touch-heavy contexts.
 - Every interactive element needs hover, focus-visible, active, disabled, and loading behavior
   where applicable.
 - Do not place competing primary buttons in the same action group.
+
+#### Select and SelectField
+
+Use `SelectField` when a single-select field needs the native form contract: existing
+`<option>`/`<optgroup>` children, `name`, `value` or `defaultValue`, native change events,
+required validation, form reset, external form association, or an imperative select ref.
+It composes the shared `Select` primitives for its visible control. A native form bridge
+remains the successful named control and the functional server-rendered fallback; after
+hydration, the shared trigger owns visible keyboard interaction and focus. Do not add a
+second hidden input with the same name.
+
+Use the plain `Select` primitives when building a composed selection interface that owns
+its value through `onValueChange` and does not require that native-select compatibility
+contract. Both choices reuse Studio tokens and shared popup/item styles. Preserve the
+field's visible label, accessible description, errors and at least a 44px touch target.
+
+`SelectField` is for single-selection dropdowns. Keep native multiple-selection listboxes
+until their modifier-key selection and repeated form values have an equivalent shared
+interaction. Long-list native exceptions need a documented user interaction reason and
+a removal condition; demo or test locators are not a reason to retain a native control.
 
 #### Status
 
@@ -243,6 +315,21 @@ pill geometry for statuses and compact controls.
 Active state must be unambiguous through fill/position and text, not color alone. Desktop active
 items use a smooth shared pill; mobile items use the grouped drawer grammar. Preserve keyboard
 focus and `aria-current`.
+
+A workspace whose destinations no longer fit one row groups them into a handful of task menus
+(the pharmacy workspace: Sell, Dispense, Stock, Buy, Reports, "Audit log: who did what", Accounts,
+Settings, More). While the pharmacy is still onboarding, Onboarding is the owner's own entry after
+Dashboard, so a new owner reaches setup in one click; once it is active, Onboarding returns to
+Settings. Each menu is a disclosure button in the same pill grammar, with plain labels and 16px icons, never numeric
+prefixes; a menu holding one destination renders as that destination. The menu holding the
+current page wears the active pill, and the page's own link carries `aria-current`. The bar wraps
+rather than scrolls, menus close on Escape, outside press and navigation, and the pharmacy mobile drawer
+uses the same menus as its section headings. Exactly one destination is current on every route:
+the longest route an entry claims, including routes an entry adopts (`activePrefixes`).
+
+Restaurant desktop navigation groups admitted destinations under Sell, Stock, Buy, Reports and
+Settings. Settings includes the remaining workspace links. Restaurant and pharmacy desktop links
+preserve workspace scroll. The restaurant mobile drawer keeps its existing groups.
 
 ## 7. Page recipes
 
@@ -307,8 +394,11 @@ another animation runtime for ordinary product interactions.
 - No gradients, glassmorphism, neon glow, or decorative noise.
 - No generic admin-dashboard sidebar dropped into the platform product.
 - No return to the old teal/brass “Abyss” palette or Oxanium heading system.
-- No raw legacy palette utility in new UI (`abyss-*`, `paper-*`, `brass-*`) when a Studio semantic
-  token exists.
+- No legacy palette utility (`abyss-*`, `paper-*`, `brass-*`); those scales and their aliases have
+  been removed from the token source. Use the Studio semantic tokens.
+- No new arbitrary radius or shadow values on controls; use the `--radius-*` and `--shadow-*`
+  scale. The one shipped exception is the 4px checkbox (`Checkbox` primitive and the
+  `.platform-workspace` checkbox rule).
 - No hardcoded component colors, new fonts, or isolated dark-mode branches.
 - No excessive pill-shaped cards.
 - No emoji as interface iconography; use the existing Lucide/Fathom icon language.

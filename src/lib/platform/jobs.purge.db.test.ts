@@ -30,12 +30,8 @@
  * DATABASE_URL). Without it the suite reports itself skipped rather than passing
  * vacuously.
  *
- * DELIBERATELY DOES NOT CALL `assertRlsEnforcingRole` (#39): nothing asserted
- * here is DECIDED BY row-level security. The purge worker runs through
- * `withPlatformDb`, which sets `app.is_platform_admin` on purpose, every
- * organization id is unique per run, and every assertion filters by
- * organizationId — so a wider-visibility role cannot reach the asserted rows and
- * the suite is valid on a superuser TEST_DATABASE_URL too.
+ * The shop cleanup depends on forced tenant-only RLS. A privileged role
+ * would make the generic platform delete look sufficient.
  */
 import { createHmac, randomBytes } from 'node:crypto';
 
@@ -43,6 +39,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { PrismaClient } from '@/generated/prisma/client';
+import { assertRlsEnforcingRole } from '@/lib/testing/rls-role-guard';
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
 
@@ -83,6 +80,10 @@ const BRANCH_ID = `wha1209_branch_${suffix}`;
 const LIVE_BRANCH_ID = `wha1209_live_branch_${suffix}`;
 const LOCATION_ID = `wha1209_loc_${suffix}`;
 const JOB_ID = `wha1209_job_${suffix}`;
+// The platform administrator who scheduled the purges (DEV-155: a purge names
+// its platform actor in the permanent record of the audit rows it removes).
+const PLATFORM_ACTOR = `wha1209_platform_admin_${suffix}`;
+const PURGE_REASON = 'Contract terminated; retention window elapsed.';
 const CUSTOMER_ID = `wa_consent_customer_${suffix}`;
 const CONSENT_CHANGED_AT = new Date('2026-10-22T09:10:11.000Z');
 const PURGED_PROFILE_ID = `wha1220_profile_${suffix}`;
@@ -194,12 +195,20 @@ const describeIfDatabase = TEST_DATABASE_URL ? describe : describe.skip;
 
 describeIfDatabase('tenant purge, against PostgreSQL', () => {
   beforeAll(async () => {
-    ({ withPlatformDb, withTenantDb } = await import('@/lib/tenancy/scoped-db'));
+    const scoped = await import('@/lib/tenancy/scoped-db');
+    ({ withPlatformDb, withTenantDb } = scoped);
+    await assertRlsEnforcingRole(withPlatformDb);
     ({ processPlatformJobs } = await import('./jobs'));
 
     await withPlatformDb(async (db) => {
-      await seedTenant(db, PURGED_ORG, 'PURGING');
+      await seedTenant(db, PURGED_ORG, 'TERMINATED');
       await seedTenant(db, LIVE_ORG, 'ACTIVE');
+      for (const organizationId of [PURGED_ORG, LIVE_ORG]) {
+        await scoped.withOrganizationDefaults(db, organizationId, (tenant) =>
+          tenant.pharmacyShop.create({ data: { organizationId } })
+        );
+      }
+      await db.organization.update({ where: { id: PURGED_ORG }, data: { status: 'PURGING' } });
       const patient = await db.pharmacyPatient.create({
         data: { organizationId: PURGED_ORG, displayName: 'Private patient name' },
       });
@@ -249,17 +258,38 @@ describeIfDatabase('tenant purge, against PostgreSQL', () => {
       await db.$executeRawUnsafe(
         // maxAttempts 1: a failure is terminal, so it lands in `error` for the
         // assertion to report instead of being rescheduled silently.
-        `INSERT INTO platform_jobs (id, "organizationId", type, status, payload, "maxAttempts", "updatedAt")
-         VALUES ($1, $2, 'PURGE_DATA', 'QUEUED', '{}'::jsonb, 1, now())`,
+        `INSERT INTO platform_jobs (id, "organizationId", type, status, payload, "maxAttempts", "requestedById", "updatedAt")
+         VALUES ($1, $2, 'PURGE_DATA', 'QUEUED', jsonb_build_object('reason', $4::text), 1, $3, now())`,
         JOB_ID,
-        PURGED_ORG
+        PURGED_ORG,
+        PLATFORM_ACTOR,
+        PURGE_REASON
       );
+      // Tenant audit evidence on both tenants: the purge removes only its own.
+      for (const [auditId, organizationId] of [
+        [`wha1209_audit_a_${suffix}`, PURGED_ORG],
+        [`wha1209_audit_b_${suffix}`, PURGED_ORG],
+        [`wha1209_audit_live_${suffix}`, LIVE_ORG],
+      ]) {
+        await db.$executeRawUnsafe(
+          `INSERT INTO audit_logs (id, "organizationId", source, category, action)
+           VALUES ($1, $2, 'TRPC', 'SYSTEM', 'fixture.audit')`,
+          auditId,
+          organizationId
+        );
+      }
       await db.$executeRawUnsafe(
         `UPDATE platform_jobs SET "scheduledAt" = '1900-01-01', "createdAt" = '1900-01-01'
          WHERE id = $1`,
         JOB_ID
       );
     });
+    for (const org of [PURGED_ORG, LIVE_ORG]) {
+      await withTenantDb(org, async (db) => {
+        const { prepareWahaSession } = await import('@/lib/pharmacy/whatsapp/waha-session');
+        await prepareWahaSession(db, org, randomBytes(32).toString('hex'));
+      });
+    }
   }, 60_000);
 
   it('purges a pharmacy tenant that has confirmed an onboarding step', async () => {
@@ -320,6 +350,24 @@ describeIfDatabase('tenant purge, against PostgreSQL', () => {
       patients: none,
     });
 
+    for (const [org, count] of [
+      [PURGED_ORG, 0],
+      [LIVE_ORG, 1],
+    ] as const) {
+      const [actual] = await withTenantDb(
+        org,
+        (db) =>
+          db.$queryRaw<
+            { count: number }[]
+          >`SELECT count(*)::int AS count FROM pharmacy_waha_sessions WHERE "organizationId"=${org}`
+      );
+      expect(actual.count).toBe(count);
+      const shops = await withTenantDb(org, (db) =>
+        db.pharmacyShop.count({ where: { organizationId: org } })
+      );
+      expect(shops).toBe(count);
+    }
+
     const organizationFingerprint = createHmac(
       'sha256',
       process.env.PLATFORM_ENCRYPTION_KEY!.trim()
@@ -352,6 +400,34 @@ describeIfDatabase('tenant purge, against PostgreSQL', () => {
       )
     );
     expect(live).toEqual({ profiles: BigInt(1), branches: BigInt(1) });
+
+    // DEV-155: the tenant's audit rows go only with a permanent platform record,
+    // written first, of what was removed, for whom, by whom and why.
+    const [auditRows] = await withPlatformDb((db) =>
+      db.$queryRawUnsafe<Array<Record<string, bigint>>>(
+        `SELECT (SELECT count(*) FROM audit_logs WHERE "organizationId" = $1) AS purged,
+                (SELECT count(*) FROM audit_logs WHERE "organizationId" = $2) AS live`,
+        PURGED_ORG,
+        LIVE_ORG
+      )
+    );
+    expect(auditRows).toEqual({ purged: BigInt(0), live: BigInt(1) });
+    const purgeRecords = await withPlatformDb((db) =>
+      db.platformAuditLog.findMany({
+        where: { organizationId: PURGED_ORG, action: 'organization.audit_logs.purge' },
+      })
+    );
+    expect(purgeRecords).toHaveLength(1);
+    expect(purgeRecords[0]).toMatchObject({
+      actorPlatformUserId: PLATFORM_ACTOR,
+      reason: PURGE_REASON,
+      requestId: JOB_ID,
+      targetType: 'AuditLog',
+      metadata: expect.objectContaining({ jobId: JOB_ID, table: 'audit_logs', rows: 2 }),
+    });
+    expect((purgeRecords[0]!.metadata as { idDigest: string }).idDigest).toMatch(
+      /^sha256:[0-9a-f]{64}$/
+    );
 
     const organization = await withPlatformDb((db) =>
       db.organization.findUniqueOrThrow({
@@ -616,10 +692,11 @@ describeIfDatabase('tenant purge, against PostgreSQL', () => {
 
     await withPlatformDb(async (db) => {
       await db.$executeRawUnsafe(
-        `INSERT INTO platform_jobs (id, "organizationId", type, status, payload, "maxAttempts", "updatedAt")
-         VALUES ($1, $2, 'PURGE_DATA', 'QUEUED', '{}'::jsonb, 1, now())`,
+        `INSERT INTO platform_jobs (id, "organizationId", type, status, payload, "maxAttempts", "requestedById", "updatedAt")
+         VALUES ($1, $2, 'PURGE_DATA', 'QUEUED', '{}'::jsonb, 1, $3, now())`,
         HOTEL_JOB_ID,
-        HOTEL_PURGED_ORG
+        HOTEL_PURGED_ORG,
+        PLATFORM_ACTOR
       );
       await db.$executeRawUnsafe(
         `UPDATE platform_jobs SET "scheduledAt" = '1900-01-01', "createdAt" = '1900-01-01' WHERE id = $1`,

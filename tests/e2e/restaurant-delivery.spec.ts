@@ -1,3 +1,4 @@
+import { chooseSelectField, selectFieldNative } from './fixtures/select-field';
 import { spawnSync } from 'node:child_process';
 
 import {
@@ -37,13 +38,14 @@ async function post(
   return response;
 }
 
-async function unlockAs(
+async function requestUnlock(
   request: APIRequestContext,
   staff: { staffProfileId: string; pin: string }
 ) {
   const established = await request.post('/api/restaurant/terminal/establish', {
     headers: { authorization: `Bearer ${fixture.delivery.pos.secret}` },
   });
+  expect(established.status()).toBe(201);
   const { sessionToken } = (await established.json()) as { sessionToken: string };
   const headers = {
     authorization: `Bearer ${fixture.delivery.pos.secret}`,
@@ -53,6 +55,14 @@ async function unlockAs(
     headers,
     data: { staffProfileId: staff.staffProfileId, type: 'PIN', secret: staff.pin },
   });
+  return { unlocked, headers, sessionToken };
+}
+
+async function unlockForOrderDenial(request: APIRequestContext) {
+  const { unlocked, headers, sessionToken } = await requestUnlock(
+    request,
+    fixture.deliveryUnlockOnly
+  );
   expect(unlocked.status()).toBe(200);
   const { composerProof } = (await unlocked.json()) as { composerProof: string };
   expect(typeof composerProof).toBe('string');
@@ -112,21 +122,26 @@ async function unlockPos(page: Page) {
   const origin = terminalBrowserBaseUrl();
   await installSeededTerminalCookie(page.context(), fixture.delivery.pos, origin);
   await page.goto(new URL('/pos', origin).href);
-  await page
-    .getByLabel('Operator', { exact: true })
-    .selectOption(fixture.deliveryOperator.staffProfileId);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Operator', exact: true }),
+    fixture.deliveryOperator.staffProfileId
+  );
   await page.getByLabel('Operator PIN', { exact: true }).fill(fixture.deliveryOperator.pin);
   await page.getByRole('button', { name: 'Unlock terminal' }).click();
   await expect(page.getByRole('heading', { name: 'Order pad' })).toBeVisible();
 }
 
 async function openVisibleDelivery(page: Page) {
-  await page.getByLabel('Channel').selectOption('DELIVERY');
+  await chooseSelectField(page.getByRole('combobox', { name: 'Channel', exact: true }), 'DELIVERY');
   await page.getByLabel('Customer name').fill(fixture.customer.name);
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await page.getByRole('button', { name: new RegExp(fixture.customer.name) }).click();
-  await expect(page.getByLabel('Saved address')).toHaveValue(fixture.delivery.addressId);
-  await expect(page.getByLabel('Delivery zone')).toHaveValue(fixture.delivery.zoneId);
+  await expect(
+    await selectFieldNative(page.getByRole('combobox', { name: 'Saved address', exact: true }))
+  ).toHaveValue(fixture.delivery.addressId);
+  await expect(
+    await selectFieldNative(page.getByRole('combobox', { name: 'Delivery zone', exact: true }))
+  ).toHaveValue(fixture.delivery.zoneId);
   await page.getByRole('button', { name: new RegExp(fixture.menuItem.name) }).click();
   await page.getByLabel(new RegExp(fixture.modifier.name)).check();
   await page.getByRole('button', { name: 'Add to order' }).click();
@@ -156,7 +171,10 @@ async function readyVisible(browser: Browser, contexts: BrowserContext[], orderN
   await installSeededTerminalCookie(context, fixture.delivery.kds, origin);
   const page = await context.newPage();
   await page.goto(new URL('/kds', origin).href);
-  await page.getByLabel('Acting operator').selectOption(fixture.deliveryOperator.staffProfileId);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Acting operator', exact: true }),
+    fixture.deliveryOperator.staffProfileId
+  );
   await page.getByLabel('Operator PIN', { exact: true }).fill(fixture.deliveryOperator.pin);
   await page.getByRole('button', { name: 'Verify PIN and unlock' }).click();
   await page
@@ -250,7 +268,14 @@ async function settleVisible(
   await expect(page.getByRole('dialog', { name: 'Collect payment' })).toBeVisible();
   await page.getByLabel('Amount').fill(amount);
   if (tender === 'CASH') await page.getByLabel('Cash received').fill(amount);
-  if (tender === 'CARD') await page.getByLabel('Tender type').selectOption('CARD');
+  if (tender === 'CARD') {
+    await chooseSelectField(
+      page.getByRole('combobox', { name: 'Tender type', exact: true }),
+      'CARD'
+    );
+    await page.getByLabel('Approval code').fill('E2E816');
+    await page.getByLabel('Last 4 digits or reference').fill('4242');
+  }
   await page.getByRole('button', { name: 'Apply tender' }).click();
   await expect(
     page
@@ -284,6 +309,14 @@ function drainRestaurantJobs(workerId: string) {
   expect(result.status, result.stderr || result.stdout).toBe(0);
 }
 
+test('a delivery operator without POS access cannot unlock the terminal', async ({ request }) => {
+  const { unlocked } = await requestUnlock(request, fixture.deliveryDeniedOperator);
+  expect(unlocked.status()).toBe(403);
+  expect(await unlocked.json()).toEqual({
+    error: 'This operator lacks the "pos:operate" capability.',
+  });
+});
+
 test('direct delivery authorization, COD/PREPAID handoff and fee reporting remain integrated', async ({
   request,
   page,
@@ -311,15 +344,15 @@ test('direct delivery authorization, COD/PREPAID handoff and fee reporting remai
     );
     expect(before.rows[0]!.keys).toBe('0');
 
-    const denied = await unlockAs(request, fixture.deliveryDeniedOperator);
+    const denied = await unlockForOrderDenial(request);
     const rejected = await request.post('/api/restaurant/orders/open', {
       headers: { ...denied.headers, 'Idempotency-Key': key },
       data: { channel: 'DELIVERY', customerId: fixture.customer.id },
     });
     expect(rejected.status()).toBe(403);
     // A valid composer proof is presented, so the 403 must come from the capability gate.
-    expect(((await rejected.json()) as { error: string }).error).toMatch(
-      /^This operator lacks the "[a-z-]+:[a-z-]+" capability\.$/
+    expect(((await rejected.json()) as { error: string }).error).toBe(
+      'This operator lacks the "orders:take" capability.'
     );
 
     const afterDenied = await tenantQuery<{ orders: string; keys: string; events: string }>(
@@ -467,6 +500,19 @@ test('direct delivery authorization, COD/PREPAID handoff and fee reporting remai
     await refreshDeliveryBoard(prepaidKds, prepaid.orderNumber, 'PREPAID');
     await handoffVisible(prepaidKds, prepaid.orderNumber, 'PREPAID');
 
+    // Delivery serves the items. Close each settled ticket before the day close
+    // so its normal inventory and loyalty bookkeeping runs exactly once.
+    for (const { orderId, orderNumber } of [cod, prepaid]) {
+      const orderClose = await post(
+        request,
+        pos,
+        '/api/restaurant/orders/close',
+        { orderId },
+        e2eIdempotencyKey('delivery-order-close', orderNumber)
+      );
+      expect(await orderClose.json()).toEqual({ orderId, replayed: false });
+    }
+
     const businessDate = cod.businessDate;
     const preview = await request.get(
       `/api/restaurant/cash/day/preview?businessDate=${businessDate}`,
@@ -530,7 +576,10 @@ test('direct delivery authorization, COD/PREPAID handoff and fee reporting remai
     await expect(deliveryFeeSalesStat.locator('.stat-figure')).toHaveText('13.25');
     await expect(deliveryFeeRefundsStat.locator('.stat-figure')).toHaveText('0');
     await admin.goto(new URL('/restaurant/insights', adminOrigin).href);
-    await admin.getByLabel('Branch').selectOption(fixture.delivery.branchId);
+    await chooseSelectField(
+      admin.getByRole('combobox', { name: 'Branch', exact: true }),
+      fixture.delivery.branchId
+    );
     await admin.getByLabel('From date').fill(businessDate);
     await admin.getByLabel('To date').fill(businessDate);
     const financialReportsTable = admin.getByRole('region', {

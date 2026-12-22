@@ -12,8 +12,12 @@ vi.mock('./counter-evidence', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./counter-evidence')>()),
   requestCounterEvidence: vi.fn(),
 }));
-// #633: the batch re-check has its own PostgreSQL suite (sale-batch-safety.db.test.ts).
+// #659: the batch re-check has its own PostgreSQL suite (sale-batch-safety.db.test.ts).
 vi.mock('./sale-batch-safety', () => ({ assertSaleBatchesSellable: vi.fn(async () => new Map()) }));
+vi.mock('./regulatory', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./regulatory')>()),
+  assertStoredPharmacyMayOperate: vi.fn(async () => undefined),
+}));
 import { applyPharmacyTender as settle } from './settlement';
 import { hashDeviceSecret } from '@/lib/retail-terminal/device-secret';
 import { signPharmacyCommand, authenticatePharmacyCommand } from './sales';
@@ -50,6 +54,7 @@ function leasedReceipt() {
       recallVersion: 1,
       licenceVersion: 1,
       ruleVersion: 1,
+      recalledBatchIds: [],
     },
     signingKeyId: SNAPSHOT_SIGNING_KEY_ID,
   };
@@ -66,6 +71,8 @@ function fixture() {
   const tenderCreate = vi.fn().mockResolvedValue({ id: 'tender-1' });
   const saleUpdate = vi.fn().mockResolvedValue({});
   const db = {
+    organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'Asia/Karachi' }) },
+    branchRegulatoryProfile: { findFirst: vi.fn().mockResolvedValue(null) },
     $executeRaw: vi.fn().mockImplementation(async () => {
       idempotency ??= {
         id: 'idem-1',
@@ -146,6 +153,7 @@ function fixture() {
     deviceId: 'device-1',
     businessDate: new Date('2026-09-02T00:00:00.000Z'),
     type: 'BANK_TRANSFER' as const,
+    providerRef: 'BANK-001',
     amountMinor: 100,
     idempotencyKey: 'retry-1',
     leasedReceipt: leasedReceipt(),
@@ -231,6 +239,7 @@ describe('leased receipt replay', () => {
     const sql = db.$queryRaw.mock.calls.map(([query]) => query.sql).join(' ');
     expect(sql).toContain('UPDATE pharmacy_receipt_number_leases');
     expect(sql).not.toContain('INSERT INTO pharmacy_receipt_number_sequences');
+    expect(sql).not.toContain('pharmacy_allocate_branch_receipt_numbers');
   });
   it('rejects a duplicate number under another command before writing a tender', async () => {
     const { db, input, tenderCreate } = fixture();

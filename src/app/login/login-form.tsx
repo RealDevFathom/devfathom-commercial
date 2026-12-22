@@ -11,7 +11,7 @@ import { Button } from '@/components/ui/button';
 import type { LoginVertical } from './vertical';
 
 const inputClass =
-  'flex h-12 w-full rounded-[var(--radius-sm)] border border-border-default bg-card px-4 text-sm text-foreground placeholder:text-text-faint transition-colors focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20';
+  'flex h-12 w-full rounded-[var(--radius-sm)] border border-border-default bg-card px-4 text-sm text-foreground placeholder:text-text-muted transition-colors focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20';
 
 export function LoginForm({
   connections,
@@ -30,6 +30,9 @@ export function LoginForm({
   initialError?: LoginErrorKey;
 }) {
   const errorId = useId();
+  const emailErrorId = useId();
+  const passwordErrorId = useId();
+  const [requiredErrors, setRequiredErrors] = useState({ email: false, password: false });
   const router = useRouter();
   const hydrated = useHydrated();
   const [showPassword, setShowPassword] = useState(false);
@@ -105,6 +108,11 @@ export function LoginForm({
           setTwoFactor(false);
           setInvalidFields('credentials');
           setError('Password sign-in is disabled. Use your organization identity provider.');
+        } else if (result.code === 'rate_limited') {
+          // DEV-640: the limiter ran before the password was checked, so saying
+          // it was wrong would be false and send the user round the loop again.
+          setInvalidFields('credentials');
+          setError(LOGIN_ERROR_MESSAGES['rate-limited']);
         } else {
           setTwoFactor(false);
           setInvalidFields('credentials');
@@ -133,15 +141,18 @@ export function LoginForm({
 
   return (
     <>
-      {error && (
-        <div
-          id={errorId}
-          role="alert"
-          className="mb-5 rounded-[var(--radius-sm)] border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
-        >
-          {error}
-        </div>
-      )}
+      {/* Reserve two text-sm lines, py-3 padding, and both borders. */}
+      <div className="mb-5 min-h-[calc(4rem+2px)]">
+        {error && (
+          <div
+            id={errorId}
+            role="alert"
+            className="rounded-[var(--radius-sm)] border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+          >
+            {error}
+          </div>
+        )}
+      </div>
 
       {connections.length ? (
         <div className="mb-6 space-y-2">
@@ -158,7 +169,7 @@ export function LoginForm({
           {!ssoEnforced ? (
             <div className="flex items-center gap-3 py-2">
               <span className="h-px flex-1 bg-border-subtle" />
-              <span className="font-mono text-[9px] uppercase tracking-[0.14em] text-text-faint">
+              <span className="font-mono text-[9px] uppercase tracking-[0.14em] text-text-muted">
                 or password
               </span>
               <span className="h-px flex-1 bg-border-subtle" />
@@ -191,11 +202,15 @@ export function LoginForm({
               autoFocus
               name="email"
               required
-              aria-invalid={invalidFields === 'credentials' || undefined}
-              aria-describedby={invalidFields === 'credentials' ? errorId : undefined}
-              onChange={() => clearError('credentials')}
+              aria-invalid={requiredErrors.email || invalidFields === 'credentials' || undefined}
+              aria-describedby={requiredErrors.email ? emailErrorId : invalidFields === 'credentials' ? errorId : undefined}
+              onInvalid={(event) => {
+                if (event.currentTarget.validity.valueMissing) setRequiredErrors((errors) => ({ ...errors, email: true }));
+              }}
+              onChange={() => { setRequiredErrors((errors) => ({ ...errors, email: false })); clearError('credentials'); }}
               className={inputClass}
             />
+            {requiredErrors.email && <p id={emailErrorId} className="text-sm text-destructive">Email is required</p>}
           </div>
 
           <div className="space-y-2">
@@ -212,11 +227,15 @@ export function LoginForm({
               autoComplete="current-password"
               name="password"
               required
-              aria-invalid={invalidFields === 'credentials' || undefined}
-              aria-describedby={invalidFields === 'credentials' ? errorId : undefined}
-              onChange={() => clearError('credentials')}
+              aria-invalid={requiredErrors.password || invalidFields === 'credentials' || undefined}
+              aria-describedby={requiredErrors.password ? passwordErrorId : invalidFields === 'credentials' ? errorId : undefined}
+              onInvalid={(event) => {
+                if (event.currentTarget.validity.valueMissing) setRequiredErrors((errors) => ({ ...errors, password: true }));
+              }}
+              onChange={() => { setRequiredErrors((errors) => ({ ...errors, password: false })); clearError('credentials'); }}
               className={inputClass}
             />
+            {requiredErrors.password && <p id={passwordErrorId} className="text-sm text-destructive">Password is required</p>}
             <div className="text-end">
               <a
                 href="/forgot-password"

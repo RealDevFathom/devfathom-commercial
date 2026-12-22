@@ -18,9 +18,20 @@
  * `assertActivationReady` fail-closed for pharmacy organizations.
  */
 import type { PrismaClient } from '@/generated/prisma/client';
-import { isPackageCompatibleWithVertical, roleTemplatesForVertical } from '@/lib/vertical-catalog';
+import {
+  isPackageCompatibleWithVertical,
+  PHARMACY_OPT_IN_ROLE_KEYS,
+  roleTemplatesForVertical,
+} from '@/lib/vertical-catalog';
 
-import { assertStoredBranchMayOperate, BranchOperationDeniedError } from './regulatory';
+import { pharmacyApprovalStatus, type PharmacyApprovalStatus } from './approval-status';
+import {
+  assertStoredBranchMayOperate,
+  BranchOperationDeniedError,
+  storedBranchMayOperateQuietly,
+} from './regulatory';
+import { regulatoryProfileInForceWhere } from './regulatory-start';
+import { readSupplierCompliancePolicy } from './supplier-compliance-policy';
 
 export type PharmacyOnboardingGate =
   | 'ORG_TYPE'
@@ -164,7 +175,21 @@ export type PharmacyReadiness = {
   ready: boolean;
   /** P0 gates that are not PASSED, in walk order. */
   blocking: readonly PharmacyOnboardingGate[];
+  /** DEV-753: false only when supplier checks are turned off. Absent reads as on. */
+  supplierChecksEnabled?: boolean;
+  /**
+   * Step 4 is judged on every active branch, not on whichever branch holds the
+   * newest profile: how many of them may operate today, out of how many are active.
+   */
+  branchLicence?: BranchLicenceCount;
 };
+
+export type BranchLicenceCount = { operating: number; total: number };
+
+/** "2 of 3 branches" — the owner's view of how many branches may sell today. */
+export function branchLicenceSummary({ operating, total }: BranchLicenceCount): string {
+  return `${operating} of ${total} ${total === 1 ? 'branch' : 'branches'}`;
+}
 
 function nonEmpty(value: string | null | undefined): boolean {
   return typeof value === 'string' && value.trim().length > 0;
@@ -238,81 +263,161 @@ export function evaluateReadiness(
 export async function evaluatePharmacyReadiness(
   db: PrismaClient,
   organizationId: string,
-  at: Date = new Date()
+  at: Date = new Date(),
+  options: { everyBranch?: boolean } = {}
 ): Promise<PharmacyReadiness> {
-  // Owner / Operator is opt-in, never an additional activation prerequisite.
+  // Owner / Operator and Pharmacist and cashier are opt-in, never activation prerequisites.
   const requiredRoleKeys = roleTemplatesForVertical('PHARMACY')
-    .filter((template) => template.key !== 'owner-operator')
+    .filter((template) => !PHARMACY_OPT_IN_ROLE_KEYS.has(template.key))
     .map((template) => template.key);
+  // DEV-753: the owner's supplier checks. Never rejects; a missing or unreadable row is on.
+  const supplierPolicy = readSupplierCompliancePolicy(db, organizationId);
 
-  const [
-    organization,
-    claims,
-    branch,
-    seededRoleKeys,
-    publishedEntryCount,
-    receivedLotCount,
-    supplierCount,
-  ] = await Promise.all([
-    db.organization.findUnique({
-      where: { id: organizationId },
-      select: { packageId: true, package: { select: { vertical: true } } },
-    }),
-    db.pharmacyOnboardingGateState.findMany({
-      where: { organizationId },
-      select: { gate: true, status: true, evidenceRef: true, actorId: true, recordedAt: true },
-    }),
-    // The licences gate is answered per branch; the organization is ready when
-    // at least one branch has an effective profile that PLAT-02 allows to
-    // operate. Pick the branch that owns the most recent effective profile.
-    db.branchRegulatoryProfile.findFirst({
-      where: {
-        organizationId,
-        effectiveFrom: { lte: at },
-        OR: [{ effectiveTo: null }, { effectiveTo: { gt: at } }],
-      },
-      select: { branchId: true },
-      orderBy: { effectiveFrom: 'desc' },
-    }),
-    // "Roles seeded" means the vertical's own role templates are present, not
-    // merely that the organization has some roles from another vertical.
-    db.organizationRole.count({
-      where: { organizationId, key: { in: requiredRoleKeys } },
-    }),
-    // MED-05 publishes a medicine through a PUBLISHED publication batch; a
-    // catalog row that has never been published is not catalog readiness.
-    db.medicinePublicationEntry.count({
-      where: {
-        organizationId,
-        batch: { status: 'PUBLISHED' },
-        assertion: {
-          status: { in: ['ACCEPTED', 'CORRECTED'] },
-          reviewer: { not: null },
-          medicine: { saleable: true },
+  const organization = await db.organization.findUnique({
+    where: { id: organizationId },
+    select: { packageId: true, package: { select: { vertical: true } }, timezone: true },
+  });
+  // DEV-298: a profile dated today is in force from the workspace's local midnight.
+  const timeZone = organization?.timezone;
+
+  const [claims, branch, seededRoleKeys, catalogReady, receivedLotCount, supplierCount] =
+    await Promise.all([
+      db.pharmacyOnboardingGateState.findMany({
+        where: { organizationId },
+        select: { gate: true, status: true, evidenceRef: true, actorId: true, recordedAt: true },
+      }),
+      // Activation and approval answer the licences gate per branch: the organization
+      // is ready when at least one branch has an effective profile that PLAT-02 allows
+      // to operate. Pick the branch that owns the most recent effective profile.
+      db.branchRegulatoryProfile.findFirst({
+        where: {
+          organizationId,
+          branch: { active: true },
+          ...regulatoryProfileInForceWhere(at, timeZone),
         },
-      },
-    }),
-    // INV-01 receipt: a lot exists but is only opening stock once received.
-    db.pharmacyInventoryLot.count({ where: { organizationId, receivedAt: { not: null } } }),
-    db.pharmacySupplier.count({ where: { organizationId, authorized: true, active: true } }),
-  ]);
+        select: { branchId: true },
+        orderBy: { effectiveFrom: 'desc' },
+      }),
+      // "Roles seeded" means the vertical's own role templates are present, not
+      // merely that the organization has some roles from another vertical.
+      db.organizationRole.count({
+        where: { organizationId, key: { in: requiredRoleKeys } },
+      }),
+      medicineCatalogReady(db, organizationId, at),
+      // INV-01 receipt: a lot exists but is only opening stock once received.
+      db.pharmacyInventoryLot.count({ where: { organizationId, receivedAt: { not: null } } }),
+      // With supplier checks off, an active supplier counts whether or not it is authorized.
+      supplierPolicy.then(({ checksEnabled }) =>
+        db.pharmacySupplier.count({
+          where: checksEnabled
+            ? { organizationId, authorized: true, active: true }
+            : { organizationId, active: true },
+        })
+      ),
+    ]);
+
+  // The owner's readiness screen asks for every active branch; activation, the
+  // approval queue and the setup evaluator keep the one-branch answer above.
+  const branchLicence = options.everyBranch
+    ? await countOperatingBranches(db, organizationId, at, timeZone)
+    : undefined;
 
   const evidence: PharmacyReadinessEvidence = {
-    PREMISES_AND_LICENCES: branch
-      ? await branchMayOperate(db, organizationId, branch.branchId, at)
-      : false,
+    PREMISES_AND_LICENCES: branchLicence
+      ? branchLicence.total > 0 && branchLicence.operating === branchLicence.total
+      : branch
+        ? await branchMayOperate(db, organizationId, branch.branchId, at, timeZone)
+        : false,
     COMMERCIAL_PACKAGE: Boolean(
       organization?.packageId &&
       isPackageCompatibleWithVertical(organization.package?.vertical ?? 'AGENCY', 'PHARMACY')
     ),
     OWNER_AND_ROLE_TEMPLATES:
       requiredRoleKeys.length > 0 && seededRoleKeys >= requiredRoleKeys.length,
-    MEDICINE_CATALOG_READINESS: publishedEntryCount > 0,
+    MEDICINE_CATALOG_READINESS: catalogReady,
     OPENING_STOCK_READINESS: receivedLotCount > 0,
     PARTIES_AND_BALANCES: supplierCount > 0,
   };
 
-  return evaluateReadiness(organizationId, claims as PharmacyGateClaim[], evidence);
+  return {
+    ...evaluateReadiness(organizationId, claims as PharmacyGateClaim[], evidence),
+    supplierChecksEnabled: (await supplierPolicy).checksEnabled,
+    ...(branchLicence ? { branchLicence } : {}),
+  };
+}
+
+/**
+ * For display only: how many active branches may operate today. Uses the quiet
+ * check, so opening the readiness screen never writes a denial audit row.
+ */
+async function countOperatingBranches(
+  db: PrismaClient,
+  organizationId: string,
+  at: Date,
+  timeZone: string | null | undefined
+): Promise<BranchLicenceCount> {
+  const [activeBranches, branchesWithProfile] = await Promise.all([
+    db.pharmacyBranch.findMany({ where: { organizationId, active: true }, select: { id: true } }),
+    db.branchRegulatoryProfile.findMany({
+      where: {
+        organizationId,
+        branch: { active: true },
+        ...regulatoryProfileInForceWhere(at, timeZone),
+      },
+      select: { branchId: true },
+      distinct: ['branchId'],
+    }),
+  ]);
+  const withProfile = new Set(branchesWithProfile.map((profile) => profile.branchId));
+  let operating = 0;
+  for (const { id } of activeBranches) {
+    if (
+      withProfile.has(id) &&
+      (await storedBranchMayOperateQuietly(db, organizationId, id, {
+        name: 'ONBOARDING_READINESS',
+        at,
+        timeZone,
+        requiresQualifiedPerson: true,
+      }))
+    ) {
+      operating += 1;
+    }
+  }
+  return { operating, total: activeBranches.length };
+}
+
+async function medicineCatalogReady(
+  db: PrismaClient,
+  organizationId: string,
+  at: Date
+): Promise<boolean> {
+  // MED-05: without a reviewed, published, saleable medicine, pack evidence
+  // cannot satisfy this gate and does not need to be queried.
+  const publishedEntryCount = await db.medicinePublicationEntry.count({
+    where: {
+      organizationId,
+      batch: { status: 'PUBLISHED' },
+      assertion: {
+        status: { in: ['ACCEPTED', 'CORRECTED'] },
+        reviewer: { not: null },
+        medicine: { saleable: true },
+      },
+    },
+  });
+  if (publishedEntryCount === 0) return false;
+
+  // DEV-18: opening stock is scanned, so publication alone is insufficient;
+  // an effective pack of a saleable medicine must also carry a barcode.
+  const barcodedPackCount = await db.packLevel.count({
+    where: {
+      organizationId,
+      effectiveFrom: { lte: at },
+      OR: [{ effectiveTo: null }, { effectiveTo: { gt: at } }],
+      barcodes: { some: { organizationId } },
+      presentation: { medicine: { saleable: true } },
+    },
+  });
+  return barcodedPackCount > 0;
 }
 
 /**
@@ -331,12 +436,14 @@ async function branchMayOperate(
   db: PrismaClient,
   organizationId: string,
   branchId: string,
-  at: Date
+  at: Date,
+  timeZone: string | null | undefined
 ): Promise<boolean> {
   try {
     await assertStoredBranchMayOperate(db, organizationId, branchId, {
       name: 'ONBOARDING_READINESS',
       at,
+      timeZone,
       requiresQualifiedPerson: true,
     });
     return true;
@@ -344,4 +451,90 @@ async function branchMayOperate(
     if (error instanceof BranchOperationDeniedError) return false;
     throw error;
   }
+}
+
+/**
+ * Tenant connections only. `evaluatePharmacyReadiness` answers the
+ * commercial-package gate by reading the assigned package's own vertical. `platform_packages` is FORCE row-level
+ * security and carries no tenant policy, so under a *tenant* connection that
+ * read returns nothing and the gate is reported outstanding — while
+ * `assertActivationReady`, which runs on the platform connection, sees it
+ * satisfied and activates. The tenant surface would then be telling the operator
+ * to fix something that is not broken, and naming a step activation does not
+ * hold against them.
+ *
+ * The two facts a tenant CAN see are sufficient to settle it: the organization's
+ * own vertical, and that a package is assigned. A package of another vertical
+ * can never be assigned to this organization — `assertPackageCompatibleWithVertical`
+ * refuses that pairing at creation and at every package change — so a pharmacy
+ * organization with a package has a pharmacy package.
+ *
+ * This only ever moves the tenant surface *towards* the platform's own verdict;
+ * it can never report ready where activation would refuse, because activation
+ * re-evaluates on the connection that can see the package.
+ */
+export function reconcileTenantPackageGate(
+  readiness: PharmacyReadiness,
+  organization: { vertical: string | null; packageId: string | null } | null
+): PharmacyReadiness {
+  const packageAssigned = Boolean(organization?.packageId) && organization?.vertical === 'PHARMACY';
+  const gate = readiness.gates.find((candidate) => candidate.gate === 'COMMERCIAL_PACKAGE');
+  if (!packageAssigned || !gate || gate.status === 'PASSED') return readiness;
+
+  const gates = readiness.gates.map((candidate) =>
+    candidate.gate === 'COMMERCIAL_PACKAGE'
+      ? { ...candidate, status: 'PASSED' as const, downgradeReason: null }
+      : candidate
+  );
+  const blocking = gates
+    .filter((candidate) => candidate.p0 && candidate.status !== 'PASSED')
+    .map((candidate) => candidate.gate);
+  return { ...readiness, gates, blocking, ready: blocking.length === 0 };
+}
+
+/**
+ * DEV-905: where this pharmacy stands with DevFathom approval, read on a tenant
+ * connection for the owner's dashboard and the counter's ready-to-sell check.
+ *
+ * Approval itself is only ever a super admin's manual platform command, which makes the
+ * pharmacy ACTIVE. This reader authorizes nothing: it
+ * reads the organization's lifecycle state and, only while it is ONBOARDING, the same
+ * onboarding readiness the onboarding page shows, so it can say "waiting for approval"
+ * or name the steps still open.
+ */
+export async function readPharmacyApprovalStatus(
+  db: PrismaClient,
+  organizationId: string,
+  at: Date = new Date()
+): Promise<PharmacyApprovalStatus | null> {
+  const organization = await db.organization.findFirst({
+    where: { id: organizationId },
+    select: {
+      status: true,
+      vertical: true,
+      packageId: true,
+      platformApprovedAt: true,
+    },
+  });
+  if (!organization) return null;
+  if (organization.status !== 'ONBOARDING') {
+    // Only the super admin's approval fact dates an approval. A pharmacy whose approval
+    // was withdrawn stays ACTIVE, and its activation time must not keep announcing it as
+    // approved while the restored gates refuse its sales.
+    return pharmacyApprovalStatus({
+      status: organization.status,
+      activatedAt: organization.platformApprovedAt,
+    });
+  }
+  const readiness = reconcileTenantPackageGate(
+    await evaluatePharmacyReadiness(db, organizationId, at),
+    organization
+  );
+  return pharmacyApprovalStatus({
+    status: organization.status,
+    readiness: {
+      ready: readiness.ready,
+      openSteps: readiness.blocking.map((gate) => pharmacyOnboardingStep(gate).label),
+    },
+  });
 }

@@ -2,10 +2,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 
+import { reachUserRow, type ReachKind } from '../../../tests/helpers/branch-reach-fakes';
+
 const mocks = vi.hoisted(() => ({
   can: vi.fn(),
   hasModule: vi.fn(),
   patient: vi.fn(),
+  patientRecord: vi.fn(),
   patients: vi.fn(),
   prescriber: vi.fn(),
   find: vi.fn(),
@@ -18,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   context: vi.fn(),
   medicines: vi.fn(),
   prescriptionLine: vi.fn(),
+  portalRequest: vi.fn(),
   objects: new Map<string, Buffer>(),
 }));
 vi.mock('@/lib/tenancy/scoped-db', () => ({ createTenantDb: vi.fn(() => ({})) }));
@@ -43,9 +47,14 @@ vi.mock('@/server/trpc', async () => ({
 }));
 
 import { router, type TRPCContext } from '../trpc';
-import { pharmacyPrescriptionsRouter } from './pharmacy-prescriptions';
+import {
+  pharmacyPrescriptionsRouter,
+  RX_READS_PER_USER_PER_MINUTE,
+} from './pharmacy-prescriptions';
+import { clearRateLimit } from '@/lib/rate-limit';
 import { GET } from '@/app/api/pharmacy/prescription-files/route';
 import { GET as sharedFileGET } from '@/app/api/files/[name]/route';
+import { PHARMACY_ROLE_TEMPLATES } from '@/lib/vertical-catalog';
 
 // Preserve the production procedure paths so the module-license guard runs.
 const testRouter = router({ pharmacyPrescriptions: pharmacyPrescriptionsRouter });
@@ -58,11 +67,19 @@ function context(
 ) {
   return {
     db: {
-      pharmacyPatient: { findFirst: mocks.patient, findMany: mocks.patients },
+      organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'Asia/Karachi' }) },
+      pharmacyPatient: {
+        findFirst: mocks.patient,
+        findFirstOrThrow: mocks.patientRecord,
+        findMany: mocks.patients,
+      },
       pharmacyPrescriber: { findFirst: mocks.prescriber },
+      // The counter panel reads dispensing consent through the shared reader.
+      patientConsent: { findMany: vi.fn().mockResolvedValue([]) },
       prescription: { findFirst: mocks.find, create: mocks.create },
       prescriptionLine: { findFirst: mocks.prescriptionLine },
       medicine: { findMany: mocks.medicines },
+      pharmacyCustomerPortalRequest: { findFirst: mocks.portalRequest },
     },
     entitlements: { organizationId, modules: [], enabledModules },
     session: { expires: 'later', user: { id: userId, organizationId, role: 'EMPLOYEE', status } },
@@ -217,6 +234,22 @@ describe('prescription capture and private delivery', () => {
       undefined,
       expect.objectContaining({ source: 'TRPC' })
     );
+  });
+
+  it('accepts calendar-date carriers but rejects validity instants and reversed dates', async () => {
+    const receipt = await upload();
+    const input = captureInput(receipt.url);
+    await expect(
+      caller().capture({ ...input, validUntil: new Date('2026-10-01T12:00:00.000Z') })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller().capture({
+        ...input,
+        validFrom: new Date('2026-10-02T00:00:00.000Z'),
+        validUntil: new Date('2026-10-01T00:00:00.000Z'),
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mocks.create).not.toHaveBeenCalled();
   });
 
   it('rejects oversized prescription lines and directions before storage work', async () => {
@@ -391,27 +424,51 @@ describe('prescription capture and private delivery', () => {
     await expect(caller(admin).workspace()).resolves.toMatchObject({ canDispense: true });
   });
 
-  it('refuses to record a prescription fill without an exact dispense grant', async () => {
-    mocks.can.mockResolvedValue(false);
+  it.each([
+    ['Asia/Karachi', 'Asia/Karachi'],
+    ['UTC', 'UTC'],
+    // A zone Intl refuses, or none, reads as UTC, as every workspace day does.
+    ['PKT', 'UTC'],
+    [undefined, 'UTC'],
+  ])(
+    'DEV-943: the workspace carries the caller organisation zone %s as %s',
+    async (stored, zone) => {
+      mocks.can.mockResolvedValue(true);
+      mocks.medicines.mockResolvedValue([]);
+      const admin = context();
+      admin.session!.user.role = 'ADMIN';
+      (admin as { organization: unknown }).organization = { id: 'org-a', timezone: stored };
+      const db = admin.db as unknown as Record<string, Record<string, unknown>>;
+      const findMany = vi.fn().mockResolvedValue([]);
+      for (const model of ['pharmacyPatient', 'pharmacyPrescriber', 'prescription']) {
+        db[model] = { ...db[model], findMany };
+      }
+      db.pharmacyBranch = { findMany };
+      db.pharmacyRefillReminderCapture = { findMany };
+
+      await expect(caller(admin).workspace()).resolves.toMatchObject({ timezone: zone });
+    }
+  );
+
+  it('DEV-1056: has no fill route, so a fill is only recorded by the counter sale', async () => {
+    // The route wrote a prescription fill with no sale and no stock movement.
+    expect(Object.keys(pharmacyPrescriptionsRouter._def.procedures)).not.toContain('fill');
     const ctx = context();
     const create = vi.fn();
     (ctx.db as unknown as Record<string, unknown>).prescriptionFill = { create };
+    const call = (caller(ctx) as unknown as Record<string, (input: unknown) => Promise<unknown>>)
+      .fill;
     await expect(
-      caller(ctx).fill({
-        id: 'fill-a',
-        prescriptionLineId: 'line-a',
-        fillSequence: 1,
-        quantityCanonicalUnits: 1,
-        idempotencyKey: 'fill-key-a',
-      })
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      (async () =>
+        call({
+          id: 'fill-a',
+          prescriptionLineId: 'line-a',
+          fillSequence: 1,
+          quantityCanonicalUnits: 1,
+          idempotencyKey: 'fill-key-a',
+        }))()
+    ).rejects.toBeDefined();
     expect(create).not.toHaveBeenCalled();
-    expect(mocks.can).toHaveBeenCalledWith(
-      expect.anything(),
-      'pharmacy:dispense',
-      undefined,
-      expect.objectContaining({ source: 'TRPC' })
-    );
   });
 
   it.each([
@@ -466,15 +523,15 @@ describe('prescription capture and private delivery', () => {
       entitlements.enabledModules.includes(moduleKey)
     );
     mocks.can.mockImplementation(async (_subject, requestedAction) => requestedAction === action);
+    const savedAddress = '42 Synthetic Test Street';
     mocks.patients.mockResolvedValue([]);
     mocks.patient.mockResolvedValue({
       id: 'patient-a',
       displayName: 'Patient A',
       cnic: null,
       phone: null,
-      address: null,
+      address: savedAddress,
       dateOfBirth: null,
-      consents: [],
       prescriptions: [],
     });
 
@@ -482,9 +539,15 @@ describe('prescription capture and private delivery', () => {
     await expect(counterCaller.counterPatients({ query: 'patient' })).resolves.toEqual({
       patients: [],
     });
-    await expect(
-      counterCaller.counterPatientPanel({ patientId: 'patient-a' })
-    ).resolves.toMatchObject({ patientId: 'patient-a', prescriptions: [] });
+    const panel = await counterCaller.counterPatientPanel({ patientId: 'patient-a' });
+    expect(panel).toMatchObject({
+      patientId: 'patient-a',
+      dispensingConsent: false,
+      prescriptions: [],
+    });
+    expect(panel).not.toHaveProperty('address');
+    expect(JSON.stringify(panel)).not.toContain(savedAddress);
+    expect(mocks.patient.mock.calls[0]![0].select).not.toHaveProperty('address');
 
     expect(mocks.patients).toHaveBeenCalledOnce();
     expect(mocks.patient).toHaveBeenCalledOnce();
@@ -499,86 +562,8 @@ describe('prescription capture and private delivery', () => {
     expect(mocks.can.mock.calls.map(([, requestedAction]) => requestedAction)).toEqual(
       action === 'pharmacy:counter'
         ? ['pharmacy:counter', 'pharmacy:counter']
-        : [
-            'pharmacy:counter',
-            'pharmacy:dispense',
-            'pharmacy:counter',
-            'pharmacy:dispense',
-          ]
+        : ['pharmacy:counter', 'pharmacy:dispense', 'pharmacy:counter', 'pharmacy:dispense']
     );
-  });
-
-  it('refuses controlled fills so they cannot bypass witnessed counter dispensing', async () => {
-    const ctx = context();
-    const create = vi.fn();
-    (ctx.db as unknown as Record<string, unknown>).prescriptionFill = { create };
-    mocks.prescriptionLine.mockResolvedValue({ medicine: { controlled: true } });
-
-    await expect(
-      caller(ctx).fill({
-        id: 'fill-controlled',
-        prescriptionLineId: 'line-controlled',
-        fillSequence: 1,
-        quantityCanonicalUnits: 1,
-        idempotencyKey: 'fill-key-controlled',
-      })
-    ).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-      message: 'Controlled medicines must be dispensed through the witnessed counter flow.',
-    });
-    expect(mocks.prescriptionLine).toHaveBeenCalledWith({
-      where: { id: 'line-controlled', organizationId: 'org-a' },
-      select: { medicine: { select: { controlled: true } } },
-    });
-    expect(create).not.toHaveBeenCalled();
-  });
-
-  it('does not disclose or fill a missing or cross-tenant prescription line', async () => {
-    const ctx = context();
-    const create = vi.fn();
-    (ctx.db as unknown as Record<string, unknown>).prescriptionFill = { create };
-    mocks.prescriptionLine.mockResolvedValue(null);
-
-    await expect(
-      caller(ctx).fill({
-        id: 'fill-foreign',
-        prescriptionLineId: 'line-foreign',
-        fillSequence: 1,
-        quantityCanonicalUnits: 1,
-        idempotencyKey: 'fill-key-foreign',
-      })
-    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Prescription line not found.' });
-    expect(mocks.prescriptionLine).toHaveBeenCalledWith({
-      where: { id: 'line-foreign', organizationId: 'org-a' },
-      select: { medicine: { select: { controlled: true } } },
-    });
-    expect(create).not.toHaveBeenCalled();
-  });
-
-  it('continues to record non-controlled prescription fills', async () => {
-    const ctx = context();
-    const create = vi.fn(async ({ data }) => data);
-    (ctx.db as unknown as Record<string, unknown>).prescriptionFill = { create };
-
-    await expect(
-      caller(ctx).fill({
-        id: 'fill-ordinary',
-        prescriptionLineId: 'line-ordinary',
-        fillSequence: 1,
-        quantityCanonicalUnits: 2,
-        idempotencyKey: 'fill-key-ordinary',
-      })
-    ).resolves.toMatchObject({ id: 'fill-ordinary', dispensedByUserId: 'user-a' });
-    expect(create).toHaveBeenCalledWith({
-      data: {
-        id: 'fill-ordinary',
-        prescriptionLineId: 'line-ordinary',
-        fillSequence: 1,
-        quantityCanonicalUnits: 2,
-        idempotencyKey: 'fill-key-ordinary',
-        dispensedByUserId: 'user-a',
-      },
-    });
   });
 
   it('denies the cashier orders capability before showing the capture workspace or uploading', async () => {
@@ -738,6 +723,26 @@ describe('prescription capture and private delivery', () => {
     });
   });
 
+  it('DEV-15: shows staff a photo only when it is on that patient’s customer-app order', async () => {
+    const receipt = await upload();
+    await expect(
+      caller(context('user-b')).readSource({ sourceFileRef: receipt.url })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    mocks.portalRequest.mockResolvedValue({ id: 'portal-request-1' });
+    await expect(
+      caller(context('user-b')).readSource({ sourceFileRef: receipt.url })
+    ).resolves.toHaveProperty('dataBase64');
+    expect(mocks.portalRequest).toHaveBeenLastCalledWith({
+      where: {
+        organizationId: 'org-a',
+        kind: 'RX_ORDER',
+        prescriptionFileRef: receipt.url,
+        customer: { patientId: 'patient-a' },
+      },
+      select: { id: true },
+    });
+  });
+
   it('delivers private image bytes with no-store/nosniff headers', async () => {
     const receipt = await upload();
     const response = await GET(new Request(`http://localhost${receipt.url}`));
@@ -770,6 +775,326 @@ describe('prescription capture and private delivery', () => {
     expect(response.status).toBe(400);
     expect(mocks.getUpload).not.toHaveBeenCalled();
   });
+});
+
+describe('protected patient operations', () => {
+  const patient = {
+    id: 'patient-a',
+    organizationId: 'org-a',
+    displayName: 'Synthetic Patient',
+    cnic: '35202-1234567-1',
+    phone: '+923001234567',
+    dateOfBirth: new Date('1990-01-01'),
+    consents: [{ id: 'consent-a', purpose: 'DISPENSING', granted: true }],
+    prescriptions: [
+      { id: 'rx-a', lines: [{ id: 'line-a', fills: [{ id: 'fill-a', branchId: 'branch-a' }] }] },
+    ],
+  };
+
+  function patientContext(role: string, denied = false) {
+    const ctx = context(role);
+    ctx.session!.user.role = role === 'owner' ? 'ADMIN' : 'EMPLOYEE';
+    const member = {
+      organizationRole: {
+        permissions: PHARMACY_ROLE_TEMPLATES.find(
+          (template) => template.key === role
+        )!.capabilities.map((capability) => ({ capability, effect: 'ALLOW' })),
+      },
+      permissionOverrides: denied ? [{ capability: 'pharmacy:prescriptions', effect: 'DENY' }] : [],
+    };
+    ctx.db = {
+      ...ctx.db,
+      // X12: the export carries the fills of the caller's visible branches (ADMIN: all).
+      pharmacyBranch: {
+        findMany: vi.fn().mockResolvedValue([{ id: 'branch-a' }]),
+      } as unknown as typeof ctx.db.pharmacyBranch,
+      pharmacyBranchAssignment: {
+        findFirst: vi.fn().mockResolvedValue({ branchId: 'branch-a' }),
+        findMany: vi.fn().mockResolvedValue([{ branchId: 'branch-a' }]),
+      } as unknown as typeof ctx.db.pharmacyBranchAssignment,
+      user: {
+        findUnique: vi.fn().mockResolvedValue(member),
+        // OW3: `branchReach` reads the live row; the owner template is the system owner.
+        findFirst: vi.fn().mockResolvedValue({
+          status: 'ACTIVE',
+          role: ctx.session!.user.role,
+          ...member,
+          organizationRole: { key: role, isSystem: true, ...member.organizationRole },
+        }),
+      } as unknown as typeof ctx.db.user,
+    };
+    return ctx;
+  }
+
+  beforeEach(async () => {
+    vi.resetAllMocks();
+    // Exercise the real role/override policy through the router middleware.
+    mocks.can.mockImplementation(
+      (await vi.importActual<typeof import('@/lib/abac')>('@/lib/abac')).can
+    );
+    mocks.hasModule.mockReturnValue(true);
+    const { consents, prescriptions, ...identity } = patient;
+    mocks.patientRecord.mockImplementation(async ({ include }) =>
+      include ? { ...identity, consents, prescriptions } : identity
+    );
+  });
+
+  describe.each([
+    [
+      'createPatient',
+      (api: ReturnType<typeof caller>) => api.createPatient({ displayName: 'Synthetic Patient' }),
+    ],
+    [
+      'recordConsent',
+      (api: ReturnType<typeof caller>) =>
+        api.recordConsent({
+          patientId: patient.id,
+          purpose: 'MARKETING',
+          channel: 'WHATSAPP',
+          granted: false,
+          source: 'QR',
+        }),
+    ],
+  ] as const)('%s authorization', (endpoint, invoke) => {
+    const createPatient = vi.fn();
+    const createConsent = vi.fn();
+    const lock = vi.fn();
+    const transaction = vi.fn();
+
+    function writeContext(role: string, denied = false) {
+      const ctx = patientContext(role, denied);
+      ctx.db = {
+        ...ctx.db,
+        pharmacyPatient: { ...ctx.db.pharmacyPatient, create: createPatient },
+        $transaction: transaction,
+      } as typeof ctx.db;
+      return ctx;
+    }
+
+    beforeEach(() => {
+      createPatient.mockResolvedValue(patient);
+      createConsent.mockImplementation(async ({ data }) => data);
+      lock.mockResolvedValue([{ id: patient.id }]);
+      transaction.mockImplementation(async (run) =>
+        run({
+          $queryRaw: lock,
+          patientConsent: { findFirst: vi.fn().mockResolvedValue(null), create: createConsent },
+        })
+      );
+    });
+
+    it.each(['manager', 'cashier', 'procurement', 'inventory', 'finance', 'auditor'])(
+      'returns FORBIDDEN for %s before any patient or consent write',
+      async (role) => {
+        const ctx = writeContext(role);
+        await expect(invoke(caller(ctx))).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect(mocks.can).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ id: role }),
+          'pharmacy:prescriptions',
+          undefined,
+          { db: ctx.db, source: 'TRPC', ip: null }
+        );
+        expect(createPatient).not.toHaveBeenCalled();
+        expect(transaction).not.toHaveBeenCalled();
+        expect(lock).not.toHaveBeenCalled();
+        expect(createConsent).not.toHaveBeenCalled();
+        expect(mocks.audit).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ path: `pharmacyPrescriptions.${endpoint}`, outcome: 'FAILURE' })
+        );
+      }
+    );
+
+    it.each(['owner', 'owner-operator', 'pharmacist'])(
+      'honors an explicit prescription DENY for %s',
+      async (role) => {
+        await expect(invoke(caller(writeContext(role, true)))).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+        });
+        expect(createPatient).not.toHaveBeenCalled();
+        expect(transaction).not.toHaveBeenCalled();
+        expect(createConsent).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(['owner', 'owner-operator', 'pharmacist'])(
+      'preserves authorized %s writes and their audit',
+      async (role) => {
+        const result = await invoke(caller(writeContext(role)));
+        if (endpoint === 'createPatient') {
+          expect(result).toEqual(patient);
+          expect(createPatient).toHaveBeenCalledExactlyOnceWith({
+            data: { displayName: 'Synthetic Patient' },
+          });
+        } else {
+          expect(result).toMatchObject({
+            organizationId: 'org-a',
+            patientId: patient.id,
+            purpose: 'MARKETING',
+            channel: 'WHATSAPP',
+            granted: false,
+            source: 'QR',
+            staffId: role,
+            recordedByUserId: role,
+            version: 1,
+            supersedesId: null,
+          });
+          expect(lock.mock.calls[0][0].values).toEqual(['org-a', patient.id]);
+          expect(createConsent).toHaveBeenCalledOnce();
+        }
+        expect(mocks.audit).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ path: `pharmacyPrescriptions.${endpoint}`, outcome: 'SUCCESS' })
+        );
+      }
+    );
+
+    it('retains the module gate for an authorized pharmacist', async () => {
+      mocks.hasModule.mockReturnValue(false);
+      await expect(invoke(caller(writeContext('pharmacist')))).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+      expect(createPatient).not.toHaveBeenCalled();
+      expect(transaction).not.toHaveBeenCalled();
+      expect(createConsent).not.toHaveBeenCalled();
+    });
+  });
+
+  // DEV-832 (F09): a new grant is refused to staff outside consent capture,
+  // exactly like the withdrawal above, and still recorded for a pharmacist.
+  describe('recordConsent grant authorization', () => {
+    const createConsent = vi.fn();
+    const transaction = vi.fn();
+    const grant = (api: ReturnType<typeof caller>) =>
+      api.recordConsent({
+        patientId: patient.id,
+        purpose: 'REMINDERS',
+        channel: 'SMS',
+        granted: true,
+      });
+    function grantContext(role: string) {
+      const ctx = patientContext(role);
+      ctx.db = { ...ctx.db, $transaction: transaction } as typeof ctx.db;
+      return ctx;
+    }
+
+    beforeEach(() => {
+      createConsent.mockImplementation(async ({ data }) => data);
+      transaction.mockImplementation(async (run) =>
+        run({
+          $queryRaw: vi.fn().mockResolvedValue([{ id: patient.id }]),
+          patientConsent: { findFirst: vi.fn().mockResolvedValue(null), create: createConsent },
+        })
+      );
+    });
+
+    it.each(['manager', 'cashier', 'procurement', 'inventory', 'finance', 'auditor'])(
+      'refuses a %s grant before any consent write',
+      async (role) => {
+        await expect(grant(caller(grantContext(role)))).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+        });
+        expect(transaction).not.toHaveBeenCalled();
+        expect(createConsent).not.toHaveBeenCalled();
+      }
+    );
+
+    it('records a pharmacist grant bound to the exact purpose, channel and decision', async () => {
+      await expect(grant(caller(grantContext('pharmacist')))).resolves.toMatchObject({
+        patientId: patient.id,
+        purpose: 'REMINDERS',
+        channel: 'SMS',
+        granted: true,
+        revokedAt: null,
+        staffId: 'pharmacist',
+        recordedByUserId: 'pharmacist',
+      });
+      expect(createConsent).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe.each(['readPatient', 'exportPatient'] as const)('%s', (endpoint) => {
+    it.each(['cashier', 'procurement'])(
+      'denies %s before patient lookup or patient audit',
+      async (role) => {
+        const ctx = patientContext(role);
+        await expect(caller(ctx)[endpoint]({ patientId: patient.id })).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+        });
+        expect(mocks.can).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ id: role }),
+          'pharmacy:prescriptions',
+          undefined,
+          { db: ctx.db, source: 'TRPC', ip: null }
+        );
+        expect(mocks.patientRecord).not.toHaveBeenCalled();
+        expect(mocks.patientAudit).not.toHaveBeenCalled();
+        expect(mocks.audit).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ path: `pharmacyPrescriptions.${endpoint}`, outcome: 'FAILURE' })
+        );
+      }
+    );
+
+    it('honors an explicit prescription DENY even for the owner', async () => {
+      await expect(
+        caller(patientContext('owner', true))[endpoint]({ patientId: patient.id })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(mocks.patientRecord).not.toHaveBeenCalled();
+      expect(mocks.patientAudit).not.toHaveBeenCalled();
+    });
+
+    it('retains the module gate for an otherwise permitted pharmacist', async () => {
+      mocks.hasModule.mockReturnValue(false);
+      await expect(
+        caller(patientContext('pharmacist'))[endpoint]({ patientId: patient.id })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(mocks.patientRecord).not.toHaveBeenCalled();
+      expect(mocks.patientAudit).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each(['pharmacist', 'owner'])(
+    'allows %s with the same masked identifiers and complete audited export',
+    async (role) => {
+      const patientCaller = caller(patientContext(role));
+      const read = await patientCaller.readPatient({ patientId: patient.id });
+      const exported = await patientCaller.exportPatient({ patientId: patient.id });
+      const masked = { ...patient, cnic: '*********5671', phone: '*********4567' };
+      const { consents, prescriptions, ...identity } = masked;
+      expect(read).toEqual(identity);
+      expect(exported).toEqual(masked);
+      expect(exported.consents).toEqual(consents);
+      expect(exported.prescriptions[0].lines[0].fills).toEqual(prescriptions[0].lines[0].fills);
+      expect(patient.phone).toBe('+923001234567');
+      expect(patient.cnic).toBe('35202-1234567-1');
+      // Patient scope comes from the tenant DB, never a branch assignment.
+      expect(mocks.patientRecord).toHaveBeenNthCalledWith(1, { where: { id: patient.id } });
+      expect(mocks.patientRecord).toHaveBeenNthCalledWith(2, {
+        where: { id: patient.id },
+        include: {
+          consents: true,
+          prescriptions: { include: { lines: { include: { fills: true } } } },
+        },
+      });
+      expect(mocks.patientAudit.mock.calls).toEqual(
+        ['read', 'export'].map((action) => [
+          {
+            organizationId: 'org-a',
+            actorId: role,
+            source: 'TRPC',
+            category: 'PHARMACY_PATIENT',
+            operation: 'READ',
+            action: `pharmacy.patient.${action}`,
+            targetType: 'PharmacyPatient',
+            targetId: patient.id,
+            metadata: { protected: true, purpose: action === 'export' ? 'EXPORT' : 'DISPENSING' },
+          },
+        ])
+      );
+      expect(mocks.audit.mock.calls.map(([entry]) => entry.outcome)).toEqual([
+        'SUCCESS',
+        'SUCCESS',
+      ]);
+    }
+  );
 });
 
 describe('PH-A3 prescription OCR prefill', () => {
@@ -858,5 +1183,388 @@ describe('PH-A3 prescription OCR prefill', () => {
       message: 'The prescription could not be read. Enter the details by hand.',
     });
     expect(mocks.medicines).not.toHaveBeenCalled();
+  });
+
+  it('refuses reads past the per-user limit for extractSource and draftCartFromSource', async () => {
+    vi.stubEnv('PHARMACY_RX_OCR_ADAPTER', 'FIXTURE');
+    await clearRateLimit('pharmacy-rx-read:org-a:user-a');
+    await clearRateLimit('pharmacy-rx-read:org:org-a');
+    const receipt = await upload();
+    for (let i = 0; i < RX_READS_PER_USER_PER_MINUTE; i++)
+      await caller().extractSource({ sourceFileRef: receipt.url });
+    mocks.getUpload.mockClear();
+    await expect(caller().extractSource({ sourceFileRef: receipt.url })).rejects.toMatchObject({
+      code: 'TOO_MANY_REQUESTS',
+    });
+    await expect(
+      caller().draftCartFromSource({ sourceFileRef: receipt.url, minConfidence: 0.5 })
+    ).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+    expect(mocks.getUpload).not.toHaveBeenCalled();
+    await clearRateLimit('pharmacy-rx-read:org-a:user-a');
+    await clearRateLimit('pharmacy-rx-read:org:org-a');
+  });
+
+  it('DEV-63: drafts an unconfirmed cart with salt/strength matches from the OCR fixture', async () => {
+    vi.stubEnv('PHARMACY_RX_OCR_ADAPTER', 'FIXTURE');
+    const amox = { ingredientId: 'ing-amox', ingredient: { name: 'Amoxicillin' } };
+    mocks.medicines.mockResolvedValue([
+      {
+        id: 'medicine-rx',
+        productName: 'Fathomcillin E2E',
+        brandName: null,
+        strengths: [{ ...amox, value: { toString: () => '250' }, unit: 'mg' }],
+        presentations: [{ id: 'pres-rx', presentation: 'Capsule' }],
+      },
+      {
+        id: 'medicine-generic',
+        productName: 'Generic Amox',
+        brandName: null,
+        strengths: [{ ...amox, value: { toString: () => '500' }, unit: 'mg' }],
+        presentations: [],
+      },
+    ]);
+    const receipt = await upload();
+    const cart = await caller().draftCartFromSource({
+      sourceFileRef: receipt.url,
+      minConfidence: 0.7,
+    });
+    expect(cart).toMatchObject({
+      status: 'DRAFT',
+      requiresPharmacistConfirmation: true,
+      lines: [
+        {
+          confirmed: false,
+          lowConfidence: false,
+          suggestedMedicineId: 'medicine-rx',
+          suggestedPresentationId: 'pres-rx',
+          candidates: [
+            { medicineId: 'medicine-rx', matchKind: 'SALT_AND_STRENGTH' },
+            { medicineId: 'medicine-generic', matchKind: 'SALT_ONLY' },
+          ],
+        },
+      ],
+    });
+    expect(mocks.create).not.toHaveBeenCalled();
+    mocks.can.mockResolvedValue(false);
+    await expect(
+      caller().draftCartFromSource({ sourceFileRef: receipt.url, minConfidence: 0.7 })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+});
+
+describe('DEV-626 patient and prescriber registration', () => {
+  function directoryContext() {
+    const ctx = context();
+    const patientCreate = vi.fn(async ({ data }) => ({ id: 'patient-new', ...data }));
+    const prescriberFind = vi.fn().mockResolvedValue(null);
+    const prescriberCreate = vi.fn(async ({ data }) => ({ id: 'prescriber-new', ...data }));
+    ctx.db = {
+      ...ctx.db,
+      pharmacyPatient: { create: patientCreate },
+      pharmacyPrescriber: { findFirst: prescriberFind, create: prescriberCreate },
+    } as unknown as typeof ctx.db;
+    return { ctx, patientCreate, prescriberFind, prescriberCreate };
+  }
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mocks.can.mockResolvedValue(true);
+    mocks.hasModule.mockReturnValue(true);
+  });
+
+  it('registers a prescriber with trimmed fields and blank optionals left absent', async () => {
+    const { ctx, prescriberFind, prescriberCreate } = directoryContext();
+    await expect(
+      caller(ctx).createPrescriber({
+        name: '  Dr Ayesha Khan ',
+        registrationNumber: ' PMDC-12345 ',
+        phone: '',
+        facility: ' City Clinic ',
+      })
+    ).resolves.toMatchObject({ id: 'prescriber-new', registrationNumber: 'PMDC-12345' });
+    expect(prescriberFind).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: 'org-a', registrationNumber: 'PMDC-12345' },
+      })
+    );
+    expect(prescriberCreate).toHaveBeenCalledWith({
+      data: {
+        name: 'Dr Ayesha Khan',
+        registrationNumber: 'PMDC-12345',
+        phone: undefined,
+        facility: 'City Clinic',
+      },
+    });
+    expect(mocks.can).toHaveBeenCalledWith(
+      expect.anything(),
+      'pharmacy:prescriptions',
+      undefined,
+      expect.anything()
+    );
+  });
+
+  it('refuses a duplicate registration number, including a concurrent insert', async () => {
+    const { ctx, prescriberFind, prescriberCreate } = directoryContext();
+    prescriberFind.mockResolvedValueOnce({ id: 'existing' });
+    const input = { name: 'Dr A', registrationNumber: 'PMDC-1' };
+    await expect(caller(ctx).createPrescriber(input)).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+    expect(prescriberCreate).not.toHaveBeenCalled();
+
+    prescriberCreate.mockRejectedValueOnce(Object.assign(new Error('unique'), { code: 'P2002' }));
+    await expect(caller(ctx).createPrescriber(input)).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+  });
+
+  it('registers a patient with trimmed fields and keeps identifiers out of the audit input', async () => {
+    const { ctx, patientCreate } = directoryContext();
+    const created = await caller(ctx).createPatient({
+      displayName: ' Synthetic Patient ',
+      cnic: '35202-1234567-1',
+      phone: '',
+    });
+    expect(patientCreate).toHaveBeenCalledWith({
+      data: { displayName: 'Synthetic Patient', cnic: '35202-1234567-1', phone: undefined },
+    });
+    expect(created).toMatchObject({ id: 'patient-new', displayName: 'Synthetic Patient' });
+    expect(ctx.audit.detail.skipInput).toBe(true);
+  });
+
+  it.each([
+    ['without the prescription permission', () => mocks.can.mockResolvedValue(false)],
+    ['without the dispensing module', () => mocks.hasModule.mockReturnValue(false)],
+  ])('refuses both registrations %s before writing', async (_label, deny) => {
+    deny();
+    const { ctx, patientCreate, prescriberCreate } = directoryContext();
+    await expect(caller(ctx).createPatient({ displayName: 'Patient' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      caller(ctx).createPrescriber({ name: 'Dr A', registrationNumber: 'PMDC-1' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(patientCreate).not.toHaveBeenCalled();
+    expect(prescriberCreate).not.toHaveBeenCalled();
+  });
+});
+
+// DEV-938: a refill reminder is recorded only at a branch the caller works at.
+describe('DEV-938 refill reminder branch assignment', () => {
+  const branchFind = vi.fn();
+  const assignmentFind = vi.fn();
+  const fillFind = vi.fn();
+  const consentFind = vi.fn();
+  const reminderCreate = vi.fn();
+
+  const reminderInput = {
+    branchId: 'branch-a',
+    fillId: 'fill-a',
+    channel: 'SMS' as const,
+    directionsUrdu: 'Synthetic Urdu directions',
+    idempotencyKey: 'reminder-key-a',
+  };
+
+  // OW3: where the person works is `branchReach` alone: the live user row, the active branches,
+  // and the person's active assignments (`assignmentFind` answers that read).
+  function reminderContext(kind: ReachKind, userId = 'pharmacist-a') {
+    const ctx = context(userId);
+    const row = reachUserRow(kind);
+    ctx.session!.user.role = row.role as 'ADMIN' | 'EMPLOYEE';
+    ctx.db = {
+      ...ctx.db,
+      user: { findFirst: vi.fn().mockResolvedValue(row) },
+      pharmacyBranch: {
+        findFirst: branchFind,
+        findMany: vi.fn().mockResolvedValue([{ id: 'branch-a' }]),
+      },
+      pharmacyBranchAssignment: { findMany: assignmentFind },
+      prescriptionFill: { findFirst: fillFind },
+      patientConsent: { findFirst: consentFind },
+      pharmacyRefillReminderCapture: { create: reminderCreate },
+    } as unknown as typeof ctx.db;
+    return ctx;
+  }
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mocks.can.mockResolvedValue(true);
+    mocks.hasModule.mockReturnValue(true);
+    // Scoped to the session organization: another tenant's branch is not found.
+    branchFind.mockImplementation(async ({ where }) =>
+      where.id === 'branch-a' && where.organizationId === 'org-a' && where.active === true
+        ? { id: 'branch-a' }
+        : null
+    );
+    assignmentFind.mockResolvedValue([]);
+    fillFind.mockResolvedValue({
+      id: 'fill-a',
+      prescriptionLineId: 'line-a',
+      // DEV-962: dispensed at branch-a, the branch these reminders are recorded at.
+      branchId: 'branch-a',
+      dispensedAt: new Date('2026-11-01T00:00:00.000Z'),
+      quantityCanonicalUnits: 20,
+      line: {
+        directions: 'Take one tablet twice a day',
+        medicine: { rx: false, productName: 'Synthetic medicine', strengths: [] },
+        presentation: { dosageForm: 'Tablet', presentation: 'Tablet' },
+        prescription: { patientId: 'patient-a' },
+      },
+    });
+    consentFind.mockResolvedValue({ id: 'consent-a', granted: true });
+    reminderCreate.mockImplementation(async ({ data }) => ({ id: 'reminder-a', ...data }));
+  });
+
+  it('refuses a pharmacist not assigned to the branch and writes nothing', async () => {
+    const ctx = reminderContext('staff');
+    await expect(caller(ctx).captureRefillReminder(reminderInput)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Branch is outside your scope.',
+    });
+    expect(assignmentFind).toHaveBeenCalledExactlyOnceWith({
+      where: {
+        organizationId: 'org-a',
+        userId: 'pharmacist-a',
+        active: true,
+        branch: { organizationId: 'org-a', active: true },
+      },
+      select: { branchId: true },
+      orderBy: { branchId: 'asc' },
+    });
+    expect(fillFind).not.toHaveBeenCalled();
+    expect(consentFind).not.toHaveBeenCalled();
+    expect(reminderCreate).not.toHaveBeenCalled();
+    // The refused attempt is still recorded, against the branch it targeted.
+    expect(mocks.audit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        path: 'pharmacyPrescriptions.captureRefillReminder',
+        outcome: 'FAILURE',
+      })
+    );
+    expect(ctx.audit.detail.metadata).toMatchObject({ branchId: 'branch-a' });
+  });
+
+  it('gives another organization’s branch the same refusal as a missing branch', async () => {
+    const outcomes = [];
+    for (const branchId of ['branch-of-org-b', 'branch-missing']) {
+      const ctx = reminderContext('staff');
+      outcomes.push(
+        await caller(ctx)
+          .captureRefillReminder({ ...reminderInput, branchId })
+          .then(
+            () => null,
+            (error: { code: string; message: string }) => ({
+              code: error.code,
+              message: error.message,
+            })
+          )
+      );
+      expect(ctx.audit.detail.metadata?.branchId).toBeUndefined();
+    }
+    expect(outcomes).toEqual([
+      { code: 'NOT_FOUND', message: 'BRANCH_NOT_FOUND' },
+      { code: 'NOT_FOUND', message: 'BRANCH_NOT_FOUND' },
+    ]);
+    expect(branchFind).toHaveBeenCalledWith({
+      where: { id: 'branch-of-org-b', organizationId: 'org-a', active: true },
+      select: { id: true },
+    });
+    expect(assignmentFind).not.toHaveBeenCalled();
+    expect(fillFind).not.toHaveBeenCalled();
+    expect(reminderCreate).not.toHaveBeenCalled();
+  });
+
+  it('records the reminder for a pharmacist assigned to the branch', async () => {
+    assignmentFind.mockResolvedValue([{ branchId: 'branch-a' }]);
+    const ctx = reminderContext('staff');
+    await expect(caller(ctx).captureRefillReminder(reminderInput)).resolves.toMatchObject({
+      branchId: 'branch-a',
+      capturedByUserId: 'pharmacist-a',
+    });
+    expect(reminderCreate).toHaveBeenCalledOnce();
+    expect(ctx.audit.detail.metadata).toMatchObject({ branchId: 'branch-a' });
+  });
+
+  it('leaves the owner able to record at any branch of the organization', async () => {
+    const ctx = reminderContext('owner', 'owner-a');
+    await expect(caller(ctx).captureRefillReminder(reminderInput)).resolves.toMatchObject({
+      organizationId: 'org-a',
+      branchId: 'branch-a',
+      capturedByUserId: 'owner-a',
+    });
+    expect(assignmentFind).not.toHaveBeenCalled();
+    expect(reminderCreate).toHaveBeenCalledOnce();
+    expect(mocks.audit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        path: 'pharmacyPrescriptions.captureRefillReminder',
+        outcome: 'SUCCESS',
+      })
+    );
+    expect(ctx.audit.detail.metadata).toMatchObject({ branchId: 'branch-a' });
+  });
+
+  it('OW3: refuses a mere ADMIN at a branch they are not assigned to and writes nothing', async () => {
+    const ctx = reminderContext('admin', 'admin-a');
+    await expect(caller(ctx).captureRefillReminder(reminderInput)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Branch is outside your scope.',
+    });
+    expect(fillFind).not.toHaveBeenCalled();
+    expect(reminderCreate).not.toHaveBeenCalled();
+  });
+
+  it('OW3: lets a non-owner holding the all-branches override record at any branch', async () => {
+    const ctx = reminderContext('holder', 'holder-a');
+    await expect(caller(ctx).captureRefillReminder(reminderInput)).resolves.toMatchObject({
+      branchId: 'branch-a',
+      capturedByUserId: 'holder-a',
+    });
+    expect(assignmentFind).not.toHaveBeenCalled();
+    expect(reminderCreate).toHaveBeenCalledOnce();
+  });
+
+  // DEV-962: only the branch that dispensed the fill takes its one reminder slot.
+  it.each([
+    ['dispensed at another branch', 'branch-b', 'FILL_DISPENSED_AT_ANOTHER_BRANCH'],
+    ['with no recorded dispensing branch', null, 'FILL_BRANCH_UNKNOWN'],
+  ])(
+    'refuses a pharmacist of this branch a fill %s and writes nothing',
+    async (_case, dispensedAt, message) => {
+      assignmentFind.mockResolvedValue([{ branchId: 'branch-a' }]);
+      fillFind.mockResolvedValue({ id: 'fill-a', branchId: dispensedAt });
+      const ctx = reminderContext('staff');
+      await expect(caller(ctx).captureRefillReminder(reminderInput)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message,
+      });
+      expect(fillFind).toHaveBeenCalledExactlyOnceWith({
+        where: { id: 'fill-a', organizationId: 'org-a' },
+        select: { branchId: true },
+      });
+      expect(consentFind).not.toHaveBeenCalled();
+      expect(reminderCreate).not.toHaveBeenCalled();
+      expect(mocks.audit).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          path: 'pharmacyPrescriptions.captureRefillReminder',
+          outcome: 'FAILURE',
+        })
+      );
+      expect(ctx.audit.detail.metadata).toMatchObject({ branchId: 'branch-a' });
+    }
+  );
+
+  it.each([
+    ['dispensed at another branch', 'branch-b'],
+    ['with no recorded dispensing branch', null],
+  ])('leaves the owner able to record the reminder of a fill %s', async (_case, dispensedAt) => {
+    const ctx = reminderContext('owner', 'owner-a');
+    const fill = await fillFind();
+    fillFind.mockReset();
+    fillFind.mockResolvedValue({ ...fill, branchId: dispensedAt });
+    await expect(caller(ctx).captureRefillReminder(reminderInput)).resolves.toMatchObject({
+      branchId: 'branch-a',
+      capturedByUserId: 'owner-a',
+    });
+    expect(reminderCreate).toHaveBeenCalledOnce();
   });
 });

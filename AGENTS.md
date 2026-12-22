@@ -1,8 +1,11 @@
 <!-- BEGIN:nextjs-agent-rules -->
 
-# This is NOT the Next.js you know
+## This is NOT the Next.js you know
 
-This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` before writing any code. Heed deprecation notices.
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
 <!-- END:nextjs-agent-rules -->
 
 <!-- BEGIN:devfathom-design-rules -->
@@ -27,6 +30,12 @@ Before planning, designing, reviewing, or implementing any user interface, read
 <!-- BEGIN:devfathom-cli-contract -->
 
 # DevFathom Commercial CLI contract
+
+This section applies only on the owner's workstation. A cloud task (Codex cloud or any other
+hosted agent with no access to that workstation) skips every bullet below: it implements the
+change, runs the repository checks itself, and opens a pull request against `develop` without
+merging it. Ponytail, Caveman, Claude-Mem and Codebase Memory are not available there and are not
+required.
 
 - Use Codex Desktop GUI for planning, product decisions, and status only.
 - Run implementation, Git mutations, migrations, QA, builds, and deployment through Codex CLI

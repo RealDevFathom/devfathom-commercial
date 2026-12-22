@@ -1,4 +1,3 @@
-import { capabilityMatches } from '@/lib/abac/capabilities';
 import 'server-only';
 
 import { NextResponse } from 'next/server';
@@ -14,7 +13,7 @@ import type { ScopedDb } from '@/lib/tenancy/scoped-db';
 
 import { BillCommandError, evaluateOrderSettlement, type MoneyCommandActor } from './bills';
 import { CoAuthorizationError } from './co-authorization';
-import { resolveStaffCapabilityDecision } from './job-roles';
+import { operatorHasCapability } from './operator-capability';
 import {
   DailyCloseError,
   type ClosePreview,
@@ -30,6 +29,7 @@ import {
   type OpenDrawerSessionResult,
 } from './drawer-sessions';
 import { PaymentAdapterError } from './payment-adapter';
+import { refundReferenceProblem } from './refund-reference';
 import { RefundError, type RefundTenderResult } from './refunds';
 import { quoteOpenBillSettlement, TenderError, type ApplyTenderResult } from './tenders';
 import { TaxConfigurationError, TaxProfileResolutionError } from './tax-calculator';
@@ -150,8 +150,28 @@ export const compBody = z
 const CASH_TENDER = z
   .object({ type: z.literal('CASH'), amount: MONEY, cashReceived: MONEY })
   .strict();
+/** The cashier confirms the card machine approved the payment: the approval code from
+ * the slip plus the last 4 digits or terminal reference. A 13+ digit value (a possible
+ * full card number) is refused. */
+const MANUAL_CARD_CONFIRMATION = z
+  .object({
+    approvalCode: z
+      .string()
+      .trim()
+      .regex(/^[A-Za-z0-9]{2,12}$/),
+    reference: z
+      .string()
+      .trim()
+      .regex(/^(?!\d{13,}$)[A-Za-z0-9]{4,24}$/),
+  })
+  .strict();
 const CARD_TENDER = z
-  .object({ type: z.literal('CARD'), amount: MONEY, tipAmount: MONEY.optional() })
+  .object({
+    type: z.literal('CARD'),
+    amount: MONEY,
+    tipAmount: MONEY.optional(),
+    manualConfirmation: MANUAL_CARD_CONFIRMATION.optional(),
+  })
   .strict();
 const OTHER_TENDER = z
   .object({ type: z.literal('OTHER'), amount: MONEY, tipAmount: MONEY.optional() })
@@ -167,6 +187,14 @@ export const tenderBody = z
 export const refundBody = z
   .object({
     originalTenderId: ID,
+    cardMachineRefundReference: z
+      .string()
+      .trim()
+      .superRefine((value, ctx) => {
+        const problem = refundReferenceProblem(value);
+        if (problem) ctx.addIssue({ code: 'custom', message: problem });
+      })
+      .optional(),
     amount: MONEY,
     tipRefundAmount: MONEY.optional(),
     kind: z.enum(['REFUND', 'VOID_REVERSAL']).optional(),
@@ -211,74 +239,9 @@ export type MoneyCapability =
   | 'cash:adjust'
   | 'cash:close';
 
-type CapabilityRule = { capability: string; effect: 'ALLOW' | 'DENY' };
-
-/** Resolve branch-bound active staff access. Any matching DENY across linked-user
- * rules and staff overrides wins over all grants, including wildcard grants.
- * A branch binding is a primary branch, held job role, or direct staff override. */
-export async function operatorHasCapability(
-  db: ScopedDb,
-  staffProfileId: string,
-  capability: string,
-  now: Date,
-  branchId: string
-): Promise<boolean> {
-  if (!branchId?.trim()) return false;
-  const profile = await db.restaurantStaffProfile.findUnique({
-    where: { id: staffProfileId },
-    select: {
-      status: true,
-      primaryBranchId: true,
-      jobRoles: { where: { branchId }, select: { branchId: true } },
-      directCapabilityGrants: { where: { branchId }, select: { branchId: true } },
-      user: {
-        select: {
-          organizationRole: {
-            select: { permissions: { select: { capability: true, effect: true } } },
-          },
-          permissionOverrides: {
-            where: { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
-            select: { capability: true, effect: true },
-          },
-        },
-      },
-    },
-  });
-  if (
-    !profile ||
-    profile.status !== 'ACTIVE' ||
-    (profile.primaryBranchId !== branchId &&
-      !profile.jobRoles.some((row) => row.branchId === branchId) &&
-      !profile.directCapabilityGrants.some((row) => row.branchId === branchId))
-  )
-    return false;
-  const user = profile.user;
-
-  const decide = (rules: readonly CapabilityRule[]): boolean | null => {
-    const matching = rules.filter((rule) =>
-      capabilityMatches(rule.capability, capability, rule.effect === 'DENY' ? 'DENY' : 'ALLOW')
-    );
-    if (matching.some((rule) => rule.effect === 'DENY')) return false;
-    if (matching.some((rule) => rule.effect === 'ALLOW')) return true;
-    return null;
-  };
-
-  const staff = await resolveStaffCapabilityDecision(db, staffProfileId, branchId);
-  const overrides = decide(user?.permissionOverrides ?? []);
-  const role = decide(user?.organizationRole?.permissions ?? []);
-  if (
-    overrides === false ||
-    role === false ||
-    [...staff.denied].some((rule) => capabilityMatches(rule, capability, 'DENY'))
-  )
-    return false;
-
-  return (
-    overrides === true ||
-    role === true ||
-    [...staff.effective].some((rule) => capabilityMatches(rule, capability, 'ALLOW'))
-  );
-}
+// DEV-961: moved to its own module so the approval-authenticator gate (read by web sign-in)
+// can use it without reaching the terminal credential modules this file imports.
+export { operatorHasCapability };
 
 function forbidden(message: string): NextResponse {
   return NextResponse.json({ error: message }, { status: 403 });
@@ -334,14 +297,14 @@ export async function resolveDemoApproverIdentity(
 /** Gate the acting operator on `capability`; returns a 403 response when denied, or
  * null when the operator may proceed. */
 async function requireCapability(
-  db: ScopedDb,
+  ctx: TerminalContext,
   staffProfileId: string,
   capability: MoneyCapability,
   now: Date,
   branchId: string
 ): Promise<NextResponse | null> {
-  const allowed = await operatorHasCapability(db, staffProfileId, capability, now, branchId);
-  return allowed ? null : forbidden(`This operator lacks the "${capability}" capability.`);
+  if (await operatorHasCapability(ctx.db, staffProfileId, capability, now, branchId)) return null;
+  return forbidden(`This operator lacks the "${capability}" capability.`);
 }
 
 /**
@@ -445,7 +408,9 @@ export function moneyErrorResponse(err: unknown): NextResponse | null {
       err.reason === 'ORDER_NOT_BILLABLE' ||
       err.reason === 'BILL_NOT_OPEN' ||
       err.reason === 'RESPLIT_LOCKED' ||
-      err.reason === 'ALREADY_COMPED';
+      err.reason === 'ALREADY_COMPED' ||
+      err.reason === 'NOT_COMPED' ||
+      err.reason === 'IDEMPOTENCY_CONFLICT';
     return json({ error: err.message }, notFound ? 404 : conflict ? 409 : 400);
   }
   if (err instanceof TenderError) {
@@ -460,6 +425,7 @@ export function moneyErrorResponse(err: unknown): NextResponse | null {
   if (err instanceof RefundError) {
     const notFound = err.reason === 'TENDER_NOT_FOUND' || err.reason === 'PAYMENT_NOT_FOUND';
     const conflict =
+      err.reason === 'BILL_NOT_SETTLED' ||
       err.reason === 'REFUND_EXCEEDS_TENDER' ||
       err.reason === 'TIP_REFUND_EXCEEDS_TENDER' ||
       err.reason === 'INVALID_REVERSAL' ||
@@ -569,7 +535,7 @@ export function moneyMutationRoute<S extends z.ZodTypeAny>(opts: {
 
       const now = new Date();
       const denied = await requireCapability(
-        ctx.db,
+        ctx,
         operator.staffProfileId,
         opts.capability,
         now,
@@ -627,7 +593,7 @@ export function moneyReadRoute(opts: {
 
       const now = new Date();
       const denied = await requireCapability(
-        ctx.db,
+        ctx,
         operator.staffProfileId,
         opts.capability,
         now,
@@ -989,6 +955,7 @@ export function serializeClosePreview(preview: ClosePreview) {
     businessDate: preview.businessDate.toISOString().slice(0, 10),
     totals: serializeCloseTotals(preview),
     tenderTotals: serializeTenderTotals(preview.tenderTotals),
+    manualCardSummary: preview.manualCardSummary,
     readiness: preview.readiness,
     existingCloseId: preview.existingCloseId,
   };
@@ -999,6 +966,7 @@ export function serializeCutCloseResult(result: CutCloseResult) {
     dailyCloseId: result.dailyCloseId,
     totals: serializeCloseTotals(result.totals),
     tenderTotals: serializeTenderTotals(result.tenderTotals),
+    manualCardSummary: result.manualCardSummary ?? null,
     replayed: result.replayed,
   };
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { BRANCH_CANNOT_SELL_MESSAGE } from './approval-status';
 import { readFileSync } from 'node:fs';
 import { VERTICALS } from '@/lib/vertical-catalog';
 
@@ -82,6 +83,61 @@ describe('pharmacy onboarding checklist', () => {
     expect(met.blocksActivation).toBe(false);
   });
 
+  describe('Step 4 counts every active branch (QA 11.09)', () => {
+    const row = (branchLicence?: { operating: number; total: number }, context = {}) => {
+      const readiness = {
+        ...evaluateReadiness('org_1', [], {}),
+        ...(branchLicence ? { branchLicence } : {}),
+      };
+      return pharmacyOnboardingChecklist(readiness, context).items.find(
+        (item) => item.key === 'PREMISES_AND_LICENCES'
+      )!;
+    };
+
+    it('shows "n of m branches" and the shared sentence when some branches cannot sell', () => {
+      const { why } = row({ operating: 2, total: 3 });
+      expect(why).toContain('2 of 3 branches can sell today.');
+      expect(why).toContain(BRANCH_CANNOT_SELL_MESSAGE);
+      expect(why).toContain(PHARMACY_GATE_GUIDANCE.PREMISES_AND_LICENCES.todo);
+    });
+
+    it('shows the count without the sentence when every branch can sell', () => {
+      const { why } = row({ operating: 3, total: 3 });
+      expect(why).toContain('3 of 3 branches can sell today.');
+      expect(why).not.toContain(BRANCH_CANNOT_SELL_MESSAGE);
+    });
+
+    it('keeps the expired-licence guidance beside the count', () => {
+      const { why } = row(
+        { operating: 0, total: 1 },
+        {
+          at: new Date('2026-10-21T00:00:00.000Z'),
+          licenceValidTo: new Date('2026-10-20T00:00:00.000Z'),
+        }
+      );
+      expect(why).toContain('0 of 1 branch can sell today.');
+      expect(why).toContain('The branch licence expired on 2026-10-20.');
+    });
+
+    it('leaves the row as it was when no count was taken or no branch is active', () => {
+      expect(row().why).toBe(PHARMACY_GATE_GUIDANCE.PREMISES_AND_LICENCES.todo);
+      expect(row({ operating: 0, total: 0 }).why).toBe(
+        PHARMACY_GATE_GUIDANCE.PREMISES_AND_LICENCES.todo
+      );
+    });
+
+    it('does not change any other step', () => {
+      const withCount = pharmacyOnboardingChecklist({
+        ...evaluateReadiness('org_1', [], {}),
+        branchLicence: { operating: 1, total: 2 },
+      });
+      const without = pharmacyOnboardingChecklist(evaluateReadiness('org_1', [], {}));
+      expect(withCount.items.filter((item) => item.key !== 'PREMISES_AND_LICENCES')).toEqual(
+        without.items.filter((item) => item.key !== 'PREMISES_AND_LICENCES')
+      );
+    });
+  });
+
   it('names an expired licence date in the blocked premises and licences step', () => {
     const readiness = evaluateReadiness('org_1', [], {});
     const checklist = pharmacyOnboardingChecklist(readiness, {
@@ -95,16 +151,26 @@ describe('pharmacy onboarding checklist', () => {
     });
   });
 
-  it('names the date as soon as the licence reaches its exclusive valid-to boundary', () => {
+  it.each([
+    ['04:59', '2026-10-21T23:59:00.000Z', PHARMACY_GATE_GUIDANCE.PREMISES_AND_LICENCES.todo],
+    [
+      '05:00',
+      '2026-10-22T00:00:00.000Z',
+      'The branch licence expired on 2026-10-21. Record a current licence on the branch regulatory profile.',
+    ],
+  ])('shows the appropriate blocked premises guidance at %s PKT', (_time, at, why) => {
     const readiness = evaluateReadiness('org_1', [], {});
     const checklist = pharmacyOnboardingChecklist(readiness, {
-      at: new Date('2026-10-21T00:00:00.000Z'),
+      at: new Date(at),
       licenceValidTo: new Date('2026-10-21T00:00:00.000Z'),
+      clock: { timeZone: 'Asia/Karachi', dayEnd: [{ from: '2026-10-01', hour: 5 }] },
     });
 
-    expect(checklist.items.find((item) => item.key === 'PREMISES_AND_LICENCES')?.why).toBe(
-      'The branch licence expired on 2026-10-21. Record a current licence on the branch regulatory profile.'
-    );
+    expect(checklist.items.find((item) => item.key === 'PREMISES_AND_LICENCES')).toMatchObject({
+      state: 'NEEDS_YOU',
+      blocksActivation: true,
+      why,
+    });
   });
 
   it('tells the operator their own claim did not stand, rather than repeating the to-do', () => {
@@ -216,7 +282,7 @@ describe('fresh Pharmacy setup destinations', () => {
     const items = pharmacyOnboardingChecklist(evaluateReadiness('org', [], {})).items;
     for (const [key, href] of [
       ['MEDICINE_CATALOG_READINESS', '/pharmacy/medicines'],
-      ['OPENING_STOCK_READINESS', '/pharmacy/purchasing/receiving'],
+      ['OPENING_STOCK_READINESS', '/pharmacy/inventory/import'],
       ['PARTIES_AND_BALANCES', '/pharmacy/purchasing/suppliers'],
     ]) {
       expect(items.find((item) => item.key === key)).toMatchObject({

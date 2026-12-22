@@ -1,21 +1,44 @@
 import 'server-only';
 
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { TRPCError } from '@trpc/server';
 import { Prisma } from '@/generated/prisma/client';
 import type { ScopedDb } from '@/lib/tenancy/scoped-db';
-import { workspaceTimezone, workspaceToday } from '@/lib/timezone';
+import { workspaceTimezone } from '@/lib/timezone';
+import { pharmacyCalendarDay } from '@/lib/pharmacy/business-day';
 import { z } from 'zod';
 import { lockCustomerConsent } from './consent-writer';
+import { readTenantMedicineNames } from './medicine-names';
+import {
+  isQuietHour,
+  MARKETING_SEND_POLICY_DEFAULTS,
+  marketingPolicyCapReason,
+  readMarketingSendPolicy,
+  type MarketingSendPolicy,
+} from './marketing-send-policy';
+import { assertPromotableProducts, PharmacyProductClassError } from './product-class';
+import {
+  lintWhatsAppMessage,
+  whatsAppLintMessage,
+  type WhatsAppLintResult,
+} from './whatsapp/compliance-linter';
+import type { WhatsAppComplianceSubject } from './whatsapp/compliance-log';
 
 const id = z.string().trim().min(1).max(128);
 export const marketingScopeInput = z.object({ branchId: id }).strict();
 export const marketingCampaignInput = marketingScopeInput.extend({ campaignId: id }).strict();
 const rule = z
   .object({
-    field: z.enum(['receiptCount', 'daysSinceLastReceipt']),
+    field: z.enum(['receiptCount', 'daysSinceLastReceipt', 'churnScore']),
     operator: z.enum(['eq', 'gte', 'lte']),
     value: z.number().int().min(0).max(100000),
   })
-  .strict();
+  .strict()
+  .refine((r) => r.field !== 'churnScore' || r.value <= 100, {
+    message: 'Churn score rules use a value from 0 to 100.',
+    path: ['value'],
+  });
 const definition = z.object({ version: z.literal(1), all: z.array(rule).min(1).max(10) }).strict();
 const quietHours = z
   .object({ startHour: z.number().int().min(0).max(23), endHour: z.number().int().min(0).max(23) })
@@ -25,6 +48,7 @@ const frequencyCap = z
   .strict();
 export const marketingDraftInput = marketingScopeInput
   .extend({
+    requestId: z.uuid().optional(),
     name: z.string().trim().min(1).max(100),
     templateId: id,
     definition,
@@ -36,9 +60,12 @@ export const marketingDraftInput = marketingScopeInput
   .strict();
 export const marketingTemplateInput = marketingScopeInput
   .extend({
+    requestId: z.uuid().optional(),
     name: z.string().trim().min(1).max(100),
     body: z.string().trim().min(1).max(1000),
     reviewed: z.literal(true),
+    // #718: catalogue items this template promotes. Only NON_DRUG_RETAIL items qualify.
+    featuredMedicineIds: z.array(id).max(20).default([]),
   })
   .strict();
 export type MarketingScope = {
@@ -46,9 +73,61 @@ export type MarketingScope = {
   branchId: string;
   actorId: string;
   timezone: string;
+  supportSessionId?: string;
 };
 
+/**
+ * Only a transport retry shares an ID. A new submission always records fresh evidence.
+ * Scope the ID on the server. UUIDv8 keeps keyed insights compatible with the review APIs.
+ * Call inside the authorized tenant transaction before looking up an immutable submission.
+ */
+export async function lockMarketingSubmission(
+  db: ScopedDb,
+  scope: MarketingScope,
+  operation: 'template' | 'draft' | 'baskets' | 'growth',
+  requestId?: string
+) {
+  if (!requestId) return;
+  const bytes = createHash('sha256')
+    .update(
+      JSON.stringify([
+        operation,
+        scope.organizationId,
+        scope.branchId,
+        scope.actorId,
+        scope.supportSessionId,
+        requestId,
+      ])
+    )
+    .digest();
+  bytes[6] = (bytes[6]! & 0x0f) | 0x80;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = bytes.toString('hex', 0, 16);
+  const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${id}, 0))`;
+  return id;
+}
+
+export function checkMarketingSubmission(saved: unknown, submitted: unknown) {
+  if (!isDeepStrictEqual(saved, submitted)) {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'This submission already has different details. Submit the changes separately.',
+    });
+  }
+}
+
 export class MarketingWorkflowError extends Error {}
+/** A WhatsApp compliance block; the caller logs it from a transaction that commits. */
+export class WhatsAppComplianceError extends MarketingWorkflowError {
+  constructor(
+    readonly result: WhatsAppLintResult,
+    readonly subject: WhatsAppComplianceSubject,
+    readonly subjectId: string | null
+  ) {
+    super(whatsAppLintMessage(result));
+  }
+}
 const DAY = 86_400_000;
 
 export function validateMarketingBody(body: string) {
@@ -59,30 +138,94 @@ export function validateMarketingBody(body: string) {
   if (!body.toUpperCase().includes('STOP'))
     throw new MarketingWorkflowError('Include STOP opt-out instructions in the template.');
 }
+
+/** DEV-29: lint a marketing body against this tenant's catalogue names and the static list. */
+export async function lintMarketingBody(
+  db: ScopedDb,
+  body: string,
+  subject: WhatsAppComplianceSubject,
+  subjectId: string | null
+) {
+  const result = lintWhatsAppMessage({
+    purpose: 'MARKETING',
+    template: body,
+    catalogNames: await readTenantMedicineNames(db),
+  });
+  if (result.outcome === 'BLOCK') throw new WhatsAppComplianceError(result, subject, subjectId);
+  return result;
+}
 const whereScope = (scope: MarketingScope) => ({
   organizationId: scope.organizationId,
   branchId: scope.branchId,
 });
 
+/**
+ * #718 server-side product guard, layered on `validateMarketingBody`: every featured item must be a
+ * same-tenant NON_DRUG_RETAIL item without Rx, restricted or controlled flags. Re-run whenever a
+ * template is used, so an item reclassified as a medicine after approval refuses the campaign too.
+ */
+export async function assertPromotableTemplateItems(
+  db: ScopedDb,
+  scope: MarketingScope,
+  featuredMedicineIds: readonly string[]
+) {
+  const ids = [...new Set(featuredMedicineIds)];
+  if (ids.length === 0) return;
+  const products = await db.medicine.findMany({
+    where: { organizationId: scope.organizationId, id: { in: ids } },
+    select: { id: true, productFamily: true, rx: true, restricted: true, controlled: true },
+  });
+  try {
+    assertPromotableProducts(ids, products);
+  } catch (error) {
+    if (error instanceof PharmacyProductClassError)
+      throw new MarketingWorkflowError(
+        error.reason === 'PROMOTED_ITEM_NOT_FOUND'
+          ? 'A featured item is not in this catalog.'
+          : 'Medicines cannot be promoted. Feature only non-drug retail items.'
+      );
+    throw error;
+  }
+}
+
 /** Human-reviewed templates are immutable; AI assistance never calls this writer. */
 export async function approveMarketingTemplate(
   db: ScopedDb,
   scope: MarketingScope,
-  input: z.infer<typeof marketingTemplateInput>,
+  input: z.input<typeof marketingTemplateInput>,
   now = new Date()
 ) {
-  marketingTemplateInput.parse(input);
-  validateMarketingBody(input.body);
-  return db.pharmacyMarketingTemplate.create({
+  const parsed = marketingTemplateInput.parse(input);
+  validateMarketingBody(parsed.body);
+  const featuredMedicineIds = [...new Set(parsed.featuredMedicineIds)];
+  await assertPromotableTemplateItems(db, scope, featuredMedicineIds);
+  const compliance = await lintMarketingBody(db, parsed.body, 'MARKETING_TEMPLATE', null);
+  const id = await lockMarketingSubmission(db, scope, 'template', parsed.requestId);
+  if (id) {
+    const prior = await db.pharmacyMarketingTemplate.findFirst({
+      where: { ...whereScope(scope), id, approvedByUserId: scope.actorId, channel: 'WHATSAPP' },
+    });
+    if (prior) {
+      checkMarketingSubmission(
+        [prior.name, prior.body, prior.featuredMedicineIds],
+        [parsed.name, parsed.body, featuredMedicineIds]
+      );
+      return { ...prior, compliance };
+    }
+  }
+  const template = await db.pharmacyMarketingTemplate.create({
     data: {
+      ...(id && { id }),
       ...whereScope(scope),
-      name: input.name,
-      body: input.body,
+      name: parsed.name,
+      body: parsed.body,
+      featuredMedicineIds,
       channel: 'WHATSAPP',
       approvedByUserId: scope.actorId,
       approvedAt: now,
     },
   });
+  return { ...template, compliance };
 }
 
 async function templateFor(db: ScopedDb, scope: MarketingScope, templateId: string) {
@@ -92,6 +235,7 @@ async function templateFor(db: ScopedDb, scope: MarketingScope, templateId: stri
   if (!template || !template.approvedByUserId || !template.approvedAt)
     throw new MarketingWorkflowError('Select a reviewed template in this branch.');
   validateMarketingBody(template.body);
+  await assertPromotableTemplateItems(db, scope, template.featuredMedicineIds);
   return template;
 }
 
@@ -103,6 +247,35 @@ export async function createMarketingDraft(
 ) {
   marketingDraftInput.parse(input);
   await templateFor(db, scope, input.templateId);
+  const id = await lockMarketingSubmission(db, scope, 'draft', input.requestId);
+  if (id) {
+    const prior = await db.pharmacyCampaign.findFirst({ where: { ...whereScope(scope), id } });
+    if (prior) {
+      const segment = await db.pharmacyMarketingSegment.findFirst({
+        where: { ...whereScope(scope), id: prior.segmentId, createdByUserId: scope.actorId },
+        select: { definition: true },
+      });
+      checkMarketingSubmission(
+        [
+          prior.name,
+          prior.templateId,
+          prior.scheduledAt.getTime(),
+          prior.quietHours,
+          prior.frequencyCap,
+          segment?.definition,
+        ],
+        [
+          input.name,
+          input.templateId,
+          input.scheduledAt.getTime(),
+          input.quietHours,
+          input.frequencyCap,
+          input.definition,
+        ]
+      );
+      return prior;
+    }
+  }
   const segment = await db.pharmacyMarketingSegment.create({
     data: {
       ...whereScope(scope),
@@ -113,6 +286,7 @@ export async function createMarketingDraft(
   });
   return db.pharmacyCampaign.create({
     data: {
+      ...(id && { id }),
       ...whereScope(scope),
       name: input.name,
       segmentId: segment.id,
@@ -169,10 +343,22 @@ export async function approveMarketingCampaign(
   return { status: 'APPROVED' as const };
 }
 
+export function requireMarketingNotPaused(policy: Pick<MarketingSendPolicy, 'pausedAt'>) {
+  if (policy.pausedAt)
+    throw new MarketingWorkflowError(
+      'Marketing sending is paused after a WhatsApp quality or block-rate warning. An owner must resume it.'
+    );
+}
+
+/** Campaign quiet hours AND the organization policy's quiet hours both apply. */
 export function requireCaptureWindow(
   campaign: Awaited<ReturnType<typeof reviewMarketingCampaign>>['campaign'],
   scope: MarketingScope,
-  now: Date
+  now: Date,
+  policy: Pick<
+    MarketingSendPolicy,
+    'quietStartHour' | 'quietEndHour'
+  > = MARKETING_SEND_POLICY_DEFAULTS
 ) {
   if (
     !['APPROVED', 'CAPTURED'].includes(campaign.status) ||
@@ -192,12 +378,19 @@ export function requireCaptureWindow(
     }).format(now)
   );
   if (
-    hours.startHour === hours.endHour ||
-    (hours.startHour > hours.endHour
-      ? hour >= hours.startHour || hour < hours.endHour
-      : hour >= hours.startHour && hour < hours.endHour)
+    isQuietHour(hour, hours.startHour, hours.endHour) ||
+    isQuietHour(hour, policy.quietStartHour, policy.quietEndHour)
   )
     throw new MarketingWorkflowError('The campaign is inside workspace quiet hours.');
+}
+
+// A date-only cutoff shared by the campaign gate and paged win-back preview.
+// On leap day the equivalent day 18 years earlier is the last day of February.
+export function marketingBirthDateCutoff(now: Date, timezone?: string | null) {
+  const [year, month, day] = pharmacyCalendarDay(timezone, now).split('-').map(Number);
+  const cutoff = new Date(Date.UTC(year - 18, month - 1, day));
+  if (cutoff.getUTCMonth() !== month - 1) cutoff.setUTCDate(0);
+  return cutoff;
 }
 
 export async function marketingConsent(
@@ -218,15 +411,7 @@ export async function marketingConsent(
   });
   if (!customer?.active) return 'INACTIVE';
   const birth = customer.patient.dateOfBirth;
-  if (birth) {
-    // Age turns over on the workspace's calendar day (PKT), not UTC's.
-    const [year, month, day] = workspaceToday(scope.timezone, now).split('-').map(Number);
-    const birthdayPending =
-      month - 1 < birth.getUTCMonth() ||
-      (month - 1 === birth.getUTCMonth() && day < birth.getUTCDate());
-    const age = year - birth.getUTCFullYear() - (birthdayPending ? 1 : 0);
-    if (age < 18) return 'UNDER_18';
-  }
+  if (birth && birth > marketingBirthDateCutoff(now, scope.timezone)) return 'UNDER_18';
   if (customer.whatsappOptIn === false) return 'OPTED_OUT';
   if (customer.whatsappOptIn !== true) return 'NO_CONSENT';
   const consent = await db.patientConsent.findFirst({
@@ -264,7 +449,11 @@ async function evaluateCampaign(
       replay: true,
       body: template.body,
     };
-  requireCaptureWindow(campaign, scope, now);
+  const policy = await readMarketingSendPolicy(db, scope.organizationId);
+  requireMarketingNotPaused(policy);
+  requireCaptureWindow(campaign, scope, now, policy);
+  // Send-time re-check: the catalogue may have gained names since the template was approved.
+  await lintMarketingBody(db, template.body, 'MARKETING_CAMPAIGN', campaignId);
   const cap = frequencyCap.parse(campaign.frequencyCap);
   // Only commercial receipt counts and recency. Never select names, phone,
   // medicine, line details, prescriptions, or clinical segmentation fields.
@@ -286,22 +475,37 @@ async function evaluateCampaign(
     throw new MarketingWorkflowError(
       'Audience exceeds the 500-customer sandbox limit. Narrow the branch audience before capture.'
     );
+  // Nightly churn scores (DEV-83). A customer without a stored score never
+  // matches a churn rule, so a missing nightly run narrows, never widens.
+  const churnScores = new Map<string, number>();
+  if (rules.all.some((r) => r.field === 'churnScore')) {
+    const customerIds = sales.flatMap((sale) => (sale.customerId ? [sale.customerId] : []));
+    if (customerIds.length)
+      for (const row of await db.pharmacyCustomerChurnScore.findMany({
+        where: { ...whereScope(scope), customerId: { in: customerIds } },
+        select: { customerId: true, score: true },
+      }))
+        churnScores.set(row.customerId, row.score);
+  }
   let prepared = 0;
   const exclusions: Record<string, number> = {};
   for (const sale of sales) {
     if (!sale.customerId || !sale._max.completedAt) continue;
-    const values = {
+    const values: Record<'receiptCount' | 'daysSinceLastReceipt' | 'churnScore', number | null> = {
       receiptCount: sale._count._all,
       daysSinceLastReceipt: Math.floor((now.getTime() - sale._max.completedAt.getTime()) / DAY),
+      churnScore: churnScores.get(sale.customerId) ?? null,
     };
     if (
-      !rules.all.every((r) =>
-        r.operator === 'eq'
-          ? values[r.field] === r.value
+      !rules.all.every((r) => {
+        const value = values[r.field];
+        if (value === null) return false;
+        return r.operator === 'eq'
+          ? value === r.value
           : r.operator === 'gte'
-            ? values[r.field] >= r.value
-            : values[r.field] <= r.value
-      )
+            ? value >= r.value
+            : value <= r.value;
+      })
     )
       continue;
     // A shared row lock serializes captures across campaigns AND branches.
@@ -319,6 +523,15 @@ async function evaluateCampaign(
       });
       if (prior >= cap.max) reason = 'FREQUENCY_CAP';
     }
+    // Organization-wide weekly and monthly caps apply on top of the campaign cap.
+    if (!reason)
+      reason = await marketingPolicyCapReason(
+        db,
+        scope.organizationId,
+        sale.customerId,
+        policy,
+        now
+      );
     if (reason) {
       exclusions[reason] = (exclusions[reason] ?? 0) + 1;
       if (persist)

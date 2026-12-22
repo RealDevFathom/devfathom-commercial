@@ -1,7 +1,8 @@
+import { chooseSelectField, selectFieldNative } from './fixtures/select-field';
 import { expect, test, type Page } from '@playwright/test';
 import pg from 'pg';
 
-import { signInAs } from './fixtures/restaurant-actor-accessibility';
+import { signInAs, signInCateringAdmin } from './fixtures/restaurant-actor-accessibility';
 import { restaurantE2eCredentials as fixture } from './restaurant-fixture';
 import {
   assertAcceptanceBrowser,
@@ -212,7 +213,7 @@ async function waitForMutation(page: Page, procedure: string, action: () => Prom
 }
 
 async function openCatering(page: Page) {
-  const origin = await signInAs(page, 'restaurantAdmin');
+  const origin = await signInCateringAdmin(page);
   await page.goto(new URL('/restaurant/catering', origin).href);
   await expect(page.getByRole('heading', { name: 'Catering', exact: true })).toBeVisible();
 }
@@ -223,8 +224,14 @@ async function createOrder(
 ) {
   await page.getByRole('button', { name: 'New order' }).click();
   const dialog = page.getByRole('dialog', { name: 'Create catering order' });
-  await dialog.getByLabel('Order branch').selectOption(fixture.branchId);
-  await dialog.getByLabel('Customer').selectOption(fixture.customer.id);
+  await chooseSelectField(
+    dialog.getByRole('combobox', { name: 'Order branch', exact: true }),
+    fixture.branchId
+  );
+  await chooseSelectField(
+    dialog.getByRole('combobox', { name: 'Customer', exact: true }),
+    fixture.customer.id
+  );
   await dialog.getByLabel('Event name').fill(input.eventName);
   await dialog.getByLabel('Event date').fill(input.eventDate);
   await dialog.getByLabel('Service time').fill('18:30');
@@ -255,7 +262,7 @@ async function addLine(
   portions: string,
   unitPrice: string
 ) {
-  await page.getByLabel('Product or recipe').selectOption(source);
+  await chooseSelectField(page.getByRole('combobox', { name: 'Recipe', exact: true }), source);
   await page.getByLabel('Description').fill(description);
   await page.getByLabel('Portions').fill(portions);
   await page.getByLabel('Unit price').fill(unitPrice);
@@ -276,8 +283,14 @@ async function moveTo(page: Page, status: string) {
 async function approveBooking(page: Page, date: string) {
   await page.getByLabel('Booking start with UTC offset').fill(`${date}T18:00:00+05:00`);
   await page.getByLabel('Booking end with UTC offset').fill(`${date}T20:00:00+05:00`);
-  await page.getByLabel('Fulfillment').selectOption('PICKUP');
-  await page.getByLabel('Stock location').selectOption(cateringFixture.stockLocationId);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Fulfillment', exact: true }),
+    'PICKUP'
+  );
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Stock location', exact: true }),
+    cateringFixture.stockLocationId
+  );
   await waitForMutation(page, 'restaurantCatering.setBooking', () =>
     page.getByRole('button', { name: 'Save booking', exact: true }).click()
   );
@@ -308,7 +321,10 @@ async function cancelOrder(page: Page) {
 }
 
 async function expectOrderStatus(page: Page, eventName: string, status: 'CLOSED' | 'CANCELLED') {
-  await page.getByLabel('Filter by status').selectOption(status);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Filter by status', exact: true }),
+    status
+  );
   await expect(
     page.getByRole('button', { name: new RegExp(`^Select event ${eventName}`) })
   ).toBeVisible();
@@ -371,33 +387,26 @@ test('creates, costs, produces, delivers, and closes a catering order', async ({
   });
 
   try {
-    const recipeOption = page.getByRole('option', {
-      name: `${cateringFixture.recipe.name} · Cost unavailable: Ingredient prices are missing.`,
-    });
+    const picker = await selectFieldNative(
+      page.getByRole('combobox', { name: 'Recipe', exact: true })
+    );
+    const recipeOption = picker.locator(`option[value="${cateringFixture.recipe.id}"]`);
+    await expect(recipeOption).toHaveText(
+      `${cateringFixture.recipe.name} · Cost unavailable: Ingredient prices are missing.`
+    );
     await expect(recipeOption).toHaveJSProperty('disabled', true);
     await expect(recipeOption).not.toContainText('/portion');
-    const picker = page.getByLabel('Product or recipe');
+    // Catering now requires a recipe on every line; product-only choices are absent.
     await expect(
       picker.locator(`option[value="product:${cateringFixture.product.id}"]`)
-    ).toHaveJSProperty('disabled', false);
-    await picker.selectOption(`product:${cateringFixture.product.id}`);
-    await expect(picker).toHaveValue(`product:${cateringFixture.product.id}`);
-    await addLine(
-      page,
-      `product:${cateringFixture.product.id}`,
-      'Four packaged add-ons',
-      '4',
-      '5.00'
-    );
-    const productLine = await tenantQuery(
-      `SELECT "productId", portions::text, "unitPrice"::text
-       FROM restaurant_catering_order_lines
+    ).toHaveCount(0);
+    await expect(picker).toHaveValue('');
+    const lines = await tenantQuery(
+      `SELECT id FROM restaurant_catering_order_lines
        WHERE "organizationId"=$1 AND "orderId"=$2`,
       [fixture.organizationId, orderId]
     );
-    expect(productLine.rows).toEqual([
-      { productId: cateringFixture.product.id, portions: '4.000', unitPrice: '5.00' },
-    ]);
+    expect(lines.rows).toEqual([]);
   } finally {
     await tenantQuery(
       'UPDATE restaurant_ingredients SET "referenceCost"=$3 WHERE "organizationId"=$1 AND id=$2',
@@ -406,18 +415,32 @@ test('creates, costs, produces, delivers, and closes a catering order', async ({
   }
   await page.reload();
   await page.getByRole('button', { name: new RegExp(`^Select event ${eventName}`) }).click();
-  await expect(
-    page.getByRole('option', { name: new RegExp(`^${cateringFixture.recipe.name} · .*2/portion$`) })
-  ).toHaveJSProperty('disabled', false);
-
-  await addLine(
-    page,
-    `recipe:${cateringFixture.recipe.id}`,
-    'Ten celebration trays',
-    '10',
-    '15.00'
+  const restoredPicker = await selectFieldNative(
+    page.getByRole('combobox', { name: 'Recipe', exact: true })
   );
-  await page.getByLabel('Cost type').selectOption('TRANSPORT');
+  const restoredRecipe = restoredPicker.locator(`option[value="${cateringFixture.recipe.id}"]`);
+  await expect(restoredRecipe).toHaveText(
+    new RegExp(`^${cateringFixture.recipe.name} · .*2/portion$`)
+  );
+  await expect(restoredRecipe).toHaveJSProperty('disabled', false);
+
+  // Keep the add/remove-line coverage using the current recipe-backed contract.
+  await addLine(page, cateringFixture.recipe.id, 'Four packaged add-ons', '4', '5.00');
+  const recipeLine = await tenantQuery(
+    `SELECT "recipeId", "productId", portions::text, "unitPrice"::text
+     FROM restaurant_catering_order_lines
+     WHERE "organizationId"=$1 AND "orderId"=$2`,
+    [fixture.organizationId, orderId]
+  );
+  expect(recipeLine.rows).toEqual([
+    { recipeId: cateringFixture.recipe.id, productId: null, portions: '4.000', unitPrice: '5.00' },
+  ]);
+
+  await addLine(page, cateringFixture.recipe.id, 'Ten celebration trays', '10', '15.00');
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Cost type', exact: true }),
+    'TRANSPORT'
+  );
   await page.getByLabel('Label').fill('Delivery van');
   await page.getByLabel('Amount', { exact: true }).fill('20.00');
   await waitForMutation(page, 'restaurantCatering.addExtraCost', () =>
@@ -500,7 +523,10 @@ test('creates, costs, produces, delivers, and closes a catering order', async ({
   ]);
 
   await page.getByLabel('Scheduled').fill('2026-09-20T16:00');
-  await page.getByLabel('Driver').selectOption(fixture.manager.staffProfileId);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Driver', exact: true }),
+    fixture.manager.staffProfileId
+  );
   await page.getByLabel('Dispatched').fill('2026-09-20T16:15');
   await page.getByLabel('Delivered', { exact: true }).fill('2026-09-20T16:45');
   await page.getByLabel('Vehicle').fill('Catering Van 1');
@@ -543,14 +569,17 @@ async function enrollBrowser(page: Page, branch: string = fixture.branchId) {
   const origin = new URL(process.env.PLAYWRIGHT_BASE_URL!).origin;
   await page.goto(new URL('/restaurant/devices', origin).href);
   if (new URL(page.url()).pathname === '/login') {
-    await signInAs(page, 'restaurantAdmin');
+    await signInCateringAdmin(page);
     await page.goto(new URL('/restaurant/devices', origin).href);
   }
   await page.getByRole('button', { name: 'Enroll device', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Enroll this browser' });
   await dialog.getByLabel('Device name').fill('Acceptance catering browser');
-  await dialog.getByLabel('Branch', { exact: true }).selectOption(branch);
-  await dialog.getByLabel('Device kind').selectOption('POS');
+  await chooseSelectField(dialog.getByRole('combobox', { name: 'Branch', exact: true }), branch);
+  await chooseSelectField(
+    dialog.getByRole('combobox', { name: 'Device kind', exact: true }),
+    'POS'
+  );
   await dialog.getByRole('checkbox').check();
   await dialog.getByRole('button', { name: 'Enroll this browser' }).click();
   await expect(page).toHaveURL(/\/pos$/);
@@ -562,7 +591,10 @@ async function unlockCatering(
   page: Page,
   staff: { staffProfileId: string; pin: string } = fixture.manager
 ) {
-  await page.getByLabel('Terminal operator').selectOption(staff.staffProfileId);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Terminal operator', exact: true }),
+    staff.staffProfileId
+  );
   await page.getByLabel('Operator PIN', { exact: true }).fill(staff.pin);
   await page.getByRole('button', { name: 'Unlock terminal', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Lock terminal', exact: true })).toBeEnabled();
@@ -581,7 +613,7 @@ async function moneyOrder(page: Page, name: string) {
     headcount: '2',
     quotedTotal: '100.00',
   });
-  await addLine(page, `recipe:${cateringFixture.recipe.id}`, 'Two money trays', '2', '50.00');
+  await addLine(page, cateringFixture.recipe.id, 'Two money trays', '2', '50.00');
   await approveBooking(page, '2026-10-20');
   return id;
 }
@@ -676,7 +708,10 @@ test('ordinary staff plus enrolled terminal: lost committed receipt, exact retry
         : denied,
     });
   });
-  await page.getByLabel('Filter by status').selectOption('DRAFT');
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Filter by status', exact: true }),
+    'DRAFT'
+  );
   await expect(page.getByText('You do not have permission to view catering orders.')).toBeVisible();
   await expect(form).toBeHidden();
   expect(commands).toHaveLength(1);
@@ -711,7 +746,10 @@ test('ordinary staff plus enrolled terminal: lost committed receipt, exact retry
   await page.unroute('**/api/restaurant/catering/money');
 
   await fillMoney(page, '70.00');
-  await form.getByLabel('Receipt kind').selectOption('BALANCE');
+  await chooseSelectField(
+    form.getByRole('combobox', { name: 'Receipt kind', exact: true }),
+    'BALANCE'
+  );
   await form.getByRole('button', { name: 'Record receipt evidence' }).click();
   await expect(form.getByRole('status')).toContainText('Payment evidence recorded');
   expect((await moneyRows(order)).map(({ amount, kind }) => ({ amount, kind }))).toEqual([
@@ -828,7 +866,10 @@ test('cash receipt and refund reconcile the actual drawer without stock or sales
   page,
 }) => {
   await enrollBrowser(page);
-  await page.getByLabel('Operator', { exact: true }).selectOption(fixture.manager.staffProfileId);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Operator', exact: true }),
+    fixture.manager.staffProfileId
+  );
   await page.getByLabel('Operator PIN', { exact: true }).fill(fixture.manager.pin);
   await page.getByRole('button', { name: 'Unlock terminal', exact: true }).click();
   const currentDrawer = page.waitForResponse(
@@ -863,7 +904,10 @@ test('cash receipt and refund reconcile the actual drawer without stock or sales
     );
   const before = (await counts()).rows;
   await form.getByLabel('Payment amount').fill('28.00');
-  await form.getByLabel('Evidence type').selectOption('CASH');
+  await chooseSelectField(
+    form.getByRole('combobox', { name: 'Evidence type', exact: true }),
+    'CASH'
+  );
   await form.getByLabel('Open drawer session reference').fill(drawerId);
   await form.getByRole('button', { name: 'Record receipt evidence' }).click();
   await expect(form.getByRole('status')).toContainText('Payment evidence recorded');
@@ -874,7 +918,10 @@ test('cash receipt and refund reconcile the actual drawer without stock or sales
     .getByRole('button', { name: 'Refund this receipt' })
     .click();
   await form.getByLabel('Payment amount').fill('8.00');
-  await form.getByLabel('Evidence type').selectOption('CASH');
+  await chooseSelectField(
+    form.getByRole('combobox', { name: 'Evidence type', exact: true }),
+    'CASH'
+  );
   await form.getByLabel('Open drawer session reference').fill(drawerId);
   await form.getByRole('button', { name: 'Record refund evidence' }).click();
   await expect(form.getByRole('status')).toContainText('Payment evidence recorded');
@@ -907,7 +954,10 @@ test('cash receipt and refund reconcile the actual drawer without stock or sales
   ]);
   expect((await counts()).rows).toEqual(before);
   await page.goto('/pos');
-  await page.getByLabel('Operator', { exact: true }).selectOption(fixture.manager.staffProfileId);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Operator', exact: true }),
+    fixture.manager.staffProfileId
+  );
   await page.getByLabel('Operator PIN', { exact: true }).fill(fixture.manager.pin);
   await page.getByRole('button', { name: 'Unlock terminal', exact: true }).click();
   await page.getByRole('button', { name: 'Cash drawer', exact: true }).click();
@@ -982,7 +1032,10 @@ test('Studio catering and normal enrolled POS cover sizes, themes, motion and ke
   page.on('console', (message) => {
     if (message.type() === 'error') errors.push(`${message.text()} ${message.location().url}`);
   });
-  await page.getByLabel('Operator', { exact: true }).selectOption(fixture.manager.staffProfileId);
+  await chooseSelectField(
+    page.getByRole('combobox', { name: 'Operator', exact: true }),
+    fixture.manager.staffProfileId
+  );
   await page.getByLabel('Operator PIN', { exact: true }).fill(fixture.manager.pin);
   await page.getByRole('button', { name: 'Unlock terminal', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Order pad' })).toBeVisible();
@@ -1014,13 +1067,7 @@ test('cancellation retains consumption; only explicit unused return restores sel
     headcount: '2',
     quotedTotal: '40.00',
   });
-  await addLine(
-    page,
-    `recipe:${cateringFixture.recipe.id}`,
-    'Two cancellation trays',
-    '2',
-    '20.00'
-  );
+  await addLine(page, cateringFixture.recipe.id, 'Two cancellation trays', '2', '20.00');
   await approveBooking(page, '2026-09-21');
   await moveTo(page, 'quoted');
   await expect(page.getByRole('button', { name: 'Move to confirmed' })).toBeVisible();
@@ -1059,8 +1106,14 @@ test('cancellation retains consumption; only explicit unused return restores sel
     ['WASTE', '25'],
     ['NO_RETURN', '50'],
   ]) {
-    await form.getByLabel('Original consumption').selectOption(original.rows[0]!.id);
-    await form.getByRole('combobox', { name: /^Disposition/ }).selectOption(kind!);
+    await chooseSelectField(
+      form.getByRole('combobox', { name: 'Original consumption', exact: true }),
+      original.rows[0]!.id
+    );
+    await chooseSelectField(
+      form.getByRole('combobox', { name: 'Disposition', exact: true }),
+      kind!
+    );
     await form.getByLabel('Canonical quantity').fill(amount!);
     await form.getByLabel('Disposition reason').fill('Synthetic explicit physical allocation');
     await waitForMutation(page, 'restaurantCatering.recordDisposition', () =>

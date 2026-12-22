@@ -8,12 +8,14 @@ import {
   clearLockout,
   isLockedOut,
   registerFailedAttempt,
-  verifyOperatorCredential,
 } from '@/lib/restaurant/operator-credentials';
+import { verifyApprovalSecret } from '@/lib/approval-authenticator';
 import { bundleProposalWhatsAppText, mineBundleProposals } from './basket-analysis';
 import { growthPeriodInput, growthPeriods, type GrowthReviewRow } from './growth-insights';
 import {
   approveMarketingTemplate,
+  checkMarketingSubmission,
+  lockMarketingSubmission,
   createMarketingDraft,
   MarketingWorkflowError,
   type MarketingScope,
@@ -69,7 +71,24 @@ export async function generateBasketInsights(
 ) {
   const input = basketGenerateInput.parse(raw);
   if (input.branchId !== scope.branchId) throw new MarketingWorkflowError('Branch mismatch.');
-  growthPeriods(input.from, input.cutoff);
+  growthPeriods(input.from, input.cutoff, new Date(), scope.timezone);
+  const snapshot: BasketSnapshot = {
+    from: input.from.toISOString(),
+    cutoff: input.cutoff.toISOString(),
+    config: input.config,
+  };
+  const submission = await lockMarketingSubmission(db, scope, 'baskets', input.requestId);
+  if (submission) {
+    const [prior] = await db.$queryRaw<BasketInsight[]>(Prisma.sql`
+      SELECT id,snapshot,output FROM growth_insights
+      WHERE "organizationId"=${scope.organizationId} AND "branchId"=${scope.branchId}
+        AND "actorId"=${scope.actorId} AND id=${submission} AND vertical='PHARMACY' AND provider=${SOURCE}`);
+    if (prior) {
+      checkMarketingSubmission(prior.snapshot, snapshot);
+      return { id: prior.id, count: prior.output.recommendations.length };
+    }
+  }
+  const id = submission ?? randomUUID();
   const sales = await db.pharmacySale.findMany({
     where: {
       organizationId: scope.organizationId,
@@ -105,12 +124,6 @@ export async function generateBasketInsights(
     medicines.map(({ productName, ...medicine }) => ({ ...medicine, name: productName })),
     input.config
   );
-  const snapshot: BasketSnapshot = {
-    from: input.from.toISOString(),
-    cutoff: input.cutoff.toISOString(),
-    config: input.config,
-  };
-  const id = randomUUID();
   const output = { recommendations };
   const hash = createHash('sha256').update(JSON.stringify({ snapshot, output })).digest('hex');
   await db.$executeRaw(Prisma.sql`INSERT INTO growth_insights
@@ -158,7 +171,20 @@ async function ownerPin(db: ScopedDb, scope: MarketingScope, pin: string | undef
     },
   });
   if (!credential || isLockedOut(credential, now)) return null;
-  if (!(await verifyOperatorCredential('PIN', pin, credential.credentialHash))) {
+  if (
+    !(await verifyApprovalSecret(db, {
+      organizationId: scope.organizationId,
+      approverUserId: scope.actorId,
+      credentialHash: credential.credentialHash,
+      approvalPinMustChange: credential.approvalPinMustChange,
+      deviceBound: credential.deviceId != null,
+      secret: pin,
+      action: 'pharmacy.marketing.basketInsightReview',
+      approverRight: 'OWNER',
+      requestedById: scope.actorId,
+      now,
+    }))
+  ) {
     await db.restaurantOperatorCredential.update({
       where: { id: credential.id },
       data: registerFailedAttempt(credential, now),
@@ -205,7 +231,7 @@ export async function reviewBasketInsight(
   if (input.decision === 'APPROVE') {
     if (
       !input.scheduledAt ||
-      input.scheduledAt < now ||
+      input.scheduledAt <= now ||
       now.getTime() - insight.createdAt.getTime() > 7 * 86400000
     )
       throw new MarketingWorkflowError(
@@ -220,7 +246,7 @@ export async function reviewBasketInsight(
         rx: false,
         restricted: false,
         controlled: false,
-        OR: [{ otc: true }, { productFamily: 'FRONT_SHOP' }],
+        productFamily: 'FRONT_SHOP',
       },
       select: { id: true },
     });
@@ -243,6 +269,7 @@ export async function reviewBasketInsight(
         name: 'Reviewed bundle retail notice',
         body: bundleProposalWhatsAppText(),
         reviewed: true,
+        featuredMedicineIds: proposal.productIds,
       },
       now
     );

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { __setRouterDependenciesForTests } from '@/lib/ai/router';
 
 const mocks = vi.hoisted(() => ({
   actor: vi.fn(),
@@ -60,7 +61,11 @@ function approval(toolName: string) {
 }
 
 beforeEach(async () => {
+  // No platform Force: the legacy provider's availability reads the shared policy.
+  __setRouterDependenciesForTests({ storedSettings: async () => null });
   vi.stubEnv('AI_PROVIDER', 'google');
+  vi.stubEnv('AI_MODEL', 'inert-model');
+  vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', 'inert-test-key');
   vi.clearAllMocks();
   vi.spyOn(console, 'error').mockImplementation(() => {});
   const [userKey, orgKey] = assistantRateKeys('server-user', 'server-org');
@@ -77,6 +82,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  __setRouterDependenciesForTests(null);
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
@@ -104,6 +110,31 @@ describe('assistant API scope', () => {
     expect(args.tools).not.toHaveProperty('getFinanceSummary');
     expect(args.tools).not.toHaveProperty('listProjects');
     expect(args.system).not.toContain('forged');
+  });
+
+  it('defaults replies to the stored workspace locale, and an Urdu-script message still wins', async () => {
+    mocks.findOrganization.mockResolvedValue({
+      id: 'server-org',
+      askFathomEnabled: true,
+      locale: 'ur-PK',
+    });
+    await POST(request({ messages: [user] }));
+    const system = mocks.stream.mock.calls[0][0].system as string;
+    expect(system).toContain('workspace’s language is Urdu');
+    expect(mocks.stream.mock.calls[0][0].tools.listChannels.description).toContain(
+      'in Urdu script'
+    );
+    expect(system).toContain('explicitly asks for another language');
+  });
+
+  it('keeps the English instruction when the stored locale is English', async () => {
+    mocks.findOrganization.mockResolvedValue({
+      id: 'server-org',
+      askFathomEnabled: true,
+      locale: 'en-PK',
+    });
+    await POST(request({ messages: [user] }));
+    expect(mocks.stream.mock.calls[0][0].system).not.toContain('Nastaliq');
   });
 
   it.each(['AGENCY', 'RESTAURANT', 'PHARMACY'])(
@@ -197,7 +228,7 @@ describe('assistant API scope', () => {
     expect(failed.status).toBe(503);
     expect(await failed.text()).not.toContain('private payload');
     expect(vi.mocked(console.error).mock.calls).toEqual([
-      ['ASSISTANT_PROVIDER_UNAVAILABLE'],
+      ['ASSISTANT_PROVIDER_UNAVAILABLE', { reason: 'MODEL_CREATE_FAILED', provider: 'google' }],
       ['ASSISTANT_REQUEST_FAILED'],
     ]);
   });
@@ -292,7 +323,7 @@ describe('company AskFathom chat gate', () => {
       expect(mocks.db).toHaveBeenCalledExactlyOnceWith('server-org');
       expect(mocks.findOrganization).toHaveBeenCalledExactlyOnceWith({
         where: { id: 'server-org' },
-        select: { id: true, askFathomEnabled: true },
+        select: { id: true, askFathomEnabled: true, isDemo: true },
       });
       expectNoToolsOrProvider();
     }
@@ -351,6 +382,18 @@ describe('company AskFathom chat gate', () => {
     expectNoToolsOrProvider();
   });
 
+  it('refuses a demo workspace the shared availability check reports, with the same 403', async () => {
+    mocks.findOrganization.mockResolvedValue({
+      id: 'server-org',
+      askFathomEnabled: true,
+      isDemo: true,
+    });
+    const response = await POST(request({ messages: [user] }));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'Not available in demo.' });
+    expectNoToolsOrProvider();
+  });
+
   it('isolates simultaneous disabled and enabled companies', async () => {
     mocks.actor
       .mockResolvedValueOnce({ ...actor(), organization: { id: 'org_disabled' } })
@@ -386,7 +429,7 @@ describe('global availability', () => {
         const response = await POST(request({ messages }));
         expect(response.status).toBe(503);
         expect(await response.json()).toEqual({
-          error: 'Ask Fathom is currently unavailable. No cached answer was used.',
+          error: "Ask Fathom isn't set up yet, contact support.",
         });
       }
       expect(mocks.entitlements).not.toHaveBeenCalled();
@@ -399,6 +442,50 @@ describe('global availability', () => {
       expect((await POST(request({ messages: [user] }))).status).toBe(403);
     }
   );
+
+  it.each([
+    ['AI_MODEL', { AI_MODEL: undefined }, { missing: ['AI_MODEL'], invalid: [] }],
+    [
+      'the provider key',
+      { GOOGLE_GENERATIVE_AI_API_KEY: '' },
+      { missing: ['GOOGLE_GENERATIVE_AI_API_KEY'], invalid: [] },
+    ],
+    [
+      'both',
+      { AI_MODEL: ' ', GOOGLE_GENERATIVE_AI_API_KEY: undefined },
+      { missing: ['AI_MODEL', 'GOOGLE_GENERATIVE_AI_API_KEY'], invalid: [] },
+    ],
+    ['a valid model', { AI_MODEL: '<model>' }, { missing: [], invalid: ['AI_MODEL'] }],
+  ])(
+    'refuses a selected provider without %s before building the model, and logs names only',
+    async (_label, env, gap) => {
+      for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+      const response = await POST(request({ messages: [user] }));
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({
+        error: "Ask Fathom isn't set up yet, contact support.",
+      });
+      expect(mocks.model).not.toHaveBeenCalled();
+      expect(mocks.stream).not.toHaveBeenCalled();
+      expect(console.error).toHaveBeenCalledWith('ASSISTANT_PROVIDER_UNAVAILABLE', {
+        reason: gap.invalid.length ? 'INVALID_MODEL' : 'MISSING_CONFIG',
+        provider: 'google',
+        ...gap,
+      });
+      expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('inert-test-key');
+    }
+  );
+
+  it('names AI_PROVIDER in the diagnostic when the provider is unset', async () => {
+    vi.stubEnv('AI_PROVIDER', undefined);
+    expect((await POST(request({ messages: [user] }))).status).toBe(503);
+    expect(console.error).toHaveBeenCalledWith('ASSISTANT_PROVIDER_UNAVAILABLE', {
+      reason: 'DISABLED',
+      provider: null,
+      missing: ['AI_PROVIDER'],
+      invalid: [],
+    });
+  });
 });
 
 describe('assistant request limits', () => {

@@ -1,4 +1,6 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
+import { TRPCError } from '@trpc/server';
 
 import { PharmacyRegulatoryProfileForm } from '@/components/pharmacy/regulatory-profile-form';
 import { FbrTier1Summary } from '@/components/pharmacy/fbr-tier1-summary';
@@ -31,22 +33,51 @@ export default async function PharmacyRegulatoryPage({
   let initial: Awaited<ReturnType<typeof caller.regulatory>>;
   try {
     initial = await caller.regulatory(requested ? { branchId: requested } : undefined);
-  } catch {
+  } catch (error) {
+    // A refusal (the person may not open this page) and a failed load (something
+    // went wrong on our side) need different words and different next steps.
+    const refused =
+      error instanceof TRPCError && (error.code === 'FORBIDDEN' || error.code === 'UNAUTHORIZED');
     return (
-      <main className="min-w-0 space-y-6">
+      <div className="min-w-0 space-y-6">
         <PageHeader
           eyebrow="Pharmacy"
           heading="Branch regulatory profile"
           description="Province, premises, licence, permitted schedules, qualified person, tax and retention — effective-dated."
         />
-        <SectionCard title="This page is not available to you" titleLevel={2}>
-          <p className="text-sm text-text-muted">
-            Your workspace administrator maintains the regulatory profile. If you are the
-            administrator and this workspace has no pharmacy licence, your DevFathom account manager
-            assigns it.
-          </p>
-        </SectionCard>
-      </main>
+        {refused ? (
+          <SectionCard title="This page is not available to you" titleLevel={2}>
+            <p className="text-sm text-text-muted">
+              Only the owner can open the regulatory profile. Ask the owner to record it. If you are
+              the owner and this workspace has no pharmacy licence, your DevFathom account manager
+              assigns it.
+            </p>
+            <Link
+              className="mt-3 inline-flex min-h-11 items-center text-sm font-medium text-primary underline underline-offset-4 hover:text-accent-brand"
+              href="/pharmacy"
+            >
+              Back to your setup steps
+            </Link>
+          </SectionCard>
+        ) : (
+          <SectionCard title="The regulatory profile could not be loaded" titleLevel={2}>
+            <p className="text-sm text-text-muted">
+              Something went wrong while loading this page. Nothing you saved has been lost. Try
+              again in a moment.
+            </p>
+            <Link
+              className="mt-3 inline-flex min-h-11 items-center text-sm font-medium text-primary underline underline-offset-4 hover:text-accent-brand"
+              href={
+                requested
+                  ? `/pharmacy/regulatory?branch=${encodeURIComponent(requested)}`
+                  : '/pharmacy/regulatory'
+              }
+            >
+              Try again
+            </Link>
+          </SectionCard>
+        )}
+      </div>
     );
   }
 
@@ -55,7 +86,7 @@ export default async function PharmacyRegulatoryPage({
   const fbrTier1 = await caller.fbrTier1Status().catch(() => null);
 
   return (
-    <main className="min-w-0 space-y-6">
+    <div className="min-w-0 space-y-6">
       <PageHeader
         eyebrow="Pharmacy"
         heading="Branch regulatory profile"
@@ -63,6 +94,6 @@ export default async function PharmacyRegulatoryPage({
       />
       <PharmacyRegulatoryProfileForm initial={initial} />
       {fbrTier1 ? <FbrTier1Summary status={fbrTier1} /> : null}
-    </main>
+    </div>
   );
 }
