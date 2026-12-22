@@ -288,6 +288,28 @@ describe('pharmacy report catalog filters', () => {
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
 
+  it.each([
+    { page: '100000', expected: 100_000 },
+    { page: '100001', expected: 1 },
+    { page: '9007199254740993', expected: 1 },
+  ])('requests win-back page $expected for page=$page', async ({ page, expected }) => {
+    winBackPreview.mockClear();
+    await PharmacyReportsPage({
+      searchParams: Promise.resolve({
+        section: 'win-back-preview',
+        branch: 'b1',
+        projectionMonths: '6',
+        page,
+      }),
+    });
+    expect(winBackPreview).toHaveBeenCalledOnce();
+    expect(winBackPreview).toHaveBeenCalledWith({
+      branchId: 'b1',
+      page: expected,
+      projectionMonths: 6,
+    });
+  });
+
   it('preserves the branch, dates, page and selected win-back projection in read-only links', async () => {
     winBackPreview.mockClear();
     const scope = {

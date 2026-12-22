@@ -350,7 +350,10 @@ export default async function PharmacyReportsPage({
       selected && !invalidProjection
         ? await caller.winBackPreview({
             branchId: selected.id,
-            page: Number.isInteger(pageNumber) && pageNumber >= 1 ? pageNumber : 1,
+            page:
+              Number.isInteger(pageNumber) && pageNumber >= 1 && pageNumber <= 100_000
+                ? pageNumber
+                : 1,
             ...(projectionMonths !== undefined ? { projectionMonths } : {}),
           })
         : null;
