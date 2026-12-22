@@ -89,3 +89,31 @@ node scripts/benchmark-university-registration-http.mjs --run --origin=http://12
 ```
 
 For the ten-minute acceptance run, restart the local production server and append `--seconds=600 --cold-server`. The flag records the operator-confirmed fresh server process. Six authorization checks precede timing. The workload starts with the first successful registration and includes initial queueing in its latency measurements. The transport and outstanding request limits each match the 2,500 learner sessions. The probe creates a dedicated test university with 25,000 student records and 2,500 learner sessions. At the default 100 requests per second, the ten-minute run sends 60,000 registrations through the tenant’s HTTP endpoint. It checks session isolation, origin validation, module revocation, receipts, committed enrollments, waitlists, capacity and replay behavior. A lost registration response triggers one retry. The report records first-attempt transport errors and successful recoveries alongside final per-submission outcomes. It includes HTTP p95 and p99 by minute and the time until an independent database connection first observes each new enrollment. Visibility sampling runs every 50 milliseconds. The probe removes the generated tenant and its fixtures after completion.
+
+### Reproduce the two-worker load check
+
+On a local, disposable database, finish the production build and stop any other process listening on port 3100. Run the application under the restricted database role. The rehearsal launcher binds only to loopback, starts two workers on one port and shares the same application configuration between them. Each worker has its own database connection pool. This launcher serves the API for load testing. Use the normal application launcher for browser checks and deployments.
+
+```sh
+PORT=3100 node scripts/start-university-registration-workers.mjs
+# From another terminal, after both workers are ready
+node scripts/benchmark-university-registration-http.mjs --run --origin=http://127.0.0.1:3100 --template=pilot --seconds=600 --cold-server
+```
+
+Record the worker count, CPU allocation, PostgreSQL version, application build and tail latency with the results. Check for transport retries and late commits. The first half of the run attempts 30,000 distinct registrations across twelve courses. At the configured capacity, 24,000 should enroll and 6,000 should be waitlisted. The second half repeats those requests. There must be 30,000 registration events, no over-capacity sections and no conflicting receipts. Run again on the deployment infrastructure at the planned worker and database pool sizes before opening a live enrollment window.
+
+### Pilot verification results
+
+These synthetic measurements used a local PostgreSQL 16 server, a non-owner runtime account without RLS bypass, and a Next.js 16.4.6 production build. The host had a four-CPU quota and 16 GiB of memory. Use them to reproduce the checks before onboarding, and size each deployment from its own load test.
+
+| Check                                    | Observed result                                                                                                                                                                                                        |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Cutover                                  | 500 signed batches with 25,000 people, source links, active registrations, course enrollments, published grades and transcript snapshots each                                                                          |
+| Opening balances                         | 5,000 challans and postings, PKR 308,625 debit and PKR 169,725 credit                                                                                                                                                  |
+| Registration with two Node workers       | 2,500 authenticated sessions, 60,000 successful submissions at 100 requests per second over 600 seconds, with the last responses drained by 600.1 seconds                                                              |
+| Response times from scheduled submission | Median 106.3 ms, p95 370.7 ms, p99 1,073 ms. The independent observer saw p95 commit visibility within 379.7 ms.                                                                                                       |
+| Retry and capacity checks                | 19 reused connections reset and all 19 requests recovered on retry. There were 24,000 enrolled, 6,000 waitlisted, 30,000 events, zero conflicting receipts and zero over-capacity sections.                            |
+| Access checks                            | Missing, unknown and wrong-tenant sessions were rejected. Cross-origin requests, missing sections and disabled academics were also rejected.                                                                           |
+| Chromium                                 | Dashboard, twelve offices and teaching workspace checked at 375, 768, 1024 and 1440 pixels with both themes and motion preferences. Bilingual learner sign-in used captured email. Attendance persisted across reload. |
+
+Single-worker trials reached the outstanding-request limit and failed the ten-minute gate. Use two workers as the starting point for the next rehearsal. Keep the provider handoffs in test mode until the institution verifies its own contracts, reconciles the opening data and completes acceptance checks.

@@ -178,6 +178,12 @@ async function prepare() {
 }
 async function cleanup() {
   await transaction(async (c) => {
+    // Timed-out HTTP requests may still be committing. Take the exclusive side
+    // of registration's tenant barrier before removing the generated roster.
+    await c.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended('university-academics:' || $1,0))",
+      [organizationId]
+    );
     for (const table of [
       'university_events',
       'university_enrollments',
