@@ -8,7 +8,7 @@ import { refuseSupportSession } from '@/lib/tenancy/support-session-rule';
 import {
   assertSettled,
   businessDate,
-  followingDay,
+  checkoutChargeCutoff,
   iso,
   postDueCharges,
 } from '@/server/hotel-accounting';
@@ -249,7 +249,7 @@ export const hotelFrontDeskRouter = router({
             code: 'PRECONDITION_FAILED',
             message: 'Extend this overdue stay before checking out.',
           });
-        await postDueCharges(tx.db, scope, stay.id, stay.slotStart ? followingDay(today) : today);
+        await postDueCharges(tx.db, scope, stay.id, checkoutChargeCutoff(today, stay.arrivalDate));
         await assertSettled(tx.db, scope, stay.id);
         await tx.db.hotelFolio.updateMany({
           where: { ...stayScope(property), reservationId: stay.id, status: 'OPEN' },

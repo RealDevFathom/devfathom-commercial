@@ -148,6 +148,11 @@ export async function listStays(ctx: TRPCContext, input: z.infer<typeof stayList
       departureDate: true,
       groupId: true,
       holdExpiresAt: true,
+      guestTokenExpiresAt:
+        access === 'hotel:reservations' &&
+        !!input.id &&
+        !ctx.support &&
+        !ctx.session?.user.isSupportSession,
       source: true,
       slotStart: true,
       slotEnd: true,
@@ -196,7 +201,16 @@ export async function listStays(ctx: TRPCContext, input: z.infer<typeof stayList
     timezone: property.timezone,
     businessDate: businessDate(property),
     reservations: rows.map((row) => {
-      const { primaryGuest, room, bed, stayUnits, arrivalDate, departureDate, ...facts } = row;
+      const {
+        primaryGuest,
+        room,
+        bed,
+        stayUnits,
+        arrivalDate,
+        departureDate,
+        guestTokenExpiresAt,
+        ...facts
+      } = row;
       const unit = stayUnits[0];
       const expired = row.status === 'HOLD' && row.holdExpiresAt && row.holdExpiresAt <= new Date();
       const snapshot = unit?.mealSnapshot as { name?: string } | null;
@@ -210,6 +224,7 @@ export async function listStays(ctx: TRPCContext, input: z.infer<typeof stayList
         ['CONFIRMED', 'CHECKED_IN', 'CHECKED_OUT'].includes(row.status);
       return {
         ...facts,
+        hasGuestLink: Boolean(guestTokenExpiresAt),
         groupCode: row.groupId,
         groupSize: sizes.get(row.groupId) ?? 1,
         status: expired ? ('CANCELLED' as const) : row.status,

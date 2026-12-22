@@ -138,6 +138,29 @@ async function seedInventory(s: Scope, rooms: number, kind: 'ROOM' | 'BED' | 'UN
   return { roomTypeId: type.id, ratePlanId, priceId };
 }
 
+function seedNightlyService(tenant: Scope) {
+  const { organizationId, branchId } = tenant;
+  return within(tenant, async (tx) => {
+    await tx.hotelProperty.updateMany({
+      where: { organizationId, branchId },
+      data: { modeOverrides: { recurringExtras: true } },
+    });
+    return tx.hotelExtra.create({
+      data: {
+        organizationId,
+        branchId,
+        code: 'NIGHTLY',
+        name: 'Nightly service',
+        taxClass: 'SERVICES',
+        department: 'LAUNDRY',
+        priceMinor: 500,
+        postingRule: { taxBasisPoints: 1600 },
+        recurring: 'PER_NIGHT',
+      },
+    });
+  });
+}
+
 function bookingInput(key: string, roomTypeId: string, ratePlanId: string, lastName = 'Guest') {
   return reservations.reservationCreateInput.parse({
     branchId: scope.branchId,
@@ -493,6 +516,91 @@ describe('hotel MVP with restricted runtime and forced RLS', () => {
     ).rejects.toThrow();
   });
 
+  it('charges exactly one night before a same-day departure from a two-night stay', async () => {
+    const run = await scopedCaller(other);
+    const { branchId, organizationId, userId } = other;
+    const { roomTypeId, ratePlanId } = await seedInventory(other, 1);
+    const arrivalDate = '2024-03-02';
+    const { id } = await run((c) =>
+      c.hotelReservations.create({
+        ...bookingInput(randomUUID(), roomTypeId, ratePlanId),
+        branchId,
+        arrivalDate,
+        departureDate: '2024-03-04',
+      })
+    );
+    await run((c) => c.hotelReservations.confirm({ branchId, id, version: 1 }));
+    const roomId = await within(other, async (tx) => {
+      const { applyInventoryActor } = await import('@/lib/hotel/inventory');
+      await applyInventoryActor(tx, { organizationId, branchId, actorId: userId }, 'Ready');
+      const room = await tx.hotelRoom.findFirstOrThrow({
+        where: { organizationId, branchId, roomTypeId },
+      });
+      await tx.hotelRoom.update({
+        where: { id: room.id, organizationId, branchId },
+        data: { status: 'VACANT_CLEAN' },
+      });
+      return room.id;
+    });
+    const { version } = await run((c) =>
+      c.hotelFrontDesk.checkIn({ branchId, id, version: 2, roomId })
+    );
+    const checkout = () => run((c) => c.hotelFrontDesk.checkOut({ branchId, id, version }));
+    const input = { branchId, reservationId: id };
+    const statement = () => run((c) => c.hotelFolios.statement(input));
+    await expect(checkout()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    const unpaid = await statement();
+    expect(unpaid.folio).toMatchObject({ status: 'OPEN', reservation: { status: 'CHECKED_IN' } });
+    expect(unpaid.pending).toMatchObject([{ date: arrivalDate, totalMinor: BigInt(11600) }]);
+    await run((c) => c.hotelFolios.postNights(input));
+    await run((c) => c.hotelFolios.postNights(input));
+    const posted = await statement();
+    expect(posted.pending).toEqual([]);
+    expect(posted.balanceMinor).toBe(BigInt(11600));
+    // A scheduled service attached after the room posting is still due on departure.
+    const serviceItem = await seedNightlyService(other);
+    await run((c) =>
+      c.hotelFolios.attachExtra({
+        branchId,
+        folioId: posted.folio.id,
+        catalogItemId: serviceItem.id,
+      })
+    );
+    expect((await statement()).pending).toMatchObject([
+      { kind: 'EXTRA', date: arrivalDate, totalMinor: BigInt(580) },
+    ]);
+    await run((c) => c.hotelFolios.postNights(input));
+    const billed = await statement();
+    expect(billed.pending).toEqual([]);
+    expect(billed.balanceMinor).toBe(BigInt(12180));
+    await run((c) =>
+      c.hotelPayments.collect({
+        branchId,
+        folioId: posted.folio.id,
+        tender: 'CASH',
+        amountMinor: 12180,
+        idempotencyKey: randomUUID(),
+      })
+    );
+    await checkout();
+    const closed = await statement();
+    expect(closed.balanceMinor).toBe(BigInt(0));
+    expect(closed.folio).toMatchObject({
+      status: 'CLOSED',
+      reservation: { status: 'CHECKED_OUT' },
+      entries: [
+        { kind: 'ROOM_NIGHT', grossMinor: BigInt(11600), serviceDate: new Date(arrivalDate) },
+        { kind: 'EXTRA', grossMinor: BigInt(580), serviceDate: new Date(arrivalDate) },
+      ],
+    });
+    const report = await run((c) => c.hotelReports.daily({ branchId, day: arrivalDate }));
+    expect(report.summary).toMatchObject({
+      occupied: 0,
+      adrMinor: '10000',
+      departments: { ROOMS: '10000', LAUNDRY: '500' },
+    });
+  }, 30000);
+
   it('operates an authorized stay through the real routers, journal and audit day', async () => {
     const run = await scopedCaller(scope);
     const { organizationId, branchId, userId } = scope;
@@ -636,25 +744,7 @@ describe('hotel MVP with restricted runtime and forced RLS', () => {
     );
     expect(history.find((r) => r.id === roomId)?.status).toBe('VACANT_DIRTY');
     expect(history.find((r) => r.id === next.roomId)?.status).toBe('OCCUPIED');
-    const serviceItem = await within(scope, async (tx) => {
-      await tx.hotelProperty.updateMany({
-        where: { organizationId, branchId },
-        data: { modeOverrides: { recurringExtras: true } },
-      });
-      return tx.hotelExtra.create({
-        data: {
-          organizationId,
-          branchId,
-          code: 'NIGHTLY',
-          name: 'Nightly service',
-          taxClass: 'SERVICES',
-          department: 'LAUNDRY',
-          priceMinor: 500,
-          postingRule: { taxBasisPoints: 1600 },
-          recurring: 'PER_NIGHT',
-        },
-      });
-    });
+    const serviceItem = await seedNightlyService(scope);
     const scheduled = { branchId, folioId: pendingFolio.id, catalogItemId: serviceItem.id };
     const attachment = await run((c) => c.hotelFolios.attachExtra(scheduled));
     expect(await run((c) => c.hotelFolios.attachExtra(scheduled))).toEqual(attachment);
@@ -690,6 +780,7 @@ describe('hotel MVP with restricted runtime and forced RLS', () => {
     );
     const snapshot = await run((c) => c.hotelReports.daily({ branchId, day: arrivalDate }));
     expect(snapshot.closed).toBe(true);
+    expect(snapshot.summary).toMatchObject({ occupied: 1, adrMinor: '10000' });
     const extra = {
       branchId,
       folioId: folio.id,
@@ -1142,11 +1233,61 @@ describe('hotel MVP with restricted runtime and forced RLS', () => {
         publicBooking(organization!, slug, { action: 'stay', token: rotated })
       ).rejects.toMatchObject({ code: 'NOT_FOUND' });
       const replacement = await run((c) => c.hotelReservations.guestLink(identity));
+      const replacementToken = replacement.path.split('#token=')[1];
       const cancelled = await publicBooking(organization!, slug, {
         action: 'cancel',
-        token: replacement.path.split('#token=')[1],
+        token: replacementToken,
       });
       expect(cancelled).toMatchObject({ status: 'CANCELLED' });
+      const readStay = () =>
+        publicBooking(organization!, slug, { action: 'stay', token: replacementToken });
+      await expect(readStay()).resolves.toMatchObject({ status: 'CANCELLED' });
+      const storedStay = () =>
+        within(scope, (tx) =>
+          tx.hotelReservation.findFirstOrThrow({ where: { organizationId, ...identity } })
+        );
+      const beforeRevocation = await storedStay();
+      const staffStay = async () =>
+        (await run((c) => c.hotelReservations.list(identity))).reservations[0];
+      const visible = await staffStay();
+      expect(visible.hasGuestLink).toBe(true);
+      expect(visible).not.toHaveProperty('guestTokenHash');
+      expect(visible).not.toHaveProperty('guestTokenExpiresAt');
+      const foreign = await scopedCaller(other, 'hotel-pro');
+      await expect(
+        foreign((c) =>
+          c.hotelReservations.revokeGuestLink({ ...identity, branchId: other.branchId })
+        )
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      await expect(run((c) => c.hotelReservations.guestLink(identity))).rejects.toMatchObject({
+        code: 'CONFLICT',
+      });
+      // Clearing access cannot be combined with a change to a closed stay.
+      await expect(
+        within(scope, (tx) =>
+          tx.hotelReservation.update({
+            where: { organizationId, ...identity },
+            data: {
+              guestTokenHash: null,
+              guestTokenExpiresAt: null,
+              version: { increment: 1 },
+              adults: 2,
+            },
+          })
+        )
+      ).rejects.toThrow(/Invalid reservation change/);
+      const revoke = () => run((c) => c.hotelReservations.revokeGuestLink(identity));
+      await expect(revoke()).resolves.toEqual({ revoked: true });
+      await expect(readStay()).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect((await staffStay()).hasGuestLink).toBe(false);
+      await expect(revoke()).resolves.toEqual({ revoked: true });
+      expect(await storedStay()).toEqual({
+        ...beforeRevocation,
+        guestTokenHash: null,
+        guestTokenExpiresAt: null,
+        version: beforeRevocation.version + 1,
+        updatedAt: expect.any(Date),
+      });
       expect(
         await publicBooking(organization!, slug, { action: 'quote', selection })
       ).toMatchObject({ available: true });
